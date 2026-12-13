@@ -74,11 +74,13 @@ internal static class MatchSplitScopeNativeFixture
                 if (failures.Count > 0) throw new AggregateException(failures);
                 return;
             }
+            await CardMatchDetailAsync(owner, wire, client);
             await MatchChoicesAsync(owner, wire);
             await MatchInventoryAsync(owner, wire);
             await MatchPreflightFailuresAsync(owner, wire);
             await MatchTimeoutsAsync(owner, wire);
             await MatchApplyErrorsAsync(owner, wire);
+            await MatchHintsWhileApplyingAsync(owner, wire);
             await SplitTimeoutsAsync(owner, wire);
             await SplitSearchInventoryDriftAsync(owner, wire);
             await SplitSearchInventoryFailuresAsync(owner, wire);
@@ -111,6 +113,36 @@ internal static class MatchSplitScopeNativeFixture
                 Check(!wire.Last("apply").Body.TryGetProperty("library_id", out _), "Empty page-scoped Apply sends stale library");
             }
             finally { dialog.Hide(); await showing; }
+        }
+    }
+    private static async Task CardMatchDetailAsync(Grid root, Wire wire, SiloApiClient client)
+    {
+        wire.Files = [("1", 2), ("2", 7)];
+        var item = new MediaItem { ContentId = "shared", Type = "movie", Title = "Card" };
+        foreach (var library in new int?[] { 7, null })
+        {
+            var card = new PosterCard { MediaItem = item, Tag = new SiloPlayer.Helpers.ItemDetailNavigationArgs(item.ContentId, library) };
+            root.Children.Add(card);
+            await Until(() => card.IsLoaded);
+            var action = (Task)typeof(MediaItemMenu).GetMethod("ShowMatchItemDialogAsync", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null,
+                [item, new CatalogApi(client), SiloPlayer.App.Services.GetService(typeof(ToastService)), null, root.XamlRoot, card])!;
+            try
+            {
+                await Until(() => PopupMatch(root) != null);
+                var dialog = PopupMatch(root)!;
+                if (library == null)
+                {
+                    await Until(() => All<ComboBox>(dialog).Any(box => AutomationProperties.GetName(box) == "Identity search library" && box.Items.Count == 2));
+                    Pick(dialog, 7);
+                }
+                await Until(() => SearchReady(dialog));
+                Check(((TextBox)dialog.FindName("TitleBox")).Text == (library == null ? "Global" : "Seven")
+                    && ((TextBox)dialog.FindName("YearBox")).Text == (library == null ? "2002" : "2007"), "Card Match used another scope's search defaults");
+                var media = (StackPanel)dialog.FindName("LocalMediaPanel");
+                Check(media.Children.Count == (library == null ? 2 : 1) && All<TextBlock>(media).Any(t => t.Text == "1080p"),
+                    "Card Match displayed versions outside its opening scope");
+            }
+            finally { PopupMatch(root)?.Hide(); await action; root.Children.Remove(card); }
         }
     }
     private static async Task CardRebindAsync(Grid root, Wire wire, string card, bool apply)
@@ -476,7 +508,7 @@ internal static class MatchSplitScopeNativeFixture
     }
     private static async Task MatchApplyErrorsAsync(FrameworkElement owner, Wire wire)
     {
-        foreach (var status in new[] { 400, 403, 422, 500 })
+        foreach (var status in new[] { 400, 403, 409, 422, 500 })
         {
             wire.Files = [("1", 2), ("2", 2)]; var dialog = Match(owner); var showing = dialog.ShowAsync();
             try
@@ -504,6 +536,27 @@ internal static class MatchSplitScopeNativeFixture
             }
             finally { wire.ApplyStatusCode = null; dialog.Hide(); await showing; }
         }
+    }
+    // Official #6268: hints wait while an apply is in flight. Only the dialog re-reads inventory here, so the test
+    // does it for a dispatched apply to move the scope under it.
+    private static async Task MatchHintsWhileApplyingAsync(FrameworkElement owner, Wire wire)
+    {
+        wire.Files = [("1", 2), ("2", 2)]; var dialog = Match(owner); var showing = dialog.ShowAsync();
+        try
+        {
+            await Until(() => SearchReady(dialog)); await SearchAndChooseAsync(dialog);
+            var writes = wire.Count("apply"); wire.ApplyStatusCode = 409; wire.ApplyGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Invoke(All<Button>(dialog).Single(button => button.Name == "ApplyMatchButton")); await Until(() => wire.Count("apply") > writes);
+            var hints = wire.HintReads; wire.Files = [("3", 7), ("4", 7)];
+            var scope = typeof(MatchItemDialog).GetField("_scope", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!;
+            await (Task)scope.GetType().GetMethod("RefreshAsync")!.Invoke(scope, null)!;
+            await Task.Delay(120);
+            Check(wire.HintReads == hints, "Match asks for hints while an apply is in flight");
+            wire.ApplyGate.SetResult(); wire.ApplyGate = null;
+            await Until(() => wire.HintReads == hints + 1 && SearchReady(dialog));
+            Check(!dialog.HasAppliedMatch && wire.Count("apply") == writes + 1, "Refused Match Apply reports success or retries automatically");
+        }
+        finally { wire.ApplyStatusCode = null; wire.ApplyGate?.TrySetResult(); wire.ApplyGate = null; dialog.Hide(); await showing; }
     }
     private static async Task SplitCommitErrorsAsync(FrameworkElement owner, Wire wire)
     {
@@ -932,6 +985,7 @@ internal static class MatchSplitScopeNativeFixture
     {
         public (string Id, int Library)[] Files = []; public List<Call> Calls = []; public string Root = "/fixture"; public int FileReads, DetailReads; public string? InventoryJson; public bool DenyInventory, PaginatedInventory, TimeoutInventory, TimeoutSearch, TimeoutPreview, TimeoutApply, TimeoutCommit, ApplyWasCanceled, SplitWasCanceled; public TaskCompletionSource? SearchGate, PreviewGate, ApplyGate, CommitGate, DetailGate, FileGate;
         public int? ApplyStatusCode, CommitStatusCode;
+        public int HintReads;
         public int Count(string suffix) => Calls.Count(call => call.Path.EndsWith("/" + suffix));
         public Call Last(string suffix) => Calls.Last(call => call.Path.EndsWith("/" + suffix));
         public int Commits => Calls.Count(call => call.Path.EndsWith("/split") && !call.Body.GetProperty("dry_run").GetBoolean());
@@ -939,6 +993,21 @@ internal static class MatchSplitScopeNativeFixture
         {
             var path = request.RequestUri!.AbsolutePath; string json;
             if (path == "/api/v2/admin/catalog/capabilities") return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
+            // Hints are optional: refusing them leaves every draft on the current item's own values.
+            if (path.EndsWith("/match/hints")) { HintReads++; return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") }; }
+            if (path == "/api/v2/catalog/items/shared")
+            {
+                var scoped = request.RequestUri.Query.TrimStart('?').Split('&').Contains("library_id=7");
+                json = JsonSerializer.Serialize(new
+                {
+                    content_id = "shared", type = "movie", title = scoped ? "Seven" : "Global", year = scoped ? 2007 : 2002,
+                    versions = Files.Where(f => !scoped || f.Library == 7).Select(f => new
+                    {
+                        file_id = f.Id, file_path = $"/fixture/{f.Id}.mkv", resolution = f.Library == 7 ? "1080p" : "720p",
+                    }),
+                });
+                return new(HttpStatusCode.OK) { Content = new StringContent(json) };
+            }
             if (path == "/api/v2/catalog/items/fixture") { DetailReads++; if (DetailGate != null) await DetailGate.Task; return new(HttpStatusCode.OK) { Content = new StringContent("{\"content_id\":\"fixture\",\"title\":\"Fixture\",\"type\":\"movie\",\"user_state\":{}}") }; }
             if (path.EndsWith("/files") && DenyInventory) { FileReads++; return new(HttpStatusCode.Forbidden) { Content = new StringContent("{\"error\":\"forbidden\"}") }; }
             if (path.EndsWith("/files"))
@@ -956,7 +1025,13 @@ internal static class MatchSplitScopeNativeFixture
                 var failureStatus = path.EndsWith("/apply") ? ApplyStatusCode
                     : path.EndsWith("/split") && !body.GetProperty("dry_run").GetBoolean() ? CommitStatusCode : null;
                 if (failureStatus is { } status)
-                    return new((HttpStatusCode)status) { Content = new StringContent(JsonSerializer.Serialize(new { error = "synthetic_error", message = WriteError })) };
+                {
+                    if (path.EndsWith("/apply") && ApplyGate != null) await ApplyGate.Task;
+                    // A conflict is answered the way the server words it (official #6268), as Problem Details.
+                    var problem = status == 409 ? JsonSerializer.Serialize(new { type = "/docs/api/v2/problems/conflict", title = "Conflict", status, detail = WriteError })
+                        : JsonSerializer.Serialize(new { error = "synthetic_error", message = WriteError });
+                    return new((HttpStatusCode)status) { Content = new StringContent(problem) };
+                }
                 if (path.EndsWith("/search")) { if (TimeoutSearch) throw new TaskCanceledException("Synthetic search timeout"); if (SearchGate != null) await SearchGate.Task; json = "{\"candidates\":[{\"title\":\"Scoped candidate\",\"year\":2026,\"provider_ids\":{\"tmdb\":\"42\"}}]}"; }
                 else if (path.EndsWith("/apply")) { if (TimeoutApply) throw new TaskCanceledException("Synthetic apply timeout"); if (ApplyGate != null) await ApplyGate.Task; ApplyWasCanceled = ct.IsCancellationRequested; json = "{\"content_id\":\"fixture-target\",\"updated\":true}"; }
                 else { if (body.GetProperty("dry_run").GetBoolean() && TimeoutPreview) throw new TaskCanceledException("Synthetic preview timeout"); if (body.GetProperty("dry_run").GetBoolean() && PreviewGate != null) await PreviewGate.Task; if (!body.GetProperty("dry_run").GetBoolean()) { SplitWasCanceled = false; if (CommitGate != null) await CommitGate.Task; SplitWasCanceled = ct.IsCancellationRequested; if (TimeoutCommit) throw new TaskCanceledException("Synthetic split response timeout"); } json = JsonSerializer.Serialize(new { dry_run = body.GetProperty("dry_run").GetBoolean(), files_moved = body.GetProperty("file_ids").GetArrayLength(), target_content_id = "fixture-target", target_created = true, reattribution = new { progress_moved = 1, history_moved = 1, history_ambiguous = 0, downloads = 0 } }); }

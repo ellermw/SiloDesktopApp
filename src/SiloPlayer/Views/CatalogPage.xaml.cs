@@ -650,7 +650,7 @@ public sealed partial class CatalogPage : Page,
             ErrorText.Visibility = Visibility.Collapsed;
             CatalogErrorPanel.Visibility = Visibility.Collapsed;
             _selectedIds.IntersectWith(items.Select(item => item.ContentId));
-            CountPanel.Visibility = exact ? Visibility.Visible : Visibility.Collapsed;
+            CountPanel.Visibility = exact && _source != "section" ? Visibility.Visible : Visibility.Collapsed;
             UpdateSectionCount();
             LoadingRing.IsActive = false; LoadingRing.Visibility = Visibility.Collapsed;
             CatalogLoadingRepeater.Visibility = Visibility.Collapsed;
@@ -923,7 +923,7 @@ public sealed partial class CatalogPage : Page,
             _totalItems = response.Total;
             SiloPlayer.Controls.MediaItemCardActions.BindText(CountText, "Text", element => element.Text = _totalItems.ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture));
             SiloPlayer.Controls.MediaItemCardActions.BindText(ResultNounText, "Text", element => element.Text = AppStrings.Uppercase(AppStrings.Get("web.catalog.page.resultNoun", new Dictionary<string, object?> { ["count"] = response.Total })));
-            CountPanel.Visibility = response.TotalExact ? Visibility.Visible : Visibility.Collapsed;
+            CountPanel.Visibility = response.TotalExact && _source != "section" ? Visibility.Visible : Visibility.Collapsed;
             EmptyText.Visibility = _items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             ItemsRepeater.Visibility = Visibility.Visible;
             CatalogLoadingRepeater.Visibility = Visibility.Collapsed;

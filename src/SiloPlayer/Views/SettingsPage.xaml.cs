@@ -180,8 +180,13 @@ public sealed partial class SettingsPage : Page
         ViewModel.WatchProviderCards.CollectionChanged += WatchProviderCards_CollectionChanged;
         ViewModel.PropertyChanged += (_, args) =>
         {
+            if (args.PropertyName == nameof(SettingsViewModel.SelectedScope)) _homeSectionAddOwner = null;
             if (args.PropertyName is nameof(SettingsViewModel.IsLoading) or nameof(SettingsViewModel.ErrorMessage) or nameof(SettingsViewModel.StatusMessage))
                 DispatcherQueue.TryEnqueue(SynchronizeSettingsStatusPresentation);
+            if (args.PropertyName is nameof(SettingsViewModel.DisplayRun) or nameof(SettingsViewModel.SelectedRunId))
+                RebuildRunSummaryCard();
+            if (args.PropertyName == nameof(SettingsViewModel.SelectedRunId))
+                RebuildImportRunCards();
             if (args.PropertyName is nameof(SettingsViewModel.CanStartImport) or nameof(SettingsViewModel.ImportCapability) or nameof(SettingsViewModel.EffectiveImportEmbyMode)
                 or nameof(SettingsViewModel.ImportStartErrorShown) or nameof(SettingsViewModel.EmbyServerUrlInvalid) or nameof(SettingsViewModel.CanEmbyConnectLogin))
                 DispatcherQueue.TryEnqueue(() => { if (IsLoaded) UpdateImportPanelVisibility(); });
@@ -366,7 +371,12 @@ public sealed partial class SettingsPage : Page
             group.Children[0].Visibility = isCompact ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void ClearSettingsSearch_Click(object sender, RoutedEventArgs e) => SettingsSearchBox.Text = "";
+    private void ClearSettingsSearch_Click(object sender, RoutedEventArgs e)
+    {
+        // Focus first: the button leaves once the field is empty (official #5983).
+        SettingsSearchBox.Focus(FocusState.Programmatic);
+        SettingsSearchBox.Text = "";
+    }
 
     private static void SetSettingsEnabled(DependencyObject parent, bool enabled)
     {
@@ -1246,6 +1256,7 @@ _webhookPlexAuthCts?.Cancel();
         ++_overlayLoadGeneration;
         _accountPassword.Deactivate();
         _showingSettingsOverview = true;
+        _homeSectionAddOwner = null;
         ActiveSettingsSection = null;
         SettingsSectionChanged?.Invoke("");
         SettingsHeaderSubtitle.Text = AppStrings.Get("web.settings.layout.subtitle");
@@ -1292,6 +1303,9 @@ _webhookPlexAuthCts?.Cancel();
         if (SettingsSearchBox is null || SettingsSearchStatus is null)
             return;
 
+        // Any text, spaces included, gets the clear button.
+        if (ClearSettingsSearchButton is not null)
+            ClearSettingsSearchButton.Visibility = SettingsSearchBox.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         var query = SettingsSearchBox.Text.Trim();
         var tokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (_showingSettingsOverview)
@@ -1405,6 +1419,7 @@ _webhookPlexAuthCts?.Cancel();
         HomeScreenPanel.Visibility = tag == "HomeScreen" ? Visibility.Visible : Visibility.Collapsed;
         CardOverlaysPanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
         TitlePagesPanel.Visibility = tag == "TitlePages" ? Visibility.Visible : Visibility.Collapsed;
+        if (tag != ActiveSettingsSection) _homeSectionAddOwner = null;
         ActiveSettingsSection = tag;
         if (tag != "WatchProviders") _watchProviderRead?.Cancel();
         if (tag is "Playback" or "Subtitles")
@@ -3393,45 +3408,57 @@ _webhookPlexAuthCts?.Cancel();
         "next_in_series" => L("web.home.rows.kinds.nextInSeries", "Next in Series"),
         "watchlist" => L("web.home.rows.kinds.watchlist", "Watchlist"),
         "favorites" => L("web.home.rows.kinds.favorites", "Favorites"),
-        "collection" => L("web.home.rows.kinds.collection", "Collection"),
+        "requested_by_you" => L("web.home.rows.kinds.requestedByYou", "Your requests"),
+        "recently_requested" => L("web.home.rows.kinds.recentlyRequested", "Recently requested"),
+        "collection" =>L("web.home.rows.kinds.collection", "Collection"),
         "collection_posters" => SiloPlayer.Core.Services.HomeRowText.T("web.home.rows.kinds.collectionPosters"),
         _ => type.Replace('_', ' '),
     };
 
+    private Func<bool>? _homeSectionAddOwner;
+
     private async void HomeSectionsAdd_Click(object sender, RoutedEventArgs e)
+        => await AddHomeSectionAsync();
+
+    private async Task AddHomeSectionAsync()
     {
-        if (!ViewModel.CanEditHomeSections) return;
+        if (!_layoutTransferActive || !IsLoaded || !ViewModel.CanEditHomeSections || XamlRoot is not { } root || _homeSectionAddOwner?.Invoke() == true) return;
         var api = App.Services.GetRequiredService<SettingsApi>(); var context = api.CaptureContext();
         var scope = ViewModel.SelectedScope;
-        RecipeCatalogResponse catalog;
+        var generation = _customizeHomeGeneration;
+        var section = ActiveSettingsSection;
+        Func<bool> ownsEditor = () => _layoutTransferActive && generation == _customizeHomeGeneration && section == ActiveSettingsSection
+            && IsLoaded && XamlRoot == root && api.IsCurrentContext(context) && ViewModel.SelectedScope == scope && ViewModel.CanEditHomeSections;
+        bool Current() => ReferenceEquals(_homeSectionAddOwner, ownsEditor) && ownsEditor();
+
+        _homeSectionAddOwner = ownsEditor;
         try
         {
-            catalog = await LoadAllowedRecipeCatalogAsync();
+            var catalog = await LoadAllowedRecipeCatalogAsync();
+            if (!Current()) return;
+            var selected = await RecipeGalleryDialog.ShowAsync(root, catalog, CurrentHomePageLabel(), Current);
+            if (selected is null || !Current()) return;
+
+            ViewModel.AddHomeSection(new SettingsSectionEntry
+            {
+                Id = Guid.NewGuid().ToString(),
+                SectionType = selected.SectionType,
+                Title = selected.Title,
+                Featured = selected.Featured,
+                ItemLimit = selected.ItemLimit,
+                Hidden = false,
+                IsCustom = true,
+                Customized = true,
+                Position = ViewModel.HomeSections.Count,
+                Config = selected.Config,
+            });
+            await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(null);
         }
         catch (Exception ex)
         {
-            App.Services.GetRequiredService<ToastService>().Error(ex, $"Could not load section recipes: {ex.DisplayMessage()}");
-            return;
+            if (Current()) App.Services.GetRequiredService<ToastService>().Error(ex, $"Could not add row: {ex.DisplayMessage()}");
         }
-
-        var selected = await RecipeGalleryDialog.ShowAsync(XamlRoot, catalog, CurrentHomePageLabel());
-        if (selected is null || !_layoutTransferActive || !api.IsCurrentContext(context) || ViewModel.SelectedScope != scope || !ViewModel.CanEditHomeSections)
-            return;
-
-        ViewModel.AddHomeSection(new SettingsSectionEntry
-        {
-            Id = Guid.NewGuid().ToString(),
-            SectionType = selected.SectionType,
-            Title = selected.Title,
-            Featured = selected.Featured,
-            ItemLimit = selected.ItemLimit,
-            Hidden = false,
-            IsCustom = true,
-            Customized = true,
-            Position = ViewModel.HomeSections.Count,
-            Config = selected.Config,
-        });
-        await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(null);
+        finally { if (ReferenceEquals(_homeSectionAddOwner, ownsEditor)) _homeSectionAddOwner = null; }
     }
 
     private void HomeSectionsAddCustom_Click(object sender, RoutedEventArgs e)
@@ -3877,12 +3904,7 @@ _webhookPlexAuthCts?.Cancel();
         };
         AutomationProperties.SetName(button,
             $"Open {CapitalizeSource(run.SourceType)} import from {FormatRelativeTime(run.CreatedAt)}, {run.Status}");
-        button.Click += (_, _) =>
-        {
-            ViewModel.SelectRunForDisplay(run);
-            RebuildRunSummaryCard();
-            RebuildImportRunCards(); // re-render to highlight active
-        };
+        button.Click += (_, _) => ViewModel.SelectRunForDisplay(run);
         return button;
     }
 
@@ -4217,8 +4239,8 @@ _webhookPlexAuthCts?.Cancel();
                 var run = DeserializeHistoryImportRun(element);
                 if (run != null) ViewModel.ApplyImportRunUpdate(run);
             }
-            RebuildRunSummaryCard();
-            RebuildImportRunCards();
+            // Snapshots contain active runs only, even if a run completed while disconnected.
+            _ = ViewModel.LoadImportRunsCommand.ExecuteAsync(null);
         });
     }
 
@@ -4229,8 +4251,6 @@ _webhookPlexAuthCts?.Cancel();
         {
             var run = DeserializeHistoryImportRun(data);
             if (run != null) ViewModel.ApplyImportRunUpdate(run);
-            RebuildRunSummaryCard();
-            RebuildImportRunCards();
         });
     }
 

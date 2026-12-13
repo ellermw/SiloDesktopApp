@@ -92,6 +92,35 @@ public sealed partial class AdminHomeSectionsPresentationTests
         Assert.Equal("1 collection: Marvel 1 collection no longer available", Text(Row("collection_posters", """{"collections":[{"library_collection_id":"a"},{"library_collection_id":"gone"}]}"""), lookup: Lookup));
     }
 
+    [Theory]
+    [InlineData("requested_by_you", "keep", "Your requests", "Each viewer's requests, now in the library")]
+    [InlineData("recently_requested", "new", "Recently requested", "Everyone's requests, now in the library")]
+    public void RequestRowsAreNamedGroupedAndDescribedAsOnTheWeb(string type, string group, string name, string description)
+    {
+        Assert.Equal(group, AdminHomeSectionsKinds.Group(type));
+        Assert.Equal(name, AdminHomeSectionsKinds.Label(type)); Assert.Equal(name, AdminHomeSectionsKinds.Name(type));
+        Assert.Equal(description + ".", AdminHomeSectionsKinds.Sentence(type));
+        Assert.Equal(description, Text(Row(type))); Assert.Equal(description, Text(Row(type, scope: "library"), home: false));
+        Assert.DoesNotContain(type, AdminHomeSectionsKinds.NotOfferedForNewRows);
+        Assert.Null(AdminHomeSectionsKinds.Family(type));
+    }
+
+    [Fact]
+    public void RequestRowsFollowTheirGroupNeighboursInThePicker()
+    {
+        var catalog = new AdminHomeSectionCatalog
+        {
+            Categories = [new() { Category = "x", Recipes = [
+                new() { Type = "recently_requested", Presets = [new() { Key = "p" }] }, new() { Type = "requested_by_you", Presets = [new() { Key = "p" }] },
+                new() { Type = "trending_on_server", Presets = [new() { Key = "p" }] }, new() { Type = "returning_shows", Presets = [new() { Key = "p" }] },
+                new() { Type = "favorites", Presets = [new() { Key = "p" }] } ] }]
+        };
+        var groups = AdminHomeSectionsKinds.PickerGroups(catalog);
+        Assert.Equal(new[] { "keep", "new", "popular" }, groups.Select(entry => entry.Group));
+        Assert.Equal(new[] { "favorites", "requested_by_you" }, groups[0].Cards.Select(card => card.Type));
+        Assert.Equal(new[] { "returning_shows", "recently_requested" }, groups[1].Cards.Select(card => card.Type));
+    }
+
     [Fact]
     public void KindsGroupLabelAndOrderLikeThePicker()
     {

@@ -55,6 +55,7 @@ internal static class ProfilesMetadataNativeFixture
         var previous = slot.GetValue(null); slot.SetValue(null, services);
         try
         {
+            await LoadFailure(wire, services); // first: it needs a picker that has never loaded
             await Limits(parent, wire, services);
             await HouseholdStreams(parent, wire);
             await ProfileEditor(parent, wire, services.GetRequiredService<AuthApi>(), primary: true, first: false);
@@ -69,6 +70,58 @@ internal static class ProfilesMetadataNativeFixture
             Program.Log("PASS profiles/metadata native: all assigned controls, bodies and delayed read ownership checks.");
         }
         finally { wire.HintsGate?.TrySetResult(); slot.SetValue(null, previous); }
+    }
+
+    // Official #5980: a profile list that never loaded is not an account with no profiles.
+    private static async Task LoadFailure(Wire wire, IServiceProvider services)
+    {
+        var vm = services.GetRequiredService<ProfileSelectViewModel>();
+        var frame = new Frame();
+        var window = new Window { Content = frame };
+        try
+        {
+            window.AppWindow.Move(new(-20000, -20000)); window.AppWindow.ResizeClient(new(1440, 900)); window.AppWindow.Show(false);
+            wire.FailProfiles = true;
+            Check(frame.Navigate(typeof(ProfileSelectPage)), "Picker did not navigate.");
+            var page = (ProfileSelectPage)frame.Content;
+            FrameworkElement Named(string name) => (FrameworkElement)page.FindName(name);
+            bool Shown(string name) => Named(name).Visibility == Visibility.Visible;
+            var retry = (Button)Named("RetryProfilesButton");
+            await Until(() => Shown("LoadFailedState"));
+            // Localized text is applied once the page is loaded.
+            await Until(() => page.IsLoaded && ((TextBlock)Named("LoadFailedDescription")).Text.Length > 0);
+            Check(!Shown("EmptyProfilesState") && !Shown("ExistingProfilesState") && !Shown("LoadingState"),
+                "A failed first read must show only the retry state, never the first-profile form.");
+            Check(((TextBlock)Named("LoadFailedTitle")).Text == "Couldn't load your profiles."
+                && ((TextBlock)Named("LoadFailedDescription")).Text == "Something went wrong while loading it. Try again in a moment."
+                && retry.IsEnabled && Equals(retry.Content, "Try again") && Equals(((Button)Named("LoadFailedSignOutButton")).Content, "Sign out"),
+                $"Retry state wording differs from the web: '{((TextBlock)Named("LoadFailedTitle")).Text}' / '{((TextBlock)Named("LoadFailedDescription")).Text}' / '{retry.Content}' (enabled {retry.IsEnabled}) / '{((Button)Named("LoadFailedSignOutButton")).Content}'.");
+            await Task.Delay(120);
+            await MediaParityNativeFixture.CaptureAsync(page, "profiles-load-failed-1440.png");
+            window.AppWindow.ResizeClient(new(480, 800)); await Task.Delay(200);
+            await MediaParityNativeFixture.CaptureAsync(page, "profiles-load-failed-narrow.png");
+
+            wire.FailProfiles = false;
+            wire.ProfilesGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Click(retry);
+            await Until(() => !retry.IsEnabled);
+            Check(Shown("LoadFailedState") && !Shown("LoadingState"), "Try again replaced the error screen with the skeleton.");
+            wire.ProfilesGate.TrySetResult();
+            await Until(() => Shown("ExistingProfilesState"));
+            Check(!Shown("LoadFailedState") && !Shown("EmptyProfilesState") && vm.Profiles.Count == 1, "A successful retry did not show the picker.");
+
+            wire.ProfilesGate = null; wire.FailProfiles = true;
+            await vm.LoadProfilesCommand.ExecuteAsync(null);
+            await Until(() => !Shown("LoadingState"));
+            Check(Shown("ExistingProfilesState") && !Shown("LoadFailedState") && !Shown("EmptyProfilesState") && vm.Profiles.Count == 1,
+                "A failed refresh after a successful read lost the list.");
+        }
+        finally
+        {
+            wire.FailProfiles = false; wire.ProfilesGate?.TrySetResult(); wire.ProfilesGate = null;
+            vm.CancelProfileLoad(); vm.ErrorMessage = null; frame.Content = null; await Task.Delay(80); window.Close();
+        }
+        Program.Log("PASS native picker: failed first read, held Try again, recovery and failed refresh.");
     }
 
     private static async Task HouseholdStreams(StackPanel parent, Wire wire)
@@ -162,8 +215,6 @@ internal static class ProfilesMetadataNativeFixture
         var profile = first ? null : new Profile { Id = "primary", Name = "Before", IsPrimary = primary, LibraryRestrictionsEnabled = true, AllowedLibraryIds = [7] };
         var form = typeof(ProfileEditorDialog).GetConstructors(Private).Single().Invoke([parent.XamlRoot, profile,
             new[] { new Library { Id = 7, Name = "Movies", Type = "movie" } }, false, api, false, false, first]);
-        // Avoid remote avatar preview requests; these checks own only access and form submission.
-        foreach (var image in Descendants(Field<Grid>(form, "_avatarPresetGrid")).OfType<Image>()) image.Source = null;
         var dialog = Field<ContentDialog>(form, "_dialog"); var showing = dialog.ShowAsync();
         try
         {
@@ -352,7 +403,7 @@ internal static class ProfilesMetadataNativeFixture
         internal int HouseholdReads, PosterReads;
         internal bool HouseholdFixture, HouseholdPaused;
         internal TaskCompletionSource? HouseholdGate;
-        internal TaskCompletionSource? HintsGate;
+        internal TaskCompletionSource? HintsGate, ProfilesGate;
         internal JsonElement ProfileBody, MetadataBody, SearchBody;
         internal List<string> MetadataOrder = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -378,6 +429,7 @@ internal static class ProfilesMetadataNativeFixture
                         poster_url = "https://profiles-metadata.fixture.invalid/fixture-stream-poster.png", play_method = "direct", is_paused = HouseholdPaused } } })
                     : Json(new { items = Array.Empty<object>() });
             }
+            if (path == "/api/v2/profiles" && request.Method == HttpMethod.Get && ProfilesGate is { } gate) await gate.Task.WaitAsync(ct);
             if (path == "/api/v2/profiles" && FailProfiles || path.EndsWith("/libraries") && FailLibraries)
                 return Json(new { detail = "Fixture profile form read failed" }, HttpStatusCode.BadRequest);
             if (path == "/api/v2/admin/catalog/capabilities" && DenyAdminCapabilities)

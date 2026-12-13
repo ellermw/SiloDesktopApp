@@ -2221,6 +2221,19 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string? _selectedRunId;
 
     public ObservableCollection<HistoryImportRun> ImportRuns { get; } = [];
+    private readonly Dictionary<string, HistoryImportRun> _unconfirmedImportEvents = [];
+    private sealed class ImportRunCheck
+    {
+        public bool Pending;
+        public int Failures;
+    }
+
+    private readonly Dictionary<string, ImportRunCheck> _importRunChecks = [];
+    // Retry-After belongs to the run, even after a check exhausts its automatic retries.
+    private readonly System.Diagnostics.Stopwatch _importRunClock = System.Diagnostics.Stopwatch.StartNew();
+    private readonly Dictionary<string, double> _importRunRetryAtMs = [];
+    private ApiRequestContext? _importRunAuthority;
+    private bool _reloadImportRuns;
 
     [ObservableProperty] private bool _isImporting;
     [ObservableProperty] private bool _isLoadingImportRuns;
@@ -2472,10 +2485,9 @@ public partial class SettingsViewModel : ObservableObject
             });
 
             if (!_historyImportApi.IsCurrentContext(context)) return;
-            // Display the new run immediately and put it at the top of the history list.
+            // Display the new run immediately, reusing its row if an event arrived first.
             SelectedRunId = run.Id;
-            DisplayRun = run;
-            ImportRuns.Insert(0, run);
+            StoreImportRun(ConfirmImportRun(run));
 
             // The run took the credentials: clear them, but not what was typed since (a failed start keeps them for correction).
             if (EmbyDirectPassword == submitted.Direct) EmbyDirectPassword = "";
@@ -2497,6 +2509,8 @@ public partial class SettingsViewModel : ObservableObject
         finally
         {
             IsImporting = false;
+            foreach (var id in _unconfirmedImportEvents.Keys.Where(id => !_importRunChecks.ContainsKey(id)).ToArray())
+                _unconfirmedImportEvents.Remove(id);
         }
     }
 
@@ -2514,11 +2528,19 @@ public partial class SettingsViewModel : ObservableObject
     public async Task LoadImportTabAsync()
     {
         if (IsLoadingImportSources) return;
-        var context = _historyImportApi.CaptureContext();
+        var (context, authority) = _historyImportApi.CaptureRunContext();
         if (_importContext != context)
         {
-            _importContext = context;
-            ImportProfiles.Clear(); ImportRuns.Clear(); DisplayRun = null; SelectedRunId = null;
+            if (_importRunAuthority != authority)
+            {
+                _importRunAuthority = authority;
+                _unconfirmedImportEvents.Clear();
+                _importRunChecks.Clear();
+                _importRunRetryAtMs.Clear();
+                ImportRuns.Clear(); DisplayRun = null; SelectedRunId = null;
+            }
+            UpdateImportRunContext(context);
+            ImportProfiles.Clear();
             ImportProfileId = _authService.SelectedProfileId ?? "";
             SelectedEmbySavedSource = null; SelectedPlexSavedSource = null;
             EmbyConnectSessionId = null; EmbyConnectServers.Clear();
@@ -2583,21 +2605,58 @@ public partial class SettingsViewModel : ObservableObject
         }
     }
 
+    private ApiRequestContext? CurrentImportRunContext()
+    {
+        var (context, authority) = _historyImportApi.CaptureRunContext();
+        if (_importRunAuthority != authority) return null;
+        UpdateImportRunContext(context);
+        return context;
+    }
+
+    private void UpdateImportRunContext(ApiRequestContext context)
+    {
+        if (_importContext == context) return;
+        _importContext = context;
+        // Transport catch-up retires reads, not their owner's retry deadlines or attempt counts.
+        foreach (var (id, check) in _importRunChecks) _ = CheckImportRunAsync(context, id, check);
+    }
+
     [RelayCommand]
     private async Task LoadImportRunsAsync()
     {
-        if (IsLoadingImportRuns) return;
-        var context = _historyImportApi.CaptureContext();
+        if (CurrentImportRunContext() is not { } context) return;
+        if (IsLoadingImportRuns)
+        {
+            // A reconnect may arrive while a pre-disconnect list is still in flight.
+            _reloadImportRuns = true;
+            return;
+        }
         IsLoadingImportRuns = true;
         try
         {
-            var runs = await _historyImportApi.GetImportRunsAsync();
-            if (!_historyImportApi.IsCurrentContext(context)) return;
+            var atRequestStart = ImportRuns.ToDictionary(run => run.Id);
+            if (DisplayRun is { } previousDisplay) atRequestStart.TryAdd(previousDisplay.Id, previousDisplay);
+            var runs = await _historyImportApi.GetImportRunsAsync(context);
+            if (_importContext != context || !_historyImportApi.IsCurrentContext(context)) return;
+            var current = ImportRuns.ToDictionary(run => run.Id);
+            var displayed = DisplayRun;
+            if (displayed is not null) current.TryAdd(displayed.Id, displayed);
+            // A response can predate a start or an event, or page past the selected row.
+            var merged = current.Values.Where(run => run.Id == SelectedRunId || _importRunChecks.ContainsKey(run.Id) ||
+                !ReferenceEquals(run, atRequestStart.GetValueOrDefault(run.Id))).ToDictionary(run => run.Id);
+            foreach (var run in runs)
+            {
+                var latest = HistoryImportRun.Latest(current.GetValueOrDefault(run.Id), ConfirmImportRun(run),
+                    atRequestStart.GetValueOrDefault(run.Id));
+                merged[run.Id] = latest;
+                if (NeedsImportRunCheck(latest, run)) ScheduleImportRunCheck(context, run.Id);
+            }
+            if (SelectedRunId is { } selected && atRequestStart.TryGetValue(selected, out var previous) &&
+                !previous.IsTerminal && runs.All(run => run.Id != selected))
+                ScheduleImportRunCheck(context, selected);
             ImportRuns.Clear();
-            foreach (var run in runs.OrderByDescending(r => r.CreatedAt))
-                ImportRuns.Add(run);
-            // Default display run = most recent if nothing selected.
-            if (DisplayRun == null) DisplayRun = ImportRuns.FirstOrDefault();
+            foreach (var run in merged.Values.OrderByDescending(CreatedTime)) ImportRuns.Add(run);
+            DisplayRun = SelectedRunId is { } id ? merged.GetValueOrDefault(id) : ImportRuns.FirstOrDefault();
         }
         catch (Exception ex)
         {
@@ -2606,6 +2665,11 @@ public partial class SettingsViewModel : ObservableObject
         finally
         {
             IsLoadingImportRuns = false;
+            if (_reloadImportRuns)
+            {
+                _reloadImportRuns = false;
+                _ = LoadImportRunsAsync();
+            }
         }
     }
 
@@ -2614,20 +2678,145 @@ public partial class SettingsViewModel : ObservableObject
     /// it matches. Called from the EventChannelClient event handler in the page.</summary>
     public void ApplyImportRunUpdate(HistoryImportRun run)
     {
-        if (_importContext == null || !_historyImportApi.IsCurrentContext(_importContext.Value) ||
+        if (CurrentImportRunContext() is not { } context ||
+            string.IsNullOrEmpty(run.Id) || string.IsNullOrEmpty(run.ProfileId) || run.UserId <= 0 ||
+            run.UserId.ToString(System.Globalization.CultureInfo.InvariantCulture) != _authService.CurrentUser?.Id ||
             (!CanImportForOthers && run.ProfileId != _authService.SelectedProfileId)) return;
-        // Update or insert in recent runs list.
-        var existingIdx = -1;
-        for (int i = 0; i < ImportRuns.Count; i++)
+
+        var current = FindImportRun(run.Id);
+        if (current is null)
         {
-            if (ImportRuns[i].Id == run.Id) { existingIdx = i; break; }
+            // Admin snapshots span accounts. Only a personal GET or POST can establish a row.
+            var previous = _unconfirmedImportEvents.GetValueOrDefault(run.Id);
+            if (previous != null && !SameOwner(previous, run)) return;
+            _unconfirmedImportEvents[run.Id] = HistoryImportRun.Latest(previous, run);
+            ScheduleImportRunCheck(context, run.Id);
+            return;
         }
-        if (existingIdx >= 0) ImportRuns[existingIdx] = run;
-        else ImportRuns.Insert(0, run);
+        if (!SameOwner(current, run)) return;
+        run.Cancelable = current.Cancelable == true && !run.IsTerminal;
+        var latest = StoreImportRun(run);
+        if (NeedsImportRunCheck(latest, run)) ScheduleImportRunCheck(context, run.Id);
+    }
+
+    private static bool NeedsImportRunCheck(HistoryImportRun latest, HistoryImportRun incoming) =>
+        !latest.IsTerminal && (latest.Status, incoming.Status) is ("running", "queued") or ("queued", "running");
+
+    private static bool SameOwner(HistoryImportRun a, HistoryImportRun b) => a.UserId == b.UserId && a.ProfileId == b.ProfileId;
+
+    private HistoryImportRun ConfirmImportRun(HistoryImportRun run)
+    {
+        if (!_unconfirmedImportEvents.Remove(run.Id, out var early) || !SameOwner(run, early)) return run;
+        early.Cancelable = run.Cancelable == true && !early.IsTerminal;
+        return HistoryImportRun.Latest(run, early);
+    }
+
+    private void ScheduleImportRunCheck(ApiRequestContext context, string id)
+    {
+        if (_importRunChecks.TryGetValue(id, out var check))
+        {
+            check.Pending = true;
+            return;
+        }
+        check = new ImportRunCheck();
+        _importRunChecks.Add(id, check);
+        _ = CheckImportRunAsync(context, id, check);
+    }
+
+    private async Task CheckImportRunAsync(ApiRequestContext context, string id, ImportRunCheck check)
+    {
+        bool OwnsCheck() => ReferenceEquals(_importRunChecks.GetValueOrDefault(id), check);
+
+        try
+        {
+            // Collapse a burst into one personal read. An event during the read gets a trailing check.
+            do
+            {
+                // A retired request can extend the cooldown while its replacement is waiting.
+                var nowMs = _importRunClock.Elapsed.TotalMilliseconds;
+                var deadlineMs = Math.Max(nowMs + (250 << check.Failures), _importRunRetryAtMs.GetValueOrDefault(id));
+                var remainingMs = deadlineMs - nowMs;
+                do
+                {
+                    await Task.Delay((int)Math.Min(int.MaxValue, Math.Ceiling(remainingMs)));
+                    if (!OwnsCheck() || CurrentImportRunContext() != context) return;
+                    deadlineMs = Math.Max(deadlineMs, _importRunRetryAtMs.GetValueOrDefault(id));
+                    remainingMs = deadlineMs - _importRunClock.Elapsed.TotalMilliseconds;
+                } while (remainingMs > 0);
+                _importRunRetryAtMs.Remove(id);
+                var before = FindImportRun(id);
+                if (before?.IsTerminal == true) return;
+                check.Pending = false;
+                HistoryImportRun run;
+                try
+                {
+                    run = await _historyImportApi.GetImportRunAsync(context, id);
+                }
+                catch (Exception ex)
+                {
+                    if (!OwnsCheck() || CurrentImportRunContext() is not { } activeContext) return;
+                    if (ex is ApiException { StatusCode: 429 or 503, RetryAfterSeconds: double seconds } &&
+                        seconds > 0 && double.IsFinite(seconds))
+                    {
+                        var now = _importRunClock.Elapsed.TotalMilliseconds;
+                        foreach (var (key, deadline) in _importRunRetryAtMs)
+                            if (deadline <= now) _importRunRetryAtMs.Remove(key);
+                        _importRunRetryAtMs[id] = Math.Max(_importRunRetryAtMs.GetValueOrDefault(id), now + seconds * 1000);
+                    }
+                    if (activeContext != context) return;
+                    // Keep buffered events private through two retries. A new event always gets its trailing read.
+                    if (!check.Pending && (check.Failures >= 2 ||
+                        ex is ApiException { StatusCode: >= 400 and < 500 and not (408 or 429) })) return;
+                    check.Failures = Math.Min(check.Failures + 1, 2);
+                    check.Pending = true;
+                    continue;
+                }
+                if (!OwnsCheck() || CurrentImportRunContext() != context || run.Id != id) return;
+                check.Failures = 0;
+                var current = FindImportRun(id);
+                if (current?.IsTerminal == true) return;
+                var owner = current ?? _unconfirmedImportEvents.GetValueOrDefault(id);
+                if (owner == null || !SameOwner(owner, run)) return;
+                var latest = StoreImportRun(ConfirmImportRun(run), before);
+                if (latest.IsTerminal) return;
+                if (NeedsImportRunCheck(latest, run)) check.Pending = true;
+            } while (check.Pending);
+        }
+        catch (Exception) { /* Best effort: an unconfirmed event is not proof of access. */ }
+        finally
+        {
+            // Catch-up may precede the UI snapshot. Leave the check and its buffered event
+            // with the replacement task if the same authority has a newer transport.
+            if (OwnsCheck() && (CurrentImportRunContext() is not { } active || active == context))
+            {
+                _importRunChecks.Remove(id);
+                if (!IsImporting) _unconfirmedImportEvents.Remove(id);
+            }
+        }
+    }
+
+    private HistoryImportRun? FindImportRun(string id) => ImportRuns.FirstOrDefault(run => run.Id == id)
+        ?? (DisplayRun?.Id == id ? DisplayRun : null);
+
+    private static DateTimeOffset CreatedTime(HistoryImportRun run) =>
+        DateTimeOffset.TryParse(run.CreatedAt, out var time) ? time : DateTimeOffset.MinValue;
+
+    private HistoryImportRun StoreImportRun(HistoryImportRun incoming, HistoryImportRun? atRequestStart = null)
+    {
+        var current = FindImportRun(incoming.Id);
+        var existingIdx = current == null ? -1 : ImportRuns.IndexOf(current);
+        var latest = HistoryImportRun.Latest(current, incoming, atRequestStart);
+        if (existingIdx < 0)
+        {
+            var created = CreatedTime(latest);
+            ImportRuns.Insert(ImportRuns.TakeWhile(row => CreatedTime(row) > created).Count(), latest);
+        }
+        else if (!ReferenceEquals(current, latest)) ImportRuns[existingIdx] = latest;
 
         // Update display run when it's the one being tracked.
-        if (SelectedRunId == run.Id) DisplayRun = run;
+        if (SelectedRunId == latest.Id) DisplayRun = latest;
         else if (SelectedRunId == null && ImportRuns.Count > 0) DisplayRun = ImportRuns[0];
+        return latest;
     }
 
     /// <summary>Manually pick a historical run from the list to show in the summary card.</summary>

@@ -188,7 +188,7 @@ internal sealed class AdminInsightsPeopleTab : AdminInsightsTabBase<AdminInsight
     private FrameworkElement TableWithMore(AdminInsightsPeoplePages pages, AdminInsightsFilterState filters)
     {
         var stack = new StackPanel { Spacing = 16 };
-        stack.Children.Add(Table(P.Rows(pages, filters, DateTimeOffset.UtcNow)));
+        stack.Children.Add(Table(P.Rows(pages, filters, DateTimeOffset.UtcNow, SiloPlayer.Helpers.DateTimeDisplay.FormatInsightsTimestamp)));
         if (pages.HasMore && !IsPlaceholder) stack.Children.Add(MoreButton(pages));
         return stack;
     }

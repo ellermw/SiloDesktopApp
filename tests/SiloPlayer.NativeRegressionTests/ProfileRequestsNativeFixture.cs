@@ -247,7 +247,6 @@ internal static class ProfileRequestsNativeFixture
         permission.IsOn = false; permission.IsOn = true; kids.IsOn = true;
         Check(permission.IsOn, "Kids preset preserves explicitly touched permission");
         permission.IsOn = false; Field<ToggleSwitch>("_restrictLibrariesToggle").IsOn = false;
-        foreach (var image in Descendants(Field<Grid>("_avatarPresetGrid")).OfType<Image>()) image.Source = null;
         var dialog = Field<ContentDialog>("_dialog"); wire.LastProfileBody = null; var showing = dialog.ShowAsync();
         try
         {

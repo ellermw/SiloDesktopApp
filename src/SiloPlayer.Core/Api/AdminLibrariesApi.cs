@@ -388,6 +388,8 @@ public sealed record AdminLibraryWrite
     public bool RealtimeMonitoring { get; init; } = true;
     /// <summary>Sent only when it changes (servers without seek previews reject the member).</summary>
     public bool? TrickplayEnabled { get; init; }
+    /// <summary>Sent only when it changes, and only where the server has seek-preview sidecars.</summary>
+    public bool? TrickplayGenerate { get; init; }
     public bool? BoxSetsEnabled { get; init; }
     public int? BoxSetMinMovies { get; init; }
     public bool? BoxSetsInSearch { get; init; }
@@ -428,6 +430,7 @@ public sealed record AdminLibraryWrite
     private void AddOptional(Dictionary<string, object?> body)
     {
         if (TrickplayEnabled is { } trickplay) body["trickplay_enabled"] = trickplay;
+        if (TrickplayGenerate is { } generate) body["trickplay_generate"] = generate;
         if (BoxSetsEnabled is { } boxSets) body["box_sets_enabled"] = boxSets;
         if (BoxSetMinMovies is { } minimum) body["box_set_min_movies"] = minimum;
         if (BoxSetsInSearch is { } inSearch) body["box_sets_in_search"] = inSearch;

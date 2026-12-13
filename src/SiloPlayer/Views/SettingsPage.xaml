@@ -8,6 +8,7 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:converters="using:SiloPlayer.Converters"
     xmlns:controls="using:SiloPlayer.Controls"
+    xmlns:helpers="using:SiloPlayer.Helpers"
     mc:Ignorable="d"
     FontFamily="{StaticResource ThemeFontFamily}"
     Background="{StaticResource AppBackgroundBrush}">
@@ -111,13 +112,14 @@
                     <Grid>
                     <TextBox x:Name="SettingsSearchBox" PlaceholderText="Search settings" loc:Localized.Placeholder="web.settings.search.placeholder"
                              Height="44" Padding="36,8,40,8" CornerRadius="12" TextChanged="SettingsSearchBox_TextChanged"
+                             helpers:OwnClearButton.ReplacesBuiltIn="True"
                              AutomationProperties.Name="Search settings" loc:Localized.Name="web.settings.search.placeholder">
                         <TextBox.HeaderTemplate>
                             <DataTemplate />
                         </TextBox.HeaderTemplate>
                     </TextBox>
                         <FontIcon Glyph="&#xE721;" FontSize="16" HorizontalAlignment="Left" Margin="12,0,0,0" IsHitTestVisible="False" />
-                        <Button Content="&#xE711;" FontFamily="Segoe Fluent Icons" Width="32" Height="32" HorizontalAlignment="Right" Margin="0,0,6,0" Style="{StaticResource GhostButtonStyle}" Click="ClearSettingsSearch_Click" AutomationProperties.Name="Clear search" loc:Localized.Name="web.settings.search.clear" />
+                        <Button x:Name="ClearSettingsSearchButton" Visibility="Collapsed" Content="&#xE711;" FontFamily="Segoe Fluent Icons" FontSize="12" Width="32" Height="32" MinHeight="32" Padding="0" HorizontalAlignment="Right" Margin="0,0,6,0" Style="{StaticResource GhostButtonStyle}" Click="ClearSettingsSearch_Click" AutomationProperties.Name="Clear search" loc:Localized.Name="web.settings.search.clear" />
                     </Grid>
                     <TextBlock x:Name="SettingsSearchStatus" Text="Press Ctrl+K to search"
                                FontSize="12" Foreground="{StaticResource TertiaryTextBrush}"
@@ -2158,6 +2160,8 @@
                             <TextBlock Text="Select a past run to view its details above." loc:Localized.Text="web.settings.historyImport.history.description"
                                        FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" />
                         </StackPanel>
+                        <Button Content="Refresh status" loc:Localized.Content="web.settings.historyImport.refreshStatus"
+                                Command="{x:Bind ViewModel.LoadImportRunsCommand}" Style="{StaticResource SecondaryButtonStyle}" />
                         <ProgressRing
                             IsActive="{x:Bind ViewModel.IsLoadingImportRuns, Mode=OneWay}"
                             Visibility="{x:Bind ViewModel.IsLoadingImportRuns, Mode=OneWay, Converter={StaticResource BoolToVis}}"

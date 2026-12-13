@@ -1,4 +1,6 @@
 using System.Text.Json.Nodes;
+using CommunityToolkit.Mvvm.Messaging;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -13,6 +15,7 @@ namespace SiloPlayer.Views.Admin;
 public sealed partial class AdminRequestsPage
 {
     private RequestForm? _generalDraft;
+    private bool _confirmedRequestsEnabled;
     private AdminRequestDocument? _routing;
     private AdminRequestRoutes? _routes;
     private IReadOnlyList<AdminRequestDocument> _servers = [];
@@ -31,7 +34,11 @@ public sealed partial class AdminRequestsPage
         {
             var general = await _api.GetSettingsAsync(owner);
             if (!Current(owner) || generation != _generation) return;
-            _generalDraft = new(general.Value); var form = _generalDraft;
+            var settings = general.Value;
+            var enabled = J.Flag(settings, "requests_enabled");
+            if (_generalDraft != null && enabled != _confirmedRequestsEnabled) RefreshRequestRows();
+            _confirmedRequestsEnabled = enabled;
+            _generalDraft = new(settings); var form = _generalDraft;
             form.Panel.Children.Add(U.Text(S("web.admin.settings.requests.general.label"), 20));
             form.Flag("requests_enabled", S("web.admin.settings.requests.general.allowRequests"), "AdminRequestsEnabled", S("web.admin.settings.requests.general.allowRequestsDescription"));
             var approval = Select("AdminRequestsApproval", [("true", S("web.admin.settings.requests.general.approvalAuto")), ("false", S("web.admin.settings.requests.general.approvalAdmin"))], J.Flag(form.Data, "global_auto_approval_enabled") ? "true" : "false");
@@ -54,12 +61,22 @@ public sealed partial class AdminRequestsPage
                 try
                 {
                     var draft = form.Read();
-                    await _api.SaveDocumentAsync(action, general, draft); action.ThrowIfRetired();
+                    var saved = await _api.SaveDocumentAsync(action, general, draft); action.ThrowIfRetired();
+                    _confirmedRequestsEnabled = J.Flag(saved.Value, "requests_enabled");
+                    RefreshRequestRows();
                     if (!Current(owner)) return; _dirty = false; Notice(""); await ReloadAsync();
                 }
                 catch (Exception error)
                 {
-                    if (Current(owner)) { Notice(AdminRequestRules.Error(error, true)); if (error is ApiException { StatusCode: 422 } validation) MarkValidationErrors(form.Panel, validation); locked = error is not ArgumentException && error is not ApiException { StatusCode: 422 }; }
+                    if (Current(owner))
+                    {
+                        Notice(AdminRequestRules.Error(error, true));
+                        if (error is ApiException { StatusCode: 422 } validation) MarkValidationErrors(form.Panel, validation);
+                        locked = error is not ArgumentException && error is not ApiException { StatusCode: 422 };
+                        // The PUT may have committed. Refresh readers without replaying it or treating the draft as confirmed.
+                        if (locked && action.IsCurrent && error is not ApiException { StatusCode: >= 400 and < 500 and not 408 })
+                            RefreshRequestRows();
+                    }
                 }
                 finally { saving = false; if (Current(owner)) { _busy = false; editor.IsEnabled = true; } }
             }, true);
@@ -91,6 +108,13 @@ public sealed partial class AdminRequestsPage
         }
         catch (Exception error) { if (Current(owner) && generation == _generation) { _settingsRouting.Children.Add(U.Text(AdminRequestRules.Error(error), 13)); _settingsRouting.Children.Add(Button("Try again", "AdminRequestsRoutingRetry", RefreshConfigurationAsync)); } }
         try { var users = await _api.ListUsersAsync(owner); if (Current(owner) && generation == _generation) _users = users; } catch (Exception) { }
+    }
+    // The Add row gallery offers the request rows only while requests are on, and Home's request rows empty or fill with the setting.
+    private static void RefreshRequestRows()
+    {
+        App.Services.GetService<SettingsApi>()?.InvalidateRecipeCatalog();
+        if (App.Services.GetService<HomeApi>() is { } home)
+            WeakReferenceMessenger.Default.Send(new SiloPlayer.Messaging.HomePreferenceChanged(home.CaptureContext(), ReloadLayout: true));
     }
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     {

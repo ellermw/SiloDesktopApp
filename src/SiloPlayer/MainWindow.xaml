@@ -141,9 +141,14 @@
                         </Grid>
                     </Button>
                     <Grid>
-                        <TextBox x:Name="SettingsSidebarSearch" PlaceholderText="Search settings" loc:Localized.Placeholder="web.settings.search.placeholder" TextChanged="SettingsSidebarSearch_TextChanged" AutomationProperties.Name="Search settings" loc:Localized.Name="web.settings.search.placeholder" Height="44" CornerRadius="12" Padding="36,8,12,8"/>
+                        <TextBox x:Name="SettingsSidebarSearch" PlaceholderText="Search settings" loc:Localized.Placeholder="web.settings.search.placeholder" TextChanged="SettingsSidebarSearch_TextChanged" AutomationProperties.Name="Search settings" loc:Localized.Name="web.settings.search.placeholder" Height="44" CornerRadius="12" Padding="36,8,12,8"
+                                 helpers:OwnClearButton.ReplacesBuiltIn="True" />
                         <FontIcon Glyph="&#xE721;" FontSize="16" Foreground="{StaticResource SecondaryTextBrush}"
                                   HorizontalAlignment="Left" Margin="12,0,0,0" IsHitTestVisible="False" />
+                        <Button x:Name="ClearSettingsSidebarSearchButton" Visibility="Collapsed" Content="&#xE711;" FontFamily="Segoe Fluent Icons" FontSize="12"
+                                Width="32" Height="32" MinWidth="32" MinHeight="32" Padding="0" HorizontalAlignment="Right" Margin="0,0,6,0"
+                                Style="{StaticResource GhostButtonStyle}" Click="ClearSettingsSidebarSearch_Click"
+                                AutomationProperties.Name="Clear search" loc:Localized.Name="web.settings.search.clear" />
                     </Grid>
                 </StackPanel>
                 </StackPanel>
@@ -637,20 +642,29 @@
                                 CornerRadius="12"
                                 Click="MobileProfile_Click"
                                 AutomationProperties.Name="Playback settings">
-                                <Border
-                                    Width="36"
-                                    Height="36"
-                                    CornerRadius="12"
-                                    Background="{StaticResource AccentBrush}">
-                                    <TextBlock
-                                        x:Name="MobileProfileInitialText"
-                                        Text="?"
-                                        FontSize="12"
-                                        FontWeight="Bold"
-                                        Foreground="{StaticResource AccentForegroundBrush}"
-                                        HorizontalAlignment="Center"
-                                        VerticalAlignment="Center" />
-                                </Border>
+                                <Grid Width="36" Height="36">
+                                    <Border
+                                        CornerRadius="18"
+                                        Background="{StaticResource AccentBrush}">
+                                        <TextBlock
+                                            x:Name="MobileProfileInitialText"
+                                            Text="?"
+                                            FontSize="12"
+                                            FontWeight="Bold"
+                                            Foreground="{StaticResource AccentForegroundBrush}"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center" />
+                                    </Border>
+                                    <Ellipse
+                                        x:Name="MobileProfileAvatarImage"
+                                        Visibility="Collapsed">
+                                        <Ellipse.Fill>
+                                            <ImageBrush
+                                                x:Name="MobileProfileAvatarBrush"
+                                                Stretch="UniformToFill" />
+                                        </Ellipse.Fill>
+                                    </Ellipse>
+                                </Grid>
                             </Button>
                         </StackPanel>
                     </Grid>

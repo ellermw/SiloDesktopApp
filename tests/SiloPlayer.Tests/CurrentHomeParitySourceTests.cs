@@ -47,22 +47,18 @@ public sealed class CurrentHomeParitySourceTests
     }
 
     [Fact]
-    public void HomeUsesCurrentHeroTastePromptAndEmptyState()
+    public void HomeUsesCurrentHeroAndEmptyStateWithoutATastePrompt()
     {
         var xaml = ReadRepoFile("src", "SiloPlayer", "Views", "HomePage.xaml");
         var code = ReadRepoFile("src", "SiloPlayer", "Views", "HomePage.xaml.cs");
 
         Assert.Contains("x:Name=\"HeroLoadingSkeleton\"", xaml);
         Assert.Contains("x:Name=\"HeroErrorPanel\"", xaml);
-        Assert.Contains("Personalize your home", xaml);
-        Assert.Contains("Pick a few titles you love and we'll tailor your recommendations.", xaml);
-        Assert.Contains("x:Name=\"TasteSeedTitle\"", xaml);
-        Assert.Contains("x:Name=\"TasteSeedDescription\"", xaml);
-        Assert.Contains("TasteSeedTitle.FontSize = isCompact ? 14 : 16", code);
-        Assert.Contains("TasteSeedDescription.FontSize = isCompact ? 12 : 14", code);
+        // Official #6219 removed the Home favorites prompt.
+        Assert.DoesNotContain("TasteSeed", xaml);
+        Assert.DoesNotContain("TasteSeed", code);
         Assert.Contains("Customize Home Screen", xaml);
         Assert.DoesNotContain("Watch Tonight", xaml);
-        Assert.Contains("TasteSeedBannerDismissedProfileIds", code);
         Assert.Contains("RetrySectionAsync", code);
         Assert.Contains("else if (!heroSection.LoadCompleted)", code);
         Assert.Contains("var hasRenderableHero", code);

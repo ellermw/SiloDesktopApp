@@ -1,0 +1,149 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Auth;
+using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin.Users;
+
+namespace SiloPlayer.Tests;
+
+/// <summary>The farm icons that replaced the generated avatars (official #6220).</summary>
+public sealed class FarmAvatarProfileTests
+{
+    [Fact]
+    public void TheCatalogHasTheOfficialCategoriesAndIconsInOrder()
+    {
+        Assert.Equal(new[] { "animals", "farmers", "harvest", "buildings", "machines" }, FarmAvatars.Categories.Select(category => category.Id));
+        Assert.Equal(new[] { "Animals", "Farmers", "Harvest", "Buildings", "Machines" }, FarmAvatars.Categories.Select(category => category.EnglishLabel));
+        static string[] Ids(string icons) => icons.Split(' ').Select(icon => "farm-" + icon).ToArray();
+        var expected = new[]
+        {
+            Ids("cow hen pig sheep horse sheepdog cat duck goat donkey rabbit alpaca"),
+            Ids("bea otis june kit dev rosa max malik hana samir lou amina tala luis mei arun"),
+            Ids("corn pumpkin apple carrot"),
+            Ids("barn silo windmill farmhouse"),
+            Ids("tractor harvester pickup loader"),
+        };
+        Assert.Equal(expected, FarmAvatars.Categories.Select(category => category.Avatars.Select(avatar => avatar.Id).ToArray()));
+        var all = FarmAvatars.Categories.SelectMany(category => category.Avatars).ToArray();
+        Assert.Equal(40, all.Select(avatar => avatar.Id).Distinct().Count());
+        Assert.All(all, avatar => Assert.Equal("profiles." + avatar.Id.Replace("farm-", "farm."), avatar.LabelKey));
+        Assert.Equal("Barn cat", FarmAvatars.Find("farm-cat")!.EnglishLabel);
+        Assert.Equal("Skid-steer loader", FarmAvatars.Find("farm-loader")!.EnglishLabel);
+        Assert.Equal("buildings", FarmAvatars.CategoryOf("farm-silo")!.Id);
+    }
+
+    [Theory]
+    [InlineData("preset:farm-cow", "farm-cow")]
+    [InlineData("farm-arun", "farm-arun")]
+    [InlineData("preset:farm-unicorn", "")]
+    [InlineData("preset:avatar-3", "")]
+    [InlineData("preset:dicebear:identicon:pepper-pebble", "")]
+    [InlineData("upload:profile-avatars/1/p/original.webp", "")]
+    [InlineData("Preset:farm-cow", "")]
+    [InlineData("", "")]
+    [InlineData(null, "")]
+    public void OnlyAKnownFarmReferenceSelectsAnIcon(string? reference, string expected) => Assert.Equal(expected, FarmAvatars.ParseId(reference));
+
+    [Theory]
+    [InlineData("https://silo.invalid")]
+    [InlineData("https://silo.invalid/")]
+    public void ThePictureComesFromTheSignedInServer(string server)
+    {
+        var cow = FarmAvatars.Find("farm-cow")!;
+        Assert.Equal("preset:farm-cow", cow.Reference);
+        Assert.Equal("https://silo.invalid/profile-avatars/farm-cow.png", cow.Url(server));
+    }
+
+    [Theory]
+    [InlineData("""{"items":[],"farm_avatars_supported":true}""", true)]
+    [InlineData("""{"items":[],"farm_avatars_supported":false}""", false)]
+    [InlineData("""{"items":[]}""", false)]
+    public async Task TheProfileListSaysWhetherPresetsCanBeWritten(string list, bool supported)
+    {
+        using var wire = new Wire(list);
+        using var http = new HttpClient(wire);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://silo.invalid");
+        client.SetAccessToken("access");
+
+        Assert.Equal(supported, (await new AuthApi(client).GetProfilesAsync()).FarmAvatarsSupported);
+    }
+
+    [Fact]
+    public async Task APresetIsWrittenOmittedOrClearedAsTheEditorAsks()
+    {
+        using var wire = new Wire("""{"id":"p1","name":"Alex","avatar":"preset:farm-cow","avatar_url":"/profile-avatars/farm-cow.png","avatar_source":"preset"}""");
+        using var http = new HttpClient(wire);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://silo.invalid");
+        client.SetAccessToken("access");
+        var api = new AuthApi(client);
+
+        var saved = await api.CreateProfileAsync(new CreateProfileRequest { Name = "Alex", Avatar = "preset:farm-cow" });
+        Assert.Equal("https://silo.invalid/profile-avatars/farm-cow.png", saved.AvatarUrl);
+        await api.CreateProfileAsync(new CreateProfileRequest { Name = "Alex", Avatar = null });
+        await api.UpdateProfileAsync("p1", new CreateProfileRequest { Name = "Alex", Avatar = "preset:farm-pig" });
+        await api.UpdateProfileAsync("p1", new CreateProfileRequest { Name = "Alex", Avatar = null });
+        await api.UpdateProfileAsync("p1", new CreateProfileRequest { Name = "Alex", Avatar = "" });
+
+        Assert.Equal("preset:farm-cow", wire.Bodies[0].GetProperty("avatar").GetString());
+        Assert.False(wire.Bodies[1].TryGetProperty("avatar", out _));
+        Assert.Equal("preset:farm-pig", wire.Bodies[2].GetProperty("avatar").GetString());
+        Assert.False(wire.Bodies[3].TryGetProperty("avatar", out _));
+        Assert.Equal(JsonValueKind.Null, wire.Bodies[4].GetProperty("avatar").ValueKind);
+    }
+
+    [Fact]
+    public void AnAdminEditLeavesAStoredAvatarAloneUntilAnIconIsChosen()
+    {
+        var support = new AdminProfileSupport(true, true, true, true);
+        foreach (var stored in new[] { "preset:farm-cow", "preset:dicebear:identicon:x", "upload:profile-avatars/1/p/original.webp" })
+        {
+            var saved = JsonNode.Parse("{\"id\":\"p3\",\"name\":\"Second\",\"avatar\":\"" + stored + "\"}")!.AsObject();
+            var draft = AdminProfileDraft.From(saved);
+            Assert.False((draft with { Name = "Renamed" }).UpdateBody(saved, support, false).ContainsKey("avatar"));
+            Assert.Equal("preset:farm-barn", (draft with { Avatar = "preset:farm-barn" }).UpdateBody(saved, support, false)["avatar"]!.GetValue<string>());
+            var cleared = (draft with { Avatar = "" }).UpdateBody(saved, support, false);
+            Assert.True(cleared.ContainsKey("avatar"));
+            Assert.Null(cleared["avatar"]);
+        }
+        Assert.False((AdminProfileDraft.From(null) with { Name = "New" }).CreateBody(support, false).ContainsKey("avatar"));
+    }
+
+    [Fact]
+    public void BothEditorsOfferTheOneFarmPickerAndNoGeneratedAvatarService()
+    {
+        var viewer = Read("src", "SiloPlayer", "Views", "Dialogs", "ProfileEditorDialog.cs");
+        var admin = Read("src", "SiloPlayer", "Views", "Admin", "Users", "AdminUsersProfileForm.cs");
+        var picker = Read("src", "SiloPlayer", "Controls", "FarmAvatarPicker.cs");
+
+        Assert.Contains("new FarmAvatarPicker(", viewer);
+        Assert.Contains("new FarmAvatarPicker(", admin);
+        Assert.Contains("FarmAvatarsSupported", viewer);
+        Assert.Contains("web.profiles.editor.presets", picker);
+        foreach (var source in new[] { viewer, admin, picker })
+            Assert.DoesNotContain("dicebear.com", source, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string Read(params string[] parts)
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName, "SiloPlayer.sln"))) root = root.Parent;
+        Assert.NotNull(root);
+        return File.ReadAllText(Path.Combine([root.FullName, .. parts]));
+    }
+
+    private sealed class Wire(string reply) : HttpMessageHandler
+    {
+        internal List<JsonElement> Bodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            if (request.Content != null) Bodies.Add(JsonDocument.Parse(await request.Content.ReadAsStringAsync(token)).RootElement.Clone());
+            return new(HttpStatusCode.OK) { Content = new StringContent(reply, Encoding.UTF8, "application/json") };
+        }
+    }
+}

@@ -14,6 +14,7 @@ public sealed record AdminPlaybackNodesState
     /// <summary>Ids of the nodes whose re-probe has not answered yet. Unlike <see cref="Busy"/>, it holds back nothing but another re-probe of the same node.</summary>
     public ImmutableHashSet<string> Reprobing { get; init; } = ImmutableHashSet<string>.Empty;
     public bool ReviewRequired { get; init; }
+    public bool CanWrite => Loaded && !Loading && !Busy && !ReviewRequired;
     public string? Error { get; init; }
     public string? Feedback { get; init; }
     public AdminPlaybackNode? CreatedNode { get; init; }
@@ -168,20 +169,31 @@ public sealed class AdminPlaybackNodesController : IDisposable
         return "";
     });
     private async Task<bool> Execute(AdminPlaybackNode? target, Func<MonitorAuthorityLease, Task<string>> operation) => await Run(target, operation).ConfigureAwait(false) == AdminPlaybackNodeOutcome.Done;
+    private bool TryBeginWrite(MonitorAuthorityLease owner, AdminPlaybackNode? target)
+    {
+        lock (_gate)
+        {
+            if (_disposed || !_lifetime.IsCurrent(owner) || !_state.CanWrite) return false;
+            if (target != null && !_state.Window.Items.Any(row => row.Id == target.Id && row.ConfigETag == target.ConfigETag)) return false;
+            _state = _state with { Busy = true, Error = null, Feedback = null };
+        }
+        Changed?.Invoke();
+        return true;
+    }
+    // The pairing session owns its errors and requests a reload after the write gate is released.
+    internal async Task<bool> SendPairingAsync(MonitorAuthorityLease owner, Func<Task> send)
+    {
+        if (!TryBeginWrite(owner, null)) return false;
+        try { await send().ConfigureAwait(false); return true; }
+        finally { Update(owner, () => _state = _state with { Busy = false }); }
+    }
     private async Task<AdminPlaybackNodeOutcome> Run(AdminPlaybackNode? target, Func<MonitorAuthorityLease, Task<string>> operation)
     {
         MonitorAuthorityLease owner;
         try { owner = _lifetime.CaptureAction(); } catch (OperationCanceledException) { return AdminPlaybackNodeOutcome.NotSent; }
         using (owner)
         {
-            // Nothing is sent when the page is busy, not loaded, awaiting a review, or when the row changed under the open confirmation.
-            lock (_gate)
-            {
-                if (_disposed || !_lifetime.IsCurrent(owner) || !_state.Loaded || _state.Loading || _state.Busy || _state.ReviewRequired) return AdminPlaybackNodeOutcome.NotSent;
-                if (target != null && !_state.Window.Items.Any(row => row.Id == target.Id && row.ConfigETag == target.ConfigETag)) return AdminPlaybackNodeOutcome.NotSent;
-                _state = _state with { Busy = true, Error = null, Feedback = null };
-            }
-            Changed?.Invoke();
+            if (!TryBeginWrite(owner, target)) return AdminPlaybackNodeOutcome.NotSent;
             try
             {
                 var feedback = await operation(owner).ConfigureAwait(false);

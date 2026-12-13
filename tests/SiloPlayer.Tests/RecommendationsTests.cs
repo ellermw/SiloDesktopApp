@@ -49,9 +49,11 @@ public sealed class RecommendationsTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MetadataCompletionRereadsMountedRecommendationsAndInvalidatesOffscreenCopies(bool offscreen)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task MetadataOrPickerRefreshRereadsMountedRecommendationsAndInvalidatesOffscreenCopies(bool offscreen, bool picker)
     {
         using var wire = new MetadataWire();
         var client = new SiloApiClient(new HttpClient(wire)); client.SetBaseUrl("https://recommendations-metadata.invalid");
@@ -68,8 +70,18 @@ public sealed class RecommendationsTests
             if (offscreen) { recommendations.Suspend(); section.CancelLoad(); }
             var reads = wire.Reads;
             wire.Fresh = true;
-            WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(
-                MediaSurfaceChangeKind.ItemMetadataRefreshed, "old", context: client.CaptureContext()));
+            if (picker)
+            {
+                // The section was opened before the delayed recomputation finished.
+                var owner = client.CaptureIdentityContext();
+                WeakReferenceMessenger.Default.Send(new RecommendationsInvalidated(owner with { ProfileId = "other" }));
+                Assert.Equal(reads, wire.Reads);
+                Assert.True(section.Holds(args));
+                WeakReferenceMessenger.Default.Send(new RecommendationsInvalidated(owner));
+            }
+            else
+                WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(
+                    MediaSurfaceChangeKind.ItemMetadataRefreshed, "old", context: client.CaptureContext()));
             if (offscreen)
             {
                 Assert.Equal(reads, wire.Reads);

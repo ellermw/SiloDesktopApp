@@ -260,14 +260,6 @@ public sealed partial class AdminNodesPage : Page, IAdminGutterScrollPage, IAdmi
             return add;
         }
         var top = AddButton("NodesAdd_" + type, true);
-        // Official #6077: an outline Add a Mac before the add button, only on a server that can pair a Mac.
-        if (type == "transcode" && CanPairMac)
-        {
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            var mac = U.Action(T("web.admin.nodes.addMac.button"), "NodesAddMac"); mac.Height = 32;
-            mac.Click += async (_, _) => { if (_pollReload is { } poll) await poll; if (_active) await AddMac(); };
-            buttons.Children.Add(mac); buttons.Children.Add(top); top = buttons;
-        }
         Grid.SetColumn(top, 1); heading.Children.Add(top); section.Children.Add(heading);
         section.Children.Add(InfoBanner(type));
         if (matching.Length == 0)

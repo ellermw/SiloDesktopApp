@@ -84,6 +84,16 @@
             </controls:CenteredWrapPanel>
         </StackPanel>
 
+        <!-- The list has never loaded: not the same as an account with no profiles. -->
+        <StackPanel x:Name="LoadFailedState" Spacing="24" VerticalAlignment="Center" MaxWidth="448" Visibility="Collapsed">
+            <StackPanel Spacing="12">
+                <TextBlock x:Name="LoadFailedTitle" Text="Couldn't load your profiles." loc:Localized.Text="web.auth.quickConnect.loadFailed" FontSize="24" FontWeight="SemiBold" Foreground="{StaticResource PrimaryTextBrush}" TextAlignment="Center" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1" />
+                <TextBlock x:Name="LoadFailedDescription" FontSize="14" Foreground="{StaticResource SecondaryTextBrush}" TextAlignment="Center" TextWrapping="Wrap" />
+            </StackPanel>
+            <Button x:Name="RetryProfilesButton" Content="Try again" loc:Localized.Content="common.tryAgain" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Center" Click="RetryProfilesButton_Click" />
+            <Button x:Name="LoadFailedSignOutButton" Content="Sign out" loc:Localized.Content="common.signOut" Style="{StaticResource OutlineButtonStyle}" Height="32" MinHeight="32" Padding="12,0" FontSize="13" HorizontalAlignment="Center" Click="SignOutButton_Click" />
+        </StackPanel>
+
         <StackPanel x:Name="EmptyProfilesState" Spacing="22" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="520" Visibility="Collapsed">
             <TextBlock x:Name="EmptyProfilesTitle" Text="Create your first profile" loc:Localized.Text="web.profiles.picker.firstTitle" FontSize="52" FontWeight="ExtraBold" TextAlignment="Center" TextWrapping="Wrap" />
             <TextBlock Text="You need a profile before you can enter the app." loc:Localized.Text="web.profiles.picker.firstHint" FontSize="14" Foreground="{StaticResource SecondaryTextBrush}" HorizontalAlignment="Center" />

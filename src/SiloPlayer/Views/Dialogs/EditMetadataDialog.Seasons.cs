@@ -116,7 +116,7 @@ public sealed partial class EditMetadataDialog
             var context = _api.CaptureContext();
             using var read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             read.CancelAfter(TimeSpan.FromSeconds(30));
-            var result = await App.Services.GetRequiredService<CatalogApi>().GetSeasonsAsync(_item.ContentId, libraryId: null, ct: read.Token);
+            var result = await App.Services.GetRequiredService<CatalogApi>().GetSeasonsAsync(_item.ContentId, LibraryId, read.Token);
             if (!CurrentOwner || !_api.IsCurrentContext(context)) throw new OperationCanceledException();
             return result.Seasons;
         }
@@ -137,7 +137,7 @@ public sealed partial class EditMetadataDialog
             var catalog = App.Services.GetRequiredService<CatalogApi>();
             var context = _api.CaptureContext();
             var seasonRead = ReadWorkspaceChildAsync(season.ContentId, "season", read.Token);
-            var episodesRead = catalog.GetEpisodesAsync(_item.ContentId, season.SeasonNumber, libraryId: null, ct: read.Token);
+            var episodesRead = catalog.GetEpisodesAsync(_item.ContentId, season.SeasonNumber, LibraryId, read.Token);
             await Task.WhenAll(seasonRead, episodesRead);
             if (!CurrentSeasonRead(read)) return;
             if (!_api.IsCurrentContext(context)) throw new OperationCanceledException();
@@ -393,6 +393,7 @@ public sealed partial class EditMetadataDialog
         {
             editor = new EditMetadataDialog(detail, revision, embedded: true)
             {
+                LibraryId = LibraryId,
                 _workspaceHost = this,
                 _openingCapability = _resetCapability,
             };

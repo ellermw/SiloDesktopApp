@@ -107,7 +107,7 @@ internal static partial class AdminLibrariesNativeFixture
         internal void Silence() { SnapshotReceived?.Invoke("", default); StateChanged?.Invoke(CurrentState); }
     }
 
-    private sealed record Lib(string Id, string Name, string Type, string[] Paths, string? Warning, string? Poster = null, string EpisodeOrderProvider = "");
+    private sealed record Lib(string Id, string Name, string Type, string[] Paths, string? Warning, string? Poster = null, string EpisodeOrderProvider = "", bool? Generate = null);
 
     /// <summary>A queue path whose last segment has no break opportunity: it must wrap inside the table, not widen it (official #5228).</summary>
     private const string LongMatcherPath = "/media/movies/Incoming/Some.Extremely.Long.Release.Name.With.No.Spaces.Anywhere.2024.2160p.UHD.BluRay.REMUX.HDR10Plus.DV.TrueHD.Atmos.7.1.HEVC-GROUPNAMEWITHOUTBREAKS.mkv";
@@ -125,6 +125,8 @@ internal static partial class AdminLibrariesNativeFixture
             new("3", "Audiobooks", "audiobooks", ["/media/books"], "dead_root"),
             new("4", "Mixed", "mixed", ["/media/mixed"], "empty_root"),
         ];
+        /// <summary>The server ingests seek-preview sidecars (official #6098); off is an older server.</summary>
+        public bool Sidecars;
         public bool RefreshJobCanceling;
         public bool TranslationRunning;
         public bool MetadataAiReadFails;
@@ -180,9 +182,12 @@ internal static partial class AdminLibrariesNativeFixture
                 }
                 case "/api/v2/libraries/capabilities":
                     return Json("{\"allowed\":true,\"box_sets\":true,\"ignore_unmatched\":true,\"realtime_monitoring\":true,\"revision\":\"r1\",\"state\":\"available\",\"trickplay\":true,\"trickplay_supported\":true" +
-                        (OmitEpisodeOrderingCapability ? "" : ",\"episode_ordering\":true") + "}");
+                        (OmitEpisodeOrderingCapability ? "" : ",\"episode_ordering\":true") + (Sidecars ? ",\"trickplay_sidecars\":true" : "") + "}");
                 case "/api/v2/libraries/realtime-monitoring":
                     return Json("{\"server_enabled\":true,\"libraries\":[{\"library_id\":\"1\",\"enabled\":true,\"state\":\"limit_reached\",\"backend\":\"inotify\",\"detail\":\"inotify watch limit reached\",\"directories\":1200},{\"library_id\":\"2\",\"enabled\":true,\"state\":\"monitoring\",\"backend\":\"inotify\",\"detail\":\"\",\"directories\":12}]}");
+                case "/api/v2/admin/trickplay/libraries" when Sidecars:
+                    return Json("{\"items\":[{\"library_id\":\"1\",\"name\":\"Movies\",\"pending\":6,\"awaiting_sidecar\":4,\"running\":2,\"ready\":8,\"unusable\":0,\"sheet_bytes\":52428800,\"trickplay_generate\":true}," +
+                        "{\"library_id\":\"2\",\"name\":\"Shows\",\"pending\":6,\"awaiting_sidecar\":6,\"running\":0,\"ready\":20,\"unusable\":0,\"sheet_bytes\":104857600,\"trickplay_generate\":false}]}");
                 case "/api/v2/admin/trickplay/libraries":
                     return Json("{\"items\":[{\"library_id\":\"1\",\"name\":\"Movies\",\"pending\":10,\"running\":2,\"ready\":8,\"unusable\":1,\"sheet_bytes\":52428800}]}");
                 case "/api/v2/admin/jobs" when JobsReadFails:
@@ -268,6 +273,7 @@ internal static partial class AdminLibrariesNativeFixture
                 {
                     using var body = JsonDocument.Parse(Bodies[line]);
                     var updated = library with { Name = body.RootElement.GetProperty("name").GetString()! };
+                    if (body.RootElement.TryGetProperty("trickplay_generate", out var generate)) updated = updated with { Generate = generate.GetBoolean() };
                     if (body.RootElement.TryGetProperty("episode_order_provider", out var order))
                     {
                         if (EpisodeOrderRefreshRunning)
@@ -334,6 +340,7 @@ internal static partial class AdminLibrariesNativeFixture
             "\"intro_detection_enabled\":true,\"trickplay_enabled\":false,\"trickplay_supported\":true,\"box_sets_enabled\":false,\"box_set_min_movies\":2,\"box_sets_in_search\":true," +
             "\"trailer_kinds\":[\"trailer\",\"teaser\"],\"realtime_monitoring\":true,\"sort_order\":" + library.Id + ",\"last_scanned_at\":\"2026-11-15T08:00:00Z\"" +
             ",\"episode_order_provider\":\"" + library.EpisodeOrderProvider + "\"" +
+            (library.Generate is { } generate ? ",\"trickplay_generate\":" + (generate ? "true" : "false") : "") +
             (library.Poster == null ? "" : ",\"poster_url\":\"" + library.Poster + "\"") +
             (library.Warning == null ? "" : ",\"scan_warning_code\":\"" + library.Warning + "\",\"scan_warning_at\":\"2026-11-15T07:00:00Z\"") + "}";
 
@@ -764,6 +771,10 @@ internal static partial class AdminLibrariesNativeFixture
             await Until(() => Find<ToggleSwitch>(shell, "LibraryEditorAutoTranslate") is { IsLoaded: true });
             Check(Find<FrameworkElement>(shell, "LibraryEditorEpisodeOrder") == null, "a server omitting episode_ordering hides Episode order");
             await InvokeAsync(Find<Button>(shell, "LibraryEditorCancel"));
+            await Until(() => page.EditorSession == null);
+
+            // Last of the page checks: it re-opens the controller, which resets the diagnostics already read.
+            await CheckSeekPreviewSidecarsAsync(window, outer, shell, page, server);
 
             // ── Retirement ───────────────────────────────────────────────
             await Until(() => Find<Button>(shell, "LibrariesAdd") is { IsLoaded: true, IsEnabled: true });
@@ -841,6 +852,90 @@ internal static partial class AdminLibrariesNativeFixture
         await Until(() => Find<RadioButton>(shell, id + "_tvdb") is { IsLoaded: true, IsChecked: true });
         Check(Find<TextBlock>(shell, id + "Change") == null, "reopening preserves the saved Episode order without a renumbering note");
         await InvokeAsync(Find<Button>(shell, "LibraryEditorCancel"));
+    }
+
+    /// <summary>Imported seek previews (official #6098): the FFmpeg switch and the badges; an older server shows neither.</summary>
+    private static async Task CheckSeekPreviewSidecarsAsync(Window window, FrameworkElement outer, AdminShellPage shell, AdminLibrariesPage page, Server server)
+    {
+        const string previews = "LibraryEditorTrickplay";
+        const string generate = "LibraryEditorTrickplayGenerate";
+        ToggleSwitch? Switch(string id) => Find<ToggleSwitch>(shell, id);
+        async Task OpenAsync(string button)
+        {
+            await Until(() => Find<Button>(shell, button) is { IsLoaded: true, IsEnabled: true });
+            await InvokeAsync(Find<Button>(shell, button));
+            await Until(() => Find<Button>(shell, "LibraryEditorTab_Advanced") != null);
+            await InvokeAsync(Find<Button>(shell, "LibraryEditorTab_Advanced"));
+            await Until(() => Switch(previews) is { IsLoaded: true });
+        }
+        async Task PreviewsAsync(bool on)
+        {
+            Switch(previews)!.IsOn = on;
+            await Task.Delay(300);
+        }
+        async Task CaptureCardsAsync(string name)
+        {
+            var last = Switch(generate) ?? Switch(previews)!;
+            last.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.6 });
+            await Task.Delay(300);
+            await CaptureAsync(outer, name);
+        }
+        async Task CloseAsync()
+        {
+            await InvokeAsync(Find<Button>(shell, "LibraryEditorCancel"));
+            await Until(() => page.EditorSession == null);
+        }
+        bool Badge(string text) => Descendants(shell).OfType<FrameworkElement>().Any(element => AutomationProperties.GetName(element).Contains(text, StringComparison.Ordinal));
+
+        await OpenAsync("LibrariesEdit_1");
+        await PreviewsAsync(true);
+        Check(Switch(generate) == null, "a server without sidecars offers no FFmpeg generation switch");
+        await CaptureCardsAsync("libraries-editor-previews-old-server-1440x900.png");
+        await PreviewsAsync(false);
+        await CloseAsync();
+
+        server.Sidecars = true;
+        server.Libraries = server.Libraries.Select(library => library.Id is "1" or "2" ? library with { Generate = library.Id == "1" } : library).ToList();
+        await page.Controller!.OpenAsync();
+        await Until(() => Badge("sidecars only"));
+        Check(Badge("8 ready \u00b7 2 waiting \u00b7 4 awaiting sidecar \u00b7 2 in progress"), "a library awaiting sidecars counts them apart from waiting files");
+        Check(Badge("20 ready \u00b7 6 awaiting sidecar \u00b7 sidecars only") && Badge("Previews ready"), "a sidecar-only library with nothing left to do reads as ready");
+        await CaptureAsync(outer, "libraries-previews-sidecars-1440x900.png");
+
+        await OpenAsync("LibrariesEdit_1");
+        Check(Switch(generate) == null, "the FFmpeg switch is hidden while seek previews are off");
+        await CaptureCardsAsync("libraries-editor-previews-off-1440x900.png");
+        await PreviewsAsync(true);
+        await Until(() => Switch(generate) is { IsLoaded: true });
+        Check(Switch(generate) is { IsOn: true, IsEnabled: true } &&
+            Texts(shell).Contains(AdminLibrariesText.T("web.admin.common.libraryEditor.advanced.trickplayGenerate")), "turning seek previews on offers FFmpeg generation, on by default");
+        await CaptureCardsAsync("libraries-editor-generate-on-1440x900.png");
+        Switch(generate)!.IsOn = false;
+        await Until(() => page.EditorSession?.State.TrickplayGenerate == false && Switch(generate) is { IsLoaded: true, IsOn: false });
+        await CaptureCardsAsync("libraries-editor-generate-off-1440x900.png");
+        Resize(window, 800, 600);
+        await Task.Delay(400);
+        await CaptureCardsAsync("libraries-editor-generate-off-800x600.png");
+        Resize(window, 1440, 900);
+        await Task.Delay(400);
+        await PreviewsAsync(false);
+        await InvokeAsync(Find<Button>(shell, "LibraryEditorSave"));
+        await Until(() => page.EditorSession == null);
+        using (var patch = JsonDocument.Parse(server.Bodies["PATCH /api/v2/libraries/1"]))
+            Check(patch.RootElement.TryGetProperty("trickplay_generate", out var sent) && !sent.GetBoolean() && !patch.RootElement.TryGetProperty("trickplay_enabled", out _),
+                "the changed setting is saved while previews are off, without the unchanged preview switch");
+
+        // A new library has no setting of its own: the server's capability alone offers the switch.
+        await OpenAsync("LibrariesAdd");
+        await PreviewsAsync(true);
+        Check(Switch(generate) is { IsOn: true }, "a new library offers FFmpeg generation when the server reports sidecars");
+        await PreviewsAsync(false);
+        await CloseAsync();
+
+        server.Sidecars = false;
+        server.Libraries = server.Libraries.Select(library => library with { Generate = null }).ToList();
+        await page.Controller!.OpenAsync();
+        await Until(() => !Badge("sidecars only") && Find<Button>(shell, "LibrariesEdit_1") is { IsLoaded: true, IsEnabled: true });
     }
 
     private static void Resize(Window window, int width, int height)

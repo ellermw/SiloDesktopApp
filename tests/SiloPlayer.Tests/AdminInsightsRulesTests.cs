@@ -1,5 +1,6 @@
 using System.Globalization;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
 
@@ -424,7 +425,82 @@ public sealed class AdminInsightsRulesTests
         Assert.Equal("not a date", AdminInsightsRules.FormatShortCalendarDate("not a date", En));
         Assert.Equal("—", AdminInsightsRules.FormatShortTimestamp(null, En));
         Assert.Equal("junk", AdminInsightsRules.FormatShortTimestamp("junk", En));
-        Assert.NotEqual("—", AdminInsightsRules.FormatShortTimestamp("2026-11-24T12:00:00Z", En));
+        var local = DateTimeOffset.Parse("2026-11-24T12:00:00Z").ToLocalTime();
+        var standard = new CultureInfo("en-US", useUserOverride: false);
+        Assert.Equal(local.ToString("d", standard) + ", " + local.ToString("T", standard), AdminInsightsRules.FormatShortTimestamp("2026-11-24T12:00:00Z", standard));
+        Assert.Equal("preferred format", AdminInsightsRules.FormatShortTimestamp("2026-11-24T12:00:00Z", format: _ => "preferred format"));
+    }
+
+    [Theory]
+    [InlineData("HH:mm", ":", "HH:mm:ss")]
+    [InlineData("h:mm tt", ".", "h:mm:ss tt")]
+    [InlineData("h:mmtt", ":", "h:mm:sstt")]
+    [InlineData("tt h.mm", ":", "tt h.mm.ss")]
+    [InlineData("HH:mm 'hours'", ":", "HH:mm:ss 'hours'")]
+    [InlineData("HH:mm 'Uhr'", ":", "HH:mm:ss 'Uhr'")]
+    [InlineData("HH:mm'Uhr MEZ'", ":", "HH:mm:ss'Uhr MEZ'")]
+    [InlineData("HH:mm 'horas'", ":", "HH:mm:ss 'horas'")]
+    [InlineData("HH:mm 'heures'", ":", "HH:mm:ss 'heures'")]
+    [InlineData("HH:mm 'Ortszeit'", ":", "HH:mm:ss 'Ortszeit'")]
+    [InlineData("HH:mm'UTC+01:00'", ":", "HH:mm:ss'UTC+01:00'")]
+    [InlineData("HH:mm 'CET'", ":", "HH:mm:ss 'CET'")]
+    [InlineData("HH:mm 'minimum'", ":", "HH:mm:ss 'minimum'")]
+    [InlineData("HH:mm 'it\\'s local'", ":", "HH:mm:ss 'it\\'s local'")]
+    [InlineData("HH:mm \"a \\\"second\\\"\"", ":", "HH:mm:ss \"a \\\"second\\\"\"")]
+    [InlineData("H'時'mm'分'", ":", "HH:mm:ss")]
+    [InlineData("HH'h'mm'm'", ".", "HH:mm:ss")]
+    [InlineData("HH:mm'分'", ":", "HH:mm:ss")]
+    [InlineData("h:mm'分' tt", ":", "h:mm:ss tt")]
+    [InlineData("HH:mm\"min\"", ":", "HH:mm:ss")]
+    [InlineData("HH:mm' min'", ":", "HH:mm:ss")]
+    [InlineData("HH:mm 'min'", ":", "HH:mm:ss")]
+    [InlineData("HH:mm 'мин'", ":", "HH:mm:ss")]
+    [InlineData("HH:mm' мин'", ":", "HH:mm:ss")]
+    [InlineData("HH:mm мин", ":", "HH:mm:ss")]
+    [InlineData("HH:mm' dk'", ":", "HH:mm:ss")]
+    [InlineData("HH:mm 'DK'", ":", "HH:mm:ss")]
+    [InlineData("HH:mm 'PERC'", ":", "HH:mm:ss")]
+    [InlineData("HH:mm perc", ":", "HH:mm:ss")]
+    [InlineData("HH:mm 分钟", ":", "HH:mm:ss")]
+    [InlineData("HH:mm分钟", ":", "HH:mm:ss")]
+    [InlineData("h:mm分钟tt", ":", "h:mm:sstt")]
+    [InlineData("h:mm分t", ":", "h:mm:sst")]
+    [InlineData("h:mm\\mtt", ":", "h:mm:sstt")]
+    [InlineData("h:mm perctt", ":", "h:mm:sstt")]
+    [InlineData("HH:mm\\m\\i\\nzzz", ":", "HH:mm:sszzz")]
+    [InlineData("HH:mm分鐘K", ":", "HH:mm:ssK")]
+    [InlineData("HH:mm'分（本地）'", ":", "HH:mm:ss '（本地）'")]
+    [InlineData("HH:mm'分（現地時間）'", ":", "HH:mm:ss '（現地時間）'")]
+    [InlineData("HH:mm'min, local'", ":", "HH:mm:ss 'local'")]
+    [InlineData("HH:mm 'min, local'", ":", "HH:mm:ss 'local'")]
+    [InlineData("HH:mm' min, local'", ":", "HH:mm:ss 'local'")]
+    [InlineData("h:mm' min, local\\ 'tt", ":", "h:mm:ss 'local\\ 'tt")]
+    [InlineData("HH:mm 'min, -05:00'", ":", "HH:mm:ss '-05:00'")]
+    [InlineData("HH:mm 'minutes - local'", ":", "HH:mm:ss 'local'")]
+    [InlineData("HH:mm' min (local)'", ":", "HH:mm:ss '(local)'")]
+    [InlineData("h:mm \"мин. (local)\" tt", ":", "h:mm:ss '(local)' tt")]
+    [InlineData("tt h:mm 'хв' 'local'", ":", "tt h:mm:ss 'local'")]
+    [InlineData("h:mm phút tt", ":", "h:mm:ss tt")]
+    [InlineData("HH:mm'′'", ":", "HH:mm:ss")]
+    [InlineData("HH:mm \"'\"", ":", "HH:mm:ss")]
+    [InlineData("HH:mm \\′", ":", "HH:mm:ss")]
+    [InlineData("HH:mm 'min' 'local'", ":", "HH:mm:ss 'local'")]
+    [InlineData("HH:mm' min'\"local\"", ":", "HH:mm:ss\"local\"")]
+    [InlineData("HH:mm 'min\\'s local'", ":", "HH:mm:ss 'min\\'s local'")]
+    [InlineData("tt h:mm\" min\"", ":", "tt h:mm:ss")]
+    [InlineData("HH:mm\\m", ":", "HH:mm:ss")]
+    [InlineData("HH:mm分", ":", "HH:mm:ss")]
+    [InlineData("h:mm'分' tt", "時", "h':'mm':'ss tt")]
+    public void AutomaticInsightsTimeIncludesSecondsEvenWhenWindowsOmitsThem(string pattern, string separator, string expectedPattern)
+    {
+        var culture = (CultureInfo)En.Clone();
+        culture.DateTimeFormat.LongTimePattern = pattern;
+        culture.DateTimeFormat.TimeSeparator = separator;
+        const string iso = "2026-11-24T14:23:47Z";
+        var local = DateTimeOffset.Parse(iso, CultureInfo.InvariantCulture).ToLocalTime();
+        var expectedTime = local.ToString(expectedPattern, culture);
+        Assert.Equal(expectedTime, DisplayDateFormatting.TimeWithSeconds(local, "auto", culture));
+        Assert.Equal(local.ToString("d", culture) + ", " + expectedTime, AdminInsightsRules.FormatShortTimestamp(iso, culture));
     }
 
     // ── Heatmap and weekday / hour totals ────────────────────

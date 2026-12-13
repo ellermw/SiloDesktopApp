@@ -558,9 +558,12 @@ public partial class SettingsApi(SiloApiClient client)
     public Task<SettingsSectionsResponse> GetProfileSectionSettingsAsync(string scope = "home", string? libraryId = null, CancellationToken ct = default)
         => client.GetAsync<SettingsSectionsResponse>($"/api/v2/profile/sections/settings{SectionQuery(scope, libraryId)}", ct);
 
+    // The server may omit both request recipes even on a successful read. Match the profile gallery's five-minute freshness window.
+    internal TimeProvider RecipeCatalogClock { get; init; } = TimeProvider.System;
     private readonly object _recipeCatalogGate = new();
-    private ((ApiIdentityContext Identity, long Language) Scope, RecipeCatalogResponse Value)? _recipeCatalog;
+    private ((ApiIdentityContext Identity, long Language) Scope, RecipeCatalogResponse Value, long ReadAt, long ReadId)? _recipeCatalog;
     private long _recipeCatalogRevision;
+    private long _recipeCatalogReadId;
 
     public void InvalidateRecipeCatalog()
     {
@@ -576,12 +579,14 @@ public partial class SettingsApi(SiloApiClient client)
         ct.ThrowIfCancellationRequested();
         var context = client.CaptureContext();
         var scope = (client.CaptureIdentityContext(), client.LocalizedReads.Generation);
-        long revision;
+        long revision, readId;
         lock (_recipeCatalogGate)
         {
-            if (_recipeCatalog is { } cached && cached.Scope == scope && client.IsCurrentContext(context))
+            if (_recipeCatalog is { } cached && cached.Scope == scope && client.IsCurrentContext(context)
+                && RecipeCatalogClock.GetElapsedTime(cached.ReadAt) < TimeSpan.FromMinutes(5))
                 return cached.Value;
             revision = _recipeCatalogRevision;
+            readId = ++_recipeCatalogReadId;
         }
 
         var response = await client.SendRequestAsync<RecipeCategories>(context, HttpMethod.Get,
@@ -595,7 +600,9 @@ public partial class SettingsApi(SiloApiClient client)
         {
             if (scope != (client.CaptureIdentityContext(), client.LocalizedReads.Generation) || !client.IsCurrentContext(context))
                 throw new OperationCanceledException("Recipe catalog authority changed.", ct);
-            if (revision == _recipeCatalogRevision) _recipeCatalog = (scope, catalog);
+            // A slower read from a previous visit must not replace a newer successful response.
+            if (revision == _recipeCatalogRevision && (_recipeCatalog is not { } published || readId > published.ReadId))
+                _recipeCatalog = (scope, catalog, RecipeCatalogClock.GetTimestamp(), readId);
         }
         return catalog;
     }

@@ -6,7 +6,7 @@ namespace SiloPlayer.Views.Dialogs;
 /// <summary>
 /// Interface language for the open profile editor. Fixed labels are keyed controls;
 /// this refresh re-reads the text that depends on editor state (PIN, save action,
-/// option lists, avatar summaries) without touching what the person entered.
+/// option lists, avatar labels) without touching what the person entered.
 /// The saved profile name and stored rating/quality values are never translated.
 /// </summary>
 public sealed partial class ProfileEditorDialog
@@ -57,7 +57,7 @@ public sealed partial class ProfileEditorDialog
         finally { _applyingKidsPreset = applyingKidsPreset; }
         ReplaceItems(_advisoryBox, AdvisoryLabels());
         ReplaceItems(_qualityBox, QualityOptions.Select(option => option.Label));
-        BuildAvatarStyles();
+        _avatarPicker?.Refresh();
         UpdateAvatarPreview();
         foreach (var refresh in _localeRefreshers) refresh();
     }

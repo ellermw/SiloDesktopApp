@@ -34,16 +34,20 @@ public static class DateTimeDisplay
     {
         var local = value.ToLocalTime();
         var preference = App.Services.GetRequiredService<SettingsService>().Load().UiTimeFormat;
+        if (seconds) return DisplayDateFormatting.TimeWithSeconds(local, preference, AppStrings.FormatCulture);
         return preference switch
         {
-            "12h" => local.ToString(seconds ? "h:mm:ss tt" : "h:mm tt", CultureInfo.InvariantCulture),
-            "24h" => local.ToString(seconds ? "HH:mm:ss" : "HH:mm", CultureInfo.InvariantCulture),
-            _ => local.ToString(seconds ? "T" : "t", AppStrings.FormatCulture)
+            "12h" => local.ToString("h:mm tt", CultureInfo.InvariantCulture),
+            "24h" => local.ToString("HH:mm", CultureInfo.InvariantCulture),
+            _ => local.ToString("t", AppStrings.FormatCulture)
         };
     }
 
     public static string FormatDateTime(DateTimeOffset value, bool seconds = false)
         => $"{FormatDate(value)} {FormatTime(value, seconds)}";
+
+    public static string FormatInsightsTimestamp(DateTimeOffset value)
+        => $"{FormatDate(value)}, {FormatTime(value, seconds: true)}";
 
     public static string FormatMonthDay(DateTimeOffset value)
     {

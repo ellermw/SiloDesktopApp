@@ -37,12 +37,13 @@ public static class AdminHomeSectionsDescription
     private static readonly Dictionary<string, string> Cadences = new() { ["daily"] = "day", ["weekly"] = "week", ["monthly"] = "month" };
     private static readonly Dictionary<string, string> AdminSentences = new()
     {
-        ["next_up"] = "nextUp", ["next_in_series"] = "nextInSeries", ["watchlist"] = "watchlist", ["favorites"] = "favorites",
+        ["next_up"] = "nextUp", ["next_in_series"] = "nextInSeries", ["watchlist"] = "watchlist", ["favorites"] = "favorites", ["requested_by_you"] = "requestedByYou",
         ["returning_shows"] = "returningShows", ["recommended_for_you"] = "recommended", ["because_you_watched"] = "becauseYouWatched", ["taste_match"] = "tasteMatch"
     };
     private static readonly Dictionary<string, string> FixedSentences = new()
     {
         ["recently_released"] = "web.home.rows.describe.recentlyReleased", ["profile_activity_feed"] = "web.home.rows.describe.activityFeed",
+        ["recently_requested"] = "web.home.rows.describe.recentlyRequested",
         ["similar_users_liked"] = "web.home.rows.describe.similarUsersLiked", ["mood_collection"] = "web.home.rows.describe.moodPick",
         ["random"] = "web.home.rows.describe.randomMix", ["anniversaries"] = "web.home.rows.describe.anniversaries", ["genre"] = "web.home.rows.describe.genre",
         ["admin_curated_list"] = "web.home.rows.describe.curated", ["award_winners"] = "web.home.rows.kinds.awardWinners"

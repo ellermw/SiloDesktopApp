@@ -127,15 +127,15 @@ public static class AdminInsightsPeoplePresentation
     /// "5m ago" with the absolute time as its tooltip (official <c>formatRelativeTime(value, {rounding: "floor"}) ?? formatShortTimestamp(value)</c>);
     /// a dash for an account never seen.
     /// </summary>
-    public static (string Text, string Title) LastSeen(string? lastSeenAt, DateTimeOffset now)
+    public static (string Text, string Title) LastSeen(string? lastSeenAt, DateTimeOffset now, Func<DateTimeOffset, string>? formatTimestamp = null)
     {
-        var absolute = AdminInsightsRules.FormatShortTimestamp(lastSeenAt);
+        var absolute = AdminInsightsRules.FormatShortTimestamp(lastSeenAt, format: formatTimestamp);
         if (string.IsNullOrEmpty(lastSeenAt)) return (DashboardFormat.Dash, absolute);
         return (AdminPlaybackAuditText.Relative(lastSeenAt, now) ?? absolute, absolute);
     }
 
     /// <summary>The rows of the loaded accounts; <paramref name="filters"/> supplies the library every History link keeps.</summary>
-    public static IReadOnlyList<AccountRow> Rows(AdminInsightsPeoplePages pages, AdminInsightsFilterState filters, DateTimeOffset now)
+    public static IReadOnlyList<AccountRow> Rows(AdminInsightsPeoplePages pages, AdminInsightsFilterState filters, DateTimeOffset now, Func<DateTimeOffset, string>? formatTimestamp = null)
     {
         var first = pages.First;
         var library = filters.LibraryId?.ToString(CultureInfo.InvariantCulture);
@@ -145,7 +145,7 @@ public static class AdminInsightsPeoplePresentation
         });
         return pages.Accounts.Select(account =>
         {
-            var (seen, seenTitle) = LastSeen(account.LastSeenAt, now);
+            var (seen, seenTitle) = LastSeen(account.LastSeenAt, now, formatTimestamp);
             var user = AdminInsightsFilters.ParsePositiveId(account.UserId);
             return new AccountRow(account.UserId, account.Username, user, account.IsLive,
                 account.Profiles.Count > 1 ? AdminInsightsText.T("web.admin.insights.people.profilesCount", AdminInsightsText.Count(account.Profiles.Count)) : null,
@@ -159,7 +159,7 @@ public static class AdminInsightsPeoplePresentation
                 History(account.UserId),
                 account.Profiles.Select(profile =>
                 {
-                    var (profileSeen, profileSeenTitle) = LastSeen(profile.LastSeenAt, now);
+                    var (profileSeen, profileSeenTitle) = LastSeen(profile.LastSeenAt, now, formatTimestamp);
                     var label = string.IsNullOrEmpty(profile.ProfileName) ? AdminInsightsRules.UnnamedProfileLabel(profile.ProfileId) : profile.ProfileName;
                     return new ProfileRow(label, profile.IsLive, DashboardFormat.WatchTime(profile.WatchSeconds), AdminInsightsNumbers.Count(profile.Plays),
                         Percent(profile.Plays > 0 ? (double)profile.DirectPlays / profile.Plays : 0), Percent(profile.CompletionRate), profileSeen, profileSeenTitle,

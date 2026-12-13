@@ -267,8 +267,10 @@ public static class AdminLibraryPresentation
 
     public static string TrickplayLabel(AdminTrickplayLibrary library)
     {
-        var total = library.Pending + library.Running + library.Ready + library.Unusable;
-        var done = library.Pending == 0 && library.Running == 0;
+        // Files awaiting a sidecar the library will not generate are neither waiting nor part of the total.
+        var waiting = library.Pending - library.AwaitingSidecar;
+        var total = waiting + library.Running + library.Ready + library.Unusable;
+        var done = waiting == 0 && library.Running == 0;
         if (total > 0 && done && library.Unusable == 0) return T("web.admin.common.trickplay.badge.ready");
         return T("web.admin.common.trickplay.badge.percent", ("percent", total == 0 ? 0 : library.Ready * 100 / total));
     }
@@ -276,12 +278,34 @@ public static class AdminLibraryPresentation
     public static string TrickplayDetail(AdminTrickplayLibrary library)
     {
         var parts = new List<string> { T("web.admin.common.trickplay.badge.readyCount", AdminLibrariesText.Count(library.Ready)) };
-        if (library.Pending > 0) parts.Add(T("web.admin.common.trickplay.badge.waitingCount", AdminLibrariesText.Count(library.Pending)));
+        var waiting = library.Pending - library.AwaitingSidecar;
+        if (waiting > 0) parts.Add(T("web.admin.common.trickplay.badge.waitingCount", AdminLibrariesText.Count(waiting)));
+        if (library.AwaitingSidecar > 0) parts.Add(T("web.admin.common.trickplay.badge.awaitingSidecarCount", AdminLibrariesText.Count(library.AwaitingSidecar)));
         if (library.Running > 0) parts.Add(T("web.admin.common.trickplay.badge.runningCount", AdminLibrariesText.Count(library.Running)));
         if (library.Unusable > 0) parts.Add(T("web.admin.common.trickplay.badge.failedCount", AdminLibrariesText.Count(library.Unusable)));
+        if (library.TrickplayGenerate == false) parts.Add(T("web.admin.common.trickplay.badge.sidecarsOnly"));
         parts.Add(DashboardFormat.FileSize(library.SheetBytes, AppStrings.Get("web.common.format.size.bytes", new Dictionary<string, object?> { ["size"] = 0 }, "0 B")));
         return T("web.admin.common.trickplay.badge.detail", ("details", string.Join(" · ", parts)));
     }
+
+    /// <summary>One file's state: a failing file says it retries, a parked one why its sidecar is not used.</summary>
+    public static string TrickplayFileState(string state, long failures, string? sidecarStatus)
+    {
+        if (state == "pending" && failures > 0) return T("web.admin.common.trickplay.state.retrying", AdminLibrariesText.Count(failures));
+        if (state == "pending" && TrickplaySidecarStatus(sidecarStatus) is { Length: > 0 } sidecar) return sidecar;
+        return state is "off" or "pending" or "running" or "ready" or "unusable" ? T("web.admin.common.trickplay.state." + state) : state;
+    }
+
+    /// <summary>The sidecar refusal for the summary line; empty while the state label already says it.</summary>
+    public static string TrickplaySidecarReason(string state, long failures, string? sidecarStatus) =>
+        state != "pending" || failures > 0 ? TrickplaySidecarStatus(sidecarStatus) : "";
+
+    /// <summary>Where a file's previews came from; empty when the server does not say.</summary>
+    public static string TrickplaySource(string? source) =>
+        source is "generated" or "sidecar_trickplay" or "sidecar_bif" ? T("web.admin.common.trickplay.source." + source) : "";
+
+    private static string TrickplaySidecarStatus(string? status) =>
+        status is "awaiting_sidecar" or "sidecar_stale" or "sidecar_invalid" ? T("web.admin.common.trickplay.sidecarStatus." + status) : "";
 
     // ── Scan runs (lib/scanRuns.ts) ──────────────────────────────────────
 

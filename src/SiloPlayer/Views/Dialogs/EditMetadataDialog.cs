@@ -60,6 +60,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
     private Action? _stopEditor;
     private Func<Task>? _startEditor;
     public bool HasSaved { get; private set; }
+    /// <summary>The library the item was opened in, or null outside a library. Reads and refreshes stay in it (official #6268).</summary>
+    public int? LibraryId { get; init; }
     private Brush Brush(string key) => (Brush)Application.Current.Resources[key];
     private Brush TranslucentBrush(string key, double opacity)
     {
@@ -190,7 +192,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
                     ? _state.EffectiveLocks(_item.LockedFields).Except(_state.FieldLockMap.Values).Order().ToArray()
                     : Array.Empty<int>();
                 var completed = false;
-                var refreshed = await RunOwnedWriteAsync(async ct => { completed = await _api.ResetToProviderAndWaitAsync(capability, _item.ContentId, locksToKeep, ct); });
+                var refreshed = await RunOwnedWriteAsync(async ct => { completed = await _api.ResetToProviderAndWaitAsync(capability, _item.ContentId, locksToKeep, LibraryId, ct); });
                 if (!CurrentOwner) return;
                 HasSaved = true;
                 Toast().Success(completed ? AppStrings.Get("web.item.toast.refreshed")
@@ -559,7 +561,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
             {
                 if (UsesWorkspace && changes.ContainsKey("locked_fields"))
                 {
-                    var current = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, ct);
+                    var current = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, LibraryId, ct);
                     if (current.ContentId != _item.ContentId || current.Type != _item.Type)
                         throw new InvalidOperationException(ArtworkLoadFailed());
                     changes["locked_fields"] = _state.EffectiveLocks(current.LockedFields).Order().ToArray();

@@ -76,8 +76,6 @@ internal static class CardOverlayRevisionNativeFixture
             await Task.Delay(100); surface.UpdateLayout();
             Check(Foreground(Status(playedPoster)) == Microsoft.UI.Colors.Black, "a watched poster draws its check in black (was " + Foreground(Status(playedPoster)) + ")");
             Check(Foreground(status) == Microsoft.UI.Colors.White, "the remaining-episodes count stays white");
-            var seasonBadge = SeasonCompletedBadge.Create();
-            Check(((FontIcon)seasonBadge.Child).Foreground is SolidColorBrush { Color: var seasonCheck } && seasonCheck == Microsoft.UI.Colors.Black, "the completed-season check is black");
             surface.Children.Remove(playedPoster);
             await MediaParityNativeFixture.CaptureAsync(surface, "overlay-revisions-rails.png");
 
@@ -204,16 +202,47 @@ internal static class CardOverlayRevisionNativeFixture
 
             var detail = new ItemDetailPage();
             Set(detail, "_seasonCardWidth", 185d);
-            var season = new Season { ContentId = "rtl-season", SeasonNumber = 1, EpisodeCount = 2,
-                Availability = new() { Have = 1, Total = 2 }, UserData = new() { Played = true, WatchedCount = 2 } };
-            var card = (Button)typeof(ItemDetailPage).GetMethod("CreateSeasonCard", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(detail, [season])!;
-            page.Children.Add(card);
-            await Task.Delay(150); page.UpdateLayout();
-            var artwork = (Grid)((StackPanel)card.Content).Children[0];
-            var badgeHost = artwork.Children.OfType<StackPanel>().Single(host =>
-                host.HorizontalAlignment == HorizontalAlignment.Left && host.VerticalAlignment == VerticalAlignment.Top);
-            var checkmark = artwork.Children.OfType<Border>().Single(border => border.Child is FontIcon);
-            CheckCorners(badgeHost, checkmark, "completed season");
+            var createCard = typeof(ItemDetailPage).GetMethod("CreateSeasonCard", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            foreach (var (preset, available, played) in new[]
+            {
+                ("classic", true, true), ("classic", false, false), ("band", true, false), ("band", true, true),
+            })
+            {
+                page.Children.Clear();
+                Set(service, "_document", new CardOverlayPrefs(2, preset, [], prefs));
+                var season = new Season { ContentId = "rtl-season", SeasonNumber = 1, EpisodeCount = 10,
+                    Availability = available ? new() { Have = 10, Total = 12 } : null,
+                    UserData = new() { Played = played, WatchedCount = played ? 10 : 3, UnplayedCount = played ? 0 : 7 } };
+                var card = (Button)createCard.Invoke(detail, [season])!;
+                page.Children.Add(card);
+                await Task.Delay(150); page.UpdateLayout();
+                var content = (StackPanel)card.Content;
+                var artwork = (Grid)content.Children[0];
+                var status = artwork.Children.OfType<SiloPlayer.Controls.CardWatchStatusIndicator>().Single();
+                var label = preset + (played ? " completed season" : " started season");
+                Check(((TextBlock)content.Children[1]).FlowDirection == FlowDirection.RightToLeft &&
+                    ((Border)artwork.Children[0]).Child is TextBlock { FlowDirection: FlowDirection.RightToLeft },
+                    label + " retains Arabic caption and placeholder direction");
+                Check(Texts((Border)status.Content).Single() == (played ? "✓" : "7"), label + " shows the expected watch status");
+                if (!available)
+                {
+                    var bounds = status.TransformToVisual(artwork).TransformBounds(new Rect(0, 0, status.ActualWidth, status.ActualHeight));
+                    Check(!artwork.Children.OfType<StackPanel>().Any() && artwork.FlowDirection == FlowDirection.LeftToRight &&
+                        status.Visibility == Visibility.Visible && status.ActualWidth > 0 && bounds.Left > artwork.ActualWidth / 2,
+                        label + " keeps the remaining count on the physical right without availability");
+                    continue;
+                }
+                var badgeHost = artwork.Children.OfType<StackPanel>().Single(host =>
+                    host.HorizontalAlignment == HorizontalAlignment.Left && host.VerticalAlignment == VerticalAlignment.Top);
+                CheckCorners(badgeHost, status, label);
+                if (preset == "band")
+                {
+                    var scrim = artwork.Children.OfType<Border>().Single(border =>
+                        border.VerticalAlignment == VerticalAlignment.Top && border.Background is LinearGradientBrush);
+                    Check(scrim.Visibility == Visibility.Visible && artwork.Children.IndexOf(scrim) < artwork.Children.IndexOf(status),
+                        label + " draws watch status above the availability scrim");
+                }
+            }
         }
         finally
         {

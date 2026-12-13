@@ -70,6 +70,30 @@ public sealed class AudiobookMetadataCurationTests
     }
 
     [Fact]
+    public void ContinueListeningTapAndKeyboardShareTheDetailScopeForEditAndRefresh()
+    {
+        var xaml = Source("src/SiloPlayer/Controls/AudiobookSquareCard.xaml");
+        var card = Source("src/SiloPlayer/Controls/AudiobookSquareCard.xaml.cs");
+        Assert.Contains("Tapped=\"Card_Tapped\"", xaml);
+        Assert.Contains("KeyDown=\"Card_KeyDown\"", xaml);
+        var tap = card.IndexOf("private void Card_Tapped", StringComparison.Ordinal);
+        var key = card.IndexOf("private void Card_KeyDown", StringComparison.Ordinal);
+        var activate = card.IndexOf("private bool ActivateCard", StringComparison.Ordinal);
+        Assert.Contains("e.Handled = ActivateCard();", card[tap..key]);
+        Assert.Contains("VirtualKey.Enter or Windows.System.VirtualKey.Space", card[key..activate]);
+        Assert.Contains("e.Handled = ActivateCard();", card[key..activate]);
+        var page = Source("src/SiloPlayer/Views/ItemDetailPage.xaml.cs");
+        Assert.Contains("ViewModel.LoadInLibraryAsync(contentId, route?.LibraryId,", page);
+        var edit = page[page.IndexOf("private async Task OpenFreshEditMetadataAsync(", StringComparison.Ordinal)..];
+        Assert.Contains("var libraryId = ViewModel.LibraryId;", edit);
+        Assert.Contains("GetItemDetailAsync(item.ContentId, libraryId, loading.Token)", edit);
+        Assert.Contains("XamlRoot = XamlRoot, LibraryId = libraryId", edit);
+        var refresh = Source("src/SiloPlayer/Views/ItemDetailPage.ServerRefresh.cs");
+        Assert.Contains("var libraryId = ViewModel.LibraryId;", refresh);
+        Assert.Contains("MetadataRefreshFlow.StartAsync(api, toast, item.ContentId, mode, libraryId)", refresh);
+    }
+
+    [Fact]
     public void ProductionSurfacesUseTheTestedPoliciesAndKeepTheAudiobookMoreButtonReachable()
     {
         var menu = Source("src/SiloPlayer/Controls/MediaItemMenu.cs");
@@ -85,7 +109,7 @@ public sealed class AudiobookMetadataCurationTests
         Assert.Contains("match.Click += MatchButton_Click;", bookLayout);
         Assert.Contains("refresh.Click += async (_, _) => await ShowRefreshMetadataDialogAsync();", bookLayout);
         Assert.Contains("edit.Click += async (_, _) => await OpenFreshEditMetadataAsync(item, edit);", page);
-        Assert.Contains("var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(item.ContentId, loading.Token);", page);
+        Assert.Contains("var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(item.ContentId, libraryId, loading.Token);", page);
         Assert.Contains("BuildFields(general, \"general\")", editor);
         Assert.Contains("BuildFields(dates, \"dates\")", editor);
         Assert.Contains("MetadataEditorFormPolicy.FieldsFor(_item.Type, section)", editor);

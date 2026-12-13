@@ -9,6 +9,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Collections;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
@@ -64,8 +65,51 @@ internal static class BooksLibraryNativeFixture
         audio.Reset();
         Check(track.Visibility == Visibility.Collapsed && Field<TextBlock>(audio, "_authorText").Visibility == Visibility.Collapsed, "recycled cards clear book-specific state");
         parent.Children.Remove(surface);
+        await ContinueListeningNavigationAsync(parent, item);
         await Task.Delay(150);
         Program.Log("PASS: books library audiobook captions/progress, reading-card geometry, sorting, refresh, resize and recycling.");
+    }
+
+    private static async Task ContinueListeningNavigationAsync(StackPanel parent, MediaItem book)
+    {
+        var row = new SectionRow
+        {
+            Width = 780, LibraryId = 7,
+            Section = new() { Id = "books-rest", SectionType = "continue_listening", Title = "Continue Listening", Items = [book], LoadCompleted = true },
+        };
+        parent.Children.Add(row);
+        try
+        {
+            for (var i = 0; i < 100 && !row.IsLoaded; i++) await Task.Delay(20);
+            var cards = (ItemsRepeater)row.FindName("CardsRepeater");
+            var card = (AudiobookSquareCard)cards.GetOrCreateElement(0);
+            card.UpdateLayout();
+            var activate = typeof(AudiobookSquareCard).GetMethod("ActivateCard", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var slot = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
+            var previous = (IServiceProvider)slot.GetValue(null)!;
+            object? route = null;
+            var navigation = new NavigationService { Frame = new Frame(), NavigationRequestHandler = (page, parameter) =>
+            {
+                if (page == typeof(ItemDetailPage)) route = parameter;
+                return true;
+            } };
+            slot.SetValue(null, new CardServices(previous, navigation));
+            try
+            {
+                activate.Invoke(card, null);
+                Check(Equals(route, new ItemDetailNavigationArgs(book.ContentId, 7)), "Continue Listening opens the book in the row's library");
+                row.LibraryId = null;
+                activate.Invoke(card, null);
+                Check(Equals(route, book.ContentId), "Home opens the same book without a library");
+            }
+            finally { slot.SetValue(null, previous); }
+        }
+        finally { parent.Children.Remove(row); }
+    }
+
+    private sealed class CardServices(IServiceProvider fallback, NavigationService navigation) : IServiceProvider
+    {
+        public object? GetService(Type type) => type == typeof(NavigationService) ? navigation : fallback.GetService(type);
     }
 
     private static T Field<T>(object owner, string name) => (T)(owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(owner)

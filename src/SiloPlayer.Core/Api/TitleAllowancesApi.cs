@@ -84,7 +84,7 @@ public sealed class TitleAllowancesApi(SiloApiClient client)
     }
 
     public Task<ProfilesResponse> GetProfilesAsync(ApiRequestContext owner, CancellationToken ct = default)
-        => ReadAsync<ProfilesResponse>(owner, "/api/v2/profiles", ct);
+        => client.WithResolvedAvatars(() => ReadAsync<ProfilesResponse>(owner, "/api/v2/profiles", ct));
 
     public Task<ApiCollectionPage<MediaItem>> SearchAsync(ApiRequestContext owner, string query, CancellationToken ct = default)
         => ReadAsync<ApiCollectionPage<MediaItem>>(owner, "/api/v2/catalog?source=query&limit=10&seek=0&q=" + Id(query.Trim()), ct);

@@ -379,7 +379,7 @@ public sealed partial class FeatureTourDialog : ContentDialog
         var nav = App.Services.GetRequiredService<NavigationService>();
         switch (route.TrimEnd('/').ToLowerInvariant())
         {
-            case "/taste-seed": nav.Navigate<TasteSeedPage>(true); break;
+            case "/taste-seed": nav.Navigate<TasteSeedPage>(); break;
             case "/requests": nav.Navigate<RequestsPage>(); break;
             case "/calendar": nav.Navigate<CalendarPage>(); break;
             case "/rooms/join": nav.Navigate<WatchTogetherJoinPage>(); break;

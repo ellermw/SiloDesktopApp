@@ -3,7 +3,12 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using SiloPlayer.Controls;
+using SiloPlayer.Converters;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin.Users;
 using static SiloPlayer.Views.Admin.AdminUsersFormKit;
 using static SiloPlayer.Views.Admin.AdminUsersUi;
@@ -17,17 +22,20 @@ namespace SiloPlayer.Views.Admin;
 internal sealed class AdminUsersProfileForm : IDisposable
 {
     private readonly AdminProfileSupport _support;
+    private readonly SiloApiClient _client;
     private readonly JsonObject? _saved;
     private readonly bool _isPrimary;
     private readonly IReadOnlyList<JsonObject> _libraries;
-    private readonly AdminUsersAvatarPicker? _avatars;
+    private readonly FarmAvatarPicker? _avatars;
+    /// <summary>A preset was pressed, so a stored upload no longer stands.</summary>
+    private bool _avatarChanged;
     private AdminProfileDraft _draft;
     private bool _ratingTouched, _librariesTouched, _requestsTouched, _syncing;
     private readonly TextBox _name = new() { MaxLength = 64 };
     private readonly PasswordBox _pin = new() { MaxLength = 4 };
     private readonly TextBlock _nameProblem = Problem(), _pinProblem = Problem(), _libraryProblem = Problem();
     private readonly TextBlock _previewName = Text("", 14), _previewLabel = Text("", 12, true), _initial = Text("?", 30);
-    private readonly Image _previewImage = new() { Stretch = Stretch.UniformToFill };
+    private readonly Ellipse _previewImage = new() { Width = 92, Height = 92, Visibility = Visibility.Collapsed };
     private readonly Button _pinToggle;
     private readonly TextBlock _pinLabel = Text("", 14);
     private readonly ToggleSwitch _kids = Switch(), _requests = Switch(), _restrict = Switch(), _requireAge = Switch();
@@ -40,12 +48,13 @@ internal sealed class AdminUsersProfileForm : IDisposable
     internal FrameworkElement Content { get; }
     internal event Action? Changed;
     internal AdminProfileDraft Draft => _draft;
+    private static readonly UrlToImageSourceConverter Pictures = new();
 
     private static string S(string key, string fallback, params (string Name, object? Value)[] args) =>
         AppStrings.Get(key, args.Length == 0 ? null : args.ToDictionary(pair => pair.Name, pair => pair.Value), fallback);
 
     internal AdminUsersProfileForm(JsonObject? saved, bool isPrimary, IReadOnlyList<JsonObject> libraries, AdminProfileSupport support,
-        Func<string, CancellationToken, Task<byte[]>>? loadAvatar, CancellationToken owner, AdminUsersProfileForm? previous = null)
+        SiloApiClient client, AdminUsersProfileForm? previous = null)
     {
         _saved = saved; _isPrimary = isPrimary; _libraries = libraries.OrderBy(row => row.Count("sort_order")).ToArray(); _support = support;
         _draft = AdminProfileDraft.From(saved);
@@ -53,8 +62,10 @@ internal sealed class AdminUsersProfileForm : IDisposable
         {
             _draft = previous._draft.Rebase(AdminProfileDraft.From(previous._saved), _draft);
             _ratingTouched = previous._ratingTouched; _librariesTouched = previous._librariesTouched; _requestsTouched = previous._requestsTouched;
+            _avatarChanged = previous._avatarChanged;
         }
-        if (support.Avatars && loadAvatar != null) { _avatars = new AdminUsersAvatarPicker(_draft.Avatar.Length > 0 ? _draft.Avatar : null, loadAvatar, owner); _avatars.Changed += AvatarChanged; }
+        _client = client;
+        if (support.Avatars) { _avatars = new FarmAvatarPicker(client.BaseUrl, FarmAvatars.ParseId(_draft.Avatar)); _avatars.Pressed += AvatarPressed; }
         _pinToggle = ActionButton("", style: "GhostButtonStyle", height: 28);
         var root = new StackPanel { Spacing = 20 };
         root.Children.Add(ProfileSection());
@@ -133,14 +144,30 @@ internal sealed class AdminUsersProfileForm : IDisposable
             else { Grid.SetColumnSpan(cardBox, 1); Grid.SetRow(fields, 0); Grid.SetColumn(fields, 1); Grid.SetColumnSpan(fields, 1); cardBox.HorizontalAlignment = HorizontalAlignment.Left; }
         };
         stack.Children.Add(top);
-        if (_avatars != null) stack.Children.Add(_avatars.Content);
+        if (_avatars != null) stack.Children.Add(_avatars.Root);
         return Section(S("web.profiles.editor.profileSection", "Profile"), S("web.profiles.editor.profileSectionHint", ""), stack);
     }
 
-    private void AvatarChanged()
+    /// <summary>Choosing the chosen icon again leaves initials.</summary>
+    private void AvatarPressed(FarmAvatar avatar)
     {
-        _draft = _draft with { Avatar = _avatars?.Reference ?? "" };
+        _avatarChanged = true;
+        _draft = _draft with { Avatar = FarmAvatars.ParseId(_draft.Avatar) == avatar.Id ? "" : avatar.Reference };
         Refresh(); Changed?.Invoke();
+    }
+
+    /// <summary>The preview's picture and its caption: the chosen icon, else the stored upload while it stands, else initials.</summary>
+    private void RefreshAvatar()
+    {
+        var chosen = FarmAvatars.Find(FarmAvatars.ParseId(_draft.Avatar));
+        var kept = !_avatarChanged && _saved?.Text("avatar_source") == "upload";
+        _avatars?.Show(chosen?.Id ?? "", hint: !kept);
+        // An upload the server cannot address (its store is unavailable) reads as initials, as on the web.
+        var uploaded = kept ? _client.ResolveServerUrl(_saved!.Text("avatar_url")) : null;
+        var address = chosen?.Url(_client.BaseUrl) ?? uploaded;
+        var picture = address == null ? null : Pictures.Convert(address, typeof(ImageSource), 96d, "") as ImageSource;
+        FarmAvatarPicker.ShowPreview(_previewImage, picture, _initial);
+        _previewLabel.Text = chosen?.Label ?? (uploaded != null ? S("web.profiles.editor.customUpload", "Custom upload") : S("web.profiles.editor.initialsFallback", "Initials fallback"));
     }
 
     private void Refresh()
@@ -148,9 +175,7 @@ internal sealed class AdminUsersProfileForm : IDisposable
         var name = _draft.Name.Trim();
         _previewName.Text = name.Length > 0 ? name : S("web.profiles.editor.preview", "Preview");
         _initial.Text = (name.Length > 0 ? name : _saved?.Text("name") is { Length: > 0 } saved ? saved : "?")[..1].ToUpperInvariant();
-        var preview = _avatars?.PreviewSource;
-        _previewImage.Source = preview; _previewImage.Visibility = preview == null ? Visibility.Collapsed : Visibility.Visible;
-        _previewLabel.Text = _avatars?.SelectedLabel ?? S("web.profiles.editor.initialsFallback", "Initials fallback");
+        RefreshAvatar();
         _pinLabel.Text = _draft.ClearPin ? S("web.profiles.editor.pinRemoved", "PIN will be removed") : _saved?.Flag("has_pin") == true ? S("web.profiles.editor.newPin", "New PIN") : S("web.profiles.editor.pinOptional", "PIN (optional)");
         _pin.IsEnabled = !_draft.ClearPin;
         _pin.PlaceholderText = _draft.ClearPin ? S("web.profiles.editor.pinRemovedOnSave", "PIN will be removed on save") : S("web.profiles.editor.pinPlaceholder", "4 digits");
@@ -323,5 +348,9 @@ internal sealed class AdminUsersProfileForm : IDisposable
 
     internal JsonObject Body() => _saved == null ? _draft.CreateBody(_support, _isPrimary) : _draft.UpdateBody(_saved, _support, _isPrimary);
 
-    public void Dispose() => _avatars?.Dispose();
+    public void Dispose()
+    {
+        if (_avatars != null) _avatars.Pressed -= AvatarPressed;
+        _previewImage.Fill = null;
+    }
 }

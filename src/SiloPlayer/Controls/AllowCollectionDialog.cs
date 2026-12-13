@@ -89,11 +89,17 @@ public sealed class AllowCollectionDialog : ContentDialog
             {
                 var label = new StackPanel { Spacing = 2 };
                 label.Children.Add(new TextBlock { Text = profile.Name, TextWrapping = TextWrapping.Wrap });
-                label.Children.Add(new TextBlock { Text = TitleAllowanceSession.DescribeLimit(profile.MaxContentRating, profile.MaxAdvisoryAge), FontSize = 12 });
-                if (_added.TryGetValue(profile.Id, out var added)) label.Children.Add(new TextBlock { Text = $"{added} titles newly allowed", FontSize = 12 });
+                label.Children.Add(new TextBlock { Text = TitleAllowanceSession.DescribeLimit(profile.MaxContentRating, profile.MaxAdvisoryAge), FontSize = 12, TextWrapping = TextWrapping.Wrap });
+                if (_added.TryGetValue(profile.Id, out var added)) label.Children.Add(new TextBlock { Text = $"{added} titles newly allowed", FontSize = 12, TextWrapping = TextWrapping.Wrap });
+                var row = ProfilePicture.AllowanceRow(profile.Name, profile.AvatarUrl, label);
                 if (_collection.Live)
                 {
-                    var check = new CheckBox { Content = label, IsChecked = standing[profile.Id], Tag = profile.Id };
+                    var check = new CheckBox
+                    {
+                        Content = row, IsChecked = standing[profile.Id], Tag = profile.Id,
+                        HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(check, profile.Name);
                     check.Click += async (_, _) => { var desired = check.IsChecked == true; check.IsChecked = standing[profile.Id]; await ChangeAsync(profile.Id, desired); };
                     _rows.Children.Add(check);
                 }
@@ -101,7 +107,9 @@ public sealed class AllowCollectionDialog : ContentDialog
                 {
                     var button = new Button { Content = AppStrings.Get("web.profiles.allow.allowCurrent", fallback: "Allow current titles"), Tag = profile.Id };
                     button.Click += async (_, _) => await ChangeAsync(profile.Id, true);
-                    label.Children.Add(button); _rows.Children.Add(label);
+                    // The button stands under the text, so the picture keeps to the name rather than the row's middle.
+                    ((FrameworkElement)row.Children[0]).VerticalAlignment = VerticalAlignment.Top;
+                    label.Children.Add(button); _rows.Children.Add(row);
                 }
             }
             _loaded = true;

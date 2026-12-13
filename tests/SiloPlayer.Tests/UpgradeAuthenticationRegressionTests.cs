@@ -135,8 +135,8 @@ public sealed class UpgradeAuthenticationRegressionTests
         Assert.Contains("navigation_errors.txt", mainWindow);
         Assert.Contains("TryShellAction(\"shared_appearance_reset\", _themeService.ResetSharedAppearance)", showNavigation);
         Assert.Contains("TryEnterAuthenticatedPage(typeof(HomePage)", profilePage);
-        Assert.Contains("taste_seed_navigation_failed", profilePage);
-        Assert.Contains("navigation.Frame?.Content is not HomePage", profilePage);
+        // Official #6219: entering a profile never redirects from Home to the favorites picker.
+        Assert.DoesNotContain("TasteSeed", profilePage);
         Assert.Contains("navigation_errors.txt", profilePage);
         Assert.DoesNotContain("ex.StackTrace", profilePage);
     }
@@ -174,7 +174,7 @@ public sealed class UpgradeAuthenticationRegressionTests
         var restoreStart = mainWindow.IndexOf("private async Task<bool> CompleteAutoLoginAsync", StringComparison.Ordinal);
         var restoreEnd = mainWindow.IndexOf("private bool _navInitialized", StringComparison.Ordinal);
         var restore = mainWindow[restoreStart..restoreEnd];
-        var activateStart = profileViewModel.IndexOf("private async Task ActivateProfileAsync", StringComparison.Ordinal);
+        var activateStart = profileViewModel.IndexOf("private Task ActivateProfileAsync", StringComparison.Ordinal);
         var activate = profileViewModel[activateStart..];
 
         Assert.DoesNotContain("SyncFromServerAsync", restore);

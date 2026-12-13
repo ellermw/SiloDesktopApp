@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Auth;
@@ -140,8 +141,8 @@ internal static class AdminUsersNativeFixture
             if (!path.StartsWith("/api/v2/admin/users/2/", StringComparison.Ordinal) && path != "/api/v2/admin/sessions" && path != "/api/v2/admin/playback-history" && !path.EndsWith("/usage", StringComparison.Ordinal)
                 && path != "/api/v2/settings/contract" && !path.EndsWith("/plugins/installations", StringComparison.Ordinal)) return null;
             if (path.EndsWith("/profiles", StringComparison.Ordinal))
-                return Items("{\"id\":\"p2\",\"name\":\"Primary\",\"is_primary\":true,\"is_child\":false,\"has_pin\":true,\"avatar\":null,\"last_seen_at\":\"" + ProfileSeenA + "\"}," +
-                    "{\"id\":\"p3\",\"name\":\"Kids\",\"is_primary\":false,\"is_child\":true,\"has_pin\":false,\"avatar\":null,\"last_seen_at\":\"" + ProfileSeenB + "\"}," +
+                return Items("{\"id\":\"p2\",\"name\":\"Primary\",\"is_primary\":true,\"is_child\":false,\"has_pin\":true,\"avatar\":null,\"avatar_url\":\"/fixture-pictures/primary.png\",\"last_seen_at\":\"" + ProfileSeenA + "\"}," +
+                    "{\"id\":\"p3\",\"name\":\"Kids\",\"is_primary\":false,\"is_child\":true,\"has_pin\":false,\"avatar\":null,\"avatar_url\":\"/fixture-pictures/missing.png\",\"last_seen_at\":\"" + ProfileSeenB + "\"}," +
                     "{\"id\":\"p4\",\"name\":\"Guest room TV\",\"is_primary\":false,\"is_child\":false,\"has_pin\":true,\"avatar\":null}");
             if (path == "/api/v2/admin/sessions" && LivePositionRows is { } liveRows)
             {
@@ -216,6 +217,7 @@ internal static class AdminUsersNativeFixture
         {
             var path = request.RequestUri!.AbsolutePath;
             Requests.Enqueue(request.Method + " " + request.RequestUri.PathAndQuery);
+            if (ProfilePictureProbe.Answer(request) is { } picture) return picture;
             if (GroupCapability != null && path == "/api/v2/admin/plugins/capabilities")
                 return GroupCapability == "404"
                     ? new(HttpStatusCode.NotFound) { Content = new StringContent("""{"type":"not_found","title":"Not found","status":404}""", Encoding.UTF8, "application/json") }
@@ -243,11 +245,11 @@ internal static class AdminUsersNativeFixture
                 await summary.Task.WaitAsync(token);
             if (path == "/api/v2/admin/access-groups" && HoldGroups is { } groups)
                 await groups.Task.WaitAsync(token);
-            if (path.EndsWith("/svg", StringComparison.Ordinal) || path.StartsWith("/profile-avatars/", StringComparison.Ordinal))
+            if (path.StartsWith("/profile-avatars/", StringComparison.Ordinal))
             {
-                Check(request.Headers.Authorization == null && !request.Headers.Contains("Cookie"), "avatar previews never carry desktop account headers");
+                Check(request.Headers.Authorization == null && !request.Headers.Contains("Cookie"), "avatar pictures never carry desktop account headers");
                 AvatarReads++;
-                return new(HttpStatusCode.OK) { Content = new StringContent("<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"128\" height=\"128\"/></svg>", Encoding.UTF8, "image/svg+xml") };
+                return FarmAvatarArt.Response(path);
             }
             if (request.Method == HttpMethod.Post && path == "/api/v2/admin/users/2/password-reset")
             {
@@ -403,7 +405,7 @@ internal static class AdminUsersNativeFixture
                 return Json(new JsonObject { ["items"] = items, ["page"] = next ? new JsonObject { ["has_more"] = true, ["next_cursor"] = "second" }
                     : new JsonObject { ["has_more"] = false } }.ToJsonString());
             }
-            if (path == "/api/v2/profiles") return Json("""{"items":[],"max_advisory_age_supported":true,"require_advisory_age_supported":true,"requests_allowed_supported":true}""");
+            if (path == "/api/v2/profiles") return Json("""{"items":[],"max_advisory_age_supported":true,"require_advisory_age_supported":true,"requests_allowed_supported":true,"farm_avatars_supported":true}""");
             if (path == "/api/v2/auth/password-policy")
                 return Json("""{"minimum_length":12,"maximum_bytes":72,"require_uppercase":true,"require_special":true}""");
             if (path.EndsWith("/profiles", StringComparison.Ordinal)) return Json(Profiles);
@@ -450,11 +452,13 @@ internal static class AdminUsersNativeFixture
         var monitor = new AdminMonitorApi(client);
         using var store = new ServerActivityStore(monitor, authority, new Realtime());
         var navigation = new NavigationService();
+        // The farm pictures load the way all artwork does; a fresh folder keeps the read count honest.
+        using var avatarImages = new ImageService(Path.Combine(Program.ResultDirectory, "admin-avatar-images-" + Guid.NewGuid().ToString("N")));
         var clock = new AdminLivePositionFixtureClock();
         var services = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authority).AddSingleton(monitor).AddSingleton(store)
-            .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory)).AddAdminUsers()
+            .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory)).AddAdminUsers().AddSingleton(http).AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "profile-pictures")))
             .AddSingleton<SettingsApi>().AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
-            .AddSingleton(new AdminUserAvatarImages(http)).AddSingleton(new AuthApi(client)).AddSingleton<TimeProvider>(clock);
+            .AddSingleton(http).AddSingleton(avatarImages).AddSingleton(new AuthApi(client)).AddSingleton<TimeProvider>(clock);
         await using var provider = services.BuildServiceProvider();
         var registration = provider.GetServices<AdminPageRegistration>().Single();
         Check(registration.Route == AdminRoute.Users && registration.PageType == typeof(AdminUsersPage), "production Users registration exposes only its own leaf");
@@ -670,26 +674,31 @@ internal static class AdminUsersNativeFixture
             var deleteProfileConfirm = await OpenConfirmAsync(window, users, "Delete profile", "confirm-delete-profile", "Delete Second?", "Delete profile", true, "", "The profile and what it saved on this account", "This can't be undone.");
             await ConfirmCloseAsync(users, deleteProfileConfirm);
             await Task.Delay(600);
-            var readsBefore = server.AvatarReads;
             await InvokeAsync(FindButton(users, "Add profile"));
             await SettledAsync(() => Field(users, "_dialog") is ContentDialog);
             var avatarDialog = (ContentDialog)Field(users, "_dialog")!;
             ExpectedPrimary = "Save profile";
-            try { await SettledAsync(() => server.AvatarReads - readsBefore >= 26); } catch (TimeoutException) { Check(false, "the avatar previews load as the picker is shown (read " + (server.AvatarReads - readsBefore) + " of 26)"); }
+            try { await SettledAsync(() => server.AvatarReads >= 12); } catch (TimeoutException) { Check(false, "the farm pictures load as the picker is shown (read " + server.AvatarReads + " of 12)"); }
+            await Task.Delay(300);
+            ToggleButton[] Tiles() => Descendants(avatarDialog).OfType<ToggleButton>().Where(tile => AutomationProperties.GetAutomationId(tile).StartsWith("FarmAvatar_", StringComparison.Ordinal)).ToArray();
+            ToggleButton Tile(string id) => Tiles().Single(tile => AutomationProperties.GetAutomationId(tile) == "FarmAvatar_" + id);
+            Check(Tiles().Length == 12 && Tiles().All(tile => tile.IsChecked == false && AutomationProperties.GetName(tile).Length > 0) && Texts(avatarDialog).Contains("Initials fallback"),
+                "Add profile offers the twelve farm animals, none chosen, each with a name");
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(Tile("farm-hen")).Toggle();
+            await Task.Delay(300);
+            Check(Tile("farm-hen").IsChecked == true && Tiles().Count(tile => tile.IsChecked == true) == 1 && Texts(avatarDialog).Contains("Hen") && !Texts(avatarDialog).Contains("Initials fallback")
+                && Descendants(avatarDialog).OfType<Microsoft.UI.Xaml.Shapes.Ellipse>().Any(picture => picture.Width == 92 && picture.Visibility == Visibility.Visible && picture.Fill is ImageBrush { ImageSource: { } source } && SiloPlayer.Converters.UrlToImageSourceConverter.GetLoadOutcome(source) is { IsCompletedSuccessfully: true, Result: true }),
+                "choosing a farm picture from the keyboard or a screen reader marks it and shows it in the preview");
             await CheckAccessFormAsync(window, avatarDialog, "New profile", "profile-new", "Profile", "Access", "Name", "PIN (optional)", "Kids profile", "Maximum content rating", "Maximum playback quality", "Restrict libraries", "Preset avatars");
             await Task.Delay(500);
-            var avatarGrid = Descendants(avatarDialog).OfType<GridView>().Single();
-            avatarGrid.SelectedItem = avatarGrid.Items[1];
-            await Task.Delay(200);
-            Check(Descendants(avatarDialog).OfType<Grid>().Where(grid => grid.Width == 92).SelectMany(grid => Descendants(grid).OfType<Image>()).Any(image => image.Source != null), "avatar selection has a live graphical preview");
-            Check(server.AvatarReads - readsBefore == 26, "one visible avatar batch loads only eighteen current-style and eight legacy presets (read " + (server.AvatarReads - readsBefore) + ")");
+            Check(server.AvatarReads == 12, "each shown picture is read once and then cached, and no other category is read (read " + server.AvatarReads + ")");
             // A real add: a name only; everything the form owns is sent, nothing else.
             Descendants((DependencyObject)avatarDialog.Content).OfType<TextBox>().First(box => AutomationProperties.GetAutomationId(box) == "ProfileName").Text = "Fixture Profile";
             await InvokeAsync(DialogButton(window, "PrimaryButton"));
             await SettledAsync(() => Ready(users) && Field(users, "_dialog") == null);
             Check(server.ProfileCreates.TryDequeue(out var profileCreate) && profileCreate.Text("name") == "Fixture Profile" && !profileCreate.ContainsKey("pin") && !profileCreate.ContainsKey("max_content_rating") && profileCreate.Count("max_profiles") == 0
                 && !profileCreate.Flag("library_restrictions_enabled") && profileCreate["allowed_library_ids"] is JsonArray { Count: 0 }, "Add profile sends the name, the kids and library settings, and what was chosen");
-            Check(profileCreate.ContainsKey("avatar") && profileCreate.Text("avatar").StartsWith("preset:", StringComparison.Ordinal), "Add profile sends the preset that was picked");
+            Check(profileCreate.ContainsKey("avatar") && profileCreate.Text("avatar") == "preset:farm-hen", "Add profile sends the preset that was picked");
             await InvokeAsync(FindButton(users, "Sign-in")); await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "sign-in");
             server.Target["break_glass"] = true; server.Target["password_login"] = false; server.Version++;
             await InvokeAsync(FindButton(users, "Reload / review current server state")); await SettledAsync(() => Ready(users));
@@ -1229,6 +1238,14 @@ internal static class AdminUsersNativeFixture
             await SettledAsync(() => Ready(users));
             await Task.Delay(300);
         }
+        // Official InitialAvatar: the profile's picture over its initial, and the initial alone when it cannot be opened.
+        async Task ProfilePicturesAsync(string tab)
+        {
+            await SettledAsync(() => ProfilePictureProbe.Faces(body) is { Length: 2 } faces && faces.Count(ProfilePictureProbe.Opened) == 1);
+            var faces = ProfilePictureProbe.Faces(body);
+            Check(ProfilePictureProbe.Opened(faces[0]) && !ProfilePictureProbe.Opened(faces[1]) && new[] { "K", "G" }.All(initial => Descendants(body).OfType<TextBlock>().Any(text => text.Text == initial)),
+                tab + " draws each profile's picture, with the initial where there is none or it fails");
+        }
         async Task Shot(string name, int width, int height, double scale = 1)
         {
             Resize(window, width, height);
@@ -1313,9 +1330,10 @@ internal static class AdminUsersNativeFixture
             foreach (var tab in new[] { "overview", "profiles", "access", "sign-in", "activity", "downloads", "preferences" })
             {
                 await Show("2", tab);
+                if (tab is "overview" or "profiles") await ProfilePicturesAsync(tab);
                 await Shot("users-detail-" + tab, 1440, 900);
                 await Shot("users-detail-" + tab, 1024, 768);
-                if (tab is "overview" or "access" or "downloads" or "sign-in") await Shot("users-detail-" + tab, 560, 900);
+                if (tab is "overview" or "profiles" or "access" or "downloads" or "sign-in") await Shot("users-detail-" + tab, 560, 900);
             }
             await Show("2", "sign-in");
             var review = (AdminUserReview)Field(users, "_review")!;

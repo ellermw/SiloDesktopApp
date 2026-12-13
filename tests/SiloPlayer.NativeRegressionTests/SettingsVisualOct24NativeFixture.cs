@@ -284,6 +284,8 @@ internal static class SettingsVisualOct24NativeFixture
                 }
                 await MediaParityNativeFixture.CaptureAsync(page, $"settings-{section}-1280.png");
             }
+            await SearchClearNativeFixture.CheckAsync(sidebar, search, Named<Button>("ClearSettingsSidebarSearchButton"),
+                "search-clear-settings-sidebar", failures);
             window.AppWindow.ResizeClient(new(600, 1000));
             await Task.Delay(120);
             typeof(SettingsPage).GetMethod("ShowSettingsOverview", instance)!.Invoke(page, null);

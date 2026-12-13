@@ -112,6 +112,17 @@ internal static partial class MediaLocalizationNativeFixture
             frame.Navigate(typeof(CatalogPage), renamed); await Task.Delay(200);
             await CheckHeadingAsync((CatalogPage)frame.Content, window, "section", raw, null);
             Require(keyed.TitleArgs!["genres"] == raw, "Section navigation rewrote raw title arguments");
+            Apply("en"); await Task.Delay(250);
+            await MediaParityNativeFixture.CaptureAsync((CatalogPage)frame.Content, "catalog-home-row-header.png");
+            window.AppWindow.ResizeClient(new(500, 800)); await Task.Delay(300);
+            await CheckHeadingAsync((CatalogPage)frame.Content, window, "section", raw, null);
+            await MediaParityNativeFixture.CaptureAsync((CatalogPage)frame.Content, "catalog-home-row-header-narrow.png");
+            window.AppWindow.ResizeClient(new(1100, 800));
+            frame.Navigate(typeof(CatalogPage), new CatalogNavigation()); await Task.Delay(400);
+            var plain = (CatalogPage)frame.Content;
+            await CheckHeadingAsync(plain, window, new CatalogNavigation().Source, null, null);
+            Require(((FrameworkElement)plain.FindName("CountPanel")).Visibility == Visibility.Visible, "A catalog page lost its result count.");
+            await MediaParityNativeFixture.CaptureAsync(plain, "catalog-normal-header.png");
             Program.Log("PASS: keyed section catalog and window headings refresh de/ar/ja and Back; renamed titles stay raw; legacy progressed-series action translates.");
             wire.FailCollections = true;
             var dialog = new AddToCollectionDialog("fixture-title", raw) { XamlRoot = frame.XamlRoot };
@@ -170,7 +181,13 @@ internal static partial class MediaLocalizationNativeFixture
         var title = rawTitle ?? AppStrings.Get("web.catalog.page." + headingSource);
         var subtitle = rawSubtitle ?? AppStrings.Get("web.catalog.page." + headingSource + "Subtitle");
         Require(Text(page, "PageTitleText") == title, source + ": retained catalog title did not refresh");
-        Require(Text(page, "PageSubtitleText") == subtitle, source + ": retained catalog subtitle did not refresh");
+        var subtitleShown = ((FrameworkElement)page.FindName("PageSubtitleText")).Visibility == Visibility.Visible;
+        if (source == "section")
+            // Official #6141: a Home row's page has no filter invitation and no count column.
+            Require(!subtitleShown && ((FrameworkElement)page.FindName("CountPanel")).Visibility == Visibility.Collapsed,
+                "section: the Home row page still shows the catalog subtitle or a count");
+        else
+            Require(subtitleShown && Text(page, "PageSubtitleText") == subtitle, source + ": retained catalog subtitle did not refresh");
         Require(window.AppWindow.Title == DocumentTitle.FromLabel(title), source + ": actual window title did not refresh");
         if (source is not ("favorites" or "watchlist" or "history")) return;
         CheckInlineChoiceLabels(page, "TypeCombo", "OrderCombo", "WatchStatusCombo", "AddedInLastCombo", "ReleasedInLastCombo");
@@ -261,6 +278,10 @@ internal static partial class MediaLocalizationNativeFixture
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"requests_enabled\":true}") });
             if (request.RequestUri.AbsolutePath.Contains("/requests/discover/", StringComparison.Ordinal))
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"key\":\"localized-review\",\"title\":\"Raw keyed Requests section\",\"title_key\":\"home.section.forYou\",\"results\":[],\"total_pages\":1}") });
+            // An exact total, which every catalog page but a Home row's shows.
+            if (request.RequestUri.AbsolutePath == "/api/v2/catalog")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent("{\"items\":[],\"total\":128,\"total_exact\":true,\"page\":{\"has_more\":false}}") });
             if (FailCollections && request.RequestUri.AbsolutePath.Contains("/collections", StringComparison.Ordinal))
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
                 { Content = new StringContent("{\"message\":\"Fixture collection failure\"}") });

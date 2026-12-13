@@ -3288,13 +3288,15 @@ public sealed partial class ItemDetailPage : Page
         auth.UserChanged += RetireRead; auth.LoggedOut += RetireRead;
         trigger.IsEnabled = false;
         var writeRevision = App.Services.GetRequiredService<MediaMaintenanceApi>().PendingWrites.Revision;
+        // The editor shows the files of the library this page was opened in (official #6268).
+        var libraryId = ViewModel.LibraryId;
         try
         {
-            var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(item.ContentId, loading.Token);
+            var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(item.ContentId, libraryId, loading.Token);
             if (!Current()) return;
             // Workspace preparation has a separate, non-fatal timeout. Keep visit cancellation.
             loading.CancelAfter(Timeout.InfiniteTimeSpan);
-            var dialog = new SiloPlayer.Views.Dialogs.EditMetadataDialog(detail, writeRevision) { XamlRoot = XamlRoot };
+            var dialog = new SiloPlayer.Views.Dialogs.EditMetadataDialog(detail, writeRevision) { XamlRoot = XamlRoot, LibraryId = libraryId };
             dialog = await dialog.PrepareWorkspaceAsync(writeRevision, loading.Token);
             if (!Current()) return;
             DetachRead();
@@ -7724,6 +7726,7 @@ public sealed partial class ItemDetailPage : Page
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
+        Localized.SetDirection(posterPlaceholder, true);
         MediaItemCardActions.BindText(posterPlaceholder, "Text", element => element.Text = Title());
         posterBorder.Child = posterPlaceholder;
 
@@ -7733,8 +7736,8 @@ public sealed partial class ItemDetailPage : Page
             _ = LoadSeasonPosterAsync(posterBorder, season);
         }
 
-        // Overlay container hosts poster + checkmark badge + progress bar.
-        var posterHost = new Grid { Width = cardWidth, Height = cardWidth * 1.5 };
+        // Artwork corners stay physical even when there are no availability badges.
+        var posterHost = new Grid { Width = cardWidth, Height = cardWidth * 1.5, FlowDirection = FlowDirection.LeftToRight };
         posterHost.Children.Add(posterBorder);
 
         UpdateSeasonPosterState(posterHost, season);
@@ -7807,22 +7810,15 @@ public sealed partial class ItemDetailPage : Page
         // The availability badge depends on the season's counts and on the profile's badge settings.
         var overlayState = (overlays.IsLoaded, overlays.Preset, overlays.ManifestRevision, overlays.GetPrefs()?.GetValueOrDefault("availability"));
         var state = (season.EpisodeCount, season.UserData?.Played, season.UserData?.WatchedCount, season.UserData?.InProgressCount,
-            season.Availability?.Have, season.Availability?.Total, overlayState);
+            season.UserData?.UnplayedCount, season.Availability?.Have, season.Availability?.Total, overlayState);
         if (Equals(posterHost.Tag, state)) return;
         posterHost.Tag = state;
         // Retain the poster and focusable card; only the small state overlays change.
         while (posterHost.Children.Count > 1) posterHost.Children.RemoveAt(1);
         var cardWidth = posterHost.Width;
-        // Completed checkmark (top-right green badge) — webui parity: the
-        // circular bg-green-500/90 check overlay on fully-watched seasons.
         bool isCompleted = season.UserData?.Played == true;
         bool hasProgress = !isCompleted && season.UserData != null &&
             (season.UserData.WatchedCount > 0 || season.UserData.InProgressCount > 0);
-        if (isCompleted)
-        {
-            // The check is black, like the poster card's: white on this green is under 3:1 (official SeasonCarousel, #5080).
-            posterHost.Children.Add(SeasonCompletedBadge.Create());
-        }
 
         // Season progress bar (3px at bottom): green when completed, accent
         // otherwise. Fills proportional to watched/total episodes.
@@ -7860,6 +7856,23 @@ public sealed partial class ItemDetailPage : Page
         }
 
         AddSeasonAvailabilityBadge(posterHost, season, cardWidth, progressVisible, overlays);
+        // Keep the check or remaining count above the availability band's full-width scrim.
+        AddSeasonWatchStatus(posterHost, season, CardOverlayGeometry.ForPoster(cardWidth, overlays.Preset));
+    }
+
+    private static void AddSeasonWatchStatus(Grid posterHost, Season season, CardOverlayGeometry geometry)
+    {
+        if (season.UserData is not { } rollup) return;
+        var state = new UserState { Played = rollup.Played, WatchedCount = rollup.WatchedCount, UnplayedCount = rollup.UnplayedCount };
+        if (CardWatchStatus.AccessibleName(state) is null) return;
+        var indicator = new CardWatchStatusIndicator();
+        indicator.Update(state, geometry, borderInset: 0);
+        // The season's name stays localized, as its completed badge's was (official #5123).
+        posterHost.Children.Add(MediaItemCardActions.BindText(indicator, "Name", element => AutomationProperties.SetName(element,
+            CardWatchStatus.RemainingEpisodes(state) is { } left
+                ? SiloPlayer.Core.Localization.AppStrings.Get("web.common.overlays.episodesLeft",
+                    new Dictionary<string, object?> { ["count"] = left, ["count_text"] = left.ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture) })
+                : SiloPlayer.Core.Localization.AppStrings.Get("web.common.overlays.watched"))));
     }
 
     /// <summary>

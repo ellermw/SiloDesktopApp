@@ -935,7 +935,7 @@ public sealed partial class WatchTogetherRoomPage : Page
         }
         if (shelf is 0 or 1 or 2)
         {
-            var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "recently_added", "recently_released", "new_to_library", "continue_watching", "next_up", "next_in_series", "watchlist", "favorites", "profile_activity_feed", "because_you_watched", "recommended_for_you", "similar_users_liked", "taste_match", "forgotten_favorites" };
+            var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "recently_added", "recently_released", "new_to_library", "continue_watching", "next_up", "next_in_series", "watchlist", "favorites", "requested_by_you", "profile_activity_feed", "because_you_watched", "recommended_for_you", "similar_users_liked", "taste_match", "forgotten_favorites" };
             var layout = await ReadShelfAsync(() => home.GetLayoutAsync(ct));
             var discovery = layout?.Sections.Where(section => !excluded.Contains(section.SectionType)).Take(4).ToArray() ?? [];
             var sections = await Task.WhenAll(discovery.Select(section => ReadShelfAsync(() => home.GetSectionItemsAsync(section.Id, ct))));

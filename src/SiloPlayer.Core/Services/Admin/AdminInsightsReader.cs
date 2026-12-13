@@ -209,11 +209,23 @@ public sealed class AdminInsightsReader<T> : IDisposable where T : class
         if (!_disposed) Changed?.Invoke();
     }
 
+    /// <summary>Before an explicit Refresh, keep displayed results but supersede all reads and mark every key stale.</summary>
+    public void Invalidate()
+    {
+        foreach (var entry in _entries.Values) entry.AttemptedAt = DateTimeOffset.MinValue;
+        StopReads();
+    }
+
     /// <summary>Stops work for an unmounted tab without retiring its successful results.</summary>
     public void Suspend()
     {
         _key = null;
         _placeholder = null;
+        StopReads();
+    }
+
+    private void StopReads()
+    {
         _pending?.Completion.TrySetResult();
         _pending = null;
         foreach (var (key, entry) in _entries.ToArray())

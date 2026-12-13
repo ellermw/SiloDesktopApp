@@ -50,6 +50,32 @@ public sealed class TitleAllowancesTests
         { FieldErrors = [new ApiFieldError("path.id", "no_maturity_limits", "No limit.")] }));
     }
 
+    /// <summary>The allowance dialogs draw each household profile's picture, which the server gives as a path on itself.</summary>
+    [Fact]
+    public async Task HouseholdPicturesLeaveTheAllowanceSessionAsAbsoluteAddresses()
+    {
+        var client = new SiloApiClient(new HttpClient(new Household()));
+        client.SetBaseUrl("https://allowances.fixture.invalid");
+        client.SetProfile("primary", "synthetic-proof");
+        var session = new SiloPlayer.Core.Services.TitleAllowanceSession(client, new() { Id = "primary", IsPrimary = true }, () => true);
+        Assert.True(await session.LoadAsync());
+        Assert.Equal("https://allowances.fixture.invalid/profile-avatars/farm-cow.png", session.AvatarUrl("kid"));
+        Assert.Equal(session.AvatarUrl("kid"), Assert.Single(session.LimitedProfiles).AvatarUrl);
+        Assert.Null(session.AvatarUrl("primary"));
+        Assert.Null(session.AvatarUrl("unknown"));
+    }
+
+    private sealed class Household : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(request.RequestUri!.AbsolutePath == "/api/v2/profiles"
+                    ? """{"items":[{"id":"primary","name":"Primary","is_primary":true},{"id":"kid","name":"Kid","max_content_rating":"PG","avatar_url":"/profile-avatars/farm-cow.png"}]}"""
+                    : """{"state":"available"}"""),
+            });
+    }
+
     private sealed class Wire : HttpMessageHandler
     {
         internal string Path = "", Profile = "", Proof = "";

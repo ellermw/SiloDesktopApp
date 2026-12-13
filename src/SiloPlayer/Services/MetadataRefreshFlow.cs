@@ -35,14 +35,16 @@ public static class MetadataRefreshFlow
     }
 
     /// <summary>
-    /// Posts the refresh and shows the running toast. Null when the account or profile changed
-    /// while the request was out: nothing failed, so nothing is said.
+    /// Posts the refresh, restricted to the library the item was opened in, and shows the running
+    /// toast. Null when the account or profile changed while the request was out: nothing failed,
+    /// so nothing is said.
     /// </summary>
     public static async Task<MetadataRefreshStart?> StartAsync(
-        MediaMaintenanceApi api, ToastService toast, string contentId, string mode, CancellationToken ct = default)
+        MediaMaintenanceApi api, ToastService toast, string contentId, string mode, int? libraryId = null,
+        CancellationToken ct = default)
     {
         var identity = api.CaptureIdentityContext();
-        var receipt = await api.RefreshMetadataAsync(contentId, mode, ct);
+        var receipt = await api.RefreshMetadataAsync(contentId, mode, libraryId, ct);
         if (!api.IsCurrentIdentityContext(identity)) return null;
         Show(toast, MetadataRefreshFollow.RunningToast(mode));
         return new MetadataRefreshStart(identity, receipt);

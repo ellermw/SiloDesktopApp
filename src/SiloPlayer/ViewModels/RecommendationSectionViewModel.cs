@@ -18,7 +18,7 @@ public partial class RecommendationSectionViewModel : ObservableObject
     // The section and access context whose items are held, set once a load has applied them.
     private RecommendationSectionNavigationArgs? _loadedArgs;
     private ApiRequestContext? _loadedContext;
-    private bool _metadataDirty;
+    private bool _sectionDirty;
 
     public RecommendationSectionViewModel(RecommendationsApi recommendationsApi)
     {
@@ -27,9 +27,12 @@ public partial class RecommendationSectionViewModel : ObservableObject
         {
             if (change.Kind != MediaSurfaceChangeKind.ItemMetadataRefreshed
                 || change.Context is { } context && !_recommendationsApi.IsCurrentContext(context)) return;
-            // Invalidate even while kept offscreen; only the active section rereads.
-            _metadataDirty = true;
-            if (_currentArgs != null) _ = LoadAsync(_currentArgs);
+            InvalidateSection();
+        });
+        WeakReferenceMessenger.Default.Register<RecommendationsInvalidated>(this, (_, change) =>
+        {
+            if (_recommendationsApi.CaptureIdentityContext() == change.Owner)
+                InvalidateSection();
         });
         WeakReferenceMessenger.Default.Register<NotInterestedChange>(this, (_, change) =>
         {
@@ -46,6 +49,13 @@ public partial class RecommendationSectionViewModel : ObservableObject
             }
             if (_currentArgs != null) _ = LoadAsync(_currentArgs);
         });
+    }
+
+    private void InvalidateSection()
+    {
+        // Invalidate even while kept offscreen; only the active section rereads.
+        _sectionDirty = true;
+        if (_currentArgs != null) _ = LoadAsync(_currentArgs);
     }
 
     public ObservableCollection<MediaItem> Items { get; } = [];
@@ -83,7 +93,7 @@ public partial class RecommendationSectionViewModel : ObservableObject
             MediaItemCollectionReconciler.Apply(Items, response.Items.Where(item => item.UserState?.NotInterested != true).ToArray());
             _loadedArgs = args;
             _loadedContext = context;
-            _metadataDirty = false;
+            _sectionDirty = false;
         }
         catch (OperationCanceledException) when (owner.IsCancellationRequested)
         {
@@ -107,7 +117,7 @@ public partial class RecommendationSectionViewModel : ObservableObject
     /// Whether the items held are <paramref name="args"/>'s complete section under the current
     /// access context, so Back can show them as they were instead of loading them again.
     /// </summary>
-    public bool Holds(RecommendationSectionNavigationArgs args) => !_metadataDirty && Retains(args);
+    public bool Holds(RecommendationSectionNavigationArgs args) => !_sectionDirty && Retains(args);
 
     /// <summary>A stale copy of this section can still stay mounted during a Back reread.</summary>
     public bool Retains(RecommendationSectionNavigationArgs args) =>
@@ -127,7 +137,7 @@ public partial class RecommendationSectionViewModel : ObservableObject
         CancelLoad();
         _loadedArgs = null;
         _loadedContext = null;
-        _metadataDirty = false;
+        _sectionDirty = false;
         Items.Clear();
         SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
     }

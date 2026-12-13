@@ -67,8 +67,6 @@ public sealed partial class HomePage : Page
             if (!_pageActive || activation != _activationGeneration) return;
             _isRefreshingLayout = false;
             SynchronizeContent("page-load-render");
-
-            await UpdateTasteSeedBannerAsync();
         }
         catch (Exception ex)
         {
@@ -160,7 +158,6 @@ public sealed partial class HomePage : Page
         LoadingSectionTwo.Padding = sectionPadding;
         LoadingSectionThree.Padding = sectionPadding;
         EmptyHomeState.Margin = new Thickness(gutter, 0, gutter, 40);
-        TasteSeedBanner.Margin = new Thickness(gutter, 0, gutter, 40);
 
         var skeletonWidth = e.NewSize.Width < 640 ? 130d
             : e.NewSize.Width < 1024 ? 150d
@@ -168,19 +165,6 @@ public sealed partial class HomePage : Page
         ResizeSkeletonPosters(LoadingSectionOne, skeletonWidth);
         ResizeSkeletonPosters(LoadingSectionTwo, skeletonWidth);
         ResizeSkeletonPosters(LoadingSectionThree, skeletonWidth);
-
-        var isCompact = e.NewSize.Width < 640;
-        TasteSeedBanner.Padding = isCompact
-            ? new Thickness(20, 16, 20, 16)
-            : new Thickness(24, 16, 24, 16);
-        Grid.SetRow(TasteSeedActions, isCompact ? 1 : 0);
-        Grid.SetColumn(TasteSeedActions, isCompact ? 0 : 2);
-        Grid.SetColumnSpan(TasteSeedActions, isCompact ? 3 : 1);
-        TasteSeedActions.HorizontalAlignment = isCompact
-            ? HorizontalAlignment.Left
-            : HorizontalAlignment.Right;
-        TasteSeedTitle.FontSize = isCompact ? 14 : 16;
-        TasteSeedDescription.FontSize = isCompact ? 12 : 14;
 
         var errorGutter = e.NewSize.Width >= 1024 ? 48 : e.NewSize.Width >= 640 ? 24 : 16;
         var errorBottom = e.NewSize.Width >= 1024 ? 64 : e.NewSize.Width >= 640 ? 48 : 40;
@@ -307,51 +291,6 @@ public sealed partial class HomePage : Page
     {
         await ViewModel.UndoDismissalCommand.ExecuteAsync(null);
         SynchronizeContent("home-undo-render");
-    }
-
-    private async Task UpdateTasteSeedBannerAsync()
-    {
-        TasteSeedBanner.Visibility = Visibility.Collapsed;
-        var auth = App.Services.GetRequiredService<AuthService>();
-        var profileId = auth.SelectedProfileId;
-        if (string.IsNullOrWhiteSpace(profileId)) return;
-
-        var settingsService = App.Services.GetRequiredService<SettingsService>();
-        var settings = settingsService.Load();
-        if (!settings.TasteSeedDismissedProfileIds.Contains(profileId, StringComparer.Ordinal)
-            || settings.TasteSeedBannerDismissedProfileIds.Contains(profileId, StringComparer.Ordinal))
-            return;
-
-        try
-        {
-            var catalog = App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>();
-            var context = catalog.CaptureContext();
-            var favorites = await catalog.GetFavoritesAsync();
-            if (!IsLoaded || catalog.CaptureContext() != context || auth.SelectedProfileId != profileId) return;
-            TasteSeedBanner.Visibility = favorites.Items.Count == 0
-                ? Visibility.Visible
-                : Visibility.Collapsed;
-        }
-        catch
-        {
-            // The prompt is optional. A temporary favorites failure must not
-            // interfere with loading the home surface.
-        }
-    }
-
-    private void PersonalizeHome_Click(object sender, RoutedEventArgs e)
-        => App.Services.GetRequiredService<NavigationService>().NavigateImmediately(typeof(TasteSeedPage), null);
-
-    private void DismissTasteSeed_Click(object sender, RoutedEventArgs e)
-    {
-        var auth = App.Services.GetRequiredService<AuthService>();
-        if (string.IsNullOrWhiteSpace(auth.SelectedProfileId)) return;
-        var service = App.Services.GetRequiredService<SettingsService>();
-        var settings = service.Load();
-        if (!settings.TasteSeedBannerDismissedProfileIds.Contains(auth.SelectedProfileId, StringComparer.Ordinal))
-            settings.TasteSeedBannerDismissedProfileIds.Add(auth.SelectedProfileId);
-        service.Save(settings);
-        TasteSeedBanner.Visibility = Visibility.Collapsed;
     }
 
     private void CustomizeHome_Click(object sender, RoutedEventArgs e)

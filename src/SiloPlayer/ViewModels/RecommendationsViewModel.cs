@@ -31,10 +31,12 @@ public partial class RecommendationsViewModel : ObservableObject
         {
             if (change.Kind != MediaSurfaceChangeKind.ItemMetadataRefreshed
                 || change.Context is { } context && !_catalogApi.IsCurrentContext(context)) return;
-            _lastLoadedAt = DateTime.MinValue;
-            ++_loadGeneration;
-            if (_loadInProgress) _reloadRequested = _active;
-            else if (_active && _hasLoaded) _ = LoadAsync();
+            InvalidateRecommendations();
+        });
+        WeakReferenceMessenger.Default.Register<RecommendationsInvalidated>(this, (_, change) =>
+        {
+            if (_recommendationsApi.CaptureIdentityContext() == change.Owner)
+                InvalidateRecommendations();
         });
         WeakReferenceMessenger.Default.Register<NotInterestedChange>(this, (_, change) =>
         {
@@ -51,6 +53,15 @@ public partial class RecommendationsViewModel : ObservableObject
             if (_loadInProgress) _reloadRequested = _active;
             else if (_active && _hasLoaded) _ = LoadAsync();
         });
+    }
+
+    private void InvalidateRecommendations()
+    {
+        _lastLoadedAt = DateTime.MinValue;
+        ++_loadGeneration;
+        if (_loadInProgress) _reloadRequested = _active;
+        // The first attempt captures a context even if discover and its fallback both fail.
+        else if (_active && _loadedContext.HasValue) _ = LoadAsync();
     }
 
     public void BeginVisit()

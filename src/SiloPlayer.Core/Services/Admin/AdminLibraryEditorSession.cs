@@ -18,6 +18,7 @@ public sealed record AdminLibraryEditorState
     public bool AutoTranslateMetadata { get; init; }
     public bool ChapterThumbnailsEnabled { get; init; }
     public bool TrickplayEnabled { get; init; }
+    public bool TrickplayGenerate { get; init; } = true;
     public bool BoxSetsEnabled { get; init; }
     public int BoxSetMinMovies { get; init; } = AdminLibraryPresentation.DefaultBoxSetMinMovies;
     public bool BoxSetsInSearch { get; init; } = true;
@@ -47,6 +48,7 @@ public sealed record AdminLibraryEditorState
 
     // Baselines for the members sent only when they change.
     internal bool SavedTrickplay { get; init; }
+    internal bool SavedTrickplayGenerate { get; init; } = true;
     internal bool SavedBoxSets { get; init; }
     internal int SavedBoxSetMinMovies { get; init; } = AdminLibraryPresentation.DefaultBoxSetMinMovies;
     internal bool SavedBoxSetsInSearch { get; init; } = true;
@@ -120,7 +122,7 @@ public sealed record AdminLibraryEditorState
             var b = Baseline;
             return ChainDirty || Name != b.Name || !Paths.Where(p => p.Trim().Length > 0).SequenceEqual(b.Paths.Where(p => p.Trim().Length > 0)) || Type != b.Type
                    || Enabled != b.Enabled || MetadataLanguage != b.MetadataLanguage || AutoTranslateMetadata != b.AutoTranslateMetadata
-                   || ChapterThumbnailsEnabled != b.ChapterThumbnailsEnabled || TrickplayEnabled != b.TrickplayEnabled || BoxSetsEnabled != b.BoxSetsEnabled
+                   || ChapterThumbnailsEnabled != b.ChapterThumbnailsEnabled || TrickplayEnabled != b.TrickplayEnabled || TrickplayGenerate != b.TrickplayGenerate || BoxSetsEnabled != b.BoxSetsEnabled
                    || BoxSetMinMovies != b.BoxSetMinMovies || BoxSetsInSearch != b.BoxSetsInSearch || IntroDetectionChoice != b.IntroDetectionChoice
                    || !TrailerKinds.SequenceEqual(b.TrailerKinds) || RealtimeMonitoring != b.RealtimeMonitoring || EpisodeOrderChanged;
         }
@@ -195,6 +197,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
             AutoTranslateMetadata = library.AutoTranslateMetadata,
             ChapterThumbnailsEnabled = library.ChapterThumbnailsEnabled,
             TrickplayEnabled = library.TrickplayEnabled,
+            TrickplayGenerate = library.TrickplayGenerate ?? true,
             BoxSetsEnabled = library.BoxSetsEnabled,
             BoxSetMinMovies = library.BoxSetMinMovies is >= 2 and <= 10 ? library.BoxSetMinMovies : AdminLibraryPresentation.DefaultBoxSetMinMovies,
             BoxSetsInSearch = library.BoxSetsInSearch,
@@ -203,6 +206,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
             RealtimeMonitoring = library.RealtimeMonitoring,
             EpisodeOrderChoice = library.EpisodeOrderProvider ?? "",
             SavedTrickplay = library.TrickplayEnabled,
+            SavedTrickplayGenerate = library.TrickplayGenerate ?? true,
             SavedBoxSets = library.BoxSetsEnabled,
             SavedBoxSetMinMovies = library.BoxSetMinMovies is >= 2 and <= 10 ? library.BoxSetMinMovies : AdminLibraryPresentation.DefaultBoxSetMinMovies,
             SavedBoxSetsInSearch = library.BoxSetsInSearch,
@@ -264,6 +268,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
     public void SetAutoTranslate(bool value) => Edit(state => state with { AutoTranslateMetadata = value });
     public void SetChapterThumbnails(bool value) => Edit(state => state with { ChapterThumbnailsEnabled = value });
     public void SetTrickplay(bool value) => Edit(state => state with { TrickplayEnabled = value });
+    public void SetTrickplayGenerate(bool value) => Edit(state => state with { TrickplayGenerate = value });
     public void SetBoxSets(bool value) => Edit(state => state with { BoxSetsEnabled = value });
     public void SetBoxSetMinMovies(int value) { if (value is >= 2 and <= 10) Edit(state => state with { BoxSetMinMovies = value }); }
     public void SetBoxSetsInSearch(bool value) => Edit(state => state with { BoxSetsInSearch = value });
@@ -372,6 +377,8 @@ public sealed class AdminLibraryEditorSession : IDisposable
             TrailerKinds = support.Trailers ? state.TrailerKinds.ToArray() : [],
             RealtimeMonitoring = state.RealtimeMonitoring,
             TrickplayEnabled = trickplay != state.SavedTrickplay ? trickplay : null,
+            // Saved even while previews are off; only a server that offers the switch can change it.
+            TrickplayGenerate = state.TrickplayGenerate != state.SavedTrickplayGenerate ? state.TrickplayGenerate : null,
             BoxSetsEnabled = boxSets != state.SavedBoxSets ? boxSets : null,
             BoxSetMinMovies = boxSets && state.BoxSetMinMovies != state.SavedBoxSetMinMovies ? state.BoxSetMinMovies : null,
             BoxSetsInSearch = boxSets && state.BoxSetsInSearch != state.SavedBoxSetsInSearch ? state.BoxSetsInSearch : null,
@@ -420,7 +427,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
             return null;
         }
         if (!IsCurrent) return null;
-        _owner.AfterLibrarySaved(_lease, body.TrickplayEnabled != null || body.Enabled != (editing?.Enabled ?? true));
+        _owner.AfterLibrarySaved(_lease, body.TrickplayEnabled != null || body.TrickplayGenerate != null || body.Enabled != (editing?.Enabled ?? true));
         // From here the library exists: any retry (including a failed follow-up PATCH) is an update of it.
         // The POST already committed an inline chain, even if the settings PATCH below fails.
         RecordSavedLibrary(saved, chainCreated ? SavedChain(chains!) : null);
@@ -473,7 +480,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
     private void RecordSavedLibrary(AdminLibrary saved, AdminProviderChains? createdChain = null) => Update(s => s with
     {
         CurrentChain = createdChain ?? s.CurrentChain, ChainDirty = createdChain == null && s.ChainDirty,
-        Library = saved, SavedTrickplay = saved.TrickplayEnabled, SavedBoxSets = saved.BoxSetsEnabled,
+        Library = saved, SavedTrickplay = saved.TrickplayEnabled, SavedTrickplayGenerate = saved.TrickplayGenerate ?? true, SavedBoxSets = saved.BoxSetsEnabled,
         SavedBoxSetMinMovies = saved.BoxSetMinMovies is >= 2 and <= 10 ? saved.BoxSetMinMovies : s.SavedBoxSetMinMovies, SavedBoxSetsInSearch = saved.BoxSetsInSearch,
         EpisodeOrderChoice = saved.EpisodeOrderProvider ?? "", SavedEpisodeOrderProvider = saved.EpisodeOrderProvider ?? "",
     });
@@ -551,7 +558,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
         Id = library.Id, Name = library.Name, Type = library.Type, Paths = library.Paths, Enabled = library.Enabled, MetadataLanguage = library.MetadataLanguage,
         AutoTranslateMetadata = library.AutoTranslateMetadata, ChapterThumbnailsEnabled = library.ChapterThumbnailsEnabled,
         ChapterThumbnailsSupported = library.ChapterThumbnailsSupported, IntroDetectionEnabled = library.IntroDetectionEnabled,
-        TrickplayEnabled = library.TrickplayEnabled, TrickplaySupported = library.TrickplaySupported, BoxSetsEnabled = library.BoxSetsEnabled,
+        TrickplayEnabled = library.TrickplayEnabled, TrickplaySupported = library.TrickplaySupported, TrickplayGenerate = library.TrickplayGenerate, BoxSetsEnabled = library.BoxSetsEnabled,
         BoxSetMinMovies = library.BoxSetMinMovies, BoxSetsInSearch = library.BoxSetsInSearch, TrailerKinds = library.TrailerKinds,
         RealtimeMonitoring = library.RealtimeMonitoring, SortOrder = library.SortOrder, PosterUrl = poster, LastScannedAt = library.LastScannedAt,
         ScanWarningCode = library.ScanWarningCode, ScanWarningMessage = library.ScanWarningMessage, ScanWarningAt = library.ScanWarningAt,

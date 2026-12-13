@@ -1,3 +1,61 @@
+# December 12 — Parity pass against official Silo Server `7fc2ead30`
+
+Official `Silo-Server/silo-server` main was fetched at `7fc2ead30310e6da9d7721e558b0ffe37088cf0c` (December 12). The previous pass reviewed `6fe738191`, and #526 to #532 from it have all merged, so that is the checkpoint this range starts from: 57 commits. Branches were cut from Beta `b94494c68438a2f550d2d75785fe745f5c3b4723` (1.2.2644-beta.1). No version was changed by these PRs and no release was made by this pass.
+
+Use `7fc2ead30` as the last reviewed official commit for the next pass once #559 to #582 are all part of the desktop baseline chosen for it.
+
+| PR | Change | Official |
+|---|---|---|
+| #559 | Translation catalog from release `2026.12.12-e3b599f` (39 languages, was 22; 7,597 messages); the language picker follows the web's order; a regional tag selects its own shipped variant (`pt-PT`) | #5985 |
+| #560 | Admin Insights: a Problems tab (failed starts, heavy buffering, ended before picture, refused starts), on servers that report it | #6210 |
+| #561 | Playback: a learned connection limit is tested again at the time the server names (`retest_after`) | #6136 |
+| #562 | Playback: a start that fails before picture is reported once per plan (`plan_failed` with its classification) | #6210 |
+| #563 | Admin: live playback positions advance between session reads in Dashboard Now Playing, Insights Activity and a user's Watching now | #6149 |
+| #564 | Home rows: "Your requests" and "Recently requested" are named, grouped, described and drawn | #6137 |
+| #565 | Rules: a Keyword field (is, is not) where the server reports `keyword_rules` | #6139 |
+| #566 | Admin Home Sections, Add row: the "On Home" tag sits in the card's title line | #6158, #6140 |
+| #567 | Admin Users, Sign-in: "Ask the server owner to set a Silo password for your account."; shorter break-glass warning | #6234 |
+| #568 | Admin Requests: the server's reason when a request server cannot be deleted (422 without field errors) | #5984 |
+| #569 | Admin Libraries: the matcher's `runtime_mismatch` rejection is explained | #6199 |
+| #570 | Play history from a series is filtered by `series_id` | #6227 |
+| #571 | Admin Insights: date-times show seconds and follow the app's date and clock settings; Refresh marks the tab's other cached views stale | found in review |
+| #572 | Settings History Import: a late event or answer never moves a run backwards or reopens a finished one | #6233 |
+| #573 | Profiles: the 40 farm avatars replace the generated ones in both profile editors; removing an avatar no longer reports a failure | #6220 |
+| #574 | Profiles: the picture is drawn in Admin Users' profile lists, the narrow header, Connect Apps and the allowance dialogs | found in review |
+| #575 | Admin Libraries: imported seek previews (the FFmpeg switch, sidecar counts in the badge, source and sidecar state per file) | #6098 |
+| #576 | Admin Nodes: a Mac is added from the Add Transcode Node dialog, with Download Silo Node; the dialog's scroll indicator no longer covers its fields | #6203, #6166 |
+| #577 | Profile picker: a failed first load shows the failure, Try again and Sign out, not the first-profile form | #5980 |
+| #578 | Onboarding: no forced favorites step and no Personalize banner on Home | #6219 |
+| #579 | Series page: season posters show the watched check or the episodes left | #6014 |
+| #580 | A Home row's "Explore all" page has no filter subtitle or count | #6141 |
+| #581 | Settings and Admin Plugins search: one clear button, only while there is text | #5983 |
+| #582 | Library: a page for a hidden or unavailable library, with Back, Manage library visibility and Go home | #5986 |
+
+Each pull request's description holds its head commit, the build and test runs on the D: verification checkout (labels `dec12-*`), the runs that failed and why, and the captures that were opened. When this record was written #559 to #562, #566, #567 and #569 had merged into beta and the rest were with the pipeline.
+
+Older servers. #560 shows its tab only when the Insights capabilities report `problems`; #565 its field only with `keyword_rules`; #573 its picker only with `farm_avatars_supported`; #575 its switch only with `trickplay_sidecars` or a library that already returns `trickplay_generate`; #576 the choice of kinds only where Mac pairing is supported. #562 sends `plan_failed` only where `playback_plan_summary_v1` was negotiated. #561, #563, #572 and #579 read members an older server does not send (`retest_after`, `position_updated_at`, `terminal`, `unplayed_count`) and behave as before without them. #564 has no guard: an older server never offers the two row kinds. The rest change only what is shown or which existing filter is sent.
+
+Not done, and waiting for the owner's decision: the second half of official #6136. The web now reports, with each plan summary, how much of the session played cleanly and how much headroom it had (`clean_played_ms`, `headroom_kbps`), measured by timing media segments, and waits up to a second for summaries in flight before a start or a connection read. The server uses those to lift a learned limit from real playback. The desktop sends neither, so the server lifts a limit from the speed test alone (#561). It needs a segment-timing meter in the player's loopback proxies and is a change to the playback path, so it was not started without asking.
+
+Compared and reported as needing no desktop change. These were triaged by the read-only passes against the desktop source; the orchestrator did not re-check each one:
+
+- Playback and catalog contracts: HLS path-form URLs (#6001), `total_exact` on list answers (#6008), `name_prefix=#` (#6019), progress on shuffle cards (#6222).
+- A refused autoplay counted as a stall (#6162): a browser condition.
+- `X-Profile-Id` on diagnostics uploads (#6215): the desktop uploads none.
+- The rule row's remove button at phone width (#6152): reported as not the same defect on the desktop.
+- Tour text (#6023).
+- Server-only: break-glass policy (#6264), scanner snapshots (#6194), the SRT parser, the push relay, sign-in limits, and the remaining commits of the range (build, database, tests and CI).
+
+Differences found and left as they are: a Problems row opens Playback history at that session, where the web opens a detail sheet in place; after a failed refresh an Insights tab keeps its last data with a notice, where the web shows the error panel; the Problems tab formats its date-times in the system's format until it is passed the helper #571 adds; the web marks PIN-protected profiles with a key on the Connect Apps buttons; the profile's row list shows one generic icon for every row kind.
+
+Native selectors that fail on unchanged Beta `b94494c68`, seen again in this pass and not chased: `admin-monitor` (two checks: a suppressed Admin shell, and the Logs gutter), `profiles-metadata` (the child editor step), `title-allowances` (the profile Access step), the `account-coverage` profile layout check, `media-localization` (no recommendation row) and `ui-stall-log` (the Admin Activity route does not mount). One check of `media-tools-dialogs` (the marker version picker at Extra Large text) failed once in three runs of unchanged code.
+
+Workers and reviews. The orchestrator (Claude Fable 5.2) triaged the range with three read-only Claude Sonnet 5.5 passes, wrote #559, briefed the rest, read each result against the official source to the depth its description states, opened the captures of each PR that has them (#568, #569, #570, #572 and #578 have none), and submitted each PR. Claude Sonnet 5.5 wrote #560, #564 to #566, #573 to #582. GPT-6.2 Sol wrote #561 to #563 and #572. GPT-6.1 Terra wrote #567 to #571 (it stopped on #572, whose rule reads members the desktop model did not carry). One-pass, read-only reviews by another provider: GPT-6.3 Astra on #560 and #573, Claude Opus 5.5 on #561 and #562; what they found was fixed before submission (#561, #562, #573) or became its own PR (#571 from the #560 review, #574 from the #573 review). The other PRs had no reviewer before the pipeline.
+
+Verified together rather than alone: #567 to #571 on one local merge commit (`dec12-smalladmin-1`); #577 and #578 on another (`dec12-viewerA-2`); #579 to #582 on a third (`dec12-viewerB-2` and later). Their descriptions say so.
+
+All verification used synthetic server responses; no real server, Mac, import, sidecar file, slow network or live session was run. The farm avatar artwork in the fixtures is a stand-in for the server's pictures. Only English was read in the captures, and no screen was opened in any of the 17 added languages.
+
 # December 10 — Code review of stable 1.2.2610
 
 A review of the stable build for performance, stability, security and maintainability. Stable is tag `v1.2.2610` at `182a13cb44763f2327e1cb556a6f271704514c29`: the GitHub release marked Latest targets that commit, `<Version>` there is `1.2.2610`, and `main` (`1a23a8bd6`) differs from it only in `README.md`. Branches were cut from Beta `c54c121a1bf47d9c37def1a40941d0b139a0c28d`, whose tree is the same as main's. No version was changed and no release was made by this pass.
@@ -28,6 +86,33 @@ A review of the stable build for performance, stability, security and maintainab
 - **Size:** the installer (268 MB) carries three self-contained runtimes (app, update host, launcher) where the update pack (113 MB) carries one; `libmpv-2.dll` is 115.5 MB of the published app.
 
 **Not verified:** nothing was run in a started app or against a live server; the fixes rest on unit tests, source tests and the native fixtures above. `govulncheck` and `go mod verify` were not run (the commands were refused by the session's permission check). No installer was built or run. Admin pages, startup partials and `NavigationService` were not reviewed in depth.
+
+# December 12, later — Follow-up to the parity pass, official Silo Server `160465c75` (#584 to #586)
+
+This continues the December 12 parity entry (record PR #583, official `7fc2ead30`). It sits here, below the December 10 code review, only so that it does not touch the lines #583 adds at the top of this file.
+
+**The checkpoint for the next parity pass is official `Silo-Server/silo-server` main `160465c753de1e19ccd8d1729715244b9b23628c`**, six commits after `7fc2ead30310e6da9d7721e558b0ffe37088cf0c`. Desktop base for all three PRs: Beta `71b7f544f414ed5f27c93e4928e6dc0d773ca997`.
+
+| PR | Branch, head at submission | Change | Official |
+|---|---|---|---|
+| #584 | `t3/playback-recovery-evidence` `0bf6be42b` | `plan_summary` carries `clean_played_ms` and `headroom_kbps`; in-flight summaries are awaited up to 1000 ms before a start and a connection read; the kept connection reading gets the server's probe replacement | #6136 (`c219110a7`), the half the December 12 entry lists as not done |
+| #585 | `t3/metadata-actions-in-selected-library` `fe7b48aff` | Item refresh and reset send `library_id`; Edit Metadata reads in the selected library; no match hints during an apply | #6268 (`80b6c9869`) |
+| #586 | `t3/admin-libraries-create-with-providers` `8b89fb2d7` | A changed provider chain goes in the create-library request as `providers` | #6268 (`80b6c9869`) |
+
+Compared and needing no desktop change (server-side only): #6263 (`0462d07ea`), #6274 (`431c94e5a`), #6276 (`fc9476cd0`), #6278 (`8ab17fb6e`), #6279 (`160465c75`).
+
+Notes for later work:
+
+- **Headroom is measured only where the app sees the server's bytes**: completed HLS media segments in `HlsProxy` and sustained original-file range responses in `DirectStreamRelay`. Signed direct reads pulled by mpv, sequential remux and direct connections through the helper send no `headroom_kbps`. Measuring a direct connection would need the Go helper to report it.
+- **Older servers and closed request schemas**: neither `library_id` on item refresh nor `providers` on library create has a capability flag. The app sends the member and, on a 422 naming it as `unknown_field`, repeats the request once without it and leaves it out for that server and sign-in until restart (`MediaMaintenanceApi.RefreshInLibraryAsync`, `AdminLibrariesApi.CreateWithProvidersAsync`).
+- **Left as is in #584**: the kept-reading replacement is applied just before the summary is sent, which can still be dropped; clean time is accrued from one-second samples.
+- **Fails on unchanged Beta `71b7f544f`**: native `match-split-scope` and `media-tools-dialogs` stop at "The marker version picker uses the saved Extra Large text scale."
+
+Workers and review: #584 by GPT-6.2 Sol (high), one read-only review by Claude Opus 5.5 (high) whose three confirmed findings were fixed before submission and not reviewed again; #585 and #586 by Claude Sonnet 5.5 (high), no review before submission. Efforts are as requested.
+
+Verification (D: verification checkout, targeted): #584 `dec12-recovery-2` on head, unit 206 passed 0 failed, native `buffering-gate` 3/0, `oct24-connection` 2/0, `oct24-connection-transport` 2/0, `playback-startup-failure` 2/0, `playback-startup-timeout` 2/0. #585 `dec12-libscope-1` on head, unit 1,842/0, native `metadata-workspace` 12/0, `conditional-editors` 38/0, `match-split-scope` 33 passed 1 failed (the Beta failure above); `media-tools-dialogs` 62/0 only on a throwaway commit that skips the failing fixture. #586 unit 298/0 on head; native `admin-libraries` 1,103/0 one commit before head (head adds a test import only).
+
+Limits: nothing ran against a real server, an older server or a slow network; no full unit or native suite was run; whether a learned limit actually lifts after clean playback has not been observed.
 
 # December 10 — Parity pass against official Silo Server `6fe738191`
 
