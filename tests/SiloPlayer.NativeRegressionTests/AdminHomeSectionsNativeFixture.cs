@@ -47,8 +47,10 @@ internal static class AdminHomeSectionsNativeFixture
         internal readonly Dictionary<string, List<string>> Orders = new() { ["home"] = ["a", "b", "c"], ["library:1"] = ["la"], ["library:2"] = [], ["library:3"] = [] };
         private readonly Dictionary<string, int> _versions = new();
         private int _order = 1, _created, _settings = 1;
-        internal TaskCompletionSource? GateOrder;
+        internal TaskCompletionSource? GateOrder, GateRuleCapabilities;
+        internal Func<string, CancellationToken, Task<string>>? FacetSearch;
         internal bool FailLibraries, FailList, FailNextDelete412, LoseNextPatch, ConflictNextPatch, LoseNextCreate, RefuseNextCreate, RefuseNextSetting, RefuseDefaultsFor2, RefuseNextPatchCount, TruncateCollections;
+        internal bool FailRuleCapabilities;
         internal string? RefusePatchDetail;
         internal int PreviewStatus;
         internal string NextUpMode = "\"combined\"", NewFirst = "false";
@@ -78,6 +80,12 @@ internal static class AdminHomeSectionsNativeFixture
             else Requests.Add(("GET", request.RequestUri.PathAndQuery, tag, ""));
             var key = KeyOf(request); var order = Orders[key];
             if (path == "/api/v2/admin/sections/capabilities") return Json("""{"available":true,"preview":true,"reset_profiles":true,"web_only":true}""");
+            if (path == "/api/v2/catalog/search/capabilities")
+            {
+                if (GateRuleCapabilities is { } discovery) await discovery.Task.WaitAsync(ct);
+                return FailRuleCapabilities ? Problem(404, "Capabilities unavailable.") : Json("""{"extended_query_rules":true,"facet_value_search":true}""");
+            }
+            if (path == "/api/v2/catalog/filters/search" && FacetSearch is { } search) return Json(await search(request.RequestUri.Query, ct));
             if (path == "/api/v2/sections/recipes")
                 return Json("""
                 {"categories":[{"category":"library_staples","recipes":[ {"type":"recently_added","category":"library_staples","presets":[{"key":"recent","display_name":"Recently added","description_short":"The latest titles.","default_params":{}}]}, {"type":"trending_on_server","category":"popular","presets":[{"key":"tr_24h","display_name":"Trending on this server","description_short":"x","default_params":{"window":"24h"}},{"key":"tr_7d","display_name":"Trending this week","description_short":"x","default_params":{"window":"7d"}}]}, {"type":"collection","category":"custom","presets":[{"key":"collection","display_name":"A collection","description_short":"A collection","default_params":{}}]}, {"type":"collection_posters","category":"custom","presets":[{"key":"collection_posters","display_name":"A row of collections","description_short":"x","default_params":{}}]}, {"type":"custom_filter","category":"custom","presets":[{"key":"rules","display_name":"Rules","description_short":"x","default_params":{"filter_type":"movie","sort":"title","order":"asc"}}]}, {"type":"next_up","category":"x","presets":[{"key":"n","display_name":"Next up","description_short":"x","default_params":{}}]}, {"type":"requested_by_you","category":"library_staples","presets":[{"key":"requested_by_you","display_name":"Your Requests","description_short":"x","default_params":{}}]}, {"type":"recently_requested","category":"library_staples","presets":[{"key":"recently_requested","display_name":"Recently Requested","description_short":"x","default_params":{}}]}]}]}
@@ -637,6 +645,210 @@ internal static class AdminHomeSectionsNativeFixture
             await Click(page, "HomeSectionsSelectDelete"); await DialogTexts(window, AdminHomeSectionsText.T("web.home.rows.deleteMany.title", AdminHomeSectionsText.Count(homeTitles.Count))); await Press(window, "Cancel");
             Check(server.Requests.Count(item => item.Method == "DELETE") == deletes, "the delete confirmation counts the selected rows and cancelling sends nothing");
             await Click(page, "HomeSectionsSelectDone"); await Until(() => Find<CheckBox>(page, "HomeSectionsSelectAll") == null && IsFocused(page, "HomeSectionsMore"), "select mode left, focus back on More");
+
+            // Change the field while already descending so it cannot rely on a direction change to update the header.
+            foreach (var expectedSortField in new[] { "title", "year" })
+            {
+                var sortId = "sort-" + expectedSortField;
+                server.Add(sortId, sortId, "custom_filter", true, "home", null, """{"sort":{"field":"sort_title"}}""");
+                server.Orders["home"].Add(sortId);
+                Check(AdminShellPage.Open(new(AdminRoute.HomeSections, new Dictionary<string, string> { ["page"] = "home", ["edit"] = sortId })), "open " + sortId);
+                await Until(() => inner.Content is AdminHomeSectionsPage next && !ReferenceEquals(next, page) && Find<Expander>(next, "HomeSectionMoreOptions") is { IsLoaded: true }, sortId);
+                page = (AdminHomeSectionsPage)inner.Content;
+                var sortOptions = Find<Expander>(page, "HomeSectionMoreOptions")!;
+                Check(((string)sortOptions.Header).Contains(AdminHomeSectionsText.T("web.home.addRow.params.orderTitleAsc")), "sort_title initially shows ascending title order");
+                sortOptions.IsExpanded = true;
+                await Until(() => Find<ComboBox>(sortOptions, "HomeSectionRuleDirection") is { IsLoaded: true, SelectedItem: ComboBoxItem { Tag: "asc" } }, "ascending direction");
+                var sortDirection = Find<ComboBox>(sortOptions, "HomeSectionRuleDirection")!;
+                sortDirection.SelectedItem = sortDirection.Items.OfType<ComboBoxItem>().Single(item => item.Tag is "desc");
+                if (expectedSortField == "year")
+                {
+                    var sortChoice = Find<ComboBox>(sortOptions, "HomeSectionRuleSort")!;
+                    sortChoice.SelectedItem = sortChoice.Items.OfType<ComboBoxItem>().Single(item => item.Tag is "year");
+                }
+                sortOptions.IsExpanded = false;
+                await Settled(window);
+                Check(!sortOptions.IsExpanded && ShownUpTo(sortOptions, page), sortId + " keeps the original expander visible");
+                var collapsedHeader = (string)sortOptions.Header;
+                await Click(page, "HomeSectionSave"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
+                var sentConfig = server.Rows[sortId]["config"]!.AsObject();
+                Check(sentConfig["sort"]!["field"]!.GetValue<string>() == expectedSortField && sentConfig["sort"]!["order"]!.GetValue<string>() == "desc" &&
+                    collapsedHeader.Contains(" — " + AdminHomeSectionsDescription.RuleSortSummary(sentConfig) + " · "), sortId + " collapsed summary matches the saved sort");
+            }
+
+            // Focus asks for common values, not the saved genre, even before a legacy row has been edited.
+            var commonDiscovery = server.GateRuleCapabilities = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var commonRequest = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.FacetSearch = (query, _) =>
+            {
+                commonRequest.TrySetResult(query);
+                return Task.FromResult("""{"matches":[],"values":[{"value":"Adventure","count":3}]}""");
+            };
+            server.Add("legacy-genre", "Legacy genre", "custom_filter", true, "home", null,
+                """{"filter_type":"movie","filter_library_id":1,"groups":[{"match":"all","rules":[{"field":"genre","op":"is","value":"Comedy"}]}]}""");
+            server.Orders["home"].Add("legacy-genre");
+            Check(AdminShellPage.Open(new(AdminRoute.HomeSections, new Dictionary<string, string> { ["page"] = "home", ["edit"] = "legacy-genre" })), "open untouched single-library genre row");
+            await Until(() => inner.Content is AdminHomeSectionsPage next && !ReferenceEquals(next, page) && Tree(next).OfType<AutoSuggestBox>().Any(box => box.IsLoaded && box.Text == "Comedy"), "legacy genre picker");
+            page = (AdminHomeSectionsPage)inner.Content;
+            var untouchedGenre = Tree(page).OfType<AutoSuggestBox>().Single(box => box.Text == "Comedy");
+            Check(Tree(untouchedGenre).OfType<TextBox>().First().Focus(FocusState.Programmatic), "focus the saved genre without typing");
+            commonDiscovery.SetResult();
+            var commonParameters = (await commonRequest.Task.WaitAsync(TimeSpan.FromSeconds(10))).TrimStart('?').Split('&');
+            Check(commonParameters.Contains("facet=genre") && commonParameters.Contains("q=") &&
+                commonParameters.Where(part => part.StartsWith("library_ids=", StringComparison.Ordinal)).ToArray() is ["library_ids=1"],
+                "discovery requests common genres only in the legacy rule's library");
+            await Until(() => untouchedGenre.Items.Count == 1 && untouchedGenre.Items[0] is AdminHomeRuleSuggestion { Value: "Adventure" }, "common genre suggestion");
+            Check(untouchedGenre.Text == "Comedy", "common suggestions leave the saved genre intact");
+            await Click(page, "HomeSectionCancel"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
+
+            // Page placement does not scope a rule. Discovery and the first edit must use the same libraries.
+            foreach (var (rowId, filters, expectedLibraries) in new (string, string, string[])[]
+            {
+                ("mixed-genre", "\"library_ids\":[1],\"filter_library_ids\":[3,3],\"filter_library_id\":2", ["library_ids=1", "library_ids=3", "library_ids=2"]),
+                ("overlap-genre", "\"library_ids\":[1,2],\"filter_library_ids\":[2,3],\"filter_library_id\":2", ["library_ids=1", "library_ids=3"]),
+                ("all-genre", "\"library_ids\":[]", []),
+                ("other-genre", "\"library_ids\":[2]", ["library_ids=2"])
+            })
+            {
+                var discovery = server.GateRuleCapabilities = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var onFocus = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var onEdit = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                server.FacetSearch = (query, _) =>
+                {
+                    var parts = query.TrimStart('?').Split('&');
+                    var ids = parts.Where(part => part.StartsWith("library_ids=", StringComparison.Ordinal)).ToArray();
+                    if (parts.Contains("q=")) onFocus.TrySetResult(ids);
+                    if (parts.Contains("q=Dr")) onEdit.TrySetResult(ids);
+                    return Task.FromResult("""{"matches":[],"values":[]}""");
+                };
+                server.Add(rowId, rowId, "custom_filter", true, "library", "1",
+                    $$"""{"media_scope":"movie",{{filters}},"groups":[{"match":"all","rules":[{"field":"genre","op":"is","value":"Comedy"}]}]}""");
+                server.Orders["library:1"].Add(rowId);
+                Check(AdminShellPage.Open(new(AdminRoute.HomeSections, new Dictionary<string, string> { ["page"] = "1", ["edit"] = rowId })), "open " + rowId);
+                await Until(() => inner.Content is AdminHomeSectionsPage next && !ReferenceEquals(next, page) && Tree(next).OfType<AutoSuggestBox>().Any(box => box.IsLoaded && box.Text == "Comedy"), rowId);
+                page = (AdminHomeSectionsPage)inner.Content;
+                if (rowId == "overlap-genre")
+                {
+                    Check(Enumerable.Range(1, 3).All(id => Find<CheckBox>(page, "HomeSectionLibrary_" + id)?.IsChecked == true),
+                        "the rule selector shows the union of modern and legacy libraries");
+                    Toggle(Find<CheckBox>(page, "HomeSectionLibrary_2")!);
+                    await Until(() => Find<CheckBox>(page, "HomeSectionLibrary_2") is { IsLoaded: true, IsChecked: false } &&
+                        Tree(page).OfType<AutoSuggestBox>().Any(box => box.IsLoaded && box.Text == "Comedy"), "uncheck the overlapping library");
+                    Check(Find<CheckBox>(page, "HomeSectionLibrary_1")?.IsChecked == true && Find<CheckBox>(page, "HomeSectionLibrary_3")?.IsChecked == true &&
+                        Find<CheckBox>(page, "HomeSectionLibraryAll")?.IsChecked == false, "only libraries 1 and 3 remain selected");
+                }
+                var input = Tree(Tree(page).OfType<AutoSuggestBox>().Single(box => box.Text == "Comedy")).OfType<TextBox>().First();
+                Check(input.Focus(FocusState.Programmatic), "focus " + rowId);
+                discovery.SetResult();
+                Check((await onFocus.Task.WaitAsync(TimeSpan.FromSeconds(10))).SequenceEqual(expectedLibraries), rowId + " discovery uses the rule's libraries");
+                input.Text = "Dr";
+                Check((await onEdit.Task.WaitAsync(TimeSpan.FromSeconds(10))).SequenceEqual(expectedLibraries), rowId + " typing preserves the rule's libraries");
+                if (rowId == "overlap-genre")
+                {
+                    await Click(page, "HomeSectionSave"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
+                    var savedRuleConfig = server.Rows[rowId]["config"]!.AsObject();
+                    Check(savedRuleConfig["library_ids"]?.ToJsonString() == "[1,3]" && !savedRuleConfig.ContainsKey("filter_library_ids") && !savedRuleConfig.ContainsKey("filter_library_id"),
+                        "saving the edited rule keeps only the checked libraries in the query definition");
+                    continue;
+                }
+                await Click(page, "HomeSectionCancel"); await Dialog(window, "Discard"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
+            }
+
+            // A retained genre picker must drop both displayed and in-flight legacy matches on discovery.
+            var facetDiscovery = server.GateRuleCapabilities = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var legacyFacet = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var scopedFacet = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var legacyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var scopedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var legacyReturned = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.FacetSearch = async (query, ct) =>
+            {
+                var parameters = query.TrimStart('?').Split('&');
+                if (parameters.Contains("q=D")) return """{"matches":["Documentary"]}""";
+                if (!parameters.Contains("facet=genre") || !parameters.Contains("q=Dr")) return "{}";
+                var libraries = parameters.Where(part => part.StartsWith("library_ids=", StringComparison.Ordinal)).ToArray();
+                if (libraries.Length != 0)
+                {
+                    if (libraries is ["library_ids=1"]) scopedStarted.TrySetResult();
+                    await scopedFacet.Task.WaitAsync(ct);
+                    return """{"matches":[],"values":[{"value":"Crime Drama","count":1}]}""";
+                }
+                legacyStarted.TrySetResult();
+                await legacyFacet.Task; // Deliberately return even if the client cancelled the old request.
+                legacyReturned.TrySetResult(ct.IsCancellationRequested);
+                return """{"matches":["Drama"]}""";
+            };
+            server.Add("scoped-genre", "Saved genre", "custom_filter", true, "home", null,
+                """{"media_scope":"movie","library_ids":[1],"groups":[{"match":"all","rules":[{"field":"genre","op":"is","value":"Comedy"}]}]}""");
+            server.Orders["home"].Add("scoped-genre");
+            Check(AdminShellPage.Open(new(AdminRoute.HomeSections, new Dictionary<string, string> { ["page"] = "home", ["edit"] = "scoped-genre" })), "open saved genre row");
+            await Until(() => inner.Content is AdminHomeSectionsPage next && !ReferenceEquals(next, page) && Tree(next).OfType<AutoSuggestBox>().Any(box => box.IsLoaded && box.Text == "Comedy"), "saved genre picker");
+            page = (AdminHomeSectionsPage)inner.Content;
+            var genre = Tree(page).OfType<AutoSuggestBox>().Single(box => box.Text == "Comedy");
+            var genreInput = Tree(genre).OfType<TextBox>().First();
+            bool HasGenre(string value) => genre.Items.Count == 1 && genre.Items[0] is AdminHomeRuleSuggestion suggestion && suggestion.Value == value;
+            Check(genreInput.Focus(FocusState.Programmatic), "focus the genre picker before discovery");
+            genreInput.Text = "D";
+            await Until(() => HasGenre("Documentary"), "legacy genre matches");
+            genreInput.Text = "Dr";
+            await Until(() => legacyStarted.Task.IsCompleted, "unscoped genre request started");
+            facetDiscovery.SetResult();
+            await Until(() => scopedStarted.Task.IsCompleted, "discovery repeats the current prefix in library 1");
+            Check(genre.IsLoaded && genre.Text == "Dr" && genre.Items.Count == 0 && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), genreInput), "discovery clears legacy choices without replacing or blurring the input");
+            scopedFacet.SetResult();
+            await Until(() => HasGenre("Crime Drama"), "ranked scoped genre");
+            legacyFacet.SetResult();
+            Check(await legacyReturned.Task.WaitAsync(TimeSpan.FromSeconds(10)), "discovery cancelled the unscoped request");
+            await Settled(window);
+            Check(HasGenre("Crime Drama"), "the late legacy response cannot replace or clear scoped results");
+            server.FacetSearch = null;
+            await Click(page, "HomeSectionCancel"); await Dialog(window, "Discard"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
+
+            // Each link opens a fresh editor, with either a missing keyword flag or a failed capability read.
+            foreach (var failed in new[] { false, true })
+            {
+                server.FailRuleCapabilities = failed;
+                var discovery = server.GateRuleCapabilities = failed ? null : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var id = failed ? "keyword-failed" : "keyword-missing";
+                server.Add(id, "Saved keyword", "custom_filter", true, "home", null,
+                    """{"media_scope":"movie","groups":[{"match":"all","rules":[{"field":"keyword","op":"is","value":"christmas"}]}]}""");
+                server.Orders["home"].Add(id);
+                Check(AdminShellPage.Open(new(AdminRoute.HomeSections, new Dictionary<string, string> { ["page"] = "home", ["edit"] = id })), "open saved keyword row");
+                await Until(() => inner.Content is AdminHomeSectionsPage next && !ReferenceEquals(next, page) && Find<TextBox>(next, "HomeSectionRuleValue_0_0") is { IsLoaded: true }, id);
+                page = (AdminHomeSectionsPage)inner.Content;
+                var value = Find<TextBox>(page, "HomeSectionRuleValue_0_0")!;
+                Check(value.Text == "christmas", id + " shows the saved keyword");
+                var edited = false;
+                value.TextChanged += (_, _) => edited = true;
+                if (discovery != null)
+                {
+                    Check(value.Focus(FocusState.Programmatic), id + " focuses the keyword before discovery");
+                    value.Text = "science ";
+                    await Until(() => edited && IsFocused(page, "HomeSectionRuleValue_0_0"), id + " partial keyword edit");
+                    value.Select(value.Text.Length, 0);
+                    discovery.SetResult();
+                }
+                await Until(() => failed ? Texts(page).Contains(AdminHomeSectionsText.T("native.homeSections.extendedRuleOptionsAreUnavailableExisting"))
+                    : Find<ComboBox>(page, "HomeSectionRuleField_0_0")?.Items.OfType<ComboBoxItem>().Any(item => item.Tag is "decade") == true, id + " discovery settled");
+                Check(Find<ComboBox>(page, "HomeSectionRuleField_0_0")?.SelectedItem is ComboBoxItem { Tag: "keyword" } &&
+                    Find<ComboBox>(page, "HomeSectionRuleOp_0_0")?.SelectedItem is ComboBoxItem { Tag: "is" }, id + " keeps the saved field and operator");
+                edited = false;
+                if (discovery != null)
+                {
+                    Check(ReferenceEquals(value, Find<TextBox>(page, "HomeSectionRuleValue_0_0")) && IsFocused(page, "HomeSectionRuleValue_0_0") &&
+                        value.Text == "science " && value.SelectionStart == value.Text.Length && value.SelectionLength == 0, id + " preserves the pending space, focus and caret");
+                    value.SelectedText = "fiction";
+                }
+                else value.Text = "holiday";
+                await Until(() => edited, id + " keyword edit");
+                await Click(page, "HomeSectionRuleAdd_0");
+                await Until(() => Find<ComboBox>(page, "HomeSectionRuleField_0_1") is { IsLoaded: true }, "new rule");
+                Check(Find<TextBox>(page, "HomeSectionRuleValue_0_0")?.Text == (failed ? "holiday" : "science fiction"), id + " retains the edit across a rebuild");
+                Check(!Find<ComboBox>(page, "HomeSectionRuleField_0_1")!.Items.OfType<ComboBoxItem>().Any(item => item.Tag is "keyword"), id + " hides Keyword on new rules");
+                await Click(page, "HomeSectionRuleRemove_0_0");
+                await Until(() => Find<ComboBox>(page, "HomeSectionRuleField_0_0")?.SelectedItem is ComboBoxItem { Tag: "genre" } && Find<ComboBox>(page, "HomeSectionRuleField_0_1") == null, id + " removes the keyword");
+                await Click(page, "HomeSectionCancel"); await Dialog(window, "Discard"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") == null && page.Controller!.CanWrite);
+            }
 
             // ── Authority retirement ──
             await Click(page, "HomeSectionsAdd"); await Until(() => Find<FrameworkElement>(page, "HomeSectionEditor") != null);

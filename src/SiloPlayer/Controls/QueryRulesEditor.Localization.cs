@@ -18,7 +18,7 @@ public sealed partial class QueryRulesEditor
     private static readonly IReadOnlyDictionary<string, string> FieldKeys = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["title"] = "fieldTitle", ["show_title"] = "fieldShowTitle", ["genre"] = "fieldGenre", ["studio"] = "fieldStudio",
-        ["network"] = "fieldNetwork", ["country"] = "fieldCountry", ["content_rating"] = "fieldContentRating",
+        ["network"] = "fieldNetwork", ["country"] = "fieldCountry", ["content_rating"] = "fieldContentRating", ["keyword"] = "fieldKeyword",
         ["original_language"] = "fieldOriginalLanguage", ["type"] = "fieldType", ["year"] = "fieldYear", ["decade"] = "fieldDecade",
         ["release_date"] = "fieldReleaseDate", ["last_air_date"] = "fieldLastAirDate", ["runtime"] = "fieldRuntime",
         ["rating_imdb"] = "fieldRatingImdb", ["rating_tmdb"] = "fieldRatingTmdb", ["rating_rt_critic"] = "fieldRatingRtCritic",

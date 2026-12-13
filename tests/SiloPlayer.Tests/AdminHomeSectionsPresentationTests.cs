@@ -268,6 +268,64 @@ public sealed partial class AdminHomeSectionsPresentationTests
         Assert.False(AdminHomeSectionsRules.IsMdbListList("https://mdblist.com:8443/lists/a")); Assert.False(AdminHomeSectionsRules.IsMdbListList("https://mdblist.com/other"));
     }
 
+    [Theory]
+    [InlineData("""{"sort":"title"}""", "title", "desc")]
+    [InlineData("""{"sort":"title","order":1}""", "title", "desc")]
+    [InlineData("""{"sort":"title","order":"invalid"}""", "title", "asc")]
+    [InlineData("""{"sort":"title","order":"desc"}""", "title", "desc")]
+    [InlineData("""{"sort":"year","order":"asc"}""", "year", "asc")]
+    [InlineData("""{"sort":{"field":"content_rating"}}""", "content_rating", "asc")]
+    [InlineData("""{"sort":{"field":"sort_title"}}""", "title", "asc")]
+    [InlineData("""{"sort":{"field":" TITLE "}}""", "title", "asc")]
+    [InlineData("""{"sort":{"field":" Content_Rating "}}""", "content_rating", "asc")]
+    [InlineData("""{"sort":"sort_title","order":"invalid"}""", "title", "asc")]
+    [InlineData("""{"sort":"sort_title"}""", "title", "desc")]
+    [InlineData("""{"sort":{"field":"sort_title","order":"desc"}}""", "title", "desc")]
+    [InlineData("""{"sort":" TITLE ","order":"asc"}""", "title", "asc")]
+    [InlineData("""{"sort":{"field":" CONTENT_RATING ","order":"desc"}}""", "content_rating", "desc")]
+    [InlineData("""{"sort":"recently_added","order":"asc"}""", "added_at", "asc")]
+    [InlineData("""{"sort":{"field":" Rating "}}""", "rating_imdb", "desc")]
+    [InlineData("""{"sort":{"field":" Future_Field ","order":"asc"}}""", " Future_Field ", "asc")]
+    public void ChangingOnlyRuleLibrariesPreservesTheEffectiveSort(string json, string field, string order)
+    {
+        var config = Config(json);
+        config["filter_library_id"] = 1L;
+        AdminHomeSectionsRules.SetQueryLibraryIdsInPlace(config, [2]);
+
+        var saved = AdminHomeSectionsRules.UpdateConfig("custom_filter", config);
+        Assert.Equal("[2]", saved["library_ids"]!.ToJsonString());
+        Assert.False(saved.ContainsKey("filter_library_id"));
+        Assert.False(saved.ContainsKey("order"));
+        Assert.Equal(field, saved["sort"]!["field"]!.GetValue<string>());
+        Assert.Equal(order, saved["sort"]!["order"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void LegacyTitleSortSummaryMatchesTheOrderSavedAfterALibraryEdit()
+    {
+        var config = Config("""{"sort":"title"}""");
+        var summary = AdminHomeSectionsDescription.RuleSortSummary(config);
+        Assert.Equal("Custom order", summary);
+        Assert.Equal("""{"sort":"title"}""", config.ToJsonString());
+
+        AdminHomeSectionsRules.SetQueryLibraryIdsInPlace(config, [2]);
+        Assert.Equal(summary, AdminHomeSectionsDescription.RuleSortSummary(config));
+        var saved = AdminHomeSectionsRules.UpdateConfig("custom_filter", config);
+        Assert.Equal("desc", saved["sort"]!["order"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("""{"sort":{"field":"title"}}""", "year", "desc")]
+    [InlineData("""{"sort":{"field":"year"}}""", "content_rating", "asc")]
+    [InlineData("""{"sort":"title"}""", "content_rating", "asc")]
+    public void ChangingTheRuleSortFieldSelectsItsDefaultDirection(string json, string field, string order)
+    {
+        var config = Config(json);
+        Assert.Equal(order, AdminHomeSectionsRules.SetQuerySortFieldInPlace(config, field));
+        Assert.Equal(field, config["sort"]!["field"]!.GetValue<string>());
+        Assert.Equal(order, config["sort"]!["order"]!.GetValue<string>());
+    }
+
     [Fact]
     public void ARuleRowsConfigFoldsLegacyKeysInPlaceAndKeepsRecipeMetadata()
     {

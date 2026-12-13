@@ -196,6 +196,60 @@ public static class AdminHomeSectionsRules
 
     private static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
+    /// <summary>Rule queries combine modern and legacy library selections; an empty selection means all libraries.</summary>
+    public static IReadOnlyList<long> QueryLibraryIds(JsonObject config)
+    {
+        var libraries = new List<long>();
+        foreach (var key in new[] { "library_ids", "filter_library_ids" })
+            if (config[key] is JsonArray list) foreach (var item in list) if (WholeNumber(item) is { } id && !libraries.Contains(id)) libraries.Add(id);
+        if (WholeNumber(config["filter_library_id"]) is { } single && !libraries.Contains(single)) libraries.Add(single);
+        return libraries;
+    }
+
+    /// <summary>Replace the merged rule selection without letting legacy IDs reappear on the next edit.</summary>
+    public static void SetQueryLibraryIdsInPlace(JsonObject config, IEnumerable<long> ids)
+    {
+        NormalizeQueryInPlace(config);
+        config["library_ids"] = new JsonArray(ids.Distinct().Select(id => (JsonNode)JsonValue.Create(id)!).ToArray());
+    }
+
+    private static string CanonicalSortField(string? raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return "added_at";
+        var field = raw.Trim().ToLowerInvariant();
+        return field switch
+        {
+            "sort_title" => "title",
+            "recently_added" => "added_at",
+            "rating" => "rating_imdb",
+            "added_at" or "title" or "release_date" or "last_air_date" or "latest_episode_added" or "year" or "content_rating" or
+            "rating_imdb" or "rating_tmdb" or "rating_rt_critic" or "rating_rt_audience" or "runtime" or "resolution" or "bitrate" or
+            "progress" or "date_viewed" or "plays" or "author" or "narrator" or "series" => field,
+            _ => raw // Preserve fields introduced by newer servers.
+        };
+    }
+
+    /// <summary>Read the rule order without changing the saved config. Only legacy sorts supply desc for a missing order.</summary>
+    public static (string Field, string Order) EffectiveSort(JsonObject config)
+    {
+        var sort = config["sort"] as JsonObject;
+        var field = CanonicalSortField(Text(sort == null ? config["sort"] : sort["field"]));
+        var order = sort == null ? Text(config["order"]) ?? "desc" : Text(sort["order"]);
+        return (field, order is "asc" or "desc" ? order : DefaultSortOrder(field));
+    }
+
+    /// <summary>Choosing a new sort field also selects its default direction.</summary>
+    public static string SetQuerySortFieldInPlace(JsonObject config, string field)
+    {
+        NormalizeQueryInPlace(config);
+        var sort = config["sort"]!.AsObject();
+        field = CanonicalSortField(field);
+        var order = DefaultSortOrder(field);
+        sort["field"] = field;
+        sort["order"] = order;
+        return order;
+    }
+
     /// <summary>
     /// A rule row's config in the query-definition shape the rule editor saves (<c>withQueryDefinition(config, queryDefinitionFromSectionConfig(config))</c>):
     /// legacy filter_type, filter_library_id(s) and order fold in, and recipe metadata the rules do not own stays. Edits the object in place so
@@ -203,19 +257,14 @@ public static class AdminHomeSectionsRules
     /// </summary>
     public static void NormalizeQueryInPlace(JsonObject config)
     {
-        var libraries = new List<long>();
-        foreach (var key in new[] { "library_ids", "filter_library_ids" })
-            if (config[key] is JsonArray list) foreach (var item in list) if (WholeNumber(item) is { } id && !libraries.Contains(id)) libraries.Add(id);
-        if (WholeNumber(config["filter_library_id"]) is { } single && !libraries.Contains(single)) libraries.Add(single);
+        var libraries = QueryLibraryIds(config);
         string? scope = null;
         foreach (var name in MediaScopes) if (Text(config["media_scope"]) == name || Text(config["filter_type"]) == name) { scope = name; break; }
         scope ??= Text(config["media_scope"]) == "video" ? "video" : null;
         var match = Text(config["match"]) == "any" ? "any" : "all";
         var groups = config["groups"] as JsonArray ?? new JsonArray();
         foreach (var group in groups.OfType<JsonObject>()) group["match"] = Text(group["match"]) == "any" ? "any" : "all";
-        string field, order;
-        if (config["sort"] is JsonObject sort) { field = Text(sort["field"]) is { Length: > 0 } f ? f : "added_at"; order = Text(sort["order"]) is "asc" or "desc" ? Text(sort["order"])! : DefaultSortOrder(field); }
-        else { field = Text(config["sort"]) is { Length: > 0 } f ? f : "added_at"; order = Text(config["order"]) is "asc" or "desc" ? Text(config["order"])! : DefaultSortOrder(field); }
+        var (field, order) = EffectiveSort(config);
         config.Remove("filter_type"); config.Remove("filter_library_id"); config.Remove("filter_library_ids"); config.Remove("order");
         config["library_ids"] = new JsonArray(libraries.Select(id => (JsonNode)JsonValue.Create(id)!).ToArray());
         if (scope == null) config.Remove("media_scope"); else config["media_scope"] = scope;
@@ -224,7 +273,7 @@ public static class AdminHomeSectionsRules
         config["sort"] = new JsonObject { ["field"] = field, ["order"] = order };
     }
 
-    public static string DefaultSortOrder(string field) => field is "title" or "author" or "series" or "narrator" ? "asc" : "desc";
+    public static string DefaultSortOrder(string field) => field is "title" or "author" or "series" or "narrator" or "content_rating" ? "asc" : "desc";
 
     // ── Variants ─────────────────────────────────────────────
 
