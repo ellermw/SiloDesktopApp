@@ -179,6 +179,8 @@ public sealed partial class MatchItemDialog : ContentDialog
         }
         var scope = _scope.State.Capture();
         if (_hintsScope == scope) return;
+        // An apply moves the item's files, so hints are not asked until it has answered (official #6268).
+        if (_applying) return;
         _hintsScope = scope; _hintsPending = true;
         _hintsTask = LoadHintsAsync(scope, ++_hintsRevision);
     }
@@ -289,6 +291,8 @@ public sealed partial class MatchItemDialog : ContentDialog
                 InvalidateAppliedMatch(null);
             }
             _applying = false;
+            // Ask for any hints held back while a dialog that stays open was applying.
+            if (!HasAppliedMatch && !_applyUnconfirmed) StartHints();
             ApplyMatchButton.Content = AppStrings.Get("web.item.match.applyMatch", fallback: "Apply Match"); UpdateCommands();
             if (_lifetime.IsCancellationRequested) Hide();
         }
@@ -310,6 +314,10 @@ public sealed partial class MatchItemDialog : ContentDialog
         if (!_client.IsCurrentContext(_context) || _auth.SessionGeneration != _session || _auth.CurrentUser?.Id != _userId) return;
         WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(
             MediaSurfaceChangeKind.ItemMetadataRefreshed, _itemId, _seriesId, context: _context));
+        // A series match can answer with another item, which gained these files (official #6268).
+        if (_itemType == "series" && applied?.ContentId is { Length: > 0 } movedTo && movedTo != _itemId)
+            WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(
+                MediaSurfaceChangeKind.ItemMetadataRefreshed, movedTo, context: _context));
         if (applied == null)
             App.Services.GetService<SiloPlayer.Services.ToastService>()?.Warning("Match outcome could not be confirmed. Reload the item before trying again.");
     }

@@ -5,6 +5,11 @@ namespace SiloPlayer.Core.Api;
 
 public partial class CatalogApi
 {
+    /// <summary>Library-scoped item details bound to an identity, so a reconnect does not end an editor's read.</summary>
+    public Task<MediaItemDetail> GetItemDetailAsync(ApiIdentityContext owner, string contentId, int? libraryId, CancellationToken ct)
+        => client.SendIdentityBoundRequestAsync<MediaItemDetail>(owner, HttpMethod.Get,
+            LibraryScopedPath($"/api/v2/catalog/items/{Uri.EscapeDataString(contentId)}", libraryId), null, ct);
+
     /// <summary>Library-scoped item details used by the recommendation listening deck.</summary>
     public async Task<MediaItemDetail> GetItemDetailAsync(string contentId, int? libraryId, CancellationToken ct = default)
     {

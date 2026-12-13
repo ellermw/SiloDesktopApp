@@ -229,7 +229,7 @@ public sealed partial class EditMetadataDialog
             var detail = await RunOwnedWriteAsync(async ct =>
             {
                 var catalog = App.Services.GetRequiredService<CatalogApi>();
-                var current = await catalog.GetItemDetailAsync(_identityOwner, _item.ContentId, ct);
+                var current = await catalog.GetItemDetailAsync(_identityOwner, _item.ContentId, LibraryId, ct);
                 if (current.ContentId != _item.ContentId || current.Type != _item.Type)
                     throw new InvalidOperationException(ArtworkLoadFailed());
                 if (field != ItemArtworkUpload.AllImagesLock)
@@ -237,7 +237,7 @@ public sealed partial class EditMetadataDialog
                     var parentLocked = false;
                     if (_workspaceHost is { } host)
                     {
-                        var parent = await catalog.GetItemDetailAsync(_identityOwner, host._item.ContentId, ct);
+                        var parent = await catalog.GetItemDetailAsync(_identityOwner, host._item.ContentId, LibraryId, ct);
                         parentLocked = parent.LockedFields.Contains(ItemArtworkUpload.AllImagesLock);
                     }
                     if (parentLocked || current.LockedFields.Contains(ItemArtworkUpload.AllImagesLock))

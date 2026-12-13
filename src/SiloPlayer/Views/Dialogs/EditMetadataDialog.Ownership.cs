@@ -45,7 +45,7 @@ public sealed partial class EditMetadataDialog
         if (owner != _identityOwner || itemId != _item.ContentId) return;
         // Capture the shared task before posting to the dispatcher: even a
         // write that finishes before that post runs must reach this opening.
-        var pending = _api.PendingWrites.WaitForIdleAsync(owner, itemId, _lifetime.Token);
+        var pending = _api.PendingWrites.WaitForIdleAsync(owner, itemId, _lifetime.Token, LibraryId);
         if (!DispatcherQueue.HasThreadAccess)
         {
             DispatcherQueue.TryEnqueue(() => _ = FollowPendingWritesAsync(pending: pending));
@@ -66,15 +66,15 @@ public sealed partial class EditMetadataDialog
             do
             {
                 _reconcileAgain = false;
-                refreshed = await (pending ?? _api.PendingWrites.WaitForIdleAsync(_identityOwner, _item.ContentId, _lifetime.Token));
+                refreshed = await (pending ?? _api.PendingWrites.WaitForIdleAsync(_identityOwner, _item.ContentId, _lifetime.Token, LibraryId));
                 pending = null;
                 if (!CurrentOwner) return;
-                // A failed reconciliation must never expose stale locks to Save.
+                // Failed reconciliation or a write in another library requires our own detail read.
                 if (refreshed == null)
                 {
                     using var read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
                     read.CancelAfter(TimeSpan.FromSeconds(30));
-                    refreshed = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, read.Token);
+                    refreshed = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, LibraryId, read.Token);
                 }
                 if (!CurrentOwner) return;
                 RebaseItem(refreshed);
@@ -147,10 +147,10 @@ public sealed partial class EditMetadataDialog
             }, async ct =>
             {
                 if (!CurrentIdentity()) throw new OperationCanceledException(ct);
-                var refreshed = await catalog.GetItemDetailAsync(owner, itemId, ct);
+                var refreshed = await catalog.GetItemDetailAsync(owner, itemId, LibraryId, ct);
                 if (!CurrentIdentity()) throw new OperationCanceledException(ct);
                 return refreshed;
-            }, _lifetime.Token, authority.Token);
+            }, _lifetime.Token, authority.Token, LibraryId);
         }
         finally
         {

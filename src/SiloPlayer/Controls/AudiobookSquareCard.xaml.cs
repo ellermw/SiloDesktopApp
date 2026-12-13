@@ -128,7 +128,8 @@ public sealed partial class AudiobookSquareCard : UserControl
     private bool ActivateCard()
     {
         if (MediaItem == null) return false;
-        App.Services.GetRequiredService<NavigationService>().Navigate<ItemDetailPage>(MediaItem.ContentId);
+        App.Services.GetRequiredService<NavigationService>().Navigate<ItemDetailPage>(
+            MediaNavigationContext.Detail(MediaItem.ContentId, MediaNavigationContext.LibraryId(this)));
         return true;
     }
 

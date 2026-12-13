@@ -3288,13 +3288,15 @@ public sealed partial class ItemDetailPage : Page
         auth.UserChanged += RetireRead; auth.LoggedOut += RetireRead;
         trigger.IsEnabled = false;
         var writeRevision = App.Services.GetRequiredService<MediaMaintenanceApi>().PendingWrites.Revision;
+        // The editor shows the files of the library this page was opened in (official #6268).
+        var libraryId = ViewModel.LibraryId;
         try
         {
-            var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(item.ContentId, loading.Token);
+            var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(item.ContentId, libraryId, loading.Token);
             if (!Current()) return;
             // Workspace preparation has a separate, non-fatal timeout. Keep visit cancellation.
             loading.CancelAfter(Timeout.InfiniteTimeSpan);
-            var dialog = new SiloPlayer.Views.Dialogs.EditMetadataDialog(detail, writeRevision) { XamlRoot = XamlRoot };
+            var dialog = new SiloPlayer.Views.Dialogs.EditMetadataDialog(detail, writeRevision) { XamlRoot = XamlRoot, LibraryId = libraryId };
             dialog = await dialog.PrepareWorkspaceAsync(writeRevision, loading.Token);
             if (!Current()) return;
             DetachRead();

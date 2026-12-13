@@ -38,6 +38,41 @@ public sealed class ItemMetadataWriteRegistryTests
     }
 
     [Fact]
+    public async Task OlderWriterCannotAdoptAnotherLibrarysNewerCommit()
+    {
+        var registry = new ItemMetadataWriteRegistry();
+        var oldRead = Gate<MediaItemDetail>();
+        var first = registry.RunAsync(Owner, "item", _ => Task.CompletedTask, ct => oldRead.Task.WaitAsync(ct), default, libraryId: 2);
+        var latest = await registry.RunAsync(Owner, "item", _ => Task.CompletedTask, Fresh, default, libraryId: 7);
+        var observer = registry.WaitForIdleAsync(Owner, "item", default, 7);
+        oldRead.SetResult(await Fresh(default));
+        Assert.Null(await first);
+        Assert.NotNull(latest);
+        Assert.Same(latest, await observer);
+    }
+
+    [Theory]
+    [InlineData(2, 7)]
+    [InlineData(2, null)]
+    [InlineData(null, 7)]
+    public async Task ReopeningInAnotherScopeWaitsButRequiresItsOwnDetailRead(int? writer, int? reopened)
+    {
+        var registry = new ItemMetadataWriteRegistry();
+        using var dialog = new CancellationTokenSource();
+        var read = Gate<MediaItemDetail>();
+        var running = registry.RunAsync(Owner, "item", _ => Task.CompletedTask, ct => read.Task.WaitAsync(ct), dialog.Token, libraryId: writer);
+        dialog.Cancel();
+        var sameScope = registry.WaitForIdleAsync(Owner, "item", default, writer);
+        var otherScope = registry.WaitForIdleAsync(Owner, "item", default, reopened);
+        Assert.False(otherScope.IsCompleted);
+        var fresh = await Fresh(default);
+        read.SetResult(fresh);
+        Assert.Same(fresh, await running);
+        Assert.Same(fresh, await sameScope);
+        Assert.Null(await otherScope);
+    }
+
+    [Fact]
     public async Task ClosingOneObserverDoesNotReleaseOrCancelAWrite()
     {
         var registry = new ItemMetadataWriteRegistry(); var gate = Gate<bool>();

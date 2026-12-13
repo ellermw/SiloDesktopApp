@@ -294,9 +294,9 @@ public sealed partial class EditMetadataDialog
         return new StackPanel { Spacing = 6, Children = { new TextBlock { Text = ArtworkLoadFailed(), TextWrapping = TextWrapping.Wrap }, retry } };
     }
 
-    private async Task<MediaItemDetail> ReadWorkspaceChildAsync(string id, string type, CancellationToken ct)
+    private async Task<MediaItemDetail> ReadWorkspaceChildAsync(string id, string type, CancellationToken ct, MediaItemDetail? settled = null)
     {
-        var detail = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, id, ct);
+        var detail = settled ?? await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, id, LibraryId, ct);
         if (detail.ContentId != id || detail.Type != type || detail.SeriesId != _item.ContentId)
             throw new InvalidOperationException(ArtworkLoadFailed());
         return detail;
@@ -317,8 +317,8 @@ public sealed partial class EditMetadataDialog
                 var context = _api.CaptureContext();
                 using var read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
                 read.CancelAfter(TimeSpan.FromSeconds(30));
-                var detail = await _api.PendingWrites.WaitForIdleAsync(_identityOwner, id, read.Token)
-                    ?? await ReadWorkspaceChildAsync(id, type, read.Token);
+                var settled = await _api.PendingWrites.WaitForIdleAsync(_identityOwner, id, read.Token, LibraryId);
+                var detail = await ReadWorkspaceChildAsync(id, type, read.Token, settled);
                 if (!CurrentOwner) return;
                 if (!_api.IsCurrentContext(context)) throw new OperationCanceledException();
                 // An editor may have published newer detail while this read was in flight.
@@ -395,6 +395,7 @@ public sealed partial class EditMetadataDialog
         }
         var editor = new EditMetadataDialog(child.Detail, _api.PendingWrites.Revision, embedded: true)
         {
+            LibraryId = LibraryId,
             _workspaceHost = this,
             _openingCapability = _resetCapability,
         };
@@ -432,7 +433,7 @@ public sealed partial class EditMetadataDialog
             var detail = await RunOwnedWriteAsync(async ct =>
             {
                 var current = await ReadWorkspaceChildAsync(id, type, ct);
-                var parent = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, ct);
+                var parent = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, LibraryId, ct);
                 if (parent.ContentId != _item.ContentId || parent.Type != _item.Type)
                     throw new InvalidOperationException(ArtworkLoadFailed());
                 if (parent.LockedFields.Contains(ItemArtworkUpload.AllImagesLock) || current.LockedFields.Contains(ItemArtworkUpload.AllImagesLock))

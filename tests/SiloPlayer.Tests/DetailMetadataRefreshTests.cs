@@ -932,7 +932,7 @@ public sealed class DetailMetadataRefreshTests
 
         Assert.DoesNotContain("queued", menu, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("toast.Success(mode", menu, StringComparison.Ordinal);
-        Assert.Contains("MetadataRefreshFlow.StartAsync(maintenanceApi, toast, item.ContentId, mode)", menu, StringComparison.Ordinal);
+        Assert.Contains("MetadataRefreshFlow.StartAsync(maintenanceApi, toast, item.ContentId, mode, libraryId)", menu, StringComparison.Ordinal);
         // A definite failure stops; the surfaces refresh after the job, not when it was queued.
         var follow = menu[menu.IndexOf("private static async Task FollowMetadataRefreshAsync(", StringComparison.Ordinal)..];
         var waited = follow.IndexOf("var result = await MetadataRefreshFlow.FollowAsync(", StringComparison.Ordinal);
@@ -958,7 +958,7 @@ public sealed class DetailMetadataRefreshTests
             Assert.Contains($"\"web.item.toast.{key}\":", english);
 
         // The detail page and the card share the flow instead of each following the job.
-        Assert.Contains("Services.MetadataRefreshFlow.StartAsync(api, toast, item.ContentId, mode)", detail, StringComparison.Ordinal);
+        Assert.Contains("Services.MetadataRefreshFlow.StartAsync(api, toast, item.ContentId, mode, libraryId)", detail, StringComparison.Ordinal);
         Assert.Contains("Services.MetadataRefreshFlow.FollowAsync(", detail, StringComparison.Ordinal);
         Assert.DoesNotContain("new MaintenanceJobFollower(", detail, StringComparison.Ordinal);
     }
