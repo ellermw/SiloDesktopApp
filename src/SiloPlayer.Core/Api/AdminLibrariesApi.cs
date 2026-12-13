@@ -84,11 +84,42 @@ public sealed partial class AdminLibrariesApi(SiloApiClient client)
     // ── Create / update / delete ─────────────────────────────────────────
 
     /// <summary><c>POST /api/v2/libraries</c> with only the members <c>LibraryCreate</c> declares.</summary>
-    public async Task<AdminLibrary> CreateAsync(MonitorAuthorityLease lease, AdminLibraryWrite body, CancellationToken ct = default)
+    public Task<AdminLibrary> CreateAsync(MonitorAuthorityLease lease, AdminLibraryWrite body, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(body);
         Validate(body, creating: true);
-        var created = await client.AdminLibrarySendAsync<AdminLibrary>(lease, HttpMethod.Post, "/api/v2/libraries", body.ToCreateBody(), ct).ConfigureAwait(false);
+        return PostLibraryAsync(lease, body.ToCreateBody(), ct);
+    }
+
+    /// <summary>
+    /// Creates a library with the administrator's chain as <c>providers</c>, so its first scan uses it (official #6268).
+    /// A server from before that has a closed request schema, refuses the member with 422 before creating anything and
+    /// advertises nothing to ask first: the library is then created without it, and <c>ProvidersSaved</c> is false
+    /// so the caller writes the chain afterwards. Try inline on every create because the server can upgrade mid-session.
+    /// </summary>
+    public async Task<(AdminLibrary Library, bool ProvidersSaved)> CreateWithProvidersAsync(MonitorAuthorityLease lease, AdminLibraryWrite body,
+        IReadOnlyDictionary<string, IReadOnlyList<AdminProviderChainItem>> levels, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(levels);
+        ArgumentNullException.ThrowIfNull(body);
+        Validate(body, creating: true);
+        var withProviders = body.ToCreateBody();
+        withProviders["providers"] = ProviderChainBody(levels);
+        try
+        {
+            var created = await PostLibraryAsync(lease, withProviders, ct).ConfigureAwait(false);
+            return (created, true);
+        }
+        catch (ApiException ex) when (ex.StatusCode == 422
+            && ex.FieldErrors.Any(error => error is { Location: "body.providers", Code: "unknown_field" }))
+        {
+            return (await CreateAsync(lease, body, ct).ConfigureAwait(false), false);
+        }
+    }
+
+    private async Task<AdminLibrary> PostLibraryAsync(MonitorAuthorityLease lease, Dictionary<string, object?> body, CancellationToken ct)
+    {
+        var created = await client.AdminLibrarySendAsync<AdminLibrary>(lease, HttpMethod.Post, "/api/v2/libraries", body, ct).ConfigureAwait(false);
         if (!AdminLibraryIds.IsId(created.Id)) throw new AdminLibraryIdentityException();
         return created;
     }
@@ -217,7 +248,14 @@ public sealed partial class AdminLibrariesApi(SiloApiClient client)
     {
         RequireId(libraryId);
         ArgumentNullException.ThrowIfNull(levels);
-        var body = levels.Select(level => (object?)new Dictionary<string, object?>
+        return client.AdminLibrarySendNoContentAsync(lease, HttpMethod.Put, "/api/v2/libraries/" + libraryId + "/providers",
+            ProviderChainBody(levels), ct);
+    }
+
+    /// <summary>v2 <c>LibraryProvidersSet</c>: the chain body of the providers route and of <c>LibraryCreate.providers</c>.</summary>
+    private static Dictionary<string, object?> ProviderChainBody(IReadOnlyDictionary<string, IReadOnlyList<AdminProviderChainItem>> levels) => new()
+    {
+        ["levels"] = levels.Select(level => (object?)new Dictionary<string, object?>
         {
             ["content_level"] = level.Key,
             ["entries"] = level.Value.Select((item, index) => (object?)new Dictionary<string, object?>
@@ -227,10 +265,8 @@ public sealed partial class AdminLibrariesApi(SiloApiClient client)
                 ["priority"] = index,
                 ["enabled"] = item.Enabled,
             }).ToList(),
-        }).ToList();
-        return client.AdminLibrarySendNoContentAsync(lease, HttpMethod.Put, "/api/v2/libraries/" + libraryId + "/providers",
-            new Dictionary<string, object?> { ["levels"] = body }, ct);
-    }
+        }).ToList(),
+    };
 
     private static AdminProviderChains Normalize(AdminProviderChains chains)
     {

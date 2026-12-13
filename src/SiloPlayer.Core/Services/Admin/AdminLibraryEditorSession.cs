@@ -410,11 +410,16 @@ public sealed class AdminLibraryEditorSession : IDisposable
         Update(s => s with { Saving = true });
         AdminLibrary saved;
         var editing = state.Library;
+        // A new library's edited chain goes in the create request, so the first scan uses it (official #6268).
+        var chainCreated = false;
         try
         {
-            saved = editing != null
-                ? await _api.UpdateAsync(_lease, editing.Id, body, _lease.Token).ConfigureAwait(false)
-                : await _api.CreateAsync(_lease, body, _lease.Token).ConfigureAwait(false);
+            if (editing != null)
+                saved = await _api.UpdateAsync(_lease, editing.Id, body, _lease.Token).ConfigureAwait(false);
+            else if (chains != null)
+                (saved, chainCreated) = await _api.CreateWithProvidersAsync(_lease, body, chains, _lease.Token).ConfigureAwait(false);
+            else
+                saved = await _api.CreateAsync(_lease, body, _lease.Token).ConfigureAwait(false);
         }
         catch (Exception error)
         {
@@ -424,7 +429,8 @@ public sealed class AdminLibraryEditorSession : IDisposable
         if (!IsCurrent) return null;
         _owner.AfterLibrarySaved(_lease, body.TrickplayEnabled != null || body.TrickplayGenerate != null || body.Enabled != (editing?.Enabled ?? true));
         // From here the library exists: any retry (including a failed follow-up PATCH) is an update of it.
-        RecordSavedLibrary(saved);
+        // The POST already committed an inline chain, even if the settings PATCH below fails.
+        RecordSavedLibrary(saved, chainCreated ? SavedChain(chains!) : null);
         if (editing == null && (saved.Enabled != body.Enabled || saved.AutoTranslateMetadata != body.AutoTranslateMetadata))
         {
             try
@@ -442,7 +448,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
             _owner.AfterLibrarySaved(_lease, true);
         }
         _owner.Announce(AdminLibrariesText.T(editing != null ? "web.admin.libraries.toast.libraryUpdated" : "web.admin.libraries.toast.libraryCreated"), false);
-        if (chains == null) { Update(s => s with { Saving = false, Saved = true }); return null; }
+        if (chains == null || chainCreated) { Update(s => s with { Saving = false, Saved = true }); return null; }
         try
         {
             await _api.SetProvidersAsync(_lease, saved.Id, chains, _lease.Token).ConfigureAwait(false);
@@ -458,8 +464,22 @@ public sealed class AdminLibraryEditorSession : IDisposable
         return null;
     }
 
-    private void RecordSavedLibrary(AdminLibrary saved) => Update(s => s with
+    private static AdminProviderChains SavedChain(IReadOnlyDictionary<string, IReadOnlyList<AdminProviderChainItem>> chains) => new()
     {
+        Levels = chains.Select(level => new AdminProviderChainLevel
+        {
+            ContentLevel = level.Key,
+            Entries = level.Value.Select((item, priority) => new AdminProviderChainEntry
+            {
+                PluginInstallationId = item.PluginInstallationId, CapabilityId = item.CapabilityId,
+                ProviderSlug = item.ProviderSlug, Priority = priority, Enabled = item.Enabled, Local = item.Local,
+            }).ToList(),
+        }).ToList(),
+    };
+
+    private void RecordSavedLibrary(AdminLibrary saved, AdminProviderChains? createdChain = null) => Update(s => s with
+    {
+        CurrentChain = createdChain ?? s.CurrentChain, ChainDirty = createdChain == null && s.ChainDirty,
         Library = saved, SavedTrickplay = saved.TrickplayEnabled, SavedTrickplayGenerate = saved.TrickplayGenerate ?? true, SavedBoxSets = saved.BoxSetsEnabled,
         SavedBoxSetMinMovies = saved.BoxSetMinMovies is >= 2 and <= 10 ? saved.BoxSetMinMovies : s.SavedBoxSetMinMovies, SavedBoxSetsInSearch = saved.BoxSetsInSearch,
         EpisodeOrderChoice = saved.EpisodeOrderProvider ?? "", SavedEpisodeOrderProvider = saved.EpisodeOrderProvider ?? "",
