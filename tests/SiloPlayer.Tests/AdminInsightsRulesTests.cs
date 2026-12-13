@@ -474,6 +474,8 @@ public sealed class AdminInsightsRulesTests
     [InlineData("HH:mm'min, local'", ":", "HH:mm:ss 'local'")]
     [InlineData("HH:mm 'min, local'", ":", "HH:mm:ss 'local'")]
     [InlineData("HH:mm' min, local'", ":", "HH:mm:ss 'local'")]
+    [InlineData("h:mm' min, local\\ 'tt", ":", "h:mm:ss 'local\\ 'tt")]
+    [InlineData("HH:mm 'min, -05:00'", ":", "HH:mm:ss '-05:00'")]
     [InlineData("HH:mm 'minutes - local'", ":", "HH:mm:ss 'local'")]
     [InlineData("HH:mm' min (local)'", ":", "HH:mm:ss '(local)'")]
     [InlineData("h:mm \"мин. (local)\" tt", ":", "h:mm:ss '(local)' tt")]

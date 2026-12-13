@@ -78,12 +78,12 @@ public static class DisplayDateFormatting
             return bare.Success ? pattern.Remove(minuteEnd, bare.Length) : pattern;
         }
 
-        var text = literal.Groups["text"].Value.Trim();
+        var text = literal.Groups["text"].Value.TrimStart();
         var unit = QuotedMinuteUnit.Match(text);
         if (!unit.Success) return pattern;
 
         // Keep any annotation that shared the unit's quotes, including its escapes.
-        var note = Regex.Replace(text[unit.Length..], @"^[\s,;:-]+", "");
+        var note = Regex.Replace(text[unit.Length..], @"^(?:[\s,;:]|-(?!\d))+", "");
         var quote = literal.Value[^1];
         var result = pattern.Remove(minuteEnd, literal.Length);
         return note.Length == 0 ? result : result.Insert(minuteEnd, $" {quote}{note}{quote}");
