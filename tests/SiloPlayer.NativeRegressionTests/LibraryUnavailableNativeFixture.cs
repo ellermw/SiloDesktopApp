@@ -195,7 +195,9 @@ internal static class LibraryUnavailableNativeFixture
                 // Hold A's transport even after cancellation. B must load on the same page before A returns.
                 wire.Removed = false;
                 wire.CollectionsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                routes.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(new Library { Id = 7, Name = "Movies", Type = "movie" }, "Collections"));
+                var collectionsLink = new LibraryPage.NavigationArgs(new Library { Id = 7, Name = "Movies", Type = "movie" }, "Collections");
+                var otherLink = new LibraryPage.NavigationArgs(new Library { Id = 8, Name = "Other", Type = "movie" }, "Collections");
+                routes.Navigate(typeof(LibraryPage), collectionsLink);
                 var collectionsPage = (LibraryPage)routes.Content;
                 var model = collectionsPage.ViewModel;
                 await Until(() => wire.CollectionsHeld && model.IsCollectionsLoading);
@@ -204,7 +206,7 @@ internal static class LibraryUnavailableNativeFixture
                 catalog.InvalidateLibraryCache();
                 await Until(Unavailable);
                 if (model.IsCollectionsLoading || model.CollectionsLoaded) failures.Add("Hiding the library left its collection load active");
-                routes.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(new Library { Id = 8, Name = "Other", Type = "movie" }, "Collections"));
+                routes.Navigate(typeof(LibraryPage), otherLink);
                 var host = (Panel)collectionsPage.FindName("CollectionSectionsHost");
                 await Until(() => ReferenceEquals(routes.Content, collectionsPage) && model.Library?.Id == 8 && model.CollectionsLoaded && host.Children.Count == 1);
                 wire.CollectionsGate.TrySetResult();
@@ -215,14 +217,20 @@ internal static class LibraryUnavailableNativeFixture
                     cards.Children.Single() is not Grid { Tag: LibraryTabCollectionDisplay { Id: "other" } })
                     failures.Add("A retired collection request changed the successor library's cards or loading state");
 
+                Task StartSidebarRead()
+                {
+                    wire.CollectionsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    wire.CollectionsHeld = false;
+                    wire.CollectionTitle = null;
+                    return catalog.EnsureLibraryPinTitlesAsync(7, collections: true);
+                }
+
                 // A sidebar waiter keeps the shared transport alive across hide/unhide of the same ID.
                 wire.Hidden = false;
-                wire.CollectionsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                wire.CollectionsHeld = false;
-                var sidebar = catalog.EnsureLibraryPinTitlesAsync(7, collections: true);
+                var sidebar = StartSidebarRead();
                 await Until(() => wire.CollectionsHeld);
                 var sharedReads = wire.CollectionReads;
-                routes.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(new Library { Id = 7, Name = "Movies", Type = "movie" }, "Collections"));
+                routes.Navigate(typeof(LibraryPage), collectionsLink);
                 await Until(() => model.Library?.Id == 7 && model.IsCollectionsLoading);
                 if (wire.CollectionReads != sharedReads) failures.Add("Sidebar and tab did not share the current collection read");
                 wire.Hidden = true;
@@ -247,18 +255,57 @@ internal static class LibraryUnavailableNativeFixture
 
                 var empty = (FrameworkElement)collectionsPage.FindName("CollectionsEmptyCard");
                 var error = (FrameworkElement)collectionsPage.FindName("CollectionsErrorPanel");
+                double CardWidth() => ((StackPanel)host.Children.Single()).Children.Last() is Panel posters
+                    ? ((Grid)posters.Children.Single()).Width : 0;
+                await Until(() => CardWidth() > 1);
+                var originalWidth = CardWidth();
                 wire.FailCollections = true;
                 client.LocalizedReads.NotifySettingChanged("catalog.metadata_language");
                 await collectionsPage.RefreshLocalizedContentAsync();
                 if (model.CollectionsLoaded || model.IsCollectionsLoading || !ShowsCollection("Fresh") ||
                     empty.Visibility != Visibility.Collapsed || error.Visibility != Visibility.Visible)
                     failures.Add("Failed localized refresh lost the previous cards or displayed an empty result");
+                routes.Width = 920;
+                await Until(() => ShowsCollection("Fresh") && CardWidth() > 1 && Math.Abs(CardWidth() - originalWidth) >= 1);
+                if (model.CollectionsLoaded || model.IsCollectionsLoading || error.Visibility != Visibility.Visible || empty.Visibility != Visibility.Collapsed)
+                    failures.Add("Resizing retained cards cleared the failed refresh state");
                 wire.FailCollections = false;
                 wire.CollectionTitle = "Translated";
                 ((IInvokeProvider)new ButtonAutomationPeer((Button)collectionsPage.FindName("CollectionsTab")).GetPattern(PatternInterface.Invoke)).Invoke();
                 await Until(() => model.CollectionsLoaded && ShowsCollection("Translated"));
                 if (error.Visibility != Visibility.Collapsed || empty.Visibility != Visibility.Collapsed)
                     failures.Add("Retrying Collections left the error or empty state visible");
+
+                // A new language needs fresh pin titles, even if the tab never requests them.
+                routes.Navigate(typeof(Page));
+                client.LocalizedReads.NotifySettingChanged("catalog.metadata_language");
+                routes.Navigate(typeof(LibraryPage), link);
+                await Until(Available);
+                sidebar = StartSidebarRead();
+                await Until(() => wire.CollectionsHeld);
+                routes.Navigate(typeof(LibraryPage), otherLink);
+                await Until(() => model.Library?.Id == 8 && model.CollectionsLoaded);
+                wire.CollectionsGate.TrySetResult();
+                await sidebar;
+                if (catalog.ResolvePinLabel(7, "collection", "movies", "") != "Movies")
+                    failures.Add("Ordinary navigation discarded the sidebar-only collection refresh");
+
+                // Library 8 is still mounted when the first visibility check for 7 fails.
+                client.LocalizedReads.NotifySettingChanged("catalog.metadata_language");
+                sidebar = StartSidebarRead();
+                await Until(() => wire.CollectionsHeld);
+                wire.Hidden = true;
+                routes.Navigate(typeof(LibraryPage), collectionsLink);
+                await Until(Unavailable);
+                wire.CollectionTitle = "Recovered";
+                wire.Hidden = false;
+                catalog.InvalidateLibraryCache();
+                await Until(() => model.CollectionsLoaded && ShowsCollection("Recovered"));
+                if (sidebar.IsCompleted) failures.Add("The initially hidden route canceled the sidebar waiter");
+                wire.CollectionsGate.TrySetResult();
+                await sidebar;
+                if (!ShowsCollection("Recovered") || catalog.ResolvePinLabel(7, "collection", "fresh", "") != "Recovered")
+                    failures.Add("A pre-navigation sidebar read replaced the initially hidden library's recovered content");
                 if (wire.IncludedHidden) failures.Add("Library navigation used the visibility-management list");
             }
             finally

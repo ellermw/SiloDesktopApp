@@ -232,7 +232,7 @@ public sealed partial class LibraryPage : Page,
         _collectionsResizeTimer.Tick += (_, _) =>
         {
             _collectionsResizeTimer.Stop();
-            if (_isNavigated && _collectionsLoaded && CollectionsPanel.Visibility == Visibility.Visible)
+            if (_isNavigated && HasCollectionCards && CollectionsPanel.Visibility == Visibility.Visible)
                 BuildCollectionCards();
         };
 
@@ -793,7 +793,7 @@ public sealed partial class LibraryPage : Page,
             if (!_isNavigated) return;
             ClearVirtualCards();
             QueueRenderVirtualGrid(force: true);
-            if (_collectionsLoaded) BuildCollectionCards();
+            if (HasCollectionCards) BuildCollectionCards();
             ResizeAudiobookSeriesCards();
         });
     }
@@ -4299,6 +4299,7 @@ public sealed partial class LibraryPage : Page,
 
     // ===== Collections Tab =====
 
+    private bool HasCollectionCards => CollectionSectionsHost.Children.Count > 0;
     private CollectionAllowance? _collectionAllowance;
     /// <summary>Official #5951: what this load of the Collections tab may offer the acting profile to allow for limited profiles.</summary>
     private CollectionAllowance CollectionAllowanceForTab()
@@ -4327,7 +4328,7 @@ public sealed partial class LibraryPage : Page,
         _collectionsLoaded = false;
         CollectionsErrorPanel.Visibility = CollectionsEmptyCard.Visibility = Visibility.Collapsed;
         // ResetCollections clears retired owners. Keep this owner's cards until a replacement succeeds.
-        if (CollectionSectionsHost.Children.Count == 0)
+        if (!HasCollectionCards)
         {
             BuildCollectionSkeletons();
             CollectionsSkeletonHost.Visibility = Visibility.Visible;
@@ -4594,7 +4595,7 @@ public sealed partial class LibraryPage : Page,
 
     private void CollectionsPanel_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (!_collectionsLoaded || CollectionsPanel.Visibility != Visibility.Visible)
+        if (!HasCollectionCards || CollectionsPanel.Visibility != Visibility.Visible)
             return;
 
         var nextWidth = GetCollectionCardWidth();

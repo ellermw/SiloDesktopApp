@@ -200,7 +200,6 @@ public partial class LibraryViewModel : ObservableObject
 
     internal void ResetCollections()
     {
-        if (Library is { } library) _catalogApi.RetireLibraryCollectionRead(library.Id);
         LoadCollectionsCommand.Cancel();
         IsCollectionsLoading = CollectionsLoaded = false;
         CollectionsLoadError = null;

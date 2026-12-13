@@ -53,6 +53,8 @@ public sealed partial class LibraryPage
         StopCatalogContentRefresh(retainDirty: false);
         _libraryCatalogLoaded = false;
         ViewModel.CancelCatalogLoads();
+        // A sidebar read can predate the route's first successful activation.
+        if (RequestedLibraryId is { } id) App.Services.GetRequiredService<CatalogApi>().RetireLibraryCollectionRead(id);
         ResetCollections();
         ViewModel.Library = null;
         ResetRecommendedContent();
