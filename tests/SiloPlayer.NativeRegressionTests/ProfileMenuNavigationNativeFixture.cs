@@ -319,6 +319,9 @@ internal static class ProfileMenuNavigationNativeFixture
                 "/api/v2/auth/me" => new { id = "fixture", username = "Fixture", role = "user" },
                 "/api/v2/profiles" => new { items = new object[] { new { id = "first", name = "First", is_primary = true, has_pin = PrimaryPin }, new { id = "second", name = "Second", is_primary = false, has_pin = false } }.Take(ProfileCount), max_profiles = Maximum },
                 "/api/v2/settings/contract/capabilities" => new { api_version = 1, manifest_revision = 22, client_families = new[] { "desktop", "web" }, supports_batched_effective = true },
+                "/api/v2/user/libraries" => new { items = new[] { new { id = "901", name = "Fixture library", type = "movie" } } },
+                "/api/v2/settings/values/effective" when request.RequestUri.Query.Contains("ui.disabled_library_ids")
+                    => new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } },
                 "/api/v2/home/layout" => new { sections = Enumerable.Range(0, partyProbe ? 4 : 1).Select(index => new { id = index == 0 ? "menu-home" : "menu-home-" + index, title = "Fixture Home " + index, section_type = "recently_added", item_limit = partyProbe ? 100 : 20 }).ToArray() },
                 "/api/v2/home/sections/menu-home/items" => new { id = "menu-home", title = "Fixture Home", section_type = "recently_added", items },
                 var section when section.StartsWith("/api/v2/home/sections/") && section.EndsWith("/items") => new { id = section.Split('/')[5], title = "Fixture Home", section_type = "recently_added", items },

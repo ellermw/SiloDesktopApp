@@ -534,9 +534,17 @@
                         Foreground="{StaticResource SecondaryTextBrush}"  loc:Localized.Text="web.library.collections.subtitle"/>
                 </StackPanel>
 
+                <StackPanel x:Name="CollectionsErrorPanel" Visibility="Collapsed" Spacing="12" HorizontalAlignment="Center">
+                    <TextBlock x:Name="CollectionsError" Foreground="{StaticResource ErrorBrush}"
+                               TextAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                    <Button Content="Retry" loc:Localized.Content="common.retry" Tag="Collections" Click="Tab_Click"
+                            Style="{StaticResource OutlineButtonStyle}" HorizontalAlignment="Center" />
+                </StackPanel>
+
                 <!-- Empty state card (web: surface-panel rounded-[2rem] border-0) -->
                 <Border
                     x:Name="CollectionsEmptyCard"
+                    Visibility="Collapsed"
                     Background="{StaticResource SurfaceBrush}"
                     CornerRadius="32"
                     Padding="40,40"

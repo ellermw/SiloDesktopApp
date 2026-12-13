@@ -51,6 +51,17 @@ public partial class CatalogApi
         else await GetLibraryLayoutAsync(libraryId, ct).ConfigureAwait(false);
     }
 
+    public void RetireLibraryCollectionRead(int libraryId)
+    {
+        var key = (client.CaptureMonitorContext().Authority, client.LocalizedReads.Generation, libraryId, true);
+        lock (_pinTitlesGate)
+        {
+            // Existing sidebar waiters may finish, but a recovered tab must start
+            // (or join) a read from after retirement, even for the same library.
+            if (_pinTitleReads.Remove(key)) _pinTitleAttempts.Remove(key);
+        }
+    }
+
     private Task<T> ReadLibraryPinMetadataAsync<T>(int libraryId, bool collections, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -86,9 +97,10 @@ public partial class CatalogApi
         {
             lock (_pinTitlesGate)
             {
-                if (_pinTitleReads.TryGetValue(key, out var pending) && ReferenceEquals(pending, read) && --read.Waiters == 0)
+                if (--read.Waiters == 0 && !read.Completion.Task.IsCompleted)
                 {
-                    _pinTitleReads.Remove(key);
+                    if (_pinTitleReads.TryGetValue(key, out var pending) && ReferenceEquals(pending, read))
+                        _pinTitleReads.Remove(key);
                     read.Cancellation.Cancel();
                 }
             }
@@ -109,6 +121,11 @@ public partial class CatalogApi
                 read.Cancellation.Token.ThrowIfCancellationRequested();
                 if (client.CaptureMonitorContext().Authority != key.Owner || client.LocalizedReads.Generation != key.Language)
                     throw new OperationCanceledException("Pin title authority changed.");
+                if (!_pinTitleReads.TryGetValue(key, out var pending) || !ReferenceEquals(pending, read))
+                {
+                    read.Completion.TrySetResult(value!);
+                    return;
+                }
                 _pinTitles[key] = (value!, DateTime.UtcNow);
                 _pinTitleReads.Remove(key);
             }

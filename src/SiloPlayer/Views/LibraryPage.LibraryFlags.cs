@@ -53,10 +53,10 @@ public sealed partial class LibraryPage
         StopCatalogContentRefresh(retainDirty: false);
         _libraryCatalogLoaded = false;
         ViewModel.CancelCatalogLoads();
+        ResetCollections();
         ViewModel.Library = null;
         ResetRecommendedContent();
         ResetAudiobookGroups();
-        ResetCollections();
         ClearVirtualCards();
         LibraryUnavailableState.Visibility = Visibility.Visible;
         HeaderGrid.Visibility = FilterBar.Visibility = ActiveFiltersBar.Visibility = Visibility.Collapsed;

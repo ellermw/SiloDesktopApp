@@ -214,6 +214,51 @@ internal static class LibraryUnavailableNativeFixture
                     host.Children.Single() is not StackPanel section || section.Children.Last() is not Panel cards ||
                     cards.Children.Single() is not Grid { Tag: LibraryTabCollectionDisplay { Id: "other" } })
                     failures.Add("A retired collection request changed the successor library's cards or loading state");
+
+                // A sidebar waiter keeps the shared transport alive across hide/unhide of the same ID.
+                wire.Hidden = false;
+                wire.CollectionsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                wire.CollectionsHeld = false;
+                var sidebar = catalog.EnsureLibraryPinTitlesAsync(7, collections: true);
+                await Until(() => wire.CollectionsHeld);
+                var sharedReads = wire.CollectionReads;
+                routes.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(new Library { Id = 7, Name = "Movies", Type = "movie" }, "Collections"));
+                await Until(() => model.Library?.Id == 7 && model.IsCollectionsLoading);
+                if (wire.CollectionReads != sharedReads) failures.Add("Sidebar and tab did not share the current collection read");
+                wire.Hidden = true;
+                catalog.InvalidateLibraryCache();
+                await Until(Unavailable);
+                wire.StateGate = null;
+                wire.StateHeld = false;
+                settings.LibraryPageState.Invalidate();
+                wire.CollectionTitle = "Fresh";
+                wire.Hidden = false;
+                catalog.InvalidateLibraryCache();
+                bool ShowsCollection(string title) => host.Visibility == Visibility.Visible && host.Children.Count == 1 &&
+                    host.Children[0] is StackPanel group && group.Children.Last() is Panel posters &&
+                    posters.Children.Single() is Grid { Tag: LibraryTabCollectionDisplay card } && card.Title == title &&
+                    model.Collections.Single().Title == title && model.CollectionSections.Single().Collections.Single().Title == title;
+                await Until(() => model.CollectionsLoaded && ShowsCollection("Fresh"));
+                if (sidebar.IsCompleted) failures.Add("Retirement canceled the competing sidebar waiter");
+                wire.CollectionsGate.TrySetResult();
+                await sidebar;
+                if (wire.CollectionsCanceled || !ShowsCollection("Fresh") || catalog.ResolvePinLabel(7, "collection", "fresh", "") != "Fresh")
+                    failures.Add("The old sidebar response replaced recovered cards or pin titles");
+
+                var empty = (FrameworkElement)collectionsPage.FindName("CollectionsEmptyCard");
+                var error = (FrameworkElement)collectionsPage.FindName("CollectionsErrorPanel");
+                wire.FailCollections = true;
+                client.LocalizedReads.NotifySettingChanged("catalog.metadata_language");
+                await collectionsPage.RefreshLocalizedContentAsync();
+                if (model.CollectionsLoaded || model.IsCollectionsLoading || !ShowsCollection("Fresh") ||
+                    empty.Visibility != Visibility.Collapsed || error.Visibility != Visibility.Visible)
+                    failures.Add("Failed localized refresh lost the previous cards or displayed an empty result");
+                wire.FailCollections = false;
+                wire.CollectionTitle = "Translated";
+                ((IInvokeProvider)new ButtonAutomationPeer((Button)collectionsPage.FindName("CollectionsTab")).GetPattern(PatternInterface.Invoke)).Invoke();
+                await Until(() => model.CollectionsLoaded && ShowsCollection("Translated"));
+                if (error.Visibility != Visibility.Collapsed || empty.Visibility != Visibility.Collapsed)
+                    failures.Add("Retrying Collections left the error or empty state visible");
                 if (wire.IncludedHidden) failures.Add("Library navigation used the visibility-management list");
             }
             finally
@@ -239,6 +284,9 @@ internal static class LibraryUnavailableNativeFixture
         internal bool Hidden, Removed, IncludedHidden, FailPreferences, FailList, StateHeld;
         internal TaskCompletionSource? StateGate, CollectionsGate;
         internal volatile bool CollectionsHeld, CollectionsReturned, CollectionsCanceled;
+        internal int CollectionReads;
+        internal string? CollectionTitle;
+        internal bool FailCollections;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri!;
@@ -250,8 +298,18 @@ internal static class LibraryUnavailableNativeFixture
                 // An unrestricted profile still gets its hidden libraries, without an enabled field.
                 if (!Removed) json = """{"items":[{"id":"7","name":"Movies","type":"movie"},{"id":"8","name":"Other","type":"movie"}]}""";
             }
+            else if (uri.AbsolutePath == "/api/v2/library/7/collections" && CollectionTitle is { } title)
+            {
+                if (FailCollections) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
+                json = System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    library_id = "7", collections = new[] { new { id = "fresh", library_id = "7", title, group_id = "a" } },
+                    groups = new[] { new { id = "a", name = "Movies", kind = "admin", collections = new[] { new { id = "fresh", title } } } }
+                });
+            }
             else if (uri.AbsolutePath == "/api/v2/library/7/collections" && CollectionsGate is { } collectionsGate)
             {
+                Interlocked.Increment(ref CollectionReads);
                 CollectionsHeld = true;
                 await collectionsGate.Task;
                 CollectionsCanceled = cancellationToken.IsCancellationRequested;

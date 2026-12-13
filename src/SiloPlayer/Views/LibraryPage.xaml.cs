@@ -3533,6 +3533,8 @@ public sealed partial class LibraryPage : Page,
                 await EnsureLibraryCatalogLoadedAsync();
                 await FillViewportAsync();
             }
+            else if (tag == "Collections" && !_collectionsLoaded && !ViewModel.IsCollectionsLoading)
+                await LoadCollectionsAsync();
             else if (tag == "Recommended" && (_recommendedCardsAwaitingConfirmation || _recommendedRefreshGate.Activate()))
             {
                 QueueRecommendedRefresh();
@@ -4313,7 +4315,8 @@ public sealed partial class LibraryPage : Page,
         ViewModel.ResetCollections();
         _collectionAllowance?.Dispose(); _collectionAllowance = null;
         CollectionSectionsHost.Children.Clear();
-        CollectionsSkeletonHost.Visibility = Visibility.Collapsed;
+        CollectionsHeader.Visibility = CollectionSectionsHost.Visibility = Visibility.Collapsed;
+        CollectionsErrorPanel.Visibility = CollectionsEmptyCard.Visibility = CollectionsSkeletonHost.Visibility = Visibility.Collapsed;
     }
 
     private async Task LoadCollectionsAsync()
@@ -4322,13 +4325,13 @@ public sealed partial class LibraryPage : Page,
         if (_activeLibraryId is not { } libraryId || _stateIdentity is not { } owner ||
             !IsLibraryStateVisitCurrent(visit, owner, libraryId)) return;
         _collectionsLoaded = false;
-        _collectionAllowance?.Dispose(); _collectionAllowance = null;
-        CollectionsHeader.Visibility = Visibility.Collapsed;
-        CollectionsEmptyCard.Visibility = Visibility.Collapsed;
-        CollectionSectionsHost.Visibility = Visibility.Collapsed;
-        CollectionSectionsHost.Children.Clear();
-        BuildCollectionSkeletons();
-        CollectionsSkeletonHost.Visibility = Visibility.Visible;
+        CollectionsErrorPanel.Visibility = CollectionsEmptyCard.Visibility = Visibility.Collapsed;
+        // ResetCollections clears retired owners. Keep this owner's cards until a replacement succeeds.
+        if (CollectionSectionsHost.Children.Count == 0)
+        {
+            BuildCollectionSkeletons();
+            CollectionsSkeletonHost.Visibility = Visibility.Visible;
+        }
 
         var load = ViewModel.LoadCollectionsCommand.ExecuteAsync(null);
         await load;
@@ -4337,7 +4340,17 @@ public sealed partial class LibraryPage : Page,
         _collectionsLoaded = ViewModel.CollectionsLoaded;
 
         CollectionsSkeletonHost.Visibility = Visibility.Collapsed;
+        if (!_collectionsLoaded)
+        {
+            if (ViewModel.CollectionsLoadError is { } error)
+            {
+                CollectionsError.Text = SiloPlayer.Controls.MediaItemCardActions.Problem(error);
+                CollectionsErrorPanel.Visibility = Visibility.Visible;
+            }
+            return;
+        }
 
+        _collectionAllowance?.Dispose(); _collectionAllowance = null;
         BuildCollectionCards();
     }
 
