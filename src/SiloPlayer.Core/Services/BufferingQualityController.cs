@@ -71,6 +71,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
     private long? _longEnded;
     private enum RecoveryWait { None, Renderer, Data, Excluded }
     private RecoveryWait _cleanWait;
+    private bool _pendingCacheSeek, _rendererSilent;
     private double? _cleanPosition;
     private long _cleanPositionAt, _rendererDeadline;
     private long _cleanAt, _startupGrace;
@@ -88,6 +89,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         _summaryEnded = false;
         _cleanAt = atMs;
         _cleanWait = RecoveryWait.None;
+        _pendingCacheSeek = _rendererSilent = false;
         _cleanPosition = null;
         _cleanStallAt = null;
         _cleanPlaying = _cleanPaused = _cleanOutage = false;
@@ -103,14 +105,19 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         }
         _pendingAt = null;
     }
-    public BufferingQualityAction? Observe(BufferingObservation sample, bool cacheTransitionPending = false)
+    public BufferingQualityAction? Observe(BufferingObservation sample, bool cacheTransitionPending = false,
+        bool qualityPositionJump = false)
     {
+        // Preserve a transient mpv seek flag without overtaking the native event's timestamp.
+        if (!cacheTransitionPending) ObserveRecovery(sample);
+        else if (sample.AtMs >= _cleanAt && sample.Seeking && !sample.Ended) _pendingCacheSeek = true;
+        // Native transitions may already have accounted for this jump on the recovery clock.
+        if (qualityPositionJump) sample = sample with { Seeking = true };
         _lastObservation = sample;
         var now = sample.AtMs; var delta = Math.Max(0, now - _last); _last = now;
         var skipMeasurement = sample.Seeking || !double.IsFinite(sample.BufferedSeconds);
         if (_outage && !sample.Paused && !skipMeasurement && !sample.Outage && !sample.WatchParty)
         { _grace = Math.Max(_grace, now + 6000); _outageEndedAt = now; _outage = false; }
-        if (!cacheTransitionPending) ObserveRecovery(sample);
         Summary.BufferingMode = Mode;
         if (!_paused && !_waiting && _played) Summary.PlayedMs += delta;
         if (sample.MeasuredKbps is >= 100 and <= 1000000 && !sample.Paused && !skipMeasurement && !sample.Outage)
@@ -189,8 +196,8 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         var now = sample.AtMs;
         if (Plan == null || _summaryEnded || now < _cleanAt) return;
         AdvanceCleanTime(now);
-        // A watchdog that skipped recovery during a native read must not consume its seek.
-        var seeking = sample.Seeking;
+        var seeking = sample.Seeking || (sample.Waiting && _pendingCacheSeek);
+        _pendingCacheSeek = false;
         if (sample.PositionSeconds is double position)
         {
             seeking |= NativeBufferingSignalPolicy.IsPositionJump(_cleanPosition, _cleanPositionAt, position, now);
@@ -214,10 +221,11 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
                 _rendererDeadline = now + 3_000;
             }
         }
+        _rendererSilent = _cleanWait == RecoveryWait.Renderer && sample.Outage;
         if (!sample.Ended)
         {
             SetRecoveryPaused(sample.Paused, now);
-            SetRecoveryTrouble(sample.TransportTrouble || (sample.Outage && _cleanWait == RecoveryWait.Data), now);
+            UpdateRecoveryTrouble(sample.TransportTrouble || (sample.Outage && _cleanWait == RecoveryWait.Data));
         }
         _cleanPlaying = sample.HasOutput && !sample.Waiting && !sample.Paused && !sample.Ended;
         if (sample.Ended || sample.Paused || seeking || _cleanOutage)
@@ -240,13 +248,19 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         AdvanceCleanTime(now);
         _cleanPaused = paused;
         _cleanPlaying = false;
-        if (paused) { _cleanStallAt = null; _cleanWait = RecoveryWait.None; }
+        if (paused) { _cleanStallAt = null; _cleanWait = RecoveryWait.None; _rendererSilent = false; }
         RestartCleanWindow();
     }
     public void SetRecoveryTrouble(bool outage, long now)
     {
-        if (Plan == null || _summaryEnded || _cleanOutage == outage) return;
+        if (Plan == null || _summaryEnded || now < _cleanAt) return;
         AdvanceCleanTime(now);
+        if (!outage) _rendererSilent = false;
+        UpdateRecoveryTrouble(outage);
+    }
+    private void UpdateRecoveryTrouble(bool outage)
+    {
+        if (_cleanOutage == outage) return;
         _cleanOutage = outage;
         if (!outage) return;
         _cleanStallAt = null;
@@ -257,6 +271,7 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         if (Plan == null || _summaryEnded || _cleanPaused || now < _cleanAt) return;
         AdvanceCleanTime(now);
         _cleanWait = RecoveryWait.None;
+        _pendingCacheSeek = _rendererSilent = _cleanOutage = false;
         FinishRecoveryStall(now, count: true);
         _cleanPlaying = true;
     }
@@ -287,6 +302,8 @@ public sealed class BufferingQualityController(string mode, Action? onCleanWindo
         if (_cleanWait == RecoveryWait.Renderer && now >= _rendererDeadline)
         {
             _cleanWait = RecoveryWait.Data;
+            if (_rendererSilent) UpdateRecoveryTrouble(true);
+            _rendererSilent = false;
             if (!_cleanOutage) _cleanStallAt = Math.Max(_rendererDeadline, _startupGrace);
         }
         if (_cleanPlaying) Summary.CleanPlayedMs += Math.Max(0, now - _cleanAt);

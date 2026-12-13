@@ -37,20 +37,46 @@ public class BufferingQualityTests
         Assert.Equal(8_000, meter.HeadroomKbps(120_000));
     }
 
-    [Fact]
-    public void OverlappingWatchdogCannotConsumeNativeHlsSeekJump()
+    [Theory]
+    [InlineData(160, true)]
+    [InlineData(160, false)]
+    [InlineData(103, true)]
+    public void OverlappingWatchdogCannotConsumeNativeHlsSeekJump(double position, bool explicitSeek)
     {
         var c = Controller();
         c.Observe(new(124_000, false, false, false, false, false, 6, null, PositionSeconds: 100));
         var outage = NativeBufferingSignalPolicy.IsOutage(true, false, 16_000, segmented: true);
         Assert.True(outage);
-        var wait = new BufferingObservation(125_000, true, false, false, outage, false, 0, null, PositionSeconds: 160);
+        var wait = new BufferingObservation(125_000, true, false, false, outage, false, 0, null, PositionSeconds: position);
         // The watchdog finishes first. By the time the native read returns, mpv has cleared Seeking.
-        c.Observe(wait with { AtMs = 125_100, Seeking = true }, cacheTransitionPending: true);
+        c.Observe(wait with { AtMs = 125_100, Seeking = explicitSeek }, cacheTransitionPending: true);
+        Assert.Equal(124_000, c.Summary.CleanPlayedMs);
         c.ObserveRecovery(wait);
         c.Observe(wait with { AtMs = 125_250 });
         c.SetRecoveryPlaying(125_500);
         Assert.Equal(125_500, c.Stop(126_000).CleanPlayedMs);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WatchdogJumpDoesNotExcludeStarvationAfterNativeSeekResume(bool silent)
+    {
+        var c = Controller();
+        c.Observe(new(124_000, false, false, false, false, false, 6, null, PositionSeconds: 100));
+        var seek = new BufferingObservation(125_000, true, false, true, true, false, 0, null, PositionSeconds: 160);
+        c.ObserveRecovery(seek);
+        c.ObserveRecovery(seek with { AtMs = 125_200, Waiting = false, Seeking = false, Outage = false });
+        var wait = seek with { AtMs = 125_400, Seeking = false, Outage = false, PositionSeconds = 160.2 };
+        c.ObserveRecovery(wait);
+        Assert.Equal(125_200, c.Summary.CleanPlayedMs);
+
+        // Only the quality sampler still has position 100 as its previous observation.
+        c.Observe(wait with { AtMs = 126_000, Outage = silent, MeasuredKbps = 3_000 }, qualityPositionJump: true);
+        Assert.Null(c.Summary.ThroughputKbps);
+        Assert.Equal(silent ? 0 : 125_200, c.Summary.CleanPlayedMs);
+        c.SetRecoveryPlaying(126_500);
+        Assert.Equal(0, c.Summary.CleanPlayedMs);
     }
 
     [Fact]
@@ -96,6 +122,33 @@ public class BufferingQualityTests
         c.Observe(new(now, false, false, false, false, false, 2, null));
         Assert.Equal(0, c.Summary.CleanPlayedMs);
         Assert.Null(meter.HeadroomKbps(120_000));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public void RendererDeadlineUsesLatestSilenceBeforeResumeOrSummary(bool resume, bool stillSilent)
+    {
+        long now = 0;
+        var meter = new MediaRecoveryMeter();
+        var c = new BufferingQualityController("always", () => meter.ResetRecovery(MeterStamp(now)));
+        c.Adopt(Controller().Plan!, now);
+        c.SetRecoveryPlaying(now);
+        RecordHeadroom(meter, 1_000);
+        now = 125_000;
+        var wait = new BufferingObservation(now, true, false, false, true, false, 1.5, null);
+        c.ObserveRecovery(wait);
+        now = 127_900;
+        c.Observe(wait with { AtMs = now, Outage = stillSilent });
+        Assert.Equal(125_000, c.Summary.CleanPlayedMs);
+
+        // The renderer deadline passed, but only 500 ms of starvation would count so far.
+        now = 128_500;
+        if (resume) c.SetRecoveryPlaying(now);
+        Assert.Equal(stillSilent ? 0 : 125_000, c.Stop(now).CleanPlayedMs);
+        Assert.Equal<int?>(stillSilent ? null : 8_000, meter.HeadroomKbps(120_000));
     }
 
     [Theory]

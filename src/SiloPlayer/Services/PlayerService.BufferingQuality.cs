@@ -184,8 +184,8 @@ public partial class PlayerService
                 if (plan != _bufferingPlanGeneration || _bufferingController == null || !ReferenceEquals(_mpv, mpv) || _closing || State == PlayerState.Idle || !ReferenceEquals(_bufferingManager, _playbackManager)) return;
                 if (native && !ReferenceEquals(output, _nativeOutputOwner)) return;
                 var jump = !native && NativeBufferingSignalPolicy.IsPositionJump(_bufferingLastPosition, _bufferingLastPositionAt, position, now);
-                var seeking = sample.Seeking || jump || _qualitySwitchActive || (_switchingContent && _transportHasFirstOutput);
-                var skipMeasurement = seeking || !double.IsFinite(sample.BufferedSeconds);
+                var seeking = sample.Seeking || _qualitySwitchActive || (_switchingContent && _transportHasFirstOutput);
+                var skipMeasurement = seeking || jump || !double.IsFinite(sample.BufferedSeconds);
                 var rate = native ? null : _nativeMediaMeter.Observe(now, sample.Bytes, paused, skipMeasurement);
                 // Native HLS/remux has no monotonic HTTP byte counter. Use mpv's media-network layer estimate only while the reader is active.
                 if (sample.Bytes == null && !paused && !skipMeasurement && sample.InputBytesPerSecond is > 0)
@@ -208,7 +208,8 @@ public partial class PlayerService
                 }
                 _bufferingLastPosition = position; _bufferingLastPositionAt = now;
                 _bufferingOutage = outage && !paused && !skipMeasurement;
-                action = _bufferingController.Observe(observation, cacheTransitionPending: Volatile.Read(ref _bufferingCacheSampling) != 0);
+                action = _bufferingController.Observe(observation, cacheTransitionPending: Volatile.Read(ref _bufferingCacheSampling) != 0,
+                    qualityPositionJump: jump);
                 actionOwner = CaptureBufferingActionOwnerCore();
                 if (_bufferingManager != null) _bufferingManager.KeptBufferingEstimateKbps = _bufferingController.KeptEstimateKbps;
                 PublishBufferingPillCore();
