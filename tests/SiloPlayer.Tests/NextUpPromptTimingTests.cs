@@ -157,15 +157,17 @@ public sealed class NextUpPromptTimingTests
         Assert.True(window >= 0 && part > window);
         Assert.Contains("return false;", source[window..part]);
         Assert.Contains("return !NextUpPromptTiming.HoldsForLaterPart(part?.Index ?? 0, part?.Count ?? 1);", source[part..]);
-        // Unloaded until the effective read answers; a failed read or a server without the key is the default.
+        // Wait for the active read. Only a known older server gets the legacy key set.
         Assert.Contains("NextUpPromptUnloaded = -1", source);
         Assert.Contains("NextUpPromptTiming.DefaultSeconds", source);
-        Assert.Contains("[NextUpPromptTiming.SettingKey]", source);
+        Assert.Contains("NextUpPromptTiming.Keys(supportsOff)", source);
+        Assert.Contains("HandleSeriesEnd(pending)", source);
         var service = Read("src", "SiloPlayer", "Services", "PlayerService.cs");
         Assert.Contains("RefreshNextUpPromptSecondsAsync(_authorityLifetimeCts.Token, reset: true)", service);
         var changed = Read("src", "SiloPlayer", "Services", "PlayerService.LiveSettings.cs");
         Assert.Contains("AutoPlayNextSettingKey, NextUpPromptTiming.SettingKey", changed);
-        Assert.Contains("Volatile.Write(ref _nextUpPromptSeconds, NextUpPromptTiming.Parse(prompt))", changed);
+        Assert.Contains("ResolveNextUpRead(promptRead, NextUpPromptTiming.Resolve(settings", changed);
+        Assert.Contains("NextUpPromptTiming.SupportsOff(capability)", changed);
     }
 
     [Fact]

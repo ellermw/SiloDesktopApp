@@ -9,10 +9,106 @@ public partial class PlayerService
     // -1 until the effective setting loads: nothing opens early meanwhile, so a viewer
     // who chose "At end" and resumes near the end is never shown Next Up on the default.
     private const int NextUpPromptUnloaded = -1;
+    private const int NextUpDisabled = -2;
     private readonly object _nextUpPromptGate = new();
     private int _nextUpPromptSeconds = NextUpPromptUnloaded;
     private long _nextUpPromptRevision;
     private CancellationTokenSource? _nextUpPromptRead;
+    private long _liveNextUpRead;
+    private long _episodeSeek;
+    private sealed record EpisodeEnd(long Play, long Load, long Seek, string Trigger);
+    private EpisodeEnd? _pendingEpisodeEnd;
+    internal bool NextUpAllowed => IsShufflePlayback || Volatile.Read(ref _nextUpPromptSeconds) >= 0;
+    internal bool NextUpOff => !IsShufflePlayback && Volatile.Read(ref _nextUpPromptSeconds) == NextUpDisabled;
+
+    private void RetireEpisodeEnd()
+    {
+        Interlocked.Increment(ref _episodeSeek);
+        Interlocked.Exchange(ref _pendingEpisodeEnd, null);
+    }
+
+    private bool Current(EpisodeEnd end) => !_closing && !_switchingContent && State != PlayerState.Idle &&
+        !IsWatchTogetherPlayback && !IsShufflePlayback && end.Play == Volatile.Read(ref _playRequestGeneration) &&
+        end.Load == Volatile.Read(ref _fileLoadGeneration) && end.Seek == Volatile.Read(ref _episodeSeek);
+
+    private EpisodeEnd CaptureEpisodeEnd(string trigger) => new(Volatile.Read(ref _playRequestGeneration),
+        Volatile.Read(ref _fileLoadGeneration), Volatile.Read(ref _episodeSeek), trigger);
+
+    private void HandleSeriesEnd(EpisodeEnd end)
+    {
+        if (!Current(end)) return;
+        lock (_nextUpPromptGate)
+        {
+            if (_nextUpPromptSeconds == NextUpPromptUnloaded)
+            {
+                _pendingEpisodeEnd = end;
+                return;
+            }
+        }
+        if (NextUpAllowed) { ShowEndedNextUp(end.Trigger); return; }
+        void CloseIfCurrent()
+        {
+            if (!Current(end)) return;
+            if (!NextUpOff) { HandleSeriesEnd(end); return; }
+            if (_postRollActive) InvokeSubscribersSafely(PostRollReturnRequested, nameof(PostRollReturnRequested));
+            _postRollActive = _postRollVideoEnded = _playingNextShown = false;
+            // Leave the surface being browsed alone, just like the WebUI mini player.
+            if (State is PlayerState.Minimized or PlayerState.PictureInPicture) { SetPaused(true); return; }
+            RetireEpisodeEnd();
+            InvokeSubscribersSafely(PlaybackEnded, nameof(PlaybackEnded));
+            _ = CloseAsync();
+        }
+        if (App.MainWindowInstance?.DispatcherQueue is { } dispatcher) dispatcher.TryEnqueue(CloseIfCurrent);
+        else CloseIfCurrent();
+    }
+
+    private void ResolveNextUpRead(long revision, int? seconds)
+    {
+        EpisodeEnd? pending;
+        lock (_nextUpPromptGate)
+        {
+            if (revision != _nextUpPromptRevision || _closing) return;
+            _liveNextUpRead = 0;
+            Volatile.Write(ref _nextUpPromptSeconds, seconds ?? NextUpDisabled);
+            pending = Interlocked.Exchange(ref _pendingEpisodeEnd, null);
+        }
+        if (_mpv is { } mpv) PublishCreditsAutoPlay(mpv);
+        InvokeSubscribersSafely(StillWatchingChanged, nameof(StillWatchingChanged));
+        if (pending != null) HandleSeriesEnd(pending);
+        else if (NextUpOff && _postRollActive && !IsWatchTogetherPlayback)
+        {
+            var end = CaptureEpisodeEnd("Show Next Up turned off");
+            if (_postRollVideoEnded) HandleSeriesEnd(end);
+            else App.MainWindowInstance?.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!Current(end) || !NextUpOff || !_postRollActive || _postRollVideoEnded) return;
+                ReturnFromPostRollPreview();
+                _playingNextShown = false;
+            });
+        }
+    }
+
+    private long BeginLiveNextUpRead(string key)
+    {
+        lock (_nextUpPromptGate)
+        {
+            if (key is NextUpPromptTiming.SettingKey or NextUpPromptTiming.EnabledKey)
+            {
+                _nextUpPromptRead?.Cancel();
+                _liveNextUpRead = ++_nextUpPromptRevision;
+                Volatile.Write(ref _nextUpPromptSeconds, NextUpPromptUnloaded);
+            }
+            return _liveNextUpRead;
+        }
+    }
+
+    internal void RefreshNextUpAfterReconnect()
+    {
+        if (HasRemoteAuthority || _closing || State == PlayerState.Idle || IsWatchTogetherPlayback ||
+            IsAudiobook || !IsCurrentPlaybackSeriesEpisode()) return;
+        _liveSettingsContract = null;
+        OnPlaybackSettingChanged(NextUpPromptTiming.EnabledKey, null);
+    }
 
     private int? NextUpPromptSeconds
     {
@@ -29,9 +125,8 @@ public partial class PlayerService
     }
 
     /// <summary>
-    /// Reads the viewer's Show Next Up lead time. <paramref name="reset"/> forgets the old value first
-    /// (a new file); a setting changed in Settings keeps it until the new one arrives.
-    /// A failed read, or a server without the key, uses the contract default as official does.
+    /// Read the effective choice for the playback owner. A failed read must not
+    /// start another episode, even if the last successful read allowed it.
     /// </summary>
     private async Task RefreshNextUpPromptSecondsAsync(CancellationToken ct, bool reset)
     {
@@ -48,6 +143,7 @@ public partial class PlayerService
                 _authorityLifetimeCts.Token, _playbackCts?.Token ?? CancellationToken.None);
             _nextUpPromptRead = read;
             revision = ++_nextUpPromptRevision;
+            _liveNextUpRead = 0;
             if (reset) Volatile.Write(ref _nextUpPromptSeconds, NextUpPromptUnloaded);
         }
         bool Current() => !_closing && revision == Volatile.Read(ref _nextUpPromptRevision) &&
@@ -64,14 +160,22 @@ public partial class PlayerService
                 deadline.CancelAfter(TimeSpan.FromSeconds(5));
                 try
                 {
-                    var effective = await authority.SettingsApi.GetContractEffectiveSettingsAsync(
-                        identity, [NextUpPromptTiming.SettingKey], ct: deadline.Token).ConfigureAwait(false);
-                    seconds = NextUpPromptTiming.Read(effective);
-                }
-                catch (ApiException ex) when (ex.StatusCode is 404 or 405 or 422 or 501)
-                {
-                    // No effective settings, or no such key: official's default.
-                    seconds = NextUpPromptTiming.DefaultSeconds;
+                    SettingsContractCapabilities capability;
+                    try { capability = await authority.SettingsApi.GetContractCapabilitiesAsync(authority.ApiClient.CaptureContext(), deadline.Token).ConfigureAwait(false); }
+                    catch (ApiException ex) when (ex.StatusCode is 404 or 405 or 501) { capability = new(); }
+                    if (!Current()) return;
+                    var supportsOff = NextUpPromptTiming.SupportsOff(capability);
+                    try
+                    {
+                        var effective = await authority.SettingsApi.GetContractEffectiveSettingsAsync(identity,
+                            NextUpPromptTiming.Keys(supportsOff), ct: deadline.Token).ConfigureAwait(false);
+                        seconds = NextUpPromptTiming.Resolve(effective, supportsOff, IsShufflePlayback);
+                        break;
+                    }
+                    catch (ApiException ex) when (!supportsOff && ex.StatusCode is 404 or 405 or 422 or 501)
+                    {
+                        seconds = NextUpPromptTiming.DefaultSeconds;
+                    }
                 }
                 catch (OperationCanceledException) when (read.IsCancellationRequested) { throw; }
                 catch (Exception ex)
@@ -80,13 +184,8 @@ public partial class PlayerService
                 }
                 if (seconds is null && attempt < 2) await Task.Delay(250 << attempt, read.Token).ConfigureAwait(false);
             }
-            // A failed read of a refreshed setting keeps what the viewer last had.
-            seconds ??= NextUpPromptSeconds ?? NextUpPromptTiming.DefaultSeconds;
-            lock (_nextUpPromptGate)
-            {
-                if (!Current() || read.IsCancellationRequested) return;
-                Volatile.Write(ref _nextUpPromptSeconds, seconds.Value);
-            }
+            if (Current() && !read.IsCancellationRequested)
+                ResolveNextUpRead(revision, seconds ?? (IsShufflePlayback ? NextUpPromptTiming.DefaultSeconds : null));
         }
         catch (OperationCanceledException) when (read.IsCancellationRequested) { }
         finally

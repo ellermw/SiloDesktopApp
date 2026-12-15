@@ -64,9 +64,11 @@ internal static partial class PlaybackHudCompletionNativeFixture
             {
                 "episode-air-date-next" => "episode-air-date",
                 "live-playback-settings" => "live-playback-settings",
+                "next-up-off" => "next-up-off",
                 _ => Environment.GetEnvironmentVariable("SILO_HUD_COMPLETION_CASE") ?? "postroll"
             };
             wire.LiveSettings = mode == "live-playback-settings";
+            wire.NextUpFixture = mode == "next-up-off";
             if (wire.LiveSettings) api.SetDeviceMetadata("fixture-device", "Fixture", "windows");
             wire.Dates = mode == "episode-air-date";
             if (wire.Dates) local.UiDateFormat = "YYYY-MM-DD";
@@ -84,6 +86,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
             Call(service,"PublishPlaybackHudPreferences",service.Mpv);
             if (mode == "episode-air-date")
                 await VerifyEpisodeAirDates(service, window, root);
+            else if (wire.NextUpFixture)
+                await VerifyNextUpOffAsync(service, window, wire, root);
             else if (wire.LiveSettings)
                 await VerifyLivePlaybackSettings(service, wire, window, provider.GetRequiredService<SettingsViewModel>());
             else if (mode == "mini-home-return")
@@ -408,6 +412,47 @@ internal static partial class PlaybackHudCompletionNativeFixture
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd,out Rect rect);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint hwnd,ref Point point);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hwnd);
+    private static async Task VerifyNextUpOffAsync(PlayerService service, MainWindow window, Wire wire, FrameworkElement root)
+    {
+        var mpv = service.Mpv!;
+        var overlay = (FrameworkElement)root.FindName("PlayingNextOverlay");
+        var starts = wire.Starts;
+        void Changed() => Call(service, "ReceivePlaybackSettingChange", "user_settings", "user_settings.changed",
+            JsonSerializer.SerializeToElement(new { key = "playback.next_up_enabled", profile_id = "fixture" }));
+        int Lead() => (int)Field(service, "_nextUpPromptSeconds")!;
+        await Until(() => Lead() == -2, "Off did not resolve for the initial file.");
+        service.SetNextEpisodeHint(service.ContentId!, "episode-2", "Next", "Synthetic Show", null, null, seasonNumber: 1, episodeNumber: 2);
+        await service.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic);
+        Check(service.ContentId == "episode-1" && wire.Starts == starts && !service.CanAdvanceAutomatically,
+            "Off allowed an automatic credits advance.");
+        wire.NextUpEnabled = true;
+        wire.NextUpSeconds = 30;
+        Changed();
+        await Until(() => Lead() == 30 && overlay.Visibility == Visibility.Visible, "Turning Next Up on did not restore the early card.");
+        wire.NextUpEnabled = false;
+        Changed();
+        await Until(() => Lead() == -2 && overlay.Visibility == Visibility.Collapsed && !service.IsPostRollActive,
+            "Off did not dismiss the early card.");
+        Check(service.State != PlayerState.Idle && wire.Starts == starts, "Off interrupted ongoing playback.");
+        Program.Log("PASS: Off blocks automatic advance, re-enabling opens the early card, and a live Off dismisses it.");
+        wire.NextUpEnabled = true;
+        wire.NextUpSeconds = 0;
+        Changed();
+        await Until(() => Lead() == 0, "At end did not re-enable Next Up.");
+        wire.NextUpReadRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.NextUpEnabled = false;
+        Changed();
+        await Until(() => Lead() == -1 && wire.NextUpReadEntered, "The active read did not hold the episode boundary.");
+        mpv.SetProperty("loop-file", "no");
+        mpv.Seek(29.8);
+        await Until(() => Field(service, "_pendingEpisodeEnd") != null, "True EOF did not wait for the pending choice.");
+        Check(overlay.Visibility == Visibility.Collapsed && Field(window, "_playingNextTimer") == null, "A pending read started a countdown.");
+        wire.NextUpReadRelease.TrySetResult();
+        await Until(() => service.State == PlayerState.Idle, "Resolving Off at EOF did not close the player.");
+        Check(wire.Starts == starts && Field(window, "_playingNextTimer") == null, "Off at EOF started another episode.");
+        Program.Log("PASS: native EOF during a held refresh waits for Off and closes without a countdown or automatic start.");
+    }
+
     private sealed class Wire(string origin) : HttpMessageHandler
     {
         internal readonly Dictionary<string, PreparationGate> HeldPreparations = [];
@@ -416,6 +461,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
         internal bool LiveSettings, AutoSkipCredits, ShowMarkerSource;
         internal string IntroMode = "ask";
         internal int NextUpSeconds, CreditsWrites, LiveSettingsReads;
+        internal bool NextUpFixture, NextUpEnabled, NextUpReadEntered;
+        internal TaskCompletionSource? NextUpReadRelease;
         internal int VideoSkipForward = 30, SubtitleOffsetMs;
         internal double PlaybackSpeed = 1;
         internal string BufferingMode = "always";
@@ -456,7 +503,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 if(HoldStill) { StillEntered.TrySetResult(); await StillRelease.Task; }
                 return new(HttpStatusCode.OK){Content=new ByteArrayContent(StillPng)};
             }
-            if(path=="/api/v2/settings/contract/capabilities") return Json(new {api_version=1,manifest_revision=LiveSettings ? 24 : 17,supports_batched_effective=true,supports_idempotent_writes=LiveSettings});
+            if(path=="/api/v2/settings/contract/capabilities") return Json(new {api_version=1,manifest_revision=NextUpFixture ? 33 : LiveSettings ? 24 : 17,supports_batched_effective=true,supports_idempotent_writes=LiveSettings || NextUpFixture});
             if (LiveSettings && path == "/api/v2/profiles")
                 return Json(new { items = new[] { new { id = "fixture", auto_skip_credits = AutoSkipCredits } } });
             if (LiveSettings && path == "/api/v2/settings/values/playback.auto_skip_credits")
@@ -497,6 +544,18 @@ internal static partial class PlaybackHudCompletionNativeFixture
             }
             if(path=="/api/v2/settings/values/effective")
             {
+                if (NextUpFixture && request.RequestUri.Query.Contains("playback.next_up_enabled"))
+                {
+                    if (NextUpReadRelease is { } wait)
+                    {
+                        NextUpReadEntered = true;
+                        await wait.Task.WaitAsync(ct);
+                    }
+                    return Json(new { items = new object[] {
+                        new { key = "playback.next_up_enabled", value = NextUpEnabled },
+                        new { key = "playback.next_up_prompt_seconds", value = NextUpSeconds },
+                        new { key = "playback.auto_play_next", value = true } } });
+                }
                 if(request.RequestUri.Query.Contains("playback.auto_play_next",StringComparison.Ordinal))
                 {
                     Interlocked.Increment(ref AutoPlayReads);

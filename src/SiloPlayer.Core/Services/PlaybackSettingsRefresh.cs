@@ -10,7 +10,8 @@ public sealed class PlaybackSettingsRefresh
 
     public Task RequestAsync(string? changedProfile, SettingsIdentityContext owner, CancellationToken lifetime,
         Func<bool> isCurrent, Func<CancellationToken, Task<ContractEffectiveSettingsResponse>> read,
-        Func<Action, CancellationToken, Task> dispatch, Action<ContractEffectiveSettingsResponse> apply)
+        Func<Action, CancellationToken, Task> dispatch, Action<ContractEffectiveSettingsResponse> apply,
+        Action? onFailure = null)
     {
         if ((changedProfile is not null && changedProfile != owner.Identity.ProfileId) ||
             lifetime.IsCancellationRequested || !isCurrent()) return Task.CompletedTask;
@@ -23,12 +24,17 @@ public sealed class PlaybackSettingsRefresh
             pending = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
             _pending = pending;
         }
-        return RefreshAsync(pending, isCurrent, read, dispatch, apply);
+        return RefreshAsync(pending, isCurrent, read, dispatch, apply, onFailure, lifetime);
     }
 
     public void Cancel()
     {
-        lock (_gate) _pending?.Cancel();
+        lock (_gate)
+        {
+            var pending = _pending;
+            _pending = null;
+            pending?.Cancel();
+        }
     }
 
     public static async Task<ContractEffectiveSettingsResponse> ReadAvailableAsync(string[] keys,
@@ -53,9 +59,11 @@ public sealed class PlaybackSettingsRefresh
 
     private async Task RefreshAsync(CancellationTokenSource pending, Func<bool> isCurrent,
         Func<CancellationToken, Task<ContractEffectiveSettingsResponse>> read,
-        Func<Action, CancellationToken, Task> dispatch, Action<ContractEffectiveSettingsResponse> apply)
+        Func<Action, CancellationToken, Task> dispatch, Action<ContractEffectiveSettingsResponse> apply,
+        Action? onFailure, CancellationToken lifetime)
     {
         var token = pending.Token;
+        var applied = false;
         try
         {
             await Task.Delay(TimeSpan.FromMilliseconds(175), token).ConfigureAwait(false);
@@ -66,7 +74,10 @@ public sealed class PlaybackSettingsRefresh
             {
                 lock (_gate)
                     if (ReferenceEquals(pending, _pending) && !token.IsCancellationRequested && isCurrent())
+                    {
                         apply(settings);
+                        applied = true;
+                    }
             }, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
@@ -75,11 +86,14 @@ public sealed class PlaybackSettingsRefresh
         catch (System.Text.Json.JsonException) { }
         finally
         {
+            bool failed;
             lock (_gate)
             {
+                failed = !applied && ReferenceEquals(pending, _pending);
                 if (ReferenceEquals(pending, _pending)) _pending = null;
                 pending.Dispose();
             }
+            if (failed && onFailure != null && !lifetime.IsCancellationRequested && isCurrent()) onFailure();
         }
     }
 }

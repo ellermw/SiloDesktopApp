@@ -53,7 +53,7 @@ public partial class PlayerService
     public bool IsStillWatchingGated => !IsWatchTogetherPlayback && _stillWatching.IsGated(StillWatchingThresholdSetting);
 
     /// <summary>Whether an unattended advance from the current title would start now.</summary>
-    public bool CanAdvanceAutomatically => !IsWatchTogetherPlayback &&
+    public bool CanAdvanceAutomatically => !IsWatchTogetherPlayback && NextUpAllowed &&
         _stillWatching.CanBeginAutomaticAdvance(ContentId ?? "", StillWatchingThresholdSetting, IsWatchTogetherPlayback);
 
     /// <summary>Raised whenever the gate may have changed (count or threshold).</summary>

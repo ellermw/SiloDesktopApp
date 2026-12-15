@@ -910,6 +910,7 @@ public partial class PlayerService : IDisposable
             _closing)
             return;
 
+        RetireEpisodeEnd();
         var duration = CurrentMediaDuration;
         var mediaPosition = Math.Max(0, duration > 0
             ? Math.Min(positionSeconds, duration)
@@ -3555,6 +3556,8 @@ public partial class PlayerService : IDisposable
             var playbackToken = _playbackCts?.Token ?? CancellationToken.None;
             ownerCts = CancellationTokenSource.CreateLinkedTokenSource(playbackToken);
             generation = Interlocked.Increment(ref _fileLoadGeneration);
+            RetireEpisodeEnd();
+            Volatile.Write(ref _nextUpPromptSeconds, NextUpPromptUnloaded);
             lock (_liveSubtitleLock)
                 TryRetainLiveSubtitleTranslationLocked(_liveSubtitleJobId);
             _fileLoadTimeoutCts = ownerCts;
@@ -4541,6 +4544,7 @@ public partial class PlayerService : IDisposable
         if (IsWatchTogetherPlayback) return;
         if (trigger == PlaybackStartTrigger.Viewer) _stillWatching.RecordViewerInteraction();
         if (IsShufflePlayback) { await ContinueShuffleAsync(trigger); return; }
+        if (trigger == PlaybackStartTrigger.Automatic && !NextUpAllowed) return;
         var nextId = HasNextEpisodeForCurrentPlayback
             ? NextEpisodeContentId
             : null;
@@ -5764,36 +5768,18 @@ public partial class PlayerService : IDisposable
             _ = ContinueVideoPartAsync(ContentId, nextPartFileId);
             return;
         }
-        var isSeriesEpisode = !string.IsNullOrWhiteSpace(WatchDetail?.SeriesId) || IsShufflePlayback;
-        if (isSeriesEpisode)
+        if (IsShufflePlayback)
         {
-            if (_playingNextShown)
-            {
-                if (!_postRollVideoEnded)
-                {
-                    LogToFile("state_trace.txt", "  -> Early post-roll reached true media end");
-                    _postRollVideoEnded = true;
-                    InvokeSubscribersSafely(ShowPlayingNextRequested, true, nameof(ShowPlayingNextRequested));
-                }
-                else
-                {
-                    LogToFile("state_trace.txt", "  -> Series post-roll already ended");
-                }
-                return;
-            }
-
-            LogToFile("state_trace.txt", $"  -> Series post-roll requested at media end ({trigger})");
-            _playingNextShown = true;
-            RetireNativeMenus();
-            _postRollActive = true;
-            _postRollVideoEnded = true;
-            PrefetchQueuedEpisodeWatchDetail();
-            InvokeSubscribersSafely(ShowPlayingNextRequested, true, nameof(ShowPlayingNextRequested));
+            ShowEndedNextUp(trigger);
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(WatchDetail?.SeriesId))
+        {
+            HandleSeriesEnd(CaptureEpisodeEnd(trigger));
             return;
         }
 
-        // Current WebUI exits movies and other standalone video directly back
-        // to their detail surface. Post-roll is a series-episode experience.
+        // Standalone playback exits directly back to the detail surface.
         LogToFile("state_trace.txt", $"  -> Standalone playback completed ({trigger}); closing player");
         InvokeSubscribersSafely(PlaybackEnded, nameof(PlaybackEnded));
         var dispatcher = App.MainWindowInstance?.DispatcherQueue;
@@ -5801,6 +5787,28 @@ public partial class PlayerService : IDisposable
             dispatcher.TryEnqueue(() => _ = CloseAsync());
         else
             _ = CloseAsync();
+    }
+
+    private void ShowEndedNextUp(string trigger)
+    {
+        if (_playingNextShown)
+        {
+            if (!_postRollVideoEnded)
+            {
+                LogToFile("state_trace.txt", "  -> Early post-roll reached true media end");
+                _postRollVideoEnded = true;
+                InvokeSubscribersSafely(ShowPlayingNextRequested, true, nameof(ShowPlayingNextRequested));
+            }
+            return;
+        }
+
+        LogToFile("state_trace.txt", $"  -> Series post-roll requested at media end ({trigger})");
+        _playingNextShown = true;
+        RetireNativeMenus();
+        _postRollActive = true;
+        _postRollVideoEnded = true;
+        PrefetchQueuedEpisodeWatchDetail();
+        InvokeSubscribersSafely(ShowPlayingNextRequested, true, nameof(ShowPlayingNextRequested));
     }
 
     private async Task ContinueAudiobookPartAsync(string contentId, int fileId, double absoluteStart)

@@ -71,6 +71,8 @@ public partial class PlayerService
             var owner = _creditsAutoPlayOwner;
             var current = owner is not null && IsCreditsAutoPlayCurrent(owner);
             var value = current && _creditsAutoPlay.HasValue ? _creditsAutoPlay.Value ? "true" : "false" : "unknown";
+            if (!NextUpAllowed && IsCurrentPlaybackSeriesEpisode() && !IsWatchTogetherPlayback)
+                value = NextUpOff ? "false" : "unknown";
             mpv.SendScriptMessage("osc-set-auto-play-next", value,
                 Volatile.Read(ref _playRequestGeneration).ToString(CultureInfo.InvariantCulture),
                 Volatile.Read(ref _fileLoadGeneration).ToString(CultureInfo.InvariantCulture));

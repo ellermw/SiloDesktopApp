@@ -219,6 +219,21 @@ internal static class SettingsVisualOct24NativeFixture
                 Check(wire.Writes.TryGetValue("playback.next_up_prompt_seconds", out var nextUpWrite) && nextUpWrite.Contains("\"value\":0"),
                     "Choosing At end did not save playback.next_up_prompt_seconds as 0 through the contract path.");
                 Program.Log("PASS: Settings > Playback offers Show Next Up with official's choices and saves the lead time through the contract path.");
+                Check(!wire.Writes.ContainsKey("playback.next_up_enabled"), "A legacy server received the Off key.");
+                wire.Revision = 33;
+                wire.ShowNextUp = false;
+                await page.ViewModel.RefreshPlaybackSettingsSectionAsync(false, CancellationToken.None);
+                await Task.Delay(120);
+                Check(nextUp.IsEnabled && nextUp.Items.Count == 6 && nextUp.SelectedItem is ComboBoxItem { Tag: "off", Content: "Off" },
+                    "Show Next Up did not offer and select Off for the supported profile.");
+                await MediaParityNativeFixture.CaptureAsync(page, "settings-next-up-off.png");
+                nextUp.SelectedItem = nextUp.Items.OfType<ComboBoxItem>().Single(item => item.Tag as string == "60");
+                await Task.Delay(160);
+                Check(wire.ShowNextUp && wire.NextUpTime == 60, "Re-selecting the retained lead time did not turn Next Up on.");
+                nextUp.SelectedIndex = 0;
+                await Task.Delay(160);
+                Check(!wire.ShowNextUp && wire.NextUpTime == 60, "Off erased the saved lead time.");
+                Program.Log("PASS: the modern Show Next Up picker saves both parts in order and Off retains the lead time.");
             }
             window.AppWindow.ResizeClient(new(1280, 1000));
             await Task.Delay(150); root.UpdateLayout();
@@ -341,13 +356,21 @@ internal static class SettingsVisualOct24NativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         internal Dictionary<string, string> Writes = new();
+        internal int Revision = 20, NextUpTime = 60;
+        internal bool ShowNextUp = true;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
             if (request.Method == HttpMethod.Put && path.StartsWith("/api/v2/settings/values/")) Writes[Uri.UnescapeDataString(path.Split('/')[^1])] = request.Content!.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+            if (request.Method == HttpMethod.Put && path.Contains("/values/playback.next_up_"))
+            {
+                using var bodyJson = JsonDocument.Parse(Writes[path.Split('/')[^1]]);
+                if (path.EndsWith("_enabled")) ShowNextUp = bodyJson.RootElement.GetProperty("value").GetBoolean();
+                else NextUpTime = bodyJson.RootElement.GetProperty("value").GetInt32();
+            }
             object body = path switch
             {
-                "/api/v2/settings/contract/capabilities" => new { api_version = 1, manifest_revision = 20, supports_idempotent_writes = true, client_families = new[] { "desktop", "web" }, supports_batched_effective = true, supports_device_rename = true },
+                "/api/v2/settings/contract/capabilities" => new { api_version = 1, manifest_revision = Revision, supports_idempotent_writes = true, client_families = new[] { "desktop", "web" }, supports_batched_effective = true, supports_device_rename = true },
                 "/api/v2/playback/capabilities" => new { api_version = 3, features = new[] { "buffering_quality_v1", "connection_speed_v1" }, bandwidth_probe_automatic = false },
                 "/api/v2/playback/connection" => new { connection = "local", auto_budget_kbps = 80000,
                     probe = new { kbps = 100000, measured_at = DateTimeOffset.UtcNow, transport = "ethernet", lower_bound = false }, learned_limit = (object?)null },
@@ -355,7 +378,8 @@ internal static class SettingsVisualOct24NativeFixture
                     new { key = "catalog.hide_unwatched_episode_images", value = true, source = "profile" },
                     new { key = "catalog.hide_unwatched_episode_overviews", value = true, source = "profile" },
                     new { key = "playback.buffering_quality_mode", value = "always", source = "profile" },
-                    new { key = "playback.next_up_prompt_seconds", value = 60, source = "profile" } } },
+                    new { key = "playback.next_up_enabled", value = ShowNextUp, source = "profile" },
+                    new { key = "playback.next_up_prompt_seconds", value = NextUpTime, source = "profile" } } },
                 "/api/v2/auth/me" => new { id = "fixture", username = "Fixture", role = "user" },
                 _ => new { items = Array.Empty<object>(), settings = Array.Empty<object>(), profiles = Array.Empty<object>(), sections = Array.Empty<object>(), devices = Array.Empty<object>(), providers = Array.Empty<object>() },
             };

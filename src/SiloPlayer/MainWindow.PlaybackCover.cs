@@ -103,7 +103,8 @@ public sealed partial class MainWindow
     // With Show Next Up at "At end" this screen opens at the true end, which can be before
     // the auto-play setting has loaded: no countdown runs on the default meanwhile
     // (official silo-server #4502).
-    private bool PlayingNextCountdownAllowed => _playingNextAutoPlayLoaded && _playingNextAutoPlay && !_playerService.IsStillWatchingGated;
+    private bool PlayingNextCountdownAllowed => _playingNextAutoPlayLoaded && _playingNextAutoPlay &&
+        _playerService.NextUpAllowed && !_playerService.IsStillWatchingGated;
 
     private void OnStillWatchingChanged() => DispatcherQueue.TryEnqueue(() =>
     {

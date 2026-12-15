@@ -700,7 +700,7 @@ public sealed partial class MainWindow : Window
         var ownerContentId = _playerService.ContentId;
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (_playerService.IsSwitchingContent ||
+            if (_playerService.IsSwitchingContent || _playerService.NextUpOff ||
                 !string.Equals(ownerContentId, _playerService.ContentId, StringComparison.Ordinal))
             {
                 return;
@@ -965,7 +965,7 @@ public sealed partial class MainWindow : Window
         UpdatePlayingNextAutoPlayVisuals();
         if (_playerService.IsPostRollVideoEnded &&
             _playerService.HasNextEpisodeForCurrentPlayback &&
-            autoPlay && !_playerService.IsStillWatchingGated &&
+            PlayingNextCountdownAllowed &&
             _playingNextTimer == null)
         {
             _playingNextRemaining = PlayingNextCountdownSeconds;
@@ -1846,6 +1846,7 @@ public sealed partial class MainWindow : Window
         {
             if (_windowClosed || !_apiClient.IsCurrentContext(context) || !CanExposeAuthenticatedNavigation) return;
             using var stall = UiStallLog.Shared.Measure("catch-up", UiStallMonitor.LocationOf(ContentFrame.Content));
+            _playerService.RefreshNextUpAfterReconnect();
             RefreshAppLanguageForOwner(catchUp: true);
             _catalogApi.InvalidateLibraryCache();
             _catalogApi.InvalidateFilterCache();

@@ -34,6 +34,13 @@ public static class NextUpPromptTiming
     public static bool OverridesDevice(ContractEffectiveSettingEntry? entry) =>
         entry?.Scope == "profile_device" || entry?.Source == "profile_device";
 
+    /// <summary>Null means close a regular episode without opening a card or starting another episode.</summary>
+    public static int? Resolve(ContractEffectiveSettingsResponse? response, bool supportsOff, bool shuffled)
+    {
+        if (response == null) return shuffled ? DefaultSeconds : null;
+        return shuffled || Enabled(response, supportsOff) == true ? Read(response) : null;
+    }
+
     /// <summary>The contract default for an unset lead time.</summary>
     public const int DefaultSeconds = 30;
 
