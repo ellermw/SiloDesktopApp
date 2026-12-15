@@ -58,6 +58,84 @@ public sealed class CardOverlayRevisionTests
     }
 
     [Fact]
+    public async Task SettingsEventsDuringManifestRecoveryGetOneTrailingCountRead()
+    {
+        const string key = "ui.card_unstarted_episode_counts";
+        using var wire = new OverlayWire(34, "{}") { FailCapabilities = true };
+        var service = await wire.LoadAsync();
+        wire.FailCapabilities = false;
+        wire.EffectiveSettings = [new { key, value = false }];
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        wire.BeforeEffectiveResponse = async ct =>
+        {
+            reads++;
+            entered.TrySetResult(true);
+            await release.Task.WaitAsync(ct);
+        };
+
+        var recovery = service.RefreshUnstartedCountsAsync();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        wire.EffectiveSettings = [new { key, value = true }];
+        var queued = service.RefreshUnstartedCountsAsync();
+        var latest = service.RefreshUnstartedCountsAsync();
+        release.TrySetResult(true);
+        await Task.WhenAll(recovery, queued, latest).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, reads);
+        Assert.Equal("?keys=" + key, wire.EffectiveQuery);
+        Assert.True(service.UnstartedCounts);
+        Assert.False(service.CountsReadFailed);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError, "plate")]
+    [InlineData(HttpStatusCode.NotFound, "band")]
+    public async Task CountRecoveryPreservesDisabledBadgesAndOnlyDropsAMissingOverride(HttpStatusCode error, string expected)
+    {
+        using var wire = new OverlayWire(34, """{"version":2,"preset":"plate","items":{}}""")
+        {
+            FailCapabilities = true, OverlayEnabled = false,
+            Defaults = """{"version":2,"preset":"band","items":{}}""",
+        };
+        var service = await wire.LoadAsync();
+        Assert.False(service.Enabled);
+        Assert.Equal("plate", service.Preset);
+
+        wire.FailCapabilities = false;
+        wire.FailConfig = true;
+        wire.DocumentError = error;
+        wire.EffectiveSettings = [new { key = "ui.card_unstarted_episode_counts", value = true }];
+        await service.RefreshUnstartedCountsAsync();
+
+        Assert.True(service.UnstartedCounts);
+        Assert.False(service.Enabled);
+        Assert.Null(service.GetPrefs());
+        Assert.Equal(expected, service.Preset);
+    }
+
+    [Fact]
+    public async Task RejectedBadgeWriteStillNotifiesListenersOfRecoveredCounts()
+    {
+        using var wire = new OverlayWire(34, "{}") { FailCapabilities = true };
+        var service = await wire.LoadAsync();
+        var observed = new List<bool?>();
+        service.Changed += () => observed.Add(service.UnstartedCounts);
+        wire.FailCapabilities = false;
+        wire.EffectiveSettings = [new { key = "ui.card_unstarted_episode_counts", value = true }];
+        wire.RejectSave = true;
+        var draft = service.GetDocument() with { Preset = "plate" };
+        var error = await Assert.ThrowsAsync<ApiException>(() => service.SaveAsync(draft));
+
+        Assert.Equal(400, error.StatusCode);
+        Assert.True(Assert.Single(observed));
+        Assert.False(service.CountsReadFailed);
+        Assert.NotEqual(draft.Preset, service.Preset);
+        Assert.Null(wire.Saved);
+    }
+
+    [Fact]
     public async Task OverlaySaveRecoversCountSupportAfterFailedDiscovery()
     {
         const string key = "ui.card_unstarted_episode_counts";
@@ -604,8 +682,12 @@ public sealed class CardOverlayRevisionTests
     {
         public string? Saved;
         public bool FailCapabilities;
+        public bool OverlayEnabled = true, FailConfig, RejectSave;
+        public string? Defaults;
+        public HttpStatusCode? DocumentError;
         public int Revision = revision;
         public Func<CancellationToken, Task>? BeforeCapabilities;
+        public Func<CancellationToken, Task>? BeforeEffectiveResponse;
         public object[] EffectiveSettings = [];
         public string EffectiveQuery = "";
         public SiloApiClient Client { get; private set; } = null!;
@@ -624,6 +706,7 @@ public sealed class CardOverlayRevisionTests
             var path = request.RequestUri!.AbsolutePath;
             if (request.Method == HttpMethod.Put)
             {
+                if (RejectSave) return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
                 using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Saved = payload.RootElement.GetProperty("value").GetRawText();
                 body = new { };
@@ -636,13 +719,21 @@ public sealed class CardOverlayRevisionTests
                     return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
                 body = new { api_version = 1, manifest_revision = capturedRevision, supports_batched_effective = true };
             }
-            else if (path.EndsWith("/overlay-config")) body = new { enabled = true };
+            else if (path.EndsWith("/overlay-config"))
+            {
+                if (FailConfig) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") };
+                body = new { enabled = OverlayEnabled, defaults = Defaults };
+            }
             else if (path.EndsWith("/values/ui.card_overlays"))
+            {
+                if (DocumentError is { } error) return new(error) { Content = new StringContent("{}") };
                 body = new { key = "ui.card_overlays", value = JsonSerializer.Deserialize<JsonElement>(document) };
+            }
             else if (path.EndsWith("/values/effective"))
             {
                 EffectiveQuery = request.RequestUri.Query;
                 body = new { items = EffectiveSettings };
+                if (BeforeEffectiveResponse is { } pause) await pause(ct);
             }
             else throw new InvalidOperationException("Unexpected fixture route " + path);
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };

@@ -261,6 +261,30 @@ internal static class CardOverlayRevisionNativeFixture
             Check(badge.Children.Count > 0 && left.Width > 0 && right.Width > 0 && left.Right < right.Left &&
                 badge.MaxWidth + status.ReservedWidth + 2 * status.Margin.Right < artwork.Width,
                 "maximum-size season availability stays clear of a four-digit unstarted count");
+
+            cards.Children.Remove(largeCard);
+            wire.FailCapabilities = true;
+            wire.OverlayEnabled = true;
+            await service.RefreshPreferencesAsync();
+            Check(service.CountsReadFailed && service.UnstartedCounts == true,
+                "failed discovery retains the same profile's count preference");
+            season.Availability = new() { Have = 10, Total = 12 };
+            season.EpisodeCount = season.UserData!.UnplayedCount = 12;
+            var legacyCard = (Button)createCard.Invoke(detail, [season])!;
+            cards.Children.Add(legacyCard);
+            await Task.Delay(90); host.UpdateLayout();
+            var legacyArt = (Grid)((StackPanel)legacyCard.Content).Children[0];
+            var topRight = legacyArt.Children.OfType<StackPanel>().Single(p =>
+                p.HorizontalAlignment == HorizontalAlignment.Right && p.VerticalAlignment == VerticalAlignment.Top);
+            var retained = legacyArt.Children.OfType<CardWatchStatusIndicator>().Single();
+            var availabilityBounds = topRight.TransformToVisual(legacyArt).TransformBounds(new Rect(0, 0, topRight.ActualWidth, topRight.ActualHeight));
+            var countBounds = retained.TransformToVisual(legacyArt).TransformBounds(new Rect(0, 0, retained.ActualWidth, retained.ActualHeight));
+            Check(topRight.Children.Count > 0 && availabilityBounds.Height > 0 && countBounds.Height > 0 &&
+                availabilityBounds.Top > countBounds.Bottom && AutomationProperties.GetName(retained) == "12 episodes left",
+                "stored top-right season availability sits below the retained count during discovery failure");
+            wire.FailCapabilities = false;
+            await service.RefreshUnstartedCountsAsync();
+            await WaitAsync(() => row.Visibility == Visibility.Visible && toggle.IsOn && toggle.IsEnabled);
             client.SetProfile("different-profile");
             toggle.IsOn = false;
             await Task.Delay(60);
@@ -284,15 +308,21 @@ internal static class CardOverlayRevisionNativeFixture
     {
         public bool? Value;
         public int Writes;
-        public bool WroteProfile, FailSave, FailEffective;
+        public bool WroteProfile, FailSave, FailEffective, FailCapabilities, OverlayEnabled;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             const string key = "ui.card_unstarted_episode_counts";
             var uri = request.RequestUri!;
             object body = new { };
             if (uri.AbsolutePath.EndsWith("/contract/capabilities"))
+            {
+                if (FailCapabilities) return new(System.Net.HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
                 body = new { api_version = 1, manifest_revision = 34, supports_batched_effective = true };
-            else if (uri.AbsolutePath.EndsWith("/overlay-config")) body = new { enabled = false };
+            }
+            else if (uri.AbsolutePath.EndsWith("/overlay-config")) body = new { enabled = OverlayEnabled };
+            else if (uri.AbsolutePath.EndsWith("/values/ui.card_overlays"))
+                body = new { key = "ui.card_overlays", value = new { version = 2, preset = "classic",
+                    items = new { availability = new { enabled = true, position = "top-right" } } } };
             else if (uri.AbsolutePath.EndsWith("/values/effective"))
             {
                 if (FailEffective) return new(System.Net.HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
