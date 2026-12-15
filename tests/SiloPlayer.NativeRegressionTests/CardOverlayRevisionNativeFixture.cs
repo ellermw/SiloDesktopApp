@@ -206,6 +206,18 @@ internal static class CardOverlayRevisionNativeFixture
             Check(AutomationProperties.GetName(art.Children.OfType<CardWatchStatusIndicator>().Single()) == "12 episodes left",
                 "the same opt-in covers the season poster");
             await MediaParityNativeFixture.CaptureAsync(host, "overlay-unstarted-counts.png");
+            foreach (var value in new[] { false, true })
+            {
+                cards.Children.Remove(library);
+                await WaitAsync(() => !library.IsLoaded);
+                wire.Value = value;
+                await service.RefreshUnstartedCountsAsync();
+                await WaitAsync(() => toggle.IsOn == value);
+                cards.Children.Insert(1, library);
+                await WaitAsync(() => library.IsLoaded);
+                Check((libraryStatus.Visibility == Visibility.Visible) == value && ReferenceEquals(library.MediaItem, item),
+                    "returning to a cached library updates the existing card when counts change to " + value);
+            }
             wire.Value = null;
             await service.RefreshUnstartedCountsAsync();
             await WaitAsync(() => Texts(row).Any(s => s.Contains("Couldn't load")));

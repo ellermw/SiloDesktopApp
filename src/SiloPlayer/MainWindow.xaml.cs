@@ -1847,6 +1847,7 @@ public sealed partial class MainWindow : Window
             if (_windowClosed || !_apiClient.IsCurrentContext(context) || !CanExposeAuthenticatedNavigation) return;
             using var stall = UiStallLog.Shared.Measure("catch-up", UiStallMonitor.LocationOf(ContentFrame.Content));
             RefreshAppLanguageForOwner(catchUp: true);
+            _ = App.Services.GetRequiredService<CardOverlayService>().RefreshUnstartedCountsAsync();
             _catalogApi.InvalidateLibraryCache();
             _catalogApi.InvalidateFilterCache();
             _catalogApi.InvalidateRatingCapability();

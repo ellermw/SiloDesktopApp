@@ -267,7 +267,15 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         {
             if (MediaItem is { } item) UpdateQuickActionState(item);
         });
-        Loaded += (_, _) => { RestartArtwork(); App.Services.GetRequiredService<CardOverlayService>().Changed -= OverlayPreferences_Changed; App.Services.GetRequiredService<CardOverlayService>().Changed += OverlayPreferences_Changed; };
+        Loaded += (_, _) =>
+        {
+            RestartArtwork();
+            var overlays = App.Services.GetRequiredService<CardOverlayService>();
+            overlays.Changed -= OverlayPreferences_Changed;
+            overlays.Changed += OverlayPreferences_Changed;
+            // A cached library can reuse its bound cards after a trip to Settings.
+            RefreshOverlayPreferences();
+        };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
@@ -277,7 +285,14 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         };
     }
 
-    private void OverlayPreferences_Changed() => DispatcherQueue.TryEnqueue(() => { if (MediaItem is {} item) { UpdateQuickActionState(item); UpdateOverlays(item); } });
+    private void OverlayPreferences_Changed() => DispatcherQueue.TryEnqueue(RefreshOverlayPreferences);
+
+    private void RefreshOverlayPreferences()
+    {
+        if (!IsLoaded || MediaItem is not { } item) return;
+        UpdateQuickActionState(item);
+        UpdateOverlays(item);
+    }
 
     public void Bind(MediaItem item, string? sortKey)
     {
