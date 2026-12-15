@@ -67,7 +67,7 @@ internal sealed class AdminUsersProfileForm : IDisposable
         _client = client;
         if (support.Avatars)
         {
-            _avatars = new FarmAvatarPicker(client, FarmAvatars.ParseId(_draft.Avatar));
+            _avatars = new FarmAvatarPicker(client, FarmAvatars.ParseId(_draft.Avatar), previous?._avatars);
             _avatars.Pressed += AvatarPressed;
             _avatars.CatalogChanged += RefreshAvatar;
         }

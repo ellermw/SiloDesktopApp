@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
@@ -164,7 +165,33 @@ internal static partial class ProfileAvatarNativeFixture
                     .Select(id => new { id, label = "Catalog " + id, url = "/profile-avatars/" + id + ".png" }),
             }),
         });
-        (dialog, closed) = await OpenAsync(owner, wire, new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-red-tractor", AvatarSource = "preset" });
+        var tractor = new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-red-tractor", AvatarSource = "preset" };
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.CatalogDelay = release.Task;
+        (dialog, closed) = await OpenAsync(owner, wire, tractor);
+        Check(Tile(dialog, "farm-cow").Focus(FocusState.Keyboard), "Could not focus the fallback cow");
+        release.SetResult();
+        await UntilAsync(() => Status(dialog) == "Catalog farm-red-tractor", "Delayed discovery did not finish");
+        Check(Selected(dialog) == "animals" && FocusedTile(dialog) == "farm-cow", "Discovery moved focus to the stored preset's category");
+        wire.CatalogDelay = null;
+        var locales = LocaleService.Shared;
+        var original = locales.Current.Resolution;
+        var catalog = wire.Catalog;
+        try
+        {
+            wire.Catalog = catalog!.Replace("Catalog farm-red-tractor", "Roter Traktor");
+            ApplyGerman();
+            await UntilAsync(() => Status(dialog) == "Roter Traktor", "The new catalog did not replace the retained label");
+            Check(FocusedTile(dialog) == "farm-cow", "The locale refresh lost keyboard focus");
+            await CloseAsync(dialog, closed);
+        }
+        finally
+        {
+            wire.Catalog = catalog;
+            locales.Apply(locales.Create(original));
+        }
+
+        (dialog, closed) = await OpenAsync(owner, wire, tractor);
         await UntilAsync(() => Selected(dialog) == "machines" && Marked(dialog) == "farm-red-tractor", "Newly discovered preset was not selected");
         Check(Status(dialog) == "Catalog farm-red-tractor" && wire.CatalogReads.Last() == "?locale=en", "Preview did not use the requested locale and catalog label");
         var total = 0;
@@ -180,29 +207,74 @@ internal static partial class ProfileAvatarNativeFixture
         Toggle(owl);
         await Task.Delay(200);
         await CaptureAsync(dialog, "farm-editor-catalog-animals.png");
-        body = await SaveAsync(dialog, closed, wire);
-        Check(body["avatar"]!.GetValue<string>() == "preset:farm-skeptical-owl", "Discovered icon was not saved");
-        await AdminCatalogAsync(owner, client);
+        Check(owl.Focus(FocusState.Keyboard), "Could not focus the chosen owl");
+        wire.Catalog = null;
+        try
+        {
+            release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.CatalogDelay = release.Task;
+            ApplyGerman();
+            Check(FocusedTile(dialog) == "farm-skeptical-owl" && Marked(dialog) == "farm-skeptical-owl" && Status(dialog) == "Catalog farm-skeptical-owl",
+                "The pending locale request lost the focused selection or preview");
+            release.SetResult();
+            await UntilAsync(() => wire.CatalogReads.Last() == "?locale=de" && Loaded(Preview(dialog)), "Failed locale refresh lost the viewer picture");
+            Check(FocusedTile(dialog) == "farm-skeptical-owl" && Marked(dialog) == "farm-skeptical-owl" && Status(dialog) == "Catalog farm-skeptical-owl",
+                "Failed locale refresh lost the viewer selection or caption");
+            body = await SaveAsync(dialog, closed, wire);
+            Check(body["avatar"]!.GetValue<string>() == "preset:farm-skeptical-owl", "Discovered icon was not saved");
+        }
+        finally
+        {
+            wire.CatalogDelay = null;
+            wire.Catalog = catalog;
+            locales.Apply(locales.Create(original));
+        }
+        await AdminCatalogAsync(owner, client, wire);
         Program.Log("PASS: 72 server choices, saved category, localized labels, exact selected reference.");
     }
 
-    private static async Task AdminCatalogAsync(Panel owner, SiloApiClient client)
+    private static string? FocusedTile(ContentDialog dialog) =>
+        Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot) is ToggleButton tile ? Id(tile) : null;
+
+    private static void ApplyGerman() => LocaleService.Shared.Apply(LocaleService.Shared.Create(AppLocaleResolution.Resolve("de", ["en-US"], "en-US")));
+
+    private static async Task AdminCatalogAsync(Panel owner, SiloApiClient client, Wire wire)
     {
         var type = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Views.Admin.AdminUsersProfileForm", true)!;
         var saved = new JsonObject { ["id"] = "p2", ["name"] = "Avery", ["avatar"] = "preset:farm-red-tractor", ["avatar_source"] = "preset" };
         using var form = (IDisposable)type.GetConstructors(Hidden).Single().Invoke([saved, false, Array.Empty<JsonObject>(), new AdminProfileSupport(false, false, false, true), client, null]);
         var content = (FrameworkElement)type.GetProperty("Content", Hidden)!.GetValue(form)!;
         owner.Children.Add(content);
+        var original = LocaleService.Shared.Current.Resolution;
+        var catalog = wire.Catalog;
         try
         {
             ToggleButton? TileById(string id) => All<ToggleButton>(content).FirstOrDefault(tile => Id(tile) == id);
             await UntilAsync(() => TileById("farm-red-tractor")?.IsChecked == true, "Admin form did not mark a discovered avatar");
             Check(All<TextBlock>(content).Any(label => label.Text == "Catalog farm-red-tractor"), "Admin form lost the catalog caption");
             Toggle(TileById("farm-milk-tanker")!);
+            var reads = wire.CatalogReads.Count;
+            wire.Catalog = null;
+            ApplyGerman();
+            var picture = (Ellipse)type.GetField("_previewImage", Hidden)!.GetValue(form)!;
+            var caption = (TextBlock)type.GetField("_previewLabel", Hidden)!.GetValue(form)!;
+            await UntilAsync(() => wire.CatalogReads.Count > reads && wire.CatalogReads.Last() == "?locale=de" && Loaded(picture),
+                "Failed locale refresh lost the admin picture");
+            Check(TileById("farm-milk-tanker")?.IsChecked == true && caption.Text == "Catalog farm-milk-tanker",
+                "Failed locale refresh lost the admin selection or caption");
             var body = (JsonObject)type.GetMethod("Body", Hidden)!.Invoke(form, null)!;
             Check(body["avatar"]?.GetValue<string>() == "preset:farm-milk-tanker", "Admin form did not save the discovered preset");
+            Toggle(TileById("farm-milk-tanker")!);
+            body = (JsonObject)type.GetMethod("Body", Hidden)!.Invoke(form, null)!;
+            Check(picture.Visibility == Visibility.Collapsed && body.ContainsKey("avatar") && body["avatar"] == null,
+                "The retained preset could not be cleared");
         }
-        finally { owner.Children.Remove(content); }
+        finally
+        {
+            owner.Children.Remove(content);
+            wire.Catalog = catalog;
+            LocaleService.Shared.Apply(LocaleService.Shared.Create(original));
+        }
     }
 
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;

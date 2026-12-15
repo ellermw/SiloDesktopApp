@@ -804,7 +804,7 @@ public sealed partial class ProfileEditorDialog
         _avatarNamePreview.Text = string.IsNullOrWhiteSpace(_nameBox.Text) ? AppStrings.Get("web.profiles.editor.preview") : _nameBox.Text.Trim();
         var pending = _avatarFileBytes != null;
         var chosen = _avatarPicker?.Find(_selectedAvatar) ?? FarmAvatars.Find(_selectedAvatar);
-        _avatarPicker?.Show(pending ? "" : _selectedAvatar, hint: !KeepsUpload && !pending);
+        _avatarPicker?.Show(_selectedAvatar, hint: !KeepsUpload && !pending, pendingUpload: pending);
         _removeAvatarButton.Visibility = pending || KeepsUpload ? Visibility.Visible : Visibility.Collapsed;
 
         ImageSource? picture = null;

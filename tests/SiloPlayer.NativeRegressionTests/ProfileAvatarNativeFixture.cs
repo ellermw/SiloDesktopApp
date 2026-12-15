@@ -86,6 +86,7 @@ internal static partial class ProfileAvatarNativeFixture
         /// <summary>Whether the profile list answers <c>farm_avatars_supported</c>.</summary>
         internal bool Farm { get; set; } = true;
         internal string? Catalog { get; set; }
+        internal Task? CatalogDelay { get; set; }
         internal List<string> CatalogReads { get; } = [];
         internal JsonObject? LastWrite { get; set; }
         internal byte[]? Upload { get; set; }
@@ -97,6 +98,7 @@ internal static partial class ProfileAvatarNativeFixture
             if (uri.Host != "avatars.invalid") throw new InvalidOperationException("External avatar fixture request refused.");
             if (uri.AbsolutePath == "/api/v2/profiles/avatar-catalog")
             {
+                if (CatalogDelay is { } delay) await delay.WaitAsync(ct);
                 CatalogReads.Add(uri.Query);
                 return Catalog == null ? new(HttpStatusCode.NotFound)
                     : new(HttpStatusCode.OK) { Content = new StringContent(Catalog, Encoding.UTF8, "application/json") };

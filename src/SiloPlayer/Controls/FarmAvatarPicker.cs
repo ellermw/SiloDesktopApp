@@ -38,21 +38,34 @@ internal sealed partial class FarmAvatarPicker
     private readonly List<Action> _paint = [];
     private FarmAvatarCategory _category;
     private string _selected;
+    private bool _pendingUpload;
+    private (string CategoryId, FarmAvatar Avatar)? _retained;
 
     internal StackPanel Root { get; } = new() { Name = "FarmAvatarPicker", Spacing = 12 };
     /// <summary>The icon the editor wants chosen was pressed (again, or for the first time).</summary>
     internal event Action<FarmAvatar>? Pressed;
     internal event Action? CatalogChanged;
-    internal FarmAvatar? Find(string id) => _catalog.SelectMany(group => group.Avatars).FirstOrDefault(icon => icon.Id == id);
+    internal FarmAvatar? Find(string id) => Choice(id)?.Avatar;
+
+    private (string CategoryId, FarmAvatar Avatar)? Choice(string id)
+    {
+        if (id.Length == 0) return null;
+        foreach (var group in _catalog)
+            if (group.Avatars.FirstOrDefault(candidate => candidate.Id == id) is { } icon) return (group.Id, icon);
+        return _retained?.Avatar.Id == id ? _retained : null;
+    }
 
     /// <param name="client">The signed-in server, which serves the pictures.</param>
     /// <param name="selected">The chosen icon id, or "" for none; its category is shown first.</param>
-    internal FarmAvatarPicker(SiloApiClient client, string selected)
+    /// <param name="previous">The administrator's draft may outlive its form.</param>
+    internal FarmAvatarPicker(SiloApiClient client, string selected, FarmAvatarPicker? previous = null)
     {
         _client = client;
         _owner = client.CaptureIdentityContext();
         _selected = selected;
-        _category = FarmAvatars.CategoryOf(selected) ?? FarmAvatars.Categories[0];
+        if (previous != null && previous._owner == _owner && FarmAvatars.Find(selected) == null)
+            _retained = previous.Choice(selected);
+        _category = FarmAvatars.CategoryOf(selected) ?? RetainedCategory() ?? FarmAvatars.Categories[0];
         _title.Foreground = Brush("PrimaryTextBrush");
         _hint.Foreground = Brush("SecondaryTextBrush");
         var heading = new StackPanel { Spacing = 4, Children = { _title, _hint } };
@@ -114,10 +127,12 @@ internal sealed partial class FarmAvatarPicker
     }
 
     /// <summary>Marks the chosen icon ("" for none) and shows the hint only while no upload is shown.</summary>
-    internal void Show(string selected, bool hint)
+    internal void Show(string selected, bool hint, bool pendingUpload = false)
     {
         _selected = selected;
+        _pendingUpload = pendingUpload;
         _hint.Visibility = hint ? Visibility.Visible : Visibility.Collapsed;
+        if (_retained is { } retained && retained.Avatar.Id != selected) SetCatalog(_catalog);
         foreach (var paint in _paint) paint();
     }
 
@@ -142,6 +157,7 @@ internal sealed partial class FarmAvatarPicker
             SetCatalog(FarmAvatars.Categories);
             CatalogChanged?.Invoke();
             _ = LoadCatalogAsync(_language);
+            return;
         }
         PaintCategories();
         BuildTiles();
@@ -162,27 +178,42 @@ internal sealed partial class FarmAvatarPicker
         finally { if (_read == read) _read = null; }
         if (read.IsCancellationRequested || !Root.IsLoaded || _language != language ||
             !_client.IsCurrentIdentityContext(_owner) || ReferenceEquals(_catalog, catalog)) return;
-        // Replacing the fallback catalog can race keyboard navigation on a slow connection.
-        var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Root.XamlRoot) as Control;
-        var parent = focused?.Parent as Panel;
-        var focusId = parent == _tiles || parent == _categories ? AutomationProperties.GetAutomationId(focused!) : null;
         SetCatalog(catalog);
-        PaintCategories();
-        BuildTiles();
-        if (focusId != null)
-            parent!.Children.OfType<Control>().FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == focusId)
-                ?.Focus(FocusState.Programmatic);
         CatalogChanged?.Invoke();
     }
 
+    private FarmAvatarCategory? RetainedCategory() => _retained is { } retained
+        ? _catalog.FirstOrDefault(group => group.Id == retained.CategoryId) ?? _catalog[0] : null;
+
     private void SetCatalog(IReadOnlyList<FarmAvatarCategory> catalog)
     {
-        if (ReferenceEquals(_catalog, catalog)) return;
+        // Both the language fallback and the eventual response can interrupt keyboard navigation.
+        var focused = Root.IsLoaded ? Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Root.XamlRoot) as Control : null;
+        var parent = focused?.Parent as Panel;
+        var focusId = parent == _tiles || parent == _categories ? focused?.Tag as string : null;
+        var focusState = focused?.FocusState == FocusState.Keyboard ? FocusState.Keyboard : FocusState.Programmatic;
+
+        // Keep only the previously validated choice outside the inventory, never a guessed preset.
+        var choice = Choice(_selected);
         _catalog = catalog;
+        var selectedGroup = catalog.FirstOrDefault(group => group.Avatars.Any(icon => icon.Id == _selected));
+        _retained = selectedGroup == null ? choice : null;
+        if (parent == _tiles)
+            _categoryChoice = catalog.FirstOrDefault(group => group.Avatars.Any(icon => icon.Id == focusId))?.Id ?? _category.Id;
         _category = catalog.FirstOrDefault(group => group.Id == _categoryChoice)
-            ?? catalog.FirstOrDefault(group => group.Avatars.Any(icon => icon.Id == _selected))
-            ?? catalog[0];
+            ?? selectedGroup ?? RetainedCategory() ?? catalog[0];
         BuildCategories();
+        PaintCategories();
+        BuildTiles();
+        if (focusId != null)
+        {
+            var buttons = parent!.Children.OfType<Control>();
+            var target = buttons.FirstOrDefault(button => Equals(button.Tag, focusId))
+                ?? buttons.FirstOrDefault(button => Equals(button.Tag, parent == _tiles ? _selected : _category.Id))
+                ?? buttons.First();
+            Root.UpdateLayout();
+            target.Focus(focusState);
+        }
     }
 
     private void PaintCategories()
@@ -204,6 +235,7 @@ internal sealed partial class FarmAvatarPicker
         _tiles.Children.Clear();
         AutomationProperties.SetName(_tiles, _category.Label);
         foreach (var avatar in _category.Avatars) _tiles.Children.Add(Tile(avatar));
+        if (_retained is { } retained && _category == RetainedCategory()) _tiles.Children.Add(Tile(retained.Avatar));
         Reflow(force: true);
     }
 
@@ -239,7 +271,7 @@ internal sealed partial class FarmAvatarPicker
         var hovered = false;
         void Paint()
         {
-            var chosen = _selected == avatar.Id;
+            var chosen = !_pendingUpload && _selected == avatar.Id;
             tile.IsChecked = chosen;
             ring.Opacity = chosen ? 1 : hovered ? 0.5 : 0;
             badge.Visibility = chosen ? Visibility.Visible : Visibility.Collapsed;
@@ -250,7 +282,7 @@ internal sealed partial class FarmAvatarPicker
         // decides what is chosen, so put that back first. A change that already matches the choice is our own painting.
         void Toggled()
         {
-            if (tile.IsChecked == true == (_selected == avatar.Id)) return;
+            if (tile.IsChecked == true == (!_pendingUpload && _selected == avatar.Id)) return;
             Paint();
             Pressed?.Invoke(avatar);
         }
