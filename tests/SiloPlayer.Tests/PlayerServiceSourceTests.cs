@@ -979,7 +979,7 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("seek_and_resume(state.intro_end, \"absolute+keyframes\", true)", osc);
         Assert.Contains("if state.auto_skip_credits and not state.credits_auto_skipped", osc);
         Assert.Contains("and credits_marker_is_plausible()", osc);
-        Assert.Contains("if not state.skip_visible and not state.next_ep_available and credits_marker_is_plausible() then", osc);
+        Assert.Contains("if not state.skip_visible and (not state.next_ep_available or state.next_up_hidden) and credits_marker_is_plausible() then", osc);
         Assert.Contains("seek_and_resume(state.credits_end, \"absolute+keyframes\", true)", osc);
     }
 
