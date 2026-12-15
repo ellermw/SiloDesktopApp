@@ -17,7 +17,52 @@ public static class PlaybackAudioLanguage
         AppStrings.Get("web.settings.metadataLanguage.originalLanguage", fallback: "Original language");
 
     public static string UnsetLabel(int revision) =>
-        revision >= OriginalByDefaultRevision ? OriginalLabel : "No preference";
+        revision >= OriginalByDefaultRevision ? OriginalLabel : LegacyUnsetLabel();
+
+    // The upstream key was repurposed in revision 35. Preserve its previous
+    // translations from Desktop 1.2.2703-beta.1 only for older servers.
+    private static string LegacyUnsetLabel() => AppStrings.Language switch
+    {
+        "ar" => "بلا تفضيل",
+        "bg" => "Без предпочитание",
+        "ca" => "Sense preferència",
+        "cs" => "Bez preference",
+        "da" => "Ingen præference",
+        "de" => "Keine Vorgabe",
+        "el" => "Καμία προτίμηση",
+        "es" => "Sin preferencia",
+        "et" => "Eelistus puudub",
+        "fi" => "Ei valintaa",
+        "fr" => "Aucune préférence",
+        "he" => "ללא העדפה",
+        "hi" => "कोई प्राथमिकता नहीं",
+        "hr" => "Bez preferencije",
+        "hu" => "Nincs preferencia",
+        "id" => "Tidak ada preferensi",
+        "it" => "Nessuna preferenza",
+        "ja" => "指定なし",
+        "ko" => "선호 언어 없음",
+        "lt" => "Nėra pirmenybės",
+        "lv" => "Bez preferences",
+        "ms" => "Tiada pilihan",
+        "nb" => "Ingen preferanse",
+        "nl" => "Geen voorkeur",
+        "pl" => "Brak preferencji",
+        "pt-BR" => "Sem preferência",
+        "pt-PT" => "Sem preferência",
+        "ro" => "Nicio preferință",
+        "ru" => "Без предпочтений",
+        "sk" => "Bez preferencie",
+        "sl" => "Brez prednostne izbire",
+        "sv" => "Ingen preferens",
+        "th" => "ไม่ระบุ",
+        "tr" => "Tercih yok",
+        "uk" => "Без переваги",
+        "vi" => "Không ưu tiên",
+        "zh-Hans" => "无偏好",
+        "zh-Hant" => "無偏好",
+        _ => "No preference",
+    };
 
     public static string PickerValue(string? value, int revision)
     {

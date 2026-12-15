@@ -110,6 +110,7 @@ internal static class AccountParityNativeFixture
                 if (saved.RootElement.GetProperty("value").ValueKind != JsonValueKind.Null)
                     throw new InvalidOperationException("Original language must store a null value at profile scope.");
             Program.Log("PASS: revision 35 Original language, legacy fallback, alias normalization and explicit null write.");
+            await VerifyAudioOverridesAsync(parent, page, api, handler);
             Set(page, "_suppressEvents", true);
             typeof(SettingsPage).GetMethod("SelectComboBoxByTag", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [language, "sr-Latn"]);
             if (!language.IsEditable || (language.SelectedItem as ComboBoxItem)?.Tag as string != "sr-Latn")
@@ -438,6 +439,71 @@ internal static class AccountParityNativeFixture
         encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, pixels.ToArray());
         await encoder.FlushAsync();
     }
+    private static async Task VerifyAudioOverridesAsync(StackPanel parent, SettingsPage page, SettingsApi api, Wire wire)
+    {
+        var definition = DeviceSettingDisplay.ForRevision(35).Single(x => x.Key == PlaybackAudioLanguage.Key);
+        var group = new Border { Child = new StackPanel(), Width = 900 };
+        var device = new UserDevice { DeviceId = "living-room", ProfileId = "fixture" };
+        var entry = new ContractEffectiveSettingEntry { Key = definition.Key, Value = JsonSerializer.SerializeToElement("en"),
+            Scope = "profile", Source = "profile" };
+        var values = new Dictionary<string, ContractEffectiveSettingEntry> { [entry.Key] = entry };
+        var busy = 0;
+        void Render()
+        {
+            ((StackPanel)group.Child).Children.Clear();
+            Invoke(page, "AddDefinedDeviceControl", group, api, device, values, definition,
+                new Dictionary<string, JsonElement>(), (Func<Task>)(() => Task.CompletedTask), (Action<int>)(delta => busy += delta));
+        }
+        parent.Children.Insert(0, group);
+        try
+        {
+            Render();
+            await LayoutAsync(group);
+            var picker = Descendants<ComboBox>(group).Single();
+            if (picker.SelectedItem is not ComboBoxItem { Tag: "en" }) throw new InvalidOperationException("Lost inherited English.");
+            picker.SelectedIndex = 0;
+            await UntilAsync(() => busy == 0 && wire.DeviceAudio.Count == 1);
+            if (wire.DeviceAudio.Single() != (HttpMethod.Put, """{"value":null}"""))
+                throw new InvalidOperationException("Device Original language must PUT an explicit null.");
+            entry.Scope = entry.Source = "profile_device";
+            entry.Value = JsonSerializer.SerializeToElement<object?>(null);
+            Render();
+            await LayoutAsync(group);
+            if (Descendants<ComboBox>(group).Single().SelectedItem is not ComboBoxItem { Content: "Original language" })
+                throw new InvalidOperationException("A null override did not reload as Original language.");
+            await CaptureAsync(group, "device-original-language.png");
+            var restore = Descendants<Button>(group).Single(button => Equals(button.Content, "Use your setting"));
+            ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(restore)
+                .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)!).Invoke();
+            await UntilAsync(() => busy == 0 && wire.DeviceAudio.Count == 2);
+            if (wire.DeviceAudio.Last().Method != HttpMethod.Delete)
+                throw new InvalidOperationException("Reset failed to restore device inheritance.");
+        }
+        finally { parent.Children.Remove(group); }
+
+        var errors = 0;
+        var saves = 0;
+        var card = new LibraryCardViewModel(new() { Id = 71, Name = "Drama" },
+            new() { LibraryId = 71, AudioLanguage = "original", SubtitleMode = "always" },
+            api, true, (_, _) => { }, _ => saves++, _ => errors++);
+        if (card.AudioLanguage != PlaybackAudioLanguage.Original || !card.SummaryText.Contains("Original language"))
+            throw new InvalidOperationException("Library alias did not select its separate Original language row.");
+        wire.FailLibraryWrite = true;
+        card.AudioLanguage = "es";
+        await UntilAsync(() => errors == 1);
+        if (card.AudioLanguage != PlaybackAudioLanguage.Original) throw new InvalidOperationException("Refused library edit stayed visible.");
+        var gate = wire.LibraryGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        card.ResetToDefaultsCommand.Execute(null);
+        await UntilAsync(() => wire.LibraryWrites == 2);
+        card.AudioLanguage = "fr";
+        wire.LibraryGate = null;
+        gate.TrySetResult(new(HttpStatusCode.BadRequest) { Content = new StringContent("{}") });
+        await UntilAsync(() => errors == 2 && saves == 1);
+        if (card.AudioLanguage != "fr" || card.SubtitleMode != "always" || wire.LibraryWrites != 3)
+            throw new InvalidOperationException("Failed reset overwrote a newer choice or failed to roll back the unedited field.");
+        Program.Log("PASS: device original override versus reset, library alias and rollback with a newer queued edit.");
+    }
+
     private sealed class Wire : HttpMessageHandler
     {
         internal TaskCompletionSource<HttpResponseMessage>? PasswordGate;
@@ -446,12 +512,29 @@ internal static class AccountParityNativeFixture
         internal int ManifestRevision = 15;
         internal string? Spoken;
         internal readonly List<string> SpokenWrites = [];
+        internal readonly List<(HttpMethod Method, string Body)> DeviceAudio = [];
+        internal TaskCompletionSource<HttpResponseMessage>? LibraryGate;
+        internal bool FailLibraryWrite;
+        internal int LibraryWrites;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath; object body = new { items = Array.Empty<object>() };
-            if (path == "/api/v2/settings/values/playback.audio_language" && request.Method == HttpMethod.Put)
-                SpokenWrites.Add(request.Content!.ReadAsStringAsync(ct).GetAwaiter().GetResult());
+            if (path == "/api/v2/settings/values/playback.audio_language")
+            {
+                var bodyText = request.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult() ?? "";
+                if (request.RequestUri.Query.Contains("scope=profile_device") && request.RequestUri.Query.Contains("device_id=living-room"))
+                    DeviceAudio.Add((request.Method, bodyText));
+                else if (request.Method == HttpMethod.Put) SpokenWrites.Add(bodyText);
+            }
+            if (path == "/api/v2/library-playback-prefs/71")
+            {
+                LibraryWrites++;
+                if (LibraryGate != null) return LibraryGate.Task.WaitAsync(ct);
+                var status = FailLibraryWrite ? HttpStatusCode.BadRequest : HttpStatusCode.NoContent;
+                FailLibraryWrite = false;
+                return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent("{}") });
+            }
             if (path == "/api/v2/account/password" && PasswordGate is not null)
             { PasswordWrites++; return PasswordGate.Task.WaitAsync(ct); }
 

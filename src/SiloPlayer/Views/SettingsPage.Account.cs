@@ -928,8 +928,9 @@ public sealed partial class SettingsPage
             try
             {
                 SetSettingsEnabled(row, false);
-                if (value == null) await api.DeleteContractSettingValueAsync(context, definition.Key, "profile_device", device.DeviceId, device.ProfileId);
-                else await api.SetContractSettingValueAsync(context, definition.Key, "profile_device", value, device.DeviceId, device.ProfileId);
+                // A nullable selection is an explicit override. Only the
+                // separate Use your setting button removes the device row.
+                await api.SetContractSettingValueAsync(context, definition.Key, "profile_device", value, device.DeviceId, device.ProfileId);
                 if (generation == _deviceDetailGeneration && api.IsCurrentContext(context) && definition.Key == "ui.title_art") ViewModel.PublishTitleArtPreferenceChanged();
             }
             catch (Exception ex) { Toast($"Could not save {definition.Label}: {ex.DisplayMessage()}", error: true); }

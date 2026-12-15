@@ -25,6 +25,9 @@ public partial class LibraryCardViewModel : ObservableObject
     private readonly SettingsApi _settingsApi;
     private readonly ApiIdentityContext _owner;
     private readonly SemaphoreSlim _preferenceWrites = new(1, 1);
+    private readonly Dictionary<string, string> _confirmed = [];
+    private readonly Dictionary<string, long> _pendingEdits = [];
+    private long _editRevision;
     private readonly Action<int, bool> _visibilityChanged;
     private readonly Action<string> _showStatus;
     private readonly Action<string> _showError;
@@ -61,6 +64,10 @@ public partial class LibraryCardViewModel : ObservableObject
             SubtitleMode = "";
             ForcedSubtitles = "";
         }
+        _confirmed["audio_language"] = AudioLanguage;
+        _confirmed["subtitle_language"] = SubtitleLanguage;
+        _confirmed["subtitle_mode"] = SubtitleMode;
+        _confirmed["show_forced_subtitles"] = ForcedSubtitles;
         _suppressSave = false;
         UpdateSummary();
     }
@@ -165,25 +172,46 @@ public partial class LibraryCardViewModel : ObservableObject
     {
         UpdateSummary();
         if (!_suppressSave)
-            _ = SaveAsync(member, value.Length == 0 ? null : member == "show_forced_subtitles" ? value == "on" : value);
+            _ = SaveAsync(member, value);
     }
 
-    private async Task SaveAsync(string? member = null, object? value = null)
+    private async Task SaveAsync(string? member = null, string value = "")
     {
+        var revision = ++_editRevision;
+        string[] changed = member == null ? [.. _confirmed.Keys] : [member];
+        foreach (var key in changed) _pendingEdits[key] = revision;
         await _preferenceWrites.WaitAsync();
         try
         {
             if (_settingsApi.CaptureIdentityContext() != _owner) return;
             // Only Reset clears the whole library. A field edit must not
             // overwrite an override changed elsewhere since the card loaded.
-            await _settingsApi.SaveLibraryPlaybackMemberAsync(_owner, LibraryId, member, value);
+            object? payload = value.Length == 0 ? null : member == "show_forced_subtitles" ? value == "on" : value;
+            await _settingsApi.SaveLibraryPlaybackMemberAsync(_owner, LibraryId, member, payload);
+            foreach (var key in changed) _confirmed[key] = value;
             if (_settingsApi.CaptureIdentityContext() == _owner)
                 _showStatus(member == null ? AppStrings.Get("web.settings.library.resetToProfileDefaults") : "Saved");
         }
         catch (Exception ex)
         {
-            if (_settingsApi.CaptureIdentityContext() == _owner)
-                _showError($"Failed to save library prefs: {ex.DisplayMessage()}");
+            if (_settingsApi.CaptureIdentityContext() != _owner) return;
+            _suppressSave = true;
+            try
+            {
+                // A later queued edit owns its own row, including after Reset.
+                foreach (var key in changed.Where(key => _pendingEdits[key] == revision))
+                {
+                    switch (key)
+                    {
+                        case "audio_language": AudioLanguage = _confirmed[key]; break;
+                        case "subtitle_language": SubtitleLanguage = _confirmed[key]; break;
+                        case "subtitle_mode": SubtitleMode = _confirmed[key]; break;
+                        case "show_forced_subtitles": ForcedSubtitles = _confirmed[key]; break;
+                    }
+                }
+            }
+            finally { _suppressSave = false; }
+            _showError($"Failed to save library prefs: {ex.DisplayMessage()}");
         }
         finally { _preferenceWrites.Release(); }
     }
