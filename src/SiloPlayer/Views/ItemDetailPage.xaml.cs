@@ -1194,6 +1194,7 @@ public sealed partial class ItemDetailPage : Page
         ViewModel.CancelPendingLoads();
         EndServerMetadataWatch();
         _uiCustomizationService.Changed -= UICustomization_Changed;
+        App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>().Changed -= OnSeasonOverlaySettingsChanged;
         _navigationCts?.Cancel();
         _navigationCts?.Dispose();
         _navigationCts = null;
@@ -1261,6 +1262,7 @@ public sealed partial class ItemDetailPage : Page
         ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
         _uiCustomizationService.Changed += UICustomization_Changed;
+        App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>().Changed += OnSeasonOverlaySettingsChanged;
         _navigationCts?.Cancel();
         _navigationCts?.Dispose();
         _navigationCts = new CancellationTokenSource();
@@ -7804,12 +7806,15 @@ public sealed partial class ItemDetailPage : Page
         return cardButton;
     }
 
+    private void OnSeasonOverlaySettingsChanged() =>
+        DispatcherQueue.TryEnqueue(() => { if (IsLoaded && ViewModel.Seasons.Count > 0) BuildSeasonCards(); });
+
     private void UpdateSeasonPosterState(Grid posterHost, Season season)
     {
         var overlays = App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>();
         // The availability badge depends on the season's counts and on the profile's badge settings.
-        var overlayState = (overlays.IsLoaded, overlays.Preset, overlays.ManifestRevision, overlays.GetPrefs()?.GetValueOrDefault("availability"));
-        var state = (season.EpisodeCount, season.UserData?.Played, season.UserData?.WatchedCount, season.UserData?.InProgressCount,
+        var overlayState = (overlays.IsLoaded, overlays.Preset, overlays.ManifestRevision, overlays.UnstartedCounts, overlays.GetPrefs()?.GetValueOrDefault("availability"));
+        var state = (season.EpisodeCount, season.UserData?.Played, season.UserData?.ReportedWatchedCount, season.UserData?.InProgressCount,
             season.UserData?.UnplayedCount, season.Availability?.Have, season.Availability?.Total, overlayState);
         if (Equals(posterHost.Tag, state)) return;
         posterHost.Tag = state;
@@ -7857,22 +7862,17 @@ public sealed partial class ItemDetailPage : Page
 
         AddSeasonAvailabilityBadge(posterHost, season, cardWidth, progressVisible, overlays);
         // Keep the check or remaining count above the availability band's full-width scrim.
-        AddSeasonWatchStatus(posterHost, season, CardOverlayGeometry.ForPoster(cardWidth, overlays.Preset));
+        AddSeasonWatchStatus(posterHost, season, CardOverlayGeometry.ForPoster(cardWidth, overlays.Preset), overlays.UnstartedCounts == true);
     }
 
-    private static void AddSeasonWatchStatus(Grid posterHost, Season season, CardOverlayGeometry geometry)
+    private static void AddSeasonWatchStatus(Grid posterHost, Season season, CardOverlayGeometry geometry, bool showUnstarted)
     {
         if (season.UserData is not { } rollup) return;
-        var state = new UserState { Played = rollup.Played, WatchedCount = rollup.WatchedCount, UnplayedCount = rollup.UnplayedCount };
-        if (CardWatchStatus.AccessibleName(state) is null) return;
+        var state = new UserState { Played = rollup.Played, WatchedCount = rollup.ReportedWatchedCount, UnplayedCount = rollup.UnplayedCount };
+        if (CardWatchStatus.AccessibleName(state, showUnstarted) is null) return;
         var indicator = new CardWatchStatusIndicator();
-        indicator.Update(state, geometry, borderInset: 0);
-        // The season's name stays localized, as its completed badge's was (official #5123).
-        posterHost.Children.Add(MediaItemCardActions.BindText(indicator, "Name", element => AutomationProperties.SetName(element,
-            CardWatchStatus.RemainingEpisodes(state) is { } left
-                ? SiloPlayer.Core.Localization.AppStrings.Get("web.common.overlays.episodesLeft",
-                    new Dictionary<string, object?> { ["count"] = left, ["count_text"] = left.ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture) })
-                : SiloPlayer.Core.Localization.AppStrings.Get("web.common.overlays.watched"))));
+        indicator.Update(state, geometry, borderInset: 0, showUnstarted: showUnstarted);
+        posterHost.Children.Add(indicator);
     }
 
     /// <summary>

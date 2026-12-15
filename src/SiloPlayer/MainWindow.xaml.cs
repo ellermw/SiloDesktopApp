@@ -2227,6 +2227,11 @@ public sealed partial class MainWindow : Window
             _apiClient.LocalizedReads.NotifyRealtime(channel, eventName, data, _authService.SelectedProfileId);
             App.Services.GetRequiredService<SettingsApi>().LibraryPageState.NotifyRealtime(channel, eventName, data);
             if (channel == "user_settings" && eventName == "user_settings.changed" &&
+                data.ValueKind == System.Text.Json.JsonValueKind.Object && data.TryGetProperty("key", out var countKey) &&
+                countKey.ValueKind == System.Text.Json.JsonValueKind.String && countKey.GetString() == CardOverlayService.UnstartedCountsKey &&
+                NotificationBelongsToSelectedProfile(data, _authService.SelectedProfileId))
+                DispatcherQueue.TryEnqueue(() => _ = App.Services.GetRequiredService<CardOverlayService>().RefreshUnstartedCountsAsync());
+            if (channel == "user_settings" && eventName == "user_settings.changed" &&
                 data.ValueKind == System.Text.Json.JsonValueKind.Object && data.TryGetProperty("key", out var key) &&
                 key.ValueKind == System.Text.Json.JsonValueKind.String && key.GetString() == "ui.disabled_library_ids" &&
                 NotificationBelongsToSelectedProfile(data, _authService.SelectedProfileId))

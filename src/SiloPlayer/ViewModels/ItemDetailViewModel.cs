@@ -724,8 +724,8 @@ public partial class ItemDetailViewModel : ObservableObject,
             right.UnplayedCount, right.InProgressCount, right.LastFileId, right.LastResolution, right.LastHdr, right.LastCodecVideo, right.LastEditionKey);
 
     private static bool SameUserData(SeasonUserData? left, SeasonUserData right) => left != null
-        && (left.Played, left.WatchedCount, left.UnplayedCount, left.InProgressCount)
-        == (right.Played, right.WatchedCount, right.UnplayedCount, right.InProgressCount);
+        && (left.Played, left.ReportedWatchedCount, left.UnplayedCount, left.InProgressCount)
+        == (right.Played, right.ReportedWatchedCount, right.UnplayedCount, right.InProgressCount);
 
     private static bool SameUserData(EpisodeUserData? left, EpisodeUserData right) => left != null
         && (left.Played, left.IsInProgress, left.PositionSeconds, left.DurationSeconds)

@@ -87,6 +87,9 @@ public sealed class SettingsContractCapabilities
     [JsonPropertyName("supports_device_rename")] public bool SupportsDeviceRename { get; set; }
     [JsonPropertyName("supports_overlay_images")] public bool SupportsOverlayImages { get; set; }
 
+    [JsonIgnore] public bool SupportsUnstartedEpisodeCounts =>
+        ApiVersion == 1 && Revision >= 34 && SupportsBatchedEffective;
+
     public bool SupportsRevision5Customization =>
         ApiVersion == 1 && Revision >= 5 &&
         SupportsBatchedEffective && SupportsIdempotentWrites &&

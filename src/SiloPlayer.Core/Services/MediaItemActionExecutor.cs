@@ -13,7 +13,7 @@ public static class MediaItemActionExecutor
         Func<bool, Task> persistAsync)
     {
         ArgumentNullException.ThrowIfNull(item);
-        var watched = item.UserState?.WatchedCount ?? 0;
+        var watched = item.UserState?.WatchedCount;
         var unplayed = item.UserState?.UnplayedCount ?? 0;
         try
         {

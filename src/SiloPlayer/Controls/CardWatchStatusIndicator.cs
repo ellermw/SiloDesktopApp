@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Services;
 
@@ -38,14 +39,20 @@ public sealed class CardWatchStatusIndicator : UserControl
         AutomationProperties.SetAccessibilityView(this, AccessibilityView.Content);
     }
 
-    public void Update(UserState? state, CardOverlayGeometry geometry, double borderInset = 1)
+    public void Update(UserState? state, CardOverlayGeometry geometry, double borderInset = 1, bool showUnstarted = false)
     {
-        var name = CardWatchStatus.AccessibleName(state);
+        var name = CardWatchStatus.AccessibleName(state, showUnstarted);
         var presentation = (name, geometry, borderInset);
         if (_shown == presentation) return;
+        var updateName = _shown?.Name != name;
         _shown = presentation;
         Visibility = name is null ? Visibility.Collapsed : Visibility.Visible;
-        AutomationProperties.SetName(this, name ?? "");
+        var remaining = CardWatchStatus.RemainingEpisodes(state, showUnstarted);
+        if (updateName)
+            MediaItemCardActions.BindText(this, "Name", element => AutomationProperties.SetName(element,
+                remaining is { } left ? AppStrings.Get("web.common.overlays.episodesLeft",
+                    new Dictionary<string, object?> { ["count"] = left, ["count_text"] = left.ToString("N0", AppStrings.FormatCulture) })
+                : name is null ? "" : AppStrings.Get("web.common.overlays.watched")));
         var scale = geometry.Scale;
         var edge = borderInset + geometry.EdgeInset;
         Margin = new Thickness(edge);
@@ -59,7 +66,7 @@ public sealed class CardWatchStatusIndicator : UserControl
             : Microsoft.UI.ColorHelper.FromArgb(166, 0, 0, 0));
         _text.Foreground = new SolidColorBrush(state?.Played == true ? PlayedForeground : CountForeground);
         _text.FontSize = (state?.Played == true ? 13 : 11) * scale;
-        _text.Text = state?.Played == true ? "\u2713" : CardWatchStatus.RemainingEpisodes(state)?.ToString() ?? "";
+        _text.Text = state?.Played == true ? "\u2713" : remaining?.ToString() ?? "";
         _text.Measure(new Windows.Foundation.Size(double.PositiveInfinity, Height));
         ReservedWidth = Math.Max(MinWidth, _text.DesiredSize.Width + _circle.Padding.Left + _circle.Padding.Right + 2 * scale);
     }

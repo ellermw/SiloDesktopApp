@@ -24,7 +24,11 @@ public class Season
 public class SeasonUserData
 {
     public bool Played { get; set; }
-    public int WatchedCount { get; set; }
+    // Existing progress calculations default to zero. A poster needs to distinguish
+    // an explicitly reported zero from a response with no watched count.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int? ReportedWatchedCount { get; private set; }
+    public int WatchedCount { get => ReportedWatchedCount ?? 0; set => ReportedWatchedCount = value; }
     public int InProgressCount { get; set; }
     public int UnplayedCount { get; set; }
 }

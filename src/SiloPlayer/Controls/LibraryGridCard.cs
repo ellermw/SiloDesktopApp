@@ -838,10 +838,12 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         _overlayLeftEdge.Margin = _overlayRightEdge.Margin = new Thickness(edge);
         // Shown rail badges keep the inset their hosts chose; quick actions reset geometry after the bind.
         _badges?.UpdateRailInset();
-        _watchStatus.Update(MediaItem?.Type == "manga" ? null : MediaItem?.UserState, _overlayGeometry, borderInset: 0);
+        var overlays = App.Services.GetRequiredService<CardOverlayService>();
+        _watchStatus.Update(MediaItem?.Type == "manga" ? null : MediaItem?.UserState, _overlayGeometry, borderInset: 0,
+            showUnstarted: overlays.ShowUnstartedCountsFor(MediaItem));
         if (_watchStatus.Visibility == Visibility.Visible)
             _overlayTopLeft.MaxWidth = Math.Max(0, Width - 2 - 2 * edge - _watchStatus.ReservedWidth - _overlayGeometry.StackGap);
-        if (App.Services.GetRequiredService<CardOverlayService>().ManifestRevision < 25 && _watchStatus.Visibility == Visibility.Visible)
+        if (overlays.ManifestRevision < 25 && _watchStatus.Visibility == Visibility.Visible)
             _overlayTopRight.Margin = new Thickness(edge, edge + _overlayGeometry.WatchStatusSize + _overlayGeometry.StackGap, edge, edge);
     }
 

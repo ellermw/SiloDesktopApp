@@ -13,6 +13,70 @@ namespace SiloPlayer.Tests;
 public sealed class CardOverlayRevisionTests
 {
     [Theory]
+    [InlineData(33, 1, true, false)]
+    [InlineData(34, 1, false, false)]
+    [InlineData(34, 2, true, false)]
+    [InlineData(34, 1, true, true)]
+    [InlineData(35, 1, true, true)]
+    public void EpisodeCountsAreGatedByTheManifest(int revision, int api, bool batched, bool expected)
+    {
+        Assert.Equal(expected, new SettingsContractCapabilities
+        {
+            Revision = revision, ApiVersion = api, SupportsBatchedEffective = batched,
+        }.SupportsUnstartedEpisodeCounts);
+    }
+
+    [Fact]
+    public async Task UnstartedCountsRequireExplicitZeroAndSurviveOnlySameProfileReadFailures()
+    {
+        const string key = "ui.card_unstarted_episode_counts";
+        var wire = new OverlayWire(33, "{}") { EffectiveSettings = [new { key, value = true }] };
+        var service = await wire.LoadAsync();
+        Assert.DoesNotContain(key, wire.EffectiveQuery);
+        Assert.False(service.SupportsUnstartedCounts);
+        Assert.Null(service.UnstartedCounts);
+        wire.Revision = 34;
+        wire.EffectiveSettings = [];
+        await service.RefreshPreferencesAsync();
+        Assert.True(service.SupportsUnstartedCounts && service.CountsReadFailed);
+        Assert.Contains(key, wire.EffectiveQuery);
+        Assert.Contains("ui.card_overlays_enabled", wire.EffectiveQuery);
+        Assert.Null(service.UnstartedCounts);
+        wire.EffectiveSettings = [new { key, value = true }];
+        await service.RefreshUnstartedCountsAsync();
+        Assert.Equal("?keys=" + key, wire.EffectiveQuery);
+        Assert.True(service.UnstartedCounts);
+        Assert.False(service.CountsReadFailed);
+        var item = new MediaItem { Type = "series", UserState = new() { UnplayedCount = 8 } };
+        Assert.False(service.ShowUnstartedCountsFor(item));
+        Assert.Null(CardWatchStatus.AccessibleName(item.UserState, true));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => MediaItemActionExecutor.ToggleWatchedAsync(item,
+            _ => throw new InvalidOperationException()));
+        Assert.Null(item.UserState.WatchedCount);
+        item.UserState.WatchedCount = 0;
+        Assert.Equal("8 episodes left", CardWatchStatus.AccessibleName(item.UserState, service.ShowUnstartedCountsFor(item)));
+        item.Type = "season";
+        Assert.True(service.ShowUnstartedCountsFor(item));
+        item.Type = "movie";
+        Assert.False(service.ShowUnstartedCountsFor(item));
+        item.UserState.Played = true;
+        Assert.Equal("Watched", CardWatchStatus.AccessibleName(item.UserState, true));
+        wire.EffectiveSettings = [new { key, value = "false" }];
+        await service.RefreshUnstartedCountsAsync();
+        Assert.True(service.CountsReadFailed);
+        Assert.True(service.UnstartedCounts);
+        wire.Client.SetProfile("another-profile");
+        Assert.Null(service.UnstartedCounts);
+        await service.RefreshPreferencesAsync();
+        Assert.True(service.CountsReadFailed);
+        Assert.Null(service.UnstartedCounts);
+        wire.EffectiveSettings = [new { key, value = false }];
+        await service.RefreshUnstartedCountsAsync();
+        Assert.False(service.UnstartedCounts);
+        Assert.False(service.CountsReadFailed);
+    }
+
+    [Theory]
     [InlineData("plate")]
     [InlineData("band")]
     [InlineData("future-preset")]
@@ -498,6 +562,7 @@ public sealed class CardOverlayRevisionTests
         public int Revision = revision;
         public Func<CancellationToken, Task>? BeforeCapabilities;
         public object[] EffectiveSettings = [];
+        public string EffectiveQuery = "";
         public SiloApiClient Client { get; private set; } = null!;
         public async Task<CardOverlayService> LoadAsync()
         {
@@ -529,7 +594,11 @@ public sealed class CardOverlayRevisionTests
             else if (path.EndsWith("/overlay-config")) body = new { enabled = true };
             else if (path.EndsWith("/values/ui.card_overlays"))
                 body = new { key = "ui.card_overlays", value = JsonSerializer.Deserialize<JsonElement>(document) };
-            else if (path.EndsWith("/values/effective")) body = new { items = EffectiveSettings };
+            else if (path.EndsWith("/values/effective"))
+            {
+                EffectiveQuery = request.RequestUri.Query;
+                body = new { items = EffectiveSettings };
+            }
             else throw new InvalidOperationException("Unexpected fixture route " + path);
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
         }
