@@ -15,8 +15,10 @@ public partial class WatchTogetherRoomViewModel
     public void ApplyRoomSnapshot(WatchTogetherRoomSnapshot snapshot)
     {
         if (_disposed || ClosedReason != null || RoomId != snapshot.RoomId) return;
-        if (Room is { } current && (snapshot.Generation < current.Generation ||
-            snapshot.PreparationPending && current.UpNext != null && snapshot.SelectionRevision == current.SelectionRevision)) return;
+        // Before the new socket negotiates upgrades, REST and the first frame
+        // can project any preparing selection as a provisional lobby.
+        if (Capabilities.PartyUpgrades && snapshot.PreparationPending) return;
+        if (Room is { } current && snapshot.Generation < current.Generation) return;
         Room = snapshot;
     }
 

@@ -47,6 +47,49 @@ public sealed class WatchPartyUpgradeTests
         Assert.Single(messages.Where(message => message.Type == "attach_session"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReconnectWhileANewerEpisodeIsPreparingKeepsCurrentPlayback(bool alreadyPreparing)
+    {
+        var controller = new WatchPartySyncController(new Player(), _ => { });
+        var closed = new List<string>();
+        controller.ClosePlaybackRequested += closed.Add;
+        controller.SetSnapshot(Room(alreadyPreparing), partyUpgrades: true);
+        controller.SetConnected(true, 0);
+        controller.SetSession("prepared", alreadyPreparing);
+        controller.SetConnected(false, 50);
+        controller.SetSnapshot(new() { RoomId = "room", Phase = "lobby", SelectionRevision = 5, PreparationPending = true }, partyUpgrades: true);
+        Assert.Empty(closed);
+        controller.SetSnapshot(new() { RoomId = "room", Phase = "lobby", SelectionRevision = 5 }, partyUpgrades: true);
+        Assert.Equal("prepared", Assert.Single(closed));
+    }
+
+    [Theory]
+    [InlineData(120, 14.9, false)]
+    [InlineData(120, 15, true)]
+    [InlineData(14, 14, true)]
+    [InlineData(0, 14.9, false)]
+    public void PreparationNeedsContiguousBufferUntilTheLastTwoSeconds(double duration, double cachedUntil, bool readyEarly)
+    {
+        var player = new Player { Position = 12, Duration = duration, CachedUntil = cachedUntil };
+        var messages = new List<WatchPartyMessage>();
+        var controller = new WatchPartySyncController(player, messages.Add);
+        var room = Room(true);
+        var now = DateTimeOffset.UnixEpoch;
+        room.UpNext = room.UpNext! with { StartsAt = now.AddSeconds(8) };
+        controller.SetSnapshot(room);
+        controller.SetConnected(true, 0);
+        controller.SetSession("prepared", true);
+        controller.QueueCommand(Command("seek", "wait", "waiting"), 0);
+        controller.Tick(0, now);
+        controller.Tick(500, now.AddMilliseconds(500));
+        Assert.Equal(readyEarly, messages.Any(message => message.Type == "ready"));
+        Assert.DoesNotContain(messages, message => message.Type == "state_report");
+        controller.Tick(6000, now.AddSeconds(6));
+        Assert.Contains(messages, message => message.Type == "ready" && message.IsPaused);
+    }
+
     [Fact]
     public void RealCancellationClosesThePreparedSessionAndRejectsItsLateCommand()
     {
@@ -146,7 +189,8 @@ public sealed class WatchPartyUpgradeTests
     private sealed class Player : IWatchPartyPlayback
     {
         public double Position { get; set; }
-        public double Duration => 120;
+        public double Duration { get; set; } = 120;
+        public double CachedUntil { get; set; } = 120;
         public bool Paused { get; set; } = true;
         public bool Buffering => false;
         public bool Busy => false;
@@ -154,7 +198,7 @@ public sealed class WatchPartyUpgradeTests
         public double Rate { get; set; } = 1;
         public string Quality => "original";
         public bool CanSeekLocally(double target) => true;
-        public bool IsTargetBuffered(double target) => true;
+        public bool IsTargetBuffered(double target) => target <= CachedUntil;
         public void Seek(double target) => Position = target;
         public void SetPaused(bool paused) => Paused = paused;
     }

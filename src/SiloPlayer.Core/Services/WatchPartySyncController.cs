@@ -15,6 +15,7 @@ public interface IWatchPartyPlayback
     string Quality { get; }
     bool CanSeekLocally(double target);
     bool IsTargetBuffered(double target);
+    bool IsRangeBuffered(double from, double to) => IsTargetBuffered(from) && IsTargetBuffered(to);
     void Seek(double target);
     void SetPaused(bool paused);
 }
@@ -88,11 +89,10 @@ public sealed class WatchPartySyncController(IWatchPartyPlayback player, Action<
             (Playing(command) ? Math.Max(0, (now - executeAt) / 1000d) : 0));
     }
 
-    public void SetSnapshot(WatchTogetherRoomSnapshot? room)
+    public void SetSnapshot(WatchTogetherRoomSnapshot? room, bool partyUpgrades = false)
     {
-        if (room is { PreparationPending: true, Phase: "lobby" } &&
-            _room?.RoomId == room.RoomId && _room.SelectionRevision == room.SelectionRevision && _room.UpNext != null)
-            return;
+        if (room?.PreparationPending == true && (partyUpgrades ||
+            _room?.RoomId == room.RoomId && _room?.UpNext != null)) return;
         var stopped = _phase == "playing" && room?.Phase != "playing";
         var changed = _room?.RoomId != room?.RoomId || _room?.SelectionRevision != room?.SelectionRevision;
         var previous = _room;
@@ -334,7 +334,8 @@ public sealed class WatchPartySyncController(IWatchPartyPlayback player, Action<
         var self = _room.Members.FirstOrDefault(m => m.IsSelf);
         var readinessPending = _room.PlaybackState == "waiting" || _recovering ||
             _room.SelfIgnoreWait || self?.IsBuffering == true;
-        if (readinessPending && _applied is { Action: "seek" } seekCommand && !ReadyAtTarget() &&
+        var ready = readinessPending && ReadyAtTarget(wallNow ?? DateTimeOffset.UtcNow);
+        if (readinessPending && _applied is { Action: "seek" } seekCommand && !ready &&
             now - _appliedAt >= 500 && _nativeLandingCommand != seekCommand.CommandId &&
             seekCommand.PositionSeconds - player.Position is > 0 and <= 20 &&
             player.CanSeekLocally(seekCommand.PositionSeconds))
@@ -346,7 +347,7 @@ public sealed class WatchPartySyncController(IWatchPartyPlayback player, Action<
             IssueSeek(seekCommand.PositionSeconds, now);
             return;
         }
-        if (readinessPending && self?.IsReady != true && ReadyAtTarget())
+        if (ready && self?.IsReady != true)
         {
             if (now - _lastReport >= 500)
             {
@@ -358,7 +359,7 @@ public sealed class WatchPartySyncController(IWatchPartyPlayback player, Action<
         }
         // Waiting with a not-yet-landed seek must never send a bare state_report:
         // the server can interpret a matching state as readiness even without is_ready.
-        if (readinessPending && !ReadyAtTarget()) return;
+        if (readinessPending && !ready) return;
         if (now - _lastReport >= 1500)
         {
             send(new("state_report", _session,
@@ -369,10 +370,22 @@ public sealed class WatchPartySyncController(IWatchPartyPlayback player, Action<
     }
 
     private double ReadyTolerance => _room is { UpNext: null, SelfCanManageRoom: true } ? 15 : 1;
-    private bool ReadyAtTarget() => _applied != null && (_room?.UpNext != null
-        ? player.Paused && Math.Abs(player.Position - _room.AnchorPositionSeconds) <= ReadyTolerance
-        : _applied.Action != "seek" || (_seekLanded && _room?.PlaybackState != "waiting") ||
-            Math.Abs(player.Position - _applied.PositionSeconds) <= ReadyTolerance);
+    private bool ReadyAtTarget(DateTimeOffset wallNow)
+    {
+        if (_applied == null) return false;
+        if (_room?.UpNext is not { } transition)
+            return _applied.Action != "seek" || (_seekLanded && _room?.PlaybackState != "waiting") ||
+                Math.Abs(player.Position - _applied.PositionSeconds) <= ReadyTolerance;
+        var from = player.Position;
+        if (!player.Paused || !double.IsFinite(from) || Math.Abs(from - _room.AnchorPositionSeconds) > ReadyTolerance)
+            return false;
+        var duration = player.Duration;
+        if (duration > 0 && from >= duration) return false;
+        // Some paused streams prefetch a single segment. Give the server
+        // two seconds of scheduling lead once a usable frame has landed.
+        var remaining = (transition.StartsAt - wallNow).TotalMilliseconds - (_referenceClock?.OffsetMilliseconds ?? 0);
+        return remaining <= 2000 || player.IsRangeBuffered(from, duration > 0 ? Math.Min(duration, from + 3) : from + 3);
+    }
 
     private long ReloadBackoff => (long)Math.Min(60_000, 10_000 * Math.Pow(2, Math.Max(0, _reloadAttempts - 1)));
 

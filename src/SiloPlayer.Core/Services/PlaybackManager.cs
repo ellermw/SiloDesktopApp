@@ -179,11 +179,20 @@ public partial class PlaybackManager : IDisposable
             preferredEditionKey);
     }
 
-    public bool RoomPreparationPending { get; private set; }
+    private volatile WatchPartyPreparation? _roomPreparation;
+    private volatile WatchPartyPreparation? _releasedPreparation;
+    public bool RoomPreparationPending => _roomPreparation != null;
+
+    // Release changes how a replacement is opened. The original session
+    // still has no publishable progress until the player actually advances.
+    public void MarkRoomPreparationReleased(WatchPartyPreparation preparation)
+    {
+        if (_roomPreparation == preparation) _releasedPreparation = preparation;
+    }
 
     public void MarkRoomPlaybackStarted(string sessionId)
     {
-        if (_sessionId == sessionId) RoomPreparationPending = false;
+        if (_sessionId == sessionId) _roomPreparation = null;
     }
 
     public async Task<PlaybackStartResponse> StartSessionAsync(
@@ -303,7 +312,7 @@ public partial class PlaybackManager : IDisposable
         _qualityPreferenceV3 = request.QualityPreference;
         _bandwidthCapKbpsV3 = request.BandwidthCapKbps;
         _sessionId = response.SessionId;
-        RoomPreparationPending = request.WatchPartyPreparation != null;
+        _roomPreparation = request.WatchPartyPreparation;
         CurrentSession = response;
         SessionRetirementPending = false;
         AcknowledgeGrantedSubtitleIntent(subtitleRevision);
@@ -1226,24 +1235,32 @@ public partial class PlaybackManager : IDisposable
         Action<PlaybackStartResponse>? onSessionAdopted,
         CancellationToken ct)
     {
-        if (RoomPreparationPending)
-            throw new InvalidOperationException("The room's prepared session has not started yet.");
+        var previousPreparation = _roomPreparation;
+        if (previousPreparation != null && CurrentSession?.MediaFileId != fileId)
+            throw new InvalidOperationException("A room preparation cannot change the selected file.");
         var owner = _apiClient.CaptureIdentityContext();
         var previousSessionId = _sessionId;
         var previousSession = CurrentSession;
         var retiringTranscode = previousSession?.PlayMethod == "transcode";
         CaptureReplacementSubtitleIntent();
         audioTrackIndex ??= ReplacementAudioIndex(fileId);
-        Task<PlaybackStartResponse> StartReplacementAsync() => StartSessionAsync(
-            fileId,
-            startPosition,
-            forceStartPosition,
-            audioTrackIndex,
-            forceDirectAudioSelection,
-            qualityPreference: qualityPreference,
-            ct: ct,
-            preserveTrackIntent: true,
-            expectedIdentityContext: owner);
+        async Task<PlaybackStartResponse> StartReplacementAsync()
+        {
+            Task<PlaybackStartResponse> Open(WatchPartyPreparation? preparation) => StartSessionAsync(
+                fileId, startPosition, forceStartPosition, audioTrackIndex, forceDirectAudioSelection,
+                qualityPreference: qualityPreference, ct: ct, preserveTrackIntent: true,
+                expectedIdentityContext: owner, watchPartyPreparation: preparation);
+
+            var preparing = previousPreparation == _releasedPreparation ? null : previousPreparation;
+            try { return await Open(preparing).ConfigureAwait(false); }
+            catch (ApiException ex) when (ex.StatusCode == 409 && preparing != null &&
+                preparing == _releasedPreparation && !ct.IsCancellationRequested &&
+                _apiClient.IsCurrentIdentityContext(owner) && _sessionId == previousSessionId)
+            {
+                // The server released this transition while its replacement was in flight.
+                return await Open(null).ConfigureAwait(false);
+            }
+        }
 
         PlaybackStartResponse response;
         try
@@ -1283,7 +1300,7 @@ public partial class PlaybackManager : IDisposable
         {
             _ = RetireSupersededSessionAsync(
                 previousSessionId,
-                Math.Max(0, previousFinalPosition ?? startPosition));
+                previousPreparation != null ? double.NaN : Math.Max(0, previousFinalPosition ?? startPosition));
         }
 
         // Start omission means Auto, not Off. Reconcile any different grant
@@ -1613,6 +1630,7 @@ public partial class PlaybackManager : IDisposable
                 string.Equals(_sessionId, sessionId, StringComparison.Ordinal))
             {
                 _sessionId = null;
+                _roomPreparation = null;
                 CurrentSession = null;
                 StreamUrl = null;
                 SessionRetirementPending = false;

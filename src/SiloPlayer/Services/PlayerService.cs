@@ -779,6 +779,10 @@ public partial class PlayerService : IDisposable
     public bool IsRoomTargetBuffered(double target) => _mpv?.IsPositionCached(
         PlaybackTimeline.ToPlayerTime(ToSessionPosition(target), _timelineOffsetSeconds)) == true;
 
+    public bool IsRoomRangeBuffered(double from, double to) => _mpv?.IsRangeCached(
+        PlaybackTimeline.ToPlayerTime(ToSessionPosition(from), _timelineOffsetSeconds),
+        PlaybackTimeline.ToPlayerTime(ToSessionPosition(to), _timelineOffsetSeconds)) == true;
+
     public void SeekRoomTarget(double target)
     {
         // libmpv can accurately decode/discard up to a buffered keyframe-relative
@@ -925,8 +929,8 @@ public partial class PlayerService : IDisposable
             if (targetPart.HasValue && targetPart.Value.Version.FileId != activeFileId &&
                 !string.IsNullOrWhiteSpace(ContentId))
             {
-                _ = PlayAsync(
-                    ContentId,
+                _ = PlayWithOwnerAsync(
+                    ContentId, automaticContinuation: true,
                     fileId: targetPart.Value.Version.FileId,
                     startPositionOverride: mediaPosition,
                     libraryId: ActiveLibraryId, authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token);
@@ -2660,12 +2664,19 @@ public partial class PlayerService : IDisposable
         ApiIdentityContext? ordinaryIdentity = null,
         bool reportAbandonment = false,
         WatchPartyPreparation? watchPartyPreparation = null,
-        bool roomPlayback = false)
+        bool roomPlayback = false,
+        bool automaticContinuation = false)
     {
-        if (!roomPlayback && App.MainWindowInstance != null && (authority == null || ReferenceEquals(authority, _localAuthority)) &&
-            App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator &&
-            !await coordinator.ConfirmSoloPlaybackAsync(cancellationToken)) return;
         var closeGeneration = Volatile.Read(ref _closeGeneration);
+        if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
+            (authority == null || ReferenceEquals(authority, _localAuthority)) &&
+            App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
+        {
+            var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
+            if (!await coordinator.ConfirmSoloPlaybackAsync(cancellationToken) ||
+                closeGeneration != Volatile.Read(ref _closeGeneration) || cancellationToken.IsCancellationRequested ||
+                !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt)) return;
+        }
         // Every start passes here: an announced automatic advance or continuation
         // keeps the still-watching count, and anything else is the viewer's choice.
         _stillWatching.ConsumeStart(contentId);
@@ -3241,7 +3252,7 @@ public partial class PlayerService : IDisposable
                     watchPartyPreparation: watchPartyPreparation);
             }
             catch (Exception ex) when (
-                watchPartyPreparation == null && ((ex is ApiException api && api.StatusCode == 429 &&
+                ((ex is ApiException api && api.StatusCode == 429 &&
                     PlaybackFailureDescription.IsAccountLimitReason(api.ErrorCode, includeTranscode: retiringTranscode)) ||
                  (ex is PlaybackPlanTerminalException terminal && terminal.Retryable &&
                     PlaybackFailureDescription.IsAccountLimitReason(terminal.Reason, includeTranscode: retiringTranscode))))
@@ -3260,7 +3271,8 @@ public partial class PlayerService : IDisposable
                     disableProgressPersistence: IsAudiobook,
                     ct: requestToken,
                     preferences: qualityPreferences,
-                    expectedIdentityContext: progressIdentity);
+                    expectedIdentityContext: progressIdentity,
+                    watchPartyPreparation: watchPartyPreparation);
             }
             EnsureCurrentOwner();
             RecordLimitedPlaybackConnection();
@@ -3413,7 +3425,7 @@ public partial class PlayerService : IDisposable
             _playbackCts?.Dispose();
             _playbackCts = null;
             SetState(PlayerState.Idle);
-            if (watchPartyPreparation != null && ex is ApiException { StatusCode: 409 }) throw;
+            if (watchPartyPreparation != null) throw;
             // A room member refused the room's file may be able to ask the room for another version.
             if (!TryBeginRoomSourceFallback(ex, roomPlayback, contentId, loadingOwner, errTitle, errDetail))
                 App.MainWindowInstance?.ShowPlaybackError(errTitle, errDetail);
@@ -4589,7 +4601,8 @@ public partial class PlayerService : IDisposable
         // get torn down before the new session can start).
         try
         {
-            await PlayAsync(nextId, libraryId: ActiveLibraryId, authority: authority, cancellationToken: ownerToken);
+            await PlayWithOwnerAsync(nextId, libraryId: ActiveLibraryId, authority: authority, cancellationToken: ownerToken,
+                automaticContinuation: trigger == PlaybackStartTrigger.Automatic);
             if (restoreFullscreen && !ownerToken.IsCancellationRequested && ReferenceEquals(authority, _activeAuthority))
                 RestoreFullscreenAfterPostRollContinue();
         }
@@ -5833,7 +5846,7 @@ public partial class PlayerService : IDisposable
         await ReportAudiobookProgressAsync(absoluteStart, force: true).ConfigureAwait(false);
         if (_closing || ownerToken.IsCancellationRequested || !ReferenceEquals(_activeAuthority, authority)) return;
         _stillWatching.ExpectAutomaticStart(contentId);
-        await PlayAsync(contentId, fileId: fileId, startPositionOverride: absoluteStart, libraryId: libraryId, authority: authority, cancellationToken: ownerToken).ConfigureAwait(false);
+        await PlayWithOwnerAsync(contentId, automaticContinuation: true, fileId: fileId, startPositionOverride: absoluteStart, libraryId: libraryId, authority: authority, cancellationToken: ownerToken).ConfigureAwait(false);
     }
 
     private static bool IsAtMediaEnd(double position, double duration)

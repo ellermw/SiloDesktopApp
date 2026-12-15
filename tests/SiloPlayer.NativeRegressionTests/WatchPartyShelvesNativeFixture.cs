@@ -31,7 +31,7 @@ internal static class WatchPartyShelvesNativeFixture
             {
                 Allowed = true, State = "available", Picker = true, MemberState = true, PartyUpgrades = upgrades, StagedSelection = true,
             });
-            room.ViewModel.Room = new WatchTogetherRoomSnapshot { Phase = "lobby", SelectionMode = "host_pick", SelfCanManageRoom = true };
+            room.ViewModel.Room = new WatchTogetherRoomSnapshot { RoomId = "fixture-room", Phase = "lobby", SelectionMode = "host_pick", SelfCanManageRoom = true };
             Invoke(room, "UpdateRoomUi"); parent.Children.Add(room); room.UpdateLayout(); await Task.Delay(100);
             await (Task)Invoke(room, "RunHostSearchAsync")!;
             if (upgrades)
@@ -82,16 +82,25 @@ internal static class WatchPartyShelvesNativeFixture
     private static async Task AssertUpgradesAsync(WatchTogetherRoomPage page, Handler handler)
     {
         T Find<T>(string name) where T : FrameworkElement => (T)page.FindName(name);
+        page.UpdateLayout();
+        await Task.Delay(100);
         var shelves = Find<StackPanel>("BrowseShelfRows");
         var cardIds = Tree(shelves).OfType<Button>().Where(button => button.Tag is MediaItem)
             .Select(button => ((MediaItem)button.Tag).ContentId).ToHashSet();
-        if (!cardIds.Contains("shared-episode") || !cardIds.Contains("personal-ahead") ||
-            cardIds.Contains("personal-hidden") || cardIds.Contains("continue-series") || handler.PersonalRequests != 1)
-            throw new InvalidOperationException("The mounted picker lost a separate personal/shared row or ignored a dismissal or an equal bookmark.");
+        if (handler.PersonalRequests != 2)
+            throw new InvalidOperationException($"Expected two private feeds, received {handler.PersonalRequests}.");
+        foreach (var expected in new[] { "shared-episode", "personal-ahead", "personal-in-progress" })
+            if (!cardIds.Contains(expected))
+                throw new InvalidOperationException($"Missing picker card {expected} in {shelves.Children.Count} shelves with {cardIds.Count} cards.");
+        if (Tree(shelves).OfType<Button>().Count(button => button.Tag is MediaItem { ContentId: "shared-episode" }) != 1)
+            throw new InvalidOperationException("The shared bookmark was repeated in the private row.");
+        if (cardIds.Contains("personal-hidden") || cardIds.Contains("continue-series"))
+            throw new InvalidOperationException("The picker showed dismissed progress or legacy history.");
         if (!Tree(shelves).OfType<Button>().Any(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button)
             .EndsWith(" · shared-episode", StringComparison.Ordinal)))
             throw new InvalidOperationException("The shared row has no reachable dismissal action.");
-        if (handler.Classified.Contains("personal-ahead")) throw new InvalidOperationException("Private Home progress was sent for room member classification.");
+        await MediaParityNativeFixture.CaptureAsync(page, "watch-party-upgrades-picker.png");
+        if (handler.Classified.Any(id => id.StartsWith("personal-", StringComparison.Ordinal))) throw new InvalidOperationException("Private Home progress was sent for room member classification.");
         await (Task)Invoke(page, "SelectBrowseItemAsync", new MediaItem { ContentId = "shared-episode", Type = "episode", Title = "Episode" }, null)!;
         if (Find<Border>("CandidateSpotlight").Visibility != Visibility.Visible)
             throw new InvalidOperationException("A shared episode card did not open the reachable candidate stage.");
@@ -162,12 +171,23 @@ internal static class WatchPartyShelvesNativeFixture
                 Classified.AddRange(ids);
                 return Reply(new WatchTogetherMemberStateResponse { Items = ids.Select(id => new WatchTogetherItemMemberState { ContentId = id }).ToList() });
             }
-            if (path.EndsWith("/home/layout")) return Reply(new HomeLayoutResponse { Sections = new[] { new HomeSection { Id = "personal", SectionType = Upgrades ? "continue_watching" : "recommended_for_you" } }.Concat(Enumerable.Range(1, 5).Select(index => new HomeSection { Id = "discovery-" + index, SectionType = "popular", Title = "Discovery " + index })).ToList() });
+            if (path.EndsWith("/home/layout")) return Reply(new HomeLayoutResponse
+            {
+                Sections = new[]
+                {
+                    new HomeSection { Id = "personal", SectionType = Upgrades ? "continue_watching" : "recommended_for_you" },
+                    new HomeSection { Id = "personal-progress", SectionType = "in_progress" },
+                    new HomeSection { Id = "personal-skipped", SectionType = "next_up" },
+                }.Concat(Enumerable.Range(1, 5).Select(index => new HomeSection
+                    { Id = "discovery-" + index, SectionType = "popular", Title = "Discovery " + index })).ToList(),
+            });
             if (path.Contains("/home/sections/"))
             {
                 if (path.Contains("personal"))
                 {
-                    PersonalRequests++;
+                    Interlocked.Increment(ref PersonalRequests);
+                    if (path.Contains("personal-progress"))
+                        return Reply(new { title = "In progress", items = new[] { Item("personal-in-progress", "movie") } });
                     var matching = Item("shared-episode", "episode"); matching.PositionSeconds = 90;
                     return Reply(new { title = "Continue watching", items = new[] { matching, Item("personal-ahead", "episode"), Item("personal-hidden", "movie") } });
                 }

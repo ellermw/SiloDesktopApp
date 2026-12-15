@@ -4609,6 +4609,13 @@ end
 -- Skip Intro/Credits Button
 --------------------------------------------------------------------------------
 
+-- Upgraded rooms offer manual skips to permitted members. Keep the
+-- viewer's saved solo mode intact when entering and leaving the room.
+function state.ask_intro()
+    return state.intro_mode == "ask" or (state.intro_mode == "always" and
+        state.watch_party ~= nil and state.watch_party.party_upgrades == true)
+end
+
 local function update_skip_button_rect()
     if not state.skip_visible then
         state.skip_rect = nil
@@ -5055,9 +5062,9 @@ check_skip_markers = function()
         end
     end
     local in_intro = pos >= state.intro_start and pos < state.intro_end and state.intro_end > state.intro_start
-    if not in_intro or state.intro_mode ~= "ask" then state.intro_expired_key = nil end
-    if not in_intro or state.intro_mode ~= "ask" or not state.visible then state.intro_dismissed_key = nil end
-    if state.intro_mode == "ask" and in_intro and not state.intro_was_inside and not state.intro_resolved_keys[key] then
+    if not in_intro or not state.ask_intro() then state.intro_expired_key = nil end
+    if not in_intro or not state.ask_intro() or not state.visible then state.intro_dismissed_key = nil end
+    if state.ask_intro() and in_intro and not state.intro_was_inside and not state.intro_resolved_keys[key] then
         state.intro_prompt_remaining = 5
         state.intro_prompt_resolved = false
     end
@@ -5069,7 +5076,7 @@ check_skip_markers = function()
     state.intro_prompt_tick = now
     if state.intro_prompt_remaining == 0 then
         state.intro_prompt_resolved = true
-        if state.intro_mode == "ask" and in_intro and not state.intro_resolved_keys[key] then
+        if state.ask_intro() and in_intro and not state.intro_resolved_keys[key] then
             state.intro_expired_key = key
         end
         if state.intro_undo_origin then state.intro_resolved_keys[state.intro_prompt_key] = true end
@@ -5117,7 +5124,7 @@ check_skip_markers = function()
     -- end > start to mean "marker present with duration"; earlier code
     -- also required start > 0, which wrongly hid Skip Intro whenever
     -- the intro began at position 0 (common on streaming-first shows).
-    local untimed_intro = state.intro_mode == "ask" and state.visible and state.intro_expired_key == key
+    local untimed_intro = state.ask_intro() and state.visible and state.intro_expired_key == key
         and state.intro_dismissed_key ~= key and not state.intro_resolved_keys[key] and not state.intro_pending
     if state.intro_mode ~= "never" and (not state.intro_prompt_resolved or untimed_intro) and state.intro_end > state.intro_start then
         if pos >= state.intro_start and pos < state.intro_end then
@@ -7959,7 +7966,7 @@ local function setup_key_bindings()
                 -- marker or suppressing an Always seek that has not succeeded.
                 -- The untimed offer after expiry is dismissed the same way, so
                 -- Escape on a visible offer never falls through to leaving playback.
-                if state.intro_mode == "ask" then
+                if state.ask_intro() then
                     state.intro_prompt_remaining = 0
                     state.intro_prompt_resolved = true
                     state.intro_expired_key = state.intro_prompt_key

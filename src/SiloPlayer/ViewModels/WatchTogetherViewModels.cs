@@ -236,7 +236,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         {
             var detail = await _playbackApi.GetWatchTogetherRoomAsync(roomId, roomToken);
             if (!IsCurrent()) return;
-            Room = detail.Room;
+            ApplyRoomSnapshot(detail.Room);
         }
         catch (ApiException ex) when (ex.StatusCode == 404 || ex.StatusCode == 410)
         {
@@ -311,7 +311,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         try
         {
             var resp = await _playbackApi.PromoteWatchTogetherSuggestionAsync(RoomId, RoomToken, suggestionId);
-            Room = resp.Room;
+            ApplyRoomSnapshot(resp.Room);
         }
         catch (Exception ex) { SetLocalizedError(WatchPartyText.ActionFailure("web.watchTogether.actions.promoteFailed", "Could not start that suggestion", ex)); }
     }
@@ -352,7 +352,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
     {
         if (IsBusy || !IsHost || Room?.Phase != "lobby" || string.IsNullOrWhiteSpace(Room.SelectedContentId) || !Capabilities.StagedSelection) return;
         IsBusy = true; ErrorMessage = null;
-        try { Room = (await _playbackApi.StartWatchTogetherRoomPlaybackAsync(RoomId!)).Room; }
+        try { ApplyRoomSnapshot((await _playbackApi.StartWatchTogetherRoomPlaybackAsync(RoomId!)).Room); }
         catch (Exception ex) { SetLocalizedError(WatchPartyText.ActionFailure("web.watchTogether.actions.startFailed", "Could not start playback", ex)); }
         finally { IsBusy = false; }
     }
@@ -360,7 +360,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
     {
         if (IsBusy || !IsHost || Room?.Phase != "lobby" || !Capabilities.SelectionModeSwitch) return;
         IsBusy = true; ErrorMessage = null;
-        try { Room = (await _playbackApi.UpdateWatchTogetherSelectionModeAsync(RoomId!, mode)).Room; UpdateSuggestionPermissions(Suggestions); }
+        try { ApplyRoomSnapshot((await _playbackApi.UpdateWatchTogetherSelectionModeAsync(RoomId!, mode)).Room); UpdateSuggestionPermissions(Suggestions); }
         catch (Exception ex) { SetLocalizedError(WatchPartyText.ActionFailure("web.watchTogether.actions.modeFailed", "Could not change how the room picks", ex)); }
         finally { IsBusy = false; }
     }

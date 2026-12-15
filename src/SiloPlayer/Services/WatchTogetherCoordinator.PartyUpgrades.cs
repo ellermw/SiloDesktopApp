@@ -195,7 +195,14 @@ public sealed partial class WatchTogetherCoordinator
             _countdown?.TransitionId != transitionId || owner.Room is not { } snapshot) return;
         if (action == "back")
         {
-            await LeavePartyAsync(owner);
+            if (owner.RoomToken is not { } roomProof) return;
+            CancelRoomStart();
+            ResetPreparationRetry();
+            if (_playerService.IsWatchTogetherPlayback) await _playerService.CloseAsync();
+            if (ReferenceEquals(owner, ActiveRoom) && owner.RoomId == snapshot.RoomId &&
+                owner.RoomToken == roomProof && owner.ClosedReason == null &&
+                owner.Room?.SelectionRevision == snapshot.SelectionRevision)
+                OpenPartyRoom(snapshot.RoomId, roomProof);
             return;
         }
 
