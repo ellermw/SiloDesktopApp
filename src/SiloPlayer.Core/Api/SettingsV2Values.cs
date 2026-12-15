@@ -42,6 +42,7 @@ internal static class SettingsV2Values
         ["playback.auto_play_next"] = "boolean",
         ["playback.auto_play_next_preview"] = "boolean",
         ["playback.next_up_prompt_seconds"] = "integer",
+        ["playback.next_up_enabled"] = "boolean",
         ["catalog.metadata_language"] = "language_tag",
         ["ui.app_language"] = "language_tag",
         ["catalog.metadata_language_overrides"] = "object",

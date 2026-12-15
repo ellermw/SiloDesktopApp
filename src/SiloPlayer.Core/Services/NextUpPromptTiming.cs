@@ -15,8 +15,26 @@ namespace SiloPlayer.Core.Services;
 public static class NextUpPromptTiming
 {
     public const string SettingKey = "playback.next_up_prompt_seconds";
+    public const string EnabledKey = "playback.next_up_enabled";
+    public const string Off = "off";
 
-    /// <summary>The contract default, also used when the effective read fails.</summary>
+    public static bool SupportsOff(SettingsContractCapabilities? capability) =>
+        capability is { ApiVersion: 1, Revision: >= 33, SupportsBatchedEffective: true };
+
+    public static string[] Keys(bool supportsOff) => supportsOff ? [SettingKey, EnabledKey] : [SettingKey];
+
+    public static bool? Enabled(ContractEffectiveSettingsResponse settings, bool supportsOff) =>
+        !supportsOff ? true : settings.Settings.FirstOrDefault(entry => entry.Key == EnabledKey)?.Value.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => null,
+        };
+
+    public static bool OverridesDevice(ContractEffectiveSettingEntry? entry) =>
+        entry?.Scope == "profile_device" || entry?.Source == "profile_device";
+
+    /// <summary>The contract default for an unset lead time.</summary>
     public const int DefaultSeconds = 30;
 
     /// <summary>Contract maximum for the setting.</summary>

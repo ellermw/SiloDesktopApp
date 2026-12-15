@@ -597,6 +597,28 @@
     "recommended_control": "switch"
   },
   {
+    "key": "playback.next_up_enabled",
+    "introduced_in": 33,
+    "persistence": "remote",
+    "allowed_scopes": [
+      "profile",
+      "profile_device"
+    ],
+    "resolution_order": [
+      "profile_device",
+      "profile",
+      "default"
+    ],
+    "value_schema": {
+      "type": "boolean"
+    },
+    "default_value": true,
+    "category": "playback",
+    "label": "Show Next Up",
+    "description": "Show the Next Up card near the end of an episode.",
+    "recommended_control": "switch"
+  },
+  {
     "key": "playback.next_up_prompt_seconds",
     "introduced_in": 1,
     "persistence": "remote",

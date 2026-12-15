@@ -512,10 +512,6 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     private bool _autoSkipRecap;
 
-    /// <summary>Show Next Up: seconds before the end of the file (0 = at end). Official silo-server #4502.</summary>
-    [ObservableProperty]
-    private int _nextUpPromptSeconds = NextUpPromptTiming.DefaultSeconds;
-
     [ObservableProperty]
     private bool _autoPlayNext = true;
 
@@ -744,7 +740,10 @@ public partial class SettingsViewModel : ObservableObject
 
     private async Task LoadContractPlaybackAsync(bool playbackOnly = false, CancellationToken ct = default)
     {
-        var context = _settingsApi.CaptureContext();
+        var owner = _settingsApi.CaptureSettingsContext();
+        var context = owner.Request;
+        var promptRead = ++_promptRead;
+        NextUpPrompt = null;
         NextUpPreferenceLoaded = false;
         try
         {
@@ -768,6 +767,9 @@ public partial class SettingsViewModel : ObservableObject
             }
             MeteredQualitySupported = capability.ApiVersion == 1 && capability.Revision >= 20 && capability.SupportsBatchedEffective;
             if (MeteredQualitySupported) keys = [.. keys, "playback.cellular_preferred_quality", "playback.cellular_max_bitrate_kbps"];
+            var supportsOff = NextUpPromptTiming.SupportsOff(capability);
+            if (supportsOff) keys = [.. keys, NextUpPromptTiming.EnabledKey];
+            await _settingsApi.PendingNextUpSave.WaitAsync(ct);
             var response = await _settingsApi.GetContractEffectiveSettingsAsync(context, keys, ct: ct);
             ct.ThrowIfCancellationRequested();
             if (!_settingsApi.IsCurrentContext(context)) return;
@@ -803,8 +805,8 @@ public partial class SettingsViewModel : ObservableObject
             }
             AutoSkipCredits = ReadBool(values, "playback.auto_skip_credits", AutoSkipCredits);
             AutoSkipRecap = ReadBool(values, "playback.auto_skip_recap", AutoSkipRecap);
-            NextUpPromptSeconds = values.TryGetValue(NextUpPromptTiming.SettingKey, out var promptEntry)
-                ? NextUpPromptTiming.Parse(promptEntry.Value) : NextUpPromptTiming.DefaultSeconds;
+            if (capability is { ApiVersion: 1, SupportsBatchedEffective: true, Revision: >= 1 })
+                ApplyNextUpPrompt(promptRead, owner, supportsOff, response);
             AutoPlayNext = ReadBool(values, "playback.auto_play_next", AutoPlayNext);
             _nextUpDeviceOverride = values.TryGetValue("ui.next_up_mode", out var nextUpEntry) && nextUpEntry.Source == "profile_device";
             NextUpMode = ReadString(values, "ui.next_up_mode",
@@ -1123,11 +1125,6 @@ public partial class SettingsViewModel : ObservableObject
     partial void OnAutoSkipRecapChanged(bool value)
     {
         if (!_suppressSave) _ = SaveContractProfileSettingAsync("playback.auto_skip_recap", value);
-    }
-
-    partial void OnNextUpPromptSecondsChanged(int value)
-    {
-        if (!_suppressSave) _ = SaveContractProfileSettingAsync(NextUpPromptTiming.SettingKey, value);
     }
 
     partial void OnAutoPlayNextChanged(bool value)

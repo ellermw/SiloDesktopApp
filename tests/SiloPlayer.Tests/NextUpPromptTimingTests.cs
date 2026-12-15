@@ -176,7 +176,9 @@ public sealed class NextUpPromptTimingTests
         Assert.Contains("x:Name=\"NextUpPromptComboBox\"", xaml);
         Assert.DoesNotContain("Start next at preview", xaml);
         var model = Read("src", "SiloPlayer", "ViewModels", "SettingsViewModel.cs");
-        Assert.Contains("SaveContractProfileSettingAsync(NextUpPromptTiming.SettingKey, value)", model);
+        Assert.Contains("if (supportsOff) keys = [.. keys, NextUpPromptTiming.EnabledKey]", model);
+        var nextUpModel = Read("src", "SiloPlayer", "ViewModels", "SettingsViewModel.NextUpPrompt.cs");
+        Assert.Contains("_settingsApi.SaveNextUpChoiceAsync(selected.Owner, selected.SupportsOff, choice, selected.Overrides)", nextUpModel);
         Assert.DoesNotContain("AutoPlayNextPreview", model);
         // Notify the player after device cleanup settles so the read sees the effective value.
         var save = model[model.IndexOf("private async Task<bool> SaveContractProfileSettingAsync", StringComparison.Ordinal)..];

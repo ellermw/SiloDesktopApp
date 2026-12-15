@@ -1,14 +1,15 @@
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
 
 namespace SiloPlayer.Views;
 
 /// <summary>
-/// Settings > Playback > Show Next Up (playback.next_up_prompt_seconds), the choices
-/// official offers: At end, 10 s, 30 s, 1 min and 2 min before the end of the file
-/// (silo-server 3b2b32168, #4502). A value another client stored off the list is
-/// named in the box instead of being added as a choice.
+/// Show Next Up combines the lead time and, from settings revision 33, Off.
+/// Playback and Your Devices use the same choices (official #4503).
 /// </summary>
 public sealed partial class SettingsPage
 {
@@ -21,43 +22,88 @@ public sealed partial class SettingsPage
             : AppStrings.Get(key, fallback: NextUpPromptTiming.EnglishLabel(seconds));
     }
 
-    /// <summary>Builds the choices on first use and renames them after a language change.</summary>
+    private static void PopulateNextUpChoices(ComboBox combo, bool offerOff, bool enabled, int seconds)
+    {
+        combo.Items.Clear();
+        if (offerOff) combo.Items.Add(new ComboBoxItem { Tag = NextUpPromptTiming.Off, Content = L("settings.off", "Off") });
+        foreach (var time in NextUpPromptTiming.Choices)
+            combo.Items.Add(new ComboBoxItem { Tag = time.ToString(System.Globalization.CultureInfo.InvariantCulture), Content = NextUpPromptChoiceLabel(time) });
+        var tag = enabled ? seconds.ToString(System.Globalization.CultureInfo.InvariantCulture) : NextUpPromptTiming.Off;
+        combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == tag);
+        combo.PlaceholderText = combo.SelectedItem is null ? NextUpPromptChoiceLabel(seconds) : "";
+    }
+
     private void BuildNextUpPromptChoices()
     {
         var previous = _refreshingInlineChoices;
         _refreshingInlineChoices = true;
         try
         {
-            if (NextUpPromptComboBox.Items.Count == 0)
-                foreach (var seconds in NextUpPromptTiming.Choices)
-                    NextUpPromptComboBox.Items.Add(new ComboBoxItem { Tag = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture) });
-            foreach (var item in NextUpPromptComboBox.Items.OfType<ComboBoxItem>())
-                item.Content = NextUpPromptChoiceLabel(int.Parse((string)item.Tag, System.Globalization.CultureInfo.InvariantCulture));
-            SyncNextUpPromptComboBox();
+            var current = ViewModel.NextUpPrompt;
+            NextUpPromptComboBox.IsEnabled = current != null;
+            if (current != null) PopulateNextUpChoices(NextUpPromptComboBox, current.SupportsOff, current.Enabled, current.Seconds);
         }
         finally { _refreshingInlineChoices = previous; }
     }
 
-    private void SyncNextUpPromptComboBox()
+    private async void NextUpPromptComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        var seconds = ViewModel.NextUpPromptSeconds;
-        var suppressed = _suppressEvents; _suppressEvents = true;
-        try
-        {
-            var match = NextUpPromptComboBox.Items.OfType<ComboBoxItem>()
-                .FirstOrDefault(item => (string)item.Tag == seconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            NextUpPromptComboBox.SelectedItem = match;
-            // Off the list: no choice is selected and the box names the stored value.
-            NextUpPromptComboBox.PlaceholderText = match is null ? NextUpPromptChoiceLabel(seconds) : "";
-        }
-        finally { _suppressEvents = suppressed; }
+        if (_refreshingInlineChoices || _suppressEvents || !NextUpPromptComboBox.IsEnabled || ViewModel.NextUpPrompt is null) return;
+        if (NextUpPromptComboBox.SelectedItem is ComboBoxItem { Tag: string tag })
+            await ViewModel.SaveNextUpPromptAsync(tag);
     }
 
-    private void NextUpPromptComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void AddDeviceNextUpRow(Border group, SettingsApi api, UserDevice device,
+        IReadOnlyDictionary<string, ContractEffectiveSettingEntry> values, DeviceSettingDefinition definition,
+        Func<Task> reload, Action<int> changeWrites)
     {
-        if (_refreshingInlineChoices || _suppressEvents) return;
-        if (NextUpPromptComboBox.SelectedItem is ComboBoxItem { Tag: string tag } &&
-            int.TryParse(tag, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds))
-            ViewModel.NextUpPromptSeconds = seconds;
+        var owner = api.CaptureSettingsContext();
+        var generation = _deviceDetailGeneration;
+        var time = values[NextUpPromptTiming.SettingKey];
+        var enabled = values.GetValueOrDefault(NextUpPromptTiming.EnabledKey);
+        var writable = enabled != null && enabled.Value.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False &&
+            DeviceSettingDisplay.CanWrite(enabled) && DeviceSettingDisplay.CanWrite(time);
+        var overrides = NextUpPromptTiming.Keys(true).Where(key => NextUpPromptTiming.OverridesDevice(values.GetValueOrDefault(key))).ToHashSet();
+        var title = L("settings.nextUp.title", "Show Next Up");
+        var row = SettingsRow(title, L("settingsManifest.playback.next_up_prompt_seconds.description", definition.Description), out var controls);
+        row.Tag = "device-value-row";
+        var copy = (StackPanel)row.Children[0];
+        var prompt = new ComboBox { MinWidth = 220, IsEnabled = writable };
+        AutomationProperties.SetName(prompt, title);
+        PopulateNextUpChoices(prompt, true, enabled?.Value.ValueKind != System.Text.Json.JsonValueKind.False, NextUpPromptTiming.Parse(time.Value));
+        var busy = false;
+        async Task ChooseAsync(string? choice)
+        {
+            bool Current() => generation == _deviceDetailGeneration && api.IsCurrentSettingsContext(owner);
+            if (busy || !writable || !Current()) return;
+            busy = true;
+            changeWrites(1);
+            SetSettingsEnabled(row, false);
+            try { await api.SaveNextUpChoiceAsync(owner, true, choice, overrides, device); }
+            catch (Exception ex) { if (Current()) Toast($"Could not save {title}: {ex.DisplayMessage()}", error: true); }
+            finally
+            {
+                changeWrites(-1);
+                if (Current() && group.Parent is StackPanel) await reload();
+                busy = false;
+            }
+        }
+        prompt.SelectionChanged += async (_, _) =>
+        {
+            if (prompt.SelectedItem is ComboBoxItem { Tag: string choice }) await ChooseAsync(choice);
+        };
+        controls.Children.Add(prompt);
+        var ownerLabel = !string.IsNullOrWhiteSpace(device.ProfileName) && device.ProfileId != owner.Request.ProfileId
+            ? $"{device.ProfileName}'s" : "your";
+        if (overrides.Count > 0)
+        {
+            copy.Children.Add(SecondaryText(L("web.settings.deviceSettingGroups.changedHere", "Changed here")));
+            var reset = new Button { Content = $"Use {ownerLabel} setting", FontSize = 12, IsEnabled = writable };
+            reset.Click += async (_, _) => await ChooseAsync(null);
+            copy.Children.Add(reset);
+        }
+        else if (DeviceSettingDisplay.InheritedSource(enabled?.Source == "profile" ? enabled : time, ownerLabel) is { } inherited)
+            copy.Children.Add(SecondaryText(inherited));
+        ((StackPanel)group.Child).Children.Add(row);
     }
 }

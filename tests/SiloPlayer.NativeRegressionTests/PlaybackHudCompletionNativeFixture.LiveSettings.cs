@@ -82,8 +82,9 @@ internal static partial class PlaybackHudCompletionNativeFixture
         Check(wire.LiveSettingsReads == reads + 1, "The realtime burst did not coalesce into one effective-settings read.");
         Program.Log("PASS: one effective-settings read handled the realtime burst.");
 
+        await settings.RefreshPlaybackSettingsSectionAsync(false, CancellationToken.None);
         settings.IntroSkipMode = "always";
-        settings.NextUpPromptSeconds = 60;
+        await settings.SaveNextUpPromptAsync("60");
         // Move the Settings property to the wire's false value before re-enabling it.
         settings.AutoPlayNext = false;
         await Until(() => wire.AutoPlayProfileWrites == 1, "The Settings autoplay setter did not save.");
