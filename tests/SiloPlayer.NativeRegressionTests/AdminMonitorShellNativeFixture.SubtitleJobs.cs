@@ -113,8 +113,10 @@ internal static partial class AdminMonitorShellNativeFixture
 
         try
         {
+            await Until(() => inner.Content is AdminInsightsPage { IsLoaded: true } && Field(inner.Content, "_subtitleJobs") != null);
             await store.RefreshSubtitleJobsAsync();
-            Check(OnPage<Border>("AdminSubtitleJobsPanel")?.Visibility == Visibility.Collapsed,
+            var mountedPanel = (Border)Field(Field(inner.Content, "_subtitleJobs")!, "_view")!;
+            Check(mountedPanel.Visibility == Visibility.Collapsed && AutomationProperties.GetAutomationId(mountedPanel) == "AdminSubtitleJobsPanel",
                 "older servers hide the collapsed panel");
             Check(!wire.Calls.Any(call => call.StartsWith("GET " + SubtitleJobsWire.Path + "?", StringComparison.Ordinal)) &&
                 wire.HistoryReads == 0, "older-server probe does not read the queue or history");
@@ -186,14 +188,17 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(wire.HistoryReads == historyReads && !Shows("Synthetic Series · S02E03"), "collapsed activity refresh skips history and hides rows");
 
             flyout.ShowAt(trigger);
+            await Until(() => flyout.IsOpen && Find<Border>(popover, "ServerActivitySubtitleJobs") is { IsLoaded: true } loaded &&
+                Text(loaded, "Third compact job"));
             var section = Find<Border>(popover, "ServerActivitySubtitleJobs");
             Check(section != null && Text(section, "Third compact job") && !Text(section, "Fourth job"),
                 "Server Activity shows only the first three jobs");
             if (section == null) throw new InvalidOperationException("The subtitle job popover section did not appear.");
             await CaptureAsync(section, "subtitle-jobs-popover.png");
+            section = Find<Border>(popover, "ServerActivitySubtitleJobs") ?? throw new InvalidOperationException("Lost the open subtitle job popover.");
             Invoke(Descendants(section).OfType<Button>().Single(button =>
                 AutomationProperties.GetName(button) == "View all AI subtitle jobs"));
-            await Until(() => Shows("Synthetic Series · S02E03"));
+            await Until(() => !flyout.IsOpen && Shows("Synthetic Series · S02E03"));
             Check(shell.CurrentRequest.Get("view") == "subtitle-jobs" && !flyout.IsOpen,
                 "the popover opens the expanded Insights section and closes");
 
