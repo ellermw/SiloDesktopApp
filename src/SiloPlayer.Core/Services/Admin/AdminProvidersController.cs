@@ -64,6 +64,19 @@ public sealed record AdminProvidersState
         string.Equals(SubtitleTestProvider, provider, StringComparison.Ordinal) ? SubtitleTest : null;
     public AdminMarkerProviderValidation? MarkerTestFor(string provider) =>
         string.Equals(MarkerTestProvider, provider, StringComparison.Ordinal) ? MarkerTest : null;
+
+    public (string Label, bool Connected) MarkerStatus(AdminMarkerProvider provider, bool? ready, bool expanded)
+    {
+        if (expanded) return ("Editing", false);
+        if (MarkerTestFor(provider.Provider) is { Valid: false }) return ("Error", false);
+        if (ready == false) return ("Needs setup", false);
+        // Lookup may be anonymous. Sharing needs a positively confirmed configuration.
+        if (provider.FetchEnabled) return ("Connected", true);
+        return provider.IsSubmitter && provider.ContributeEnabled
+            ? ("Sharing only", ready == true)
+            : ("Configured · off", false);
+    }
+
     public override string ToString() => nameof(AdminProvidersState);
 }
 

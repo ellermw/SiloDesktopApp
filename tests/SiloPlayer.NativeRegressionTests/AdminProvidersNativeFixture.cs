@@ -228,6 +228,16 @@ internal static class AdminProvidersNativeFixture
         await Scenario(window, "subtitle reload failure", new Server(), SubtitleReloadFailureAsync);
         await Scenario(window, "subtitle page reload failure", new Server(), SubtitlePageReloadFailureAsync);
         await Scenario(window, "subtitle dialog text", Server.Odd(), SubtitleDialogTextAsync);
+        await Scenario(window, "markers sharing only", new Server { MarkerFetchEnabled = false }, async env =>
+        {
+            var page = env.Page;
+            var open = Find<Button>(page, Marker + "Open_" + MarkerId);
+            var tile = (StackPanel)open.Parent;
+            Check(HasText(tile, "Sharing only") && open.Content?.ToString() == "Manage", "A configured submitter with lookup off still shares markers.");
+            await CaptureAsync(tile, "markers-sharing-only.png");
+            await Click(page, Marker + "Open_" + MarkerId);
+            Check(HasText(page, "Editing") && !HasText(page, "Sharing only"), "The editor takes precedence over the saved state.");
+        });
         await Scenario(window, "markers", new Server(), MarkersAsync);
         if (Failures.Count > 0) throw new InvalidOperationException("Providers fixture failures: " + string.Join("; ", Failures));
     }

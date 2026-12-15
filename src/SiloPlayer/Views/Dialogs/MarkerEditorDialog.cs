@@ -15,6 +15,8 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
 {
     private readonly Dictionary<string, (TextBox Start, TextBox End, Button Clear)> _fields = [];
     private JsonElement _original;
+    private long? _displayedFileId;
+    private bool _explicitTitleEdit;
     private readonly MediaMarkerApi _api;
     private readonly StackPanel _history = new() { Spacing = 0 };
     private readonly StackPanel _historySection = new() { Spacing = 8 };
@@ -37,6 +39,7 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
             {
                 if (_editTitleMarkers.Visibility != Visibility.Visible || !_selectedFileId.HasValue || Busy || !CanAct) return;
                 _selectedFileId = null;
+                _explicitTitleEdit = true;
                 if (_versionRow != null) _versionRow.Visibility = Visibility.Collapsed;
                 Body.Children.Insert(Body.Children.IndexOf(Status), Text(AppStrings.Get("desktop.markers.itemScope",
                     fallback: "You’re editing the title’s marker settings, not the selected version’s."), muted: true));
@@ -70,6 +73,7 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         var fileId = _selectedFileId;
         _editTitleMarkers.Visibility = Visibility.Collapsed;
         _original = default;
+        _displayedFileId = null;
         foreach (var field in _fields.Values) field.Start.Text = field.End.Text = "";
         _history.Children.Clear();
         if (AuthorizationPolicy.IsActingAdmin(Auth)) _ = LoadHistoryAsync(fileId, revision);
@@ -91,6 +95,12 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         }
         if (revision != LoadRevision) return;
         RequireAuthority();
+        _displayedFileId = MarkerEditPlan.DisplayedFileId(markers, fileId);
+        // Only an explicit user choice after a file endpoint 404 permits an old
+        // title-only server to return markers without a file identity.
+        if (_displayedFileId == null && !(_explicitTitleEdit && markers.ValueKind == JsonValueKind.Object &&
+                (!markers.TryGetProperty("file_id", out var id) || id.ToString() == "0")))
+            throw new InvalidOperationException(AppStrings.Get("web.markers.dialog.loadFailed", fallback: "Failed to load markers."));
         _original = markers;
         foreach (var (kind, field) in _fields)
         {
@@ -132,12 +142,12 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
     protected override async Task SubmitAsync()
     {
         RequireAuthority();
-        var fileId = _selectedFileId;
         var plan = MarkerEditPlan.Build(_original, _fields.ToDictionary(pair => pair.Key, pair => (pair.Value.Start.Text, pair.Value.End.Text)));
         if (plan.Count > 0)
         {
-            if (fileId is int file) await _api.SetFileMarkersAsync(Context, file, plan, Lifetime.Token);
-            else await _api.SetMarkersAsync(Context, ItemId, plan, Lifetime.Token);
+            if (_displayedFileId is long file) await _api.SetFileMarkersAsync(Context, file, plan, Lifetime.Token);
+            else if (_explicitTitleEdit) await _api.SetMarkersAsync(Context, ItemId, plan, Lifetime.Token);
+            else throw new InvalidOperationException(AppStrings.Get("web.markers.saveFailed", fallback: "Failed to save markers"));
             // An accepted write retires cached markers even if dialog authority was revoked.
             if (Client.IsCurrentContext(Context))
                 WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.ItemMetadataRefreshed, ItemId, context: Context));

@@ -271,7 +271,7 @@ internal static class MarkerVersionPickerNativeFixture
             var range = new { start_seconds = position, end_seconds = 120 };
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(history
                 ? (object)new { history = new[] { new { created_at = "2026-10-09T16:04:00Z", username = $"History {id}", segment = "intro", action = "set", before = (object?)null, after = range } } }
-                : new { file_id = id.ToString(), intro = range })) };
+                : new { file_id = id == 0 && !LegacyItemRoutesOnly ? "11" : id.ToString(), intro = range })) };
         }
     }
 }

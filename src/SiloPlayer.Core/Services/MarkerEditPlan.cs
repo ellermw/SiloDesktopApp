@@ -6,6 +6,18 @@ namespace SiloPlayer.Core.Services;
 /// <summary>Whole-second editing preserves untouched detector provenance and explicit marker removals.</summary>
 public static class MarkerEditPlan
 {
+    // The primary file can change between opening the title and pressing Save.
+    // Keep the response's full 64-bit ID, even when the title has no version picker.
+    public static long? DisplayedFileId(JsonElement markers, int? requestedFileId)
+    {
+        if (markers.ValueKind != JsonValueKind.Object || !markers.TryGetProperty("file_id", out var id) ||
+            id.ValueKind is not (JsonValueKind.String or JsonValueKind.Number) ||
+            !long.TryParse(id.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var file) ||
+            file <= 0 || (requestedFileId.HasValue && requestedFileId != file))
+            return null;
+        return file;
+    }
+
     public static readonly string[] Kinds = ["intro", "recap", "credits", "preview"];
     public static string Label(string kind) => kind switch { "intro" => "Intro", "recap" => "Recap", "credits" => "Credits / Outro", "preview" => "Preview", _ => throw new ArgumentException("Unknown marker kind.") };
     public static double? Edge(JsonElement marker, string edge)

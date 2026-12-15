@@ -384,6 +384,26 @@ public sealed class AdminProvidersTests
         Assert.False(next.Dirty);
     }
 
+    [Theory]
+    [InlineData(true, true, true, true, "Connected", true)]
+    [InlineData(true, false, false, null, "Connected", true)]
+    [InlineData(false, true, true, true, "Sharing only", true)]
+    [InlineData(false, true, true, null, "Sharing only", false)]
+    [InlineData(false, false, true, true, "Configured · off", false)]
+    [InlineData(false, true, false, true, "Configured · off", false)]
+    [InlineData(false, true, true, false, "Needs setup", false)]
+    [InlineData(true, true, true, false, "Needs setup", false)]
+    public void MarkerTileDistinguishesSharingFromLookup(bool fetch, bool submitter, bool share,
+        bool? ready, string label, bool connected)
+    {
+        var provider = new AdminMarkerProvider { Provider = "p", FetchEnabled = fetch, IsSubmitter = submitter, ContributeEnabled = share };
+        var state = new AdminProvidersState { MarkerTestProvider = "other", MarkerTest = new() { Valid = false } };
+        Assert.Equal((label, connected), state.MarkerStatus(provider, ready, false));
+        state = state with { MarkerTestProvider = "p" };
+        Assert.Equal(("Error", false), state.MarkerStatus(provider, ready, false));
+        Assert.Equal(("Editing", false), state.MarkerStatus(provider, ready, true));
+    }
+
     [Fact]
     public void ProviderTestResultsRemainScopedToTheTileThatRanThem()
     {
