@@ -716,9 +716,9 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await RequestsForYouStallNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "requests-for-you-stall")
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "for-you-refresh")
             {
-                await RequestsForYouStallNativeFixture.RunAsync(parent);
+                await RequestsForYouStallNativeFixture.RunAsync(parent, verifyRefresh: true);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "comic-svg-security")

@@ -18,6 +18,9 @@ public partial class RecommendationsViewModel : ObservableObject
     private bool _loadInProgress;
     private bool _reloadRequested;
     private bool _hasLoaded;
+    private bool _discoverPending;
+    private bool _supportsDiscover;
+    private DiscoverScope? _scope;
     private bool _active = true;
     private long _loadGeneration;
     private ApiRequestContext? _loadedContext;
@@ -67,14 +70,39 @@ public partial class RecommendationsViewModel : ObservableObject
     public void BeginVisit()
     {
         _active = true;
+        RetireChangedOwner();
         if (_loadInProgress) _reloadRequested = true;
     }
 
     public void Suspend()
     {
         _active = false;
+        // A cancelled refresh has no final response to confirm the displayed rows.
+        if (_discoverPending) ClearRows();
         ++_loadGeneration;
         _reloadRequested = false;
+    }
+
+    internal bool RetireChangedOwner()
+    {
+        if (_loadedContext is not { } context || _catalogApi.IsCurrentContext(context)) return false;
+        ++_loadGeneration;
+        _loadedContext = null;
+        _supportsDiscover = false;
+        ClearRows();
+        TasteProfile = null;
+        SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
+        if (_loadInProgress) _reloadRequested = _active;
+        return true;
+    }
+
+    private void ClearRows()
+    {
+        _scope = null;
+        _lastLoadedAt = DateTime.MinValue;
+        _hasLoaded = false;
+        SetLocalizedMessage(nameof(RefreshError), () => null, value => RefreshError = value);
+        Rows.Clear();
     }
 
     // Rows displayed on the page (web: rows from /recommendations/discover)
@@ -94,16 +122,26 @@ public partial class RecommendationsViewModel : ObservableObject
     [ObservableProperty]
     private string? _errorMessage;
 
-    [RelayCommand]
+    [ObservableProperty]
+    private string? _refreshError;
+
+    private bool CanRetry() => !_loadInProgress;
+
+    [RelayCommand(CanExecute = nameof(CanRetry))]
     private async Task LoadAsync()
     {
-        if (!_active || _loadInProgress) return;
+        if (!_active) return;
+        RetireChangedOwner();
+        if (_loadInProgress) return;
         var context = _catalogApi.CaptureContext();
         if (_loadedContext == context && Rows.Count > 0 && DateTime.UtcNow - _lastLoadedAt < CacheDuration) return;
-        if (_loadedContext != context) { Rows.Clear(); TasteProfile = null; _hasLoaded = false; _loadedContext = context; }
+        _loadedContext = context;
         var generation = ++_loadGeneration;
 
         _loadInProgress = true;
+        _discoverPending = true;
+        LoadCommand.NotifyCanExecuteChanged();
+        DiscoverScope? observed = null;
         var isInitialLoad = Rows.Count == 0;
         IsLoading = isInitialLoad;
         IsTasteProfileLoading = TasteProfile == null;
@@ -116,9 +154,12 @@ public partial class RecommendationsViewModel : ObservableObject
             // queries. Publish the small header card as soon as it is ready;
             // it must not wait behind the much larger discover response.
             var profileTask = LoadAndPublishTasteProfileAsync(context, generation);
-            var rows = await GetDiscoverRowsAsync();
+            var rows = await GetDiscoverRowsAsync(context, scope => observed = scope);
+            _discoverPending = false;
             if (!_catalogApi.IsCurrentContext(context) || generation != _loadGeneration) { await profileTask; return; }
             ReconcileRows(rows);
+            _scope = observed;
+            SetLocalizedMessage(nameof(RefreshError), () => null, value => RefreshError = value);
             _hasLoaded = true;
 
             SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
@@ -130,13 +171,25 @@ public partial class RecommendationsViewModel : ObservableObject
         catch (Exception ex)
         {
             if (!_catalogApi.IsCurrentContext(context) || generation != _loadGeneration) return;
-            System.Diagnostics.Debug.WriteLine($"Recommendations load failed: {ex}");
-            if (Rows.Count == 0)
-                SetLocalizedMessage(nameof(ErrorMessage), () => SiloPlayer.Core.Localization.AppStrings.Get("web.library.recommended.loadFailed", fallback: "Failed to load recommendations."), value => ErrorMessage = value);
+            _lastLoadedAt = DateTime.MinValue;
+            if (Rows.Any(row => row.Items.Count > 0) && observed?.Confirms(_scope, ex) == true)
+            {
+                SetLocalizedMessage(nameof(RefreshError), () => SiloPlayer.Core.Localization.AppStrings.Get(
+                    "web.library.recommended.refreshFailed", fallback: "Couldn't refresh recommendations."), value => RefreshError = value);
+            }
+            else
+            {
+                ClearRows();
+                SetLocalizedMessage(nameof(ErrorMessage), () => SiloPlayer.Core.Localization.AppStrings.Get(
+                    "web.library.recommended.loadFailed", fallback: "Failed to load recommendations."), value => ErrorMessage = value);
+            }
         }
         finally
         {
+            _discoverPending = false;
+            RetireChangedOwner();
             _loadInProgress = false;
+            LoadCommand.NotifyCanExecuteChanged();
             IsLoading = false;
             IsTasteProfileLoading = false;
             if (_reloadRequested) { _reloadRequested = false; if (_active) _ = LoadAsync(); }
@@ -197,11 +250,13 @@ public partial class RecommendationsViewModel : ObservableObject
         }
     }
 
-    private async Task<IReadOnlyList<RecommendationRowDisplay>> GetDiscoverRowsAsync()
+    private async Task<IReadOnlyList<RecommendationRowDisplay>> GetDiscoverRowsAsync(
+        ApiRequestContext context, Action<DiscoverScope?> observe)
     {
         try
         {
-            var response = await _recommendationsApi.GetDiscoverAsync();
+            var response = await _recommendationsApi.GetDiscoverAsync(context, observe);
+            if (_loadedContext == context) _supportsDiscover = true;
             using var timing = LibraryPerformanceTrace.Measure("for-you-project-response");
             var rows = new List<RecommendationRowDisplay>();
 
@@ -226,22 +281,18 @@ public partial class RecommendationsViewModel : ObservableObject
 
             return rows;
         }
-        catch (Exception discoverError)
+        catch (ApiException ex) when (!_supportsDiscover && ex.StatusCode is 404 or 405 or 501)
         {
-            try
-            {
-                return await GetLegacyForYouRowsAsync();
-            }
-            catch (Exception legacyError)
-            {
-                throw new AggregateException(discoverError, legacyError);
-            }
+            // Only older servers missing /discover use the title-by-title fallback.
+            observe(null);
+            return await GetLegacyForYouRowsAsync(context);
         }
     }
 
-    private async Task<IReadOnlyList<RecommendationRowDisplay>> GetLegacyForYouRowsAsync()
+    private async Task<IReadOnlyList<RecommendationRowDisplay>> GetLegacyForYouRowsAsync(ApiRequestContext context)
     {
-        var response = await _catalogApi.GetRecommendationsAsync();
+        var owner = _catalogApi.CaptureIdentityContext();
+        var response = await _recommendationsApi.GetForYouRowsAsync(context);
         var rows = new List<RecommendationRowDisplay>();
 
         foreach (var row in response.Rows)
@@ -258,7 +309,8 @@ public partial class RecommendationsViewModel : ObservableObject
             {
                 try
                 {
-                    var detail = await _catalogApi.GetItemDetailAsync(recItem.MediaItemId);
+                    if (!_catalogApi.IsCurrentContext(context)) return null;
+                    var detail = await _catalogApi.GetItemDetailAsync(owner, recItem.MediaItemId, default);
                     var dateMode = SiloPlayer.Core.Services.EpisodeLabels.UsesAirDate(detail.EpisodeLabels);
                     return new MediaItem
                     {
