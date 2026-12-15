@@ -313,6 +313,7 @@ internal static class Oct24TrackChoicesNativeFixture
         var originalLanguage = detail.EffectiveSubtitleLanguage;
         var originalMode = detail.EffectiveSubtitleMode;
         var originalSignature = detail.EffectiveSubtitleTrackSignature;
+        var originalDownloads = Get<List<SubtitleEntry>>(page, "_downloadedSubtitles");
         var invalidations = new List<string>();
         playback.SubtitlePreferenceChanged += invalidations.Add;
         var flyout = (Flyout)page.FindName("SubtitlesPopoverFlyout");
@@ -347,11 +348,21 @@ internal static class Oct24TrackChoicesNativeFixture
             Invoke(Choices()[0]);
             await Until(() => invalidations.Count == 2 && detail.EffectiveSubtitleTrackSignature == null);
             Require(invalidations.SequenceEqual(new[] { "series", "series" }), "Saving and resetting must retire the series prefetch.");
+            version.SubtitleTracks = [new() { Index = 0, Language = "en", Codec = "srt" }];
+            var downloaded = new List<SubtitleEntry> { new() { Id = 12, Language = "en", Format = "srt", ReleaseName = "Downloaded captions" } };
+            Set(page, "_downloadedSubtitles", downloaded);
+            detail.EffectiveSubtitleMode = "always";
+            detail.EffectiveSubtitleLanguage = "en";
+            detail.EffectiveSubtitleTrackSignature = new() { Source = "downloaded", Language = "en", Codec = "srt", Label = "Downloaded captions" };
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(Choices().Length == 4 && Checked(Choices()[3]) && Choices().Count(Checked) == 1,
+                "The saved download and same-language embedded subtitle were both selected.");
             Program.Log("PASS: one saved unnamed row, real second-row choice, empty language and label, and series invalidation after save and reset.");
         }
         finally
         {
             playback.SubtitlePreferenceChanged -= invalidations.Add;
+            Set(page, "_downloadedSubtitles", originalDownloads);
             surface.Child = null;
             parent.Children.Remove(surface);
             flyout.Content = content;

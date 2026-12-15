@@ -267,21 +267,29 @@ public static class SubtitleAutoSelect
         return match >= 0 ? match : mode == "auto" ? ForcedForAudio() : null;
     }
 
-    /// <summary>
-    /// Convenience: build <see cref="SubtitleCandidate"/> list from a version's
-    /// watch-detail subtitle tracks. Keep the original positions for older responses
-    /// that omit the index. libmpv may render embedded formats the server cannot deliver.
-    /// </summary>
+    /// <summary>Display ordering shared by the picker and its legacy section numbering.</summary>
+    public static IEnumerable<(VersionSubtitleTrack Track, int Index)> DisplayOrder(IEnumerable<VersionSubtitleTrack> tracks) =>
+        tracks.Select((track, index) => (Track: track, Index: index))
+            .OrderBy(row => MediaLanguageCatalog.Label(PreferenceLanguage(row.Track.Language)), StringComparer.CurrentCultureIgnoreCase)
+            .ThenByDescending(row => row.Track.Forced == true)
+            .ThenByDescending(row => row.Track.Default == true)
+            .ThenBy(row => row.Track.Title ?? row.Track.EmbeddedTitle ?? row.Track.Codec ?? "", StringComparer.CurrentCultureIgnoreCase);
+
     public static List<SubtitleCandidate> BuildCandidates(IEnumerable<VersionSubtitleTrack>? tracks, bool catalogPositions = false)
     {
         var result = new List<SubtitleCandidate>();
         if (tracks == null) return result;
-        var i = 0;
+        var catalog = tracks.ToArray();
+        // Older pickers numbered anonymous tracks in the displayed order
+        // within each section. Modern signatures use the catalog order.
+        var legacyNumbers = new int[catalog.Length];
         int embeddedNumber = 0, externalNumber = 0;
-        foreach (var t in tracks)
+        foreach (var row in DisplayOrder(catalog))
+            legacyNumbers[row.Index] = row.Track.External == true ? ++externalNumber : ++embeddedNumber;
+        for (var i = 0; i < catalog.Length; i++)
         {
+            var t = catalog[i];
             var external = t.External == true;
-            var sourceNumber = external ? ++externalNumber : ++embeddedNumber;
             if (!external || CanServerDeliverCodec(t.Codec))
                 result.Add(new SubtitleCandidate(
                     OriginalIndex: catalogPositions ? i : t.Index ?? i,
@@ -291,17 +299,16 @@ public static class SubtitleAutoSelect
                     Codec: t.Codec,
                     Label: CatalogLabel(t),
                     HearingImpaired: t.HearingImpaired == true,
-                    LegacyLabel: $"Subtitle {sourceNumber}"));
-            i++;
+                    LegacyLabel: $"Subtitle {legacyNumbers[i]}"));
         }
         return result;
     }
 
-    private static string PlaybackLabel(SubtitleTrackInfo track)
+    public static string PlaybackLabel(SubtitleTrackInfo track)
     {
         var label = track.NativeTitle ?? track.Label ?? "";
-        if (string.IsNullOrEmpty(PreferenceLanguage(track.Language)) &&
-            (Normalize(label) == "unknown" || (label == "Subtitle" && track.NativeTitle == null && track.TrackId != null)))
+        if (track.NativeTitle == null && string.IsNullOrEmpty(PreferenceLanguage(track.Language)) &&
+            (Normalize(label) == "unknown" || (label == "Subtitle" && track.TrackId != null)))
             return "";
         return label.Trim();
     }

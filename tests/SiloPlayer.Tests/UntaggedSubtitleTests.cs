@@ -39,7 +39,9 @@ public sealed class UntaggedSubtitleTests
         var candidates = SubtitleAutoSelect.BuildCandidates(tracks, catalogPositions: true);
         Assert.All(candidates, track => Assert.Equal("", track.Label));
         Assert.Equal(1, SubtitleAutoSelect.FindSignatureMatch(candidates, Anonymous()));
-        Assert.Equal(2, SubtitleAutoSelect.FindSignatureMatch(candidates, Anonymous("Subtitle 2")));
+        Assert.Equal(2, SubtitleAutoSelect.FindSignatureMatch(candidates, Anonymous("Subtitle 1")));
+        Assert.Equal(1, SubtitleAutoSelect.FindSignatureMatch(candidates, Anonymous("Subtitle 2")));
+        Assert.Equal("Unknown", SubtitleAutoSelect.PlaybackLabel(new() { NativeTitle = "Unknown", Label = "Unknown" }));
         Assert.Equal(2, SubtitleAutoSelect.FindSignatureMatch(candidates, Anonymous(), 2));
         Assert.Equal(1, SubtitleAutoSelect.FindSignatureMatch(candidates, Anonymous(), 0));
         Assert.Equal("Dubs", SubtitleAutoSelect.CatalogLabel(new() { Title = " ", EmbeddedTitle = " Dubs ", FileName = "x.srt" }));

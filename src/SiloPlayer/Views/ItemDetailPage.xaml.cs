@@ -5632,6 +5632,8 @@ public sealed partial class ItemDetailPage : Page
         var preferredSignature = _selectedSubtitleIndex is null && _selectedSubtitleSignature is null
             ? _watchDetail?.EffectiveSubtitleTrackSignature
             : null;
+        var downloadedSelection = string.Equals(preferredSignature?.Source, "downloaded", StringComparison.OrdinalIgnoreCase)
+            ? FindDownloadedSubtitle(preferredSignature!) : null;
         var autoItem = CreateTrackSelectionRow(
             SiloPlayer.Core.Localization.AppStrings.Get("web.detail.tracks.auto"),
             preferredSignature is null
@@ -5696,7 +5698,7 @@ public sealed partial class ItemDetailPage : Page
                         badges,
                         (_selectedSubtitleIndex == idx && SubtitleSignaturesEqual(_selectedSubtitleSignature, signature)) ||
                         (_selectedSubtitleIndex is null && _selectedSubtitleSignature is null &&
-                         preferredSignature != null && ReferenceEquals(sub, autoCandidate)));
+                         preferredSignature != null && downloadedSelection == null && ReferenceEquals(sub, autoCandidate)));
                     item.Click += async (_, _) =>
                     {
                         _prePlaySubtitleRollback ??= (_selectedSubtitleIndex, _selectedSubtitleSignature);
@@ -5711,15 +5713,7 @@ public sealed partial class ItemDetailPage : Page
                 }
             }
 
-            var indexedTracks = subs
-                .Select((track, index) => (Track: track, Index: index))
-                .OrderBy(row => MediaLanguageCatalog.Label(row.Track.Language),
-                    StringComparer.CurrentCultureIgnoreCase)
-                .ThenByDescending(row => row.Track.Forced == true)
-                .ThenByDescending(row => row.Track.Default == true)
-                .ThenBy(
-                    row => row.Track.Title ?? row.Track.EmbeddedTitle ?? row.Track.Codec ?? "",
-                    StringComparer.CurrentCultureIgnoreCase);
+            var indexedTracks = SubtitleAutoSelect.DisplayOrder(subs);
             AddTrackGroup(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.embedded"), indexedTracks.Where(row => row.Track.External != true));
             AddTrackGroup(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.external"), indexedTracks.Where(row => row.Track.External == true));
 
@@ -5761,7 +5755,7 @@ public sealed partial class ItemDetailPage : Page
                         badges,
                         SubtitleSignaturesEqual(_selectedSubtitleSignature, signature) ||
                         (_selectedSubtitleIndex is null && _selectedSubtitleSignature is null &&
-                         SubtitleSignaturesEqual(preferredSignature, signature)));
+                         ReferenceEquals(downloadedSelection, downloadedSubtitle)));
                     item.Click += async (_, _) =>
                     {
                         _prePlaySubtitleRollback ??= (_selectedSubtitleIndex, _selectedSubtitleSignature);

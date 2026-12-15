@@ -797,6 +797,19 @@ internal static partial class SubtitleIdentityNativeFixture
                 ? embedded.Any(t => t.Id == 1 && t.ContainerTrackId == "2") && embedded.Any(t => t.Id == 2 && t.ContainerTrackId == "3")
                 : embedded.Any(t => t.Id == 1 && t.StreamIndex == 1) && embedded.Any(t => t.Id == 2 && t.StreamIndex == 2)),
                 "Loaded Matroska subtitle identities do not match the attested demuxer namespace.");
+            if (!regionalOnly && !unresolvedOnly && presentation == null)
+            {
+                var old = new SubtitleTrackInfo { Index = 11, TrackId = "old-anonymous", Source = "embedded", Codec = "srt", Label = "Subtitle" };
+                var current = new SubtitleTrackInfo { Index = 16, TrackId = "new-anonymous", Source = "embedded", Codec = "srt", Label = "Subtitle" };
+                session.SubtitleUrls.Add(current);
+                try
+                {
+                    Require(ReferenceEquals(Call(service, "ResolveReloadSubtitleChoice", old, (int?)41), current),
+                        "A synthetic title prevented an anonymous pick from following a file change.");
+                    Program.Log("PASS: a pending untagged choice follows the new file without reusing its old index.");
+                }
+                finally { session.SubtitleUrls.Remove(current); }
+            }
             if (presentationOnly)
             {
                 using var video = presentation is "presentation-flyout" or "presentation-ai-menu" ? new MpvVideoWindow() : null;
