@@ -37,6 +37,21 @@ public sealed class RealtimeReadOwnershipTests
         Assert.Same(episode, f.Vm.Episodes[0]);
     }
 
+    [Fact]
+    public async Task ExplicitZeroRepaintsAnUnstartedSeasonWithRemainingEpisodesOnlyOnce()
+    {
+        using var f = new Fixture(); f.Seed();
+        var season = f.Vm.Seasons[0];
+        season.UserData!.UnplayedCount = f.Wire.UnplayedCount = 8;
+        Assert.Null(season.UserData.ReportedWatchedCount);
+        var changes = 0;
+        f.Vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(f.Vm.Seasons)) changes++; };
+        await f.Vm.RefreshMediaStateAsync(f.Change(EpisodeA));
+        await f.Vm.RefreshMediaStateAsync(f.Change(EpisodeA));
+        Assert.Equal(0, season.UserData.ReportedWatchedCount);
+        Assert.Equal(1, changes);
+    }
+
     [Theory]
     [InlineData("series", true)]
     [InlineData("series", false)]
@@ -1962,7 +1977,7 @@ public sealed class RealtimeReadOwnershipTests
 
     private sealed class Backend : HttpMessageHandler
     {
-        internal int Count, DetailReads, SeasonReads, EpisodeReads, WatchReads, CollectionReads;
+        internal int Count, UnplayedCount, DetailReads, SeasonReads, EpisodeReads, WatchReads, CollectionReads;
         internal double Position = 31;
         internal double DetailPosition;
         internal string DetailType = "series";
@@ -2058,7 +2073,7 @@ public sealed class RealtimeReadOwnershipTests
                 else if (path.EndsWith("/seasons"))
                 {
                     SeasonReads++; hold = HoldSeasons;
-                    body = new { items = new[] { new { content_id = "series:review-S01", season_number = 1, episode_count = 8, user_data = new { watched_count = Count } } } };
+                    body = new { items = new[] { new { content_id = "series:review-S01", season_number = 1, episode_count = 8, user_data = new { watched_count = Count, unplayed_count = UnplayedCount } } } };
                 }
                 else
                 {

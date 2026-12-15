@@ -29,7 +29,8 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
     // Space kept under bottom-right badges for a host's own corner controls.
     private double _bottomRightClearance;
 
-    internal static CardBadgeHosts Create(Grid parent, CardOverlayGeometry geometry, double progressClearance = 0, double bottomRightClearance = 0)
+    internal static CardBadgeHosts Create(Grid parent, CardOverlayGeometry geometry, double progressClearance = 0,
+        double bottomRightClearance = 0, double topLeftMaxWidth = double.PositiveInfinity)
     {
         KeepLeftToRight(parent);
         StackPanel Host(HorizontalAlignment horizontal, VerticalAlignment vertical)
@@ -39,7 +40,9 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             parent.Children.Add(stack);
             return stack;
         }
-        return new(Host(HorizontalAlignment.Left, VerticalAlignment.Top), Host(HorizontalAlignment.Right, VerticalAlignment.Top),
+        var topLeftHost = Host(HorizontalAlignment.Left, VerticalAlignment.Top);
+        if (double.IsFinite(topLeftMaxWidth)) topLeftHost.MaxWidth = topLeftMaxWidth;
+        return new(topLeftHost, Host(HorizontalAlignment.Right, VerticalAlignment.Top),
             Host(HorizontalAlignment.Left, VerticalAlignment.Bottom), Host(HorizontalAlignment.Right, VerticalAlignment.Bottom),
             Host(HorizontalAlignment.Left, VerticalAlignment.Center), Host(HorizontalAlignment.Right, VerticalAlignment.Center))
             { _bottomRightClearance = bottomRightClearance };

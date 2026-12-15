@@ -199,7 +199,8 @@ internal static class CardOverlayRevisionNativeFixture
             Set(detail, "_seasonCardWidth", 185d);
             var season = new Season { ContentId = "new-season", SeasonNumber = 1, EpisodeCount = 12,
                 UserData = new() { WatchedCount = 0, UnplayedCount = 12 } };
-            var card = (Button)typeof(ItemDetailPage).GetMethod("CreateSeasonCard", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(detail, [season])!;
+            var createCard = typeof(ItemDetailPage).GetMethod("CreateSeasonCard", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var card = (Button)createCard.Invoke(detail, [season])!;
             cards.Children.Add(card);
             await Task.Delay(90); host.UpdateLayout();
             var art = (Grid)((StackPanel)card.Content).Children[0];
@@ -226,10 +227,44 @@ internal static class CardOverlayRevisionNativeFixture
             toggle.IsOn = false;
             await WaitAsync(() => wire.Writes == 2 && toggle.IsEnabled);
             Check(toggle.IsOn && !string.IsNullOrEmpty(page.ViewModel.ErrorMessage), "a rejected count write rolls the switch back and reports the error");
+            wire.FailSave = false;
+            foreach (var value in new[] { false, true })
+            {
+                var expectedWrites = wire.Writes + 1;
+                wire.FailEffective = true;
+                toggle.IsOn = value;
+                await WaitAsync(() => wire.Writes == expectedWrites && toggle.IsEnabled &&
+                    Texts(row).Any(s => s.Contains("Couldn't load")) && (Status(poster).Visibility == Visibility.Visible) == value);
+                Check(wire.Value == value && toggle.IsOn == value && service.UnstartedCounts == value && service.CountsReadFailed,
+                    "an accepted profile write survives failed verification when set to " + value);
+                wire.FailEffective = false;
+                await service.RefreshUnstartedCountsAsync();
+                await WaitAsync(() => !Texts(row).Any(s => s.Contains("Couldn't load")));
+            }
+
+            cards.Children.Remove(card);
+            Set(service, "_enabled", true);
+            var prefs = OverlayRegistry.DefaultPrefs;
+            prefs["availability"] = new(true, OverlayPosition.TopLeft);
+            Set(service, "_document", new CardOverlayPrefs(2, "plate", [], prefs) { Style = new() { Size = 2 } });
+            season.Availability = new() { Have = 1234, Total = 1235 };
+            season.EpisodeCount = season.UserData!.UnplayedCount = 1234;
+            var largeCard = (Button)createCard.Invoke(detail, [season])!;
+            cards.Children.Add(largeCard);
+            await Task.Delay(90); host.UpdateLayout();
+            var artwork = (Grid)((StackPanel)largeCard.Content).Children[0];
+            var badge = artwork.Children.OfType<StackPanel>().Single(p =>
+                p.HorizontalAlignment == HorizontalAlignment.Left && p.VerticalAlignment == VerticalAlignment.Top);
+            var status = artwork.Children.OfType<CardWatchStatusIndicator>().Single();
+            var left = badge.TransformToVisual(artwork).TransformBounds(new Rect(0, 0, badge.ActualWidth, badge.ActualHeight));
+            var right = status.TransformToVisual(artwork).TransformBounds(new Rect(0, 0, status.ActualWidth, status.ActualHeight));
+            Check(badge.Children.Count > 0 && left.Width > 0 && right.Width > 0 && left.Right < right.Left &&
+                badge.MaxWidth + status.ReservedWidth + 2 * status.Margin.Right < artwork.Width,
+                "maximum-size season availability stays clear of a four-digit unstarted count");
             client.SetProfile("different-profile");
             toggle.IsOn = false;
             await Task.Delay(60);
-            Check(wire.Writes == 2 && service.UnstartedCounts is null, "a retired settings row cannot change a different profile");
+            Check(wire.Writes == 4 && service.UnstartedCounts is null, "a retired settings row cannot change a different profile");
         }
         finally
         {
@@ -249,7 +284,7 @@ internal static class CardOverlayRevisionNativeFixture
     {
         public bool? Value;
         public int Writes;
-        public bool WroteProfile, FailSave;
+        public bool WroteProfile, FailSave, FailEffective;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             const string key = "ui.card_unstarted_episode_counts";
@@ -259,7 +294,10 @@ internal static class CardOverlayRevisionNativeFixture
                 body = new { api_version = 1, manifest_revision = 34, supports_batched_effective = true };
             else if (uri.AbsolutePath.EndsWith("/overlay-config")) body = new { enabled = false };
             else if (uri.AbsolutePath.EndsWith("/values/effective"))
+            {
+                if (FailEffective) return new(System.Net.HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
                 body = new { items = new[] { new { key, value = Value } } };
+            }
             else if (request.Method == HttpMethod.Put && uri.AbsolutePath.EndsWith("/values/" + key))
             {
                 Writes++;

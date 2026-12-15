@@ -2152,7 +2152,7 @@ _webhookPlexAuthCts?.Cancel();
             SetSettingsEnabled(general, false);
         }
         // The watch-status corner is available even when the server or profile turns badges off.
-        if (_cardOverlayService.SupportsUnstartedCounts)
+        if (_cardOverlayService.SupportsUnstartedCounts || _cardOverlayService.CountsReadFailed)
             body.Children.Insert(afterBadges, BuildUnstartedCountsRow(api));
         CardOverlaysGeneralHost.Children.Add(general);
     }
@@ -2208,13 +2208,11 @@ _webhookPlexAuthCts?.Cancel();
         {
             if (binding || !row.IsLoaded || !Current() || _savingUnstartedCounts == owner ||
                 _cardOverlayService.UnstartedCounts is not bool known || known == toggle.IsOn) return;
-            var context = api.CaptureContext();
             _savingUnstartedCounts = owner;
             toggle.IsEnabled = false;
             try
             {
-                await api.SetContractSettingValueAsync(context, CardOverlayService.UnstartedCountsKey, "profile", toggle.IsOn);
-                if (_cardOverlayService.IsCurrentImageOwner(owner)) await _cardOverlayService.RefreshUnstartedCountsAsync();
+                await _cardOverlayService.SaveUnstartedCountsAsync(owner, toggle.IsOn);
             }
             catch (Exception ex)
             {

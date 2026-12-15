@@ -7860,37 +7860,41 @@ public sealed partial class ItemDetailPage : Page
             posterHost.Children.Add(barTrack);
         }
 
-        AddSeasonAvailabilityBadge(posterHost, season, cardWidth, progressVisible, overlays);
+        var geometry = CardOverlayGeometry.ForPoster(cardWidth, overlays.Preset);
+        var indicator = CreateSeasonWatchStatus(season, geometry, overlays.UnstartedCounts == true);
+        AddSeasonAvailabilityBadge(posterHost, season, geometry, progressVisible, overlays, indicator);
         // Keep the check or remaining count above the availability band's full-width scrim.
-        AddSeasonWatchStatus(posterHost, season, CardOverlayGeometry.ForPoster(cardWidth, overlays.Preset), overlays.UnstartedCounts == true);
+        if (indicator != null) posterHost.Children.Add(indicator);
     }
 
-    private static void AddSeasonWatchStatus(Grid posterHost, Season season, CardOverlayGeometry geometry, bool showUnstarted)
+    private static CardWatchStatusIndicator? CreateSeasonWatchStatus(Season season, CardOverlayGeometry geometry, bool showUnstarted)
     {
-        if (season.UserData is not { } rollup) return;
+        if (season.UserData is not { } rollup) return null;
         var state = new UserState { Played = rollup.Played, WatchedCount = rollup.ReportedWatchedCount, UnplayedCount = rollup.UnplayedCount };
-        if (CardWatchStatus.AccessibleName(state, showUnstarted) is null) return;
+        if (CardWatchStatus.AccessibleName(state, showUnstarted) is null) return null;
         var indicator = new CardWatchStatusIndicator();
         indicator.Update(state, geometry, borderInset: 0, showUnstarted: showUnstarted);
-        posterHost.Children.Add(indicator);
+        return indicator;
     }
 
     /// <summary>
     /// The availability ribbon of a season card: episodes in the library out of known episodes,
     /// from the season list's own field (no extra read). Corners lift clear of the progress bar.
     /// </summary>
-    private void AddSeasonAvailabilityBadge(Grid posterHost, Season season, double cardWidth, bool progressVisible,
-        global::SiloPlayer.Services.CardOverlayService overlays)
+    private void AddSeasonAvailabilityBadge(Grid posterHost, Season season, CardOverlayGeometry geometry, bool progressVisible,
+        global::SiloPlayer.Services.CardOverlayService overlays, CardWatchStatusIndicator? indicator)
     {
         if (!overlays.IsLoaded)
         {
             _ = RebuildSeasonCardsAfterOverlaysLoadAsync(overlays);
             return;
         }
-        var geometry = CardOverlayGeometry.ForPoster(cardWidth, overlays.Preset);
         var badges = CardBadgeHosts.ForData(global::SiloPlayer.Services.OverlayData.FromSeason(season), overlays, geometry.Scale);
         if (badges.Count == 0) return;
-        CardBadgeHosts.Create(posterHost, geometry, CardOverlayGeometry.ProgressClearance(progressVisible)).Show(badges);
+        var maximum = indicator == null ? double.PositiveInfinity
+            : Math.Max(0, posterHost.Width - 2 * geometry.EdgeInset - indicator.ReservedWidth - geometry.StackGap);
+        CardBadgeHosts.Create(posterHost, geometry, CardOverlayGeometry.ProgressClearance(progressVisible),
+            topLeftMaxWidth: maximum).Show(badges);
     }
 
     private async Task RebuildSeasonCardsAfterOverlaysLoadAsync(global::SiloPlayer.Services.CardOverlayService overlays)

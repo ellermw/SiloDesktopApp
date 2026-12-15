@@ -27,6 +27,51 @@ public sealed class CardOverlayRevisionTests
     }
 
     [Fact]
+    public async Task FailedManifestRetriesWithoutProbingUnsupportedKeysOrLosingSameOwnerCounts()
+    {
+        const string key = "ui.card_unstarted_episode_counts";
+        using var wire = new OverlayWire(34, "{}") { FailCapabilities = true, EffectiveSettings = [new { key, value = true }] };
+        var service = await wire.LoadAsync();
+        Assert.True(service.CountsReadFailed);
+        Assert.False(service.SupportsUnstartedCounts);
+        Assert.DoesNotContain(key, wire.EffectiveQuery);
+
+        wire.FailCapabilities = false;
+        await service.RefreshUnstartedCountsAsync();
+        Assert.True(service.SupportsUnstartedCounts);
+        Assert.True(service.UnstartedCounts);
+        Assert.False(service.CountsReadFailed);
+
+        wire.FailCapabilities = true;
+        await service.RefreshPreferencesAsync();
+        Assert.True(service.CountsReadFailed);
+        Assert.True(service.UnstartedCounts);
+        Assert.DoesNotContain(key, wire.EffectiveQuery);
+
+        wire.FailCapabilities = false;
+        wire.Revision = 33;
+        await service.RefreshUnstartedCountsAsync();
+        Assert.False(service.CountsReadFailed);
+        Assert.False(service.SupportsUnstartedCounts);
+        Assert.Null(service.UnstartedCounts);
+        Assert.DoesNotContain(key, wire.EffectiveQuery);
+    }
+
+    [Fact]
+    public async Task OverlaySaveRecoversCountSupportAfterFailedDiscovery()
+    {
+        const string key = "ui.card_unstarted_episode_counts";
+        using var wire = new OverlayWire(34, "{}") { FailCapabilities = true, EffectiveSettings = [new { key, value = true }] };
+        var service = await wire.LoadAsync();
+        wire.FailCapabilities = false;
+        await service.SaveAsync(service.GetDocument());
+        Assert.True(service.SupportsUnstartedCounts);
+        Assert.True(service.UnstartedCounts);
+        Assert.False(service.CountsReadFailed);
+        Assert.Equal("?keys=" + key, wire.EffectiveQuery);
+    }
+
+    [Fact]
     public async Task UnstartedCountsRequireExplicitZeroAndSurviveOnlySameProfileReadFailures()
     {
         const string key = "ui.card_unstarted_episode_counts";
