@@ -195,7 +195,7 @@ public partial class PlayerService
             }, onFailure: () =>
             {
                 if (promptRead != 0 && Current())
-                    ResolveNextUpRead(promptRead, IsShufflePlayback ? NextUpPromptTiming.DefaultSeconds : null);
+                    _ = RefreshNextUpPromptSecondsAsync(_authorityLifetimeCts.Token, reset: true, replacing: promptRead);
             });
     }
 

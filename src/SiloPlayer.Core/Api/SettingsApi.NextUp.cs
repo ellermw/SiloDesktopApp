@@ -19,12 +19,19 @@ public partial class SettingsApi
             (!reset && !off && (!int.TryParse(choice, System.Globalization.NumberStyles.None,
                 System.Globalization.CultureInfo.InvariantCulture, out seconds) || !NextUpPromptTiming.Choices.Contains(seconds))))
             throw new ArgumentOutOfRangeException(nameof(choice));
-        void RequireOwner()
+        var identity = CaptureSettingsIdentityContext();
+        if (!IsCurrentSettingsContext(owner)) throw new OperationCanceledException("The active profile or device changed.", ct);
+        ApiRequestContext CurrentRequest()
         {
             ct.ThrowIfCancellationRequested();
-            if (!IsCurrentSettingsContext(owner)) throw new OperationCanceledException("The active profile or device changed.", ct);
+            // Reconnect catch-up advances request generations between writes.
+            // Only the original account, profile and device may continue.
+            var current = CaptureSettingsContext(identity);
+            if (current == null || current.Value.Request.AccessGeneration != owner.Request.AccessGeneration)
+                throw new OperationCanceledException("The active profile, device or permissions changed.", ct);
+            return current.Value.Request;
         }
-        RequireOwner();
+        ct.ThrowIfCancellationRequested();
         var saving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         if (Interlocked.CompareExchange(ref _savingNextUp, saving, null) != null)
             throw new InvalidOperationException("A Show Next Up choice is already saving.");
@@ -38,18 +45,16 @@ public partial class SettingsApi
                 if (off && key == NextUpPromptTiming.SettingKey) continue;
                 if (!reset)
                 {
-                    RequireOwner();
                     object value = key == NextUpPromptTiming.EnabledKey ? !off : seconds;
-                    await SetContractSettingValueAsync(owner.Request, key, device is null ? "profile" : "profile_device",
+                    await SetContractSettingValueAsync(CurrentRequest(), key, device is null ? "profile" : "profile_device",
                         value, device?.DeviceId, device?.ProfileId, ct);
                     changed = true;
                 }
                 if ((reset || device is null) && deviceOverrides.Contains(key))
                 {
-                    RequireOwner();
                     try
                     {
-                        await DeleteContractSettingValueAsync(owner.Request, key, "profile_device",
+                        await DeleteContractSettingValueAsync(CurrentRequest(), key, "profile_device",
                             device?.DeviceId ?? owner.DeviceId, device?.ProfileId, ct);
                         changed = true;
                     }
@@ -61,7 +66,7 @@ public partial class SettingsApi
         {
             Volatile.Write(ref _savingNextUp, null);
             saving.TrySetResult();
-            if (changed && IsCurrentSettingsContext(owner) && (device is null || device.IsCurrentDevice &&
+            if (changed && IsCurrentSettingsIdentityContext(identity) && (device is null || device.IsCurrentDevice &&
                 (string.IsNullOrEmpty(device.ProfileId) || device.ProfileId == owner.Request.ProfileId)))
                 NotifyLocalizedSettingChanged(NextUpPromptTiming.SettingKey);
         }

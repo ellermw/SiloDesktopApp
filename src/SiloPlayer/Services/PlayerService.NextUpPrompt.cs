@@ -15,16 +15,54 @@ public partial class PlayerService
     private long _nextUpPromptRevision;
     private CancellationTokenSource? _nextUpPromptRead;
     private long _liveNextUpRead;
+    private long _nextUpReadPlay;
+    private long _nextUpReadFile;
     private long _episodeSeek;
     private sealed record EpisodeEnd(long Play, long Load, long Seek, string Trigger);
     private EpisodeEnd? _pendingEpisodeEnd;
+    private EpisodeEnd? _interruptedEpisodeEnd;
     internal bool NextUpAllowed => IsShufflePlayback || Volatile.Read(ref _nextUpPromptSeconds) >= 0;
     internal bool NextUpOff => !IsShufflePlayback && Volatile.Read(ref _nextUpPromptSeconds) == NextUpDisabled;
 
-    private void RetireEpisodeEnd()
+    private void RetireEpisodeEnd(bool seeking = false)
     {
-        Interlocked.Increment(ref _episodeSeek);
-        Interlocked.Exchange(ref _pendingEpisodeEnd, null);
+        lock (_nextUpPromptGate)
+        {
+            var seek = ++_episodeSeek;
+            var pending = _pendingEpisodeEnd ?? _interruptedEpisodeEnd;
+            _pendingEpisodeEnd = null;
+            // A remux seek may be refused while the old stream stays at EOF.
+            // Carry that boundary only until this seek succeeds or is replaced.
+            _interruptedEpisodeEnd = seeking && pending != null ? pending with { Seek = seek } : null;
+        }
+    }
+
+    private void RestoreRefusedEpisodeEnd()
+    {
+        EpisodeEnd? end;
+        lock (_nextUpPromptGate)
+        {
+            end = _interruptedEpisodeEnd;
+            _interruptedEpisodeEnd = null;
+        }
+        if (end != null) HandleSeriesEnd(end);
+    }
+
+    private void ResumeInterruptedNextUpRead()
+    {
+        if (_closing || _switchingContent || State == PlayerState.Idle || IsWatchTogetherPlayback ||
+            !IsCurrentPlaybackSeriesEpisode() || _playbackManager?.CurrentSession == null) return;
+        long revision;
+        lock (_nextUpPromptGate)
+        {
+            if (_nextUpPromptSeconds != NextUpPromptUnloaded || _nextUpReadFile != Volatile.Read(ref _fileLoadGeneration) ||
+                _nextUpReadPlay == Volatile.Read(ref _playRequestGeneration)) return;
+            // A reserved start was abandoned before replacing the file.
+            if (_pendingEpisodeEnd is { } held && held.Load == _nextUpReadFile)
+                _pendingEpisodeEnd = held with { Play = Volatile.Read(ref _playRequestGeneration) };
+            revision = _nextUpPromptRevision;
+        }
+        _ = RefreshNextUpPromptSecondsAsync(_authorityLifetimeCts.Token, reset: true, replacing: revision);
     }
 
     private bool Current(EpisodeEnd end) => !_closing && !_switchingContent && State != PlayerState.Idle &&
@@ -37,13 +75,22 @@ public partial class PlayerService
     private void HandleSeriesEnd(EpisodeEnd end)
     {
         if (!Current(end)) return;
+        long? restart = null;
         lock (_nextUpPromptGate)
         {
+            if (!Current(end)) return;
             if (_nextUpPromptSeconds == NextUpPromptUnloaded)
             {
                 _pendingEpisodeEnd = end;
-                return;
+                if (_nextUpReadPlay == end.Play && _nextUpReadFile == end.Load &&
+                    (_liveNextUpRead != 0 || _nextUpPromptRead != null)) return;
+                restart = _nextUpPromptRevision;
             }
+        }
+        if (restart != null)
+        {
+            _ = RefreshNextUpPromptSecondsAsync(_authorityLifetimeCts.Token, reset: true, replacing: restart);
+            return;
         }
         if (NextUpAllowed) { ShowEndedNextUp(end.Trigger); return; }
         void CloseIfCurrent()
@@ -96,6 +143,8 @@ public partial class PlayerService
             {
                 _nextUpPromptRead?.Cancel();
                 _liveNextUpRead = ++_nextUpPromptRevision;
+                _nextUpReadPlay = Volatile.Read(ref _playRequestGeneration);
+                _nextUpReadFile = Volatile.Read(ref _fileLoadGeneration);
                 Volatile.Write(ref _nextUpPromptSeconds, NextUpPromptUnloaded);
             }
             return _liveNextUpRead;
@@ -128,7 +177,7 @@ public partial class PlayerService
     /// Read the effective choice for the playback owner. A failed read must not
     /// start another episode, even if the last successful read allowed it.
     /// </summary>
-    private async Task RefreshNextUpPromptSecondsAsync(CancellationToken ct, bool reset)
+    private async Task RefreshNextUpPromptSecondsAsync(CancellationToken ct, bool reset, long? replacing = null)
     {
         var authority = _activeAuthority;
         var playback = Volatile.Read(ref _playRequestGeneration);
@@ -138,6 +187,9 @@ public partial class PlayerService
         long revision;
         lock (_nextUpPromptGate)
         {
+            if (replacing.HasValue && replacing != _nextUpPromptRevision) return;
+            _nextUpReadPlay = playback;
+            _nextUpReadFile = file;
             _nextUpPromptRead?.Cancel();
             read = CancellationTokenSource.CreateLinkedTokenSource(ct,
                 _authorityLifetimeCts.Token, _playbackCts?.Token ?? CancellationToken.None);

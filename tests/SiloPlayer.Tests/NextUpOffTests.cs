@@ -52,6 +52,29 @@ public sealed class NextUpOffTests
         Assert.Equal([$"PUT {Seconds} 60"], wire.Calls);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATransportCatchUpBetweenWritesKeepsTheOwnersChoiceButAnAccessChangeStopsIt(bool catchUp)
+    {
+        var wire = new Wire { Hold = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var owner = wire.Api.CaptureSettingsContext();
+        var pending = wire.Api.SaveNextUpChoiceAsync(owner, true, "60", new HashSet<string>());
+        await wire.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(wire.Client.TryInvalidateAccessContext(owner.Request, out _, transportCatchUp: catchUp));
+        wire.Hold.TrySetResult();
+        if (catchUp)
+        {
+            await pending;
+            Assert.Equal([$"PUT {Seconds} 60", $"PUT {Enabled} true"], wire.Calls);
+        }
+        else
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            Assert.Equal([$"PUT {Seconds} 60"], wire.Calls);
+        }
+    }
+
     [Fact]
     public async Task DeviceResetClearsTimeBeforeEnablingAndAHalfSavedChoiceCannotCrossProfiles()
     {

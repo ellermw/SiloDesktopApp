@@ -75,7 +75,8 @@ public partial class PlayerService
                 value = NextUpOff ? "false" : "unknown";
             mpv.SendScriptMessage("osc-set-auto-play-next", value,
                 Volatile.Read(ref _playRequestGeneration).ToString(CultureInfo.InvariantCulture),
-                Volatile.Read(ref _fileLoadGeneration).ToString(CultureInfo.InvariantCulture));
+                Volatile.Read(ref _fileLoadGeneration).ToString(CultureInfo.InvariantCulture),
+                !NextUpAllowed && IsCurrentPlaybackSeriesEpisode() && !IsWatchTogetherPlayback ? "false" : "true");
         }
     }
 

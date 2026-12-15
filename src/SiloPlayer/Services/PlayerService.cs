@@ -910,7 +910,6 @@ public partial class PlayerService : IDisposable
             _closing)
             return;
 
-        RetireEpisodeEnd();
         var duration = CurrentMediaDuration;
         var mediaPosition = Math.Max(0, duration > 0
             ? Math.Min(positionSeconds, duration)
@@ -937,6 +936,7 @@ public partial class PlayerService : IDisposable
         var canSeekLocally = plan.TransportKind == PlaybackTransportKind.DirectProgressive ||
             (plan.IsHls && _canSeekAnywhere && !targetPrecedesTransportWindow);
 
+        RetireEpisodeEnd(seeking: !canSeekLocally);
         if (canSeekLocally)
         {
             if (fast)
@@ -975,6 +975,7 @@ public partial class PlayerService : IDisposable
         var gateEntered = false;
         var loadStarted = false;
         var reconcileSubtitles = false;
+        var refusedSeek = false;
         PlaybackManager? manager = null;
         PlaybackStartResponse? survivingSession = null;
         MpvPlayer? reloadingPlayer = null;
@@ -1065,6 +1066,7 @@ public partial class PlayerService : IDisposable
                 }
                 else
                 {
+                    refusedSeek = true;
                     // A refused replan leaves the current transport and its
                     // pause state intact. Retrying the seek must not report
                     // that healthy plan as a playback failure.
@@ -1094,7 +1096,7 @@ public partial class PlayerService : IDisposable
                     _recoveryPauseIntentOverride = _idleRemuxResume.DesiredPaused;
                     _ = RecoverInterruptedStreamAsync(mediaPosition, "idle-remux-resume");
                 }
-                else reconcileSubtitles = !loadStarted;
+                else refusedSeek = reconcileSubtitles = !loadStarted;
             }
         }
         finally
@@ -1108,6 +1110,9 @@ public partial class PlayerService : IDisposable
             if (ReferenceEquals(Interlocked.CompareExchange(ref _seekRestartCts, null, ownerCts), ownerCts))
                 ownerCts.Dispose();
         }
+        if (refusedSeek && !ct.IsCancellationRequested && generation == Volatile.Read(ref _seekRestartGeneration) &&
+            manager != null && ReferenceEquals(manager, _playbackManager) && ReferenceEquals(survivingSession, manager.CurrentSession))
+            RestoreRefusedEpisodeEnd();
         // Burn-in reconciliation can re-enter the restart gate and drain the
         // seek owner. Release both before consuming a choice with no load.
         if (reconcileSubtitles && !ct.IsCancellationRequested &&
@@ -2764,7 +2769,10 @@ public partial class PlayerService : IDisposable
                     try
                     {
                         if (ReferenceEquals(reservation, Volatile.Read(ref _viewerPlayReservation)))
+                        {
                             CompleteRetiredPlayHandoff();
+                            ResumeInterruptedNextUpRead();
+                        }
                     }
                     finally { _authoritySwitchGate.Release(); }
                 }

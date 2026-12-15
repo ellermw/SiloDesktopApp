@@ -439,6 +439,19 @@ internal static partial class PlaybackHudCompletionNativeFixture
         wire.NextUpSeconds = 0;
         Changed();
         await Until(() => Lead() == 0, "At end did not re-enable Next Up.");
+        wire.NextUpFailures = 1;
+        wire.NextUpSeconds = 10;
+        Call(service, "RefreshNextUpAfterReconnect");
+        await Until(() => wire.NextUpFailures == 0 && Lead() == 10, "A transient reconnect error lost Next Up.");
+        wire.LegacyNextUp = true;
+        Call(service, "RefreshNextUpAfterReconnect");
+        await Until(() => Lead() == 30, "An older server without the effective endpoint lost its default on reconnect.");
+        wire.LegacyNextUp = false;
+        wire.NextUpSeconds = 0;
+        Call(service, "RefreshNextUpAfterReconnect");
+        await Until(() => Lead() == 0, "The returning modern server did not restore At end.");
+        Program.Log("PASS: reconnect retries a transient failure and respects the older server default.");
+        if (service.IsPostRollActive) Call(service, "ReturnFromPostRollPreview");
         wire.NextUpReadRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
         wire.NextUpEnabled = false;
         Changed();
@@ -447,6 +460,22 @@ internal static partial class PlaybackHudCompletionNativeFixture
         mpv.Seek(29.8);
         await Until(() => Field(service, "_pendingEpisodeEnd") != null, "True EOF did not wait for the pending choice.");
         Check(overlay.Visibility == Visibility.Collapsed && Field(window, "_playingNextTimer") == null, "A pending read started a countdown.");
+        service.SeekTo(5);
+        mpv.Play();
+        wire.NextUpReadRelease.TrySetResult();
+        await Until(() => Lead() == -2 && mpv.Position < 15, "Seeking back did not retire the pending end.");
+        Check(service.State != PlayerState.Idle && !service.IsPostRollActive, "A stale Off closed a resumed episode.");
+        Program.Log("PASS: a successful seek back retires the held EOF before Off resolves.");
+        wire.NextUpReadEntered = false;
+        wire.NextUpReadRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Changed();
+        await Until(() => Lead() == -1 && wire.NextUpReadEntered, "The second read did not hold.");
+        mpv.Seek(29.8);
+        await Until(() => Field(service, "_pendingEpisodeEnd") != null, "The second true EOF did not wait for Off.");
+        Call(service, "RetireEpisodeEnd", true);
+        Check(Field(service, "_pendingEpisodeEnd") == null, "A pending seek left EOF active.");
+        Call(service, "RestoreRefusedEpisodeEnd");
+        Check(Field(service, "_pendingEpisodeEnd") != null, "A refused seek lost the original EOF.");
         wire.NextUpReadRelease.TrySetResult();
         await Until(() => service.State == PlayerState.Idle, "Resolving Off at EOF did not close the player.");
         Check(wire.Starts == starts && Field(window, "_playingNextTimer") == null, "Off at EOF started another episode.");
@@ -461,7 +490,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
         internal bool LiveSettings, AutoSkipCredits, ShowMarkerSource;
         internal string IntroMode = "ask";
         internal int NextUpSeconds, CreditsWrites, LiveSettingsReads;
-        internal bool NextUpFixture, NextUpEnabled, NextUpReadEntered;
+        internal bool NextUpFixture, NextUpEnabled, NextUpReadEntered, LegacyNextUp;
+        internal int NextUpFailures;
         internal TaskCompletionSource? NextUpReadRelease;
         internal int VideoSkipForward = 30, SubtitleOffsetMs;
         internal double PlaybackSpeed = 1;
@@ -503,7 +533,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 if(HoldStill) { StillEntered.TrySetResult(); await StillRelease.Task; }
                 return new(HttpStatusCode.OK){Content=new ByteArrayContent(StillPng)};
             }
-            if(path=="/api/v2/settings/contract/capabilities") return Json(new {api_version=1,manifest_revision=NextUpFixture ? 33 : LiveSettings ? 24 : 17,supports_batched_effective=true,supports_idempotent_writes=LiveSettings || NextUpFixture});
+            if(path=="/api/v2/settings/contract/capabilities") return Json(new {api_version=1,manifest_revision=NextUpFixture ? (LegacyNextUp ? 32 : 33) : LiveSettings ? 24 : 17,supports_batched_effective=true,supports_idempotent_writes=LiveSettings || NextUpFixture});
             if (LiveSettings && path == "/api/v2/profiles")
                 return Json(new { items = new[] { new { id = "fixture", auto_skip_credits = AutoSkipCredits } } });
             if (LiveSettings && path == "/api/v2/settings/values/playback.auto_skip_credits")
@@ -544,8 +574,15 @@ internal static partial class PlaybackHudCompletionNativeFixture
             }
             if(path=="/api/v2/settings/values/effective")
             {
+                if (LegacyNextUp && request.RequestUri.Query.Contains("playback.next_up_prompt_seconds"))
+                    return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
                 if (NextUpFixture && request.RequestUri.Query.Contains("playback.next_up_enabled"))
                 {
+                    if (NextUpFailures > 0)
+                    {
+                        Interlocked.Decrement(ref NextUpFailures);
+                        return new(HttpStatusCode.BadGateway) { Content = new StringContent("{}") };
+                    }
                     if (NextUpReadRelease is { } wait)
                     {
                         NextUpReadEntered = true;

@@ -80,6 +80,31 @@ public class PlaybackSettingsRefreshTests
         Assert.Equal(1, accepted);
     }
 
+    [Theory]
+    [InlineData("current", 1)]
+    [InlineData("cancelled", 0)]
+    [InlineData("replaced", 0)]
+    [InlineData("retired", 0)]
+    public async Task OnlyCurrentFailedRequestsLaunchFallbackReads(string mode, int expected)
+    {
+        var refresh = new PlaybackSettingsRefresh();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource<ContractEffectiveSettingsResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var current = true;
+        var failures = 0;
+        var first = refresh.RequestAsync(null, Owner, default, () => current,
+            _ => { entered.TrySetResult(); return held.Task; }, Publish, _ => Assert.Fail("Failure was published."),
+            () => Interlocked.Increment(ref failures));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        if (mode == "cancelled") refresh.Cancel();
+        if (mode == "retired") current = false;
+        if (mode == "replaced") await refresh.RequestAsync(null, Owner, default, () => true,
+            _ => Task.FromResult(new ContractEffectiveSettingsResponse()), Publish, _ => { });
+        held.TrySetException(new HttpRequestException("Transient read failure."));
+        await first;
+        Assert.Equal(expected, failures);
+    }
+
     [Fact]
     public async Task ARejectedKeyDoesNotPreventOtherSettingsFromApplying()
     {
