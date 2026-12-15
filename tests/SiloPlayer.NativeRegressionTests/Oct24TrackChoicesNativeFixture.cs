@@ -92,6 +92,7 @@ internal static class Oct24TrackChoicesNativeFixture
             await playback.SaveSubtitlePrefsAsync("series", new() { SubtitleMode = "always", SubtitleTrackIndex = 1, ShowForcedSubtitles = true });
             await (Task)Call(page, "PersistPrePlaySubtitlePreferenceAsync", signature, 1, "always")!;
             Require(wire.EffectiveForced, "A subtitle pick removed a deliberate forced-subtitle override.");
+            await VerifyUntaggedChoiceAsync(parent, page, version, detail, playback, wire);
             Set(page, "_selectedSubtitleIndex", (int?)1);
             Set(page, "_selectedSubtitleSignature", signature);
             Call(page, "BuildSubtitlesPopoverFlyout", version, true);
@@ -302,6 +303,63 @@ internal static class Oct24TrackChoicesNativeFixture
         finally
         {
             ((Flyout)page.FindName("AudioTracksFlyout")).Hide(); parent.Children.Remove(page); slot.SetValue(null, previous);
+        }
+    }
+
+    private static async Task VerifyUntaggedChoiceAsync(StackPanel parent, ItemDetailPage page, FileVersion version,
+        WatchDetailResponse detail, PlaybackApi playback, Wire wire)
+    {
+        var originalTracks = version.SubtitleTracks;
+        var originalLanguage = detail.EffectiveSubtitleLanguage;
+        var originalMode = detail.EffectiveSubtitleMode;
+        var originalSignature = detail.EffectiveSubtitleTrackSignature;
+        var invalidations = new List<string>();
+        playback.SubtitlePreferenceChanged += invalidations.Add;
+        var flyout = (Flyout)page.FindName("SubtitlesPopoverFlyout");
+        var content = (UIElement)flyout.Content;
+        var surface = new Border { Height = 440, Width = 460, Padding = new Thickness(8),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PopoverBrush"] };
+        var rows = (StackPanel)page.FindName("SubtitlesPopoverContent");
+        Button[] Choices() => rows.Children.OfType<Button>().Take(4).ToArray();
+        bool Checked(Button row) => row.Content is Grid grid && grid.Children.OfType<FontIcon>().Any();
+        try
+        {
+            version.SubtitleTracks = [new() { Index = 16, Codec = "srt", Language = "unknown" },
+                new() { Index = 27, Codec = "srt", Language = "unknown" }];
+            detail.EffectiveSubtitleLanguage = "";
+            detail.EffectiveSubtitleTrackSignature = new() { Source = "embedded", Language = "", Codec = "srt", Label = "" };
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            flyout.Content = null;
+            surface.Child = content;
+            parent.Children.Insert(0, surface);
+            await Until(() => Choices().Length == 4 && Choices()[3].IsLoaded);
+            Require(Choices().Count(Checked) == 1 && Checked(Choices()[2]), "An anonymous preference must restore only one catalog row.");
+            Invoke(Choices()[3]);
+            await Until(() => invalidations.Count == 1 && Get<int?>(page, "_selectedSubtitleIndex") == 1 && Checked(Choices()[3]));
+            var request = wire.Subtitles.Last();
+            var signature = request.GetProperty("track_signature");
+            Require(request.GetProperty("subtitle_track_index").GetInt32() == 27 &&
+                request.GetProperty("subtitle_language").GetString() == "" &&
+                signature.GetProperty("language").GetString() == "" && signature.GetProperty("label").GetString() == "" &&
+                Choices().Count(Checked) == 1, "The second untagged subtitle lost its identity or wrote a display label.");
+            await Task.Delay(160);
+            await MediaParityNativeFixture.CaptureAsync(surface, "subtitle-untagged-460.png");
+            Invoke(Choices()[0]);
+            await Until(() => invalidations.Count == 2 && detail.EffectiveSubtitleTrackSignature == null);
+            Require(invalidations.SequenceEqual(new[] { "series", "series" }), "Saving and resetting must retire the series prefetch.");
+            Program.Log("PASS: one saved unnamed row, real second-row choice, empty language and label, and series invalidation after save and reset.");
+        }
+        finally
+        {
+            playback.SubtitlePreferenceChanged -= invalidations.Add;
+            surface.Child = null;
+            parent.Children.Remove(surface);
+            flyout.Content = content;
+            version.SubtitleTracks = originalTracks;
+            detail.EffectiveSubtitleLanguage = originalLanguage;
+            detail.EffectiveSubtitleMode = originalMode;
+            detail.EffectiveSubtitleTrackSignature = originalSignature;
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
         }
     }
 

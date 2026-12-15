@@ -5696,7 +5696,7 @@ public sealed partial class ItemDetailPage : Page
                         badges,
                         (_selectedSubtitleIndex == idx && SubtitleSignaturesEqual(_selectedSubtitleSignature, signature)) ||
                         (_selectedSubtitleIndex is null && _selectedSubtitleSignature is null &&
-                         SubtitleSignaturesEqual(preferredSignature, signature)));
+                         preferredSignature != null && ReferenceEquals(sub, autoCandidate)));
                     item.Click += async (_, _) =>
                     {
                         _prePlaySubtitleRollback ??= (_selectedSubtitleIndex, _selectedSubtitleSignature);
@@ -5961,7 +5961,9 @@ public sealed partial class ItemDetailPage : Page
                 audioLang = _selectedVersion.EffectiveAudioLanguage;
         }
 
-        var candidates = SubtitleAutoSelect.BuildCandidates(subs);
+        // A track index can occur in both embedded and external sections.
+        // Resolve against catalog positions, independent of display order.
+        var candidates = SubtitleAutoSelect.BuildCandidates(subs, catalogPositions: true);
         var idx = SubtitleAutoSelect.Resolve(new SubtitleAutoSelect.Options(
             Mode: SubtitleAutoSelect.NormalizeSubtitleMode(mode),
             Tracks: candidates,
@@ -5972,19 +5974,14 @@ public sealed partial class ItemDetailPage : Page
             ShowForcedSubtitles: showForced ?? true,
             PreferredTrackSignature: _watchDetail.EffectiveSubtitleTrackSignature));
 
-        if (idx == null) return null;
-        // Resolve back to a VersionSubtitleTrack. OriginalIndex was set to track.Index ?? fallback.
-        var track = subs.FirstOrDefault(s => (s.Index ?? -1) == idx.Value);
-        if (track != null) return track;
-        // Fallback: position-based lookup if tracks lack Index.
-        return idx.Value >= 0 && idx.Value < subs.Count ? subs[idx.Value] : null;
+        return idx is >= 0 && idx.Value < subs.Count ? subs[idx.Value] : null;
     }
 
     /// <summary>Current WebUI pill label: "English · SRT", "Japanese (Forced) · ASS", etc.</summary>
     private static string FormatSubtitleTrackSummary(VersionSubtitleTrack sub)
     {
-        var name = !string.IsNullOrWhiteSpace(sub.Language)
-            ? MediaLanguageCatalog.Label(sub.Language)
+        var name = SubtitleAutoSelect.PreferenceLanguage(sub.Language) is { Length: > 0 } language
+            ? MediaLanguageCatalog.Label(language)
             : !string.IsNullOrWhiteSpace(sub.Title)
                 ? sub.Title!
                 : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.subtitles.unknown");
@@ -6098,7 +6095,8 @@ public sealed partial class ItemDetailPage : Page
     private static bool SubtitleSignaturesEqual(SubtitleTrackSignature? left, SubtitleTrackSignature? right)
         => left is not null && right is not null &&
            string.Equals(left.Source, right.Source, StringComparison.OrdinalIgnoreCase) &&
-           string.Equals(MediaLanguageCatalog.Normalize(left.Language), MediaLanguageCatalog.Normalize(right.Language), StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(MediaLanguageCatalog.Normalize(SubtitleAutoSelect.PreferenceLanguage(left.Language)),
+               MediaLanguageCatalog.Normalize(SubtitleAutoSelect.PreferenceLanguage(right.Language)), StringComparison.OrdinalIgnoreCase) &&
            string.Equals(SubtitleFormatLabel(left.Codec), SubtitleFormatLabel(right.Codec), StringComparison.OrdinalIgnoreCase) &&
            string.Equals(left.Label?.Trim(), right.Label?.Trim(), StringComparison.OrdinalIgnoreCase) &&
            left.Forced == right.Forced &&
@@ -6265,15 +6263,9 @@ public sealed partial class ItemDetailPage : Page
         => new()
         {
             Source = sub.External == true ? "external" : "embedded",
-            Language = sub.Language,
+            Language = SubtitleAutoSelect.PreferenceLanguage(sub.Language),
             Codec = sub.Codec,
-            Label = !string.IsNullOrWhiteSpace(sub.Title)
-                ? sub.Title
-                : !string.IsNullOrWhiteSpace(sub.EmbeddedTitle)
-                    ? sub.EmbeddedTitle
-                    : !string.IsNullOrWhiteSpace(sub.FileName)
-                        ? sub.FileName
-                        : sub.Language,
+            Label = SubtitleAutoSelect.CatalogLabel(sub),
             Forced = sub.Forced == true,
             HearingImpaired = sub.HearingImpaired == true,
         };

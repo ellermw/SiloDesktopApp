@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Api;
 
@@ -105,7 +106,7 @@ public partial class PlaybackApi(SiloApiClient client)
         // anonymous-type properties (established gotcha in this codebase).
         var body = new Dictionary<string, object?>
         {
-            ["subtitle_language"] = request.SubtitleLanguage ?? "",
+            ["subtitle_language"] = SubtitleAutoSelect.PreferenceLanguage(request.SubtitleLanguage),
             ["subtitle_track_index"] = request.SubtitleTrackIndex,
             ["subtitle_mode"] = request.SubtitleMode,
         };
@@ -116,9 +117,9 @@ public partial class PlaybackApi(SiloApiClient client)
             body["track_signature"] = new Dictionary<string, object?>
             {
                 ["source"] = request.TrackSignature.Source,
-                ["language"] = request.TrackSignature.Language,
+                ["language"] = SubtitleAutoSelect.PreferenceLanguage(request.TrackSignature.Language),
                 ["codec"] = request.TrackSignature.Codec,
-                ["label"] = request.TrackSignature.Label,
+                ["label"] = request.TrackSignature.Label ?? "",
                 ["forced"] = request.TrackSignature.Forced,
                 ["hearing_impaired"] = request.TrackSignature.HearingImpaired,
             };

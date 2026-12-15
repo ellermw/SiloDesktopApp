@@ -30,10 +30,19 @@ public static class SubtitleAutoSelect
 
     private static string Normalize(string? value) => (value ?? "").Trim().ToLowerInvariant();
 
+    // The picker calls an untagged subtitle "unknown". It is neither a
+    // language tag nor a wildcard for a track that has a real language.
+    public static string PreferenceLanguage(string? language) =>
+        Normalize(language) == "unknown" ? "" : language?.Trim() ?? "";
+
+    public static string CatalogLabel(VersionSubtitleTrack track) =>
+        new[] { track.Title, track.EmbeddedTitle, track.FileName, PreferenceLanguage(track.Language) }
+            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim() ?? "";
+
     private static string? NormalizeConcreteLanguage(string? value)
     {
         var n = Normalize(value);
-        if (string.IsNullOrEmpty(n) || n is OriginalLanguageSentinel or "x-silo-original" or "und") return null;
+        if (string.IsNullOrEmpty(n) || n is OriginalLanguageSentinel or "x-silo-original" or "und" or "unknown") return null;
         return n;
     }
 
@@ -65,7 +74,8 @@ public static class SubtitleAutoSelect
         string? Codec = null,
         string? Label = null,
         bool HearingImpaired = false,
-        bool BurnIn = false);
+        bool BurnIn = false,
+        string? LegacyLabel = null);
 
     private static bool IsBitmapCodec(string? codec)
         => Normalize(codec) is "pgs" or "pgssub" or "hdmv_pgs_subtitle" or "sup" or "dvb_teletext"
@@ -89,15 +99,82 @@ public static class SubtitleAutoSelect
             + SourcePriority.GetValueOrDefault(Normalize(track.Source));
     }
 
-    private static bool MatchesSignature(SubtitleCandidate track, SubtitleTrackSignature? signature)
+    private static bool MatchesSignature(SubtitleCandidate track, SubtitleTrackSignature signature, bool portable)
     {
-        if (signature == null) return false;
-        return Normalize(track.Source) == Normalize(signature.Source) &&
-            Normalize(track.Language) == Normalize(signature.Language) &&
-            Normalize(track.Codec) == Normalize(signature.Codec) &&
-            (Normalize(signature.Label) == "" || Normalize(track.Label) == Normalize(signature.Label)) &&
+        var label = Normalize(signature.Label);
+        return ((portable && string.IsNullOrWhiteSpace(signature.Source)) || Normalize(track.Source) == Normalize(signature.Source)) &&
+            Normalize(PreferenceLanguage(track.Language)) == Normalize(PreferenceLanguage(signature.Language)) &&
+            ((portable && string.IsNullOrWhiteSpace(signature.Codec)) || Normalize(track.Codec) == Normalize(signature.Codec)) &&
+            (label == "" || Normalize(track.Label) == label ||
+                (string.IsNullOrWhiteSpace(track.Label) && Normalize(track.LegacyLabel) == label)) &&
             track.Forced == signature.Forced &&
             track.HearingImpaired == signature.HearingImpaired;
+    }
+
+    public static int? FindSignatureMatch(IEnumerable<SubtitleCandidate> tracks, SubtitleTrackSignature signature,
+        int? currentTrackIndex = null, bool portable = false)
+    {
+        // Only an already compatible row gets the index tie-breaker. In
+        // particular, an empty language must never match a named language.
+        int? first = null, unnamed = null;
+        foreach (var track in tracks)
+        {
+            if (!MatchesSignature(track, signature, portable)) continue;
+            if (track.OriginalIndex == currentTrackIndex) return track.OriginalIndex;
+            first ??= track.OriginalIndex;
+            if (string.IsNullOrWhiteSpace(track.Label)) unnamed ??= track.OriginalIndex;
+        }
+        return unnamed ?? first;
+    }
+
+    /// <summary>Translate a catalog position into a compatible row of this playback inventory.</summary>
+    public static SubtitleTrackInfo? ResolveExplicit(FileVersion version, PlaybackStartResponse session,
+        int? catalogPosition, SubtitleTrackSignature signature)
+    {
+        var inventory = session.SubtitleUrls;
+        var candidates = BuildCandidates(inventory);
+        int? current = null;
+        if (catalogPosition is >= 0 && version.FileId == session.MediaFileId &&
+            version.SubtitleTracks?.ElementAtOrDefault(catalogPosition.Value) is { } picked)
+        {
+            var source = picked.External == true ? "external" : "embedded";
+            var group = inventory.Where(t => Normalize(t.Source) == source).ToArray();
+            var byStream = picked.External != true && picked.Index is int stream
+                ? group.Where(t => t.StreamIndex == stream).Take(2).ToArray() : [];
+            if (byStream.Length > 0)
+            {
+                if (byStream.Length != 1 || byStream[0].Unplayable) return null;
+                current = byStream[0].Index;
+            }
+            else
+            {
+                // The server combines sources. Preserve a position only within
+                // a matching source inventory and never across a version switch.
+                var catalog = version.SubtitleTracks.Where(t => (t.External == true) == (picked.External == true)).ToArray();
+                if (group.Length == catalog.Length)
+                {
+                    var ordinal = version.SubtitleTracks.Take(catalogPosition.Value)
+                        .Count(t => (t.External == true) == (picked.External == true));
+                    if (group[ordinal].Unplayable) return null;
+                    current = group[ordinal].Index;
+                }
+            }
+        }
+        var index = FindSignatureMatch(candidates, signature, current, portable: true);
+        if (index == null && Normalize(signature.Source) == "downloaded")
+        {
+            // Older inventories identify downloaded sidecars as external.
+            index = FindSignatureMatch(candidates.Where(t => Normalize(t.Source) == "external")
+                .Select(t => t with { Source = "downloaded" }), signature, portable: true);
+        }
+        return index == null ? null : inventory.FirstOrDefault(t => !t.Unplayable && t.Index == index);
+    }
+
+    public static int? GrantedIndex(PlaybackStartResponse session)
+    {
+        if (string.IsNullOrWhiteSpace(session.SelectedSubtitleTrackId)) return session.SelectedSubtitleTrackIndex;
+        var matches = session.SubtitleUrls.Where(t => t.TrackId == session.SelectedSubtitleTrackId).Take(2).ToArray();
+        return matches.Length == 1 && !matches[0].Unplayable ? matches[0].Index : null;
     }
 
     private static int SignatureFallbackScore(SubtitleCandidate track, SubtitleTrackSignature? signature)
@@ -136,7 +213,8 @@ public static class SubtitleAutoSelect
         string? AudioLanguage,
         string? ProfileLanguage,
         bool ShowForcedSubtitles,
-        SubtitleTrackSignature? PreferredTrackSignature = null);
+        SubtitleTrackSignature? PreferredTrackSignature = null,
+        int? CurrentTrackIndex = null);
 
     private static int FindPreferredSubtitleIndexWithSignature(
         IReadOnlyList<SubtitleCandidate> tracks,
@@ -176,8 +254,8 @@ public static class SubtitleAutoSelect
         if (mode == "off") return ForcedForAudio();
 
         if (options.PreferredTrackSignature is { } signature &&
-            options.Tracks.FirstOrDefault(track => MatchesSignature(track, signature)) is { } exact)
-            return exact.OriginalIndex;
+            FindSignatureMatch(options.Tracks, signature, options.CurrentTrackIndex) is int exact)
+            return exact;
 
         if (options.PreferredLanguage == "") return null;
         if (mode == "auto" && (preferredSubtitleLang == null ||
@@ -194,26 +272,38 @@ public static class SubtitleAutoSelect
     /// watch-detail subtitle tracks. Keep the original positions for older responses
     /// that omit the index. libmpv may render embedded formats the server cannot deliver.
     /// </summary>
-    public static List<SubtitleCandidate> BuildCandidates(IEnumerable<VersionSubtitleTrack>? tracks)
+    public static List<SubtitleCandidate> BuildCandidates(IEnumerable<VersionSubtitleTrack>? tracks, bool catalogPositions = false)
     {
         var result = new List<SubtitleCandidate>();
         if (tracks == null) return result;
         var i = 0;
+        int embeddedNumber = 0, externalNumber = 0;
         foreach (var t in tracks)
         {
             var external = t.External == true;
+            var sourceNumber = external ? ++externalNumber : ++embeddedNumber;
             if (!external || CanServerDeliverCodec(t.Codec))
                 result.Add(new SubtitleCandidate(
-                    OriginalIndex: t.Index ?? i,
+                    OriginalIndex: catalogPositions ? i : t.Index ?? i,
                     Language: t.Language,
                     Source: external ? "external" : "embedded",
                     Forced: t.Forced == true,
                     Codec: t.Codec,
-                    Label: t.Title ?? t.EmbeddedTitle,
-                    HearingImpaired: t.HearingImpaired == true));
+                    Label: CatalogLabel(t),
+                    HearingImpaired: t.HearingImpaired == true,
+                    LegacyLabel: $"Subtitle {sourceNumber}"));
             i++;
         }
         return result;
+    }
+
+    private static string PlaybackLabel(SubtitleTrackInfo track)
+    {
+        var label = track.NativeTitle ?? track.Label ?? "";
+        if (string.IsNullOrEmpty(PreferenceLanguage(track.Language)) &&
+            (Normalize(label) == "unknown" || (label == "Subtitle" && track.NativeTitle == null && track.TrackId != null)))
+            return "";
+        return label.Trim();
     }
 
     public static List<SubtitleCandidate> BuildCandidates(IEnumerable<SubtitleTrackInfo>? tracks)
@@ -226,7 +316,8 @@ public static class SubtitleAutoSelect
             Source: t.Source,
             Forced: t.Forced,
             Codec: t.Codec,
-            Label: t.Label,
+            Label: PlaybackLabel(t),
+            LegacyLabel: $"Subtitle {t.Index + 1}",
             HearingImpaired: t.HearingImpaired,
             BurnIn: string.Equals(t.Delivery, "burn_in_only", StringComparison.OrdinalIgnoreCase))).ToList();
     }

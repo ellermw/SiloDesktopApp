@@ -5,6 +5,7 @@ namespace SiloPlayer.Core.Api;
 public partial class PlaybackApi
 {
     private readonly SemaphoreSlim _subtitlePreferenceWrites = new(1, 1);
+    public event Action<string>? SubtitlePreferenceChanged;
 
     public Task SaveSubtitlePrefsAsync(ApiRequestContext owner, string preferenceId, SubtitlePreferenceRequest request, CancellationToken ct = default)
         => WriteSubtitlePreferenceAsync(owner, HttpMethod.Put, preferenceId, BuildSubtitlePreferenceBody(request), ct);
@@ -21,6 +22,7 @@ public partial class PlaybackApi
             await client.SendNoContentRequestAsync(owner, method,
                 $"/api/v2/subtitle-prefs/{Uri.EscapeDataString(preferenceId)}", body, ct).ConfigureAwait(false);
             if (!client.IsCurrentContext(owner)) throw new OperationCanceledException("Subtitle preference owner changed.", ct);
+            SubtitlePreferenceChanged?.Invoke(preferenceId);
         }
         finally { _subtitlePreferenceWrites.Release(); }
     }
