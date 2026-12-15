@@ -46,7 +46,7 @@ public sealed class SiloSyncApi(SiloApiClient client)
     public async Task<AppSetupCode> IssueInvitationCodeAsync(string server, string token, string? username, string? email,
         CancellationToken ct = default)
     {
-        var body = new Dictionary<string, string> { ["token"] = token };
+        var body = new Dictionary<string, object?> { ["token"] = token };
         if (!string.IsNullOrWhiteSpace(username)) body.Add("username", username);
         if (!string.IsNullOrWhiteSpace(email)) body.Add("email", email);
         var code = await client.PostUnauthenticatedAsync<AppSetupCode>(server, "/api/v2/invitations/app-code", body, ct);

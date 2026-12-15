@@ -70,6 +70,7 @@ internal static class AdminUsersNativeFixture
         internal HttpStatusCode ReadFaultStatus = HttpStatusCode.Forbidden;
         internal bool UsersCapabilityUnavailable;
         internal bool SiloAppDevicesSupported;
+        internal bool SiloAppSignInDisabled;
         internal string? SecondCode;
         internal bool LoseCodeWrite;
         internal bool RejectCodeWrite;
@@ -397,7 +398,8 @@ internal static class AdminUsersNativeFixture
             if (path == "/api/v2/admin/users/1") return Json("""{"id":"1","username":"Owner","role":"admin","is_owner":true,"enabled":true,"password_login":true}""", "\"owner-1\"");
             if (path == "/api/v2/admin/users/2") return Json(Target.ToJsonString(), "\"account-" + Version + "\"");
             if (SiloAppDevicesSupported && path == "/api/v2/auth/keys/capability")
-                return Json("""{"state":"available","sign_in":true,"app_codes":false}""");
+                return Json(SiloAppSignInDisabled ? """{"state":"disabled","sign_in":false,"app_codes":false}""" :
+                    """{"state":"available","sign_in":true,"app_codes":false}""");
             if (SiloAppDevicesSupported && path == "/api/v2/admin/users/2/keys")
                 return Json("""{"devices":[{"id":"0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11","kind":"app","name":"Fixture connected app","status":"active"}]}""");
             if (SiloAppDevicesSupported && path == "/api/v2/admin/users/2/device-preapprovals")
@@ -726,6 +728,12 @@ internal static class AdminUsersNativeFixture
             await SettledAsync(() => Descendants(users).OfType<TextBlock>().Any(block => block.Text == "Fixture connected app"));
             Check(Descendants(users).OfType<TextBlock>().Any(block => block.Text == "Fixture approved TV"),
                 "Admin sign-in shows existing connected apps and advance approvals with enrollment closed");
+            server.SiloAppSignInDisabled = true;
+            await InvokeAsync(FindButton(users, "Reload / review current server state"));
+            await SettledAsync(() => Ready(users) && Descendants(users).OfType<TextBlock>().Any(block =>
+                block.Text == SiloPlayer.Core.Localization.AppStrings.Get("web.settings.appKeys.off")));
+            Check(Descendants(users).OfType<TextBlock>().Any(block => block.Text == "Fixture connected app"),
+                "A disabled app sign-in notice leaves connected devices visible for removal");
             server.SiloAppDevicesSupported = false;
             server.Target["break_glass"] = true; server.Target["password_login"] = false; server.Version++;
             await InvokeAsync(FindButton(users, "Reload / review current server state")); await SettledAsync(() => Ready(users));

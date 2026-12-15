@@ -85,8 +85,11 @@ public sealed class SiloSyncCustomerTests
         Assert.Equal(app, invitation.OffersAppCode);
     }
 
-    [Fact]
-    public async Task InvitationCodeUsesOnlyTheSelectedOriginAndNeverPutsTheCodeOrTokenInALink()
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("viewer", null)]
+    [InlineData("viewer", "viewer@example.invalid")]
+    public async Task InvitationCodeUsesOnlyTheSelectedOriginAndNeverPutsTheCodeOrTokenInALink(string? username, string? email)
     {
         using var transport = new Wire((request, body) =>
         {
@@ -95,12 +98,15 @@ public sealed class SiloSyncCustomerTests
             Assert.Null(request.Headers.Authorization);
             using var document = JsonDocument.Parse(body!);
             Assert.Equal("invitation-fixture", document.RootElement.GetProperty("token").GetString());
-            Assert.False(document.RootElement.TryGetProperty("username", out _));
-            Assert.False(document.RootElement.TryGetProperty("email", out _));
+            Assert.Equal(username != null, document.RootElement.TryGetProperty("username", out var name));
+            Assert.Equal(email != null, document.RootElement.TryGetProperty("email", out var address));
+            if (username != null) Assert.Equal(username, name.GetString());
+            if (email != null) Assert.Equal(email, address.GetString());
+            Assert.Equal(1 + (username == null ? 0 : 1) + (email == null ? 0 : 1), document.RootElement.EnumerateObject().Count());
             return Json(new { code = FixtureCode, server_address = Server, expires_in = 60, link_allowed = true });
         });
         using var http = new HttpClient(transport);
-        var code = await new SiloSyncApi(CreateClient(http)).IssueInvitationCodeAsync(Server, "invitation-fixture", null, null);
+        var code = await new SiloSyncApi(CreateClient(http)).IssueInvitationCodeAsync(Server, "invitation-fixture", username, email);
         var text = code.ScanText();
         Assert.NotNull(text);
         Assert.Matches("^SILOSCANA A{64} [A-P]+$", text);
@@ -149,6 +155,80 @@ public sealed class SiloSyncCustomerTests
         await recovery.SetSignInLinkPasswordAsync("synthetic password", "synthetic password");
         await Assert.ThrowsAsync<InvalidOperationException>(() => recovery.SetSignInLinkPasswordAsync("synthetic password", "synthetic password"));
         Assert.Equal(new[] { "/api/v2/auth/sign-in-links/redeem", "/api/v2/auth/keys/capability", "/api/v2/auth/sign-in-links/set-password" }, requests);
+    }
+
+    [Theory]
+    [InlineData(409, "conflict", "duplicate", "body.username", "web.auth.invite.usernameTaken", "username")]
+    [InlineData(409, "conflict", "duplicate", "body.email", "web.auth.invite.emailTaken", "email")]
+    [InlineData(422, "validation_failed", "required", "body.username", "web.auth.invite.usernameRequired", "username")]
+    [InlineData(422, "validation_failed", "invalid", "body.email", "web.auth.invalidEmail", "email")]
+    [InlineData(429, "rate_limited", "", null, "web.auth.forgotPassword.rateLimited", null)]
+    [InlineData(409, "provider_sign_in_required", "", null, "web.auth.invite.appProviderOnly", null)]
+    public void AppInvitationRefusalsLocateTheAffectedField(int status, string type, string code, string? location, string key, string? field)
+    {
+        var problem = new ApiException(type, "Refused", status) { ProblemType = type, FieldErrors = [new(location, code, null)] };
+        var result = AppCodeRefusal.For(problem, invitation: true);
+        Assert.Equal(key, result.Key);
+        Assert.Equal(field, result.Field);
+    }
+
+    [Theory]
+    [InlineData("provider_sign_in_required", "web.settings.openInSilo.providerRequired")]
+    [InlineData("local_login_disabled", "web.settings.openInSilo.providerRequired")]
+    [InlineData("main_profile_required", "web.settings.openInSilo.mainProfileOnly")]
+    [InlineData("permission_denied", "web.settings.signInAgain.manageDevices")]
+    public void AppCodeRefusalsExplainHowToContinue(string type, string key) =>
+        Assert.Equal(key, AppCodeRefusal.For(new ApiException(type, "Refused", 403) { ProblemType = type }).Key);
+
+    [Theory]
+    [InlineData(403)]
+    [InlineData(404)]
+    [InlineData(409)]
+    [InlineData(422)]
+    [InlineData(429)]
+    [InlineData(503)]
+    public async Task SignInLinksAndPasswordGrantsAllowExplicitRetryExceptWhenUnavailable(int status)
+    {
+        var opens = 0;
+        var saves = 0;
+        using var transport = new Wire((request, _) =>
+        {
+            Assert.Null(request.Headers.Authorization);
+            Assert.Equal(HttpMethod.Post, request.Method);
+            if (request.RequestUri!.AbsolutePath.EndsWith("/redeem"))
+            {
+                if (++opens > 1) return Json(new { set_password_token = "password-fixture" });
+            }
+            else
+            {
+                Assert.EndsWith("/set-password", request.RequestUri.AbsolutePath);
+                if (++saves > 1) return new(HttpStatusCode.NoContent);
+            }
+            return new((HttpStatusCode)status) { Content = new StringContent("{}") };
+        });
+        using var http = new HttpClient(transport);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl(Server);
+        using var auth = new AuthService(client, new AuthApi(client));
+        var recovery = new PasswordRecovery(auth, client);
+        var link = Server + "/sign-in-link#link-fixture";
+        await Assert.ThrowsAsync<ApiException>(() => recovery.RedeemSignInLinkAsync(link));
+        Assert.Equal(1, opens);
+        if (status == 404)
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => recovery.RedeemSignInLinkAsync(link));
+            recovery = new PasswordRecovery(auth, client);
+        }
+        Assert.True((await recovery.RedeemSignInLinkAsync(link)).CanSetPassword);
+        Assert.Equal(2, opens);
+        Task Save() => recovery.SetSignInLinkPasswordAsync("synthetic password", "synthetic password");
+        await Assert.ThrowsAsync<ApiException>(Save);
+        Assert.Equal(1, saves);
+        Assert.Equal(status != 404, recovery.HasSignInPasswordChoice);
+        if (status != 404) await Save();
+        await Assert.ThrowsAsync<InvalidOperationException>(Save);
+        Assert.Equal(status == 404 ? 1 : 2, saves);
+        Assert.False(recovery.HasSignInPasswordChoice);
     }
 
     [Fact]

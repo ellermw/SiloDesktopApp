@@ -102,8 +102,20 @@ public sealed class PasswordRecovery
         if (_signInLinkAttempted || _busy || !TryParseSignInLink(link, _context.BaseUrl, out var token))
             throw new InvalidOperationException("Open an unused sign-in link from the selected server.");
         _signInLinkAttempted = true;
-        var result = await _client.PostUnauthenticatedAsync<RedeemedSignInLink>(_context.BaseUrl,
-            "/api/v2/auth/sign-in-links/redeem", new { token }, ct);
+        RedeemedSignInLink result;
+        try
+        {
+            result = await _client.PostUnauthenticatedAsync<RedeemedSignInLink>(_context.BaseUrl,
+                "/api/v2/auth/sign-in-links/redeem", new { token }, ct);
+        }
+        catch (ApiException ex) when (ex.StatusCode == 404) { throw; }
+        catch
+        {
+            // Never replay a one-use POST automatically. Other refusals can
+            // leave the link valid, so a new press of Continue may try again.
+            _signInLinkAttempted = false;
+            throw;
+        }
         Check(ct);
         var passwordToken = result.SetPasswordToken;
         if (!string.IsNullOrEmpty(passwordToken) && passwordToken.Length <= AccountLinkToken.MaxLength &&
@@ -138,22 +150,22 @@ public sealed class PasswordRecovery
         if (_busy || _setPasswordToken is not { } token) throw new InvalidOperationException("Open a new sign-in link to set a password.");
         if (NewPassword.Problem(password, confirmation, Policy) is { } problem) throw new ArgumentException(problem);
         _busy = true;
-        _setPasswordToken = null;
         try
         {
             await _client.PostUnauthenticatedNoContentAsync(_context.BaseUrl, "/api/v2/auth/sign-in-links/set-password",
                 new { token, new_password = password }, ct);
+            _setPasswordToken = null;
             Check(ct);
         }
-        catch (ApiException ex) when (NewPassword.FieldProblem(ex, "body.new_password") != null)
+        catch (ApiException ex) when (ex.StatusCode == 404)
         {
-            Check(ct);
-            _setPasswordToken = token;
+            _setPasswordToken = null;
             throw;
         }
         finally { _busy = false; }
     }
 
+    public bool HasSignInPasswordChoice => _setPasswordToken != null;
     public void ForgetSignInLink() => _setPasswordToken = null;
 
     /// <summary>

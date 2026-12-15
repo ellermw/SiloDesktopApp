@@ -107,7 +107,8 @@ public sealed partial class InviteClaimPage : Page
         InviteAppFields.Visibility = active && appSelected ? Visibility.Visible : Visibility.Collapsed;
         InviteAppUsername.Visibility = InviteAppEmail.Visibility = ViewModel.EmailRequired ? Visibility.Visible : Visibility.Collapsed;
         CreateInviteAppCodeButton.IsEnabled = !ViewModel.IsSubmitting;
-        InviteJoinUnavailable.Visibility = active && !offersPassword && !offersApp && ViewModel.Invitation != null ? Visibility.Visible : Visibility.Collapsed;
+        InviteJoinUnavailable.Visibility = active && !offersPassword && !offersApp && ViewModel.Invitation != null &&
+            string.IsNullOrEmpty(ViewModel.ErrorMessage) ? Visibility.Visible : Visibility.Collapsed;
         InviteJoinUnavailable.Text = ViewModel.Invitation?.AcceptanceAvailable == false && ViewModel.Invitation.PasswordJoin != false
             ? AppStrings.Get("web.auth.invite.profileUnavailable", fallback: "This server cannot create the profile required by this invitation.")
             : AppStrings.Get("web.auth.invite.localLoginDisabledNoInviter", fallback: "Ask the person who invited you about the sign-in options on this server.");
@@ -165,7 +166,10 @@ public sealed partial class InviteClaimPage : Page
         try
         {
             var code = await ViewModel.CreateAppCodeAsync(InviteAppUsername.Text, InviteAppEmail.Text, ct);
-            if (code != null && !ct.IsCancellationRequested) await AppSetupCodeDialog.ShowAsync(XamlRoot, code, ct);
+            if (ct.IsCancellationRequested) return;
+            if (code != null) await AppSetupCodeDialog.ShowAsync(XamlRoot, code, ct);
+            else if (ViewModel.AppCodeErrorField is { } field)
+                (field == "email" ? InviteAppEmail : InviteAppUsername).Focus(FocusState.Programmatic);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }

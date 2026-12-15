@@ -147,7 +147,7 @@ internal static class AdminSecuritySettingsNativeFixture
     [
         F.Global, F.IpPerSecond, F.IpPerMinute, F.IpBurst, F.QuotaPerHour, F.QuotaBurst,
         .. F.Tiers.SelectMany(tier => new[] { F.Tier(tier, "requests_per_second"), F.Tier(tier, "requests_per_minute"), F.Tier(tier, "burst") }),
-        .. F.Endpoints.Where(endpoint => endpoint != F.OAuthStart).SelectMany(endpoint => new[] { F.Endpoint(endpoint, "requests_per_minute"), F.Endpoint(endpoint, "burst") }),
+        .. F.Endpoints.Where(endpoint => !F.OptionalEndpoints.Contains(endpoint)).SelectMany(endpoint => new[] { F.Endpoint(endpoint, "requests_per_minute"), F.Endpoint(endpoint, "burst") }),
     ];
 
     internal static async Task RunAsync(Window window)
@@ -550,7 +550,7 @@ internal static class AdminSecuritySettingsNativeFixture
                 var boxRights = NumberPaths.Skip(1).Select(path => Number(page, path)).Select(b => b.TransformToVisual(page).TransformPoint(new(b.ActualWidth, 0)).X).ToArray();
                 Program.Log($"TRACE security width={width} globalRight={globalRight:F1} boxRightMax={boxRights.Max():F1} boxRightMin={boxRights.Min():F1}");
                 var lastBoxes = new[] { F.IpBurst, F.QuotaBurst, F.Tier("standard", "burst"), F.Tier("elevated", "burst") }
-                    .Concat(F.Endpoints.Where(e => e != F.OAuthStart).Select(e => F.Endpoint(e, "burst"))).Select(path => Number(page, path)).ToArray();
+                    .Concat(F.Endpoints.Where(e => !F.OptionalEndpoints.Contains(e)).Select(e => F.Endpoint(e, "burst"))).Select(path => Number(page, path)).ToArray();
                 double RowRight(FrameworkElement control) { var row = Rows(page).First(r => IsInside(control, r)); return row.TransformToVisual(page).TransformPoint(new(row.ActualWidth, 0)).X; }
                 double Right(FrameworkElement control) => control.TransformToVisual(page).TransformPoint(new(control.ActualWidth, 0)).X;
                 var globalRow = Rows(page).First(r => IsInside(global, r));
@@ -689,6 +689,39 @@ internal static class AdminSecuritySettingsNativeFixture
             await Until(() => !controller.State.Saving && !controller.State.RateDirty, "OAuth budget saved and read back");
             Check(server.LastPatchIfMatch == oauthValidator && server.Rate["auth_endpoints"]![F.OAuthStart]!["requests_per_minute"]!.GetValue<int>() == 45 &&
                 server.Rate["auth_endpoints"]![F.OAuthStart]!["burst"]!.GetValue<int>() == 24, "OAuth budget saves both numbers with the current validator");
+
+            var additional = new[] { "key_challenge", "key_sign_in", "profile_set" };
+            foreach (var endpoint in additional)
+            {
+                var burst = Number(page, F.Endpoint(endpoint, "burst"));
+                Check(!burst.IsEnabled && Rows(page).Single(row => IsInside(burst, row)).Visibility == Visibility.Collapsed,
+                    $"an older server hides {endpoint} and cannot edit it");
+                server.Rate["auth_endpoints"]![endpoint] = new JsonObject { ["requests_per_minute"] = 48, ["burst"] = 13 };
+            }
+            server.RateVersion++;
+            await controller.ReloadRateAsync();
+            await Until(() => additional.All(e => Number(page, F.Endpoint(e, "burst")).Text == "13"), "Silo app budgets loaded");
+            foreach (var endpoint in additional)
+            {
+                var rate = Number(page, F.Endpoint(endpoint, "requests_per_minute"));
+                var burst = Number(page, F.Endpoint(endpoint, "burst"));
+                var row = Rows(page).Single(row => IsInside(burst, row));
+                Check(row.Visibility == Visibility.Visible && rate.IsEnabled && burst.IsEnabled &&
+                    !string.IsNullOrWhiteSpace(AutomationProperties.GetName(rate)) &&
+                    AutomationProperties.GetName(rate) != AutomationProperties.GetName(burst),
+                    $"{endpoint} exposes both named inputs");
+                rate.Text = "51";
+                burst.Text = "14";
+                Check(controller.State.RateDirtyPaths.Count == 2 &&
+                    controller.State.RateDirtyPaths.All(path => path.StartsWith($"auth_endpoints.{endpoint}.", StringComparison.Ordinal)),
+                    $"{endpoint} updates only its own two values");
+                rate.Text = "48";
+                burst.Text = "13";
+                Check(!controller.State.RateDirty, $"{endpoint} returns clean");
+            }
+            Number(page, F.Endpoint("key_sign_in", "burst")).StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .5 });
+            await Task.Delay(300);
+            await CaptureAsync(outer, "security-silo-app-1440.png");
 
             // Authority replacement clears private values.
             global = Number(page, F.Global);

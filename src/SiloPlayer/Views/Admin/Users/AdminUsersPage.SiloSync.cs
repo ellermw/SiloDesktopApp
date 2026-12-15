@@ -27,6 +27,14 @@ public sealed partial class AdminUsersPage
         var keys = Document("app-keys");
         var approvals = Document("device-preapprovals");
         var panel = new StackPanel { Spacing = 12 };
+        var capability = Document("app-key-capability");
+        if (capability == null)
+            panel.Children.Add(Failure("app-key-capability", "Couldn't check whether Silo app sign-in is available.", Action("Retry", () => LoadAsync(_location))));
+        else if (capability.Text("state") == "disabled")
+            panel.Children.Add(Text(SyncText("web.settings.appKeys.off", "Silo app sign-in is off. You can still remove devices.")));
+        else if (capability.Text("state") == "not_configured")
+            panel.Children.Add(Text(SyncText("web.settings.appKeys.unavailable", "Silo app sign-in is unavailable. You can still remove devices.")));
+        var notices = panel.Children.Count;
         if (keys == null || approvals == null)
             panel.Children.Add(Failure(keys == null ? "app-keys" : "device-preapprovals", "Couldn't load all Silo app devices.", Action("Retry", () => LoadAsync(_location))));
         if (keys?["person_key"] is JsonObject person)
@@ -52,7 +60,7 @@ public sealed partial class AdminUsersPage
                 DeviceAction("Withdraw", $"Withdraw {name}'s advance sign-in approval?", AdminUsersOperation.WithdrawDeviceApproval,
                     approval.Text("id"), root + "/device-preapprovals", approvals!) : null));
         }
-        if (panel.Children.Count == 0) panel.Children.Add(Empty("No Silo app devices or connected apps."));
+        if (panel.Children.Count == notices) panel.Children.Add(Empty("No Silo app devices or connected apps."));
         return DetailCard(SyncText("web.settings.appKeys.title", "Silo app devices"), null, null, Body(panel), null, "AdminSiloAppDevices");
     }
 

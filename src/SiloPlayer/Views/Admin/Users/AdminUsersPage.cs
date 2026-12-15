@@ -290,7 +290,12 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     }
     private Border ReconciliationAlert(AdminUsersReconciliation pending, bool affected, bool offerReload = false)
     {
-        var operation = pending.Operation == AdminUsersOperation.ViewAs ? "View as" : "password reset";
+        var operation = pending.Operation switch
+        {
+            AdminUsersOperation.ViewAs => "View as",
+            AdminUsersOperation.CreateSignInLink => "Create sign-in link",
+            _ => "password reset",
+        };
         var message = !pending.CanReadBack
             ? $"The {operation} outcome is unknown. Verify it separately before using {operation} again for this account."
             : pending.Operation == AdminUsersOperation.CreateUser && UsersPath().Contains('?')
@@ -311,7 +316,12 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         if (_dialog != null || XamlRoot == null) return;
         var generation = _generation;
         var scope = pending.Collection ? $"the change to {pending.Path}"
-            : pending.Operation == AdminUsersOperation.ViewAs ? "the temporary sign-in for this account" : "the password reset for this account";
+            : pending.Operation switch
+            {
+                AdminUsersOperation.ViewAs => "the temporary sign-in for this account",
+                AdminUsersOperation.CreateSignInLink => "creating a sign-in link for this account",
+                _ => "the password reset for this account",
+            };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot, Title = "Confirm separate verification",

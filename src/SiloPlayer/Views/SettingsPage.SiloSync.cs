@@ -31,7 +31,7 @@ public sealed partial class SettingsPage
         AccountPasswordAppKeysNote.Visibility = Visibility.Collapsed;
     }
 
-    private async Task LoadSiloSyncAsync(bool sessions)
+    private async Task LoadSiloSyncAsync(bool sessions, AppCodeRefusal? previousRefusal = null)
     {
         DeactivateSiloSync();
         var auth = App.Services.GetRequiredService<AuthService>();
@@ -56,6 +56,12 @@ public sealed partial class SettingsPage
             auth.UserChanged -= ContextChanged;
         };
         var deviceHost = sessions ? SessionAppDevicesHost : AccountAppCodeHost;
+        if (previousRefusal != null)
+        {
+            var noticeHost = sessions ? SessionAppCodeHost : AccountAppCodeHost;
+            noticeHost.Children.Add(ErrorText(previousRefusal.Message()));
+            noticeHost.Visibility = Visibility.Visible;
+        }
         bool Current() => !ct.IsCancellationRequested && client.IsCurrentContext(owner) &&
             (sessions ? SessionsPanel : AccountPasswordPanel).Visibility == Visibility.Visible;
         try
@@ -96,9 +102,13 @@ public sealed partial class SettingsPage
                             if (Current() && code != null) await AppSetupCodeDialog.ShowAsync(XamlRoot, code, ct);
                         }
                         catch (OperationCanceledException) when (!Current()) { }
-                        catch (ApiException ex) when (ex.ProblemType is "capability_disabled" or "permission_denied")
+                        catch (ApiException ex)
                         {
-                            if (Current()) await LoadSiloSyncAsync(sessions);
+                            if (!Current()) return;
+                            var refusal = AppCodeRefusal.For(ex);
+                            if ((ex.ProblemType ?? ex.ErrorCode) is "capability_disabled" or "permission_denied")
+                                await LoadSiloSyncAsync(sessions, refusal);
+                            else error.Text = refusal.Message();
                         }
                         catch (Exception) { if (Current()) error.Text = L("web.auth.appCode.failed", "Couldn't create an app code. Try again."); }
                         finally { if (Current()) issue.IsEnabled = true; }
@@ -121,7 +131,9 @@ public sealed partial class SettingsPage
                 L("web.settings.appKeys.description", "Manage the devices and connected apps that can sign in to your account."));
             var list = (StackPanel)devicesGroup.Child;
             if (!capability.CanSignBackIn && capability.State == "disabled")
-                list.Children.Add(SecondaryText("Silo app sign-in is turned off. You can still remove a device or connected app."));
+                list.Children.Add(SecondaryText(L("web.settings.appKeys.off", "Silo app sign-in is off. You can still remove devices.")));
+            else if (capability.State == "not_configured")
+                list.Children.Add(SecondaryText(L("web.settings.appKeys.unavailable", "Silo app sign-in is unavailable. You can still remove devices.")));
             if (!access.List) list.Children.Add(SecondaryText(AppKeyAccessNotice(access)));
             else
             {

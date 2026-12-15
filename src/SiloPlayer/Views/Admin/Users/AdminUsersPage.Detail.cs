@@ -221,7 +221,7 @@ public sealed partial class AdminUsersPage
         top.Children.Add(new SplitRow(identity, actions) { MinStart = 300, Gap = 16, RowGap = 16 });
         shell.Children.Add(top);
         if (_workspace.Reconciliation is { } pending) shell.Children.Add(ReconciliationAlert(pending, pending.AccountId == id));
-        foreach (var operation in new[] { AdminUsersOperation.ViewAs, AdminUsersOperation.ResetLink })
+        foreach (var operation in new[] { AdminUsersOperation.ViewAs, AdminUsersOperation.ResetLink, AdminUsersOperation.CreateSignInLink })
             if (_workspace.ReceiptReview(id, operation) is { } receipt) shell.Children.Add(ReconciliationAlert(receipt, affected: true));
         AddLoadFailures();
         if (_loadErrors.Count > 0) { var alert = _body.Children[^1]; _body.Children.RemoveAt(_body.Children.Count - 1); shell.Children.Add(alert); }
