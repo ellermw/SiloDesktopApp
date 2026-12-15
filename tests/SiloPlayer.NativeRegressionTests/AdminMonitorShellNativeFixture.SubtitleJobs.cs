@@ -22,6 +22,7 @@ internal static partial class AdminMonitorShellNativeFixture
         internal const string JobTitle = "Synthetic Series";
         internal ConcurrentQueue<string> Calls { get; } = new();
         internal volatile HttpStatusCode CapabilityStatus = HttpStatusCode.NotFound;
+        internal volatile HttpStatusCode QueueStatus = HttpStatusCode.OK;
         internal volatile HttpStatusCode HistoryStatus = HttpStatusCode.OK;
         internal volatile HttpStatusCode CancelStatus = HttpStatusCode.NoContent;
         internal volatile bool Cancelled;
@@ -48,6 +49,7 @@ internal static partial class AdminMonitorShellNativeFixture
             if (uri.AbsolutePath != Path || !uri.Query.StartsWith("?limit=10", StringComparison.Ordinal))
                 return Json("{}", HttpStatusCode.NotFound);
             if (HoldQueue is { } queue) await queue.Task.WaitAsync(ct);
+            if (QueueStatus != HttpStatusCode.OK) return Json("{}", QueueStatus);
             if (uri.Query.Contains("&cursor=opaque%2F%2B", StringComparison.Ordinal))
                 return Json("""{"items":[{"id":"60","media_file_id":"60","title":"Next-page job","requester":"","kind":"translate","status":"pending","language":"fr","progress":0}],"page":{"has_more":false}}""");
             if (Cancelled) return Json("""{"items":[],"total":0,"page":{"has_more":false}}""");
@@ -128,8 +130,28 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(OnPage<FrameworkElement>("AdminSubtitleJobsLoading") is { IsLoaded: true } && wire.HistoryReads == 0,
                 "expanded initial queue shows loading and defers history");
             await CaptureAsync(frame, "subtitle-jobs-loading.png");
+            wire.QueueStatus = wire.HistoryStatus = HttpStatusCode.ServiceUnavailable;
             queue.TrySetResult();
+            await Until(() => Shows("Couldn\u2019t load subtitle job history.") &&
+                OnPage<Button>("AdminInsightsRefresh")?.IsEnabled == true);
+            var missed = wire.HistoryReads;
+            var retry = wire.HoldQueue = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.QueueStatus = wire.HistoryStatus = HttpStatusCode.OK;
+            var refreshing = store.RefreshSubtitleJobsAsync();
+            await Until(() => OnPage<FrameworkElement>("AdminSubtitleJobsLoading") is { IsLoaded: true });
+            // Let the real one-shot tick fire while the queue retry is in flight.
+            var historyPoll = (Microsoft.UI.Dispatching.DispatcherQueueTimer)Field(Field(inner.Content, "_subtitleJobs")!, "_historyPoll")!;
+            historyPoll.Stop();
+            historyPoll.Interval = TimeSpan.FromMilliseconds(25);
+            historyPoll.Start();
+            await Until(() => !historyPoll.IsRunning);
+            historyPoll.Interval = TimeSpan.FromMinutes(1);
+            Check(wire.HistoryReads == missed, "history waits while the first queue page is retrying");
+            retry.TrySetResult();
+            await refreshing;
             await Until(() => Shows("Synthetic Series · S02E03") && Shows("Earlier result"));
+            Check(wire.HistoryReads > missed && !Shows("Couldn\u2019t load subtitle job history."),
+                "history resumes automatically after a missed tick and a transient queue outage");
             Check(Shows("Synthetic Series · S02E03") && Shows("Requested by Ada") && Shows("42%") && Shows("File 44"),
                 "episode title, progress, requester and file fallback render");
             Check(Shows("proofread · English (United Kingdom)") && Shows("future_outcome") &&
@@ -150,6 +172,8 @@ internal static partial class AdminMonitorShellNativeFixture
                 indicator.CurrentView.SubtitleJobCount == 12, "the continuation uses the opaque cursor and omits the panel's first-page count");
             await Click("AdminSubtitleJobsPrevious");
             await Until(() => Shows("Synthetic Series · S02E03"));
+            Check(AutomationProperties.GetName(Toggle()!) == "AI subtitle jobs 12",
+                "returning to the first page restores its total and accessible name");
             var period = OnPage<ComboBox>("AdminSubtitleJobsPeriod")!;
             period.SelectedIndex = 1;
             await Until(() => Shows("No completed or failed jobs in this period."));

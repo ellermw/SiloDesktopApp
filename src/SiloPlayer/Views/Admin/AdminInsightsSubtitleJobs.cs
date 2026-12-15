@@ -145,7 +145,9 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
         if (previous.Grant != snapshot.Grant || (!snapshot.Available && previous.Available)) ClearDetails();
         Render();
         if (!CanRead) return;
-        if (_report == null && !_historyFailed && !_historyPoll.IsRunning) _ = ReadHistoryAsync();
+        // A one-shot history tick can land during a first-page retry. Once
+        // the queue settles, restart that read even if the last report failed.
+        if (!_historyPoll.IsRunning) _ = ReadHistoryAsync();
         if (previous.QueueRevision != snapshot.QueueRevision) _ = ReadPageAsync(restart: true);
     }
 
@@ -180,7 +182,8 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
         _page = null;
         _pageFailed = false;
         Cancel(ref _pageRequest);
-        RenderQueue();
+        // The count and accessible name are scoped to the first page.
+        Render();
         _ = ReadPageAsync();
     }
 
