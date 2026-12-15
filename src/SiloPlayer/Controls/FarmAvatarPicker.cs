@@ -5,8 +5,10 @@ using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using SiloPlayer.Converters;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Services;
 using SiloPlayer.Views.Dialogs;
 using Windows.Foundation;
 
@@ -23,7 +25,12 @@ internal sealed partial class FarmAvatarPicker
     private const double Picture = 80, Ring = 4, TileMaximum = Picture + 2 * Ring;
     private static readonly UrlToImageSourceConverter Images = new();
 
-    private readonly string _server;
+    private readonly SiloApiClient _client;
+    private readonly ApiIdentityContext _owner;
+    private IReadOnlyList<FarmAvatarCategory> _catalog = FarmAvatars.Categories;
+    private CancellationTokenSource? _read;
+    private string? _language;
+    private string? _categoryChoice;
     private readonly TextBlock _title = new() { FontSize = 14, LineHeight = 20, FontWeight = FontWeights.Medium };
     private readonly TextBlock _hint = new() { FontSize = 12, LineHeight = 16, TextWrapping = TextWrapping.Wrap };
     private readonly WrapPanel _categories = new() { HorizontalSpacing = 8, VerticalSpacing = 8 };
@@ -35,23 +42,45 @@ internal sealed partial class FarmAvatarPicker
     internal StackPanel Root { get; } = new() { Name = "FarmAvatarPicker", Spacing = 12 };
     /// <summary>The icon the editor wants chosen was pressed (again, or for the first time).</summary>
     internal event Action<FarmAvatar>? Pressed;
+    internal event Action? CatalogChanged;
+    internal FarmAvatar? Find(string id) => _catalog.SelectMany(group => group.Avatars).FirstOrDefault(icon => icon.Id == id);
 
-    /// <param name="server">The signed-in server, which serves the pictures.</param>
+    /// <param name="client">The signed-in server, which serves the pictures.</param>
     /// <param name="selected">The chosen icon id, or "" for none; its category is shown first.</param>
-    internal FarmAvatarPicker(string server, string selected)
+    internal FarmAvatarPicker(SiloApiClient client, string selected)
     {
-        _server = server;
+        _client = client;
+        _owner = client.CaptureIdentityContext();
         _selected = selected;
         _category = FarmAvatars.CategoryOf(selected) ?? FarmAvatars.Categories[0];
         _title.Foreground = Brush("PrimaryTextBrush");
         _hint.Foreground = Brush("SecondaryTextBrush");
         var heading = new StackPanel { Spacing = 4, Children = { _title, _hint } };
-        foreach (var category in FarmAvatars.Categories)
+        Root.Children.Add(heading);
+        Root.Children.Add(_categories);
+        Root.Children.Add(_tiles);
+        Root.Loaded += (_, _) => Refresh();
+        Root.Unloaded += (_, _) =>
+        {
+            _read?.Cancel();
+            _language = null;
+        };
+        Root.SizeChanged += (_, _) => Reflow();
+        BuildCategories();
+        Refresh();
+        AppLocalization.Register(Root, Refresh);
+    }
+
+    private void BuildCategories()
+    {
+        _categories.Children.Clear();
+        foreach (var category in _catalog)
         {
             var button = new PillButton { Tag = category.Id, Height = 32, MinHeight = 32, MinWidth = 0, Padding = new(12, 0, 12, 0), FontSize = 14, CornerRadius = new(10) };
             AutomationProperties.SetAutomationId(button, "FarmCategory_" + category.Id);
             button.Click += (_, _) =>
             {
+                _categoryChoice = category.Id;
                 if (_category.Id == category.Id) return;
                 _category = category;
                 PaintCategories();
@@ -59,12 +88,6 @@ internal sealed partial class FarmAvatarPicker
             };
             _categories.Children.Add(button);
         }
-        Root.Children.Add(heading);
-        Root.Children.Add(_categories);
-        Root.Children.Add(_tiles);
-        Root.Loaded += (_, _) => Reflow();
-        Root.SizeChanged += (_, _) => Reflow();
-        Refresh();
     }
 
     /// <summary>
@@ -100,21 +123,64 @@ internal sealed partial class FarmAvatarPicker
     /// <summary>Reads the interface language again.</summary>
     internal void Refresh()
     {
+        if (Root.IsLoaded && _language == AppStrings.Language)
+        {
+            Reflow();
+            return;
+        }
         _title.Text = AppStrings.Get("web.profiles.editor.presets", fallback: "Preset avatars");
         const string hint = "Select an avatar or leave it blank to show initials.";
         var text = AppStrings.Get("web.profiles.editor.presetsHint", fallback: hint);
         // A catalog imported before official #6220 still describes the generated avatars.
         _hint.Text = text.Contains("DiceBear", StringComparison.Ordinal) ? hint : text;
         AutomationProperties.SetName(_categories, _title.Text);
+        if (Root.IsLoaded)
+        {
+            _language = AppStrings.Language;
+            _read?.Cancel();
+            SetCatalog(FarmAvatars.Categories);
+            CatalogChanged?.Invoke();
+            _ = LoadCatalogAsync(_language);
+        }
         PaintCategories();
         BuildTiles();
+    }
+
+    private async Task LoadCatalogAsync(string language)
+    {
+        using var read = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        _read = read;
+        IReadOnlyList<FarmAvatarCategory> catalog;
+        try { catalog = await _client.GetAvatarCatalogAsync(_owner, language, read.Token); }
+        catch (Exception error) when (error is ApiException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            // Older servers with farm avatars do not have the optional catalog.
+            return;
+        }
+        finally { if (_read == read) _read = null; }
+        if (read.IsCancellationRequested || !Root.IsLoaded || _language != language ||
+            !_client.IsCurrentIdentityContext(_owner) || ReferenceEquals(_catalog, catalog)) return;
+        SetCatalog(catalog);
+        PaintCategories();
+        BuildTiles();
+        CatalogChanged?.Invoke();
+    }
+
+    private void SetCatalog(IReadOnlyList<FarmAvatarCategory> catalog)
+    {
+        if (ReferenceEquals(_catalog, catalog)) return;
+        _catalog = catalog;
+        _category = catalog.FirstOrDefault(group => group.Id == _categoryChoice)
+            ?? catalog.FirstOrDefault(group => group.Avatars.Any(icon => icon.Id == _selected))
+            ?? catalog[0];
+        BuildCategories();
     }
 
     private void PaintCategories()
     {
         foreach (var button in _categories.Children.OfType<PillButton>())
         {
-            var category = FarmAvatars.Categories.First(candidate => candidate.Id == (string)button.Tag);
+            var category = _catalog.First(candidate => candidate.Id == (string)button.Tag);
             var chosen = category.Id == _category.Id;
             button.Style = (Style)Application.Current.Resources[chosen ? "AccentButtonStyle" : "OutlineButtonStyle"];
             button.Content = category.Label;
@@ -143,7 +209,7 @@ internal sealed partial class FarmAvatarPicker
             TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.WrapWholeWords, TextTrimming = TextTrimming.CharacterEllipsis,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("PrimaryTextBrush"),
         };
-        var source = Images.Convert(avatar.Url(_server)!, typeof(ImageSource), Picture, "") as ImageSource;
+        var source = Images.Convert(avatar.Url(_owner.BaseUrl)!, typeof(ImageSource), Picture, "") as ImageSource;
         var picture = new Ellipse { Margin = new(Ring), Fill = new ImageBrush { ImageSource = source, Stretch = Stretch.UniformToFill } };
         var ring = new Ellipse { Stroke = Brush("AccentMarkBrush"), StrokeThickness = 2 };
         var badge = new Border

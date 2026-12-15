@@ -126,15 +126,54 @@ internal static partial class ProfileAvatarNativeFixture
         // A server without the capability gets no picker; uploads are offered as before.
         await ResizeAsync(window, owner, 1440, 1000);
         wire.Farm = false;
+        var reads = wire.CatalogReads.Count;
         (dialog, closed) = await OpenAsync(owner, wire, new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:avatar-3", AvatarSource = "preset" });
         Check(Picker(dialog) == null && All<ToggleButton>(dialog).All(tile => !Id(tile).StartsWith("farm-", StringComparison.Ordinal))
             && All<Button>(dialog).Any(button => button.Content as string == "Choose image") && Status(dialog) == "Initials fallback",
             "A server without farm avatars is still offered the picker");
         await CaptureAsync(dialog, "farm-editor-unsupported-wide.png");
         body = await SaveAsync(dialog, closed, wire);
-        Check(!body.ContainsKey("avatar"), "A server without farm avatars receives an avatar write");
+        Check(!body.ContainsKey("avatar") && wire.CatalogReads.Count == reads, "A server without farm avatars receives an avatar write or catalog read");
         wire.Farm = true;
         Program.Log("PASS: farm picker wraps in a narrow window and is absent without farm_avatars_supported.");
+
+        // Official #6326. The names come from the response, including icons not in the bundled catalog.
+        var additions = new Dictionary<string, string>
+        {
+            ["animals"] = "laughing-cow startled-hen winking-pig sleeping-sheep honking-goose highland-calf excited-puppy skeptical-owl laughing-horse startled-rabbit smirking-fox grumpy-llama happy-frog sleepy-duckling proud-turkey nervous-raccoon",
+            ["farmers"] = "laughing-farmer surprised-farmer winking-farmer skeptical-farmer whistling-farmer grinning-farmer doubtful-farmer smiling-farmer",
+            ["buildings"] = "greenhouse water-tower produce-stand watermill",
+            ["machines"] = "red-tractor milk-tanker crop-duster farm-quad",
+        };
+        wire.Catalog = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            categories = FarmAvatars.Categories.Select(group => new
+            {
+                id = group.Id, label = group.Label,
+                presets = group.Avatars.Select(icon => icon.Id)
+                    .Concat((additions.GetValueOrDefault(group.Id) ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(icon => "farm-" + icon))
+                    .Select(id => new { id, label = "Catalog " + id, url = "/profile-avatars/" + id + ".png" }),
+            }),
+        });
+        (dialog, closed) = await OpenAsync(owner, wire, new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-red-tractor", AvatarSource = "preset" });
+        await UntilAsync(() => Selected(dialog) == "machines" && Marked(dialog) == "farm-red-tractor", "Newly discovered preset was not selected");
+        Check(Status(dialog) == "Catalog farm-red-tractor" && wire.CatalogReads.Last() == "?locale=en", "Preview did not use the requested locale and catalog label");
+        var total = 0;
+        foreach (var group in FarmAvatars.Categories)
+        {
+            await CategoryAsync(dialog, group.Id);
+            total += Tiles(dialog).Length;
+        }
+        Check(total == 72, "The expanded catalog should offer all 72 choices");
+        await CategoryAsync(dialog, "animals");
+        var owl = Tile(dialog, "farm-skeptical-owl");
+        Check(AutomationProperties.GetName(owl) == "Catalog farm-skeptical-owl", "New preset's localized accessible name missing");
+        Toggle(owl);
+        await Task.Delay(200);
+        await CaptureAsync(dialog, "farm-editor-catalog-animals.png");
+        body = await SaveAsync(dialog, closed, wire);
+        Check(body["avatar"]!.GetValue<string>() == "preset:farm-skeptical-owl", "Discovered icon was not saved");
+        Program.Log("PASS: 72 server choices, saved category, localized labels, exact selected reference.");
     }
 
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
