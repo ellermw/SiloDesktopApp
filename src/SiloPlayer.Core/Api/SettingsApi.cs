@@ -482,6 +482,18 @@ public partial class SettingsApi(SiloApiClient client)
     public Task<LibraryPlaybackPrefsResponse> GetLibraryPlaybackPrefsAsync(CancellationToken ct = default)
         => client.GetAsync<LibraryPlaybackPrefsResponse>("/api/v2/library-playback-prefs", ct);
 
+    public Task SaveLibraryPlaybackMemberAsync(ApiIdentityContext owner, int libraryId, string? member, object? value,
+        CancellationToken ct = default)
+    {
+        if (member is not (null or "audio_language" or "subtitle_language" or "subtitle_mode" or "show_forced_subtitles"))
+            throw new ArgumentOutOfRangeException(nameof(member));
+        var path = $"/api/v2/library-playback-prefs/{libraryId}";
+        return member == null
+            ? client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Delete, path, null, ct)
+            : client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Patch, path,
+                new Dictionary<string, object?> { [member] = value }, ct);
+    }
+
     public Task SetLibraryPlaybackPrefsAsync(int libraryId, object prefs, CancellationToken ct = default)
         => client.SendNoContentRequestAsync(HttpMethod.Patch, $"/api/v2/library-playback-prefs/{libraryId}", prefs, null, ct);
 

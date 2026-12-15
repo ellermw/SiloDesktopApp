@@ -23,6 +23,8 @@ namespace SiloPlayer.ViewModels;
 public partial class LibraryCardViewModel : ObservableObject
 {
     private readonly SettingsApi _settingsApi;
+    private readonly ApiIdentityContext _owner;
+    private readonly SemaphoreSlim _preferenceWrites = new(1, 1);
     private readonly Action<int, bool> _visibilityChanged;
     private readonly Action<string> _showStatus;
     private readonly Action<string> _showError;
@@ -33,6 +35,7 @@ public partial class LibraryCardViewModel : ObservableObject
         bool enabled, Action<int, bool> visibilityChanged, Action<string> showStatus, Action<string> showError)
     {
         _settingsApi = settingsApi;
+        _owner = settingsApi.CaptureIdentityContext();
         _visibilityChanged = visibilityChanged;
         _showStatus = showStatus;
         _showError = showError;
@@ -46,7 +49,7 @@ public partial class LibraryCardViewModel : ObservableObject
         _suppressSave = true;
         if (pref != null)
         {
-            AudioLanguage = pref.AudioLanguage ?? "";
+            AudioLanguage = PlaybackAudioLanguage.LibraryValue(pref.AudioLanguage);
             SubtitleLanguage = pref.SubtitleLanguage ?? "";
             SubtitleMode = pref.SubtitleMode ?? "";
             ForcedSubtitles = pref.ShowForcedSubtitles == true ? "on" : pref.ShowForcedSubtitles == false ? "off" : "";
@@ -147,52 +150,42 @@ public partial class LibraryCardViewModel : ObservableObject
         return code.Trim().ToLowerInvariant() switch
         {
             "" => AppStrings.Get("web.settings.library.profileDefault"),
-            "original" => AppStrings.Get("web.settings.metadataLanguage.originalLanguage"),
+            "original" or PlaybackAudioLanguage.Original => PlaybackAudioLanguage.OriginalLabel,
             "none" => AppStrings.Get("settingsManifest.playback.subtitle_language.unsetLabel"),
             _ => MediaLanguageCatalog.Label(code),
         };
     }
 
-    partial void OnAudioLanguageChanged(string value) => OnPrefChanged();
-    partial void OnSubtitleLanguageChanged(string value) => OnPrefChanged();
-    partial void OnSubtitleModeChanged(string value) => OnPrefChanged();
-    partial void OnForcedSubtitlesChanged(string value) => OnPrefChanged();
+    partial void OnAudioLanguageChanged(string value) => OnPrefChanged("audio_language", PlaybackAudioLanguage.LibraryValue(value));
+    partial void OnSubtitleLanguageChanged(string value) => OnPrefChanged("subtitle_language", value);
+    partial void OnSubtitleModeChanged(string value) => OnPrefChanged("subtitle_mode", value);
+    partial void OnForcedSubtitlesChanged(string value) => OnPrefChanged("show_forced_subtitles", value);
 
-    private void OnPrefChanged()
+    private void OnPrefChanged(string member, string value)
     {
         UpdateSummary();
         if (!_suppressSave)
-            _ = SaveAsync();
+            _ = SaveAsync(member, value.Length == 0 ? null : member == "show_forced_subtitles" ? value == "on" : value);
     }
 
-    private async Task SaveAsync()
+    private async Task SaveAsync(string? member = null, object? value = null)
     {
+        await _preferenceWrites.WaitAsync();
         try
         {
-            if (IsAllDefaults)
-            {
-                await _settingsApi.DeleteLibraryPlaybackPrefsAsync(LibraryId);
-                _showStatus(AppStrings.Get("web.settings.library.resetToProfileDefaults"));
-            }
-            else
-            {
-                var prefs = new Dictionary<string, object?>();
-                prefs["audio_language"] = string.IsNullOrEmpty(AudioLanguage) ? null : AudioLanguage;
-                prefs["subtitle_language"] = string.IsNullOrEmpty(SubtitleLanguage) ? null : SubtitleLanguage;
-                prefs["subtitle_mode"] = string.IsNullOrEmpty(SubtitleMode) ? null : SubtitleMode;
-                if (!string.IsNullOrEmpty(ForcedSubtitles))
-                    prefs["show_forced_subtitles"] = ForcedSubtitles == "on";
-                else
-                    prefs["show_forced_subtitles"] = null;
-
-                await _settingsApi.SetLibraryPlaybackPrefsAsync(LibraryId, prefs);
-                _showStatus("Saved");
-            }
+            if (_settingsApi.CaptureIdentityContext() != _owner) return;
+            // Only Reset clears the whole library. A field edit must not
+            // overwrite an override changed elsewhere since the card loaded.
+            await _settingsApi.SaveLibraryPlaybackMemberAsync(_owner, LibraryId, member, value);
+            if (_settingsApi.CaptureIdentityContext() == _owner)
+                _showStatus(member == null ? AppStrings.Get("web.settings.library.resetToProfileDefaults") : "Saved");
         }
         catch (Exception ex)
         {
-            _showError($"Failed to save library prefs: {ex.DisplayMessage()}");
+            if (_settingsApi.CaptureIdentityContext() == _owner)
+                _showError($"Failed to save library prefs: {ex.DisplayMessage()}");
         }
+        finally { _preferenceWrites.Release(); }
     }
 
     [RelayCommand]
@@ -305,7 +298,8 @@ public partial class SettingsViewModel : ObservableObject
             int.TryParse(MeteredBitrate, out var value) ? value : (int?)null);
     }
 
-    private const string PlaybackAudioLanguageSettingKey = "playback.audio_language";
+    public int AudioLanguageRevision { get; private set; }
+    private const string PlaybackAudioLanguageSettingKey = PlaybackAudioLanguage.Key;
     private static readonly string[] ContractPlaybackSettingKeys =
     [
         "playback.preferred_quality",
@@ -633,7 +627,8 @@ public partial class SettingsViewModel : ObservableObject
                     AutoSkipCredits = _profile.AutoSkipCredits;
                     AutoSkipRecap = _profile.AutoSkipRecap;
                     MaxPlaybackQuality = _profile.MaxPlaybackQuality;
-                    AudioLanguage = _profile.Language;
+                    AudioLanguageRevision = 0;
+                    AudioLanguage = PlaybackAudioLanguage.PickerValue(_profile.Language, AudioLanguageRevision);
                     PreferredMetadataLanguage = _profile.PreferredMetadataLanguage ?? "";
                     LibraryRestrictionsEnabled = _profile.LibraryRestrictionsEnabled;
                     AllowedLibraryIdsText = _profile.AllowedLibraryIds != null
@@ -780,7 +775,8 @@ public partial class SettingsViewModel : ObservableObject
             MeteredQuality = PlaybackQualityPreferences.Normalize(ReadString(values, "playback.cellular_preferred_quality", PlaybackQualityPreferences.DefaultMeteredQuality));
             MeteredBitrate = values.ContainsKey("playback.cellular_max_bitrate_kbps")
                 ? ReadNullableNumber(values, "playback.cellular_max_bitrate_kbps") : "10000";
-            AudioLanguage = ReadNullableString(values, PlaybackAudioLanguageSettingKey);
+            AudioLanguageRevision = capability.ApiVersion == 1 ? capability.Revision : 0;
+            AudioLanguage = PlaybackAudioLanguage.PickerValue(ReadNullableString(values, PlaybackAudioLanguageSettingKey), AudioLanguageRevision);
             SubtitleLanguage = ReadNullableString(values, "playback.subtitle_language");
             SubtitleMode = ReadString(values, "playback.subtitle_mode", "auto");
             ShowForcedSubtitles = ReadBool(values, "playback.show_forced_subtitles", true);
@@ -831,7 +827,7 @@ public partial class SettingsViewModel : ObservableObject
                     AutoSkipRecap = profile.AutoSkipRecap;
                     AutoSkipIntro = profile.AutoSkipIntro;
                     IntroSkipMode = profile.AutoSkipIntro ? "always" : "ask";
-                    AudioLanguage = profile.Language;
+                    AudioLanguage = PlaybackAudioLanguage.PickerValue(profile.Language, AudioLanguageRevision);
                     PreferredMetadataLanguage = profile.PreferredMetadataLanguage ?? "";
                     SubtitleLanguage = profile.SubtitleLanguage;
                     SubtitleMode = profile.SubtitleMode;
@@ -1195,7 +1191,7 @@ public partial class SettingsViewModel : ObservableObject
     {
         if (_suppressSave) return;
         await SaveContractProfileSettingAsync(PlaybackAudioLanguageSettingKey,
-            string.IsNullOrWhiteSpace(AudioLanguage) ? null : AudioLanguage);
+            PlaybackAudioLanguage.PickerValue(AudioLanguage, AudioLanguageRevision) is { Length: > 0 } value ? value : null);
     }
 
     [RelayCommand]

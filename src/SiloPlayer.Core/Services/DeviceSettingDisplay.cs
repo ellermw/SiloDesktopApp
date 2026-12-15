@@ -8,7 +8,13 @@ public sealed record DeviceSettingDefinition(JsonElement Data)
 {
     public string Key => Data.GetProperty("key").GetString()!;
     public string Label => Data.GetProperty("label").GetString()!;
-    public string Description => Data.GetProperty("description").GetString() ?? "";
+    public int ManifestRevision { get; init; } = PlaybackAudioLanguage.OriginalByDefaultRevision;
+    public DeviceSettingDefinition AtRevision(int? revision) =>
+        Key == PlaybackAudioLanguage.Key && revision is int value ? this with { ManifestRevision = value } : this;
+    public string PickerValue(string current) => Key == PlaybackAudioLanguage.Key
+        ? PlaybackAudioLanguage.PickerValue(current, ManifestRevision) : current;
+    public string Description => Key == PlaybackAudioLanguage.Key && ManifestRevision < PlaybackAudioLanguage.OriginalByDefaultRevision
+        ? "Choose which spoken language Silo should prefer first." : Data.GetProperty("description").GetString() ?? "";
     public string Type => Schema.GetProperty("type").GetString()!;
     public string Control => Data.TryGetProperty("recommended_control", out var control) ? control.GetString()! : Type == "boolean" ? "switch" : "text";
     public JsonElement Schema => Data.GetProperty("value_schema");
@@ -53,7 +59,7 @@ public static class DeviceSettingDisplay
     }
     public static IReadOnlyList<DeviceSettingDefinition> ForRevision(int revision) => Definitions.Where(definition =>
         !Hidden.Contains(definition.Key) && definition.Data.GetProperty("introduced_in").GetInt32() <= revision
-        && !(definition.Key == "playback.auto_skip_intro" && revision >= 7)).ToArray();
+        && !(definition.Key == "playback.auto_skip_intro" && revision >= 7)).Select(definition => definition.AtRevision(revision)).ToArray();
     public static bool CanWrite(ContractEffectiveSettingEntry entry) => entry.ConstraintKind != "locked";
     public static string? InheritedSource(ContractEffectiveSettingEntry entry, string ownerLabel)
         => entry.Source switch

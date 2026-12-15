@@ -38,7 +38,8 @@ public static class AdminDevicePresentation
             .Where(x => x.Data.Text("persistence") == "remote" && x.Data.Rows("allowed_scopes").Any(scope => (scope.ValueKind == JsonValueKind.String ? scope.GetString() : scope.Text("scope")) == "profile_device") && x.Key != "ui.theme").ToArray();
     }
     public static IReadOnlyList<DeviceSettingDefinition> AllDefinitions => All;
-    public static DeviceSettingDefinition? Definition(string key) => All.FirstOrDefault(x => x.Key == key);
+    public static DeviceSettingDefinition? Definition(string key, int? revision = null) =>
+        All.FirstOrDefault(x => x.Key == key)?.AtRevision(revision);
     /// <summary>Manifest position, so rows keep a stable order as overrides come and go. Unknown keys sort last.</summary>
     public static int Order(string key) { for (var i = 0; i < All.Count; i++) if (All[i].Key == key) return i; return int.MaxValue; }
     /// <summary>
@@ -49,7 +50,7 @@ public static class AdminDevicePresentation
     public static IReadOnlyList<DeviceSettingDefinition> ForPlatform(string platform, IEnumerable<string>? stored = null, int? revision = null)
     {
         var keys = (stored ?? []).ToHashSet(StringComparer.Ordinal);
-        return All.Where(x => (revision is not { } current || Supported(x, current)) && (keys.Contains(x.Key) || x.AppliesTo(platform))).ToArray();
+        return All.Where(x => (revision is not { } current || Supported(x, current)) && (keys.Contains(x.Key) || x.AppliesTo(platform))).Select(x => x.AtRevision(revision)).ToArray();
     }
     /// <summary>Official <c>supportsSetting</c>: a key this client does not define is left to the server; a defined one needs its revision.</summary>
     public static bool Supported(DeviceSettingDefinition? definition, int revision) =>
@@ -217,8 +218,13 @@ public static class AdminDevicePresentation
     {
         if (definition.Type == "language_tag")
         {
-            var unset = definition.Data.Text("unset_label");
+            current = definition.PickerValue(current);
+            var audio = definition.Key == PlaybackAudioLanguage.Key;
+            var unset = audio ? PlaybackAudioLanguage.UnsetLabel(definition.ManifestRevision) : definition.Data.Text("unset_label");
             var rows = new List<(string, string)> { ("", unset.Length > 0 ? unset : T("web.settings.value.unset")) };
+            if (audio && (definition.ManifestRevision is >= 9 and < PlaybackAudioLanguage.OriginalByDefaultRevision ||
+                PlaybackAudioLanguage.IsOriginal(current)))
+                rows.Add((PlaybackAudioLanguage.PickerValue(PlaybackAudioLanguage.Original, definition.ManifestRevision), PlaybackAudioLanguage.OriginalLabel));
             rows.AddRange(MediaLanguageCatalog.All.Select(language => (language.Code, language.Label)));
             if (current.Length > 0 && rows.All(row => row.Item1 != current)) rows.Add((current, current));
             return rows;
@@ -239,9 +245,10 @@ public static class AdminDevicePresentation
         ? T("web.common.format.bitrate.mbps", ("rate", FormatDecimal(kbps / 1000, 1))) : T("web.common.format.bitrate.kbps", ("rate", FormatDecimal(kbps, 0)));
 
     /// <summary>A stored value as the official rows print it.</summary>
-    public static string FormatValue(string key, string? value)
+    public static string FormatValue(string key, string? value, int? revision = null)
     {
-        var definition = Definition(key);
+        var definition = Definition(key, revision);
+        if (definition?.Key == PlaybackAudioLanguage.Key) value = definition.PickerValue(value ?? "");
         if (definition == null) return value ?? T("web.settings.value.unset");
         if (ControlKind(definition) == "switch") return value == "true" ? T("web.settings.value.enabled") : T("web.settings.value.disabled");
         var unit = definition.Data.Text("unit");
@@ -331,14 +338,14 @@ public static class AdminDevicePresentation
             if (scope == "profile")
             {
                 var stored = values.FirstOrDefault(x => x.Text("key") == definition.Key && x.Text("scope") == "profile" && x.Text("profile_id") == profileId);
-                if (stored.ValueKind == JsonValueKind.Object) { var raw = ValueString(stored.Member("value")); return new(profileName, varies, FormatValue(definition.Key, raw), raw); }
+                if (stored.ValueKind == JsonValueKind.Object) { var raw = ValueString(stored.Member("value")); return new(profileName, varies, FormatValue(definition.Key, raw, definition.ManifestRevision), raw); }
             }
             var scopeKind = scope switch { "profile_client" => "app family", "profile_library" => "library", "profile_series" => "series", _ => null };
             if (scopeKind != null && varies == null && values.Any(x => x.Text("key") == definition.Key && x.Text("scope") == scope && x.Text("profile_id") == profileId)) varies = scopeKind;
             if (scope == "default") break;
         }
         var fallback = DefaultString(definition);
-        return new(null, varies, definition.Type == "object" ? "" : FormatValue(definition.Key, fallback), fallback);
+        return new(null, varies, definition.Type == "object" ? "" : FormatValue(definition.Key, fallback, definition.ManifestRevision), fallback);
     }
     public static string InheritedSource(AdminInheritedValue inherited)
     {

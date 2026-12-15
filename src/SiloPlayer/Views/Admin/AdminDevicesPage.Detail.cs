@@ -350,7 +350,7 @@ public sealed partial class AdminDevicesPage
         var staleDays = DeviceAnomaly?.StaleDays; var suspect = 0; var rows = new List<FrameworkElement>();
         foreach (var key in keys)
         {
-            overrides.TryGetValue(key, out var row); var isOverride = row.ValueKind == JsonValueKind.Object; var definition = AdminDevicePresentation.Definition(key);
+            overrides.TryGetValue(key, out var row); var isOverride = row.ValueKind == JsonValueKind.Object; var definition = AdminDevicePresentation.Definition(key, _contractRevision);
             AdminInheritedValue? inherited = !isOverride && definition != null ? AdminDevicePresentation.Inherited(definition, active.Id, active.Name, _values) : null;
             var value = isOverride ? AdminDevicePresentation.ValueString(row.Member("value")) : inherited?.Raw ?? "";
             var anomaly = AdminDevicePresentation.RowAnomaly(key, value, isOverride, conflicts, staleDays); if (anomaly != null) suspect++;
@@ -451,8 +451,8 @@ public sealed partial class AdminDevicesPage
         if (definition?.Description is { Length: > 0 } description) { var about = Text(description, 12.5, true); about.LineHeight = 20; about.Margin = new(0, 4, 0, 0); copy.Children.Add(about); }
         // The shown value reads at 80% of the text colour, then the default or the source in the muted colour.
         var valueLine = Text("", 11.5, true); valueLine.LineHeight = 17; valueLine.Margin = new(0, 2, 0, 0);
-        valueLine.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = AdminDevicePresentation.FormatValue(key, value), Foreground = LogsNativeUi.Tint("PrimaryTextBrush", .8) });
-        if (isOverride) { if (!structured && definition != null) valueLine.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = " · " + T("web.admin.common.deviceOverrides.value.default", ("value", AdminDevicePresentation.FormatValue(key, AdminDevicePresentation.DefaultString(definition)))) }); }
+        valueLine.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = AdminDevicePresentation.FormatValue(key, value, _contractRevision), Foreground = LogsNativeUi.Tint("PrimaryTextBrush", .8) });
+        if (isOverride) { if (!structured && definition != null) valueLine.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = " · " + T("web.admin.common.deviceOverrides.value.default", ("value", AdminDevicePresentation.FormatValue(key, AdminDevicePresentation.DefaultString(definition), _contractRevision))) }); }
         else if (inherited != null) valueLine.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = " · " + source });
         copy.Children.Add(valueLine);
         if (anomaly != null)
@@ -559,6 +559,7 @@ public sealed partial class AdminDevicesPage
         }
         if (kind == "select")
         {
+            value = definition.PickerValue(value);
             var options = AdminDevicePresentation.Options(definition, value); var select = new ComboBox { MinWidth = 200, IsEnabled = enabled, HorizontalAlignment = HorizontalAlignment.Right };
             foreach (var option in options) select.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option.Value });
             select.SelectedItem = select.Items.OfType<ComboBoxItem>().FirstOrDefault(x => (string)x.Tag == value);

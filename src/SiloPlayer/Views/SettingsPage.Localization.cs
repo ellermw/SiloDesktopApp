@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 
 namespace SiloPlayer.Views;
@@ -106,8 +107,10 @@ public sealed partial class SettingsPage
         foreach (var combo in new[] { SpokenLanguageComboBox, SubtitleLanguageComboBox })
             if (combo.Items.FirstOrDefault() is ComboBoxItem { Tag: "" } unset)
                 unset.Content = ReferenceEquals(combo, SpokenLanguageComboBox)
-                    ? L("settingsManifest.playback.audio_language.unsetLabel", "No preference")
+                    ? PlaybackAudioLanguage.UnsetLabel(ViewModel.AudioLanguageRevision)
                     : L("settingsManifest.playback.subtitle_language.unsetLabel", "None");
+        foreach (var item in SpokenLanguageComboBox.Items.OfType<ComboBoxItem>())
+            if (PlaybackAudioLanguage.IsOriginal(item.Tag as string)) item.Content = PlaybackAudioLanguage.OriginalLabel;
         if (MetadataLanguageComboBox.Items.Count > 1)
         {
             ((ComboBoxItem)MetadataLanguageComboBox.Items[0]).Content = L("web.settings.metadataLanguage.libraryDefault", "Library default");

@@ -86,8 +86,31 @@ internal static class AccountParityNativeFixture
                 titlePoint.Y < 0 || title.ActualHeight <= 0)
                 throw new InvalidOperationException("Narrow Interface heading falls outside the viewport.");
             await CaptureAsync(page, "account-interface-narrow.png");
-            Set(page, "_suppressEvents", true);
             var language = (ComboBox)page.FindName("SpokenLanguageComboBox");
+            await vm.RefreshPlaybackSettingsSectionAsync(false, CancellationToken.None);
+            Invoke(page, "SyncComboBoxes");
+            if ((language.Items[0] as ComboBoxItem)?.Content as string != "No preference")
+                throw new InvalidOperationException("An older server advertised the new unset audio behavior.");
+            handler.ManifestRevision = 35;
+            handler.Spoken = "original";
+            Invoke(page, "ShowSettingsDetail", page.FindName("SubtitlesTab"));
+            await vm.RefreshPlaybackSettingsSectionAsync(false, CancellationToken.None);
+            Invoke(page, "SyncComboBoxes");
+            await LayoutAsync(page);
+            if (language.SelectedIndex != 0 || (language.SelectedItem as ComboBoxItem)?.Content as string != "Original language" ||
+                language.Items.OfType<ComboBoxItem>().Any(option => PlaybackAudioLanguage.IsOriginal(option.Tag as string)) ||
+                handler.SpokenWrites.Count != 0)
+                throw new InvalidOperationException("The original-language alias was duplicated, mislabelled or written during load.");
+            await CaptureAsync(page, "account-original-language.png");
+            language.SelectedIndex = 1;
+            await UntilAsync(() => handler.SpokenWrites.Count == 1);
+            language.SelectedIndex = 0;
+            await UntilAsync(() => handler.SpokenWrites.Count == 2);
+            using (var saved = JsonDocument.Parse(handler.SpokenWrites.Last()))
+                if (saved.RootElement.GetProperty("value").ValueKind != JsonValueKind.Null)
+                    throw new InvalidOperationException("Original language must store a null value at profile scope.");
+            Program.Log("PASS: revision 35 Original language, legacy fallback, alias normalization and explicit null write.");
+            Set(page, "_suppressEvents", true);
             typeof(SettingsPage).GetMethod("SelectComboBoxByTag", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [language, "sr-Latn"]);
             if (!language.IsEditable || (language.SelectedItem as ComboBoxItem)?.Tag as string != "sr-Latn")
                 throw new InvalidOperationException("Saved language outside the preset list was lost by the native editor.");
@@ -420,10 +443,15 @@ internal static class AccountParityNativeFixture
         internal TaskCompletionSource<HttpResponseMessage>? PasswordGate;
         internal int PasswordWrites;
         internal int PolicyMinimum = 8;
+        internal int ManifestRevision = 15;
+        internal string? Spoken;
+        internal readonly List<string> SpokenWrites = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath; object body = new { items = Array.Empty<object>() };
+            if (path == "/api/v2/settings/values/playback.audio_language" && request.Method == HttpMethod.Put)
+                SpokenWrites.Add(request.Content!.ReadAsStringAsync(ct).GetAwaiter().GetResult());
             if (path == "/api/v2/account/password" && PasswordGate is not null)
             { PasswordWrites++; return PasswordGate.Task.WaitAsync(ct); }
 
@@ -433,14 +461,15 @@ internal static class AccountParityNativeFixture
             else if (path == "/api/v2/auth/signup") body = new { enabled = true };
             else if (path == "/api/v2/auth/providers") body = new { items = new[] { new { id = "local", display_name = "Password", mode = "credentials" } } };
             else if (path == "/api/v2/capabilities/password-reset") body = new { state = "available" };
-            else if (path == "/api/v2/settings/contract/capabilities") body = new { api_version = 1, manifest_revision = 15, supports_batched_effective = true, supports_idempotent_writes = true, supports_atomic_shortcuts = true, client_families = new[] { "desktop", "web" } };
+            else if (path == "/api/v2/settings/contract/capabilities") body = new { api_version = 1, manifest_revision = ManifestRevision, supports_batched_effective = true, supports_idempotent_writes = true, supports_atomic_shortcuts = true, client_families = new[] { "desktop", "web" } };
             else if (path == "/api/v2/settings/values/effective")
             {
                 using var stream = typeof(DeviceSettingDisplay).Assembly.GetManifestResourceStream("SiloPlayer.Core.Models.Settings.device-settings.json")!;
                 using var document = JsonDocument.Parse(stream);
                 var defaults = document.RootElement.EnumerateArray().ToDictionary(value => value.GetProperty("key").GetString()!, value => value.GetProperty("default_value").Clone());
+                defaults[PlaybackAudioLanguage.Key] = JsonSerializer.SerializeToElement(Spoken);
                 var keys = request.RequestUri.Query.TrimStart('?').Split('&').Where(value => value.StartsWith("keys=")).Select(value => Uri.UnescapeDataString(value[5..]));
-                body = new { items = keys.Select(key => new { key, value = defaults.TryGetValue(key, out var value) ? value : JsonSerializer.SerializeToElement<object?>(null), source = "default" }).ToArray(), revision = 15 };
+                body = new { items = keys.Select(key => new { key, value = defaults.TryGetValue(key, out var value) ? value : JsonSerializer.SerializeToElement<object?>(null), source = "default" }).ToArray(), revision = ManifestRevision };
             }
             Program.Log("TRACE account fixture " + request.Method + " " + path);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(body)) });

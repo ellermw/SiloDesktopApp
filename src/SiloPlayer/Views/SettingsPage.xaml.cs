@@ -100,7 +100,7 @@ public sealed partial class SettingsPage : Page
     // interface language. Tags and hex values are the stored values and never change.
     private static readonly SiloPlayer.Converters.UrlToImageSourceConverter AvatarImages = new();
     private static (string Tag, string Label)[] AudioLanguageOptions =>
-        [("", L("web.settings.library.profileDefault", "Profile default")), ("original", L("web.settings.metadataLanguage.originalLanguage", "Original Language")),
+        [("", L("web.settings.library.profileDefault", "Profile default")), (PlaybackAudioLanguage.Original, PlaybackAudioLanguage.OriginalLabel),
          .. MediaLanguageCatalog.All.Select(language => (language.Code, language.Label))];
 
     // Language options for subtitles (includes "None")
@@ -470,7 +470,8 @@ public sealed partial class SettingsPage : Page
 
     private void PopulateProfileLanguageChoices()
     {
-        PopulateLanguageCombo(SpokenLanguageComboBox, L("settingsManifest.playback.audio_language.unsetLabel", "No preference"));
+        PopulateLanguageCombo(SpokenLanguageComboBox, PlaybackAudioLanguage.UnsetLabel(ViewModel.AudioLanguageRevision),
+            tag => PlaybackAudioLanguage.PickerValue(tag, ViewModel.AudioLanguageRevision));
         PopulateMetadataLanguageCombo();
         PopulateLanguageCombo(SubtitleLanguageComboBox, L("settingsManifest.playback.subtitle_language.unsetLabel", "None"));
     }
@@ -486,18 +487,18 @@ public sealed partial class SettingsPage : Page
         ConfigureLanguageCombo(MetadataLanguageComboBox);
     }
 
-    private static void PopulateLanguageCombo(ComboBox combo, string emptyLabel)
+    private static void PopulateLanguageCombo(ComboBox combo, string emptyLabel, Func<string, string>? pickerValue = null)
     {
         combo.Items.Clear();
         combo.Items.Add(new ComboBoxItem { Content = emptyLabel, Tag = "" });
         foreach (var language in MediaLanguageCatalog.All)
             combo.Items.Add(new ComboBoxItem { Content = language.Label, Tag = language.Code });
         combo.SelectedIndex = 0;
-        ConfigureLanguageCombo(combo);
+        ConfigureLanguageCombo(combo, pickerValue);
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ComboBox, object> ConfiguredLanguageCombos = new();
-    private static void ConfigureLanguageCombo(ComboBox combo)
+    private static void ConfigureLanguageCombo(ComboBox combo, Func<string, string>? pickerValue = null)
     {
         if (!ConfiguredLanguageCombos.TryAdd(combo, new object())) return;
         combo.IsEditable = true;
@@ -512,7 +513,7 @@ public sealed partial class SettingsPage : Page
                 if (combo.SelectedItem is ComboBoxItem selected) combo.Text = selected.Content?.ToString() ?? "";
                 return;
             }
-            SelectComboBoxByTag(combo, tag);
+            SelectComboBoxByTag(combo, pickerValue?.Invoke(tag) ?? tag);
         };
     }
 
@@ -663,7 +664,18 @@ _webhookPlexAuthCts?.Cancel();
         SelectComboBoxByTag(NextUpModeComboBox, ViewModel.NextUpMode);
         BuildNextUpPromptChoices();
 
-        SelectComboBoxByTag(SpokenLanguageComboBox, ViewModel.AudioLanguage);
+        var revision = ViewModel.AudioLanguageRevision;
+        if (SpokenLanguageComboBox.Items.FirstOrDefault() is ComboBoxItem { Tag: "" } empty)
+            empty.Content = PlaybackAudioLanguage.UnsetLabel(revision);
+        // A revision change can turn a previously separate explicit option into the unset row.
+        foreach (var previous in SpokenLanguageComboBox.Items.OfType<ComboBoxItem>()
+            .Where(item => PlaybackAudioLanguage.IsOriginal(item.Tag as string)).ToArray())
+            SpokenLanguageComboBox.Items.Remove(previous);
+        if (revision is >= 9 and < PlaybackAudioLanguage.OriginalByDefaultRevision ||
+            PlaybackAudioLanguage.IsOriginal(ViewModel.AudioLanguage))
+            SpokenLanguageComboBox.Items.Insert(1, new ComboBoxItem { Content = PlaybackAudioLanguage.OriginalLabel,
+                Tag = PlaybackAudioLanguage.PickerValue(PlaybackAudioLanguage.Original, revision) });
+        SelectComboBoxByTag(SpokenLanguageComboBox, PlaybackAudioLanguage.PickerValue(ViewModel.AudioLanguage, revision));
         SelectComboBoxByTag(MetadataLanguageComboBox, ViewModel.PreferredMetadataLanguage);
         BuildMetadataLanguageExceptions();
 
@@ -2859,7 +2871,8 @@ _webhookPlexAuthCts?.Cancel();
         });
 
         var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MaxWidth = 300 };
-        if (languages) ConfigureLanguageCombo(combo);
+        if (languages) ConfigureLanguageCombo(combo,
+            options.Any(item => item.Tag == PlaybackAudioLanguage.Original) ? PlaybackAudioLanguage.LibraryValue : null);
         foreach (var (tag, lbl) in options)
         {
             combo.Items.Add(new ComboBoxItem { Content = lbl, Tag = tag });
