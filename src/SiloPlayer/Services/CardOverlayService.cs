@@ -326,6 +326,7 @@ public partial class CardOverlayService
     private bool _initialized;
     private bool _enabled = true;
     private CardOverlayPrefs? _serverDefaults;
+    private CardOverlayPrefs? _profileDocument;
     private CardOverlayPrefs _document = BuildDefaultDocument();
     private int _loadGeneration;
 
@@ -535,15 +536,22 @@ public partial class CardOverlayService
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
 
-            var document = serverDefaults ?? BuildDefaultDocument();
+            // A stored null inherits defaults even though the profile row exists.
+            // Only a failed or malformed read can reuse a previous profile document.
+            CardOverlayPrefs? profileDocument = null;
+            bool? storedOverride = null;
             try
             {
-                var userSetting = await _settingsApi.GetSettingAsync(context, "card_overlays", ct);
-                document = ParsePrefs(userSetting.Value) ?? (retryManifest ? _document : document);
+                var stored = await _settingsApi.GetContractStoredSettingAsync(context, "ui.card_overlays", "profile", ct: ct);
+                if (stored.Value.ValueKind == JsonValueKind.Object)
+                    profileDocument = ParsePrefs(stored.Value.GetRawText());
+                if (profileDocument != null || stored.Value.ValueKind == JsonValueKind.Null)
+                    storedOverride = true;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (ApiException ex) when (ex.StatusCode == 404) { } // No override: inherit server defaults.
-            catch { if (retryManifest) document = _document; }
+            catch (ApiException ex) when (ex.StatusCode == 404) { storedOverride = false; }
+            catch { }
+            if (storedOverride is null) profileDocument = _profileDocument;
 
             ct.ThrowIfCancellationRequested();
             if (generation != Volatile.Read(ref _loadGeneration))
@@ -552,7 +560,7 @@ public partial class CardOverlayService
             var profileEnabled = ProfileBadgesEnabled;
             var quickEnabled = QuickActionsEnabled;
             var quickMode = QuickActionMode;
-            var hasOverride = HasProfileOverride;
+            var hasOverride = storedOverride ?? HasProfileOverride;
             var generalAvailable = false;
             bool? counts = null;
             try
@@ -565,7 +573,13 @@ public partial class CardOverlayService
                 profileEnabled = effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_overlays_enabled")?.Value.ValueKind != JsonValueKind.False;
                 quickEnabled = effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_quick_actions_enabled")?.Value.ValueKind != JsonValueKind.False;
                 quickMode = effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_quick_actions")?.Value.GetString() ?? "both";
-                hasOverride = effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_overlays")?.Scope == "profile";
+                if (effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_overlays") is { } overlays)
+                {
+                    hasOverride = overlays.Scope == "profile";
+                    if (storedOverride is null && (overlays.Value.ValueKind == JsonValueKind.Null ||
+                        (!hasOverride && overlays.Source == "default")))
+                        profileDocument = null;
+                }
                 generalAvailable = manifestRevision >= 8;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -580,7 +594,8 @@ public partial class CardOverlayService
             _imageIdentity = owner;
             _enabled = enabled;
             _serverDefaults = serverDefaults;
-            _document = document;
+            _profileDocument = profileDocument;
+            _document = profileDocument ?? serverDefaults ?? BuildDefaultDocument();
             ProfileBadgesEnabled = profileEnabled;
             QuickActionsEnabled = quickEnabled;
             QuickActionMode = quickMode;
@@ -613,6 +628,7 @@ public partial class CardOverlayService
         ManifestRevision = 0;
         _enabled = true;
         _serverDefaults = null;
+        _profileDocument = null;
         _document = BuildDefaultDocument();
         ProfileBadgesEnabled = QuickActionsEnabled = true;
         QuickActionMode = "both";
@@ -760,6 +776,7 @@ public partial class CardOverlayService
             RequireCurrentLoad();
             Interlocked.Increment(ref _loadGeneration);
             _document = ParsePrefs(json)!;
+            _profileDocument = _document;
             _initialized = true;
             HasProfileOverride = true;
             notify = true;

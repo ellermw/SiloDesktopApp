@@ -116,6 +116,54 @@ public sealed class CardOverlayRevisionTests
     }
 
     [Fact]
+    public async Task CountRecoveryInheritsDefaultsWhenStoredProfileDocumentBecomesNull()
+    {
+        using var wire = new OverlayWire(34, """{"version":2,"preset":"plate","items":{}}""")
+        {
+            FailCapabilities = true,
+            Defaults = """{"version":2,"preset":"band","items":{}}""",
+        };
+        var service = await wire.LoadAsync();
+        Assert.Equal("plate", service.Preset);
+
+        wire.FailCapabilities = false;
+        wire.Document = "null";
+        wire.EffectiveSettings = [new { key = "ui.card_unstarted_episode_counts", value = true }];
+        await service.RefreshUnstartedCountsAsync();
+
+        Assert.True(service.UnstartedCounts);
+        Assert.Equal("band", service.Preset);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CountRecoveryUsesRecoveredDefaultsWhenProfileReadFailsAndBatchConfirmsInheritance(bool initiallyMissing)
+    {
+        using var wire = new OverlayWire(34, """{"version":2,"preset":"plate","items":{}}""")
+        {
+            FailCapabilities = true, FailConfig = true,
+            DocumentError = initiallyMissing ? HttpStatusCode.NotFound : null,
+        };
+        var service = await wire.LoadAsync();
+        Assert.Equal(initiallyMissing ? "classic" : "plate", service.Preset);
+
+        wire.FailCapabilities = wire.FailConfig = false;
+        wire.Defaults = """{"version":2,"preset":"band","items":{"resolution":{"enabled":false}}}""";
+        wire.DocumentError = HttpStatusCode.InternalServerError;
+        wire.EffectiveSettings = [
+            new { key = "ui.card_overlays", source = "default", value = (object?)null },
+            new { key = "ui.card_unstarted_episode_counts", value = true },
+        ];
+        await service.RefreshUnstartedCountsAsync();
+
+        Assert.True(service.UnstartedCounts);
+        Assert.False(service.HasProfileOverride);
+        Assert.Equal("band", service.Preset);
+        Assert.False(service.GetDocument().Items["resolution"].Enabled);
+    }
+
+    [Fact]
     public async Task RejectedBadgeWriteStillNotifiesListenersOfRecoveredCounts()
     {
         using var wire = new OverlayWire(34, "{}") { FailCapabilities = true };
@@ -684,6 +732,7 @@ public sealed class CardOverlayRevisionTests
         public bool FailCapabilities;
         public bool OverlayEnabled = true, FailConfig, RejectSave;
         public string? Defaults;
+        public string Document = document;
         public HttpStatusCode? DocumentError;
         public int Revision = revision;
         public Func<CancellationToken, Task>? BeforeCapabilities;
@@ -727,7 +776,7 @@ public sealed class CardOverlayRevisionTests
             else if (path.EndsWith("/values/ui.card_overlays"))
             {
                 if (DocumentError is { } error) return new(error) { Content = new StringContent("{}") };
-                body = new { key = "ui.card_overlays", value = JsonSerializer.Deserialize<JsonElement>(document) };
+                body = new { key = "ui.card_overlays", value = JsonSerializer.Deserialize<JsonElement>(Document) };
             }
             else if (path.EndsWith("/values/effective"))
             {
