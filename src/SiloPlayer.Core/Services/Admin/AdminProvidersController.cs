@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Admin;
@@ -56,14 +57,25 @@ public sealed record AdminProvidersState
     public AdminSettingsConnectionResult? MdblistTest { get; init; }
     public string? SubtitleTestProvider { get; init; }
     public AdminSubtitleProviderTestResult? SubtitleTest { get; init; }
-    public string? MarkerTestProvider { get; init; }
-    public AdminMarkerProviderValidation? MarkerTest { get; init; }
+    public ImmutableDictionary<string, AdminMarkerProviderValidation> MarkerTests { get; init; } = ImmutableDictionary<string, AdminMarkerProviderValidation>.Empty;
     /// <summary>True while a conflict or unknown outcome means only a canonical reload can say what the server holds.</summary>
     public bool ReloadRequired => SettingsConflict || SettingsOutcomeUnknown || SubtitleConflict || SubtitleOutcomeUnknown || MarkerOutcomeUnknown;
     public AdminSubtitleProviderTestResult? SubtitleTestFor(string provider) =>
         string.Equals(SubtitleTestProvider, provider, StringComparison.Ordinal) ? SubtitleTest : null;
-    public AdminMarkerProviderValidation? MarkerTestFor(string provider) =>
-        string.Equals(MarkerTestProvider, provider, StringComparison.Ordinal) ? MarkerTest : null;
+    public AdminMarkerProviderValidation? MarkerTestFor(string provider) => MarkerTests.GetValueOrDefault(provider);
+
+    public (string Label, bool Connected) MarkerStatus(AdminMarkerProvider provider, bool? ready, bool expanded)
+    {
+        if (expanded) return ("Editing", false);
+        if (MarkerTestFor(provider.Provider) is { Valid: false }) return ("Error", false);
+        if (ready == false) return ("Needs setup", false);
+        // Lookup may be anonymous. Sharing needs a positively confirmed configuration.
+        if (provider.FetchEnabled) return ("Connected", true);
+        return provider.IsSubmitter && provider.ContributeEnabled
+            ? ("Sharing only", ready == true)
+            : ("Configured · off", false);
+    }
+
     public override string ToString() => nameof(AdminProvidersState);
 }
 
@@ -180,6 +192,8 @@ public sealed class AdminProvidersController : IDisposable
                     SubtitleLoadFailures = subtitlesFailed ? _state.SubtitleLoadFailures : _state.SubtitleLoadFailures.Where(name => IsListed(subtitles, name)).ToArray(),
                     SubtitleSaveMessages = subtitlesFailed ? _state.SubtitleSaveMessages : _state.SubtitleSaveMessages.Where(item => IsListed(subtitles, item.Key)).ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal),
                     MarkerOutcomeUnknown = markersFailed && _state.MarkerOutcomeUnknown,
+                    MarkerTests = markersFailed ? _state.MarkerTests : _state.MarkerTests.RemoveRange(
+                        _state.MarkerTests.Keys.Except(markers.Select(item => item.Provider), StringComparer.Ordinal)),
                     Error = null, ErrorCode = null, Failure = null, ProviderFeedback = null,
                     SensitiveStatusError = sensitiveFailed,
                     Configured = sensitive?.Configured ?? [], ManagedByEnv = environment.Keys.Where(Keys.Contains).ToArray(), EnvManaged = environment, RestartKeys = restart,
@@ -468,7 +482,7 @@ public sealed class AdminProvidersController : IDisposable
                 Update(action, () => _state = _state with
                 {
                     MarkerProviders = Array.AsReadOnly(_state.MarkerProviders.Select(item => item.Provider == provider ? updated : item).ToArray()),
-                    ProviderFeedback = "Marker provider settings saved.", MarkerTestProvider = null, MarkerTest = null,
+                    ProviderFeedback = "Marker provider settings saved.", MarkerTests = _state.MarkerTests.Remove(provider),
                 });
                 return true;
             }
@@ -486,25 +500,40 @@ public sealed class AdminProvidersController : IDisposable
             var result = await _providers.ValidateMarkerProviderAsync(action, provider).ConfigureAwait(false);
             Update(action, () => _state = _state with
             {
-                MarkerTestProvider = provider, MarkerTest = result,
+                MarkerTests = _state.MarkerTests.SetItem(provider, result),
                 ProviderFeedback = result.Valid ? "Connection successful." : result.Error ?? "Connection test failed.",
             });
-        }).ConfigureAwait(false);
+        }, markerTest: true).ConfigureAwait(false);
     }
 
-    private async Task ProviderAction(string provider, Func<MonitorAuthorityLease, Task> operation)
+    private async Task ProviderAction(string provider, Func<MonitorAuthorityLease, Task> operation, bool markerTest = false)
     {
         MonitorAuthorityLease action;
         try { action = _lifetime.CaptureAction(); } catch (OperationCanceledException) { return; }
         using (action)
         {
             lock (_gate) { if (_state.BusyProvider != null) return; }
-            Update(action, () => _state = _state with { BusyProvider = provider, ProviderFeedback = null });
+            Update(action, () => _state = _state with
+            {
+                BusyProvider = provider, ProviderFeedback = null,
+                MarkerTests = markerTest ? _state.MarkerTests.Remove(provider) : _state.MarkerTests,
+            });
             try { await operation(action).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!action.IsCurrent) { }
-            catch (AdminProviderOutcomeUnknownException) { Update(action, () => _state = _state with { ProviderFeedback = "The provider update outcome is unknown. Reload before saving again." }); }
-            catch (AdminProviderTestOutcomeUnknownException) { Update(action, () => _state = _state with { ProviderFeedback = "The connection test outcome is unknown. It was not repeated." }); }
-            catch (Exception error) { Update(action, () => _state = _state with { ProviderFeedback = SafeError(error) }); }
+            catch (Exception error)
+            {
+                var message = error switch
+                {
+                    AdminProviderTestOutcomeUnknownException => "The connection test outcome is unknown. It was not repeated.",
+                    AdminProviderOutcomeUnknownException => "The provider update outcome is unknown. Reload before saving again.",
+                    _ => markerTest ? "Connection test unavailable. " + SafeError(error) : SafeError(error),
+                };
+                Update(action, () => _state = _state with
+                {
+                    ProviderFeedback = message,
+                    MarkerTests = markerTest ? _state.MarkerTests.SetItem(provider, new() { Valid = false, Error = message }) : _state.MarkerTests,
+                });
+            }
             finally { Update(action, () => _state = _state with { BusyProvider = null }); }
         }
     }

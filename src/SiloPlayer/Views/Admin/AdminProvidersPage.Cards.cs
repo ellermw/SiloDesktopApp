@@ -402,12 +402,14 @@ public sealed partial class AdminProvidersPage
         var expanded = _expandedTile == id;
         var name = string.IsNullOrWhiteSpace(provider.DisplayName) ? provider.Provider : provider.DisplayName;
         var ready = state.PluginProviders.FirstOrDefault(tile => tile.Kind == AdminPluginProviderKind.Marker && tile.InstallationId == provider.PluginInstallationId)?.ConfigurationReady;
-        var connected = ready != false && provider.FetchEnabled;
+        var (status, connected) = state.MarkerStatus(provider, ready, expanded);
         var body = new StackPanel { Spacing = 12 };
-        body.Children.Add(TileHeader(name!, "Skip markers", connected ? "Connected" : ready == false ? "Needs setup" : "Connected · off", connected));
+        body.Children.Add(TileHeader(name!, "Skip markers", status, connected));
         if (!expanded)
         {
-            var open = U.Action(ready == false ? "Set up" : "Manage", "ProvidersMarkerOpen_" + SafeId(provider.Provider), primary: true);
+            var test = state.MarkerTestFor(provider.Provider);
+            if (test is { Valid: false }) body.Children.Add(Failure(test.Error ?? "Connection test failed."));
+            var open = U.Action(test is { Valid: false } ? "Fix" : ready == false ? "Set up" : "Manage", "ProvidersMarkerOpen_" + SafeId(provider.Provider), primary: true);
             open.HorizontalAlignment = HorizontalAlignment.Left;
             open.Click += (_, _) => { _expandedTile = id; if (!_markerDrafts.ContainsKey(provider.Provider)) _markerDrafts[provider.Provider] = new(provider); Render(state); };
             body.Children.Add(open); return Card(body, false);
