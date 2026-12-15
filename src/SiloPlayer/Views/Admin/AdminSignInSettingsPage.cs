@@ -196,6 +196,7 @@ public sealed partial class AdminSignInSettingsPage : Page, IAdminGutterScrollPa
                 AddSetting(passwords, AdminSignInController.PasswordSpecial, "passwordRequireSpecial");
             passwords.Add(new Expander { Header = T("page.lockedOutTitle"), Content = U.Text(T("page.lockedOutNote", new { login_path = "/login?local=1", command = "silo auth local-login enable" }), 12, true), HorizontalAlignment = HorizontalAlignment.Stretch });
             SyncAccounts();
+            AddAppKeySignInGroup();
             var sso = new AdminSettingsGroup(T("page.ssoGroup"), T("page.ssoDescription")); _groups["sso"] = sso; _ui.Fields.Children.Add(sso);
             var providers = Controller.Providers.Where(p => !p.Network).ToArray();
             if (!Controller.ProvidersKnown && Controller.ProviderError == null)

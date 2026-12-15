@@ -20,6 +20,7 @@ public sealed partial class AdminSignInSettingsPage
         using var closed = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
         var matched = Controller.CreatePasswordOffAccountList(owner, context, AdminPasswordOffGroup.EmailMatch);
         var unmatched = Controller.CreatePasswordOffAccountList(owner, context, AdminPasswordOffGroup.AdminLink);
+        var blocking = Controller.CreatePasswordOffAccountList(owner, context, AdminPasswordOffGroup.Blocking);
         var provider = new { provider = context.Provider };
         var accounts = new StackPanel { Spacing = 16, Margin = new(0, 0, 12, 0) };
         AutomationProperties.SetLiveSetting(accounts, AutomationLiveSetting.Polite);
@@ -37,6 +38,7 @@ public sealed partial class AdminSignInSettingsPage
         accounts.Children.Add(loading);
 
         var openUsers = false;
+        string? providerAccount = null;
         const string users = "Users";
         var content = new Grid { RowSpacing = 12 };
         AddConfirmationRow(content, U.Text(T("passwordsOff.description", provider), 14, true), GridLength.Auto);
@@ -49,17 +51,27 @@ public sealed partial class AdminSignInSettingsPage
 
         dialog.Opened += async (_, _) =>
         {
-            try { await Task.WhenAll(matched.LoadNextAsync(closed.Token), unmatched.LoadNextAsync(closed.Token)); }
+            var blockingNeeded = false;
+            try
+            {
+                await Task.WhenAll(matched.LoadNextAsync(closed.Token), unmatched.LoadNextAsync(closed.Token));
+                blockingNeeded = Math.Max(matched.BlockingCount, unmatched.BlockingCount) > 0;
+                if (blockingNeeded) await blocking.LoadNextAsync(closed.Token);
+            }
             catch (OperationCanceledException) when (closed.IsCancellationRequested) { return; }
             if (closed.IsCancellationRequested) return;
 
             accounts.Children.Clear();
-            if (matched.Failed || unmatched.Failed)
+            var failed = matched.Failed || unmatched.Failed || blocking.Failed;
+            if (failed)
                 accounts.Children.Add(PasswordOffAlert(T("passwordsOff.loadFailed"), "SignInPasswordOffFailed"));
-            else if (matched.Total == 0 && unmatched.Total == 0 && matched.Items.Count == 0 && unmatched.Items.Count == 0)
+            else if (matched.Total == 0 && unmatched.Total == 0 && blocking.Total.GetValueOrDefault() == 0 &&
+                matched.Items.Count == 0 && unmatched.Items.Count == 0)
                 accounts.Children.Add(U.Text(T("passwordsOff.nobodyAffected")));
             else
             {
+                if (blocking.Total > 0)
+                    accounts.Children.Add(PasswordOffGroup(blocking, context, closed.Token, id => { providerAccount = id; dialog.Hide(); }));
                 if (matched.Total > 0 || matched.Items.Count > 0)
                     accounts.Children.Add(PasswordOffGroup(matched, context, closed.Token));
                 if (unmatched.Total > 0 || unmatched.Items.Count > 0)
@@ -67,7 +79,7 @@ public sealed partial class AdminSignInSettingsPage
                 var usersLink = T("passwordsOff.usersLink");
                 accounts.Children.Add(Linked(usersLink, usersLink, RequestUsers, "SignInPasswordOffUsers", 12));
             }
-            confirmation.Confirm.IsEnabled = true;
+            confirmation.Confirm.IsEnabled = failed || !blockingNeeded || blocking.Total == 0;
             (FrameworkElementAutomationPeer.FromElement(accounts) ?? FrameworkElementAutomationPeer.CreatePeerForElement(accounts))
                 ?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         };
@@ -76,7 +88,8 @@ public sealed partial class AdminSignInSettingsPage
         finally { closed.Cancel(); }
         if (!ReferenceEquals(owner, Controller.Owner) || !owner.IsCurrent) return false;
         if (_settings.TryGetValue(AdminSignInController.Local, out var toggle)) toggle.Focus(FocusState.Programmatic);
-        if (openUsers) AdminShellPage.TryOpenHref("/admin/users");
+        if (providerAccount != null) AdminShellPage.TryOpenHref("/admin/users/" + SiloPlayer.Core.Api.AdminUsersApi.Segment(providerAccount) + "?tab=sign-in");
+        else if (openUsers) AdminShellPage.TryOpenHref("/admin/users");
         return confirmation.Accepted && Controller.ConfirmPasswordOff(owner, context);
     }
 
@@ -130,10 +143,12 @@ public sealed partial class AdminSignInSettingsPage
         }
     }
 
-    private static FrameworkElement PasswordOffGroup(AdminPasswordOffAccountList group, AdminPasswordOffContext context, CancellationToken ct)
+    private static FrameworkElement PasswordOffGroup(AdminPasswordOffAccountList group, AdminPasswordOffContext context, CancellationToken ct,
+        Action<string>? linkProvider = null)
     {
         var matched = group.Group == AdminPasswordOffGroup.EmailMatch;
-        var suffix = matched ? "EmailMatch" : "AdminLink";
+        var blocking = group.Group == AdminPasswordOffGroup.Blocking;
+        var suffix = blocking ? "Blocking" : matched ? "EmailMatch" : "AdminLink";
         var provider = new { provider = context.Provider };
         var heading = U.Text("");
         heading.FontWeight = FontWeights.Medium;
@@ -145,8 +160,8 @@ public sealed partial class AdminSignInSettingsPage
         more.BorderThickness = new(0);
         var panel = new StackPanel { Spacing = 6 };
         panel.Children.Add(heading);
-        panel.Children.Add(U.Text(T(matched ? "passwordsOff.matchExplain" : "passwordsOff.linkExplain", provider), 14, true));
-        if (!matched && context.AutoProvision) panel.Children.Add(U.Text(T("passwordsOff.linkAutoCreate", provider), 14, true));
+        panel.Children.Add(U.Text(T(blocking ? "passwordsOff.blockedExplain" : matched ? "passwordsOff.matchExplain" : "passwordsOff.linkExplain", provider), 14, true));
+        if (!matched && !blocking && context.AutoProvision) panel.Children.Add(U.Text(T("passwordsOff.linkAutoCreate", provider), 14, true));
         panel.Children.Add(rows);
         panel.Children.Add(error);
         panel.Children.Add(more);
@@ -154,9 +169,19 @@ public sealed partial class AdminSignInSettingsPage
         void Update()
         {
             var total = group.Total.GetValueOrDefault();
-            heading.Text = T(matched ? "passwordsOff.matchHeading" : "passwordsOff.linkHeading", AdminText.Count(total));
+            heading.Text = T(blocking ? "passwordsOff.blockedHeading" : matched ? "passwordsOff.matchHeading" : "passwordsOff.linkHeading", AdminText.Count(total));
             for (var i = rows.Children.Count; i < group.Items.Count; i++)
-                rows.Children.Add(PasswordOffAccountRow(group.Items[i], showReason: !matched));
+            {
+                var account = group.Items[i];
+                var row = PasswordOffAccountRow(account, showReason: !matched);
+                if (linkProvider == null) rows.Children.Add(row);
+                else
+                {
+                    var providerLink = U.Action(T("passwordsOff.linkProvider"), "LinkProvider-" + account.Id);
+                    providerLink.Click += (_, _) => linkProvider(account.Id);
+                    rows.Children.Add(new StackPanel { Spacing = 4, Children = { row, providerLink } });
+                }
+            }
             error.Visibility = group.Failed ? Visibility.Visible : Visibility.Collapsed;
             more.Visibility = group.HasMore ? Visibility.Visible : Visibility.Collapsed;
             more.IsEnabled = !group.Loading;
@@ -191,6 +216,8 @@ public sealed partial class AdminSignInSettingsPage
                 "administrator" => "administrator",
                 "no_email" => "noEmail",
                 "email_match_off" => "emailMatchOff",
+                "keys_only" => "keysOnly",
+                "no_way_in" => "noWayIn",
                 _ => null,
             };
             if (key != null) Add(T("passwordsOff.reason." + key), reason: true);

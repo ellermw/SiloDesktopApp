@@ -92,8 +92,14 @@ public sealed partial class AdminUsersPage
                     var path = AdminUsersApi.UserPath(user.Text("id")) + "/identities";
                     var baseline = await ReadResourceAsync(path, generation);
                     var lastWay = !user.Flag("password_login") && !user.Flag("break_glass") && Rows("identities").Count == 1;
+                    var keys = Document("app-keys");
+                    var bound = (keys?["devices"] as JsonArray ?? []).Append(keys?["person_key"]).Any(key =>
+                        key.Text("identity_id") == identity.Text("id") && !key.Flag("identity_gone"));
+                    var detail = T("web.admin.common.adminUserSignIn.unlinkConfirm.description", ("username", username), ("last_way", lastWay ? "yes" : "no"));
+                    if (Feature("app_keys") && (keys == null || bound))
+                        detail += " Silo app keys linked to this provider account will be revoked.";
                     await ConfirmAsync(new(identity.Text("provider_name").Length > 0 ? T("web.admin.common.adminUserSignIn.unlinkConfirm.title", ("provider", identity.Text("provider_name"))) : T("web.admin.common.adminUserSignIn.unlinkConfirm.titleUnknownProvider"),
-                        T("web.admin.common.adminUserSignIn.unlinkConfirm.description", ("username", username), ("last_way", lastWay ? "yes" : "no")), T("web.admin.common.adminUserSignIn.unlink"), Destructive: true),
+                        detail, T("web.admin.common.adminUserSignIn.unlink"), Destructive: true),
                         new(AdminUsersOperation.UnlinkIdentity, ResourceId: identity.Text("id"), Readbacks: [new(path, baseline.Body!)]), expectedGeneration: generation);
                 }) : null);
                 if (identity.Text("external_subject").Length > 0 && row.Child is Grid grid && grid.Children.OfType<StackPanel>().FirstOrDefault() is { } copy)
@@ -141,6 +147,9 @@ public sealed partial class AdminUsersPage
                 details.Add(LastSeenText(session.Text("last_seen_at")));
                 if (session.Text("created_at").Length > 0) details.Add(T("web.settings.sessions.row.signedIn") + " " + DateTimeShort(session.Text("created_at")));
                 if (session.Text("expires_at").Length > 0) details.Add(T("web.settings.sessions.row.expires") + " " + DateTimeShort(session.Text("expires_at")));
+                if (user.Flag("enabled") && Document("app-key-capability").Flag("sign_in") &&
+                    Document("app-key-capability").Text("state") == "available" && session.Text("device_key_id").Length > 0)
+                    details.Add(SyncText("web.settings.sessions.row.signsBackIn", "Signs back in with its app key"));
                 var trailing = new LogsWrapPanel { Spacing = 4, RowSpacing = 4 };
                 if (session.Flag("current")) trailing.Children.Add(AdminLibrariesUi.Badge(T("web.settings.sessions.row.thisBrowser"), AdminLibrariesUi.BadgeTone.Secondary));
                 if (Manage)
@@ -190,6 +199,7 @@ public sealed partial class AdminUsersPage
         else if (Feature("login_sessions") && Document("sessions-capabilities") == null)
             panel.Children.Add(Failure("sessions-capabilities", T("web.settings.sessions.loadFailed"), Action(T("common.retry"), () => LoadAsync(_location))));
         else panel.Children.Add(Text(T("admin.native.users.signin.sessionsUnsupported"), 14, true));
+        if (Feature("app_keys")) panel.Children.Add(AdminAppDevicesCard());
         return panel;
     }
 

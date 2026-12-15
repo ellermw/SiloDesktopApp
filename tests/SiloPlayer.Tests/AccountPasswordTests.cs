@@ -345,6 +345,25 @@ public sealed class AccountPasswordTests
     }
 
     [Fact]
+    public async Task PasswordlessAccountAddsPasswordWithoutSendingACurrentPasswordOrRevokingSessions()
+    {
+        var (vm, _, handler) = Create();
+        handler.Capability = """{"state":"disabled","allowed":false,"add_password":true,"minimum_password_length":8,"maximum_password_bytes":72}""";
+        await vm.LoadAsync();
+        Assert.True(vm.CanAddPassword);
+        Assert.False(vm.CanChangePassword);
+        Assert.False(vm.CanSignOutOtherSessions);
+        vm.NewPassword = vm.ConfirmPassword = "synthetic replacement";
+        handler.Capability = Allowed;
+        await vm.SubmitAsync();
+        Assert.Equal("POST /api/v2/account/password/add", Assert.Single(handler.Requests.Where(item => item.StartsWith("POST "))));
+        Assert.Equal("{\"new_password\":\"synthetic replacement\"}", handler.SubmittedBody);
+        Assert.True(vm.CanChangePassword);
+        Assert.Empty(vm.NewPassword);
+        Assert.Empty(vm.ConfirmPassword);
+    }
+
+    [Fact]
     public async Task ContextBoundApiRejectsAStaleRequestBeforeItReachesNetwork()
     {
         var (_, client, handler) = Create();
@@ -379,7 +398,7 @@ public sealed class AccountPasswordTests
         public string PostBody = """{"detail":"Current password is incorrect."}""";
         public HttpStatusCode GetStatus = HttpStatusCode.OK;
         public HttpStatusCode PostStatus = HttpStatusCode.NoContent;
-        public string? Body, Profile, ProfileToken;
+        public string? Body, Profile, ProfileToken, SubmittedBody;
         public TaskCompletionSource<HttpResponseMessage>? Pending;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -396,6 +415,7 @@ public sealed class AccountPasswordTests
             Profile = request.Headers.GetValues("X-Profile-Id").Single();
             ProfileToken = request.Headers.TryGetValues("X-Profile-Token", out var tokens) ? tokens.Single() : null;
             Body = request.Content is null ? null : await request.Content.ReadAsStringAsync();
+            if (request.Method == HttpMethod.Post) SubmittedBody = Body;
             if (Pending is not null) return await Pending.Task; // Intentionally ignores cancellation: stale server response.
             return request.Method == HttpMethod.Get
                 ? new(GetStatus) { Content = new StringContent(Capability) }

@@ -14,7 +14,12 @@ public sealed class InvitationLookupResponse
     public string ServerName { get; set; } = "Silo";
     public string ExpiresAt { get; set; } = "";
     public bool ShowTour { get; set; }
-    public bool AcceptanceAvailable { get; set; }
+    public bool AcceptanceAvailable { get; set; } = true;
+    public bool? PasswordJoin { get; set; }
+    public bool AppJoin { get; set; }
+
+    public bool OffersPassword => AcceptanceAvailable && PasswordJoin != false;
+    public bool OffersAppCode => AcceptanceAvailable && AppJoin;
 }
 
 public sealed class InvitationAcceptanceResponse

@@ -18,6 +18,10 @@ public sealed class AccountPasswordApi(SiloApiClient client)
     public Task<PasswordPolicy> GetPolicyAsync(ApiRequestContext context, PasswordPolicy fallback, CancellationToken ct)
         => new AuthApi(client).ReadPasswordPolicyAsync(context.BaseUrl, fallback, ct);
 
+    public Task AddPasswordAsync(ApiRequestContext context, string newPassword, CancellationToken ct = default)
+        => client.SendNoContentRequestWithoutRefreshAsync(context, HttpMethod.Post,
+            "/api/v2/account/password/add", new { new_password = newPassword }, ct);
+
     // Require both arguments so legacy four-argument calls with default remain unambiguous.
     public Task ChangePasswordAsync(ApiRequestContext context, string currentPassword, string newPassword,
         bool signOutOtherSessions, CancellationToken ct)

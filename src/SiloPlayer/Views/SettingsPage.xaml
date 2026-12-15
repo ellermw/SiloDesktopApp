@@ -371,10 +371,11 @@
                     <TextBlock Text="Manage the sign-in credential shared by every profile on this account." loc:Localized.Text="web.settings.account.subtitle"
                                FontSize="14" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
                 </StackPanel>
+                <StackPanel x:Name="AccountAppCodeHost" Visibility="Collapsed" />
                 <Border Style="{StaticResource SettingsGroupStyle}">
                     <StackPanel Spacing="16">
                         <TextBlock Text="Password" loc:Localized.Text="web.settings.account.password.title" FontSize="14" FontWeight="SemiBold" />
-                        <TextBlock Text="Only the primary profile can change the shared account password. Your current password is required." loc:Localized.Text="web.settings.account.password.description"
+                        <TextBlock x:Name="AccountPasswordDescription" Text="Only the primary profile can change the shared account password. Your current password is required."
                                    Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
                         <ProgressRing x:Name="AccountPasswordLoading" IsActive="False" Width="24" Height="24"
                                       HorizontalAlignment="Left" Visibility="Collapsed" AutomationProperties.Name="Loading password settings" loc:Localized.Name="web.settings.account.password.loading" />
@@ -403,6 +404,11 @@
                                 <TextBlock x:Name="AccountSignOutOtherSessionsDescription" FontSize="12" TextWrapping="Wrap"
                                            Margin="32,0,0,0" Foreground="{StaticResource SecondaryTextBrush}"
                                            Text="Other browsers and apps must sign in again with the new password. This app stays signed in, and API keys keep working." />
+                                <HyperlinkButton x:Name="AccountPasswordAppKeysNote" Visibility="Collapsed"
+                                                 Margin="32,0,0,0" Click="AccountPasswordAppKeys_Click">
+                                    <TextBlock Text="Silo app devices can sign back in with their keys. Manage Silo app devices."
+                                               TextWrapping="Wrap" FontSize="12" />
+                                </HyperlinkButton>
                             </StackPanel>
                             <Button x:Name="AccountPasswordSubmit" Content="Change password" Style="{StaticResource AccentButtonStyle}"
                                     Click="AccountPasswordSubmit_Click" />
@@ -2575,7 +2581,9 @@
                     Width="24" Height="24" />
 
                 <!-- Session cards container (built in code-behind) -->
+                <StackPanel x:Name="SessionAppCodeHost" Visibility="Collapsed" />
                 <StackPanel x:Name="SessionCardsContainer" Spacing="12" />
+                <StackPanel x:Name="SessionAppDevicesHost" Visibility="Collapsed" />
             </StackPanel>
 
                 </StackPanel>

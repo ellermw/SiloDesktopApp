@@ -359,7 +359,7 @@ public sealed class AdminSecuritySettingsTests
             Assert.Equal(["enabled", "backend", "global_requests_per_second", "tiers", "ip_requests_per_second", "ip_requests_per_minute", "ip_burst", "auth_endpoints", "session_quota"],
                 root.EnumerateObject().Select(p => p.Name));
             Assert.False(root.GetProperty("enabled").GetBoolean());
-            Assert.Equal(F.Endpoints.Where(endpoint => endpoint != F.OAuthStart), root.GetProperty("auth_endpoints").EnumerateObject().Select(p => p.Name));
+            Assert.Equal(F.Endpoints.Except(F.OptionalEndpoints), root.GetProperty("auth_endpoints").EnumerateObject().Select(p => p.Name));
             Assert.Equal(["standard", "elevated"], root.GetProperty("tiers").EnumerateObject().Select(p => p.Name));
             Assert.Equal(20.5, root.GetProperty("tiers").GetProperty("standard").GetProperty("requests_per_second").GetDouble());
             Assert.Equal("20", root.GetProperty("tiers").GetProperty("standard").GetProperty("burst").GetRawText());

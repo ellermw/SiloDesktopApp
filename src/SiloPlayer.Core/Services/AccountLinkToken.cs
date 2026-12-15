@@ -22,6 +22,7 @@ public static class AccountLinkToken
 {
     public const string ResetPage = "reset-password";
     public const string InvitePage = "invite";
+    public const string SignInPage = "sign-in-link";
 
     /// <summary>The server's declared body-token maximum; a longer value is never a token.</summary>
     public const int MaxLength = 128;

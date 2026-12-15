@@ -22,6 +22,7 @@ public sealed class AdminPasswordOffAccountList
     public AdminPasswordOffGroup Group { get; }
     public IReadOnlyList<AdminPasswordOffAccount> Items { get; }
     public int? Total { get; private set; }
+    public int BlockingCount { get; private set; }
     public bool HasMore => _cursor != null;
     public bool Loading { get; private set; }
     public bool Failed { get; private set; }
@@ -39,7 +40,10 @@ public sealed class AdminPasswordOffAccountList
             if (cursor != null && !_cursors.Add(cursor)) throw new AdminAccessException("invalid_response");
             foreach (var account in page.Items)
                 if (_ids.Add(account.Id)) _items.Add(account);
-            Total = Group == AdminPasswordOffGroup.EmailMatch ? page.Totals!.EmailMatch : page.Totals!.AdminLink;
+            var totals = page.Totals!;
+            BlockingCount = totals.Blocking;
+            Total = Group switch { AdminPasswordOffGroup.EmailMatch => totals.EmailMatch,
+                AdminPasswordOffGroup.Blocking => totals.Blocking, _ => totals.AdminLink };
             _cursor = cursor;
         }
         catch (AdminAccessException) { Failed = true; }

@@ -229,12 +229,30 @@ internal static class PasswordSessionsNativeFixture
                     }
                 }
             }
+            var codeHost = (StackPanel)page.FindName("AccountAppCodeHost");
+            handler.AppKeys = """{"state":"available","sign_in":true,"app_codes":false}""";
+            await OpenAccount();
+            Check(codeHost.Children.Count == 0, "Closed enrollment does not show an app code action");
+            Invoke(page, "ShowSettingsDetail", page.FindName("SessionsTab"));
+            var devices = (StackPanel)page.FindName("SessionAppDevicesHost");
+            await Until(() => All<TextBlock>(devices).Any(block => block.Text.Contains("Fixture connected app")));
+            Check(All<Button>(devices).Any(button => AutomationProperties.GetAutomationId(button) == "RemoveSiloDevice"),
+                "An existing app is removable while new enrollment is closed");
+            Check(((StackPanel)page.FindName("SessionAppCodeHost")).Children.Count == 0,
+                "Signed-in sessions hide app code setup independently of device removal");
+            var sessions = (StackPanel)page.FindName("SessionCardsContainer");
+            await Until(() => All<HyperlinkButton>(sessions).Any(link => (link.Content as string)?.Contains("signs back in", StringComparison.OrdinalIgnoreCase) == true));
+            handler.AppKeys = """{"state":"available","sign_in":true,"enroll":true,"app_codes":true}""";
+            await OpenAccount();
+            await Until(() => All<Button>(codeHost).Any(button => AutomationProperties.GetAutomationId(button) == "IssueSiloAppCode"));
+            handler.AppKeys = null;
             await OpenAccount();
             option.IsChecked = true;
             parent.Children.Remove(page);
             await Task.Delay(100);
             Check(!vm.SignOutOtherSessions && option.IsChecked == false, "Unload clears actual checkbox and model");
             Program.Log("PASS: password sessions actual visibility/default/toggle/payload/pending/reset/layout/current-session checks.");
+            Program.Log("PASS: Silo app code visibility, existing connected apps, and session key attribution.");
         }
         finally
         {
@@ -273,6 +291,7 @@ internal static class PasswordSessionsNativeFixture
     {
         internal bool? Support;
         internal bool Allowed = true;
+        internal string? AppKeys;
         internal JsonElement Body;
         internal TaskCompletionSource<HttpResponseMessage>? Pending;
         internal TaskCompletionSource<HttpResponseMessage>? IdentityPending;
@@ -282,6 +301,19 @@ internal static class PasswordSessionsNativeFixture
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Check(request.RequestUri?.Host == "password-sessions-fixture.invalid", "Unexpected fixture origin");
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v2/auth/keys/capability")
+                return AppKeys is { } keys ? new(HttpStatusCode.OK) { Content = new StringContent(keys) } : new(HttpStatusCode.NotFound);
+            if (path == "/api/v2/auth/keys/session")
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"list":true,"manage":true,"approve":true}""") };
+            if (path == "/api/v2/auth/keys")
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"devices":[{"id":"0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11","kind":"app","name":"Fixture connected app","status":"active"}]}""") };
+            if (path == "/api/v2/auth/device/preapprovals")
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"items":[]}""") };
+            if (path == "/api/v2/auth/sessions/capabilities")
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"available":true,"revoke_other_sessions":true}""") };
+            if (path == "/api/v2/auth/sessions")
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"items":[{"id":"app-session","device_name":"Fixture connected app","device_key_id":"0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11"}],"page":{"has_more":false}}""") };
             if (request.RequestUri!.AbsolutePath == "/api/v2/auth/password-policy")
                 return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { minimum_length = PolicyMinimum, maximum_bytes = 72 })) };
             if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath == "/api/v2/account/password/capability")

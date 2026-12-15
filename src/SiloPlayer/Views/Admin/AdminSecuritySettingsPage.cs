@@ -150,7 +150,7 @@ public sealed partial class AdminSecuritySettingsPage : Page, IAdminGutterScroll
         {
             var row = Boxes("web.admin.settings.security.endpoint." + EndpointLabel(endpoint), "",
                 ("web.admin.settings.security.rate.perMinute", F.Endpoint(endpoint, "requests_per_minute")), ("web.admin.settings.security.rate.burst", F.Endpoint(endpoint, "burst")));
-            if (endpoint == F.OAuthStart) _oauthStartRow = row;
+            if (F.OptionalEndpoints.Contains(endpoint)) _optionalEndpointRows.Add(row, F.Endpoint(endpoint, "burst"));
         }
 
         _body.Children.Add(_spacer);
@@ -175,7 +175,8 @@ public sealed partial class AdminSecuritySettingsPage : Page, IAdminGutterScroll
     private static string EndpointLabel(string endpoint) => endpoint switch
     {
         "password_change" => "passwordChange", "device_start" => "deviceStart", "device_lookup" => "deviceLookup",
-        "device_poll" => "devicePoll", F.OAuthStart => "oauthStart", "autoscan_webhook" => "autoscanWebhook", _ => endpoint,
+        "device_poll" => "devicePoll", F.OAuthStart => "oauthStart", "autoscan_webhook" => "autoscanWebhook",
+        "key_challenge" => "keyChallenge", "key_sign_in" => "keySignIn", "profile_set" => "profileSet", _ => endpoint,
     };
 
     private T Rate<T>(T row) where T : UIElement
@@ -185,7 +186,7 @@ public sealed partial class AdminSecuritySettingsPage : Page, IAdminGutterScroll
         return row;
     }
 
-    private AdminSettingsRow? _oauthStartRow;
+    private readonly Dictionary<UIElement, string> _optionalEndpointRows = [];
 
     private void Triad(string labelKey, string descriptionKey, string perSecond, string perMinute, string burst) =>
         Boxes(labelKey, descriptionKey, ("web.admin.settings.security.rate.perSecond", perSecond), ("web.admin.settings.security.rate.perMinute", perMinute),
@@ -355,12 +356,16 @@ public sealed partial class AdminSecuritySettingsPage : Page, IAdminGutterScroll
     {
         var values = current ? state.RateValues : null;
         var visibility = values != null ? Visibility.Visible : Visibility.Collapsed;
-        var oauthVisibility = values?.HasOAuthStart == true ? Visibility.Visible : Visibility.Collapsed;
-        if (_rateRows[0].Visibility != visibility || _oauthStartRow?.Visibility != oauthVisibility)
+        var changed = false;
+        foreach (var row in _rateRows)
         {
-            foreach (var row in _rateRows) row.Visibility = ReferenceEquals(row, _oauthStartRow) ? oauthVisibility : visibility;
-            _rateGroup.RefreshRules();
+            var shown = _optionalEndpointRows.TryGetValue(row, out var field) && values?.HasField(field) != true
+                ? Visibility.Collapsed : visibility;
+            if (row.Visibility == shown) continue;
+            row.Visibility = shown;
+            changed = true;
         }
+        if (changed) _rateGroup.RefreshRules();
         // The group message: a failed or blocked state, with the explicit Retry/Reload that resolves it.
         var message = current ? RateMessage(state) : null;
         _rateAlert.Visibility = message != null ? Visibility.Visible : Visibility.Collapsed;

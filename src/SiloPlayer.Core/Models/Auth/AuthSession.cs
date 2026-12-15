@@ -6,6 +6,7 @@ public class AuthSession
     public string DeviceName { get; set; } = "";
     public string DevicePlatform { get; set; } = "";
     public string? DeviceId { get; set; }
+    public string? DeviceKeyId { get; set; }
     public string? LastSeenAt { get; set; }
     public string IpAddress { get; set; } = "";
     public string CreatedAt { get; set; } = "";

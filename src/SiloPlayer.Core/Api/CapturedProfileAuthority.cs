@@ -85,11 +85,24 @@ public partial class SiloApiClient
         }
     }
 
-    public async Task<T> SendCapturedProfileAsync<T>(CapturedProfileAuthority authority, HttpMethod method, string path, object? body, CancellationToken ct = default)
+    public async Task<T> SendCapturedProfileAsync<T>(CapturedProfileAuthority authority, HttpMethod method, string path, object? body,
+        CancellationToken ct = default, bool allowNoContent = false)
     {
         using var request = CreateDetachedRequest(authority, method, path, body, ct);
-        var result = await SendAsync<T>(request, ct, allowTokenRefresh: false).ConfigureAwait(false);
+        var result = await SendAsync<T>(request, ct, allowTokenRefresh: false, allowNoContent: allowNoContent).ConfigureAwait(false);
         EnsureCapturedCurrent(authority, ct);
+        return result;
+    }
+
+    internal async Task<T> SendProfileManagementWithoutRefreshAsync<T>(ApiRequestContext owner, string path, object body,
+        CancellationToken ct, bool allowNoContent)
+    {
+        using var request = CreateContextBoundRequest(owner, HttpMethod.Post, path, body);
+        // The caller can request a PIN for this operation without changing the active profile.
+        request.Options.Set(DetachedProfileOption, true);
+        var result = await SendAsync<T>(request, ct, allowTokenRefresh: false, allowNoContent: allowNoContent).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (!IsCurrentContext(owner)) throw new OperationCanceledException("The profile session changed.", ct);
         return result;
     }
 

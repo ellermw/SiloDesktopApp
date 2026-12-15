@@ -710,6 +710,8 @@ public sealed partial class RequestsPage : Page
         var progress = RequestDisplayLabel(request) == "Partially available" ? SiloPlayer.Controls.MediaItemCardActions.SeasonProgress(request.SeasonProgress) : "";
         if (progress.Length>0) details.Add(progress);
         content.Children.Add(new TextBlock { Text = string.Join(" · ", details), FontSize=12, LineHeight=16, LineStackingStrategy=LineStackingStrategy.BlockLineHeight, Foreground=Brush("SecondaryTextBrush"), TextWrapping=TextWrapping.Wrap });
+        if (SiloPlayer.Controls.RequestAppAttribution.Build(request.RequestedByApp) is { } attribution)
+            content.Children.Add(attribution);
         if (request.Download != null) content.Children.Add(SiloPlayer.Controls.RequestDownloadProgress.Build(request.Download, 256));
         var updated = LastChange(request);
         var dates = new TextBlock { Text = RequestDates(request), FontSize=12, LineHeight=16, LineStackingStrategy=LineStackingStrategy.BlockLineHeight, Foreground=Brush("SecondaryTextBrush"), TextWrapping=TextWrapping.Wrap };

@@ -18,9 +18,10 @@ public sealed record AdminPasswordOffContext(string ProviderId, string Provider,
 public sealed class AdminSignInController(AdminSignInApi api, AdminServerSettingsApi settings, AdminServerSettingsStore store, AdminMonitorAuthority authority) : AdminAccessController(authority)
 {
     public const string Local = "auth.local_password_login", EmailMatch = "auth.email_auto_match", UserKeys = "auth.user_api_keys";
+    public const string AppKeys = "auth.app_key_sign_in";
     public const string PasswordMinimum = "auth.password_min_length", PasswordUppercase = "auth.password_require_uppercase", PasswordSpecial = "auth.password_require_special";
     public static IReadOnlyList<string> Keys { get; } =
-        [Local, "signup.enabled", "password_reset.self_service_enabled", PasswordMinimum, PasswordUppercase, PasswordSpecial, EmailMatch, UserKeys];
+        [Local, "signup.enabled", "password_reset.self_service_enabled", PasswordMinimum, PasswordUppercase, PasswordSpecial, EmailMatch, UserKeys, AppKeys];
     public IReadOnlyList<string> SupportedKeys { get; private set; } = [];
     private AdminSettingsForm? _form;
     private readonly Dictionary<(string Provider, string Schema), AdminSignInConfigWrite> _drafts = [];
@@ -159,7 +160,7 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
         var status = await settings.GetSensitiveStatusAsync(owner).ConfigureAwait(false);
         var restart = await settings.GetRestartKeysAsync(owner).ConfigureAwait(false);
         // Older servers omit the optional password-policy keys from the effective settings.
-        var supportedKeys = Array.AsReadOnly(Keys.Where(key => key is not (PasswordMinimum or PasswordUppercase or PasswordSpecial)
+        var supportedKeys = Array.AsReadOnly(Keys.Where(key => key is not (PasswordMinimum or PasswordUppercase or PasswordSpecial or AppKeys)
             || snapshot.Values.ContainsKey(key)).ToArray());
         Publish(owner, () => { _form = new(supportedKeys, [], snapshot.Values, snapshot.ETag); SupportedKeys = supportedKeys; ApplyEnvironment(status.Environment); PublicUrl = snapshot.Values.GetValueOrDefault("server.public_url", ""); RestartKeys = restart; Loaded = true; });
         try
@@ -337,6 +338,43 @@ public sealed class AdminSignInController(AdminSignInApi api, AdminServerSetting
         catch (Exception error) when (error is not OperationCanceledException)
         { Publish(owner, () => { if (RequiresReview(error) && EraseTypedSecrets()) _secretErased = true; }); throw; }
     }, write: true);
+
+    public Task<IReadOnlyList<AppSignInRisk>> ReadAppSignInRiskAsync(MonitorAuthorityLease owner, CancellationToken ct = default)
+        => api.ReadAppSignInRiskAsync(owner, ct);
+
+    public Task SetAppKeySignInAsync(MonitorAuthorityLease reviewedOwner, bool enable, IReadOnlyList<AppSignInRisk>? reviewedRisk)
+        => RunAsync(async owner =>
+        {
+            if (!ReferenceEquals(owner, reviewedOwner) || _form == null || !SupportedKeys.Contains(AppKeys) ||
+                Managed.Contains(AppKeys) || (SavedValue(AppKeys) != "false") == enable) return;
+            BeginWrite();
+            if (!enable)
+            {
+                var fresh = await api.ReadAppSignInRiskAsync(owner).ConfigureAwait(false);
+                if (!AppSignInRisk.CanTurnOff(fresh, DateTimeOffset.UtcNow) || reviewedRisk == null || !fresh.SequenceEqual(reviewedRisk))
+                {
+                    Publish(owner, () => Message = "The accounts that need sign-in links have changed. Review the list again.");
+                    return;
+                }
+            }
+            var form = _form;
+            AdminSettingsSaveIntent intent;
+            lock (Gate)
+            {
+                owner.ThrowIfRetired();
+                form.Set(AppKeys, enable ? "true" : "false");
+                intent = form.CaptureSave(SupportedKeys.Where(key => key != AppKeys));
+            }
+            try
+            {
+                var result = await settings.PutAsync(owner, intent.Values, intent.ETag, SupportedKeys, [], keepRefusalDetail: true).ConfigureAwait(false);
+                Applied();
+                Publish(owner, () => form.Acknowledge(intent, result.Values, result.ETag, result.RestartRequired));
+                store.Invalidate();
+                await RefreshEnvironmentAsync(owner).ConfigureAwait(false);
+            }
+            finally { Publish(owner, () => { form.EndSave(intent); form.Reset(AppKeys); }); }
+        }, write: true);
     /// <summary>Drops every typed secret value from the staged drafts (a staged "clear" is not a typed value and stays). Called under the controller's publish.</summary>
     private bool EraseTypedSecrets()
     {

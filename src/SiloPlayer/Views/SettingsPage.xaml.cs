@@ -216,6 +216,7 @@ public sealed partial class SettingsPage : Page
             ViewModel.CloseNewEpisodesPreference();
             StopHouseholdSessionsPolling();
             DeactivateDevices();
+            DeactivateSiloSync();
         };
         BuildSubtitleColorSwatches();
         InitializeNotInterested();
@@ -628,6 +629,7 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
         DeactivateDevices();
         DeactivateApiKeys();
         DeactivateLoginSessions();
+        DeactivateSiloSync();
         DeactivateLayoutTransfer();
         ViewModel.CloseNewEpisodesPreference();
         ViewModel.DeactivateTitleArt();
@@ -1248,6 +1250,7 @@ _webhookPlexAuthCts?.Cancel();
         RetireWebhookOwnership();
         DeactivateDevices();
         DeactivateLoginSessions();
+        DeactivateSiloSync();
         DeactivateApiKeys();
         DeactivateConnectApps();
         DeactivateYourData();
@@ -1400,6 +1403,7 @@ _webhookPlexAuthCts?.Cancel();
 
         if (tag == "CardOverlays") { SelectSettingsSection("Interface"); return; }
         var tabs = new[] { InterfaceTab, PlaybackTab, LibrariesTab, SubtitlesTab, HomeScreenTab, TitlePagesTab, CardOverlaysTab, PersonalizeTab, RequestsTab, ImportTab, WebhookSyncTab, WatchProvidersTab, DevicesTab, NotificationsSettingsTab, ConnectAppsTab, ApiKeysTab, ProfilesTab, AccountPasswordTab, AccessibilityTab, PluginsTab, YourDataTab, SessionsTab };
+        DeactivateSiloSync();
         foreach (var tab in tabs)
         {
             tab.Style = (Style)Resources["InactiveTabStyle"];
@@ -1408,7 +1412,7 @@ _webhookPlexAuthCts?.Cancel();
         clickedButton.Style = (Style)Resources["ActiveTabStyle"];
 
         AccountPasswordPanel.Visibility = tag == "Account" ? Visibility.Visible : Visibility.Collapsed;
-        if (tag == "Account") { _ = _accountPassword.LoadAsync(); _ = LoadAccountSignInAsync(); }
+        if (tag == "Account") { _ = _accountPassword.LoadAsync(); _ = LoadAccountSignInAsync(); _ = LoadSiloSyncAsync(false); }
         else { _accountPassword.Deactivate(); DeactivateAccountSignIn(); }
         if (tag != "Interface") ++_overlayLoadGeneration;
         InterfacePanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
@@ -1471,6 +1475,7 @@ _webhookPlexAuthCts?.Cancel();
         else if (tag == "Sessions")
         {
             _ = LoadSessionsAsync();
+            _ = LoadSiloSyncAsync(true);
         }
         else if (tag == "ApiKeys")
         {

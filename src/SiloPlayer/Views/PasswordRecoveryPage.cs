@@ -9,6 +9,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 using SiloPlayer.Helpers;
+using SiloPlayer.Views.Dialogs;
 
 namespace SiloPlayer.Views;
 
@@ -43,6 +44,14 @@ public sealed partial class PasswordRecoveryPage : Page
     private bool _busy;
     private bool _requestAvailable;
     private string _state = "loading";
+    private bool _signInLink;
+    private readonly Button _redeem = Action("Continue", "common.continue");
+    private readonly Button _showCode = Action("Show the code for the Silo app", "web.settings.openInSilo.action");
+    private readonly TextBox _signInLinkInput = new() { Header = "Sign-in link", PlaceholderText = "Paste the link from your administrator" };
+    private readonly Button _openSignInLink = Action("Open sign-in link", "web.auth.signInLink.title");
+    private readonly StackPanel _signInLinkEntry = new() { Spacing = 8 };
+    private SiloPlayer.Core.Models.Auth.AppSetupCode? _appCode;
+    private DateTimeOffset _codeExpiresAt;
 
     public PasswordRecoveryPage()
     {
@@ -77,6 +86,26 @@ public sealed partial class PasswordRecoveryPage : Page
         hintLink.Click += (_, _) => App.Services.GetRequiredService<NavigationService>().Navigate<LoginPage>(); _hint.Children.Add(hintLink);
         _content.Children.Add(_status); _content.Children.Add(_lookup); _content.Children.Add(_requestForm); _content.Children.Add(_resetForm);
         _content.Children.Add(_retryAvailability); _content.Children.Add(_signOut); _content.Children.Add(_signIn); _content.Children.Add(_hint);
+        _content.Children.Insert(1, _redeem);
+        _content.Children.Insert(2, _showCode);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(_redeem, "RedeemSignInLink");
+        _redeem.Click += async (_, _) => await RedeemSignInLinkAsync();
+        _showCode.Click += async (_, _) => await ShowRecoveryAppCodeAsync();
+        _signInLinkEntry.Children.Add(_signInLinkInput);
+        _signInLinkEntry.Children.Add(_openSignInLink);
+        _content.Children.Add(_signInLinkEntry);
+        _openSignInLink.Click += (_, _) =>
+        {
+            if (!PasswordRecovery.TryParseSignInLink(_signInLinkInput.Text, App.Services.GetRequiredService<SiloApiClient>().BaseUrl, out _))
+            {
+                Error(() => "Paste a sign-in link from the selected server.");
+                return;
+            }
+            _link.Text = _signInLinkInput.Text.Trim();
+            _signInLinkInput.Text = "";
+            _signInLink = true;
+            RenderSignInLinkPrompt();
+        };
         form.Children.Add(_content);
         _request.Click += async (_, _) => await RequestAsync();
         _lookup.Click += async (_, _) => await LookupAsync();
@@ -103,6 +132,7 @@ public sealed partial class PasswordRecoveryPage : Page
         base.OnNavigatedTo(e);
         var link = e.Parameter switch { string value => value, RecoveryNavigation value => value.Link, _ => null };
         if (!string.IsNullOrWhiteSpace(link)) _link.Text = link;
+        _signInLink = AccountLinkToken.LooksLikeLink(link, AccountLinkToken.SignInPage);
         if (_auth.IsLoggedIn)
         {
             Render("signed-in", () => AppStrings.Get("web.auth.passwordRules.resetPasswordTitle", fallback: "Reset password"), () => "");
@@ -111,7 +141,8 @@ public sealed partial class PasswordRecoveryPage : Page
             _status.Visibility = Visibility.Visible;
             return;
         }
-        if (!string.IsNullOrWhiteSpace(_link.Text)) await LookupAsync();
+        if (_signInLink) RenderSignInLinkPrompt();
+        else if (!string.IsNullOrWhiteSpace(_link.Text)) await LookupAsync();
         else await AvailabilityAsync();
     }
 
@@ -128,6 +159,9 @@ public sealed partial class PasswordRecoveryPage : Page
         _requestForm.Visibility = state == "request" ? Visibility.Visible : Visibility.Collapsed;
         _resetForm.Visibility = _save.Visibility = _password.Visibility = _confirmation.Visibility = state == "reset" ? Visibility.Visible : Visibility.Collapsed;
         _login.Visibility = _request.Visibility = state == "request" ? Visibility.Visible : Visibility.Collapsed;
+        _redeem.Visibility = state == "sign-in-link" ? Visibility.Visible : Visibility.Collapsed;
+        _showCode.Visibility = _appCode != null && (state is "reset" or "app-code") ? Visibility.Visible : Visibility.Collapsed;
+        _signInLinkEntry.Visibility = state is "request" or "unavailable" or "availability-failed" ? Visibility.Visible : Visibility.Collapsed;
         _lookup.Visibility = state == "lookup-failed" || state == "reset" && _flow.NeedsReload ? Visibility.Visible : Visibility.Collapsed;
         _retryAvailability.Visibility = state == "availability-failed" ? Visibility.Visible : Visibility.Collapsed;
         _signOut.Visibility = state == "signed-in" ? Visibility.Visible : Visibility.Collapsed;
@@ -211,6 +245,15 @@ public sealed partial class PasswordRecoveryPage : Page
         _busy = true; _save.IsEnabled = _password.IsEnabled = _confirmation.IsEnabled = false; Localized.SetContent(_save, "web.ui.saving");
         try
         {
+            if (_signInLink)
+            {
+                await _flow.SetSignInLinkPasswordAsync(_password.Password, _confirmation.Password, _lifetime.Token);
+                _appCode = null;
+                _password.Password = _confirmation.Password = "";
+                Render("completed", () => AppStrings.Get("web.auth.passwordRules.passwordChanged", fallback: "Password changed"),
+                    () => "Sign in with the password you just set.");
+                return;
+            }
             var result = await _flow.CompleteAsync(_link.Text, _password.Password, _confirmation.Password, _lifetime.Token);
             _password.Password = _confirmation.Password = "";
             if (result.LoginStatus == "signed_in")
@@ -222,6 +265,12 @@ public sealed partial class PasswordRecoveryPage : Page
         }
         catch (OperationCanceledException) { }
         catch (ApiException ex) when (ex.StatusCode == 404) { await LinkUnavailableAsync(); }
+        catch (ApiException ex) when (_signInLink && NewPassword.FieldProblem(ex, "body.new_password") is { } issue)
+        {
+            _passwordField.ShowError(issue);
+            try { await RefreshPasswordPolicyAsync(); }
+            catch (OperationCanceledException) { }
+        }
         catch (ApiException ex) when (NewPassword.FieldProblem(ex, "body.password") is not null)
         {
             if (_lifetime.IsCancellationRequested) return;
@@ -233,6 +282,11 @@ public sealed partial class PasswordRecoveryPage : Page
         {
             if (!_lifetime.IsCancellationRequested)
             {
+                if (_signInLink)
+                {
+                    Render("completed", () => "Couldn't confirm the password change", () => "Try signing in with the password you chose, or get a new sign-in link.");
+                    return;
+                }
                 Error(() => _flow.NeedsReload ? AppStrings.Get("web.auth.passwordReset.recovery", fallback: "We could not confirm the result. Your password may have changed. Try signing in with the new password, or reload this link before trying again.") : ex is ApiException problem ? ApiProblemText.Display(problem) : ex.Message);
                 _lookup.Visibility = _flow.NeedsReload ? Visibility.Visible : Visibility.Collapsed;
             }
@@ -242,6 +296,56 @@ public sealed partial class PasswordRecoveryPage : Page
             _busy = false; _save.IsEnabled = !_flow.NeedsReload; _password.IsEnabled = _confirmation.IsEnabled = true;
             Localized.SetContent(_save, "web.auth.passwordRules.savePassword");
         }
+    }
+
+    private void RenderSignInLinkPrompt() => Render("sign-in-link",
+        () => AppStrings.Get("web.auth.signInLink.title", fallback: "Sign-in link"),
+        () => "Continue to use this one-time sign-in link from the selected server.");
+
+    private async Task RedeemSignInLinkAsync()
+    {
+        if (_busy || _state != "sign-in-link") return;
+        _busy = true;
+        _redeem.IsEnabled = false;
+        try
+        {
+            var result = await _flow.RedeemSignInLinkAsync(_link.Text, _lifetime.Token);
+            _link.Text = "";
+            _appCode = result.AppCode;
+            if (_appCode != null) _codeExpiresAt = DateTimeOffset.UtcNow.AddSeconds(_appCode.ExpiresIn);
+            if (result.CanSetPassword)
+            {
+                await RefreshPasswordPolicyAsync();
+                Render("reset", () => "Choose a password", () => "Set a password you can use to sign in to this server.");
+                _password.Focus(FocusState.Programmatic);
+            }
+            else Render("app-code", () => "Sign in with the Silo app", () => "Use the one-time code in the Silo app.");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception)
+        {
+            if (_lifetime.IsCancellationRequested) return;
+            _link.Text = "";
+            Render("completed", () => "Sign-in link unavailable", () => "Ask your administrator for a new link.");
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task ShowRecoveryAppCodeAsync()
+    {
+        if (_appCode is not { } code || _busy) return;
+        var seconds = (int)(_codeExpiresAt - DateTimeOffset.UtcNow).TotalSeconds;
+        if (seconds <= 0)
+        {
+            _appCode = null;
+            _showCode.Visibility = Visibility.Collapsed;
+            Error(() => AppStrings.Get("web.auth.appCode.expired", fallback: "This code has expired."));
+            return;
+        }
+        _busy = true;
+        try { await AppSetupCodeDialog.ShowAsync(XamlRoot, new() { Code = code.Code, ServerAddress = code.ServerAddress, ExpiresIn = seconds }, _lifetime.Token); }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        finally { _busy = false; }
     }
     private async Task LinkUnavailableAsync()
     {
@@ -273,7 +377,14 @@ public sealed partial class PasswordRecoveryPage : Page
         Localized.SetText(group.Children[0], key);
         group.Children.Add(input); return group;
     }
-    protected override void OnNavigatedFrom(NavigationEventArgs e) { _lifetime.Cancel(); base.OnNavigatedFrom(e); }
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        _lifetime.Cancel();
+        _flow.ForgetSignInLink();
+        _appCode = null;
+        _signInLinkInput.Text = _link.Text = _password.Password = _confirmation.Password = "";
+        base.OnNavigatedFrom(e);
+    }
 }
 
 
