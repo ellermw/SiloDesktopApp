@@ -55,6 +55,16 @@ public partial class PlayerService
         internal bool HasCurrentSubtitleChoice => _manualSubtitleChoiceVersion ==
             Volatile.Read(ref _player._manualSubtitleChoiceVersion);
 
+        internal CancellationToken Token => _token;
+
+        internal ApiRequestContext CaptureAiRequestContext()
+        {
+            var context = _authority.ApiClient.CaptureContext();
+            if (!IsCurrentForAi || !_authority.ApiClient.IsCurrentContext(context))
+                throw new OperationCanceledException(_token);
+            return context;
+        }
+
         // AI jobs belong to the media file, not one seek/quality/audio plan.
         // Ordinary selections still require the exact accepted response below.
         internal bool IsCurrentForAi

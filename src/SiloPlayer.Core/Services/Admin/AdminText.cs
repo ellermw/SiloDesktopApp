@@ -1965,6 +1965,7 @@ public static class AdminText
 
     // Backups keep their own pinned catalog; this table wins for any shared key.
     private static string? Lookup(string key) =>
+        key == AdminSubtitleJobsPresentation.TitleKey ? AdminSubtitleJobsPresentation.Text("title") :
         English.TryGetValue(key, out var text) || AdminBackupTextCatalog.English.TryGetValue(key, out text) ? text : AdminIssuesText.Pattern(key);
 
     /// <summary>Count values printed in the interface locale's digits, as WebUI's <c>localeCount</c>.</summary>

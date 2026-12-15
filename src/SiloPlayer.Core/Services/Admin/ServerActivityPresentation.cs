@@ -33,7 +33,10 @@ public sealed record ServerActivityView(
     IReadOnlyList<ServerActivityScanRow> Scans,
     string? MoreScansText,
     ServerActivityPreparationsView? Preparations,
-    string? ConnectionText);
+    string? ConnectionText)
+{
+    public int SubtitleJobCount { get; init; }
+}
 
 /// <summary>
 /// Pure presentation of WebUI <c>ServerActivity.tsx</c>: the badge total
@@ -69,7 +72,8 @@ public static class ServerActivityPresentation
         var activeScans = snapshot.Scans.Where(IsActiveScan).ToArray();
         var preparations = snapshot.Preparations;
         var activePreparations = ActivePreparationCount(preparations?.Counts);
-        var total = (int)Math.Min(int.MaxValue, sessions.Count + runningTasks.Length + activeScans.Length + activePreparations);
+        var subtitleJobs = snapshot.SubtitleJobs.Available ? Math.Max(0, snapshot.SubtitleJobs.FirstPage?.Total ?? 0) : 0;
+        var total = (int)Math.Min(int.MaxValue, sessions.Count + runningTasks.Length + activeScans.Length + activePreparations + subtitleJobs);
         var lowerBound = activeScans.Length >= ActiveScanSnapshotLimit;
         var accessible = total > 0
             ? AdminText.T(lowerBound ? "web.admin.common.serverActivity.trigger.atLeast" : "web.admin.common.serverActivity.trigger.active",
@@ -121,7 +125,7 @@ public static class ServerActivityPresentation
             visibleScans,
             moreScans,
             preparations == null ? null : Preparations(preparations),
-            connection);
+            connection) { SubtitleJobCount = subtitleJobs };
     }
 
     public static double ClampTaskProgress(double progress) =>

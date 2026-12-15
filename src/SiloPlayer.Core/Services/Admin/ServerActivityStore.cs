@@ -64,6 +64,7 @@ public sealed record ServerActivitySnapshot(
 {
     /// <summary>A successful read has provided a session list, including a possible empty result.</summary>
     public bool SessionsHaveData { get; init; }
+    public AdminSubtitleJobsSnapshot SubtitleJobs { get; init; } = AdminSubtitleJobsSnapshot.Empty;
 
     public static ServerActivitySnapshot Empty { get; } = new(0, 0, false, [], false, null, [], [], false,
         new Dictionary<string, string>(), null, AdminRealtimeConnectionState.Connecting, false);
@@ -87,7 +88,7 @@ public sealed record ServerActivitySnapshot(
 /// resource version; retirement clears all data, timers and the channel lease,
 /// and a late completion from a retired or superseded read is dropped.</para>
 /// </summary>
-public sealed class ServerActivityStore : IDisposable
+public sealed partial class ServerActivityStore : IDisposable
 {
     public static readonly string[] AdminChannels = ["jobs", "sessions", "tasks", "scans", "settings", "download_preparations"];
     public static readonly TimeSpan SessionsStaleAfter = TimeSpan.FromSeconds(30);
@@ -177,7 +178,11 @@ public sealed class ServerActivityStore : IDisposable
         {
             var owner = Interlocked.Exchange(ref _owner, null);
             if (owner == null) return;
-            lock (owner._gate) owner._demand = Math.Max(0, owner._demand - 1);
+            lock (owner._gate)
+            {
+                owner._demand = Math.Max(0, owner._demand - 1);
+                if (owner._demand == 0) owner.StopSubtitleJobsPollNoLock();
+            }
         }
     }
 
@@ -188,7 +193,8 @@ public sealed class ServerActivityStore : IDisposable
     internal Task EnsureSessionsAsync() => StartRead(Resource.Sessions, force: false);
 
     /// <summary>Re-reads every resource, as returning to a visible Activity page does.</summary>
-    public Task RefreshAllAsync() => Task.WhenAll(Enum.GetValues<Resource>().Select(resource => StartRead(resource, force: true)));
+    public Task RefreshAllAsync() => Task.WhenAll(
+        Enum.GetValues<Resource>().Select(resource => StartRead(resource, force: true)).Append(RefreshSubtitleJobsAsync()));
 
     private void OnAvailabilityChanged() => Synchronize();
 
@@ -217,6 +223,7 @@ public sealed class ServerActivityStore : IDisposable
                 resource.Trailing = null;
             }
             _sessions = [];
+            ResetSubtitleJobsNoLock();
             _sessionsLoaded = false;
             _sessionsHaveData = false;
             _sessionsError = null;
@@ -549,6 +556,7 @@ public sealed class ServerActivityStore : IDisposable
     private void RefreshStale()
     {
         foreach (var resource in Enum.GetValues<Resource>()) _ = StartRead(resource, force: false, requireDemand: true);
+        _ = StartSubtitleJobsRead(forceCapability: false);
     }
 
     private bool IsFreshNoLock(Resource resource)
@@ -748,7 +756,7 @@ public sealed class ServerActivityStore : IDisposable
         _libraries,
         _preparations,
         _connection,
-        _connectionProblem) { SessionsHaveData = _sessionsHaveData };
+        _connectionProblem) { SessionsHaveData = _sessionsHaveData, SubtitleJobs = _subtitleJobs };
 
     private void Publish()
     {
@@ -778,6 +786,7 @@ public sealed class ServerActivityStore : IDisposable
             lease = _lease;
             _subscription = null;
             _lease = null;
+            ResetSubtitleJobsNoLock();
             timers = [_problemTimer, _maintenanceTimer, _failureTimer, .. _resources.Values.Select(r => r.Trailing)];
         }
         _authority.AvailabilityChanged -= OnAvailabilityChanged;

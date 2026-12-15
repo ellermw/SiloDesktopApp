@@ -274,6 +274,7 @@ public static class AdminInsightsFilters
     public static AdminRouteRequest WithTab(AdminRouteRequest request, AdminInsightsTab tab)
         => Edit(request, query =>
         {
+            if (query.TryGetValue("view", out var view) && view == AdminSubtitleJobsPresentation.View) query.Remove("view");
             if (tab == AdminInsightsTabs.Default) query.Remove("tab"); else query["tab"] = tab.Wire();
         });
 

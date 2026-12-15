@@ -227,6 +227,8 @@ public partial class PlayerService : IDisposable
     private object _subtitleActivationIntent = new();
     private sealed record SubtitleAiActivation(long JobId, int MediaFileId, Func<bool> IsCurrent);
     private SubtitleAiActivation? _subtitleAiActivation;
+    private AcceptedSubtitleAiJob? _acceptedSubtitleAiJob;
+    private AcceptedSubtitleAiJob? _reportedSubtitleAiFailure;
     private Func<bool>? _liveSubtitleActivation;
 
     // Stored mpv event handlers for proper unsubscription
@@ -9691,6 +9693,7 @@ public partial class PlayerService : IDisposable
         lock (_subtitleTrackStateLock)
         lock (_liveSubtitleLock)
         {
+            if (_reportedSubtitleAiFailure is { } reported && reported.Id == jobId && reported.Owner.IsCurrentForAi) return;
             if (_liveSubtitleJobId == jobId)
             {
                 if (_liveSubtitleOperationOwner == null && owner != null) _liveSubtitleOperationOwner = owner;
@@ -9835,34 +9838,51 @@ public partial class PlayerService : IDisposable
     private void ApplySubtitleTranslationFailed(JsonElement payload)
     {
         if (!TryGetPayloadLong(payload, "job_id", out var jobId)) return;
-        var message = TryGetPayloadString(payload, "message");
-        lock (_subtitleTrackStateLock)
-        lock (_liveSubtitleLock)
-        {
-            if (!TryRetainLiveSubtitleTranslationLocked(jobId)) return;
-            ClearLiveSubtitleTranslationLocked(restorePreviousSubtitle: true);
-        }
-        try
-        {
-            App.Services.GetService<ToastService>()?.Error(
-                string.IsNullOrWhiteSpace(message) ? AppStrings.Get("web.player.subtitles.processingFailed", fallback: "Subtitle processing failed") : $"Translation failed: {message}");
-        }
-        catch { }
+        FailLiveSubtitleTranslation(jobId, TryGetPayloadString(payload, "message"));
     }
 
-    public void FailLiveSubtitleTranslation(long jobId, string? message)
+    private sealed record AcceptedSubtitleAiJob(long Id, SubtitleOperationOwner Owner);
+
+    internal bool AcceptSubtitleAiJob(long jobId, SubtitleOperationOwner owner)
+    {
+        lock (_liveSubtitleLock)
+        {
+            if (jobId <= 0 || !owner.IsCurrentForAi) return false;
+            _acceptedSubtitleAiJob = new(jobId, owner);
+            return true;
+        }
+    }
+
+    internal bool IsAcceptedSubtitleAiJob(long jobId, SubtitleOperationOwner owner)
+    {
+        lock (_liveSubtitleLock) return IsAcceptedSubtitleAiJobLocked(jobId, owner);
+    }
+
+    private bool IsAcceptedSubtitleAiJobLocked(long jobId, SubtitleOperationOwner owner) =>
+        _acceptedSubtitleAiJob is { } accepted && accepted.Id == jobId &&
+        ReferenceEquals(accepted.Owner, owner) && owner.IsCurrentForAi;
+
+    public void FailLiveSubtitleTranslation(long jobId, string? message) => FailSubtitleAiJob(jobId, message, null);
+
+    internal void FailSubtitleAiJob(long jobId, string? message, SubtitleOperationOwner? pollingOwner)
     {
         if (jobId <= 0) return;
         lock (_subtitleTrackStateLock)
         lock (_liveSubtitleLock)
         {
-            if (!TryRetainLiveSubtitleTranslationLocked(jobId)) return;
-            ClearLiveSubtitleTranslationLocked(restorePreviousSubtitle: true);
+            if (pollingOwner != null && !IsAcceptedSubtitleAiJobLocked(jobId, pollingOwner)) return;
+            var live = TryRetainLiveSubtitleTranslationLocked(jobId);
+            var owner = live ? _liveSubtitleOperationOwner :
+                _acceptedSubtitleAiJob is { } accepted && accepted.Id == jobId ? accepted.Owner : null;
+            if (owner?.IsCurrentForAi != true) return;
+            if (live) ClearLiveSubtitleTranslationLocked(restorePreviousSubtitle: true);
+            if (_reportedSubtitleAiFailure is { } reported && reported.Id == jobId && reported.Owner.IsCurrentForAi) return;
+            _reportedSubtitleAiFailure = new(jobId, owner);
         }
         try
         {
-            App.Services.GetService<ToastService>()?.Error(
-                string.IsNullOrWhiteSpace(message) ? AppStrings.Get("web.player.subtitles.processingFailed", fallback: "Subtitle processing failed") : $"Translation failed: {message}");
+            var title = AppStrings.Get("web.player.subtitles.processingFailed", fallback: "Subtitle processing failed");
+            App.Services.GetService<ToastService>()?.Error(string.IsNullOrWhiteSpace(message) ? title : $"{title}\n{message}");
         }
         catch { }
     }
