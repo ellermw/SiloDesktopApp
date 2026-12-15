@@ -62,6 +62,7 @@ internal sealed partial class FarmAvatarPicker
         Root.Loaded += (_, _) => Refresh();
         Root.Unloaded += (_, _) =>
         {
+            if (Root.IsLoaded) return;
             _read?.Cancel();
             _language = null;
         };
@@ -152,7 +153,8 @@ internal sealed partial class FarmAvatarPicker
         _read = read;
         IReadOnlyList<FarmAvatarCategory> catalog;
         try { catalog = await _client.GetAvatarCatalogAsync(_owner, language, read.Token); }
-        catch (Exception error) when (error is ApiException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        catch (Exception error) when (error is ApiException or HttpRequestException or OperationCanceledException
+            or System.Text.Json.JsonException or IOException or InvalidOperationException)
         {
             // Older servers with farm avatars do not have the optional catalog.
             return;
@@ -160,9 +162,16 @@ internal sealed partial class FarmAvatarPicker
         finally { if (_read == read) _read = null; }
         if (read.IsCancellationRequested || !Root.IsLoaded || _language != language ||
             !_client.IsCurrentIdentityContext(_owner) || ReferenceEquals(_catalog, catalog)) return;
+        // Replacing the fallback catalog can race keyboard navigation on a slow connection.
+        var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(Root.XamlRoot) as Control;
+        var parent = focused?.Parent as Panel;
+        var focusId = parent == _tiles || parent == _categories ? AutomationProperties.GetAutomationId(focused!) : null;
         SetCatalog(catalog);
         PaintCategories();
         BuildTiles();
+        if (focusId != null)
+            parent!.Children.OfType<Control>().FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == focusId)
+                ?.Focus(FocusState.Programmatic);
         CatalogChanged?.Invoke();
     }
 

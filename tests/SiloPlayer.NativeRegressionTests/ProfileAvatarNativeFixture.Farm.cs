@@ -103,6 +103,15 @@ internal static partial class ProfileAvatarNativeFixture
         Check(Selected(dialog) == "animals" && Marked(dialog) == "" && Status(dialog) == "Initials fallback", "An unknown stored avatar marks a picture");
         body = await SaveAsync(dialog, closed, wire);
         Check(!body.ContainsKey("avatar"), "An unknown stored avatar is overwritten by a save that did not touch it");
+        (dialog, closed) = await OpenAsync(owner, wire, new Profile
+        {
+            Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-red-tractor",
+            AvatarSource = "preset", AvatarUrl = "https://avatars.invalid/profile-avatars/farm-red-tractor.png",
+        });
+        Check(Marked(dialog) == "" && Status(dialog) == "Profile avatar" && Loaded(Preview(dialog)),
+            "A saved picture outside the fallback catalog lost its preview.");
+        body = await SaveAsync(dialog, closed, wire);
+        Check(!body.ContainsKey("avatar"), "A missing catalog caused a replacement avatar write.");
         Program.Log("PASS: farm picker save bodies: unrelated edit omits, chosen and new send preset:farm-*, unknown reference is kept.");
 
         await PendingUploadAsync(owner, wire);
@@ -173,7 +182,27 @@ internal static partial class ProfileAvatarNativeFixture
         await CaptureAsync(dialog, "farm-editor-catalog-animals.png");
         body = await SaveAsync(dialog, closed, wire);
         Check(body["avatar"]!.GetValue<string>() == "preset:farm-skeptical-owl", "Discovered icon was not saved");
+        await AdminCatalogAsync(owner, client);
         Program.Log("PASS: 72 server choices, saved category, localized labels, exact selected reference.");
+    }
+
+    private static async Task AdminCatalogAsync(Panel owner, SiloApiClient client)
+    {
+        var type = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Views.Admin.AdminUsersProfileForm", true)!;
+        var saved = new JsonObject { ["id"] = "p2", ["name"] = "Avery", ["avatar"] = "preset:farm-red-tractor", ["avatar_source"] = "preset" };
+        using var form = (IDisposable)type.GetConstructors(Hidden).Single().Invoke([saved, false, Array.Empty<JsonObject>(), new AdminProfileSupport(false, false, false, true), client, null]);
+        var content = (FrameworkElement)type.GetProperty("Content", Hidden)!.GetValue(form)!;
+        owner.Children.Add(content);
+        try
+        {
+            ToggleButton? TileById(string id) => All<ToggleButton>(content).FirstOrDefault(tile => Id(tile) == id);
+            await UntilAsync(() => TileById("farm-red-tractor")?.IsChecked == true, "Admin form did not mark a discovered avatar");
+            Check(All<TextBlock>(content).Any(label => label.Text == "Catalog farm-red-tractor"), "Admin form lost the catalog caption");
+            Toggle(TileById("farm-milk-tanker")!);
+            var body = (JsonObject)type.GetMethod("Body", Hidden)!.Invoke(form, null)!;
+            Check(body["avatar"]?.GetValue<string>() == "preset:farm-milk-tanker", "Admin form did not save the discovered preset");
+        }
+        finally { owner.Children.Remove(content); }
     }
 
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -301,6 +330,7 @@ internal static partial class ProfileAvatarNativeFixture
                      ("upload:x", "upload", "/photo.png", "Custom upload", true),
                      ("preset:farm-cow", "preset", "/profile-avatars/farm-cow.png", "Cow", true),
                      ("preset:farm-hen", "preset", "/profile-avatars/farm-hen.png", "Hen", false),
+                     ("preset:farm-red-tractor", "preset", "/profile-avatars/farm-red-tractor.png", "Profile avatar", true),
                  })
         {
             var saved = new JsonObject { ["id"] = "p2", ["name"] = "Avery", ["avatar"] = avatar, ["avatar_source"] = source, ["avatar_url"] = url };
