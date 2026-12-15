@@ -8,7 +8,7 @@ using SiloPlayer.Core.Services.Admin;
 
 namespace SiloPlayer.Tests;
 
-public sealed class ServerActivityStoreTests
+public sealed partial class ServerActivityStoreTests
 {
     private sealed class FakeChannel : IAdminRealtimeChannel
     {

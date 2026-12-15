@@ -704,9 +704,9 @@ internal static partial class SubtitleIdentityNativeFixture
             (int)owner.GetType().GetField("PreferenceClaimed")!.GetValue(owner)! == 0;
     }
 
-    internal static async Task RunAsync(Window window, StackPanel parent, bool unresolvedOnly = false, bool regionalOnly = false)
+    internal static async Task RunAsync(Window window, StackPanel parent, bool unresolvedOnly = false, bool regionalOnly = false, string? presentationCase = null)
     {
-        var presentation = Environment.GetEnvironmentVariable("SILO_NATIVE_SUBTITLE_IDENTITY_CASE");
+        var presentation = presentationCase ?? Environment.GetEnvironmentVariable("SILO_NATIVE_SUBTITLE_IDENTITY_CASE");
         if (presentation is "ambiguous-rebind" or "refresh-reindex" or "refresh-held" or "refresh-removed" or "legacy-preplay")
         {
             await RunAdditionalIdentityCasesAsync(parent);
@@ -719,7 +719,7 @@ internal static partial class SubtitleIdentityNativeFixture
         }
         var aiCallback = presentation is "presentation-ai-post" or "presentation-ai-post-current" or "presentation-ai-post-access" or
             "presentation-ai-job" or "presentation-ai-job-current" or "presentation-ai-job-access" or "presentation-ai-refresh" or "presentation-ai-refresh-access" or
-            "presentation-ai-prefetch" or "presentation-ai-prefetch-access" or "presentation-ai-cues" or "presentation-ai-cues-access";
+            "presentation-ai-prefetch" or "presentation-ai-prefetch-access" or "presentation-ai-cues" or "presentation-ai-cues-access" or "presentation-ai-cancelled";
         var presentationOnly = aiCallback || presentation is "presentation-flyout" or "presentation-osc" or "presentation-ai-menu" or "presentation-ai-dialog" or "presentation-ai-profile" or "presentation-ai-access";
         var assets = Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_READER_FIXTURES")!, "..", "fixtures", "subtitle-identity"));
         if (presentation == "review-consecutive-ai")
@@ -1654,6 +1654,11 @@ internal static partial class SubtitleIdentityNativeFixture
         Task? showing = null;
         try
         {
+            if (scenario == "presentation-ai-cancelled")
+            {
+                await VerifyAiCancellationAsync(parent, ShowDialog, service, session, mpv, wire);
+                return;
+            }
             if (callback)
             {
                 await VerifyAiCallbackAsync(parent, dialogHost, ShowDialog, service, session, mpv, wire, scenario);
@@ -1792,7 +1797,9 @@ internal static partial class SubtitleIdentityNativeFixture
             field.SetValue(null, new PresentationServices(previous, service, toast));
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowJobRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             wire.BeforeAiStart = () => { entered.TrySetResult(); return release.Task; };
+            wire.BeforeAiJob = () => allowJobRead.Task;
             Task? showing = null;
             try
             {
@@ -1811,7 +1818,7 @@ internal static partial class SubtitleIdentityNativeFixture
                 var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 parent.DispatcherQueue.TryEnqueue(() => drained.TrySetResult()); await drained.Task.WaitAsync(TimeSpan.FromSeconds(4));
                 var stack = (StackPanel)container.FindName("ToastStack");
-                Require(stack.Children.Count == (current ? 1 : 0) && wire.AiStarts == 1 && wire.AiJobReads == 0 &&
+                Require(stack.Children.Count == (current ? 1 : 0) && wire.AiStarts == 1 && wire.AiJobReads == (current ? 1 : 0) &&
                     wire.AiStartRequest?.GetProperty("source_index").GetInt32() == 2 &&
                     wire.AiStartRequest?.GetProperty("media_file_id").GetString() == "42" &&
                     (long)Get(service, "_liveSubtitleJobId")! == 0,
@@ -1819,7 +1826,7 @@ internal static partial class SubtitleIdentityNativeFixture
             }
             finally
             {
-                release.TrySetResult(); wire.BeforeAiStart = null;
+                release.TrySetResult(); allowJobRead.TrySetResult(); wire.BeforeAiStart = wire.BeforeAiJob = null;
                 foreach (var dialog in AiDialogs(parent.XamlRoot)) dialog.Hide();
                 if (showing != null) await showing.WaitAsync(TimeSpan.FromSeconds(4));
                 toast.Unregister(); parent.Children.Remove(container); field.SetValue(null, previous);
@@ -1844,6 +1851,7 @@ internal static partial class SubtitleIdentityNativeFixture
             wire.DownloadedInventory = new() { Subtitles = [new() { Id = 91, Language = "fr", Format = "srt" }] };
             var monitor = dialogHost.GetType().GetMethod("MonitorSubtitleAiJobAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var capturedOwner = typeof(PlayerService).GetMethod("CaptureSubtitleOperationOwner", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(service, [session]);
+            Require(Call(service, "AcceptSubtitleAiJob", 77L, capturedOwner) is true, "AI callback fixture records the accepted job.");
             var pending = (Task)monitor.Invoke(dialogHost, [authority.PlaybackApi, 77L, 42, capturedOwner])!;
             try
             {
@@ -2613,6 +2621,7 @@ internal static partial class SubtitleIdentityNativeFixture
         public int? ReplanFileId;
         public int AiJobReads, AiInventoryReads;
         public long? AiResultSubtitleId;
+        public string AiJobStatus = "completed";
         public JsonElement? AiStartRequest;
         public string? StoredSubtitleResponse;
         public readonly System.Collections.Concurrent.ConcurrentQueue<int> StoredPreferenceIndices = new();
@@ -2641,7 +2650,7 @@ internal static partial class SubtitleIdentityNativeFixture
             if (path == "/api/v2/subtitles/ai/jobs/77")
             {
                 AiJobReads++; if (BeforeAiJob is {} before) await before();
-                return Json(JsonSerializer.Serialize(new { job = new { id = 77, status = "completed", result_subtitle_id = AiResultSubtitleId } }));
+                return Json(JsonSerializer.Serialize(new { job = new { id = 77, status = AiJobStatus, result_subtitle_id = AiResultSubtitleId } }));
             }
             if (path == "/api/v2/subtitles/42")
             {

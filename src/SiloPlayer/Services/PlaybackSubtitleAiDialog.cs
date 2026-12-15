@@ -107,7 +107,8 @@ internal sealed class PlaybackSubtitleAiDialog
                 if (!_playerService.AcceptSubtitleAiJob(started.Job.Id, operationOwner)) return;
                 if (started.Job.Status == "completed" && started.Job.ResultSubtitleId is { } storedSubtitle)
                 {
-                    _ = _playerService.RefreshSubtitlesAfterAiForOwnerAsync(session.MediaFileId, storedSubtitle, operationOwner);
+                    _ = _playerService.RefreshSubtitlesAfterAiForOwnerAsync(session.MediaFileId, storedSubtitle, operationOwner,
+                        isCurrent: () => _playerService.IsAcceptedSubtitleAiJob(started.Job.Id, operationOwner));
                     return;
                 }
                 if (started.Job.Status is "failed" or "cancelled")

@@ -9848,18 +9848,13 @@ public partial class PlayerService : IDisposable
         lock (_liveSubtitleLock)
         {
             if (jobId <= 0 || !owner.IsCurrentForAi) return false;
-            _acceptedSubtitleAiJob = new(jobId, owner);
+            Volatile.Write(ref _acceptedSubtitleAiJob, new(jobId, owner));
             return true;
         }
     }
 
-    internal bool IsAcceptedSubtitleAiJob(long jobId, SubtitleOperationOwner owner)
-    {
-        lock (_liveSubtitleLock) return IsAcceptedSubtitleAiJobLocked(jobId, owner);
-    }
-
-    private bool IsAcceptedSubtitleAiJobLocked(long jobId, SubtitleOperationOwner owner) =>
-        _acceptedSubtitleAiJob is { } accepted && accepted.Id == jobId &&
+    internal bool IsAcceptedSubtitleAiJob(long jobId, SubtitleOperationOwner owner) =>
+        Volatile.Read(ref _acceptedSubtitleAiJob) is { } accepted && accepted.Id == jobId &&
         ReferenceEquals(accepted.Owner, owner) && owner.IsCurrentForAi;
 
     public void FailLiveSubtitleTranslation(long jobId, string? message) => FailSubtitleAiJob(jobId, message, null);
@@ -9867,12 +9862,13 @@ public partial class PlayerService : IDisposable
     internal void FailSubtitleAiJob(long jobId, string? message, SubtitleOperationOwner? pollingOwner)
     {
         if (jobId <= 0) return;
+        SubtitleOperationOwner? owner;
         lock (_subtitleTrackStateLock)
         lock (_liveSubtitleLock)
         {
-            if (pollingOwner != null && !IsAcceptedSubtitleAiJobLocked(jobId, pollingOwner)) return;
+            if (pollingOwner != null && !IsAcceptedSubtitleAiJob(jobId, pollingOwner)) return;
             var live = TryRetainLiveSubtitleTranslationLocked(jobId);
-            var owner = live ? _liveSubtitleOperationOwner :
+            owner = live ? _liveSubtitleOperationOwner :
                 _acceptedSubtitleAiJob is { } accepted && accepted.Id == jobId ? accepted.Owner : null;
             if (owner?.IsCurrentForAi != true) return;
             if (live) ClearLiveSubtitleTranslationLocked(restorePreviousSubtitle: true);
@@ -9882,7 +9878,8 @@ public partial class PlayerService : IDisposable
         try
         {
             var title = AppStrings.Get("web.player.subtitles.processingFailed", fallback: "Subtitle processing failed");
-            App.Services.GetService<ToastService>()?.Error(string.IsNullOrWhiteSpace(message) ? title : $"{title}\n{message}");
+            App.Services.GetService<ToastService>()?.Error(string.IsNullOrWhiteSpace(message) ? title : $"{title}\n{message}",
+                isCurrent: () => owner.IsCurrentForAi && (pollingOwner == null || IsAcceptedSubtitleAiJob(jobId, pollingOwner)));
         }
         catch { }
     }

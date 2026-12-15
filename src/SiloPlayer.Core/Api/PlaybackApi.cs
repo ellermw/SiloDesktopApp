@@ -83,8 +83,8 @@ public partial class PlaybackApi(SiloApiClient client)
             ["start_position"] = request.StartPosition,
         }, ct);
 
-    public async Task<SubtitleAiJob> GetSubtitleAiJobAsync(long jobId, CancellationToken ct = default)
-        => await GetSubtitleAiJobAsync(client.CaptureContext(), jobId, ct).ConfigureAwait(false);
+    public Task<SubtitleAiJob> GetSubtitleAiJobAsync(long jobId, CancellationToken ct = default)
+        => GetSubtitleAiJobAsync(client.CaptureContext(), jobId, ct);
 
     public async Task<SubtitleAiJob> GetSubtitleAiJobAsync(ApiRequestContext context, long jobId, CancellationToken ct = default)
         => (await client.SendRequestAsync<SubtitleAiStartResponse>(context, HttpMethod.Get,

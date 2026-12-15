@@ -72,12 +72,17 @@ public static class AdminSubtitleJobsPresentation
     public static string Language(string language)
     {
         if (string.IsNullOrWhiteSpace(language)) return Text("auto");
+        language = language.Trim();
         var english = MediaLanguageCatalog.All.FirstOrDefault(entry =>
             string.Equals(entry.Code, language, StringComparison.OrdinalIgnoreCase))?.Label;
         if (english == null)
         {
             try { english = CultureInfo.GetCultureInfo(language, predefinedOnly: true).EnglishName; }
-            catch (CultureNotFoundException) { english = language; }
+            catch (CultureNotFoundException)
+            {
+                return AppStrings.Get("web.languageName.unknownTag",
+                    new Dictionary<string, object?> { ["tag"] = language }, $"Unknown language ({language})");
+            }
         }
         return language.Contains('-')
             ? AppStrings.Get("language." + language, fallback: english)

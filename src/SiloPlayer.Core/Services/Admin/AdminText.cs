@@ -19,6 +19,7 @@ public static class AdminText
 {
     private static readonly IReadOnlyDictionary<string, string> English = new Dictionary<string, string>(StringComparer.Ordinal)
     {
+        [AdminSubtitleJobsPresentation.TitleKey] = AdminSubtitleJobsPresentation.TitleEnglish,
         ["web.admin.shell.nav.group.pluginApps"] = "Plugin Apps",
         ["web.admin.shell.sidebar.pluginApps"] = "Plugin Apps",
         ["web.admin.shell.nav.pluginApp.description"] = "{plugin} plugin app.",
@@ -1965,7 +1966,6 @@ public static class AdminText
 
     // Backups keep their own pinned catalog; this table wins for any shared key.
     private static string? Lookup(string key) =>
-        key == AdminSubtitleJobsPresentation.TitleKey ? AdminSubtitleJobsPresentation.Text("title") :
         English.TryGetValue(key, out var text) || AdminBackupTextCatalog.English.TryGetValue(key, out text) ? text : AdminIssuesText.Pattern(key);
 
     /// <summary>Count values printed in the interface locale's digits, as WebUI's <c>localeCount</c>.</summary>

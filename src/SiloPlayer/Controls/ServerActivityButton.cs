@@ -299,7 +299,7 @@ public sealed class ServerActivityButton : UserControl
                 var rows = new StackPanel();
                 foreach (var job in jobs.Items.Take(3))
                     rows.Children.Add(AdminSubtitleJobRow.Create(job, _store, _snapshot.SubtitleJobs, compact: true));
-                var section = Section(AdminSubtitleJobsPresentation.Text("title"), AdminSubtitleJobsPresentation.Number(view.SubtitleJobCount),
+                var section = Section(AdminSubtitleJobsPresentation.Text("title"), ServerActivityPresentation.FormatBadgeCount(view.SubtitleJobCount),
                     showCount: true, rows, HrefAction(AdminSubtitleJobsPresentation.Href), last: false);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(section, "ServerActivitySubtitleJobs");
                 body.Children.Add(section);

@@ -23,8 +23,21 @@ public sealed partial class ServerActivityStore
     private Task? _subtitleRead;
     private long _subtitleReadVersion;
     private IDisposable? _subtitlePoll;
+    private bool _subtitleJobsVisible = true;
+    private bool _subtitleCapabilityFailed;
 
     public Task RefreshSubtitleJobsAsync() => StartSubtitleJobsRead(forceCapability: true);
+
+    public void SetSubtitleJobsVisible(bool visible)
+    {
+        lock (_gate)
+        {
+            if (_subtitleJobsVisible == visible) return;
+            _subtitleJobsVisible = visible;
+            if (!visible) StopSubtitleJobsPollNoLock();
+        }
+        if (visible) _ = StartSubtitleJobsRead(forceCapability: false);
+    }
 
     private void StopSubtitleJobsPollNoLock()
     {
@@ -38,63 +51,60 @@ public sealed partial class ServerActivityStore
         _subtitleReadVersion++;
         _subtitleRead = null;
         _subtitleCapabilityDue = _subtitleQueueDue = default;
+        _subtitleCapabilityFailed = false;
         _subtitleJobs = AdminSubtitleJobsSnapshot.Empty with { Grant = _subtitleJobs.Grant + 1 };
     }
 
-    private Task StartSubtitleJobsRead(bool forceCapability, bool afterCancel = false)
+    private Task StartSubtitleJobsRead(bool forceCapability)
     {
         lock (_gate)
         {
-            if (_disposed || _demand == 0 || _lease is not { IsCurrent: true } lease) return Task.CompletedTask;
-            if (!afterCancel && _subtitleRead is { IsCompleted: false } running) return running;
+            if (_disposed || _demand == 0 || !_subtitleJobsVisible || _lease is not { IsCurrent: true } lease) return Task.CompletedTask;
+            if (_subtitleRead is { IsCompleted: false } running) return running;
             StopSubtitleJobsPollNoLock();
             var now = _scheduler.UtcNow;
             var checkCapability = forceCapability || now >= _subtitleCapabilityDue;
-            if (!checkCapability && (!_subtitleJobs.Available || (!afterCancel && now < _subtitleQueueDue)))
+            if (!checkCapability && (!_subtitleJobs.Available || now < _subtitleQueueDue))
             {
                 if (_subtitleJobs.Available || _subtitleJobs.HasError) ArmSubtitlePollNoLock(lease, now);
                 return Task.CompletedTask;
             }
-            return _subtitleRead = ReadSubtitleJobsAsync(lease, ++_subtitleReadVersion, checkCapability);
+            var loading = _subtitleJobs.FirstPage == null && !_subtitleJobs.Loading;
+            if (loading) _subtitleJobs = _subtitleJobs with { Loading = true };
+            return _subtitleRead = ReadSubtitleJobsAsync(lease, ++_subtitleReadVersion, checkCapability, loading);
         }
     }
 
-    private async Task ReadSubtitleJobsAsync(MonitorAuthorityLease lease, long version, bool checkCapability)
+    private async Task ReadSubtitleJobsAsync(MonitorAuthorityLease lease, long version, bool checkCapability, bool loading)
     {
         await Task.Yield();
-        if (!ApplySubtitleRead(lease, version, () => _subtitleJobs = _subtitleJobs with
-            { Loading = _subtitleJobs.FirstPage == null })) return;
+        if (!ApplySubtitleRead(lease, version, static () => { }, publish: loading)) return;
         try
         {
-            if (checkCapability)
-            {
-                var capability = await _api.GetSubtitleJobCapabilityAsync(lease).ConfigureAwait(false);
-                if (!ApplySubtitleRead(lease, version, () =>
-                {
-                    _subtitleCapabilityDue = _scheduler.UtcNow + SubtitleCapabilityLifetime;
-                    if (!capability.CanMonitor) RevokeSubtitleGrantNoLock(error: false);
-                    else _subtitleJobs = _subtitleJobs with { Available = true, HasError = false };
-                }) || !capability.CanMonitor) return;
-                checkCapability = false;
-            }
+            if (checkCapability && !await ReadSubtitleCapabilityAsync(lease, version).ConfigureAwait(false)) return;
             var page = await _api.ListSubtitleJobsAsync(lease).ConfigureAwait(false);
-            ApplySubtitleRead(lease, version, () => _subtitleJobs = _subtitleJobs with { FirstPage = page, HasError = false });
+            ApplySubtitleRead(lease, version, () =>
+            {
+                var previous = _subtitleJobs.FirstPage;
+                if (_subtitleJobs.HasError != _subtitleCapabilityFailed || previous == null ||
+                    previous.Total != page.Total || previous.Page.NextCursor != page.Page.NextCursor ||
+                    !previous.Items.SequenceEqual(page.Items))
+                    _subtitleJobs = _subtitleJobs with { FirstPage = page, HasError = _subtitleCapabilityFailed };
+            });
         }
         catch (OperationCanceledException) when (!lease.IsCurrent) { }
         catch (Exception error)
         {
             ApplySubtitleRead(lease, version, () =>
             {
-                if (IsSubtitleRefusal(error) || (checkCapability && !IsTransientSubtitleRead(error)))
+                if (IsSubtitleAccessDenied(error))
                 {
-                    var unsupported = error is ApiException { StatusCode: 404 or 405 or 501 };
-                    RevokeSubtitleGrantNoLock(error: !unsupported);
-                    _subtitleCapabilityDue = _scheduler.UtcNow + (unsupported ? SubtitleCapabilityLifetime : IdleSubtitlePoll);
+                    RevokeSubtitleGrantNoLock(error: true);
+                    _subtitleCapabilityDue = _scheduler.UtcNow + IdleSubtitlePoll;
                 }
                 else
                 {
                     _subtitleJobs = _subtitleJobs with { HasError = true };
-                    if (checkCapability) _subtitleCapabilityDue = _scheduler.UtcNow + IdleSubtitlePoll;
                 }
             });
         }
@@ -102,7 +112,8 @@ public sealed partial class ServerActivityStore
         {
             ApplySubtitleRead(lease, version, () =>
             {
-                _subtitleJobs = _subtitleJobs with { Loading = false };
+                _subtitleRead = null;
+                if (_subtitleJobs.Loading) _subtitleJobs = _subtitleJobs with { Loading = false };
                 var now = _scheduler.UtcNow;
                 _subtitleQueueDue = now + (_subtitleJobs.FirstPage?.Items.Count > 0 ? ActiveSubtitlePoll : IdleSubtitlePoll);
                 ArmSubtitlePollNoLock(lease, now);
@@ -110,9 +121,43 @@ public sealed partial class ServerActivityStore
         }
     }
 
+    private async Task<bool> ReadSubtitleCapabilityAsync(MonitorAuthorityLease lease, long version)
+    {
+        try
+        {
+            var capability = await _api.GetSubtitleJobCapabilityAsync(lease).ConfigureAwait(false);
+            return ApplySubtitleRead(lease, version, () =>
+            {
+                _subtitleCapabilityDue = _scheduler.UtcNow + SubtitleCapabilityLifetime;
+                _subtitleCapabilityFailed = false;
+                if (!capability.CanMonitor) RevokeSubtitleGrantNoLock(error: false);
+                else if (!_subtitleJobs.Available || _subtitleJobs.HasError)
+                    _subtitleJobs = _subtitleJobs with { Available = true, HasError = false };
+            }) && capability.CanMonitor;
+        }
+        catch (OperationCanceledException) when (!lease.IsCurrent) { return false; }
+        catch (Exception error)
+        {
+            var available = false;
+            ApplySubtitleRead(lease, version, () =>
+            {
+                var unsupported = error is ApiException { StatusCode: 404 or 405 or 501 };
+                _subtitleCapabilityFailed = !unsupported;
+                _subtitleCapabilityDue = _scheduler.UtcNow + (unsupported ? SubtitleCapabilityLifetime : IdleSubtitlePoll);
+                if (IsTransientSubtitleRead(error))
+                {
+                    _subtitleJobs = _subtitleJobs with { HasError = true };
+                    available = _subtitleJobs.Available;
+                }
+                else RevokeSubtitleGrantNoLock(error: !unsupported);
+            });
+            return available;
+        }
+    }
+
     private void ArmSubtitlePollNoLock(MonitorAuthorityLease lease, DateTimeOffset now)
     {
-        if (_demand == 0 || (!_subtitleJobs.Available && !_subtitleJobs.HasError)) return;
+        if (_demand == 0 || !_subtitleJobsVisible || (!_subtitleJobs.Available && !_subtitleJobs.HasError)) return;
         StopSubtitleJobsPollNoLock();
         var due = !_subtitleJobs.Available || _subtitleCapabilityDue < _subtitleQueueDue ? _subtitleCapabilityDue : _subtitleQueueDue;
         _subtitlePoll = _scheduler.Schedule(due - now, () =>
@@ -123,15 +168,17 @@ public sealed partial class ServerActivityStore
         });
     }
 
-    private bool ApplySubtitleRead(MonitorAuthorityLease lease, long version, Action update)
+    private bool ApplySubtitleRead(MonitorAuthorityLease lease, long version, Action update, bool publish = false)
     {
         lock (_gate)
         {
             if (_disposed || !ReferenceEquals(_lease, lease) || !lease.IsCurrent || version != _subtitleReadVersion) return false;
+            var previous = _subtitleJobs;
             update();
-            _version++;
+            publish |= !ReferenceEquals(previous, _subtitleJobs);
+            if (publish) _version++;
         }
-        Publish();
+        if (publish) Publish();
         return true;
     }
 
@@ -141,7 +188,7 @@ public sealed partial class ServerActivityStore
         _subtitleJobs = _subtitleJobs with { Available = false, HasError = error, FirstPage = null, PendingCancellations = [] };
     }
 
-    private static bool IsSubtitleRefusal(Exception error) => error is ApiException { StatusCode: 401 or 403 or 404 or 405 or 501 };
+    private static bool IsSubtitleAccessDenied(Exception error) => error is ApiException { StatusCode: 401 or 403 };
 
     private static bool IsTransientSubtitleRead(Exception error) =>
         error is HttpRequestException or OperationCanceledException or ApiException { StatusCode: 408 or 429 or 500 or 502 or 503 or 504 };
@@ -170,7 +217,7 @@ public sealed partial class ServerActivityStore
                 if (!IsSubtitleGrantCurrentNoLock(grant)) throw new MonitorAuthorityRetiredException();
             return result;
         }
-        catch (Exception error) when (IsSubtitleRefusal(error) && !ct.IsCancellationRequested)
+        catch (Exception error) when (IsSubtitleAccessDenied(error) && !ct.IsCancellationRequested)
         {
             lock (_gate)
             {
@@ -214,8 +261,21 @@ public sealed partial class ServerActivityStore
             };
             _version++;
         }
-        _ = StartSubtitleJobsRead(forceCapability: false, afterCancel: true);
+        _ = RefreshSubtitleQueueAfterCancelAsync(grant);
         Publish();
         return result;
+    }
+
+    private async Task RefreshSubtitleQueueAfterCancelAsync(long grant)
+    {
+        Task? preceding;
+        lock (_gate) preceding = _subtitleRead;
+        if (preceding != null) await preceding.ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (!IsSubtitleGrantCurrentNoLock(grant)) return;
+            _subtitleQueueDue = default;
+            _ = StartSubtitleJobsRead(forceCapability: false);
+        }
     }
 }

@@ -9,7 +9,7 @@ public sealed class AdminSubtitleJobCapability
     public bool CanMonitor => State == "available" && Available && Allowed;
 }
 
-public sealed class AdminSubtitleJob
+public sealed record AdminSubtitleJob
 {
     public string Id { get; init; } = "";
     public string MediaFileId { get; init; } = "";

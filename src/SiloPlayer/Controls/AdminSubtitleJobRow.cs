@@ -36,7 +36,7 @@ internal static class AdminSubtitleJobRow
         FrameworkElement action;
         if (job.IsActive)
         {
-            var percent = ServerActivityPresentation.ClampTaskProgress(job.Progress * 100);
+            var percent = AdminTasksText.ClampProgress(job.Progress * 100);
             var progress = new ProgressBar
             {
                 Value = percent, Maximum = 100, Height = 4, MinHeight = 0,
@@ -51,7 +51,7 @@ internal static class AdminSubtitleJobRow
             progressLine.Children.Add(A.Text(P.Status(job), 12, A.Muted));
             Grid.SetColumn(progress, 1);
             progressLine.Children.Add(progress);
-            var percentLabel = A.Text(ServerActivityPresentation.FormatTaskProgress(percent), 12, A.Muted);
+            var percentLabel = A.Text(AdminTasksText.Progress(percent), 12, A.Muted);
             Grid.SetColumn(percentLabel, 2);
             progressLine.Children.Add(percentLabel);
             details.Children.Add(progressLine);
@@ -74,7 +74,8 @@ internal static class AdminSubtitleJobRow
                 var result = await store.CancelSubtitleJobAsync(snapshot.Grant, job);
                 if (result == AdminSubtitleCancelResult.Failed &&
                     store.Current.SubtitleJobs is { Available: true } current && current.Grant == snapshot.Grant)
-                    App.Services.GetService<ToastService>()?.Error(P.Text("cancelError"));
+                    App.Services.GetService<ToastService>()?.Error(P.Text("cancelError"), isCurrent: () =>
+                        store.Current.SubtitleJobs is { Available: true } shown && shown.Grant == snapshot.Grant);
             };
             action = cancel;
         }

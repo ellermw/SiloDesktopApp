@@ -46,6 +46,7 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
     private bool _historyFailed;
     private bool _expanded;
     private bool _disposed;
+    private XamlRoot? _host;
 
     public FrameworkElement View => _view;
 
@@ -84,7 +85,13 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
         _details.Children.Add(_historySection);
         _view.Child = new StackPanel { Children = { _toggle, _details } };
         AutomationProperties.SetAutomationId(_details, "AdminSubtitleJobsDetails");
-        _view.Loaded += (_, _) => { if (_expanded) Reveal(); };
+        _view.Loaded += (_, _) =>
+        {
+            if (_host != null) _host.Changed -= OnHostChanged;
+            _host = _view.XamlRoot;
+            if (_host != null) _host.Changed += OnHostChanged;
+            if (_expanded) Reveal();
+        };
 
         _queuePoll = _view.DispatcherQueue.CreateTimer();
         _queuePoll.IsRepeating = false;
@@ -104,6 +111,10 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
     {
         if (_expanded == expanded) return;
         _expanded = expanded;
+        var peer = FrameworkElementAutomationPeer.FromElement(_toggle);
+        peer?.RaisePropertyChangedEvent(ExpandCollapsePatternIdentifiers.ExpandCollapseStateProperty,
+            expanded ? ExpandCollapseState.Collapsed : ExpandCollapseState.Expanded,
+            expanded ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed);
         if (!expanded) ClearDetails();
         Render();
         if (!expanded) return;
@@ -139,6 +150,19 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
     }
 
     private bool CanRead => !_disposed && _expanded && _snapshot.Available && !_snapshot.Loading;
+    private bool HostVisible => _host?.IsHostVisible != false && App.MainWindowInstance?.Visible != false;
+
+    private void OnHostChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        if (!HostVisible)
+        {
+            _queuePoll.Stop();
+            _historyPoll.Stop();
+            return;
+        }
+        if (CanRead && !_queuePoll.IsRunning) _ = ReadPageAsync();
+        if (CanRead && !_historyPoll.IsRunning) _ = ReadHistoryAsync();
+    }
 
     public async Task RefreshAsync()
     {
@@ -162,7 +186,7 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
 
     private async Task ReadPageAsync(bool restart = false)
     {
-        if (!CanRead || _cursors.Count == 0) return;
+        if (!CanRead || !HostVisible || _cursors.Count == 0) return;
         if (restart) Cancel(ref _pageRequest);
         if (_pageRequest != null) return;
         _queuePoll.Stop();
@@ -187,7 +211,7 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
                 {
                     RenderQueue();
                     _queuePoll.Interval = TimeSpan.FromSeconds(_page?.Items.Count > 0 ? 5 : 30);
-                    _queuePoll.Start();
+                    if (HostVisible) _queuePoll.Start();
                 }
             }
         }
@@ -195,7 +219,7 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
 
     private async Task ReadHistoryAsync()
     {
-        if (!CanRead || _historyRequest != null) return;
+        if (!CanRead || !HostVisible || _historyRequest != null) return;
         _historyPoll.Stop();
         using var request = _historyRequest = new();
         var grant = _snapshot.Grant;
@@ -216,7 +240,7 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
                 if (CurrentGrant(grant))
                 {
                     RenderHistory();
-                    _historyPoll.Start();
+                    if (HostVisible) _historyPoll.Start();
                 }
             }
         }
@@ -258,7 +282,7 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
         var countText = count is { } total ? P.Number(total) : null;
         _count.Content = countText == null ? null : AdminSubtitleJobRow.Badge(countText);
         AutomationProperties.SetName(_toggle, countText == null ? _title.Text : $"{_title.Text} {countText}");
-        AutomationProperties.SetItemStatus(_toggle, _expanded ? "Expanded" : "Collapsed");
+        AutomationProperties.SetItemStatus(_toggle, _expanded ? "expanded" : "collapsed");
         _chevron.Content = A.Icon(_expanded ? "chevron-up" : "chevron-down", 16, A.Muted);
         RenderQueue();
         RenderHistory();
@@ -379,6 +403,8 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
         _store.Changed -= OnStoreChanged;
         _localization.Dispose();
         _demand.Dispose();
+        if (_host != null) _host.Changed -= OnHostChanged;
+        _host = null;
         ClearDetails();
     }
 }
