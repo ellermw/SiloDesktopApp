@@ -41,9 +41,7 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
                 _selectedFileId = null;
                 _explicitTitleEdit = true;
                 if (_versionRow != null) _versionRow.Visibility = Visibility.Collapsed;
-                Body.Children.Insert(Body.Children.IndexOf(Status), Text(AppStrings.Get("desktop.markers.itemScope",
-                    fallback: "You’re editing the title’s marker settings, not the selected version’s."), muted: true));
-                // Start a new revision so late file history cannot replace title history.
+                // Start a new revision so late history cannot replace the resolved file's history.
                 await LoadSafelyAsync();
             };
         }
@@ -76,7 +74,7 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         _displayedFileId = null;
         foreach (var field in _fields.Values) field.Start.Text = field.End.Text = "";
         _history.Children.Clear();
-        if (AuthorizationPolicy.IsActingAdmin(Auth)) _ = LoadHistoryAsync(fileId, revision);
+        if (fileId.HasValue && AuthorizationPolicy.IsActingAdmin(Auth)) _ = LoadHistoryAsync(fileId, revision);
         JsonElement markers;
         try
         {
@@ -101,6 +99,13 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         if (_displayedFileId == null && !(_explicitTitleEdit && markers.ValueKind == JsonValueKind.Object &&
                 (!markers.TryGetProperty("file_id", out var id) || id.ToString() == "0")))
             throw new InvalidOperationException(AppStrings.Get("web.markers.dialog.loadFailed", fallback: "Failed to load markers."));
+        if (!fileId.HasValue)
+        {
+            var scope = _displayedFileId is long resolved ? ResolvedVersionLabel(resolved) :
+                AppStrings.Get("desktop.markers.itemScope", fallback: "You’re editing the title’s marker settings, not the selected version’s.");
+            Body.Children.Insert(Body.Children.IndexOf(Status), Text(scope, muted: true));
+            if (AuthorizationPolicy.IsActingAdmin(Auth)) _ = LoadHistoryAsync(_displayedFileId, revision);
+        }
         _original = markers;
         foreach (var (kind, field) in _fields)
         {
@@ -108,12 +113,20 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
             field.Start.Text = MarkerEditPlan.Format(MarkerEditPlan.Edge(segment, "start")); field.End.Text = MarkerEditPlan.Format(MarkerEditPlan.Edge(segment, "end"));
         }
     }
-    private async Task LoadHistoryAsync(int? fileId, long revision)
+    private string ResolvedVersionLabel(long fileId)
+    {
+        var id = fileId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var label = AppStrings.Get("web.detail.versions.fileIdFallback", new Dictionary<string, object?> { ["id"] = id }, $"File {id}");
+        var version = _versionPicker?.Items.OfType<ComboBoxItem>().Select(item => item.Tag).OfType<FileVersion>()
+            .FirstOrDefault(file => file.FileId == fileId);
+        return string.IsNullOrWhiteSpace(version?.FileName) ? label : label + " · " + version.FileName;
+    }
+    private async Task LoadHistoryAsync(long? fileId, long revision)
     {
         _history.Children.Clear(); _history.Children.Add(Text(AppStrings.Get("web.item.menu.loading", fallback: "Loading…"), 13, true));
         try
         {
-            var response = fileId is int file
+            var response = fileId is long file
                 ? await _api.GetFileHistoryAsync(Context, file, Lifetime.Token)
                 : await _api.GetHistoryAsync(Context, ItemId, Lifetime.Token);
             if (revision != LoadRevision || !AuthorizationPolicy.IsActingAdmin(Auth)) return;
@@ -139,15 +152,39 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         catch (OperationCanceledException) { }
         catch { if (revision == LoadRevision && CanAct) { _history.Children.Clear(); _history.Children.Add(Text("Could not load recent changes.", 13, true)); } }
     }
+    private async Task<long?> SaveTargetAsync()
+    {
+        if (_displayedFileId is long resolved)
+        {
+            if (_selectedFileId.HasValue) return resolved;
+            // Probe with a read, never a PUT. A missing version has a structured API error;
+            // only a bare route 404 can indicate a title-only server.
+            try
+            {
+                var current = await _api.GetFileMarkersAsync(Context, resolved, Lifetime.Token);
+                if (MarkerEditPlan.DisplayedFileId(current, null) == resolved) return resolved;
+            }
+            catch (ApiException error) when (error is { StatusCode: 404, ErrorCode: "unknown", ProblemType: null })
+            {
+                // Don't redirect edits if the title now resolves to a different file.
+                RequireAuthority();
+                var current = await _api.GetMarkersAsync(Context, ItemId, Lifetime.Token);
+                if (MarkerEditPlan.DisplayedFileId(current, null) == resolved) return null;
+            }
+        }
+        else if (_explicitTitleEdit) return null;
+        throw new InvalidOperationException(AppStrings.Get("web.markers.saveFailed", fallback: "Failed to save markers"));
+    }
     protected override async Task SubmitAsync()
     {
         RequireAuthority();
         var plan = MarkerEditPlan.Build(_original, _fields.ToDictionary(pair => pair.Key, pair => (pair.Value.Start.Text, pair.Value.End.Text)));
         if (plan.Count > 0)
         {
-            if (_displayedFileId is long file) await _api.SetFileMarkersAsync(Context, file, plan, Lifetime.Token);
-            else if (_explicitTitleEdit) await _api.SetMarkersAsync(Context, ItemId, plan, Lifetime.Token);
-            else throw new InvalidOperationException(AppStrings.Get("web.markers.saveFailed", fallback: "Failed to save markers"));
+            var target = await SaveTargetAsync();
+            RequireAuthority();
+            if (target is long file) await _api.SetFileMarkersAsync(Context, file, plan, Lifetime.Token);
+            else await _api.SetMarkersAsync(Context, ItemId, plan, Lifetime.Token);
             // An accepted write retires cached markers even if dialog authority was revoked.
             if (Client.IsCurrentContext(Context))
                 WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.ItemMetadataRefreshed, ItemId, context: Context));
