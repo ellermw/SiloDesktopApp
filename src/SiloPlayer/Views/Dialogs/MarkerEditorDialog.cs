@@ -25,6 +25,11 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         Content = AppStrings.Get("desktop.markers.editTitleInstead", fallback: "Edit markers for the whole title instead"),
         Visibility = Visibility.Collapsed,
     };
+    private readonly CheckBox _confirmTitleSave = new()
+    {
+        Content = Text(AppStrings.Get("desktop.markers.confirmTitleSave", fallback: "This server can’t save to a specific file. I agree to update the title’s first accessible version at save time, even if it differs from the displayed version.")),
+        Visibility = Visibility.Collapsed,
+    };
     public MarkerEditorDialog(string id) : this(id, [], null, null) { }
 
     public MarkerEditorDialog(string id, IReadOnlyList<FileVersion> versions, IReadOnlyList<PlaybackVariant>? variants, int? defaultFileId)
@@ -32,19 +37,17 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
     {
         KeyHeading("web.markers.editTitle", "web.markers.dialog.description", "common.save");
         ConfigureVersionPicker(versions, variants, defaultFileId);
-        if (_selectedFileId.HasValue)
+        Body.Children.Add(_editTitleMarkers);
+        _editTitleMarkers.Click += async (_, _) =>
         {
-            Body.Children.Add(_editTitleMarkers);
-            _editTitleMarkers.Click += async (_, _) =>
-            {
-                if (_editTitleMarkers.Visibility != Visibility.Visible || !_selectedFileId.HasValue || Busy || !CanAct) return;
-                _selectedFileId = null;
-                _explicitTitleEdit = true;
-                if (_versionRow != null) _versionRow.Visibility = Visibility.Collapsed;
-                // Start a new revision so late history cannot replace the resolved file's history.
-                await LoadSafelyAsync();
-            };
-        }
+            if (_editTitleMarkers.Visibility != Visibility.Visible || Busy || !CanAct) return;
+            _selectedFileId = null;
+            _explicitTitleEdit = true;
+            if (_versionRow != null) _versionRow.Visibility = Visibility.Collapsed;
+            // Start a new revision so late history cannot replace the resolved file's history.
+            await LoadSafelyAsync();
+        };
+        Body.Children.Add(_confirmTitleSave);
         _api = new(Client); var rows = new StackPanel { Spacing = 12, Margin = new Thickness(0, 4, 0, 4) };
         foreach (var kind in MarkerEditPlan.Kinds)
         {
@@ -70,6 +73,8 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         var revision = LoadRevision;
         var fileId = _selectedFileId;
         _editTitleMarkers.Visibility = Visibility.Collapsed;
+        _confirmTitleSave.Visibility = Visibility.Collapsed;
+        _confirmTitleSave.IsChecked = false;
         _original = default;
         _displayedFileId = null;
         foreach (var field in _fields.Values) field.Start.Text = field.End.Text = "";
@@ -94,11 +99,18 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         if (revision != LoadRevision) return;
         RequireAuthority();
         _displayedFileId = MarkerEditPlan.DisplayedFileId(markers, fileId);
-        // Only an explicit user choice after a file endpoint 404 permits an old
-        // title-only server to return markers without a file identity.
-        if (_displayedFileId == null && !(_explicitTitleEdit && markers.ValueKind == JsonValueKind.Object &&
-                (!markers.TryGetProperty("file_id", out var id) || id.ToString() == "0")))
-            throw new InvalidOperationException(AppStrings.Get("web.markers.dialog.loadFailed", fallback: "Failed to load markers."));
+        if (_displayedFileId == null)
+        {
+            if (fileId.HasValue || markers.ValueKind != JsonValueKind.Object ||
+                (markers.TryGetProperty("file_id", out var id) && id.ToString() != "0"))
+                throw new InvalidOperationException(AppStrings.Get("web.markers.dialog.loadFailed", fallback: "Failed to load markers."));
+            if (!_explicitTitleEdit)
+            {
+                _editTitleMarkers.Visibility = Visibility.Visible;
+                throw new InvalidOperationException(AppStrings.Get("desktop.markers.noFileIdentity",
+                    fallback: "This server didn’t identify a version. Saving will update the title’s first accessible version at save time."));
+            }
+        }
         if (!fileId.HasValue)
         {
             var scope = _displayedFileId is long resolved ? ResolvedVersionLabel(resolved) :
@@ -183,6 +195,14 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
         {
             var target = await SaveTargetAsync();
             RequireAuthority();
+            // An item PUT resolves the file again, even if the verification GET matched.
+            if (target == null && _displayedFileId.HasValue && _confirmTitleSave.IsChecked != true)
+            {
+                Status.Text = "";
+                _confirmTitleSave.Visibility = Visibility.Visible;
+                _confirmTitleSave.StartBringIntoView();
+                return;
+            }
             if (target is long file) await _api.SetFileMarkersAsync(Context, file, plan, Lifetime.Token);
             else await _api.SetMarkersAsync(Context, ItemId, plan, Lifetime.Token);
             // An accepted write retires cached markers even if dialog authority was revoked.
@@ -195,6 +215,7 @@ public sealed partial class MarkerEditorDialog : ItemScopedDialog
     }
     protected override void SetEditing(bool enabled)
     {
+        _confirmTitleSave.IsEnabled = enabled;
         foreach (var field in _fields.Values) field.Start.IsEnabled = field.End.IsEnabled = field.Clear.IsEnabled = enabled;
         if (_versionPicker != null) _versionPicker.IsEnabled = _selectedFileId.HasValue && !Busy && CanAct;
     }
