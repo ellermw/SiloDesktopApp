@@ -9,7 +9,8 @@ namespace SiloPlayer.Services;
 
 internal static class RecentPartyStore
 {
-    internal sealed record Entry(string RoomId, string Code, string Token, DateTimeOffset VisitedAt);
+    internal sealed record Entry(string RoomId, string Code, string Token, DateTimeOffset VisitedAt,
+        string? Phase = null, bool Left = false);
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static string PathFor(SiloApiClient client, AuthService auth, string? directory = null) => Path.Combine(directory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SiloPlayer", "recent-parties"),
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(client.BaseUrl + "|" + auth.CurrentUser?.Id + "|" + auth.SelectedProfileId))) + ".dat");
@@ -28,14 +29,33 @@ internal static class RecentPartyStore
     public static async Task RememberAsync(SiloApiClient client, AuthService auth, WatchTogetherRoomResponse response, string? directory = null)
     {
         if (string.IsNullOrWhiteSpace(response.RoomAccessToken)) return;
+        await UpdateAsync(client, auth, entries =>
+        {
+            entries.RemoveAll(e => e.RoomId == response.Room.RoomId);
+            entries.Insert(0, new(response.Room.RoomId, response.Room.Code, response.RoomAccessToken, DateTimeOffset.UtcNow));
+            return true;
+        }, directory);
+    }
+
+    internal static Task MarkPresenceAsync(SiloApiClient client, AuthService auth, string roomId, string proof,
+        string? phase = null, bool? left = null)
+        => UpdateAsync(client, auth, entries =>
+        {
+            if (entries.FirstOrDefault() is not { } current || current.RoomId != roomId || current.Token != proof ||
+                current.Left && left != false || current.Phase == "ended") return false;
+            entries[0] = current with { Phase = phase ?? current.Phase, Left = left ?? current.Left, VisitedAt = DateTimeOffset.UtcNow };
+            return true;
+        }, null);
+
+    private static async Task UpdateAsync(SiloApiClient client, AuthService auth, Func<List<Entry>, bool> update, string? directory)
+    {
         var authority = client.CaptureContext(); var path = PathFor(client, auth, directory);
         await Gate.WaitAsync();
         try
         {
             if (!client.IsCurrentContext(authority)) return;
             var entries = await ReadAsync(client, auth, directory);
-            entries.RemoveAll(e => e.RoomId == response.Room.RoomId);
-            entries.Insert(0, new(response.Room.RoomId, response.Room.Code, response.RoomAccessToken, DateTimeOffset.UtcNow));
+            if (!client.IsCurrentContext(authority) || !update(entries)) return;
             var clear = CryptographicBuffer.ConvertStringToBinary(JsonSerializer.Serialize(entries.Take(8)), BinaryStringEncoding.Utf8);
             var encrypted = await new DataProtectionProvider("LOCAL=user").ProtectAsync(clear);
             CryptographicBuffer.CopyToByteArray(encrypted, out var bytes);

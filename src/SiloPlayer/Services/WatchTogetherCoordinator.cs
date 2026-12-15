@@ -24,6 +24,11 @@ public sealed partial class WatchTogetherCoordinator
     private long _roomJoinGeneration;
     private (long Generation, string? Profile, string Server)? _joinAuthority;
     private string? _attachedSessionId;
+    private CancellationTokenSource? _roomStart;
+    private int? _startingRevision;
+    private int? _conflictedPreparationRevision;
+    private WatchTogetherTransition? _countdown;
+    private int? _countdownRevision;
     private static long Now => Environment.TickCount64;
 
     public WatchTogetherCoordinator(PlayerService playerService)
@@ -55,6 +60,12 @@ public sealed partial class WatchTogetherCoordinator
             if (!EnsureCurrentAuthority()) return;
             _sync.Tick(Now, DateTimeOffset.UtcNow);
             _playerService.UpdateRoomSeekDisplay();
+            UpdateCountdown();
+            if (_activeRoom is { ConnectionState: "connected", Room.Phase: "playing" } owner && Now - _lastPartyPresence >= 900_000)
+            {
+                _lastPartyPresence = Now;
+                _ = RememberPartyPresenceAsync(owner, "playing");
+            }
         };
         var auth = App.Services.GetRequiredService<AuthService>();
         _auth = auth;
@@ -126,15 +137,19 @@ public sealed partial class WatchTogetherCoordinator
         if (ReferenceEquals(_activeRoom, room)) return;
         ClearActiveRoom();
         _activeRoom = room;
+        _lastPartyPresence = Now;
+        _rememberedPhase = room.Room?.Phase;
+        _ = RememberPartyPresenceAsync(room, _rememberedPhase, left: false);
         _playerService.RoomSeekPosition = () => EnsureCurrentAuthority() ? _sync.InputSeekPosition(Now) : null;
         _playerService.RoomPlaybackStartPosition = () => EnsureCurrentAuthority() ? _sync.StartupPosition(Now) : null;
         _roomAuthority = (_auth.SessionGeneration, _auth.SelectedProfileId);
         room.TransportCommandReceived += OnTransportCommandReceived;
+        room.PartyActivityReceived += OnPartyActivity;
         room.PropertyChanged += OnRoomPropertyChanged;
         _sync.SetSnapshot(room.Room);
         _sync.SetConnected(room.ConnectionState == "connected", Now);
         _timer.Start();
-        if (room.Room?.Phase == "playing" && room.Room.SelectedContentId == _playerService.ContentId &&
+        if (room.Room is { Phase: "playing", UpNext: null } && room.Room.SelectedContentId == _playerService.ContentId &&
             _playerService.Manager?.SessionId is { } session &&
             (room.Room.SelectedFileId == null || room.Room.SelectedFileId == _playerService.ActiveMediaFileId))
         {
@@ -150,11 +165,17 @@ public sealed partial class WatchTogetherCoordinator
         if (_activeRoom != null)
         {
             _activeRoom.TransportCommandReceived -= OnTransportCommandReceived;
+            _activeRoom.PartyActivityReceived -= OnPartyActivity;
             _activeRoom.PropertyChanged -= OnRoomPropertyChanged;
             _activeRoom.DetachSession();
             _activeRoom.Dispose();
         }
         _activeRoom = null;
+        CancelRoomStart();
+        _conflictedPreparationRevision = null;
+        _countdown = null;
+        _countdownRevision = null;
+        _rememberedPhase = null;
         _playerService.RoomSeekPosition = null;
         _playerService.RoomPlaybackStartPosition = null;
         _roomAuthority = null;
@@ -165,6 +186,7 @@ public sealed partial class WatchTogetherCoordinator
         _timer.Stop();
         _playerService.SetWatchTogetherPlayback(false);
         _playerService.SetWatchTogetherOverlay(null);
+        _playerService.SetWatchPartyCountdown(null);
     }
 
     private void InvalidatePendingJoin()
@@ -177,10 +199,11 @@ public sealed partial class WatchTogetherCoordinator
     {
         if (!EnsureCurrentAuthority()) return;
         if (_activeRoom?.Room is not { Phase: "playing" } room ||
-            room.SelectedContentId != _playerService.ContentId) return;
+            room.SelectedContentId != _playerService.ContentId ||
+            room.SelectedFileId is { } file && file != _playerService.ActiveMediaFileId) return;
         _attachedSessionId = sessionId;
         _playerService.SetWatchTogetherPlayback(true);
-        _sync.SetSession(sessionId);
+        _sync.SetSession(sessionId, _playerService.Manager?.RoomPreparationPending == true);
         PushWatchTogetherOverlay();
     }
 
@@ -214,7 +237,11 @@ public sealed partial class WatchTogetherCoordinator
         }
         else if (e.PropertyName == nameof(WatchTogetherRoomViewModel.Room)) ObserveRoom();
         else if (e.PropertyName == nameof(WatchTogetherRoomViewModel.ClosedReason) && _activeRoom?.ClosedReason != null)
+        {
+            CancelRoomStart();
             _sync.SetSnapshot(null);
+            _ = RememberPartyPresenceAsync(_activeRoom, "ended");
+        }
         else if (e.PropertyName == nameof(WatchTogetherRoomViewModel.ErrorMessage) && _activeRoom?.ErrorMessage is { } error)
             _playerService.ShowWatchPartyNotice(error);
     }
@@ -224,21 +251,97 @@ public sealed partial class WatchTogetherCoordinator
         if (!EnsureCurrentAuthority()) return;
         var viewModel = _activeRoom;
         if (viewModel == null) return;
-        _sync.SetSnapshot(viewModel.Room);
+        var room = viewModel.Room;
+        if (room != null && room.Phase != _rememberedPhase)
+        {
+            _rememberedPhase = room.Phase;
+            _lastPartyPresence = Now;
+            _ = RememberPartyPresenceAsync(viewModel, room.Phase);
+        }
+        if (room is not { Phase: "playing" } || room.SelectionRevision != _startingRevision) CancelRoomStart();
+        if (room?.UpNext is { } next)
+        {
+            _countdown = next;
+            _countdownRevision = room.SelectionRevision;
+        }
+        else if (room is not { Phase: "playing" } || room.SelectionRevision != _countdownRevision)
+        {
+            _countdown = null;
+            _countdownRevision = null;
+        }
+        _sync.SetSnapshot(room);
         PushWatchTogetherOverlay();
-        if (viewModel.ShouldAutoStartPlayback && viewModel.Room is { Phase: "playing", SelectedContentId: { } contentId })
+        UpdateCountdown();
+        if (room is { Phase: "playing", SelectedContentId: { } contentId } &&
+            (viewModel.ShouldAutoStartPlayback || room.UpNext == null && room.SelectionRevision == _conflictedPreparationRevision))
         {
             viewModel.AcknowledgePlaybackStart();
+            _conflictedPreparationRevision = null;
             _playerService.SetWatchTogetherPlayback(true);
             if (PlaybackStartRequested != null) PlaybackStartRequested.Invoke(contentId);
-            else _ = _playerService.PlayAsync(contentId, fileId: viewModel.Room.SelectedFileId, startPositionOverride: viewModel.Room.AnchorPositionSeconds);
+            else _ = StartRoomPlaybackAsync(viewModel, contentId);
         }
+    }
+
+    public async Task StartRoomPlaybackAsync(WatchTogetherRoomViewModel owner, string contentId)
+    {
+        if (!EnsureCurrentAuthority() || !ReferenceEquals(owner, _activeRoom) ||
+            owner.Room is not { Phase: "playing" } room || room.SelectedContentId != contentId) return;
+        if (_roomStart != null && _startingRevision == room.SelectionRevision) return;
+        CancelRoomStart();
+        using var start = new CancellationTokenSource();
+        _roomStart = start;
+        _startingRevision = room.SelectionRevision;
+        var preparation = owner.Capabilities.PartyUpgrades && room.UpNext is { } transition
+            ? new WatchPartyPreparation(room.RoomId, transition.TransitionId) : null;
+        try
+        {
+            _playerService.SetWatchTogetherPlayback(true);
+            await _playerService.PlayAsync(contentId, fileId: room.SelectedFileId, libraryId: room.SelectedLibraryId,
+                startPositionOverride: room.AnchorPositionSeconds, cancellationToken: start.Token,
+                watchPartyPreparation: preparation, roomPlayback: true);
+        }
+        catch (OperationCanceledException) when (start.IsCancellationRequested) { }
+        catch (ApiException ex) when (preparation != null && ex.StatusCode == 409)
+        {
+            if (start.IsCancellationRequested || !ReferenceEquals(_activeRoom, owner)) return;
+            _conflictedPreparationRevision = room.SelectionRevision;
+            if (ReferenceEquals(_roomStart, start))
+            {
+                _roomStart = null;
+                _startingRevision = null;
+            }
+            await owner.RefreshPartySelectionAsync();
+            if (ReferenceEquals(_activeRoom, owner) && _conflictedPreparationRevision == room.SelectionRevision)
+                ObserveRoom();
+        }
+        catch (Exception error)
+        {
+            if (!start.IsCancellationRequested && ReferenceEquals(_activeRoom, owner))
+                owner.SetLocalizedError(WatchPartyText.ActionFailure("web.watchTogether.actions.startFailed", "Could not start playback", error));
+        }
+        finally
+        {
+            if (ReferenceEquals(_roomStart, start))
+            {
+                _roomStart = null;
+                _startingRevision = null;
+            }
+        }
+    }
+
+    private void CancelRoomStart()
+    {
+        _roomStart?.Cancel();
+        _roomStart = null;
+        _startingRevision = null;
     }
 
     private void PushWatchTogetherOverlay()
     {
         if (!EnsureCurrentAuthority()) return;
-        _playerService.SetWatchTogetherOverlay(_activeRoom?.Room, _activeRoom?.ConnectionState ?? "disconnected");
+        _playerService.SetWatchTogetherOverlay(_activeRoom?.Room, _activeRoom?.ConnectionState ?? "disconnected",
+            _activeRoom?.Capabilities.PartyUpgrades == true);
     }
 
     private void SendRoomMessage(WatchPartyMessage message)
@@ -249,7 +352,11 @@ public sealed partial class WatchTogetherCoordinator
         switch (message.Type)
         {
             case "attach_session": room.AttachSession(message.SessionId!); break;
-            case "transport_request": room.RequestTransport(message.Action!, message.PositionSeconds, message.IsPaused); break;
+            case "transport_request": room.RequestTransport(message.Action!, message.PositionSeconds, message.IsPaused, message.Intent); break;
+            case "party_started":
+                _playerService.Manager?.MarkRoomPlaybackStarted(message.SessionId!);
+                room.ReportPartyStarted(message.SessionId!);
+                break;
             case "ready": room.ReportReady(message.PositionSeconds, message.IsPaused, message.CommandId); break;
             case "buffering": room.ReportBuffering(message.PositionSeconds, message.IsPaused); break;
             case "state_report": room.ReportState(message.PositionSeconds, message.IsPaused, message.CommandId); break;
@@ -267,7 +374,14 @@ public sealed partial class WatchTogetherCoordinator
     private void OnWatchTogetherActionRequested(string action)
     {
         if (!EnsureCurrentAuthority()) return;
-        if (_activeRoom is { } room) _ = InvokePlaybackPanelActionAsync(room, action);
+        if (_activeRoom is not { } room) return;
+        if (action.StartsWith("countdown:", StringComparison.Ordinal))
+        {
+            var parts = action.Split(':');
+            if (parts.Length == 3) _ = RunCountdownActionAsync(room, parts[2], parts[1]);
+            return;
+        }
+        _ = InvokePlaybackPanelActionAsync(room, action);
     }
 
     public async Task InvokePlaybackPanelActionAsync(WatchTogetherRoomViewModel room, string action, Func<bool>? ownsPlayback = null)
@@ -285,6 +399,9 @@ public sealed partial class WatchTogetherCoordinator
         switch (action)
         {
             case "invite": CopyInvite(room.Room); break;
+            case "party-controls": await room.SetPartyOptionsAsync(shareControls: !room.Room.GuestsCanSeek); break;
+            case "party-host-only": await room.SetPartyOptionsAsync(shareControls: false); break;
+            case "party-auto": await room.SetPartyOptionsAsync(autoAdvance: !room.Room.AutoAdvance); break;
             case "toggle-policy": case "stop": case "end":
                 await room.InvokePlaybackPanelMutationAsync(action, Current);
                 break;
@@ -310,7 +427,7 @@ public sealed partial class WatchTogetherCoordinator
         public void Seek(double target) { if (!service.HasRemoteAuthority) service.SeekRoomTarget(target); }
         public void SetPaused(bool paused) { if (!service.HasRemoteAuthority) service.SetPaused(paused); }
     }
-    private static void CopyInvite(WatchTogetherRoomSnapshot room)
+    internal static void CopyInvite(WatchTogetherRoomSnapshot room)
     {
         try
         {

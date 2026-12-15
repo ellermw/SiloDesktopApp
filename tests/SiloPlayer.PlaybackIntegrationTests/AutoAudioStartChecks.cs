@@ -42,7 +42,7 @@ internal static class AutoAudioStartChecks
         typeof(PlayerService).GetProperty("State")!.SetValue(service, PlayerState.Expanded);
         var detail = await service.GetOrFetchWatchDetailAsync("fixture-movie", fileId: 42);
         var play = (Task)Call(service, "PlayCoreAsync", "fixture-movie", true, (int?)42,
-            null, (int?)-1, null, null, detail, null, null, CancellationToken.None, null, null)!;
+            null, (int?)-1, null, null, detail, null, null, CancellationToken.None, null, null, null)!;
         await play.WaitAsync(TimeSpan.FromSeconds(8));
         if (wire.Starts.Count != 3 || wire.Stops != 1 ||
             wire.Starts[1].GetProperty("playback_attempt_id").GetString() == wire.Starts[2].GetProperty("playback_attempt_id").GetString())
@@ -71,7 +71,7 @@ internal static class AutoAudioStartChecks
         // detail page. Hand-built snapshots are deliberately refetched.
         var detail = await service.GetOrFetchWatchDetailAsync("fixture-movie", fileId: requestedFile);
         var play = (Task)Call(service, "PlayCoreAsync", "fixture-movie", true, requestedFile,
-            scenario == "explicit" ? (int?)1 : scenario == "explicit-first" ? 0 : null, (int?)-1, null, null, detail, null, null, CancellationToken.None, null, null)!;
+            scenario == "explicit" ? (int?)1 : scenario == "explicit-first" ? 0 : null, (int?)-1, null, null, detail, null, null, CancellationToken.None, null, null, null)!;
         await play.WaitAsync(TimeSpan.FromSeconds(8));
         if (wire.Starts.Count != 1) throw new InvalidOperationException("Actual initial path did not issue one start: " + service.ErrorMessage);
         var body = wire.Starts[0];

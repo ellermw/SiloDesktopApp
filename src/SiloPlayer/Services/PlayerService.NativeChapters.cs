@@ -36,7 +36,7 @@ public partial class PlayerService
         var previewCache = new Dictionary<(int Index, string Url), BitmapImage>();
         var previewOrder = new Queue<(int Index, string Url)>();
         bool CanSeek() => !IsWatchTogetherPlayback ||
-            App.Services.GetService<WatchTogetherCoordinator>()?.ActiveRoom?.Room?.SelfCanManageRoom == true;
+            App.Services.GetService<WatchTogetherCoordinator>()?.ActiveRoom?.Room?.CanSeek == true;
         bool Owned() => owner.IsCurrent() && ReferenceEquals(version, ActiveVersion) &&
             session?.SessionId == _playbackManager?.CurrentSession?.SessionId;
         var openedIdle = !IsLoading && !_switchingContent;

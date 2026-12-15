@@ -28,6 +28,7 @@ public sealed class PlaybackStartRequestV3
     internal (SiloPlayer.Core.Api.ApiIdentityContext Owner, PlaybackCapabilityV3 Capability)? CapabilitySnapshot { get; set; }
     public string InstallationId { get; set; } = "";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? AllowAlternateVersions { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WatchPartyPreparation? WatchPartyPreparation { get; set; }
     public int ProtocolVersion { get; set; } = 3;
     public List<string> ClientFeatures { get; set; } = ["playback_plan_v3"];
     public int FileId { get; set; }

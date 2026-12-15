@@ -179,6 +179,13 @@ public partial class PlaybackManager : IDisposable
             preferredEditionKey);
     }
 
+    public bool RoomPreparationPending { get; private set; }
+
+    public void MarkRoomPlaybackStarted(string sessionId)
+    {
+        if (_sessionId == sessionId) RoomPreparationPending = false;
+    }
+
     public async Task<PlaybackStartResponse> StartSessionAsync(
         int fileId,
         double startPosition = 0,
@@ -191,7 +198,8 @@ public partial class PlaybackManager : IDisposable
         PlaybackQualityPreferences? preferences = null,
         int? subtitleTrackIndex = null,
         bool preserveTrackIntent = false,
-        ApiIdentityContext? expectedIdentityContext = null)
+        ApiIdentityContext? expectedIdentityContext = null,
+        WatchPartyPreparation? watchPartyPreparation = null)
     {
         var owner = expectedIdentityContext ?? _apiClient.CaptureIdentityContext();
         if (!_apiClient.IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Playback owner changed.", ct);
@@ -218,6 +226,7 @@ public partial class PlaybackManager : IDisposable
             ProtocolVersion = 3,
             ClientFeatures = ["playback_plan_v3", "plan_invalidated_v1", "subrip_sidecar_v1"],
             FileId = fileId,
+            WatchPartyPreparation = watchPartyPreparation,
             ProfileId = _authService.SelectedProfileId ?? "",
             PlaybackAttemptId = Guid.NewGuid().ToString(),
             QualityPreference = NormalizeQualityPreference(
@@ -252,7 +261,7 @@ public partial class PlaybackManager : IDisposable
         if (SupportsConnectionRecovery && SupportsPlanSummary && CurrentSession is { } current)
             FlushPlanSummaryBeforeStart?.Invoke(current);
         var decision = await _playbackApi.StartPlaybackV3Async(request, ct, owner, summaryWaitToken ?? ct).ConfigureAwait(false);
-        if (!RequiresReplayReplacement(decision) || canReplace?.Invoke() == false) return decision;
+        if (!RequiresReplayReplacement(decision) || request.WatchPartyPreparation != null || canReplace?.Invoke() == false) return decision;
 
         ct.ThrowIfCancellationRequested();
         request.PlaybackAttemptId = Guid.NewGuid().ToString();
@@ -294,6 +303,7 @@ public partial class PlaybackManager : IDisposable
         _qualityPreferenceV3 = request.QualityPreference;
         _bandwidthCapKbpsV3 = request.BandwidthCapKbps;
         _sessionId = response.SessionId;
+        RoomPreparationPending = request.WatchPartyPreparation != null;
         CurrentSession = response;
         SessionRetirementPending = false;
         AcknowledgeGrantedSubtitleIntent(subtitleRevision);
@@ -1216,6 +1226,8 @@ public partial class PlaybackManager : IDisposable
         Action<PlaybackStartResponse>? onSessionAdopted,
         CancellationToken ct)
     {
+        if (RoomPreparationPending)
+            throw new InvalidOperationException("The room's prepared session has not started yet.");
         var owner = _apiClient.CaptureIdentityContext();
         var previousSessionId = _sessionId;
         var previousSession = CurrentSession;
@@ -1548,7 +1560,7 @@ public partial class PlaybackManager : IDisposable
                 return true;
             }
 
-            if (double.IsFinite(position))
+            if (double.IsFinite(position) && !RoomPreparationPending)
             {
                 try
                 {

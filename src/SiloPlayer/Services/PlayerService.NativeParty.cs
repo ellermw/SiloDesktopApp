@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using SiloPlayer.Core.Localization;
 using Microsoft.UI.Xaml;
@@ -11,10 +12,41 @@ using SiloPlayer.ViewModels;
 
 namespace SiloPlayer.Services;
 
+internal sealed record PartyCountdownPresentation(string TransitionId, string Title, int Seconds, int Ready, int Total,
+    bool IsHost, bool Connected, bool Releasing);
+
 public partial class PlayerService
 {
     private event Action? NativePartyStateChanged;
     private ContentDialog? _nativePartyEndDialog;
+    private string? _publishedPartyCountdown;
+    private SiloPlayer.Player.MpvPlayer? _partyCountdownPlayer;
+
+    internal void SetWatchPartyCountdown(PartyCountdownPresentation? countdown)
+    {
+        if (_mpv == null) return;
+        var payload = countdown == null ? "null" : JsonSerializer.Serialize(new
+        {
+            id = countdown.TransitionId,
+            heading = HudText("watchParty.next.title", "Up next"),
+            title = string.IsNullOrWhiteSpace(countdown.Title) ? HudText("watchParty.next.preparing", "Preparing playback…") : countdown.Title,
+            status = !countdown.Connected ? HudText("web.watchTogether.connection.connecting", "Connecting…")
+                : countdown.Releasing ? HudText("watchParty.next.starting", "Starting…")
+                : countdown.Seconds == 0 ? HudText("watchParty.next.preparing", "Preparing playback…")
+                : AppStrings.Get("watchParty.next.countdown", new Dictionary<string, object?> { ["seconds"] = countdown.Seconds }, $"Starting in {countdown.Seconds}s"),
+            readiness = AppStrings.Get("watchParty.next.ready", new Dictionary<string, object?> { ["ready"] = countdown.Ready, ["total"] = countdown.Total }, $"{countdown.Ready} of {countdown.Total} ready"),
+            fraction = Math.Clamp((double)countdown.Ready / Math.Max(1, countdown.Total), 0, 1),
+            play = countdown.IsHost ? HudText("watchParty.next.playNow", "Play now") : null,
+            can_play = countdown.Connected && !countdown.Releasing && countdown.Seconds > 0,
+            cancel = countdown.IsHost && countdown.Connected ? countdown.Releasing ? HudText("web.watchTogether.playing.stop", "Stop") : HudText("watchParty.next.cancel", "Cancel") : null,
+            change = countdown.IsHost && countdown.Connected ? HudText("web.watchTogether.room.changeUpNext", "Change title") : null,
+            back = !countdown.IsHost || !countdown.Connected ? HudText("player.goBack", "Go back") : null,
+        });
+        if (ReferenceEquals(_partyCountdownPlayer, _mpv) && _publishedPartyCountdown == payload) return;
+        _partyCountdownPlayer = _mpv;
+        _publishedPartyCountdown = payload;
+        _mpv.SendScriptMessage("osc-set-party-countdown", payload);
+    }
 
     private PlaybackChoiceMenu? CreateNativePartyMenu(NativeMenuOwner owner, PlaybackMenuRequest request,
         Action<PlaybackMenuCloseReason> finish)
@@ -61,7 +93,19 @@ public partial class PlayerService
             {
                 rows.Add(new("invite", HudText("web.player.watchTogether.invite", "Invite"), HudText("web.player.watchTogether.copyInviteLabel", "Copy invite link"), [],
                     IsEnabled: available, DisabledReason: reason, CloseOnInvoke: false));
-                rows.Add(new("toggle-policy", snapshot.GuestControlPolicy == "guest_play_pause"
+                if (room.Capabilities.PartyUpgrades)
+                {
+                    var canChange = available && room.ConnectionState == "connected";
+                    rows.Add(new("party-controls", HudText("watchParty.next.sharedControls", "Shared playback controls"),
+                        snapshot.GuestsCanSeek ? HudText("watchParty.next.hostOnly", "Switch to host controls") : HudText("watchParty.next.controls", "Allow guests to play, pause, seek and skip"),
+                        [], IsEnabled: canChange, CloseOnInvoke: false));
+                    if (snapshot.GuestControlPolicy == "guest_play_pause" && !snapshot.GuestsCanSeek)
+                        rows.Add(new("party-host-only", HudText("watchParty.next.hostOnly", "Host only"), "", [], IsEnabled: canChange, CloseOnInvoke: false));
+                    if (snapshot.SelectionMode == "host_pick")
+                        rows.Add(new("party-auto", HudText("watchParty.next.auto", "Automatically play the next episode"),
+                            snapshot.AutoAdvance ? "On" : "Off", [], IsEnabled: canChange, CloseOnInvoke: false));
+                }
+                else rows.Add(new("toggle-policy", snapshot.GuestControlPolicy == "guest_play_pause"
                         ? HudText("web.player.watchTogether.setHostOnly", "Host Only") : HudText("web.player.watchTogether.allowPause", "Allow Pause"),
                     "Guest permission covers pause and resume. Seeking stays with the host.", [], IsEnabled: available,
                     DisabledReason: reason, CloseOnInvoke: false, IsPending: room.PendingPlaybackPanelAction == "toggle-policy"));
@@ -97,7 +141,7 @@ public partial class PlayerService
                 fallback: $"{snapshot.MemberCount} {(snapshot.MemberCount == 1 ? "viewer" : "viewers")}");
             // The room code is data and stays exactly as issued.
             summary.Text = $"{snapshot.Code} · {viewers} · {connection}";
-            policy.Text = snapshot.SelfCanManageRoom
+            policy.Text = snapshot.GuestsCanSeek ? HudText("watchParty.next.sharedControls", "Shared playback controls") : snapshot.SelfCanManageRoom
                 ? snapshot.GuestControlPolicy == "guest_play_pause" ? HudText("web.player.watchTogether.policy.guestsCanPause", "Guests can pause & resume")
                     : HudText("web.player.watchTogether.policy.hostOnly", "Only you control playback")
                 : snapshot.SelfCanControlTransport ? HudText("web.player.watchTogether.policy.youCanPause", "You can pause & resume")

@@ -59,7 +59,8 @@ public partial class PlaybackApi
             }
             request.InstallationId = capability.InstallationId;
             // Preserve the viewer's source/timeline through seek and recovery.
-            request.AllowAlternateVersions = capability.Features.Contains("fixed_media_file_v1") ? request.AllowAlternateVersions ?? false : null;
+            request.AllowAlternateVersions = request.WatchPartyPreparation != null ? false
+                : capability.Features.Contains("fixed_media_file_v1") ? request.AllowAlternateVersions ?? false : null;
             request.ClientFeatures = NegotiateConnectionFeatures(request.ClientFeatures, capability.Features);
             if (!request.ClientFeatures.Contains("buffering_quality_v1"))
             { request.BandwidthEstimateSource = null; request.ObservedThroughputKbps = null; request.LearnedLimit = null; }
@@ -80,7 +81,7 @@ public partial class PlaybackApi
                 }
                 return decision;
             }
-            catch (ApiException ex) when (ex.ErrorCode == "installation_changed" && attempt == 0)
+            catch (ApiException ex) when (ex.ErrorCode == "installation_changed" && attempt == 0 && request.WatchPartyPreparation == null)
             {
                 EnsureAuthority(authority);
                 request.PlaybackAttemptId = Guid.NewGuid().ToString();
@@ -106,6 +107,7 @@ public partial class PlaybackApi
         };
         void Optional(string key, object? value) { if (value != null) body[key] = value; }
         Optional("allow_alternate_versions", request.AllowAlternateVersions);
+        Optional("watch_party_preparation", request.WatchPartyPreparation);
         Optional("start_position", request.StartPosition);
         Optional("progress_persistence", request.ProgressPersistence);
         Optional("audio_track_id", request.AudioTrackId);

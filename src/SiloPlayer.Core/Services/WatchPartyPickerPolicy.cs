@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Models.Catalog;
+using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Models.Playback;
 
 namespace SiloPlayer.Core.Services;
@@ -6,6 +7,18 @@ namespace SiloPlayer.Core.Services;
 /// <summary>Current room picker policies, independent of playback epoch readiness.</summary>
 public static class WatchPartyPickerPolicy
 {
+    public static IEnumerable<MediaItem> PersonalPicks(IEnumerable<MediaItem> items, WatchTogetherPickerResponse picker)
+    {
+        var seen = new HashSet<string>(picker.HiddenPersonal, StringComparer.Ordinal);
+        var positions = picker.SharedHistory?.ToLookup(entry => entry.Item.ContentId, entry => entry.ResumePositionSeconds ?? 0);
+        foreach (var item in items)
+        {
+            if (item.Type is not ("episode" or "movie") ||
+                positions?[item.ContentId].Contains(item.PositionSeconds ?? 0) == true || !seen.Add(item.ContentId)) continue;
+            yield return item;
+        }
+    }
+
     public static int? ResolveSeason(IReadOnlyList<Season> seasons, int? explicitSeason, int? playSeason)
     {
         if (explicitSeason.HasValue) return explicitSeason;
