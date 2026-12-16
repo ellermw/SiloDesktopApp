@@ -2198,6 +2198,7 @@ internal static partial class SubtitleIdentityNativeFixture
                 await ReverseAiInventoryResponsesAsync(service, manager, mpv, wire);
                 await LatestAiReadAcrossReplanAsync(service, manager, mpv, wire);
                 await LatestAiReadWithKeylessDownloadAsync(service, manager, mpv, wire);
+                await ReverseKeylessAiRetryAsync(service, manager, mpv, wire);
             }
             finally
             {
@@ -2317,6 +2318,68 @@ internal static partial class SubtitleIdentityNativeFixture
                 mpv.GetPropertyDouble("sid") > 0, "The latest job must replan once and select from the fresh list, not the stale ordinal.");
         }
         finally { wire.BeforeAiInventory = null; release.TrySetResult(); }
+    }
+
+    private static async Task ReverseKeylessAiRetryAsync(PlayerService service, PlaybackManager manager, MpvPlayer mpv, Wire wire)
+    {
+        var session = manager.CurrentSession!;
+        var first = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        var second = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        var latest = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        Require(Call(service, "AcceptSubtitleAiJob", 107L, first) is true && Call(service, "AcceptSubtitleAiJob", 108L, second) is true &&
+            Call(service, "AcceptSubtitleAiJob", 109L, latest) is true, "Three same-file jobs must be accepted in order.");
+        wire.DownloadedInventory = new() { Subtitles = [new() { Id = 95, Language = "pt", Format = "srt" },
+            new() { Id = 96, Language = "it", Format = "srt" }, new() { Id = 97, Language = "nl", Format = "srt" },
+            new() { Id = 98, Language = "es", Format = "srt" }, new() { Id = 99, Language = "de", Format = "srt" },
+            new() { Id = 100, Language = "fr", Format = "srt" }] };
+        var index = session.SubtitleUrls.Where(track => track.Source != "downloaded").Max(track => track.Index) + 6;
+        var url = $"/stream/{session.SessionId}/subtitles/{index}";
+        var original = new SubtitleTrackInfo { MediaFileId = 42, Index = index, TrackId = "original-keyless", Delivery = "sidecar",
+            Source = "downloaded", Language = "fr", Codec = "srt", Url = url };
+        session.SubtitleUrls.Add(original);
+        wire.ReplanDownloads = [new { track_id = "replacement-keyless", combined_index = index, delivery = "sidecar",
+            source = "downloaded", language = "fr", codec = "srt", url }];
+        var reads = wire.AiInventoryReads;
+        var replans = wire.Replans;
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retryHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRetry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.BeforeAiInventory = () => { held.TrySetResult(); return release.Task; };
+        var pending = (Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 100L, latest, null, null, 109L)!;
+        try
+        {
+            await held.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            wire.BeforeAiInventory = null;
+            await ((Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 98L, first, null, null, 107L)!).WaitAsync(TimeSpan.FromSeconds(4));
+            Require(session.SubtitleUrls.Contains(original) && original.Id == null && session.SubtitleUrls.Any(row => row.Id == 98),
+                "The first job must publish without binding the latest job's row.");
+            wire.BeforeAiInventory = () => { retryHeld.TrySetResult(); return releaseRetry.Task; };
+            release.TrySetResult();
+            await retryHeld.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            var replacement = manager.CurrentSession!;
+            var keyless = replacement.SubtitleUrls.Single(row => row.TrackId == "replacement-keyless");
+            Require(!ReferenceEquals(replacement, session) && keyless.Id == null && string.IsNullOrEmpty(keyless.SyncKey),
+                "The replan must supply a new keyless canonical track.");
+            wire.BeforeAiInventory = null;
+            await ((Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 99L, second, null, null, 108L)!).WaitAsync(TimeSpan.FromSeconds(4));
+            var published = replacement.SubtitleUrls;
+            Require(published.Contains(keyless) && keyless.Id == null && published.Any(row => row.Id == 99),
+                "The second job must also publish before the latest job's read completes.");
+            releaseRetry.TrySetResult();
+            await pending.WaitAsync(TimeSpan.FromSeconds(4));
+            Require(wire.Replans == replans + 1 && wire.AiInventoryReads == reads + 4 && original.Id == null &&
+                ReferenceEquals(manager.CurrentSession?.SubtitleUrls, published) && keyless.Id == 100 &&
+                ReferenceEquals(Get(service, "_executedSubtitleTrack"), keyless) && service.ActiveSubtitleServerIndex == index &&
+                mpv.GetPropertyDouble("sid") > 0, "Two reversed reads must select the published replacement without another replan.");
+        }
+        finally
+        {
+            wire.BeforeAiInventory = null;
+            wire.ReplanDownloads = [];
+            release.TrySetResult();
+            releaseRetry.TrySetResult();
+        }
     }
 
     private static async Task ConsecutiveAiJobsAsync(PlayerService service, PlaybackManager manager, MpvPlayer mpv,
@@ -2731,6 +2794,7 @@ internal static partial class SubtitleIdentityNativeFixture
         public Func<Task>? BeforeAiStatus;
         public Func<Task>? BeforeAiStart, BeforeAiJob, BeforeAiInventory;
         public int? ReplanFileId;
+        public object[] ReplanDownloads = [];
         public int AiJobReads, AiInventoryReads;
         public long? AiResultSubtitleId;
         public long AiStartJobId = 77;
@@ -2816,11 +2880,12 @@ internal static partial class SubtitleIdentityNativeFixture
                             stream = new { url = InitialPlaybackUrl }, timeline = new { can_seek_anywhere = true },
                             source = new { duration_seconds = 60 },
                             selected_tracks = new { audio = new { id = "file:42:audio:0", index = 0 } },
-                            subtitle = new { mode = "off", inventory = new[]
-                            {
+                            subtitle = new { mode = "off", inventory = (object[])
+                            [
                                 new { track_id = "index-only", combined_index = 9, stream_index = 77,
                                     language = "eng", codec = "webvtt", source = "embedded", native_selectable = false },
-                            } },
+                                .. ReplanDownloads,
+                            ] },
                         },
                     }));
             }

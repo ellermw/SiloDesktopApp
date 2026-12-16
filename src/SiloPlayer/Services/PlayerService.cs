@@ -232,6 +232,9 @@ public partial class PlayerService : IDisposable
     private AcceptedSubtitleAiJob? _latestSubtitleAiJob;
     private long _subtitleAiInventoryRead;
     private long _publishedSubtitleAiInventoryRead;
+    private sealed record KeylessSubtitleCandidate(SubtitleTrackInfo Track, int Index, string? TrackId,
+        string? Language, bool Forced, bool HearingImpaired);
+    private (List<SubtitleTrackInfo> Inventory, Dictionary<long, KeylessSubtitleCandidate> Candidates)? _publishedKeylessSubtitles;
     private Func<bool>? _liveSubtitleActivation;
 
     // Stored mpv event handlers for proper unsubscription
@@ -10037,6 +10040,10 @@ public partial class PlayerService : IDisposable
             lock (_subtitleReadyRefreshLock) _storedSubtitleListRefreshes.Add(superseded);
         try
         {
+            bool replannedPick;
+            lock (_subtitleReadyRefreshLock)
+                replannedPick = preferredSubtitleId is long id && _replannedStoredSubtitlePicks is { } picks &&
+                    ReferenceEquals(picks.Session, session) && picks.SubtitleIds.Contains(id);
             var read = Interlocked.Increment(ref _subtitleAiInventoryRead);
             var response = await authority.PlaybackApi.GetSubtitlesAsync(mediaFileId).ConfigureAwait(false);
             if (!Current()) return;
@@ -10076,6 +10083,20 @@ public partial class PlayerService : IDisposable
                             match.Id ??= preferredSubtitleId;
                             downloaded.Add(match);
                         }
+                        // A nonselecting job can win the restarted read too. Use only
+                        // its committed mapping, never the delayed response's ordinal.
+                        else if (replannedPick && !replaced && matches.Length == 0 &&
+                            _publishedKeylessSubtitles is { } published && ReferenceEquals(published.Inventory, session.SubtitleUrls) &&
+                            published.Candidates.TryGetValue(preferredSubtitleId.Value, out var candidate) &&
+                            candidate.Track is { Unplayable: false } row && IsCanonicalDownloadWithoutStoredIdentity(row) &&
+                            row.TrackId == candidate.TrackId && row.Index == candidate.Index && published.Inventory.Contains(row) &&
+                            published.Inventory.Count(track => track.Index == row.Index) == 1 &&
+                            StoredEntryMayBeCanonicalDownload(row, candidate.Language) &&
+                            row.Forced == candidate.Forced && row.HearingImpaired == candidate.HearingImpaired)
+                        {
+                            row.Id = preferredSubtitleId;
+                            downloaded.Add(row);
+                        }
                         // A newer list can retain a canonical row without assigning an ID
                         // when another job published it. Replan rather than trust stale ordinals.
                         else uncertainPick = replaced || matches.Length != 0 ||
@@ -10103,6 +10124,7 @@ public partial class PlayerService : IDisposable
                     !reserved.Any(track => (track.Id == entry.Id || track.SyncKey == "stored-" + entry.Id) &&
                         track.Index != baseIndex + offset)).All(agrees => agrees);
                 var displacedCanonical = new HashSet<SubtitleTrackInfo>();
+                Dictionary<long, KeylessSubtitleCandidate>? candidatesById = null;
                 // The plan-only row the list places the caller's requested subtitle on.
                 SubtitleTrackInfo? pickedCanonical = null;
                 downloaded = response.Subtitles.Select((entry, offset) =>
@@ -10140,6 +10162,9 @@ public partial class PlayerService : IDisposable
                                 entry.Forced == unknownCanonical[0].Forced && entry.HearingImpaired == unknownCanonical[0].HearingImpaired &&
                                 canonicalOrdinalsAgree && !unknownCanonical[0].Unplayable)
                                 pickedCanonical = unknownCanonical[0];
+                            else if (unique && matches.Length == 0 && canonicalOrdinalsAgree && !unknownCanonical[0].Unplayable)
+                                (candidatesById ??= [])[entry.Id] = new(unknownCanonical[0], ordinal, unknownCanonical[0].TrackId,
+                                    entry.Language, entry.Forced, entry.HearingImpaired);
                             return unknownCanonical[0];
                         }
                         displacedCanonical.Add(unknownCanonical[0]);
@@ -10318,6 +10343,8 @@ public partial class PlayerService : IDisposable
                     session.SelectedSubtitleTrackIndex = rebound?.Index;
                 }
                 session.SubtitleUrls = [.. existing, .. downloaded];
+                _publishedKeylessSubtitles = candidatesById != null && displacedCanonical.Count == 0
+                    ? (session.SubtitleUrls, candidatesById) : null;
                 if (activeRetired)
                 {
                     RestoreExecutedSubtitleSelection(reapply: false);
