@@ -5162,11 +5162,18 @@ public partial class PlayerService : IDisposable
             return;
 
         _postRollActive = false;
-        _videoWindow?.Show();
-        _mpv?.SendScriptMessage("osc-set-post-roll", "false");
-        _mpv?.SendScriptMessage("osc-set-visibility", "true");
-        PublishNativeMenuScopes();
+        RestoreVideoAfterPostRoll();
         InvokeSubscribersSafely(PostRollReturnRequested, nameof(PostRollReturnRequested));
+    }
+
+    private void RestoreVideoAfterPostRoll()
+    {
+        if (State == PlayerState.Minimized) PositionVideoForMiniBar();
+        else if (State == PlayerState.PictureInPicture) _videoWindow?.EnterPictureInPicture();
+        else _videoWindow?.Show();
+        _mpv?.SendScriptMessage("osc-set-post-roll", "false");
+        _mpv?.SendScriptMessage("osc-set-visibility", State == PlayerState.Minimized ? "false" : "true");
+        PublishNativeMenuScopes();
     }
 
     /// <summary>
@@ -5804,6 +5811,7 @@ public partial class PlayerService : IDisposable
             if (!_postRollVideoEnded)
             {
                 LogToFile("state_trace.txt", "  -> Early post-roll reached true media end");
+                _postRollActive = true;
                 _postRollVideoEnded = true;
                 InvokeSubscribersSafely(ShowPlayingNextRequested, true, nameof(ShowPlayingNextRequested));
             }

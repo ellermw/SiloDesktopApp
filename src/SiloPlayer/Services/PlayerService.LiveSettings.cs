@@ -128,12 +128,7 @@ public partial class PlayerService
             ReferenceEquals(session, manager.CurrentSession) &&
             ReferenceEquals(mpv, _mpv) && api.IsCurrentSettingsIdentityContext(identity) &&
             play == Volatile.Read(ref _playRequestGeneration) && file == Volatile.Read(ref _fileLoadGeneration);
-        var promptRead = BeginLiveNextUpRead(key);
-        if (promptRead != 0)
-        {
-            PublishCreditsAutoPlay(mpv);
-            InvokeSubscribersSafely(StillWatchingChanged, nameof(StillWatchingChanged));
-        }
+        long promptRead = 0;
         // File and play changes also cancel this lane directly. The guards
         // cover late responses from an already retired HTTP request.
         _ = _livePlaybackSettings.RequestAsync(changedProfile, identity, _authorityLifetimeCts.Token, Current,
@@ -196,7 +191,12 @@ public partial class PlayerService
             {
                 if (promptRead != 0 && Current())
                     _ = RefreshNextUpPromptSecondsAsync(_authorityLifetimeCts.Token, reset: true, replacing: promptRead);
-            });
+            }, onAccepted: () => promptRead = BeginLiveNextUpRead(key));
+        if (promptRead != 0)
+        {
+            PublishCreditsAutoPlay(mpv);
+            InvokeSubscribersSafely(StillWatchingChanged, nameof(StillWatchingChanged));
+        }
     }
 
     private async Task DispatchPlaybackSettingsAsync(Action publish, CancellationToken ct)

@@ -435,6 +435,67 @@ internal static partial class PlaybackHudCompletionNativeFixture
             "Off did not dismiss the early card.");
         Check(service.State != PlayerState.Idle && wire.Starts == starts, "Off interrupted ongoing playback.");
         Program.Log("PASS: Off blocks automatic advance, re-enabling opens the early card, and a live Off dismisses it.");
+
+        var video = (MpvVideoWindow)Field(service, "_videoWindow")!;
+        foreach (var mode in new[] { PlayerState.Minimized, PlayerState.PictureInPicture })
+        {
+            var mini = mode == PlayerState.Minimized;
+            if (mini) service.Minimize(); else service.EnterPictureInPicture();
+            GetWindowRect(video.Hwnd, out var original);
+            bool Restored() => service.State == mode && IsWindowVisible(video.Hwnd) &&
+                (mini ? GetWindowRect(video.Hwnd, out var rect) && rect.Equals(original) : (bool)Field(video, "_isPictureInPicture")!);
+            async Task OpenEarly()
+            {
+                wire.NextUpEnabled = true;
+                Changed();
+                await Until(() => overlay.Visibility == Visibility.Visible && service.IsPostRollActive, $"{mode}: no early card.");
+            }
+            async Task TurnOff()
+            {
+                wire.NextUpEnabled = false;
+                Changed();
+                await Until(() => Lead() == -2 && overlay.Visibility == Visibility.Collapsed && !service.IsPostRollActive && Restored(),
+                    $"{mode}: Off did not restore the native surface.");
+            }
+            await OpenEarly();
+            await TurnOff();
+            await OpenEarly();
+            Call(service, "ReturnFromPostRollPreview");
+            await Until(() => overlay.Visibility == Visibility.Collapsed && Restored(), $"{mode}: preview return failed.");
+
+            // Fail the live read and all retries on revisions 32 and 33. Resolve
+            // while a quality/audio request owns the unchanged file at true EOF.
+            wire.LegacyNextUp = mini;
+            wire.NextUpReadEntered = false;
+            wire.NextUpReadRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.NextUpUnavailable = true;
+            Call(service, "RefreshNextUpAfterReconnect");
+            await Until(() => Lead() == -1 && wire.NextUpReadEntered, $"{mode}: settings read did not start.");
+            mpv.SetProperty("loop-file", "no");
+            mpv.Seek(29.8);
+            await Until(() => Field(service, "_pendingEpisodeEnd") != null, $"{mode}: EOF was not held.");
+            wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var switching = mini ? (Task)Call(service, "SwitchQualityTierAsync", "720p", null, null)! : service.SwitchAudioTrackAsync(1);
+            await Until(() => wire.ReplanEntered, $"{mode}: replan did not start.");
+            wire.NextUpReadRelease.TrySetResult();
+            await Until(() => Lead() == 30, $"{mode}: failed reads did not use the default.");
+            Check(Field(service, "_pendingEpisodeEnd") != null && overlay.Visibility == Visibility.Collapsed, $"{mode}: busy switch lost EOF.");
+            wire.ReplanRelease.TrySetResult();
+            await switching;
+            await Until(() => service.IsPostRollActive && overlay.Visibility == Visibility.Visible && !IsWindowVisible(video.Hwnd),
+                $"{mode}: rejected switch did not restore the ended card.");
+            wire.ReplanRelease = wire.NextUpReadRelease = null;
+            wire.ReplanEntered = wire.NextUpReadEntered = wire.LegacyNextUp = wire.NextUpUnavailable = false;
+            Call(service, "RefreshNextUpAfterReconnect");
+            await Until(() => Lead() == 30, "Modern settings did not reload.");
+            await TurnOff();
+            Check(mpv.IsPaused && wire.Starts == starts, $"{mode}: ended Off did not leave paused video.");
+            service.Expand();
+            service.SeekTo(5);
+            mpv.Play();
+            await Until(() => mpv.Position < 15 && !mpv.IsPaused, "Could not resume the fixture after EOF.");
+        }
+
         wire.NextUpEnabled = true;
         wire.NextUpSeconds = 0;
         Changed();
@@ -468,6 +529,14 @@ internal static partial class PlaybackHudCompletionNativeFixture
         Program.Log("PASS: a successful seek back retires the held EOF before Off resolves.");
         wire.NextUpReadEntered = false;
         wire.NextUpReadRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Deliver the echo synchronously during the first invalidation. Reserving
+        // outside registration used to let the outer call cancel the newer reader.
+        void Echo()
+        {
+            service.StillWatchingChanged -= Echo;
+            Changed();
+        }
+        service.StillWatchingChanged += Echo;
         Changed();
         await Until(() => Lead() == -1 && wire.NextUpReadEntered, "The second read did not hold.");
         mpv.Seek(29.8);
@@ -490,9 +559,10 @@ internal static partial class PlaybackHudCompletionNativeFixture
         internal bool LiveSettings, AutoSkipCredits, ShowMarkerSource;
         internal string IntroMode = "ask";
         internal int NextUpSeconds, CreditsWrites, LiveSettingsReads;
-        internal bool NextUpFixture, NextUpEnabled, NextUpReadEntered, LegacyNextUp;
+        internal bool NextUpFixture, NextUpEnabled, NextUpReadEntered, LegacyNextUp, NextUpUnavailable;
         internal int NextUpFailures;
-        internal TaskCompletionSource? NextUpReadRelease;
+        internal TaskCompletionSource? NextUpReadRelease, ReplanRelease;
+        internal bool ReplanEntered;
         internal int VideoSkipForward = 30, SubtitleOffsetMs;
         internal double PlaybackSpeed = 1;
         internal string BufferingMode = "always";
@@ -574,20 +644,21 @@ internal static partial class PlaybackHudCompletionNativeFixture
             }
             if(path=="/api/v2/settings/values/effective")
             {
-                if (LegacyNextUp && request.RequestUri.Query.Contains("playback.next_up_prompt_seconds"))
-                    return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
-                if (NextUpFixture && request.RequestUri.Query.Contains("playback.next_up_enabled"))
+                if (NextUpFixture && request.RequestUri.Query.Contains("playback.next_up_prompt_seconds") &&
+                    (LegacyNextUp || request.RequestUri.Query.Contains("playback.next_up_enabled")))
                 {
-                    if (NextUpFailures > 0)
-                    {
-                        Interlocked.Decrement(ref NextUpFailures);
-                        return new(HttpStatusCode.BadGateway) { Content = new StringContent("{}") };
-                    }
                     if (NextUpReadRelease is { } wait)
                     {
                         NextUpReadEntered = true;
                         await wait.Task.WaitAsync(ct);
                     }
+                    if (NextUpUnavailable) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") };
+                    if (NextUpFailures > 0)
+                    {
+                        Interlocked.Decrement(ref NextUpFailures);
+                        return new(HttpStatusCode.BadGateway) { Content = new StringContent("{}") };
+                    }
+                    if (LegacyNextUp) return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
                     return Json(new { items = new object[] {
                         new { key = "playback.next_up_enabled", value = NextUpEnabled },
                         new { key = "playback.next_up_prompt_seconds", value = NextUpSeconds },
@@ -692,6 +763,12 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     backdrop_url=BackdropFor.GetValueOrDefault(id), episode_labels=Dates ? "air_date" : null, air_date=Dates ? "2026-11-20" : null,
                     versions=new[] {new {file_id=42,duration=30,container="y4m",codec_video="rawvideo",
                         credits=LiveSettings ? new { start_seconds=20, end_seconds=28, source="manual" } : null}} });
+            }
+            if (path.EndsWith("/replan") && ReplanRelease is { } replan)
+            {
+                ReplanEntered = true;
+                await replan.Task.WaitAsync(ct);
+                return new(HttpStatusCode.UnprocessableEntity) { Content = new StringContent("{}") };
             }
             if (path.EndsWith("/progress"))
             {

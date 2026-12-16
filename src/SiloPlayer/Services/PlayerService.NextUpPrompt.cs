@@ -65,7 +65,7 @@ public partial class PlayerService
         _ = RefreshNextUpPromptSecondsAsync(_authorityLifetimeCts.Token, reset: true, replacing: revision);
     }
 
-    private bool Current(EpisodeEnd end) => !_closing && !_switchingContent && State != PlayerState.Idle &&
+    private bool Current(EpisodeEnd end) => !_closing && State != PlayerState.Idle &&
         !IsWatchTogetherPlayback && !IsShufflePlayback && end.Play == Volatile.Read(ref _playRequestGeneration) &&
         end.Load == Volatile.Read(ref _fileLoadGeneration) && end.Seek == Volatile.Read(ref _episodeSeek);
 
@@ -74,11 +74,15 @@ public partial class PlayerService
 
     private void HandleSeriesEnd(EpisodeEnd end)
     {
-        if (!Current(end)) return;
         long? restart = null;
         lock (_nextUpPromptGate)
         {
             if (!Current(end)) return;
+            if (_switchingContent)
+            {
+                _pendingEpisodeEnd = end;
+                return;
+            }
             if (_nextUpPromptSeconds == NextUpPromptUnloaded)
             {
                 _pendingEpisodeEnd = end;
@@ -96,12 +100,18 @@ public partial class PlayerService
         void CloseIfCurrent()
         {
             if (!Current(end)) return;
-            if (!NextUpOff) { HandleSeriesEnd(end); return; }
-            if (_postRollActive) InvokeSubscribersSafely(PostRollReturnRequested, nameof(PostRollReturnRequested));
+            if (_switchingContent || !NextUpOff) { HandleSeriesEnd(end); return; }
+            var dismiss = _postRollActive;
             _postRollActive = _postRollVideoEnded = _playingNextShown = false;
-            // Leave the surface being browsed alone, just like the WebUI mini player.
-            if (State is PlayerState.Minimized or PlayerState.PictureInPicture) { SetPaused(true); return; }
+            if (dismiss) InvokeSubscribersSafely(PostRollReturnRequested, nameof(PostRollReturnRequested));
             RetireEpisodeEnd();
+            // Leave the surface being browsed alone, just like the WebUI mini player.
+            if (State is PlayerState.Minimized or PlayerState.PictureInPicture)
+            {
+                if (dismiss) RestoreVideoAfterPostRoll();
+                SetPaused(true);
+                return;
+            }
             InvokeSubscribersSafely(PlaybackEnded, nameof(PlaybackEnded));
             _ = CloseAsync();
         }
@@ -109,26 +119,40 @@ public partial class PlayerService
         else CloseIfCurrent();
     }
 
-    private void ResolveNextUpRead(long revision, int? seconds)
+    // A replan can be refused without another EOF signal. Only consume the
+    // boundary once both the settings read and the transport claim have settled.
+    private bool ResumePendingEpisodeEnd()
     {
         EpisodeEnd? pending;
+        lock (_nextUpPromptGate)
+        {
+            pending = _pendingEpisodeEnd;
+            if (pending == null) return false;
+            if (_switchingContent || _nextUpPromptSeconds == NextUpPromptUnloaded) return true;
+            _pendingEpisodeEnd = null;
+        }
+        HandleSeriesEnd(pending);
+        return true;
+    }
+
+    private void ResolveNextUpRead(long revision, int? seconds)
+    {
         lock (_nextUpPromptGate)
         {
             if (revision != _nextUpPromptRevision || _closing) return;
             _liveNextUpRead = 0;
             Volatile.Write(ref _nextUpPromptSeconds, seconds ?? NextUpDisabled);
-            pending = Interlocked.Exchange(ref _pendingEpisodeEnd, null);
         }
         if (_mpv is { } mpv) PublishCreditsAutoPlay(mpv);
         InvokeSubscribersSafely(StillWatchingChanged, nameof(StillWatchingChanged));
-        if (pending != null) HandleSeriesEnd(pending);
-        else if (NextUpOff && _postRollActive && !IsWatchTogetherPlayback)
+        if (ResumePendingEpisodeEnd()) return;
+        if (NextUpOff && _postRollActive && !IsWatchTogetherPlayback)
         {
             var end = CaptureEpisodeEnd("Show Next Up turned off");
             if (_postRollVideoEnded) HandleSeriesEnd(end);
             else App.MainWindowInstance?.DispatcherQueue.TryEnqueue(() =>
             {
-                if (!Current(end) || !NextUpOff || !_postRollActive || _postRollVideoEnded) return;
+                if (!Current(end) || _switchingContent || !NextUpOff || !_postRollActive || _postRollVideoEnded) return;
                 ReturnFromPostRollPreview();
                 _playingNextShown = false;
             });
@@ -174,8 +198,8 @@ public partial class PlayerService
     }
 
     /// <summary>
-    /// Read the effective choice for the playback owner. A failed read must not
-    /// start another episode, even if the last successful read allowed it.
+    /// Read the effective choice for the playback owner. Exhausted retries use
+    /// the contract default, not the null result reserved for an explicit Off.
     /// </summary>
     private async Task RefreshNextUpPromptSecondsAsync(CancellationToken ct, bool reset, long? replacing = null)
     {
@@ -203,9 +227,9 @@ public partial class PlayerService
             playback == Volatile.Read(ref _playRequestGeneration) && file == Volatile.Read(ref _fileLoadGeneration);
         try
         {
-            int? seconds = null;
-            if (string.IsNullOrWhiteSpace(identity.Identity.ProfileId)) seconds = NextUpPromptTiming.DefaultSeconds;
-            for (var attempt = 0; seconds is null && attempt < 3; attempt++)
+            int? seconds = NextUpPromptTiming.DefaultSeconds;
+            var attempts = string.IsNullOrWhiteSpace(identity.Identity.ProfileId) ? 0 : 3;
+            for (var attempt = 0; attempt < attempts; attempt++)
             {
                 read.Token.ThrowIfCancellationRequested();
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(read.Token);
@@ -226,7 +250,7 @@ public partial class PlayerService
                     }
                     catch (ApiException ex) when (!supportsOff && ex.StatusCode is 404 or 405 or 422 or 501)
                     {
-                        seconds = NextUpPromptTiming.DefaultSeconds;
+                        break;
                     }
                 }
                 catch (OperationCanceledException) when (read.IsCancellationRequested) { throw; }
@@ -234,10 +258,10 @@ public partial class PlayerService
                 {
                     LogToFile("state_trace.txt", $"Next Up prompt setting unavailable: {ex.Message}");
                 }
-                if (seconds is null && attempt < 2) await Task.Delay(250 << attempt, read.Token).ConfigureAwait(false);
+                if (attempt + 1 < attempts) await Task.Delay(250 << attempt, read.Token).ConfigureAwait(false);
             }
             if (Current() && !read.IsCancellationRequested)
-                ResolveNextUpRead(revision, seconds ?? (IsShufflePlayback ? NextUpPromptTiming.DefaultSeconds : null));
+                ResolveNextUpRead(revision, seconds);
         }
         catch (OperationCanceledException) when (read.IsCancellationRequested) { }
         finally

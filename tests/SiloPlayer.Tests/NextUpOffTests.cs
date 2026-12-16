@@ -12,7 +12,7 @@ public sealed class NextUpOffTests
     private const string Enabled = NextUpPromptTiming.EnabledKey;
 
     [Fact]
-    public void Revision33IntroducesOffAndMissingModernReadCannotAutoplay()
+    public void Revision33IntroducesOffAndOnlyAnExplicitFalseSuppressesTheCard()
     {
         var capability = new SettingsContractCapabilities { ApiVersion = 1, Revision = 32, SupportsBatchedEffective = true };
         Assert.False(NextUpPromptTiming.SupportsOff(capability));
@@ -24,12 +24,15 @@ public sealed class NextUpOffTests
         Assert.False(NextUpPromptTiming.SupportsOff(capability));
         ContractEffectiveSettingsResponse response = new() { Settings = [new() { Key = Seconds, Value = JsonSerializer.SerializeToElement(45) }] };
         Assert.Equal(45, NextUpPromptTiming.Resolve(response, false, false));
-        Assert.Null(NextUpPromptTiming.Resolve(response, true, false));
+        Assert.Equal(30, NextUpPromptTiming.Resolve(response, true, false));
         response.Settings.Add(new() { Key = Enabled, Value = JsonSerializer.SerializeToElement(false) });
         Assert.Null(NextUpPromptTiming.Resolve(response, true, false));
         Assert.Equal(45, NextUpPromptTiming.Resolve(response, true, true));
-        Assert.Null(NextUpPromptTiming.Resolve(null, true, false));
+        Assert.Equal(30, NextUpPromptTiming.Resolve(null, false, false));
+        Assert.Equal(30, NextUpPromptTiming.Resolve(null, true, false));
         Assert.Equal(30, NextUpPromptTiming.Resolve(null, true, true));
+        response.Settings[1].Value = JsonSerializer.SerializeToElement("false");
+        Assert.Equal(30, NextUpPromptTiming.Resolve(response, true, false));
         response.Settings[1].Value = JsonSerializer.SerializeToElement(true);
         Assert.Equal(45, NextUpPromptTiming.Resolve(response, true, false));
     }

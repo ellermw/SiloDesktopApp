@@ -152,6 +152,7 @@ public partial class PlayerService
 
     private PlaybackBusyRelease? ReleasePlaybackBusy(PlaybackBusyOwner owner, Action? releaseState = null)
     {
+        PlaybackBusyRelease release;
         lock (_playbackBusyLock)
         {
             // A profile change retires publication but can leave this same
@@ -162,8 +163,10 @@ public partial class PlayerService
             IsLoading = false;
             var releasedRevision = _playbackBusyRevision;
             releaseState?.Invoke();
-            return new(owner, releasedRevision);
+            release = new(owner, releasedRevision);
         }
+        ResumePendingEpisodeEnd();
+        return release;
     }
 
     private bool BusyPlaybackMatches(PlaybackBusyOwner owner) => !_closing &&

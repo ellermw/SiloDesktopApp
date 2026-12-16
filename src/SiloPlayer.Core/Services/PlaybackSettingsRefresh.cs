@@ -11,7 +11,7 @@ public sealed class PlaybackSettingsRefresh
     public Task RequestAsync(string? changedProfile, SettingsIdentityContext owner, CancellationToken lifetime,
         Func<bool> isCurrent, Func<CancellationToken, Task<ContractEffectiveSettingsResponse>> read,
         Func<Action, CancellationToken, Task> dispatch, Action<ContractEffectiveSettingsResponse> apply,
-        Action? onFailure = null)
+        Action? onFailure = null, Action? onAccepted = null)
     {
         if ((changedProfile is not null && changedProfile != owner.Identity.ProfileId) ||
             lifetime.IsCancellationRequested || !isCurrent()) return Task.CompletedTask;
@@ -23,6 +23,8 @@ public sealed class PlaybackSettingsRefresh
             _pending?.Cancel();
             pending = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
             _pending = pending;
+            // Reserve dependent revisions in the same order as request ownership.
+            onAccepted?.Invoke();
         }
         return RefreshAsync(pending, isCurrent, read, dispatch, apply, onFailure, lifetime);
     }
