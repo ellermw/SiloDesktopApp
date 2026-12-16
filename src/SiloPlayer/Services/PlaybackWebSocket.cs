@@ -65,8 +65,9 @@ public sealed class PlaybackWebSocket : IDisposable
         var ct = _cts.Token;
         var attempt = 0;
 
-        while (!_terminalOnly && !ct.IsCancellationRequested && _apiClient.IsCurrentContext(_authority))
+        while (!ct.IsCancellationRequested && _apiClient.IsCurrentContext(_authority))
         {
+            if (_terminalOnly) break;
             _retryAfterSeconds = null;
             _closeCode = null;
             var connected = await ConnectOnceAsync(ct);
@@ -202,7 +203,7 @@ public sealed class PlaybackWebSocket : IDisposable
                 if (result.EndOfMessage)
                 {
                     if (!_apiClient.IsCurrentContext(_authority)) break;
-                    await HandleMessage(messageBuffer.Take(), SendJsonAsync);
+                    await HandleMessage(messageBuffer.Take());
                 }
             }
             catch (OperationCanceledException) { break; }
@@ -216,7 +217,7 @@ public sealed class PlaybackWebSocket : IDisposable
         Log("Receive loop ended");
     }
 
-    private async Task HandleMessage(string json, Func<object, Task> send)
+    private async Task HandleMessage(string json, Func<object, Task>? send = null)
     {
         try
         {
@@ -287,6 +288,7 @@ public sealed class PlaybackWebSocket : IDisposable
 
             Log($"Command received: {name} (id={commandId})");
 
+            send ??= SendJsonAsync;
             try
             {
                 var ack = send(new Dictionary<string, object>

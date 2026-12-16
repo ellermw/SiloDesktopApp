@@ -4139,14 +4139,13 @@ public partial class PlayerService : IDisposable
 
         var outagePlayer = _mpv;
         var outageContent = ContentId;
-        var outageGeneration = Volatile.Read(ref _playRequestGeneration);
         var recoveryManager = _playbackManager;
         var recoveryLifetime = _playbackCts;
+        // A queued play request can be canceled without replacing established playback.
+        bool SamePlayback() => ReferenceEquals(recoveryManager, _playbackManager) && ReferenceEquals(recoveryLifetime, _playbackCts);
         // Close clears the manager's ended session before a pending recovery can resume.
-        bool OwnsPlayback() => !_closing && State != PlayerState.Idle &&
-            recoveryManager is { CurrentSessionEnded: false } && ReferenceEquals(recoveryManager, _playbackManager) &&
-            recoveryLifetime?.IsCancellationRequested != true && ReferenceEquals(recoveryLifetime, _playbackCts) &&
-            outageGeneration == Volatile.Read(ref _playRequestGeneration);
+        bool OwnsPlayback() => !_closing && State != PlayerState.Idle && SamePlayback() &&
+            recoveryManager is { CurrentSessionEnded: false } && recoveryLifetime?.IsCancellationRequested != true;
         try
         {
             if (restartSession != null && (_closing || waitToken.IsCancellationRequested || State == PlayerState.Idle ||
@@ -4179,7 +4178,7 @@ public partial class PlayerService : IDisposable
         }
         finally
         {
-            if (ReferenceEquals(outagePlayer, _mpv) && outageContent == ContentId && outageGeneration == Volatile.Read(ref _playRequestGeneration))
+            if (ReferenceEquals(outagePlayer, _mpv) && outageContent == ContentId && SamePlayback())
                 SetPlaybackOutage(false);
             _streamRecoveryGate.Release();
         }

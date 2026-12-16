@@ -1424,8 +1424,7 @@ public partial class PlaybackManager : IDisposable
     {
         var sessionId = _sessionId;
         if (sessionId == null || SessionRetirementPending) return;
-        if (string.Equals(Volatile.Read(ref _endedSessionId), sessionId, StringComparison.Ordinal))
-            throw new PlaybackSessionEndedException(sessionId, _endedReason);
+        ThrowIfSessionEnded(sessionId);
         if (string.Equals(Volatile.Read(ref _missingSessionId), sessionId, StringComparison.Ordinal))
             throw new PlaybackSessionMissingException(sessionId);
         using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1435,10 +1434,16 @@ public partial class PlaybackManager : IDisposable
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { LocalLog.AppendLine("progress_error.txt", $"Session check before recovery failed: {ex.Message}"); }
         // A concurrent report may have carried this check and learned the end itself.
-        if (string.Equals(_endedSessionId, sessionId, StringComparison.Ordinal))
-            throw new PlaybackSessionEndedException(sessionId, _endedReason);
+        ThrowIfSessionEnded(sessionId);
         if (string.Equals(Volatile.Read(ref _missingSessionId), sessionId, StringComparison.Ordinal))
             throw new PlaybackSessionMissingException(sessionId);
+    }
+
+    /// <summary>Check a captured session for a recorded server end without sending another request.</summary>
+    public void ThrowIfSessionEnded(string sessionId)
+    {
+        if (string.Equals(Volatile.Read(ref _endedSessionId), sessionId, StringComparison.Ordinal))
+            throw new PlaybackSessionEndedException(sessionId, _endedReason);
     }
 
     /// <summary>Whether the current attempt cannot be reused: it answered 404 or a replay replacement tried to stop it.</summary>

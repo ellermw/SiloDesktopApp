@@ -529,7 +529,7 @@ public partial class PlayerService
             // A seek restart prepares and loads its own transport under this gate.
             // Preparation stops the proxies the playing file reads from, so the
             // last ownership check precedes it: a superseded announcement tears
-            // nothing down, and a prepared replacement is always loaded.
+            // nothing down, and a prepared replacement is loaded unless the server ended it.
             await _transportRestartGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
@@ -546,7 +546,7 @@ public partial class PlayerService
                 var streamUrl = manager.StreamUrl ?? throw new InvalidOperationException("The refreshed stream URL is unavailable.");
                 var prepared = await PreparePlaybackTransportAsync(replacement, version, streamUrl, position, token)
                     .ConfigureAwait(false);
-                if (manager.CurrentSessionEnded) return;
+                manager.ThrowIfSessionEnded(replacement.SessionId);
                 PlayMethod = replacement.PlayMethod;
                 ApplyPreparedTransport(prepared);
                 PrepareSubtitleFileForReload(appliedSession, replacement, manager.SubtitleSelectionForLoad);

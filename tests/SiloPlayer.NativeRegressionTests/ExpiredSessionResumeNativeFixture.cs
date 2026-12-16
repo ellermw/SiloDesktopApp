@@ -79,6 +79,7 @@ internal static class ExpiredSessionResumeNativeFixture
 
             await fixture.InteractiveEndAsync();
             await fixture.ProgressFirstWhilePausedAsync();
+            await fixture.CanceledPlayDuringRecoveryAsync();
             await fixture.MediaFirstAsync("direct-origin-404", hls: false, proxyNode: false, MediaServer.Refusal.NotFound);
             await fixture.MediaFirstAsync("direct-proxy-410-then-control-404", hls: false, proxyNode: true, MediaServer.Refusal.Gone);
             await fixture.MediaFirstAsync("hls-origin-404", hls: true, proxyNode: false, MediaServer.Refusal.NotFound);
@@ -144,6 +145,32 @@ internal static class ExpiredSessionResumeNativeFixture
             Check(wire.ProgressStatuses(run.SessionId).Count(status => status == 404) >= 3, name + ": the replacement did not come from three failed reports.");
             Check(wire.ReplanStatuses(run.SessionId).Length == 0, name + ": the expired session was replanned.");
             Program.Log($"PASS: {name}: paused at {pausedAt:F1}s, one replacement at {StartPosition():F1}s {startedAfter:F1}s after the expiry, still paused.");
+            await EndAsync(run);
+        }
+
+        internal async Task CanceledPlayDuringRecoveryAsync()
+        {
+            var run = await BeginAsync("canceled-play-during-recovery", hls: false, proxyNode: false, cut: false);
+            var position = run.Mpv.Position;
+            var hold = wire.HoldNextStart();
+            var recovery = (Task)Call(service, "RecoverInterruptedStreamAsync", position, "progress-reporting-failed", null)!;
+            try
+            {
+                await wire.StartHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Check(service.IsLoading, "Recovery was not loading while the replacement start was held.");
+                var canceled = new CancellationToken(canceled: true);
+                try { await service.PlayAsync("another-episode", cancellationToken: canceled); }
+                catch (OperationCanceledException ex) when (ex.CancellationToken == canceled) { }
+                Check(ReferenceEquals(service.Manager, run.Manager), "The canceled play replaced the active manager.");
+            }
+            finally { hold.TrySetResult(); }
+
+            await recovery.WaitAsync(TimeSpan.FromSeconds(10));
+            await Until(() => Replaced(run), 10, "The canceled play stranded the recovery before native loading.");
+            await PlayingAsync(run);
+            await Until(() => !service.IsLoading && !(bool)Field(service, "_switchingContent")! &&
+                !(bool)Field(service, "_prematureEofRecoveryActive")!, 5, "The recovered player remained busy.");
+            AssertOneReplacement(run, expected: Math.Max(0, position - 2), tolerance: 0.6);
             await EndAsync(run);
         }
 
