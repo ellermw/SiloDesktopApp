@@ -1,0 +1,98 @@
+using System.Text.Json;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Views.Admin;
+
+internal static partial class AdminPlaybackAdministrationNativeFixture
+{
+    private static async Task NewProfileSubtitleDefaultsAsync(Window window, Frame outer, Server server)
+    {
+        const string key = NewProfileSubtitles.Key;
+        const string prefix = "PlaybackNewProfileSubtitles_";
+        server.Values[key] = """{"playback.subtitle_language":"pt-BR","playback.subtitle_appearance":{"fontSize":"medium"}}""";
+        AdminShellPage.TryOpenHref("/admin/settings/playback");
+        await Until(() => outer.Content is AdminShellPage, "Playback defaults enter the production shell");
+        var inner = (Frame)Field(outer.Content, "_frame")!;
+        await Until(() => inner.Content is AdminPlaybackSettingsPage && All(inner).OfType<ComboBox>()
+            .Any(c => AutomationProperties.GetAutomationId(c) == prefix + "language" && c.SelectedItem != null), "subtitle choices loaded");
+        var page = (FrameworkElement)inner.Content;
+        var controller = (AdminPlaybackSettingsController)Field(page, "_controller")!;
+        var group = Find<FrameworkElement>(page, prefix + "group");
+        var reset = Find<Button>(group, prefix + "reset");
+        ComboBox Pick(string name) => Find<ComboBox>(group, prefix + name);
+        void Choose(string name, string value)
+        {
+            var combo = Pick(name);
+            combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, value));
+        }
+        var forced = Find<ToggleSwitch>(group, prefix + "forced");
+        var disclosure = Find<Expander>(group, prefix + "appearance");
+        Check(AutomationProperties.GetName(group) == "Subtitles for new profiles" &&
+            All(group).OfType<TextBlock>().Any(text => text.Text.Contains("Existing profiles keep their settings.")),
+            "new-profile group has the official title and scope");
+        Check(Pick("language").SelectedItem is ComboBoxItem { Tag: "pt-BR" } &&
+            Pick("mode").SelectedItem is ComboBoxItem { Tag: "auto" } && forced.IsOn && !disclosure.IsExpanded &&
+            Shown(reset) && server.Writes == 0, "saved language and default behavior mount without a write");
+        group.StartBringIntoView();
+        await Task.Delay(350);
+        await Capture(outer, "new-profile-subtitles-1440.png");
+        Choose("language", "");
+        Choose("mode", "always");
+        forced.IsOn = false;
+        disclosure.IsExpanded = true;
+        await Until(() => All(group).OfType<Border>().Any(item => AutomationProperties.GetAutomationId(item) == prefix + "preview" &&
+            item.ActualHeight > 0), "appearance preview mounted");
+        Choose("position", "top");
+        var opacity = Find<Slider>(group, prefix + "textOpacity");
+        opacity.Value = 65;
+        var color = Find<ToggleButton>(group, prefix + "fontColor_yellow");
+        ((IToggleProvider)new ToggleButtonAutomationPeer(color).GetPattern(PatternInterface.Toggle)).Toggle();
+        await Until(() => controller.State.DirtyKeys.SequenceEqual(new[] { key }) && Find<Button>(outer, "PlaybackSave").IsEnabled &&
+            NewProfileSubtitles.Read(controller.State.Values[key]).Appearance.FontColor == "#facc15", "appearance edits stage in one unsaved group");
+        Check(server.Writes == 0 && color.IsChecked == true && Shown(reset), "the live preview is local until Save");
+        var preview = Find<Border>(group, prefix + "preview");
+        preview.StartBringIntoView();
+        await Task.Delay(400);
+        await Capture(outer, "new-profile-subtitles-preview.png");
+        await ResizeTo(window, outer, 800);
+        preview.StartBringIntoView();
+        await Task.Delay(400);
+        Check(Math.Abs(preview.ActualHeight - preview.ActualWidth * 9 / 16) < 2 && opacity.ActualWidth > 0 &&
+            ((StackPanel)preview.Child).VerticalAlignment == VerticalAlignment.Top, "narrow preview stays 16:9 with the edited top position");
+        await Capture(outer, "new-profile-subtitles-800.png");
+        await ResizeTo(window, outer, 1440);
+        Invoke(Find<Button>(outer, "PlaybackSave"));
+        await Until(() => server.Writes == 1 && controller.State.DirtyKeys.Count == 0, "one acknowledged settings save");
+        using var body = JsonDocument.Parse(server.LastBody!);
+        var setting = body.RootElement.GetProperty("values").EnumerateObject().Single();
+        using var stored = JsonDocument.Parse(setting.Value.GetString()!);
+        var root = stored.RootElement;
+        var style = root.GetProperty(NewProfileSubtitles.StyleKey);
+        Check(setting.Name == key && server.IfMatch == "\"node-1\"" &&
+            root.GetProperty(NewProfileSubtitles.LanguageKey).ValueKind == JsonValueKind.Null &&
+            root.GetProperty(NewProfileSubtitles.ModeKey).GetString() == "always" &&
+            !root.GetProperty(NewProfileSubtitles.ForcedKey).GetBoolean() &&
+            style.EnumerateObject().Count() == 4 && style.GetProperty("fontSize").GetString() == "medium" &&
+            style.GetProperty("position").GetString() == "top" && style.GetProperty("textOpacity").GetInt32() == 65,
+            "the conditional settings write preserves sparse fields and explicit None");
+
+        server.Values[key] = "malformed old value";
+        await controller.ReloadAsync(false);
+        await Until(() => Pick("mode").SelectedItem is ComboBoxItem { Tag: "auto" } && forced.IsOn && Shown(reset) && reset.IsEnabled,
+            "invalid legacy values can be reset");
+        Invoke(reset);
+        await Until(() => controller.State.Values[key] == "{}" && !Shown(reset) && Find<Button>(outer, "PlaybackSave").IsEnabled,
+            "Reset stages the exact empty snapshot");
+        Invoke(Find<Button>(outer, "PlaybackSave"));
+        await Until(() => server.Writes == 2 && server.Values[key] == "{}" && !controller.State.Saving, "Reset saved once");
+        Choose("mode", "off");
+        server.Values.Remove(key);
+        await controller.ReloadAsync(true);
+        await Until(() => !Shown(group) && !controller.State.DirtyKeys.Contains(key), "a server without the key removes the group and its pending draft");
+    }
+}

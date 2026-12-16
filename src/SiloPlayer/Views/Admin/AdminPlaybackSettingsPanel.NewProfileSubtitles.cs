@@ -214,7 +214,11 @@ internal sealed partial class AdminPlaybackSettingsPanel
             AutomationProperties.SetName(button, SubtitleText(label) + ", " + title);
             AutomationProperties.SetAutomationId(button, SubtitleId + property + "_" + name);
             ToolTipService.SetToolTip(button, title);
-            button.Click += (_, _) => EditSubtitles(data => data.WithAppearance(property, hex));
+            button.Checked += (_, _) => EditSubtitles(data => data.WithAppearance(property, hex));
+            button.Unchecked += (_, _) =>
+            {
+                if (!_syncing) EditSubtitles(data => data.WithAppearance(property, hex));
+            };
             _subtitleInputs.Add(button);
             _subtitleBindings.Add((_, appearance) =>
             {
