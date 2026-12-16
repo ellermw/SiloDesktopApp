@@ -174,7 +174,7 @@ internal static partial class ActualTransportReloadNativeFixture
         using var media = new HeldMedia(); using var wire = new Wire(media.Origin, scenario); using var http = new HttpClient(wire);
         var api = new SiloApiClient(http); api.SetBaseUrl("https://reload.fixture.invalid"); api.SetProfile("synthetic");
         using var auth = new AuthService(api, new AuthApi(api)); var playback = new PlaybackApi(api); var catalog = new CatalogApi(api);
-        if (scenario is "copy-backoff" or "copy-backoff-handoff" or "copy-ambiguous-backoff")
+        if (scenario is "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar" or "copy-ambiguous-backoff")
             typeof(PlaybackApi).GetProperty("DependencyRetryClock", Private)!.SetValue(playback, new HeldRetryClock(wire.BackoffStarted));
         using var service = new PlayerService(playback, catalog, auth, api,
             new SettingsService(Path.Combine(Program.ResultDirectory, scenario, "settings")), new SettingsApi(api));
@@ -457,11 +457,14 @@ internal static partial class ActualTransportReloadNativeFixture
     {
         internal readonly TaskCompletionSource FirstStarted = Signal(); internal readonly TaskCompletionSource ReleaseFirst = Signal();
         internal readonly TaskCompletionSource BackoffStarted = Signal();
+        internal readonly TaskCompletionSource SecondStarted = Signal(); internal readonly TaskCompletionSource ReleaseSecond = Signal();
+        internal int SubtitleSaves;
         internal readonly TaskCompletionSource RecoveryStarted = Signal(); internal readonly TaskCompletionSource ReleaseRecovery = Signal();
         internal readonly ConcurrentQueue<double> Positions = new(); internal bool FailFirst; private int _replans; private int _starts;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Require(request.RequestUri?.Host == "reload.fixture.invalid", "Synthetic API attempted external networking."); var path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Put && path.Contains("/subtitle-prefs/")) Interlocked.Increment(ref SubtitleSaves);
             if (path.EndsWith("/capabilities")) return Json("""{"allowed":true,"state":"available","protocol_versions":[3],"features":["fixed_media_file_v1"],"installation_id":"11111111-1111-4111-8111-111111111111"}""");
             if (path.Contains("/settings/")) return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
             if (!path.EndsWith("/start") && !path.EndsWith("/replan")) return Json("""{"outcome":"applied"}""");
@@ -471,6 +474,7 @@ internal static partial class ActualTransportReloadNativeFixture
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)); position = body.RootElement.GetProperty("position_seconds").GetDouble(); Positions.Enqueue(position);
                 attempt = Interlocked.Increment(ref _replans);
                 if (attempt == 1) { FirstStarted.TrySetResult(); await ReleaseFirst.Task; if (FailFirst) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") }; }
+                if (attempt == 2 && scenario == "copy-backoff-sidecar") { SecondStarted.TrySetResult(); await ReleaseSecond.Task; }
                 // Recovery of the failed load is the second replan; hold it so the fixture can act during its round trip.
                 if (attempt == 2 && scenario.StartsWith("failed-load-", StringComparison.Ordinal)) { RecoveryStarted.TrySetResult(); await ReleaseRecovery.Task; }
             }
@@ -485,7 +489,7 @@ internal static partial class ActualTransportReloadNativeFixture
                         Content = new StringContent("""{"type":"https://siloserver.org/docs/api/v2/problems/rate_limited","title":"Rate limited","status":429,"detail":"Too many requests; retry after the Retry-After delay.","instance":"urn:silo:request:fixture"}""",
                             Encoding.UTF8, "application/problem+json"),
                     };
-                if (attempt > 0 && position == 42 && scenario is ("copy-dependency" or "copy-ambiguous" or "copy-backoff" or "copy-backoff-handoff" or "copy-ambiguous-backoff"))
+                if (attempt > 0 && position == 42 && scenario is ("copy-dependency" or "copy-ambiguous" or "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar" or "copy-ambiguous-backoff"))
                 {
                     return new(HttpStatusCode.ServiceUnavailable)
                     {
@@ -494,7 +498,8 @@ internal static partial class ActualTransportReloadNativeFixture
                             Encoding.UTF8, "application/problem+json"),
                     };
                 }
-                if (attempt == 3 || (attempt == 1 && scenario == "copy-refused"))
+                if (attempt == 3 || (attempt == 1 && scenario is ("copy-refused" or "copy-refused-handoff")) ||
+                    (attempt == 2 && scenario == "copy-backoff-sidecar"))
                     return Json("""{"protocol_version":3,"outcome":"adaptation_unavailable","terminal":{"reason":"seek_reanchor_intent_mismatch","retryable":false}}""");
                 return attempt > 1
                     ? new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") }
@@ -515,6 +520,8 @@ internal static partial class ActualTransportReloadNativeFixture
         private readonly HttpListener _listener = new(); private readonly ConcurrentDictionary<int, TaskCompletionSource> _started = new();
         private readonly ConcurrentDictionary<int, TaskCompletionSource> _release = new(); private readonly byte[] _bytes;
         private readonly ConcurrentDictionary<int, bool> _failures = new();
+        internal readonly TaskCompletionSource ReplacementStarted = Signal(); internal readonly TaskCompletionSource ReleaseReplacement = Signal();
+        internal readonly TaskCompletionSource SidecarStarted = Signal(); internal readonly TaskCompletionSource ReleaseSidecar = Signal();
         internal string Origin { get; }
         internal HeldMedia()
         {
@@ -541,7 +548,25 @@ internal static partial class ActualTransportReloadNativeFixture
         {
             try
             {
-                if (context.Request.Url!.AbsolutePath is "/copy.m3u8" or "/video.m3u8" ||
+                if (context.Request.Url!.AbsolutePath == "/replacement.m3u8")
+                {
+                    ReplacementStarted.TrySetResult();
+                    await ReleaseReplacement.Task;
+                    await ServeCopyAsync(context);
+                    return;
+                }
+                if (context.Request.Url.AbsolutePath == "/api/v2/stream/copy-session/subtitles/0.vtt")
+                {
+                    SidecarStarted.TrySetResult();
+                    await ReleaseSidecar.Task;
+                    var captions = Encoding.UTF8.GetBytes("WEBVTT\n\n00:00:00.000 --> 00:00:50.000\nCaption\n\n");
+                    context.Response.ContentType = "text/vtt";
+                    context.Response.ContentLength64 = captions.Length;
+                    await context.Response.OutputStream.WriteAsync(captions);
+                    context.Response.Close();
+                    return;
+                }
+                if (context.Request.Url.AbsolutePath is "/copy.m3u8" or "/video.m3u8" ||
                     context.Request.Url.AbsolutePath.EndsWith(".aac", StringComparison.Ordinal) ||
                     context.Request.Url.AbsolutePath.EndsWith(".ts", StringComparison.Ordinal))
                 {

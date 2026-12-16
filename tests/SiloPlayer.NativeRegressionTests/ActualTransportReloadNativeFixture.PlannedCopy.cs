@@ -14,8 +14,8 @@ internal static partial class ActualTransportReloadNativeFixture
     internal static async Task PlannedCopiesAsync(Window owner)
     {
         foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused",
-            "copy-dependency", "copy-ambiguous", "copy-rate", "copy-rate-handoff", "copy-ambiguous-rate",
-            "copy-backoff", "copy-backoff-handoff", "copy-ambiguous-backoff", "copy-video" })
+            "copy-load-handoff", "copy-refused-handoff", "copy-dependency", "copy-ambiguous", "copy-rate", "copy-rate-handoff", "copy-ambiguous-rate",
+            "copy-backoff", "copy-backoff-handoff", "copy-backoff-sidecar", "copy-ambiguous-backoff", "copy-video" })
         {
             await CheckAsync(owner, scenario);
             Program.Log("PASS: native seeks on " + scenario);
@@ -39,7 +39,8 @@ internal static partial class ActualTransportReloadNativeFixture
     private static string CopyDecision(string origin, string scenario, int attempt)
     {
         var video = scenario == "copy-video";
-        var start = scenario is "copy-short" or "copy-entire" ? 0d : 60d;
+        var start = scenario is "copy-short" or "copy-entire" || (scenario == "copy-load-handoff" && attempt == 0) ? 0d : 60d;
+        var replacement = scenario == "copy-load-handoff" && attempt == 1;
         var entire = scenario == "copy-entire";
         return JsonSerializer.Serialize(new
         {
@@ -48,7 +49,7 @@ internal static partial class ActualTransportReloadNativeFixture
             {
                 plan_id = "copy-plan-" + attempt, plan_attempt_key = "synthetic-copy-" + attempt, session_id = "copy-session",
                 effective_media_file_id = 42, delivery = "server_remux_hls",
-                stream = new { protocol = "hls", url = origin + (video ? "/video.m3u8" : "/copy.m3u8") },
+                stream = new { protocol = "hls", url = origin + (video ? "/video.m3u8" : replacement ? "/replacement.m3u8" : "/copy.m3u8") },
                 timeline = new
                 {
                     stream_origin_seconds = start, source_start_seconds = start, player_start_seconds = 0,
@@ -145,11 +146,20 @@ internal static partial class ActualTransportReloadNativeFixture
         Call(service, "ApplyPreparedTransport", prepared);
         var local = (string)prepared.GetType().GetProperty("LocalUrl")!.GetValue(prepared)!;
         Require(new Uri(local).IsLoopback, "The copy did not use the local HLS proxy.");
+        var owned = scenario is "copy-rate-handoff" or "copy-refused-handoff" or "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar";
+        if (owned) Call(service, "WireMpvEvents");
         var loaded = Signal();
         mpv.FileLoaded += () => loaded.TrySetResult();
-        mpv.ConfigureNetworkBuffer(64, 16, 10, 1);
-        mpv.LoadFile(local);
+        if (owned)
+            Call(service, "BeginOwnedMpvLoad", prepared, true, null, null);
+        else
+        {
+            mpv.ConfigureNetworkBuffer(64, 16, 10, 1);
+            mpv.LoadFile(local);
+        }
         await loaded.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        if (owned) await Until(() => !service.IsLoading && Get(service, "_loadedMediaInitCts") == null,
+            "The owned copy did not finish initialization.");
         mpv.Pause();
         await Until(() => mpv.IsPaused && mpv.Duration > 30, "The complete fixture playlist was not loaded.");
         if (scenario == "copy-video")
@@ -165,15 +175,38 @@ internal static partial class ActualTransportReloadNativeFixture
             Require(wire.Positions.IsEmpty && mpv.IsPaused, "Video restoration replanned or lost pause intent.");
             return;
         }
-        if (scenario == "copy-rate-handoff")
+        if (scenario == "copy-load-handoff")
+        {
+            // The first owned load announces synchronously after loadfile, before
+            // the initiating seek releases the gate. Keep its manifest unopened.
+            Call(service, "WireMpvEvents");
+            service.SessionStarted += _ => service.SeekTo(80);
+            wire.ReleaseFirst.TrySetResult();
+            service.SeekTo(60);
+            try
+            {
+                await media.ReplacementStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                await Until(() => Get(service, "_seekRestartCts") == null, "The successor did not hand off its target.");
+                Require(service.IsLoading && service.IsSwitchingContent && Get(service, "_fileLoadTimeoutCts") != null &&
+                    !service.CanSeekRoomTargetLocally(80), "The successor released an unopened copy's busy state.");
+            }
+            finally { media.ReleaseReplacement.TrySetResult(); }
+            await Until(() => !service.IsLoading && mpv.IsPaused && Math.Abs(mpv.Position - 20) < .6,
+                "FILE_LOADED did not apply the successor's source position.");
+            Require(wire.Positions.SequenceEqual([60d]), "The successor unnecessarily replaced the opening copy.");
+            return;
+        }
+        if (scenario is "copy-rate-handoff" or "copy-refused-handoff")
         {
             // Supersede synchronously as the classified exception crosses an await,
             // before the restart owner can handle it and release the gate.
             var queued = 0;
             void OnRefusal(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs args)
             {
-                if (args.Exception is ApiException { StatusCode: 429, ReplanPreservedTransport: true } &&
-                    Interlocked.Exchange(ref queued, 1) == 0)
+                var classified = scenario == "copy-rate-handoff"
+                    ? args.Exception is ApiException { StatusCode: 429, ReplanPreservedTransport: true }
+                    : args.Exception is PlaybackPlanTerminalException { ReplanPreservedTransport: true };
+                if (classified && Interlocked.Exchange(ref queued, 1) == 0)
                     service.SeekTo(80);
             }
             AppDomain.CurrentDomain.FirstChanceException += OnRefusal;
@@ -182,11 +215,39 @@ internal static partial class ActualTransportReloadNativeFixture
                 wire.ReleaseFirst.TrySetResult();
                 service.SeekTo(42);
                 await Until(() => Volatile.Read(ref queued) == 1 && Get(service, "_seekRestartCts") == null &&
-                    !service.IsLoading && Math.Abs(mpv.Position - 20) < .6, "The successor missed the classified 429 handoff.");
+                    !service.IsLoading && Math.Abs(mpv.Position - 20) < .6, "The successor missed the classified refusal handoff.");
             }
             finally { AppDomain.CurrentDomain.FirstChanceException -= OnRefusal; }
             Require(wire.Positions.SequenceEqual([42d]) && mpv.IsPaused && service.CanSeekRoomTargetLocally(80),
-                "A successor queued during a confirmed 429 replanned or lost the copy.");
+                "A successor queued during a confirmed refusal replanned or lost the copy.");
+            return;
+        }
+        if (scenario == "copy-backoff-sidecar")
+        {
+            var track = new SubtitleTrackInfo { Index = 0, MediaFileId = 42, TrackId = "file:42:subtitle:0", Language = "en",
+                Source = "external", Codec = "webvtt", Url = media.Origin + "/api/v2/stream/copy-session/subtitles/0.vtt?file_id=42" };
+            session.SubtitleUrls.Add(track);
+            wire.ReleaseFirst.TrySetResult();
+            service.SeekTo(42);
+            await wire.BackoffStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            await service.SetSubtitleTrackAndPersistAsync(1, track.Language, track);
+            var preference = Get(service, "_pendingSubtitlePreferenceOwner")!;
+            try
+            {
+                service.SeekTo(80);
+                await media.SidecarStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                service.SeekTo(40);
+                await wire.SecondStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                media.ReleaseSidecar.TrySetResult();
+                await Until(() => preference.GetType().GetProperty("NeedsDeferredExecution")!.GetValue(preference) is true,
+                    "The interrupted sidecar selection was not returned to the pending slot.");
+            }
+            finally { media.ReleaseSidecar.TrySetResult(); wire.ReleaseSecond.TrySetResult(); }
+            await Until(() => !service.IsLoading && mpv.GetPropertyDouble("sid") > 0 &&
+                Get(service, "_pendingSubtitlePreferenceOwner") == null && wire.SubtitleSaves == 1,
+                "The refused seek did not finish the interrupted subtitle selection.");
+            Require(wire.Positions.SequenceEqual([42d, 40d]) && mpv.GetSubtitleTrackIds(externalOnly: true).Count == 1 &&
+                ReferenceEquals(Get(service, "_executedSubtitleTrack"), track), "The deferred sidecar was not applied exactly once.");
             return;
         }
         if (scenario is "copy-refused" or "copy-dependency" or "copy-ambiguous" or "copy-rate" or "copy-ambiguous-rate" or
