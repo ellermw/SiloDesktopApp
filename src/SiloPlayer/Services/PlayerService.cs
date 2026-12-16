@@ -5814,7 +5814,10 @@ public partial class PlayerService : IDisposable
         }
         if (IsShufflePlayback)
         {
-            ShowEndedNextUp(trigger);
+            bool alreadyShown;
+            lock (_nextUpPromptGate)
+                if (!TryCommitEndedNextUp(out alreadyShown)) return;
+            ShowEndedNextUp(trigger, alreadyShown);
             return;
         }
         if (!string.IsNullOrWhiteSpace(WatchDetail?.SeriesId))
@@ -5833,17 +5836,19 @@ public partial class PlayerService : IDisposable
             _ = CloseAsync();
     }
 
-    private void ShowEndedNextUp(string trigger, EpisodeEnd? end = null)
+    // Called under _nextUpPromptGate. Publish outside the locks so the UI can
+    // enter post-roll without blocking transport or settings callbacks.
+    private bool TryCommitEndedNextUp(out bool alreadyShown)
     {
-        bool alreadyShown;
-        lock (_nextUpPromptGate)
-        {
-            if (end != null && !Current(end)) return;
-            _interruptedEpisodeEnd = null;
-            alreadyShown = _playingNextShown;
-            if (alreadyShown && _postRollVideoEnded) return;
-            _playingNextShown = _postRollActive = _postRollVideoEnded = true;
-        }
+        _interruptedEpisodeEnd = null;
+        alreadyShown = _playingNextShown;
+        if (alreadyShown && _postRollVideoEnded) return false;
+        _playingNextShown = _postRollActive = _postRollVideoEnded = true;
+        return true;
+    }
+
+    private void ShowEndedNextUp(string trigger, bool alreadyShown)
+    {
         if (alreadyShown) LogToFile("state_trace.txt", "  -> Early post-roll reached true media end");
         else
         {

@@ -560,7 +560,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     Check(mpv.IsPaused && wire.Starts == starts, "Refused seek with Off started playback.");
 
                     // This time the remux seek starts before the outgoing stream ends.
-                    foreach (var timing in new[] { "single", "before claim", "after claim" })
+                    foreach (var timing in new[] { "single", "before claim", "after claim", "after claim then audio", "queued card" })
                     {
                         mpv.Seek(5);
                         mpv.Play();
@@ -579,27 +579,50 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         {
                             var first = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
                             object? claimed = null;
-                            if (timing == "after claim")
+                            if (timing != "before claim")
                             {
-                                // Step through the first refusal's release and claim, holding
-                                // its delivery until the second seek owns the boundary.
+                                // Step through the first refusal's release and claim.
                                 Call(service, "SetSwitchingContent", false);
                                 claimed = Field(service, "_suppressedEpisodeEnd")!;
                                 Check(claimed != null && Call(service, "TryClaimMpvEndSignal", "eof-reached", claimed) is true &&
                                     Field(service, "_suppressedEpisodeEnd") == null && ReferenceEquals(claimed, Field(service, "_interruptedEpisodeEnd")),
                                     "Recovery did not retain the claimed EOF for a racing seek.");
+                                // Stay on the UI thread until SeekTo takes ownership, so
+                                // the posted presentation cannot run before the seek.
+                                if (timing == "queued card") Call(service, "HandleSeriesEnd", claimed);
                             }
                             wire.ReplanEntered = false;
                             wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
                             service.SeekTo(15);
                             await Until(() => first.IsCancellationRequested && wire.ReplanEntered,
                                 "The second remux seek did not cancel and replace the first.");
-                            if (claimed != null) Call(service, "HandleSeriesEnd", claimed);
+                            if (timing == "queued card") await Task.Yield();
+                            else if (claimed != null) Call(service, "HandleSeriesEnd", claimed);
                         }
-                        Check(!service.IsPostRollActive, "The ended card escaped the remux seek.");
+                        Task? audioSwitch = null;
+                        if (timing == "after claim then audio")
+                        {
+                            var second = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
+                            wire.ReplanEntered = false;
+                            wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                            audioSwitch = service.SwitchAudioTrackAsync(1);
+                            await Until(() => second.IsCancellationRequested && wire.ReplanEntered,
+                                "The audio switch did not cancel the second seek.");
+                        }
+                        Check(!service.IsPostRollActive && overlay.Visibility == Visibility.Collapsed && Field(window, "_playingNextTimer") == null,
+                            $"{timing}: the ended card escaped the transport claim.");
                         wire.ReplanRelease.TrySetResult();
+                        if (audioSwitch != null) await audioSwitch;
                         await Until(() => service.IsPostRollVideoEnded && overlay.Visibility == Visibility.Visible,
-                            "Refused remux seek lost EOF during the replan.");
+                            $"{timing}: refused replan lost EOF.");
+                        if (timing == "queued card")
+                        {
+                            await Until(() => Field(window, "_playingNextTimer") != null, "Recovered card did not start its countdown.");
+                            var timer = Field(window, "_playingNextTimer");
+                            Call(service, "HandleSeriesEnd", Call(service, "CaptureEpisodeEnd", "duplicate EOF"));
+                            await Task.Yield();
+                            Check(ReferenceEquals(timer, Field(window, "_playingNextTimer")), "Duplicate EOF restarted the visible card.");
+                        }
                         await TurnOff();
                     }
                 }

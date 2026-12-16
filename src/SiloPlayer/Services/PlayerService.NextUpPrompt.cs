@@ -56,7 +56,7 @@ public partial class PlayerService
             _interruptedEpisodeEnd = end;
             _pendingEpisodeEnd = null;
         }
-        if (end != null) HandleSeriesEnd(end);
+        if (end != null && Current(end)) HandleSeriesEnd(end);
         else ResumeSuppressedEpisodeEnd();
     }
 
@@ -99,23 +99,30 @@ public partial class PlayerService
                     (_liveNextUpRead != 0 || _nextUpPromptRead != null)) return;
                 restart = _nextUpPromptRevision;
             }
+            // Keep the boundary inheritable until the UI accepts the card or Off.
+            else _interruptedEpisodeEnd = end;
         }
         if (restart != null)
         {
             _ = RefreshNextUpPromptSecondsAsync(_authorityLifetimeCts.Token, reset: true, replacing: restart);
             return;
         }
-        if (NextUpAllowed) { ShowEndedNextUp(end.Trigger, end); return; }
-        void CloseIfCurrent()
+        void CompleteIfCurrent()
         {
-            bool dismiss, retry;
+            bool dismiss, retry, show;
+            var alreadyShown = false;
             lock (_playbackBusyLock)
             lock (_nextUpPromptGate)
             {
                 if (!Current(end)) return;
-                retry = _switchingContent || !NextUpOff;
+                retry = _switchingContent || _nextUpPromptSeconds == NextUpPromptUnloaded;
+                show = NextUpAllowed;
                 dismiss = _postRollActive;
-                if (!retry)
+                if (!retry && show)
+                {
+                    if (!TryCommitEndedNextUp(out alreadyShown)) return;
+                }
+                else if (!retry)
                 {
                     // keep-open leaves eof-reached set even after the compact player expands.
                     if (_nativeOutputOwner is { } output) output.EpisodeEndConsumed = true;
@@ -124,6 +131,7 @@ public partial class PlayerService
                 }
             }
             if (retry) { HandleSeriesEnd(end); return; }
+            if (show) { ShowEndedNextUp(end.Trigger, alreadyShown); return; }
             if (dismiss) InvokeSubscribersSafely(PostRollReturnRequested, nameof(PostRollReturnRequested));
             // Leave the surface being browsed alone, just like the WebUI mini player.
             if (State is PlayerState.Minimized or PlayerState.PictureInPicture)
@@ -135,8 +143,8 @@ public partial class PlayerService
             InvokeSubscribersSafely(PlaybackEnded, nameof(PlaybackEnded));
             _ = CloseAsync();
         }
-        if (App.MainWindowInstance?.DispatcherQueue is { } dispatcher) dispatcher.TryEnqueue(CloseIfCurrent);
-        else CloseIfCurrent();
+        if (App.MainWindowInstance?.DispatcherQueue is { } dispatcher) dispatcher.TryEnqueue(CompleteIfCurrent);
+        else CompleteIfCurrent();
     }
 
     // A replan can be refused without another EOF signal. Only consume the

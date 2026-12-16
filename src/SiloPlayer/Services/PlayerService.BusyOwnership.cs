@@ -167,7 +167,8 @@ public partial class PlayerService
             releaseState?.Invoke();
             release = new(owner, releasedRevision);
         }
-        if (!ResumePendingEpisodeEnd() && rejectedSwitch) ResumeSuppressedEpisodeEnd();
+        // A switch can cancel a seek after it inherited an already verified EOF.
+        if (!ResumePendingEpisodeEnd() && rejectedSwitch) RestoreRefusedEpisodeEnd();
         return release;
     }
 

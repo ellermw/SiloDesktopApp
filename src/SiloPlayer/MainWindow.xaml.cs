@@ -698,6 +698,13 @@ public sealed partial class MainWindow : Window
         // owned this request so a queued callback from the outgoing episode
         // cannot reopen post-roll and disable the successor episode's OSC.
         var ownerContentId = _playerService.ContentId;
+        // Regular episode completion already checked the seek/load generation
+        // on this dispatcher. A second queue hop could discard a committed EOF.
+        if (videoEnded && DispatcherQueue.HasThreadAccess && !_playerService.IsShufflePlayback)
+        {
+            Present();
+            return;
+        }
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_playerService.IsSwitchingContent || _playerService.NextUpOff ||
@@ -705,7 +712,11 @@ public sealed partial class MainWindow : Window
             {
                 return;
             }
+            Present();
+        });
 
+        void Present()
+        {
             var shouldFocusOverlay = _isWindowActive || _playerService.IsPlaybackSurfaceForeground;
 
             // The early post-roll surface can already be visible when true EOF
@@ -812,17 +823,20 @@ public sealed partial class MainWindow : Window
             // post-roll surface behind network latency. Early post-roll gives
             // this refresh up to 30 seconds to finish before true EOF.
             _ = RefreshPlayingNextAutoPlayAsync(presentationGeneration);
-        });
+        }
     }
 
     private void OnPostRollReturnRequested()
     {
-        DispatcherQueue.TryEnqueue(() =>
+        // Keep dismissal ordered with an ended presentation on the same turn.
+        if (DispatcherQueue.HasThreadAccess) Dismiss();
+        else DispatcherQueue.TryEnqueue(Dismiss);
+        void Dismiss()
         {
             Interlocked.Increment(ref _playingNextPresentationGeneration);
             StopPlayingNextCountdown();
             PlayingNextOverlay.Visibility = Visibility.Collapsed;
-        });
+        }
     }
 
     private void StartPlayingNextCountdown()
