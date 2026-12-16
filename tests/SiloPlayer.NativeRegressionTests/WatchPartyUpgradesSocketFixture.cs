@@ -63,6 +63,29 @@ internal static class WatchPartyUpgradesSocketFixture
         Require(!undo.GetProperty("hidden").GetBoolean(), "Undo did not restore a personal row item.");
         await SendAsync(second, new { type = "party_result", action = "hide_personal", request_id = undo.GetProperty("request_id").GetString(), ok = true }, deadline.Token);
         Require(await accepted.WaitAsync(deadline.Token), "The correlated personal undo reply was not consumed.");
+        foreach (var order in new[] { "result-first", "lobby-first", "conflict" })
+        {
+            room.ApplyRoomSnapshot(new()
+            {
+                RoomId = "room", Phase = "playing", SelfCanManageRoom = true, SelectionRevision = 4,
+                SelectedContentId = "episode", UpNext = new(order, DateTimeOffset.UtcNow.AddSeconds(8), 1, 2),
+            });
+            var change = room.AdvancePartyAsync(order, "change");
+            var cancel = await ReceiveTypeAsync(second, "advance_action", deadline.Token);
+            Require(cancel.GetProperty("action").GetString() == "cancel" && cancel.GetProperty("transition_id").GetString() == order,
+                "Change title must cancel the current transition.");
+            var result = new { type = "party_result", action = "advance_action", request_id = cancel.GetProperty("request_id").GetString(), ok = true };
+            var lobby = new { type = "snapshot", room = new { room_id = "room", phase = "lobby", selection_revision = 5,
+                selected_content_id = order == "conflict" ? "other" : "episode" } };
+            await SendAsync(second, order == "lobby-first" ? lobby : result, deadline.Token);
+            // A following correlated reply is a barrier for processing the first frame.
+            var barrier = room.SetPickerHiddenAsync(false, "episode", false);
+            var sync = await ReceiveTypeAsync(second, "hide_personal", deadline.Token);
+            await SendAsync(second, new { type = "party_result", action = "hide_personal", request_id = sync.GetProperty("request_id").GetString(), ok = true }, deadline.Token);
+            Require(await barrier.WaitAsync(deadline.Token) && !change.IsCompleted, "Change title completed on only one frame.");
+            await SendAsync(second, order == "lobby-first" ? result : lobby, deadline.Token);
+            Require(await change.WaitAsync(deadline.Token) == (order != "conflict"), "Change title accepted the wrong lobby or lost a matching one.");
+        }
         Program.Log("PASS: Watch Party preparation negotiation on connect/reconnect, activity and correlated row dismissal/undo.");
     }
 

@@ -128,10 +128,10 @@
                     </Border>
                 </StackPanel>
                 <StackPanel x:Name="PartyOptionsPanel" Spacing="6" Visibility="Collapsed">
-                    <ToggleSwitch x:Name="PartyShareControls" Header="Shared playback controls" loc:Localized.Header="watchParty.next.sharedControls" Toggled="PartyShareControls_Toggled"/>
+                    <ToggleSwitch x:Name="PartyShareControls" Header="Shared playback controls" loc:Localized.Header="settingsManifest.watch_party.guest_control_policy.label" Toggled="PartyShareControls_Toggled"/>
                     <TextBlock x:Name="PartyControlsSummary" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}"/>
-                    <Button x:Name="PartyHostOnlyButton" Content="Host only" loc:Localized.Content="watchParty.next.hostOnly" Click="PartyHostOnlyButton_Click" Visibility="Collapsed"/>
-                    <ToggleSwitch x:Name="PartyAutoAdvance" Header="Automatically play the next episode" loc:Localized.Header="watchParty.next.auto" Toggled="PartyAutoAdvance_Toggled"/>
+                    <Button x:Name="PartyHostOnlyButton" Content="Host only" loc:Localized.Content="settingsManifest.watch_party.guest_control_policy.option.host_only" Click="PartyHostOnlyButton_Click" Visibility="Collapsed"/>
+                    <ToggleSwitch x:Name="PartyAutoAdvance" Header="Automatically play the next episode" loc:Localized.Header="settingsManifest.playback.auto_play_next.label" Toggled="PartyAutoAdvance_Toggled"/>
                 </StackPanel>
                 <Border Background="{StaticResource ErrorTintBrush}" CornerRadius="8" Padding="14,10"
                         Visibility="{x:Bind ViewModel.ErrorMessage, Mode=OneWay, Converter={StaticResource NullToVis}}">
@@ -174,8 +174,8 @@
                     <TextBlock x:Name="PartyCountdownStatus" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
                     <ProgressBar x:Name="PartyCountdownReadiness" Minimum="0" Maximum="1" AutomationProperties.Name="Episode readiness"/>
                     <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="8">
-                        <Button x:Name="PartyPlayNow" Content="Play now" loc:Localized.Content="watchParty.next.playNow" Click="PartyPlayNow_Click" Style="{StaticResource AccentButtonStyle}"/>
-                        <Button x:Name="PartyCancelNext" Content="Cancel" loc:Localized.Content="watchParty.next.cancel" Click="PartyCancelNext_Click"/>
+                        <Button x:Name="PartyPlayNow" Content="Play now" loc:Localized.Content="upNext.playNow" Click="PartyPlayNow_Click" Style="{StaticResource AccentButtonStyle}"/>
+                        <Button x:Name="PartyCancelNext" Content="Cancel" loc:Localized.Content="common.cancel" Click="PartyCancelNext_Click"/>
                         <Button x:Name="PartyChangeNext" Content="Change title" loc:Localized.Content="web.watchTogether.room.changeUpNext" Click="PartyChangeNext_Click"/>
                     </controls:WrapPanel>
                 </StackPanel>

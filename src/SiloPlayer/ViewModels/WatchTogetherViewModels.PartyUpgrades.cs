@@ -6,7 +6,22 @@ namespace SiloPlayer.ViewModels;
 
 public partial class WatchTogetherRoomViewModel
 {
-    private readonly Dictionary<string, (string Action, TaskCompletionSource<bool> Completion)> _partyRequests = [];
+    private sealed class PartyRequest(string action, Func<bool?>? selection = null)
+    {
+        public string Action { get; } = action;
+        public TaskCompletionSource<bool> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool _accepted;
+
+        public void Observe(bool? accepted = null)
+        {
+            if (accepted.HasValue) _accepted = accepted.Value;
+            var matches = selection == null ? true : selection();
+            if (accepted == false || matches == false) Completion.TrySetResult(false);
+            else if (_accepted && matches == true) Completion.TrySetResult(true);
+        }
+    }
+
+    private readonly Dictionary<string, PartyRequest> _partyRequests = [];
     private readonly Queue<WatchTogetherActivity> _activity = [];
 
     public IReadOnlyCollection<WatchTogetherActivity> PartyActivity => _activity;
@@ -20,6 +35,7 @@ public partial class WatchTogetherRoomViewModel
         if (Capabilities.PartyUpgrades && snapshot.PreparationPending) return;
         if (Room is { } current && snapshot.Generation < current.Generation) return;
         Room = snapshot;
+        foreach (var request in _partyRequests.Values) request.Observe();
     }
 
     public async Task RefreshPartySelectionAsync()
@@ -58,11 +74,23 @@ public partial class WatchTogetherRoomViewModel
 
     public Task<bool> AdvancePartyAsync(string transitionId, string action)
     {
-        if (Room is not { SelfCanManageRoom: true, Phase: "playing" } room || action is not ("play_now" or "cancel"))
+        if (Room is not { SelfCanManageRoom: true, Phase: "playing" } room || action is not ("play_now" or "cancel" or "change"))
             return Task.FromResult(false);
         if (room.UpNext is { } pending ? pending.TransitionId != transitionId : action == "play_now")
             return Task.FromResult(false);
-        return SendPartyRequestAsync("advance_action", new() { ["transition_id"] = transitionId, ["action"] = action });
+        var generation = _initializationGeneration;
+        // A change is a cancel on the wire. Neither the result nor the lobby
+        // snapshot alone authorizes opening the picker; either may arrive first.
+        bool? LobbyMatches()
+        {
+            if (generation != _initializationGeneration || ClosedReason != null || Room is not { } current ||
+                current.RoomId != room.RoomId || current.SelectedContentId != room.SelectedContentId) return false;
+            if (current.Phase == "playing" && current.SelectionRevision == room.SelectionRevision &&
+                (current.UpNext == null || current.UpNext.TransitionId == transitionId)) return null;
+            return current.Phase == "lobby" && current.SelectionRevision == room.SelectionRevision + 1;
+        }
+        return SendPartyRequestAsync("advance_action", new() { ["transition_id"] = transitionId, ["action"] = action == "change" ? "cancel" : action },
+            action == "change" ? LobbyMatches : null);
     }
 
     public Task<bool> SetPickerHiddenAsync(bool shared, string contentId, bool hidden)
@@ -78,19 +106,19 @@ public partial class WatchTogetherRoomViewModel
         _ = SendWsMessageAsync(new Dictionary<string, object?> { ["type"] = "party_started", ["session_id"] = sessionId });
     }
 
-    private async Task<bool> SendPartyRequestAsync(string action, Dictionary<string, object?> body)
+    private async Task<bool> SendPartyRequestAsync(string action, Dictionary<string, object?> body, Func<bool?>? selection = null)
     {
         if (_disposed || ClosedReason != null || !Capabilities.PartyUpgrades || ConnectionState != "connected" ||
             _ws is not { State: WebSocketState.Open } socket) return false;
         var requestId = Guid.NewGuid().ToString("N");
-        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _partyRequests.Add(requestId, (action, completion));
+        var request = new PartyRequest(action, selection);
+        _partyRequests.Add(requestId, request);
         body["type"] = action;
         body["request_id"] = requestId;
         try
         {
             if (!await SendWsMessageAsync(body, socket)) return false;
-            return await completion.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            return await request.Completion.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
         catch (TimeoutException) { return false; }
         finally { _partyRequests.Remove(requestId); }
@@ -102,7 +130,7 @@ public partial class WatchTogetherRoomViewModel
             !_partyRequests.TryGetValue(requestId, out var request) ||
             !frame.TryGetProperty("action", out var action) || action.GetString() != request.Action ||
             !frame.TryGetProperty("ok", out var ok) || ok.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return;
-        request.Completion.TrySetResult(ok.GetBoolean());
+        request.Observe(ok.GetBoolean());
     }
 
     private void RetirePartyRequests()

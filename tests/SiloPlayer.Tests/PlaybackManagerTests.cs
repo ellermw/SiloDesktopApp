@@ -294,6 +294,54 @@ public sealed class PlaybackManagerTests
         await manager.StopSessionAsync();
     }
 
+    private sealed class ProgressClock : TimeProvider
+    {
+        public Action Tick { get; private set; } = null!;
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Tick = () => callback(state);
+            return new Timer(callback, state, Timeout.Infinite, Timeout.Infinite);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreparedEpisodeOnlyPublishesSamplesAfterPlaybackStarts(bool started)
+    {
+        var clock = new ProgressClock();
+        var handler = new ReplacementPlaybackHandler();
+        handler.ReleasePreviousDelete.TrySetResult();
+        using var http = new HttpClient(handler);
+        var api = new SiloApiClient(http);
+        api.SetBaseUrl("https://example.test");
+        using var auth = new AuthService(api, new AuthApi(api));
+        using var manager = new PlaybackManager(new(api), new(api), auth, api) { ProgressTimerClock = clock };
+        var preparation = new WatchPartyPreparation("room", "next");
+        var session = await manager.StartSessionAsync(123, watchPartyPreparation: preparation);
+        await manager.ReportProgressNowAsync(12, true);
+        clock.Tick();
+        Assert.Equal(0, handler.PreviousProgressCount);
+        if (started)
+        {
+            manager.MarkRoomPreparationReleased(preparation);
+            clock.Tick();
+            Assert.Equal(0, handler.PreviousProgressCount);
+            manager.MarkRoomPlaybackStarted(session.SessionId);
+            manager.UpdatePosition(13, false);
+            clock.Tick();
+            Assert.Equal(1, handler.PreviousProgressCount);
+            await manager.ReportProgressNowAsync(14, false);
+            Assert.Equal(2, handler.PreviousProgressCount);
+        }
+        await manager.StopSessionAsync(15, true);
+        Assert.Equal(started ? 3 : 0, handler.PreviousProgressCount);
+        using var stop = JsonDocument.Parse(handler.PreviousStopBody!);
+        foreach (var key in new[] { "sequence", "position", "is_paused" })
+            Assert.Equal(started, stop.RootElement.TryGetProperty(key, out _));
+        if (started) Assert.Equal(15, stop.RootElement.GetProperty("position").GetDouble());
+    }
+
     public static IEnumerable<object[]> ReplacementAccountLimits()
     {
         foreach (var alias in new[] { "stream_limit_reached", "too_many_streams", "transcode_limit_reached", "too_many_transcodes" })
@@ -702,6 +750,7 @@ public sealed class PlaybackManagerTests
         public List<string> StartBodies { get; } = [];
         public int ReplacementFile { get; set; } = 456;
         public int PreviousProgressCount { get; private set; }
+        public string? PreviousStopBody { get; private set; }
         public int PreviousDeleteCount { get; private set; }
         public TaskCompletionSource PreviousDeleteStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleasePreviousDelete { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -761,6 +810,7 @@ public sealed class PlaybackManagerTests
 
             if (request.Method == HttpMethod.Delete && path == "/api/v2/playback/session-1")
             {
+                PreviousStopBody = await request.Content!.ReadAsStringAsync(cancellationToken);
                 PreviousDeleteCount++;
                 PreviousDeleteStarted.TrySetResult();
                 await ReleasePreviousDelete.Task.WaitAsync(cancellationToken);

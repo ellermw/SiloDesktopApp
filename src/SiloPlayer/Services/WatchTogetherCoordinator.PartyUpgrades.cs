@@ -206,12 +206,15 @@ public sealed partial class WatchTogetherCoordinator
             return;
         }
 
-        if (!await owner.AdvancePartyAsync(transitionId, action == "change" ? "cancel" : action))
+        var token = owner.RoomToken;
+        if (!await owner.AdvancePartyAsync(transitionId, action))
         {
-            await owner.RefreshPartySelectionAsync();
+            if (ReferenceEquals(owner, ActiveRoom) && owner.RoomToken == token && owner.ClosedReason == null)
+                await owner.RefreshPartySelectionAsync();
             return;
         }
-        if (action == "change" && ReferenceEquals(owner, ActiveRoom) &&
+        if (action == "change" && EnsureCurrentAuthority() && ReferenceEquals(owner, ActiveRoom) && owner.ClosedReason == null &&
+            owner.RoomId == snapshot.RoomId && owner.RoomToken == token &&
             owner.Room is { Phase: "lobby" } staged && staged.SelectionRevision == snapshot.SelectionRevision + 1 &&
             staged.SelectedContentId == snapshot.SelectedContentId && owner.RoomToken is { } proof)
         {

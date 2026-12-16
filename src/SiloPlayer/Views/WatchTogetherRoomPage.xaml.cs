@@ -31,6 +31,7 @@ public sealed partial class WatchTogetherRoomPage : Page
     private bool _suppressSearchTextChanged;
     private bool _candidateSpoilerRisk;
     private bool _candidateStateLoading;
+    private int? _candidateSelectionRevision;
     private CancellationTokenSource? _browseCts;
     private long _browseRevision;
     private string? _browseRoomId, _browseRoomToken;
@@ -307,6 +308,7 @@ public sealed partial class WatchTogetherRoomPage : Page
         _countdownTimer.Stop();
         _browseCts?.Cancel();
         ++_candidateStateRevision;
+        ++_candidateDetailRevision;
     }
 
     private void ViewModel_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -376,6 +378,9 @@ public sealed partial class WatchTogetherRoomPage : Page
             _memberFingerprint = fingerprint;
             if (_browseRevision > 0) _ = RefreshPickerMembersAsync();
         }
+        else if (_candidateSelectionRevision != room?.SelectionRevision && CandidateSpotlight.Visibility == Visibility.Visible &&
+            CandidatePlayBtn.Tag is SiloPlayer.Core.Models.Home.MediaItem { Type: "episode" } candidate)
+            _ = LoadCandidateMemberStateAsync(candidate);
         LocalizeText(_modeLabel, () => ModeLabel(isVoteMode));
         UpdateModeChip(ActualWidth);
         _modeOwner.Visibility = ActualWidth <= 0 || ActualWidth >= 640 ? Visibility.Visible : Visibility.Collapsed;
@@ -428,7 +433,7 @@ public sealed partial class WatchTogetherRoomPage : Page
         ForgetLocalized("start");
         var startLabel = new TextBlock { FontSize = 14, LineHeight = 20, LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
         LocalizeText(startLabel, () => room?.ResumePositionSeconds > 0 && ViewModel.Capabilities.PartyUpgrades
-            ? T("watchParty.next.restart", "Play from Beginning")
+            ? T("web.detail.actions.playFromBeginning", "Play from Beginning")
             : guestTotal == 0 ? T("web.watchTogether.lobby.startAlone", "Start alone anyway")
             : T("web.watchTogether.lobby.startEveryone", $"Start for everyone · {readyCount}/{guestTotal} ready", ReadyArguments()), "start");
         start.Children.Add(startLabel);
@@ -530,9 +535,7 @@ public sealed partial class WatchTogetherRoomPage : Page
         if (seeded && previous!.SelectionMode != room.SelectionMode)
             AddActivity(() => T("web.watchTogether.strip.changeMode", "Selection mode changed") + " · " + ModeLabel(room.SelectionMode == "vote"));
         if (seeded && (previous!.GuestControlPolicy != room.GuestControlPolicy || previous.GuestsCanSeek != room.GuestsCanSeek))
-            AddActivity(() => room.GuestsCanSeek ? T("watchParty.next.sharedControls", "Shared playback controls")
-                : room.GuestControlPolicy == "guest_play_pause" ? T("watchParty.next.legacy", "Guests can pause and resume")
-                : T("watchParty.next.hostOnly", "Only the host controls playback"));
+            AddActivity(() => PartyControlsText(room));
         _previousPhase = room.Phase; _previousSelection = room.SelectedContentId;
         _previousRoomActivity = connected ? room : null;
         _previousMembers.Clear(); foreach (var member in room.Members) _previousMembers[$"{member.UserId}:{member.ProfileId}"] = member;
@@ -971,7 +974,7 @@ public sealed partial class WatchTogetherRoomPage : Page
             catch { unavailable = true; return null; }
         }
         Task<SiloPlayer.Core.Models.Home.HomeLayoutResponse?>? layoutRead = null;
-        if ((shelf is 0 or 3 or 4 || ViewModel.Capabilities.PartyUpgrades) &&
+        if (shelf is 0 or 3 or 4 &&
             ViewModel.Capabilities.Picker && ViewModel.RoomId != null && ViewModel.RoomToken != null)
         {
             var picker = await ReadShelfAsync(() => App.Services.GetRequiredService<SiloPlayer.Core.Api.PlaybackApi>().GetWatchTogetherPickerAsync(ViewModel.RoomId, ViewModel.RoomToken, ct));
@@ -979,10 +982,10 @@ public sealed partial class WatchTogetherRoomPage : Page
             if (picker != null)
             {
                 foreach (var entry in picker.SharedPicks.Where(entry => entry.NextUp != null)) _nextUp[entry.Item.ContentId] = entry.NextUp!;
-                if (shelf is 0 or 3) rows.Add((() => picker.SharedHistory != null ? T("watchParty.next.together", "Continue watching together")
-                    : T("web.watchTogether.browse.togetherTitle", "Continue watching together"), picker.SharedPicks.Select(entry => entry.Item).Take(24).ToList(), true, picker.SharedHistory != null));
+                if (shelf is 0 or 3) rows.Add((() => T("web.watchTogether.browse.togetherTitle", "Continue watching together"),
+                    picker.SharedPicks.Select(entry => entry.Item).Take(24).ToList(), true, picker.SharedHistory != null));
                 if (shelf is 0 or 4) rows.Add((() => T("web.watchTogether.browse.watchlistsTitle", "On your watchlists"), picker.WatchlistUnion.Select(entry => entry.Item).Take(24).ToList(), false, false));
-                if (ViewModel.Capabilities.PartyUpgrades)
+                if (shelf == 0 && ViewModel.Capabilities.PartyUpgrades)
                 {
                     layoutRead = ReadShelfAsync(() => home.GetLayoutAsync(ct));
                     var layout = await layoutRead;
@@ -991,7 +994,7 @@ public sealed partial class WatchTogetherRoomPage : Page
                     var progress = await Task.WhenAll(resume.Select(section =>
                         ReadShelfAsync(() => home.GetSectionItemsAsync(section.Id, ct))));
                     var items = progress.SelectMany(result => result?.Section?.Items ?? []);
-                    rows.Add((() => T("watchParty.next.personal", "Your continue watching"),
+                    rows.Add((() => T("home.section.continueWatching", "Continue Watching") + " " + T("web.watchTogether.rail.you", "(you)"),
                         WatchPartyPickerPolicy.PersonalPicks(items, picker).Take(24).ToList(), false, true));
                 }
             }
@@ -1056,7 +1059,8 @@ public sealed partial class WatchTogetherRoomPage : Page
                 var dismiss = new Button { HorizontalAlignment = HorizontalAlignment.Right };
                 Localize(dismiss, "content", () =>
                 {
-                    var hide = T("watchParty.next.hide", "Hide");
+                    var hide = T("web.home.rows.sections.hide", "Hide item", new Dictionary<string, object?>
+                        { ["section"] = T("web.home.continueWatching.fallbackTitle", "item") });
                     dismiss.Content = hide;
                     Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(dismiss, $"{hide} · {item.SeriesTitle ?? item.Title}");
                 }, "shelves");
@@ -1343,18 +1347,16 @@ public sealed partial class WatchTogetherRoomPage : Page
         CandidateTitle.Text = item.Title ?? "";
         LocalizeText(CandidateMeta, () => item.Type == "episode" && item.SeasonNumber.HasValue && item.EpisodeNumber.HasValue
             ? PickerEpisodeMeta(item) : $"{item.Year}  ·  {item.Type}");
-        CandidateOverview.Text = item.Overview ?? "";
         CandidatePlayBtn.Tag = item;
+        var revision = ++_candidateDetailRevision;
+        _ = LoadCandidatePresentationAsync(item, revision);
         _ = LoadCandidateMemberStateAsync(item);
-        _ = LoadCandidateRatingsAsync(item);
-        SetImageSource(CandidatePoster, item.PosterUrl);
-        SetImageSource(CandidateBackdrop, item.BackdropUrl);
+        _ = LoadCandidateRatingsAsync(item, revision);
     }
 
     private long _candidateDetailRevision;
-    private async Task LoadCandidateRatingsAsync(SiloPlayer.Core.Models.Home.MediaItem item)
+    private async Task LoadCandidateRatingsAsync(SiloPlayer.Core.Models.Home.MediaItem item, long revision)
     {
-        var revision = ++_candidateDetailRevision;
         var client = App.Services.GetRequiredService<SiloPlayer.Core.Api.SiloApiClient>();
         var authority = client.CaptureContext();
         CandidateRatings.Children.Clear(); CandidateRatings.Visibility = Visibility.Collapsed;
@@ -1378,9 +1380,12 @@ public sealed partial class WatchTogetherRoomPage : Page
     private async Task LoadCandidateMemberStateAsync(SiloPlayer.Core.Models.Home.MediaItem item)
     {
         var revision = ++_candidateStateRevision;
+        var directEpisode = item.Type == "episode" && !IsSeriesPickerCandidate(item);
+        var selection = _candidateSelectionRevision = ViewModel.Room?.SelectionRevision;
         var client = App.Services.GetRequiredService<SiloPlayer.Core.Api.SiloApiClient>();
         var authority = client.CaptureContext(); var roomId = ViewModel.RoomId; var roomToken = ViewModel.RoomToken;
         bool Current() => revision == _candidateStateRevision && ReferenceEquals(CandidatePlayBtn.Tag, item)
+            && (!directEpisode || selection == ViewModel.Room?.SelectionRevision)
             && IsCurrentCandidateVisible(item) && ViewModel.RoomId == roomId && ViewModel.RoomToken == roomToken && client.IsCurrentContext(authority);
         LocalizeText(CandidateMemberState, () => "");
         _candidateSpoilerRisk = false;
@@ -1392,16 +1397,53 @@ public sealed partial class WatchTogetherRoomPage : Page
         UpdatePickerConfirmation();
         try
         {
-            await _drillDownMemberStateTask;
+            var api = App.Services.GetRequiredService<SiloPlayer.Core.Api.PlaybackApi>();
+            var episodes = _drillDownEpisodes;
+            var states = _memberStates;
+            if (directEpisode)
+            {
+                // A shelf card has no drill-down context. Keep its season and
+                // member reads local so they cannot overwrite another picker.
+                var catalog = App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>();
+                var series = item.SeriesId;
+                var season = item.SeasonNumber;
+                if (string.IsNullOrEmpty(series) || season == null)
+                {
+                    var detail = await catalog.GetItemDetailAsync(item.ContentId);
+                    if (!Current()) return;
+                    series = detail.SeriesId;
+                    season = detail.SeasonNumber;
+                }
+                episodes = [];
+                states = [];
+                if (!string.IsNullOrEmpty(series) && season is { } number)
+                {
+                    var response = await catalog.GetEpisodesAsync(series, number);
+                    if (!Current()) return;
+                    episodes = WatchPartyPickerPolicy.PlayableEpisodes(response.Episodes);
+                }
+            }
+            else await _drillDownMemberStateTask;
             if (!Current()) return;
-            var state = await App.Services.GetRequiredService<SiloPlayer.Core.Api.PlaybackApi>().GetWatchTogetherMemberStateAsync(roomId!, roomToken!, [item.ContentId]);
+            var index = EpisodeRange.IndexOfRow(episodes, item.ContentId);
+            var picked = index < 0 ? null : episodes[index];
+            if (directEpisode && picked != null)
+            {
+                foreach (var batch in episodes.Where(ep => ep.EpisodeNumber < picked.EpisodeNumber).Select(ep => ep.ContentId).Distinct().Chunk(200))
+                {
+                    var earlier = await api.GetWatchTogetherMemberStateAsync(roomId!, roomToken!, batch);
+                    if (!Current()) return;
+                    foreach (var value in earlier.Items) states[value.ContentId] = value;
+                }
+            }
+            var state = await api.GetWatchTogetherMemberStateAsync(roomId!, roomToken!, [item.ContentId]);
             if (!Current()) return;
             foreach (var value in state.Items) _memberStates[value.ContentId] = value;
             // Member names are data; each state and the risk sentence are keyed.
             var memberStates = state.Items.SelectMany(i => i.Members)
                 .Select(m => (Name: state.Members.FirstOrDefault(person => person.UserId == m.UserId && person.ProfileId == m.ProfileId)?.DisplayName, m.State)).ToList();
-            var picked = _drillDownEpisodes.FirstOrDefault(episode => episode.ContentId == item.ContentId);
-            var risk = picked == null ? null : SiloPlayer.Core.Services.WatchPartyPickerPolicy.FindSpoilerRisk(picked, _drillDownEpisodes, ViewModel.Room?.Members ?? _stateMembers, _memberStates);
+            var members = directEpisode && state.Members.Count > 0 ? state.Members : ViewModel.Room?.Members ?? _stateMembers;
+            var risk = picked == null ? null : WatchPartyPickerPolicy.FindSpoilerRisk(picked, episodes, members, states);
             _candidateSpoilerRisk = risk != null;
             LocalizeText(CandidateMemberState, () => string.Join("  ·  ", memberStates.Select(m =>
             {
@@ -1423,9 +1465,10 @@ public sealed partial class WatchTogetherRoomPage : Page
         var authority = client.CaptureContext(); var roomId = ViewModel.RoomId; var roomToken = ViewModel.RoomToken;
         var revision = _candidateStateRevision;
         bool Current() => revision == _candidateStateRevision && ReferenceEquals(CandidatePlayBtn.Tag, candidate) && IsCurrentCandidateVisible(candidate)
+            && (candidate.Type != "episode" || IsSeriesPickerCandidate(candidate) || _candidateSelectionRevision == ViewModel.Room?.SelectionRevision)
             && ViewModel.RoomId == roomId && ViewModel.RoomToken == roomToken && client.IsCurrentContext(authority);
 
-        if (ViewModel.IsBusy || _candidateStateLoading) return;
+        if (ViewModel.IsBusy || _candidateStateLoading || !Current()) return;
         if (ViewModel.Capabilities.PartyUpgrades && ViewModel.IsHost && !ViewModel.IsVoteMode && ViewModel.IsPlaying)
         {
             var selectionRevision = ViewModel.Room?.SelectionRevision;

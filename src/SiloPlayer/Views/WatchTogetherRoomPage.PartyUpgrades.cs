@@ -16,6 +16,11 @@ public sealed partial class WatchTogetherRoomPage
     private bool _updatingPartyOptions;
     private int? _shownCountdownSeconds;
 
+    private static string PartyControlsText(WatchTogetherRoomSnapshot room) => room.GuestsCanSeek
+        ? T("settingsManifest.watch_party.guest_control_policy.option.guest_play_pause", "Host and guests")
+        : room.GuestControlPolicy == "guest_play_pause" ? T("web.player.watchTogether.policy.guestsCanPause", "Guests can pause and resume")
+        : T("web.player.watchTogether.policy.hostControls", "Host controls playback");
+
     private void UpdatePartyUpgrades()
     {
         var room = ViewModel.Room;
@@ -44,8 +49,7 @@ public sealed partial class WatchTogetherRoomPage
         PartyHostOnlyButton.Visibility = limited && room.SelfCanManageRoom ? Visibility.Visible : Visibility.Collapsed;
         PartyHostOnlyButton.IsEnabled = connected;
         _updatingPartyOptions = false;
-        LocalizeText(PartyControlsSummary, () => room.GuestsCanSeek ? T("watchParty.next.sharedControls", "Everyone can control playback")
-            : limited ? T("watchParty.next.legacy", "Guests can pause and resume") : T("watchParty.next.hostOnly", "Only the host controls playback"));
+        LocalizeText(PartyControlsSummary, () => PartyControlsText(room));
         if (room.ResumePositionSeconds is double resume && resume > 0)
         {
             var time = TimeSpan.FromSeconds(resume).ToString(@"h\:mm\:ss");

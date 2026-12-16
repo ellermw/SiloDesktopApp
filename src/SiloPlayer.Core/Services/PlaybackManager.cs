@@ -1397,6 +1397,7 @@ public partial class PlaybackManager : IDisposable
     {
         ct.ThrowIfCancellationRequested();
         UpdatePosition(position, isPaused);
+        if (RoomPreparationPending) return;
         // Scrubbing and repeated skips queue one report per seek, and each
         // queued report sends the latest position anyway. The next eligible
         // waiter sends the latest state. A canceled waiter must not
@@ -1409,7 +1410,7 @@ public partial class PlaybackManager : IDisposable
             if (Interlocked.Exchange(ref _immediateProgressPending, 0) == 0)
                 return;
             sessionId = _sessionId;
-            if (sessionId == null || SessionRetirementPending || CurrentSessionMissing)
+            if (sessionId == null || RoomPreparationPending || SessionRetirementPending || CurrentSessionMissing)
                 return;
             await _playbackApi.ReportProgressAsync(
                 sessionId,
@@ -1696,11 +1697,10 @@ public partial class PlaybackManager : IDisposable
         _progressStopCts = new CancellationTokenSource();
         var stopToken = _progressStopCts.Token;
         _consecutiveProgressFailures = 0;
+        var sessionId = _sessionId;
         _progressTimer = ProgressTimerClock.CreateTimer(async _ =>
         {
-            var sessionId = _sessionId; // Capture to avoid race with StopSessionAsync
-            if (sessionId == null) return;
-            if (stopToken.IsCancellationRequested) return;
+            if (sessionId == null || RoomPreparationPending || sessionId != _sessionId || stopToken.IsCancellationRequested) return;
 
             if (!_progressGuard.Wait(0)) return; // skip if previous report still in-flight
             try

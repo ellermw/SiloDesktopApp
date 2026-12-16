@@ -3020,6 +3020,30 @@ public sealed partial class ItemDetailPage : Page
             UpdateUI();
     }
 
+    private Episode? PartyRow(string id)
+    {
+        var episodes = ViewModel.Episodes.ToArray();
+        var index = EpisodeRange.IndexOfRow(episodes, id);
+        if (index >= 0) return episodes[index];
+        return _episodeRangeRow is { } row && EpisodeRange.IndexOfRow([row], id) >= 0 ? row : null;
+    }
+
+    private async Task<string?> PartySuggestionSubtitleAsync(MediaItemDetail selected, string contentId)
+    {
+        var row = PartyRow(contentId);
+        if (row == null && selected.SeriesId is { } seriesId && selected.SeasonNumber is { } number)
+        {
+            // Shared history may point outside the season mounted on this page.
+            var seasonRows = (await App.Services.GetRequiredService<CatalogApi>().GetEpisodesAsync(seriesId, number)).Episodes;
+            var index = EpisodeRange.IndexOfRow(seasonRows, contentId);
+            if (index >= 0) row = seasonRows[index];
+        }
+        var label = PartyEpisodeSubtitle(selected, row);
+        if (label == null && selected.SeasonNumber is { } season && selected.EpisodeNumber is { } episode)
+            label = EpisodeLabels.PartySubtitle(selected.EpisodeLabels, selected.AirDate, season, episode);
+        return label == null ? null : $"{selected.SeriesTitle} · {label}";
+    }
+
     private async Task SendDetailToRoomAsync(SiloPlayer.ViewModels.WatchTogetherRoomViewModel room, bool? suggest = null)
     {
         if (ViewModel.Item == null || room.RoomId == null || room.RoomToken == null) return;
@@ -3044,8 +3068,9 @@ public sealed partial class ItemDetailPage : Page
                 var selected = contentId == item.ContentId ? item : await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(contentId, library);
                 if (!Current() || selected.Type is not ("movie" or "episode") ||
                     item.Type == "series" && selected.SeriesId is { } series && series != item.ContentId) return;
-                var subtitle = selected.SeasonNumber is { } season && selected.EpisodeNumber is { } episode
-                    ? $"{selected.SeriesTitle} · {EpisodeLabels.PartySubtitle(selected.EpisodeLabels, selected.AirDate, season, episode)}" : null;
+                var subtitle = suggest.Value && selected.Type == "episode"
+                    ? await PartySuggestionSubtitleAsync(selected, contentId) : null;
+                if (!Current()) return;
                 await coordinator.SendTitleToPartyAsync(room, contentId, selected.Type, selected.Title, subtitle,
                     item.PosterUrl, library, item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null,
                     suggest.Value, XamlRoot, Current);
@@ -3056,9 +3081,7 @@ public sealed partial class ItemDetailPage : Page
                 room.Room = (await api.StageWatchTogetherRoomItemAsync(room.RoomId, contentId, _selectedVersion?.FileId)).Room;
             else
             {
-                var episodes = ViewModel.Episodes.ToArray();
-                var index = EpisodeRange.IndexOfRow(episodes, contentId);
-                var episode = index >= 0 ? episodes[index] : _episodeRangeRow;
+                var episode = PartyRow(contentId);
                 var subtitle = PartyEpisodeSubtitle(item, episode);
                 await api.CreateWatchTogetherSuggestionAsync(room.RoomId, room.RoomToken, contentId,
                     item.Type == "movie" ? "movie" : "episode",

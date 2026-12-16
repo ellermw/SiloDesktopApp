@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
@@ -101,11 +102,57 @@ internal static class WatchPartyShelvesNativeFixture
             throw new InvalidOperationException("The shared row has no reachable dismissal action.");
         await MediaParityNativeFixture.CaptureAsync(page, "watch-party-upgrades-picker.png");
         if (handler.Classified.Any(id => id.StartsWith("personal-", StringComparison.Ordinal))) throw new InvalidOperationException("Private Home progress was sent for room member classification.");
-        await (Task)Invoke(page, "SelectBrowseItemAsync", new MediaItem { ContentId = "shared-episode", Type = "episode", Title = "Episode" }, null)!;
-        if (Find<Border>("CandidateSpotlight").Visibility != Visibility.Visible)
-            throw new InvalidOperationException("A shared episode card did not open the reachable candidate stage.");
+        var filter = Find<ComboBox>("ShelfPicker");
+        foreach (var (index, expected) in new[] { (1, "discovery-movie-1"), (2, "recent-series"), (3, "shared-episode"), (4, "watchlist-movie"), (5, "recent-series") })
+        {
+            filter.SelectedIndex = index;
+            await (Task)Invoke(page, "RunHostSearchAsync")!;
+            page.UpdateLayout();
+            var ids = Tree(shelves).OfType<Button>().Select(button => button.Tag).OfType<MediaItem>().Select(item => item.ContentId).ToList();
+            if (!ids.Contains(expected) || ids.Any(id => id.StartsWith("personal-")) || handler.PersonalRequests != 2)
+                throw new InvalidOperationException($"Filter {index} lost its row or loaded private history.");
+        }
+        handler.EmptyTogether = true;
+        filter.SelectedIndex = 3;
+        await (Task)Invoke(page, "RunHostSearchAsync")!;
+        if (shelves.Children.Count != 0 || Find<FrameworkElement>("SearchEmptyState").Visibility != Visibility.Visible)
+            throw new InvalidOperationException("Private history replaced the empty Together state.");
+        handler.EmptyTogether = false;
+        filter.SelectedIndex = 0;
+        await (Task)Invoke(page, "RunHostSearchAsync")!;
 
         var room = page.ViewModel.Room!;
+        room.Members = [new() { UserId = 1, ProfileId = "a", DisplayName = "Host", Connected = true },
+            new() { UserId = 2, ProfileId = "b", DisplayName = "Guest", Connected = true }];
+        var episode = new MediaItem
+        {
+            ContentId = "shared-episode", Type = "episode", Title = "Episode", SeriesId = "show", SeasonNumber = 1, EpisodeNumber = 4,
+            Overview = "Spoiler", PosterIsEpisodeStill = true, BackdropIsEpisodeStill = true,
+            PosterUrl = "https://party-shelves-fixture.invalid/poster.jpg", BackdropUrl = "https://party-shelves-fixture.invalid/backdrop.jpg",
+        };
+        await SiloPlayer.App.Services.GetRequiredService<EpisodeSpoilerPreferences>().EnsureLoadedAsync();
+        await (Task)Invoke(page, "SelectBrowseItemAsync", episode, null)!;
+        if (Find<Border>("CandidateSpotlight").Visibility != Visibility.Visible)
+            throw new InvalidOperationException("A shared episode card did not open the reachable candidate stage.");
+        if (Find<TextBlock>("CandidateOverview").Text.Length != 0 || Find<Image>("CandidatePoster").Source != null || Find<Image>("CandidateBackdrop").Source != null)
+            throw new InvalidOperationException("An unseen episode exposed a protected description or still.");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!Find<Button>("CandidatePlayBtn").IsEnabled) await Task.Delay(10, deadline.Token);
+        var direct = Find<TextBlock>("CandidateMemberState").Text;
+        if (!handler.Classified.Contains("prior")) throw new InvalidOperationException("The direct episode skipped earlier member state.");
+        episode.UserState = new() { Played = true };
+        await (Task)Invoke(page, "SelectBrowseItemAsync", episode, null)!;
+        if (Find<TextBlock>("CandidateOverview").Text != episode.Overview || Find<Image>("CandidatePoster").Source == null || Find<Image>("CandidateBackdrop").Source == null)
+            throw new InvalidOperationException("A watched episode was still protected.");
+        await (Task)Invoke(page, "SelectBrowseItemAsync", new MediaItem { ContentId = "show", Type = "series", Title = "Show" }, 1)!;
+        var rows = (IEnumerable<MediaItem>)Find<ItemsRepeater>("DrillDownItems").ItemsSource;
+        Invoke(page, "ShowSeriesEpisodePick", rows.Single(row => row.ContentId == episode.ContentId));
+        while (!Find<Button>("PickerConfirmButton").IsEnabled) await Task.Delay(10, deadline.Token);
+        var warning = Find<TextBlock>("PickerPickRisk").Text;
+        if (!warning.Contains("Guest") || !direct.Contains(warning))
+            throw new InvalidOperationException("The direct episode did not show the season picker's mixed-member warning.");
+        await (Task)Invoke(page, "RunHostSearchAsync")!;
+
         room.RoomId = page.ViewModel.RoomId!;
         room.SelectedContentId = "shared-episode";
         room.ResumePositionSeconds = 90;
@@ -130,6 +177,24 @@ internal static class WatchPartyShelvesNativeFixture
         Invoke(page, "UpdateRoomUi");
         if (Find<Button>("PartyCancelNext").Visibility != Visibility.Collapsed || Find<ToggleSwitch>("PartyAutoAdvance").Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("The mounted guest view exposes host transition or options controls.");
+        var detail = new ItemDetailPage();
+        detail.ViewModel.Episodes.Add(new()
+        {
+            ContentId = "first", SeasonNumber = 1, EpisodeNumber = 2, EpisodeNumberEnd = 3,
+            SpannedEpisodes = [new() { ContentId = "folded", EpisodeNumber = 3 }],
+        });
+        foreach (var id in new[] { "first", "folded" })
+        {
+            var selected = new SiloPlayer.Core.Models.Catalog.MediaItemDetail
+            {
+                Type = "episode", ContentId = id, SeriesTitle = "Show", SeasonNumber = 1, EpisodeNumber = id == "first" ? 2 : 3,
+            };
+            var subtitle = await (Task<string?>)Invoke(detail, "PartySuggestionSubtitleAsync", selected, id)!;
+            await SiloPlayer.App.Services.GetRequiredService<PlaybackApi>().CreateWatchTogetherSuggestionAsync(
+                room.RoomId, page.ViewModel.RoomToken!, id, "episode", "Double episode", subtitle);
+            if (handler.Suggestion.GetProperty("content_id").GetString() != id || handler.Suggestion.GetProperty("subtitle").GetString() != "Show · S1 E2–E3")
+                throw new InvalidOperationException("A party suggestion lost the canonical episode range.");
+        }
         Program.Log("PASS: mounted Watch Party upgraded picker, private progress, bookmark resume, migrated policy and host/guest countdown.");
     }
 
@@ -143,8 +208,9 @@ internal static class WatchPartyShelvesNativeFixture
     private sealed class FixtureServices(IServiceProvider original, SiloApiClient client) : IServiceProvider, IDisposable
     {
         private readonly PlaybackApi _api = new(client);
-        public object? GetService(Type type) => type == typeof(PlaybackApi) ? _api : type == typeof(CatalogApi) ? new CatalogApi(client) : type == typeof(HomeApi) ? new HomeApi(client) : type == typeof(SiloApiClient) ? client : type == typeof(WatchTogetherRoomViewModel) ? new WatchTogetherRoomViewModel(_api, client) : original.GetService(type);
-        public void Dispose() { }
+        private readonly EpisodeSpoilerPreferences _spoilers = new(new SettingsApi(client));
+        public object? GetService(Type type) => type == typeof(EpisodeSpoilerPreferences) ? _spoilers : type == typeof(PlaybackApi) ? _api : type == typeof(CatalogApi) ? new CatalogApi(client) : type == typeof(HomeApi) ? new HomeApi(client) : type == typeof(SiloApiClient) ? client : type == typeof(WatchTogetherRoomViewModel) ? new WatchTogetherRoomViewModel(_api, client) : original.GetService(type);
+        public void Dispose() => _spoilers.Dispose();
     }
     private sealed class Handler : HttpMessageHandler
     {
@@ -153,14 +219,32 @@ internal static class WatchPartyShelvesNativeFixture
         internal readonly TaskCompletionSource FirstSearchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool FirstSearchCancelled; internal int PersonalRequests;
         internal bool Upgrades;
+        internal bool EmptyTogether;
+        internal JsonElement Suggestion;
         internal readonly List<string> Classified = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var uri = request.RequestUri!; var path = uri.AbsolutePath;
+            if (path.EndsWith("/suggestions"))
+            {
+                if (request.Method == HttpMethod.Get) return Reply(new { items = Array.Empty<object>() });
+                Suggestion = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(ct));
+                return Reply(new { suggestion_id = Suggestion.GetProperty("suggestion_id").GetString() });
+            }
+            if (path == "/api/v2/settings/contract/capabilities") return Reply(new { api_version = 1, manifest_revision = 17, supports_batched_effective = true });
+            if (path == "/api/v2/settings/values/effective") return Reply(new { items = new[] {
+                new { key = "catalog.hide_unwatched_episode_images", value = true },
+                new { key = "catalog.hide_unwatched_episode_overviews", value = true } } });
+            if (path == "/api/v2/catalog/series/show/seasons") return Reply(new { items = new[] { new { season_number = 1 } } });
+            if (path == "/api/v2/catalog/series/show/seasons/1/episodes") return Reply(new { items = new[] { 3, 4 }.Select(number => new
+            {
+                content_id = number == 3 ? "prior" : "shared-episode", season_number = 1, episode_number = number,
+                title = "Episode " + number, files = new[] { new { file_id = number } },
+            }) });
             if (path.EndsWith("/picker")) return Reply(new WatchTogetherPickerResponse
             {
                 ContinueTogether = [new() { Item = Item("continue-series", "series"), NextUp = new() { ContentId = "continue-episode", SeasonNumber = 3, EpisodeNumber = 4 } }],
-                SharedHistory = Upgrades ? [new() { Item = Item("shared-episode", "episode"), ResumePositionSeconds = 90 }] : null,
+                SharedHistory = EmptyTogether ? [] : Upgrades ? [new() { Item = Item("shared-episode", "episode"), ResumePositionSeconds = 90 }] : null,
                 HiddenPersonal = Upgrades ? ["personal-hidden"] : [],
                 WatchlistUnion = [new() { Item = Item("watchlist-movie", "movie") }]
             });
@@ -169,7 +253,11 @@ internal static class WatchPartyShelvesNativeFixture
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 var ids = body.RootElement.GetProperty("content_ids").EnumerateArray().Select(id => id.GetString()!).ToArray(); MemberBatchSizes.Add(ids.Length);
                 Classified.AddRange(ids);
-                return Reply(new WatchTogetherMemberStateResponse { Items = ids.Select(id => new WatchTogetherItemMemberState { ContentId = id }).ToList() });
+                return Reply(new WatchTogetherMemberStateResponse { Items = ids.Select(id => new WatchTogetherItemMemberState
+                {
+                    ContentId = id, Members = id == "prior" ? [new() { UserId = 1, ProfileId = "a", State = "watched" },
+                        new() { UserId = 2, ProfileId = "b", State = "unseen" }] : [],
+                }).ToList() });
             }
             if (path.EndsWith("/home/layout")) return Reply(new HomeLayoutResponse
             {

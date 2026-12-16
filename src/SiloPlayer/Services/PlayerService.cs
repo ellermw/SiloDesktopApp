@@ -3425,7 +3425,11 @@ public partial class PlayerService : IDisposable
             _playbackCts?.Dispose();
             _playbackCts = null;
             SetState(PlayerState.Idle);
-            if (watchPartyPreparation != null) throw;
+            if (watchPartyPreparation != null)
+            {
+                loadingWindow?.HideLoadingOverlay(loadingOwner);
+                throw;
+            }
             // A room member refused the room's file may be able to ask the room for another version.
             if (!TryBeginRoomSourceFallback(ex, roomPlayback, contentId, loadingOwner, errTitle, errDetail))
                 App.MainWindowInstance?.ShowPlaybackError(errTitle, errDetail);
