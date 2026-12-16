@@ -33,6 +33,7 @@ internal static partial class AppUpdateNativeFixture
 
     internal static void Configure(IServiceCollection services)
     {
+        services.AddTransient<SiloPlayer.ViewModels.LoginViewModel>();
         services.AddSingleton<UpdateWire>();
         services.AddSingleton(provider => new AppUpdateService(new HttpClient(provider.GetRequiredService<UpdateWire>()),
             Path.Combine(Program.ResultDirectory, "updates"), typeof(App).Assembly.GetName().Version!)
@@ -313,6 +314,25 @@ internal static partial class AppUpdateNativeFixture
             var active = (ContentDialog)field.GetValue(window)!;
             var primary = Descendants<Button>(active).Single(button => button.Name == "PrimaryButton");
             Click(primary);
+        }
+        else if (scenario == "automatic")
+        {
+            navigation.Navigate<LoginPage>();
+            await Until(() => navigation.Frame?.Content is LoginPage { IsLoaded: true });
+            var frame = navigation.Frame!;
+            var login = (LoginPage)frame.Content;
+            var link = Descendants<HyperlinkButton>(login).Single(button => Equals(button.Content, "Open sign-in link"));
+            var handoff = installer.Handoff = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(window), 0x10, IntPtr.Zero, IntPtr.Zero);
+                await Until(() => installer.Calls == 1);
+                if (link.IsEnabled) throw new InvalidOperationException("Sign-in link remained enabled during update handoff.");
+                frame.Navigate(typeof(PasswordRecoveryPage), "https://fixture.invalid/sign-in-link#fixture-link");
+                if (!ReferenceEquals(frame.Content, login) || closed.Task.IsCompleted)
+                    throw new InvalidOperationException("Recovery activation bypassed the pending shutdown guard.");
+            }
+            finally { handoff.TrySetResult(true); }
         }
         else SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(window), 0x10, IntPtr.Zero, IntPtr.Zero);
         await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -696,11 +716,12 @@ internal static partial class AppUpdateNativeFixture
         public string? LauncherRoot;
         public bool CanScheduleFullInstaller => LauncherRoot is null || UpdateInstallation.SupportsVersionedFullInstaller(LauncherRoot);
         public int Calls; public bool Restart; public int ConfirmedCloses;
+        public TaskCompletionSource<bool>? Handoff;
         public Task<bool> ScheduleAsync(AppRelease release, string path, bool restart, CancellationToken ct)
         {
             if (!CanScheduleFullInstaller) return Task.FromResult(false);
             if (!File.Exists(path)) throw new InvalidOperationException("Missing synthetic staged package.");
-            Calls++; Restart = restart; return Task.FromResult(true);
+            Calls++; Restart = restart; return Handoff?.Task ?? Task.FromResult(true);
         }
         public void ConfirmNormalClose() { if (Calls != 0) ConfirmedCloses++; }
     }

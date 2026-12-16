@@ -573,24 +573,26 @@ public sealed partial class MainWindow : Window
     {
         if (_receiverShutdownStarted) return;
         _receiverShutdownStarted = true;
-        var recovery = ContentFrame.Content as PasswordRecoveryPage;
+        var frameEnabled = ContentFrame.IsEnabled;
+        // Activation and history navigation can bypass disabled controls.
+        static void BlockRecoveryNavigation(object sender, Microsoft.UI.Xaml.Navigation.NavigatingCancelEventArgs e)
+        {
+            if (e.SourcePageType == typeof(PasswordRecoveryPage)) e.Cancel = true;
+        }
+        ContentFrame.Navigating += BlockRecoveryNavigation;
         try
         {
             if (ContentFrame.Content is SiloPlayer.Views.Admin.AdminShellPage admin && !await admin.CanLeaveAsync()) return;
-            if (recovery != null)
+            if (ContentFrame.Content is PasswordRecoveryPage recovery && !await recovery.CanLeaveAsync())
             {
-                if (!await recovery.CanLeaveAsync())
+                if (_manualUpdateRequested)
                 {
-                    if (_manualUpdateRequested)
-                    {
-                        _manualUpdateRequested = false;
-                        (App.Services.GetService<IAppUpdateInstaller>() as IStagedAppUpdateInstaller)?.CancelPreparedHandoff();
-                    }
-                    return;
+                    _manualUpdateRequested = false;
+                    (App.Services.GetService<IAppUpdateInstaller>() as IStagedAppUpdateInstaller)?.CancelPreparedHandoff();
                 }
-                // Don't let a redemption start while shutdown is awaiting the update handoff.
-                recovery.IsEnabled = false;
+                return;
             }
+            ContentFrame.IsEnabled = false;
             if (!await PrepareAppUpdateExitAsync()) return;
             await DrainPlaybackForCloseAsync();
             try { await App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().ShutdownAsync(); }
@@ -608,7 +610,8 @@ public sealed partial class MainWindow : Window
             if (!_receiverShutdownComplete)
             {
                 _receiverShutdownStarted = false;
-                if (recovery != null) recovery.IsEnabled = true;
+                ContentFrame.Navigating -= BlockRecoveryNavigation;
+                ContentFrame.IsEnabled = frameEnabled;
             }
         }
     }

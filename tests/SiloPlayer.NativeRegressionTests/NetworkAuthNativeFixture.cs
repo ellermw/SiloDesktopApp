@@ -45,6 +45,8 @@ internal static class NetworkAuthNativeFixture
             Check(!vm.CanRecoverPassword && link.IsEnabled && link.ActualWidth > 0, "A failed reset capability read hid link entry");
             await CheckRecoveryAsync(parent, services.GetRequiredService<NavigationService>(), link, wire);
             wire.ResetReadFails = false;
+            await CheckDiscoveryDepartureAsync(parent, services.GetRequiredService<NavigationService>(), wire);
+            await vm.LoadAuthInfoCommand.ExecuteAsync(null);
             Button NetworkButton() => All<Button>(page).Single(button => All<TextBlock>(button).Any(text => text.Text == "Continue as Fixture Owner"));
             Task Ready() => Until(() => All<Button>(page).Any(button => button.IsEnabled && All<TextBlock>(button).Any(text => text.Text == "Continue as Fixture Owner")));
             foreach (var width in new[] { 900, 460 })
@@ -101,6 +103,36 @@ internal static class NetworkAuthNativeFixture
         }
         finally { vm.CancelAuthFlows(); wire.Pending?.TrySetResult(Tokens()); if (page is not null) parent.Children.Remove(page); field.SetValue(null, previous); }
     }
+    private static async Task CheckDiscoveryDepartureAsync(StackPanel parent, NavigationService navigation, Wire wire)
+    {
+        var frame = new Frame { Width = 900, Height = 740 };
+        parent.Children.Add(frame);
+        navigation.Frame = frame;
+        var reset = wire.DelayedReset = NewGate();
+        try
+        {
+            navigation.Navigate<LoginPage>();
+            await Until(() => frame.Content is LoginPage { IsLoaded: true } login && login.ViewModel.ShouldAutoRedirect);
+            var page = (LoginPage)frame.Content;
+            var discovery = page.ViewModel.LoadAuthInfoCommand.ExecutionTask!;
+            Check(!discovery.IsCompleted, "Expected password-reset discovery to be pending");
+            var link = All<HyperlinkButton>(page).Single(button => Equals(button.Content, "Open sign-in link"));
+            ((IInvokeProvider)new HyperlinkButtonAutomationPeer(link).GetPattern(PatternInterface.Invoke)).Invoke();
+            await Until(() => frame.Content is PasswordRecoveryPage { IsLoaded: true });
+            reset.SetResult(Reply(new { state = "unavailable" }));
+            await discovery;
+            await Task.Yield();
+            Check(wire.IdentityReads == 0 && !page.ViewModel.IsOAuthPending && !page.ViewModel.IsLoading,
+                "A departed login page started OAuth after sign-in link navigation");
+        }
+        finally
+        {
+            reset.TrySetCanceled(); wire.DelayedReset = null;
+            navigation.Frame = null;
+            parent.Children.Remove(frame);
+        }
+    }
+
     private static async Task CheckRecoveryAsync(StackPanel parent, NavigationService navigation, HyperlinkButton link, Wire wire)
     {
         var frame = new Frame { Width = 900, Height = 740 };
@@ -153,7 +185,8 @@ internal static class NetworkAuthNativeFixture
     {
         internal const string Server = "https://network-auth-fixture.invalid";
         internal bool ResetReadFails;
-        internal int Redemptions;
+        internal TaskCompletionSource<HttpResponseMessage>? DelayedReset;
+        internal int Redemptions, IdentityReads;
         internal bool Mixed, Authenticated; internal int Writes, MeReads, Refreshes; internal string Body = "", RequestHost = "";
         internal TaskCompletionSource<HttpResponseMessage>? Pending;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -162,7 +195,8 @@ internal static class NetworkAuthNativeFixture
             if (path == "/api/v2/auth/providers")
             {
                 var providers = new List<object> { new { id = "network", display_name = "Fixture Network", mode = "network", installation_id = "5", network_identity = new { display_name = "Fixture Owner", username = "fixture-name" } } };
-                if (Mixed) providers.Add(new { id = "oauth", display_name = "Fixture SSO", mode = "oauth", installation_id = "3", native_start_path = "/api/v2/auth/oauth/3/native/start" });
+                if (DelayedReset != null) providers.Clear();
+                if (Mixed || DelayedReset != null) providers.Add(new { id = "oauth", display_name = "Fixture SSO", mode = "oauth", installation_id = "3", native_start_path = "/api/v2/auth/oauth/3/native/start" });
                 return Reply(new { items = providers, password_login = false });
             }
             if (path == "/api/v2/auth/network/5/sign-in")
@@ -174,6 +208,8 @@ internal static class NetworkAuthNativeFixture
             if (path == "/api/v2/account/me") { ++MeReads; return Reply(new { id = "network-user", username = "fixture", role = "user" }); }
             if (path == "/api/v2/auth/refresh") { ++Refreshes; throw new InvalidOperationException("Unexpected login refresh"); }
             if (path == "/api/v2/theme/branding") return Reply(new { server_name = "Fixture Silo" });
+            if (path == "/api/v2/system/identity") { ++IdentityReads; return Reply(new { }, HttpStatusCode.ServiceUnavailable); }
+            if (path == "/api/v2/capabilities/password-reset" && DelayedReset is { } reset) return await reset.Task;
             if (path == "/api/v2/capabilities/password-reset") return ResetReadFails
                 ? Reply(new { }, HttpStatusCode.ServiceUnavailable) : Reply(new { state = "unavailable" });
             if (path == "/api/v2/auth/sign-in-links/redeem") { ++Redemptions; return await Pending!.Task; }
