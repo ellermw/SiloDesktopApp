@@ -49,10 +49,18 @@ public partial class PlayerService
     private void RestoreRefusedEpisodeEnd()
     {
         EpisodeEnd? end;
+        lock (_playbackBusyLock)
         lock (_nextUpPromptGate)
         {
             // A live Off can queue the already-presented end during the replan.
             end = _pendingEpisodeEnd ?? _interruptedEpisodeEnd;
+            // A canceled play reservation can leave the same file and seek at EOF.
+            var play = Volatile.Read(ref _playRequestGeneration);
+            var load = Volatile.Read(ref _fileLoadGeneration);
+            if (end != null && end.Play != play && end.Load == load && end.Seek == _episodeSeek)
+                end = end with { Play = play };
+            if (_suppressedEpisodeEnd is { } held && held.Play != play && held.Load == load && held.Seek == _episodeSeek)
+                _suppressedEpisodeEnd = held with { Play = play };
             _interruptedEpisodeEnd = end;
             _pendingEpisodeEnd = null;
         }

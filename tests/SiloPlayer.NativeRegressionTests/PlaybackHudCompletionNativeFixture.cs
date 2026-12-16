@@ -574,7 +574,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
 
                     // This time the remux seek starts before the outgoing stream ends.
                     foreach (var timing in new[] { "single", "before claim", "after claim", "after claim then audio",
-                        "after claim then subtitle", "subtitle then Off", "queued card", "queued card then canceled play" })
+                        "after claim then subtitle", "subtitle then Off", "queued card", "queued card then canceled play",
+                        "single then canceled play", "canceled play then audio", "canceled play then subtitle" })
                     {
                         var queuedCard = timing is "queued card" or "queued card then canceled play";
                         mpv.Seek(5);
@@ -590,7 +591,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         mpv.Seek(29.8);
                         await Until(() => mpv.GetPropertyFlag("eof-reached") && mpv.IsPaused &&
                             Field(service, "_suppressedEpisodeEnd") != null, "No native EOF during the remux seek.");
-                        if (timing != "single")
+                        if (timing is not ("single" or "single then canceled play"))
                         {
                             var first = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
                             object? claimed = null;
@@ -613,23 +614,26 @@ internal static partial class PlaybackHudCompletionNativeFixture
                                 "The second remux seek did not cancel and replace the first.");
                             if (queuedCard) await Task.Yield();
                             else if (claimed != null) Call(service, "HandleSeriesEnd", claimed);
-                            if (timing == "queued card then canceled play")
-                            {
-                                var priorPlay = (long)Field(service, "_playRequestGeneration")!;
-                                try { await service.PlayAsync("episode-2", cancellationToken: new CancellationToken(canceled: true)); }
-                                catch (OperationCanceledException) { }
-                                Check((long)Field(service, "_playRequestGeneration")! > priorPlay && wire.Starts == starts &&
-                                    Field(service, "_seekRestartCts") is CancellationTokenSource { IsCancellationRequested: false },
-                                    "Canceled play did not leave the remux seek in progress.");
-                            }
+                        }
+                        if (timing.Contains("canceled play", StringComparison.Ordinal))
+                        {
+                            var priorPlay = (long)Field(service, "_playRequestGeneration")!;
+                            try { await service.PlayAsync("episode-2", cancellationToken: new CancellationToken(canceled: true)); }
+                            catch (OperationCanceledException) { }
+                            Check((long)Field(service, "_playRequestGeneration")! > priorPlay && wire.Starts == starts &&
+                                Field(service, "_seekRestartCts") is CancellationTokenSource { IsCancellationRequested: false },
+                                "Canceled play did not leave the remux seek in progress.");
+                            if (timing == "single then canceled play")
+                                Check(Field(service, "_suppressedEpisodeEnd") != null, "Canceled play lost the unclaimed EOF.");
                         }
                         Task? successor = null;
-                        if (timing is "after claim then audio" or "after claim then subtitle" or "subtitle then Off")
+                        var switchAudio = timing is "after claim then audio" or "canceled play then audio";
+                        if (switchAudio || timing is "after claim then subtitle" or "canceled play then subtitle" or "subtitle then Off")
                         {
                             var second = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
                             wire.ReplanEntered = false;
                             wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                            successor = timing == "after claim then audio" ? service.SwitchAudioTrackAsync(1) : SwitchBitmapSubtitleAsync();
+                            successor = switchAudio ? service.SwitchAudioTrackAsync(1) : SwitchBitmapSubtitleAsync();
                             await Until(() => second.IsCancellationRequested && wire.ReplanEntered,
                                 $"{timing}: the switch did not cancel the second seek.");
                             if (timing == "subtitle then Off")

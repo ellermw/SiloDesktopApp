@@ -7058,7 +7058,8 @@ public partial class PlayerService : IDisposable
                             manager.CurrentSession?.MediaFileId == session.MediaFileId;
                         if (busyOwner != null && ReleasePlaybackBusy(busyOwner with { MatchSession = false }) != null)
                         {
-                            restoreEpisodeEnd = transportMutationAttempted;
+                            // Even a drain-only claim can inherit EOF from the canceled seek.
+                            restoreEpisodeEnd = true;
                             if (pausedForReplan) _restorePausedAfterLoad = null;
                         }
                         // A queued switch can take the busy flags before it
