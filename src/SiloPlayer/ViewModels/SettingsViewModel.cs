@@ -762,6 +762,7 @@ public partial class SettingsViewModel : ObservableObject
     private string _sectionOverrides = "";
 
     private CancellationTokenSource? _libraryCardRead;
+    private (ApiIdentityContext Owner, long Version, Dictionary<int, LibraryCardViewModel> Cards)? _pendingLibraryReload;
 
     public void CancelLibraryCardRead() => _libraryCardRead?.Cancel();
 
@@ -780,6 +781,11 @@ public partial class SettingsViewModel : ObservableObject
         try
         {
             _suppressSave = true;
+
+            // A lost write can be reconciled and its queue retired during the profile request.
+            var owner = _settingsApi.CaptureIdentityContext();
+            var reloadStart = LibraryCardViewModel.ReconciledVersion;
+            var reloadCards = LibraryCardViewModel.CaptureReloadCards(_settingsApi, owner, LibraryCards);
 
             // Load profile settings
             var profileId = _authService.SelectedProfileId;
@@ -857,6 +863,7 @@ public partial class SettingsViewModel : ObservableObject
             }
 
             var playback = LoadContractPlaybackAsync();
+            _pendingLibraryReload = (owner, reloadStart, reloadCards);
             await Task.WhenAll(
                 LoadLibraryCardsAsync(libraryRead.Token, playback),
                 _themeService.SyncFromServerAsync(),
@@ -1015,12 +1022,20 @@ public partial class SettingsViewModel : ObservableObject
 
     private async Task LoadLibraryCardsAsync(CancellationToken ct, Task playback)
     {
+        var snapshot = _pendingLibraryReload;
+        _pendingLibraryReload = null;
         var context = _settingsApi.CaptureContext();
         var owner = _settingsApi.CaptureIdentityContext();
         try
         {
             var reloadStart = LibraryCardViewModel.ReconciledVersion;
             var previous = LibraryCardViewModel.CaptureReloadCards(_settingsApi, owner, LibraryCards);
+            if (snapshot is { } early && early.Owner == owner)
+            {
+                reloadStart = early.Version;
+                // Keep newer cards and queues, filling in any that retired during the profile read.
+                foreach (var (id, card) in early.Cards) previous.TryAdd(id, card);
+            }
             var libraries = await _catalogApi.GetLibrariesAsync(ct, includeHidden: true);
             var disabledTask = ReadIdsAsync("disabled_library_ids");
             var orderTask = ReadIdsAsync("library_order");

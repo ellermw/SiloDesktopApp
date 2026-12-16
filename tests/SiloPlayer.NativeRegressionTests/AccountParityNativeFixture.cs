@@ -736,6 +736,38 @@ internal static class AccountParityNativeFixture
                 throw new InvalidOperationException("Rejected audio edit lost the reconciled rollback baseline.");
         }
         Program.Log("PASS: confirmed library overrides survive both successful and failed reload retries.");
+
+        // Navigate back with the previous page's lost PATCH still awaiting readback.
+        var prior = vm.LibraryCards.Single();
+        writes = wire.LibraryWrites;
+        reads = wire.LibraryReads;
+        audio = wire.LibraryGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        readback = wire.LibraryReadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        prior.AudioLanguage = "fr";
+        await UntilAsync(() => wire.LibraryWrites == writes + 1);
+        wire.LibraryGate = null;
+        audio.SetException(new HttpRequestException("Lost audio response"));
+        await UntilAsync(() => wire.LibraryReads == reads + 1);
+        vm.LibraryCards.Clear();
+        var profiles = wire.ProfileGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var settingsLoad = vm.LoadCommand.ExecuteAsync(null);
+        await UntilAsync(() => wire.ProfileGate == null);
+        readback.SetResult(new(HttpStatusCode.OK) { Content = new StringContent(
+            """{"items":[{"library_id":"71","audio_language":"fr"}]}""") });
+        await UntilAsync(() => active.Count == 0);
+        wire.LibraryReadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.LibraryReadGate.SetResult(new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") });
+        profiles.SetResult(new(HttpStatusCode.OK) { Content = new StringContent("""{"items":[{"id":"fixture"}]}""") });
+        await settingsLoad;
+        wire.LibraryReadGate = null;
+        var restored = vm.LibraryCards.Single();
+        if (wire.LibraryReads != reads + 2 || restored.AudioLanguage != "fr" || !restored.HasCustomOverrides)
+            throw new InvalidOperationException("Reload lost the override confirmed during the profile request.");
+        wire.FailLibraryWrite = true;
+        restored.AudioLanguage = "es";
+        await UntilAsync(() => wire.LibraryWrites == writes + 2 && active.Count == 0);
+        if (restored.AudioLanguage != "fr" || !restored.HasCustomOverrides || wire.LibraryReads != reads + 2)
+            throw new InvalidOperationException("Rejected edit lost the rollback baseline confirmed during the profile request.");
     }
 
     private sealed class Wire : HttpMessageHandler
@@ -750,6 +782,7 @@ internal static class AccountParityNativeFixture
         internal string? Spoken;
         internal readonly List<string> SpokenWrites = [];
         internal readonly List<(HttpMethod Method, string Body)> DeviceAudio = [];
+        internal TaskCompletionSource<HttpResponseMessage>? ProfileGate;
         internal TaskCompletionSource<HttpResponseMessage>? LibraryGate;
         internal TaskCompletionSource<HttpResponseMessage>? LibraryReadGate;
         internal int LibraryReads;
@@ -768,6 +801,11 @@ internal static class AccountParityNativeFixture
                 if (request.RequestUri.Query.Contains("scope=profile_device") && request.RequestUri.Query.Contains("device_id=living-room"))
                     DeviceAudio.Add((request.Method, bodyText));
                 else if (request.Method == HttpMethod.Put) SpokenWrites.Add(bodyText);
+            }
+            if (path == "/api/v2/profiles" && ProfileGate is { } profiles)
+            {
+                ProfileGate = null;
+                return profiles.Task.WaitAsync(ct);
             }
             if (path == "/api/v2/library-playback-prefs")
             {
