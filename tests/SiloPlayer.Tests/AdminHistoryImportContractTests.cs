@@ -62,6 +62,103 @@ public sealed class AdminHistoryImportContractTests
         await api.CreateImportMappingAsync(owner, "3", "external", "Fixture External", "7", "p7");
         var body = J(kit.Http.Bodies.Single()); Assert.Equal("7", body.Text("silo_user_id")); Assert.Equal("p7", body.Text("silo_profile_id")); Assert.Equal("p1", kit.Auth.SelectedProfileId);
     }
+    private static object Destination(string id, string tag, string source = "3") => new
+    {
+        id, source_id = source, external_user_id = "member-" + id, silo_user_id = "7",
+        silo_username = "viewer", silo_profile_id = "p7", silo_profile_name = "Alex", etag = tag,
+    };
+
+    private static HttpResponseMessage MappingPage(params object[] items) =>
+        Reply(JsonSerializer.Serialize(new { items, page = new { has_more = false } }), null);
+
+    [Fact]
+    public async Task GuardedStartsUseTheRenderedSnapshotAndBindTheFullSetToTheSource()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var owner = authority.Capture();
+        var api = new AdminUserResourcesApi(kit.Client);
+        kit.Http.Respond = (request, _) =>
+        {
+            if (request.Method == HttpMethod.Get)
+                return Task.FromResult(MappingPage(Destination("9", "\"first\""), Destination("10", "\"second\"")));
+            if (request.RequestUri!.AbsolutePath.EndsWith("/bulk-run"))
+                return Task.FromResult(Reply("""{"accepted":0,"active":0,"failed":2,"outcomes":[{"mapping_id":"9","status":"failed"},{"mapping_id":"10","status":"failed"}]}"""));
+            var accepted = Reply("""{"id":"r9","terminal":false,"cancelable":true}""", status: HttpStatusCode.Accepted);
+            accepted.Headers.Location = new("/api/v2/admin/history-imports/runs/r9", UriKind.Relative);
+            return Task.FromResult(accepted);
+        };
+        var displayed = await api.LoadImportMappingsAsync(owner, "3", true);
+        await api.StartImportAsync(owner, "9", "jellyfin", 72, true, 100, displayedMapping: displayed[0]);
+        var single = J(kit.Http.Bodies.Last());
+        Assert.Equal(72, single.GetProperty("lookback_hours").GetInt32());
+        Assert.Equal("\"first\"", Assert.Single(single.Rows("mapping_etags")).GetString());
+        await api.BulkImportAsync(owner, "3", "jellyfin", null, true, 100, displayedMappings: displayed);
+        var bulk = J(kit.Http.Bodies.Last());
+        Assert.False(bulk.TryGetProperty("lookback_hours", out _));
+        Assert.Equal(["\"first\"", "\"second\""], bulk.Rows("mapping_etags").Select(row => row.GetString()));
+        await Assert.ThrowsAsync<ArgumentException>(() => api.BulkImportAsync(owner, "5", "jellyfin", null, true, 100, displayedMappings: displayed));
+        await Assert.ThrowsAsync<MonitorAuthorityRetiredException>(() => api.StartImportAsync(owner, "10", "jellyfin", null, true, 100, displayedMapping: displayed[0]));
+        using var otherAuthority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var other = otherAuthority.Capture();
+        await Assert.ThrowsAsync<MonitorAuthorityRetiredException>(() => api.UpdateImportMappingProfileAsync(other, displayed[0], "p8", "Sam"));
+        Assert.Equal(3, kit.Http.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("W/\"weak\"")]
+    [InlineData("*")]
+    [InlineData("")]
+    [InlineData("\"a\", \"b\"")]
+    public async Task AGuardedListCannotSilentlyDowngradeToAnUnconditionalStart(string tag)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var owner = authority.Capture();
+        var api = new AdminUserResourcesApi(kit.Client);
+        kit.Http.Respond = (_, _) => Task.FromResult(MappingPage(Destination("9", tag)));
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.LoadImportMappingsAsync(owner, "3", true));
+        kit.Http.Respond = (_, _) => Task.FromResult(MappingPage(Destination("9", "\"r1\""), Destination("10", "\"r1\"")));
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.LoadImportMappingsAsync(owner, "3", true));
+        Assert.Throws<ArgumentException>(() => AdminUserResourcesApi.RunBody("plex", null, false, 0, []));
+        Assert.Throws<ArgumentException>(() => AdminUserResourcesApi.RunBody("plex", null, false, 0,
+            Enumerable.Range(1, 201).Select(i => $"\"row-{i}\"").ToArray()));
+        Assert.Null(AdminUserResourcesApi.RunBody("plex", null, false, 0));
+    }
+
+    [Fact]
+    public async Task MissingListTagUsesTheDisplayedDetailAndEditChecksReceiptNamesAndIds()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var owner = authority.Capture();
+        var api = new AdminUserResourcesApi(kit.Client);
+        var wrongAccount = false;
+        kit.Http.Respond = (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/mappings"))
+                return Task.FromResult(MappingPage(new { id = "9", source_id = "3" }));
+            if (request.Method == HttpMethod.Get)
+                return Task.FromResult(Reply(JsonSerializer.Serialize(Destination("9", "\"r2\"")), "\"r2\""));
+            Assert.Equal("\"r2\"", request.Headers.IfMatch.Single().ToString());
+            return Task.FromResult(Reply(JsonSerializer.Serialize(new
+            {
+                id = "9", source_id = "3", external_user_id = "member-9", silo_user_id = wrongAccount ? "8" : "7",
+                silo_profile_id = "p8", silo_profile_name = "Sam",
+            }), "\"r3\""));
+        };
+        var editor = Assert.Single(await api.LoadImportMappingsAsync(owner, "3", true));
+        Assert.Equal("Alex", editor.Value.Text("silo_profile_name"));
+        var updated = await api.UpdateImportMappingProfileAsync(owner, editor, "p8", "Sam");
+        Assert.Equal("\"r3\"", updated.ETag);
+        var body = J(kit.Http.Bodies.Last());
+        Assert.Equal(2, body.EnumerateObject().Count());
+        Assert.Equal("p8", body.Text("silo_profile_id"));
+        Assert.Equal("Sam", body.Text("expected_profile_name"));
+        wrongAccount = true;
+        await Assert.ThrowsAsync<AdminResourceOutcomeUnknownException>(() => api.UpdateImportMappingProfileAsync(owner, editor, "p8", "Sam"));
+    }
+
     [Fact]
     public async Task BulkMixedOutcomesRetainAcceptedActiveAndFailedSeparately()
     {
