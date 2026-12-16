@@ -180,6 +180,8 @@ public partial class PlayerService : IDisposable
     private long _seekRestartGeneration;
     private readonly SemaphoreSlim _playRequestGate = new(1, 1);
     private CancellationTokenSource? _playRequestCts;
+    private long _soloConfirmationOrder;
+    private long _latestAcceptedSoloConfirmation;
     private CancellationTokenSource? _scopedViewerPlayCts;
     private object? _viewerPlayReservation;
     private string? _retiredPlayContentId;
@@ -814,9 +816,17 @@ public partial class PlayerService : IDisposable
             _mpv?.IsPositionCached(PlaybackTimeline.ToPlayerTime(source, _timelineOffsetSeconds)) == true;
     }
 
-    public bool IsRoomRangeBuffered(double from, double to) => _mpv?.IsRangeCached(
-        PlaybackTimeline.ToPlayerTime(ToSessionPosition(from), _timelineOffsetSeconds),
-        PlaybackTimeline.ToPlayerTime(ToSessionPosition(to), _timelineOffsetSeconds)) == true;
+    public bool IsRoomRangeBuffered(double from, double to)
+    {
+        var plan = _activeTransportPlan;
+        var sourceFrom = ToSessionPosition(from);
+        var sourceTo = ToSessionPosition(to);
+        return CanUseLoadedTransport(plan) &&
+            (plan?.HasPlannedCopyWindow != true ||
+                (plan.ContainsPlannedCopyPosition(sourceFrom) && plan.ContainsPlannedCopyPosition(sourceTo))) &&
+            _mpv?.IsRangeCached(PlaybackTimeline.ToPlayerTime(sourceFrom, _timelineOffsetSeconds),
+                PlaybackTimeline.ToPlayerTime(sourceTo, _timelineOffsetSeconds)) == true;
+    }
 
     public void SeekRoomTarget(double target)
     {
@@ -2755,6 +2765,18 @@ public partial class PlayerService : IDisposable
             throw new InvalidOperationException("Playback was interrupted by another action. Wait for the player to finish closing or open the current Watch Party, then try again.");
     }
 
+    // History reads can finish out of order. A refused click must not retire an open prompt.
+    private bool TryAcceptSoloConfirmation(long order)
+    {
+        long accepted;
+        do
+        {
+            accepted = Volatile.Read(ref _latestAcceptedSoloConfirmation);
+            if (order <= accepted) return false;
+        } while (Interlocked.CompareExchange(ref _latestAcceptedSoloConfirmation, order, accepted) != accepted);
+        return true;
+    }
+
     private async Task PlayWithOwnerAsync(
         string contentId,
         bool fromStart = false,
@@ -2782,10 +2804,11 @@ public partial class PlayerService : IDisposable
             (authority == null || ReferenceEquals(authority, _localAuthority)) &&
             App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
         {
+            var order = Interlocked.Increment(ref _soloConfirmationOrder);
             var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
             if (!await coordinator.ConfirmSoloPlaybackAsync(cancellationToken) ||
                 closeGeneration != Volatile.Read(ref _closeGeneration) || cancellationToken.IsCancellationRequested ||
-                !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt)) return;
+                !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt) || !TryAcceptSoloConfirmation(order)) return;
         }
         // Every start passes here: an announced automatic advance or continuation
         // keeps the still-watching count, and anything else is the viewer's choice.
@@ -3136,6 +3159,7 @@ public partial class PlayerService : IDisposable
         {
             lock (_bufferingGate) FlushBufferingSummaryCore();
             var retiringManager = _playbackManager;
+            var unpublishedRoomPreparation = retiringManager.RoomPreparationPending;
             var retiringIdentity = ProgressIdentityFor(retiringManager);
             var finalPosition = CurrentMediaPosition;
             var retiringContentId = ContentId;
@@ -3149,7 +3173,7 @@ public partial class PlayerService : IDisposable
             // Switching straight to another item (next/previous episode, a new
             // title) retires this session without CloseCoreAsync; publish the
             // same invalidation so its prefetched detail/watch data is dropped.
-            if (!HasRemoteAuthority && !retiringManager.RoomPreparationPending && !string.IsNullOrEmpty(retiringContentId) && finalPosition > 0)
+            if (!HasRemoteAuthority && !unpublishedRoomPreparation && !string.IsNullOrEmpty(retiringContentId) && finalPosition > 0)
             {
                 // Only a replay of this same item waits for this stop; the
                 // next item's preparation proceeds immediately.

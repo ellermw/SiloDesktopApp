@@ -254,6 +254,8 @@ internal static partial class ActualTransportReloadNativeFixture
             "copy-backoff" or "copy-backoff-handoff" or "copy-ambiguous-backoff")
         {
             await Until(() => service.IsRoomTargetBuffered(64), "The room target was not cached before the refusal.");
+            if (scenario is "copy-ambiguous" or "copy-ambiguous-rate")
+                await Until(() => service.IsRoomRangeBuffered(61, 64), "The room range was not cached before the replan.");
             wire.ReleaseFirst.TrySetResult();
             service.SeekTo(42);
             await wire.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
@@ -312,6 +314,7 @@ internal static partial class ActualTransportReloadNativeFixture
             {
                 Require(!service.IsRoomTargetBuffered(64) && !service.CanSeekRoomTargetLocally(80),
                     "HTTP refusals revived a copy after a lost replan response.");
+                Require(!service.IsRoomRangeBuffered(61, 64), "An invalidated copy still reported the room range as buffered.");
                 return;
             }
             Require(service.IsRoomTargetBuffered(64) && service.CanSeekRoomTargetLocally(80),

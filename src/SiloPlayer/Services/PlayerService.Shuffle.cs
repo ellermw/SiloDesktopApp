@@ -1,4 +1,5 @@
 using System.Globalization;
+using Microsoft.Extensions.DependencyInjection;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Models.Playback;
@@ -29,12 +30,22 @@ public partial class PlayerService
     private Task ContinueVideoPartAsync(string contentId, int fileId)
     {
         _stillWatching.ExpectAutomaticStart(contentId);
-        return PlayAsync(contentId, fromStart: true, fileId: fileId, libraryId: ActiveLibraryId, shuffleId: ActiveShuffleId, authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token);
+        return PlayWithOwnerAsync(contentId, fromStart: true, fileId: fileId, libraryId: ActiveLibraryId, shuffleId: ActiveShuffleId,
+            authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token, automaticContinuation: true);
     }
 
     public async Task StartShuffleAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
     {
-        if (IsWatchTogetherPlayback || _closing) return;
+        if (IsWatchTogetherPlayback || _closing || ct.IsCancellationRequested) return;
+        if (App.MainWindowInstance != null && App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
+        {
+            var order = Interlocked.Increment(ref _soloConfirmationOrder);
+            var closeGeneration = Volatile.Read(ref _closeGeneration);
+            var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
+            if (!await coordinator.ConfirmSoloPlaybackAsync(ct) || ct.IsCancellationRequested || _closing ||
+                closeGeneration != Volatile.Read(ref _closeGeneration) ||
+                !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt) || !TryAcceptSoloConfirmation(order)) return;
+        }
         if (HasRemoteAuthority) await CloseAsync();
         ct.ThrowIfCancellationRequested();
         var owner = _localAuthority;
