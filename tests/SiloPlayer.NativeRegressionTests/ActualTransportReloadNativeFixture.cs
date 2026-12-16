@@ -174,7 +174,7 @@ internal static partial class ActualTransportReloadNativeFixture
         using var media = new HeldMedia(); using var wire = new Wire(media.Origin, scenario); using var http = new HttpClient(wire);
         var api = new SiloApiClient(http); api.SetBaseUrl("https://reload.fixture.invalid"); api.SetProfile("synthetic");
         using var auth = new AuthService(api, new AuthApi(api)); var playback = new PlaybackApi(api); var catalog = new CatalogApi(api);
-        if (scenario is "copy-backoff" or "copy-ambiguous-backoff")
+        if (scenario is "copy-backoff" or "copy-backoff-handoff" or "copy-ambiguous-backoff")
             typeof(PlaybackApi).GetProperty("DependencyRetryClock", Private)!.SetValue(playback, new HeldRetryClock(wire.BackoffStarted));
         using var service = new PlayerService(playback, catalog, auth, api,
             new SettingsService(Path.Combine(Program.ResultDirectory, scenario, "settings")), new SettingsApi(api));
@@ -478,14 +478,14 @@ internal static partial class ActualTransportReloadNativeFixture
             {
                 if (attempt == 1 && scenario is ("copy-ambiguous" or "copy-ambiguous-rate" or "copy-ambiguous-backoff"))
                     throw new HttpRequestException("Lost replan response.");
-                if (attempt > 0 && scenario is ("copy-rate" or "copy-ambiguous-rate"))
+                if (attempt > 0 && scenario is ("copy-rate" or "copy-rate-handoff" or "copy-ambiguous-rate"))
                     return new(HttpStatusCode.TooManyRequests)
                     {
                         Headers = { RetryAfter = new(TimeSpan.FromSeconds(1)) },
                         Content = new StringContent("""{"type":"https://siloserver.org/docs/api/v2/problems/rate_limited","title":"Rate limited","status":429,"detail":"Too many requests; retry after the Retry-After delay.","instance":"urn:silo:request:fixture"}""",
                             Encoding.UTF8, "application/problem+json"),
                     };
-                if (attempt > 0 && position == 42 && scenario is ("copy-dependency" or "copy-ambiguous" or "copy-backoff" or "copy-ambiguous-backoff"))
+                if (attempt > 0 && position == 42 && scenario is ("copy-dependency" or "copy-ambiguous" or "copy-backoff" or "copy-backoff-handoff" or "copy-ambiguous-backoff"))
                 {
                     return new(HttpStatusCode.ServiceUnavailable)
                     {

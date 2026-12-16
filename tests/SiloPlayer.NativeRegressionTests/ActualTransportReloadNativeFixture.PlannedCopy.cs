@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Player;
@@ -13,7 +14,8 @@ internal static partial class ActualTransportReloadNativeFixture
     internal static async Task PlannedCopiesAsync(Window owner)
     {
         foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused",
-            "copy-dependency", "copy-ambiguous", "copy-rate", "copy-ambiguous-rate", "copy-backoff", "copy-ambiguous-backoff", "copy-video" })
+            "copy-dependency", "copy-ambiguous", "copy-rate", "copy-rate-handoff", "copy-ambiguous-rate",
+            "copy-backoff", "copy-backoff-handoff", "copy-ambiguous-backoff", "copy-video" })
         {
             await CheckAsync(owner, scenario);
             Program.Log("PASS: native seeks on " + scenario);
@@ -163,16 +165,70 @@ internal static partial class ActualTransportReloadNativeFixture
             Require(wire.Positions.IsEmpty && mpv.IsPaused, "Video restoration replanned or lost pause intent.");
             return;
         }
+        if (scenario == "copy-rate-handoff")
+        {
+            // Supersede synchronously as the classified exception crosses an await,
+            // before the restart owner can handle it and release the gate.
+            var queued = 0;
+            void OnRefusal(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs args)
+            {
+                if (args.Exception is ApiException { StatusCode: 429, ReplanPreservedTransport: true } &&
+                    Interlocked.Exchange(ref queued, 1) == 0)
+                    service.SeekTo(80);
+            }
+            AppDomain.CurrentDomain.FirstChanceException += OnRefusal;
+            try
+            {
+                wire.ReleaseFirst.TrySetResult();
+                service.SeekTo(42);
+                await Until(() => Volatile.Read(ref queued) == 1 && Get(service, "_seekRestartCts") == null &&
+                    !service.IsLoading && Math.Abs(mpv.Position - 20) < .6, "The successor missed the classified 429 handoff.");
+            }
+            finally { AppDomain.CurrentDomain.FirstChanceException -= OnRefusal; }
+            Require(wire.Positions.SequenceEqual([42d]) && mpv.IsPaused && service.CanSeekRoomTargetLocally(80),
+                "A successor queued during a confirmed 429 replanned or lost the copy.");
+            return;
+        }
         if (scenario is "copy-refused" or "copy-dependency" or "copy-ambiguous" or "copy-rate" or "copy-ambiguous-rate" or
-            "copy-backoff" or "copy-ambiguous-backoff")
+            "copy-backoff" or "copy-backoff-handoff" or "copy-ambiguous-backoff")
         {
             await Until(() => service.IsRoomTargetBuffered(64), "The room target was not cached before the refusal.");
             wire.ReleaseFirst.TrySetResult();
             service.SeekTo(42);
             await wire.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
-            if (scenario is "copy-backoff" or "copy-ambiguous-backoff")
+            if (scenario is "copy-backoff" or "copy-backoff-handoff" or "copy-ambiguous-backoff")
             {
                 await wire.BackoffStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                if (scenario == "copy-backoff-handoff")
+                {
+                    // Wait ahead of B so C arrives after A restores the copy but before B can run.
+                    var gate = (SemaphoreSlim)Get(service, "_transportRestartGate")!;
+                    var handoff = gate.WaitAsync(TimeSpan.FromSeconds(6));
+                    service.SeekTo(80);
+                    Require(await handoff, "The canceled seek never released the restart gate.");
+                    try
+                    {
+                        Require(Get(service, "_invalidatedCopyPlan") == null && Get(service, "_seekRestartCts") != null,
+                            "The intermediate seek did not own a restored copy.");
+                        service.SeekTo(85);
+                    }
+                    finally { gate.Release(); }
+                    await Until(() => Get(service, "_seekRestartCts") == null && !service.IsLoading && Math.Abs(mpv.Position - 25) < .6,
+                        "The third seek missed the restored copy window.");
+                    Require(wire.Positions.SequenceEqual([42d]) && mpv.IsPaused && service.CanSeekRoomTargetLocally(85),
+                        "The third seek replanned or lost pause intent during handoff.");
+                    return;
+                }
+                if (scenario == "copy-backoff")
+                {
+                    var captions = Path.Combine(Program.ResultDirectory, "copy-backoff.srt");
+                    await File.WriteAllTextAsync(captions, "1\n00:00:00,000 --> 00:00:50,000\nCaption\n\n");
+                    Command(mpv, "sub-add", captions, "select");
+                    await Until(() => mpv.GetPropertyDouble("sid") > 0, "Could not select the outgoing captions.");
+                    await service.SetSubtitleTrackAndPersistAsync(0, null);
+                    Require(mpv.GetPropertyDouble("sid") > 0 && Get(service, "_pendingSubtitlePreferenceIndex") is -1 &&
+                        Get(service, "_pendingSubtitlePreferenceOwner") != null, "Off was not deferred during backoff.");
+                }
                 service.SeekTo(80);
                 await Until(() => Get(service, "_seekRestartCts") == null && !service.IsLoading, "Superseding seek did not retire.");
                 if (scenario == "copy-ambiguous-backoff")
@@ -182,6 +238,8 @@ internal static partial class ActualTransportReloadNativeFixture
                     return;
                 }
                 await Until(() => Math.Abs(mpv.Position - 20) < .6, "The superseding seek missed its local target.");
+                await Until(() => mpv.GetPropertyDouble("sid") <= 0 && Get(service, "_pendingSubtitlePreferenceIndex") == null &&
+                    Get(service, "_pendingSubtitlePreferenceOwner") == null, "Local fallback stranded the deferred Off selection.");
                 Require(wire.Positions.SequenceEqual([42d]) && mpv.IsPaused && service.CanSeekRoomTargetLocally(80),
                     "Canceling safe backoff lost the copy window or pause intent.");
                 return;

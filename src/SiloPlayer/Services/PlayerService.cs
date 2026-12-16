@@ -978,7 +978,8 @@ public partial class PlayerService : IDisposable
     {
         var playbackToken = _playbackCts?.Token ?? CancellationToken.None;
         var cts = CancellationTokenSource.CreateLinkedTokenSource(playbackToken);
-        var pendingCopy = _invalidatedCopyPlan;
+        // The prior owner may already have restored this copy while a successor waits for the gate.
+        var pendingCopy = _activeTransportPlan;
         var previous = Interlocked.Exchange(ref _seekRestartCts, cts);
         previous?.Cancel();
         previous?.Dispose();
@@ -1031,6 +1032,7 @@ public partial class PlayerService : IDisposable
                 IsLoading = false;
                 if (loadingOwner != null) App.MainWindowInstance?.HideLoadingOverlay(loadingOwner);
                 SeekLoadedTransport(mpv, mediaPosition, PlaybackTimeline.ToPlayerTime(source, _timelineOffsetSeconds), fast, forceResume);
+                reconcileSubtitles = true;
                 return;
             }
             var wasPaused = CaptureUserPausedState();
@@ -1067,12 +1069,12 @@ public partial class PlayerService : IDisposable
             {
                 // A queued successor owns the same playback but cannot deliver until
                 // this gate is released. Teardown or a different session cannot inherit it.
+                var currentGeneration = !ct.IsCancellationRequested && generation == Volatile.Read(ref _seekRestartGeneration);
                 var owner = Volatile.Read(ref _seekRestartCts);
-                var currentSeek = ReferenceEquals(owner, ownerCts) && !ct.IsCancellationRequested &&
-                    generation == Volatile.Read(ref _seekRestartGeneration);
-                var supersededInBackoff = refusal is OperationCanceledException && !ReferenceEquals(owner, ownerCts) &&
-                    owner is { IsCancellationRequested: false };
-                if ((currentSeek || supersededInBackoff) && ReferenceEquals(loadingOwner, _playbackCts) &&
+                var canRestore = ReferenceEquals(owner, ownerCts)
+                    ? currentGeneration
+                    : owner is { IsCancellationRequested: false } && refusal is ApiException or OperationCanceledException;
+                if (canRestore && ReferenceEquals(loadingOwner, _playbackCts) &&
                     ReferenceEquals(manager, _playbackManager) && ReferenceEquals(session, manager.CurrentSession) &&
                     !manager.CurrentSessionMissing && !manager.CurrentSessionEnded &&
                     ReferenceEquals(loadedPlan, _activeTransportPlan))
@@ -1168,13 +1170,15 @@ public partial class PlayerService : IDisposable
             if (gateEntered)
                 _transportRestartGate.Release();
             if (ReferenceEquals(Interlocked.CompareExchange(ref _seekRestartCts, null, ownerCts), ownerCts))
+            {
                 ownerCts.Dispose();
+                // Neither a local fallback nor a failed restart will fire FILE_LOADED.
+                // Burn-in reconciliation can re-enter the gate and drain the seek owner.
+                if (reconcileSubtitles && !ct.IsCancellationRequested &&
+                    generation == Volatile.Read(ref _seekRestartGeneration) && manager != null)
+                    await ReconcileDeferredSubtitleSelectionAsync(manager, survivingSession);
+            }
         }
-        // Burn-in reconciliation can re-enter the restart gate and drain the
-        // seek owner. Release both before consuming a choice with no load.
-        if (reconcileSubtitles && !ct.IsCancellationRequested &&
-            generation == Volatile.Read(ref _seekRestartGeneration) && manager != null)
-            await ReconcileDeferredSubtitleSelectionAsync(manager, survivingSession);
     }
 
     private async Task ReportSeekProgressAsync(double mediaPosition, bool paused)
