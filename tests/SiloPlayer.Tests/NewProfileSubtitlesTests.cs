@@ -53,6 +53,25 @@ public sealed class NewProfileSubtitlesTests
     }
 
     [Fact]
+    public void ChangingForcedPreservesLegacyLanguageAndOtherDefaultsUntilLanguageIsCorrected()
+    {
+        const string saved = """{"playback.subtitle_language":"German","playback.subtitle_mode":"off","playback.subtitle_appearance":{"fontSize":"small"}}""";
+        var draft = NewProfileSubtitles.Read(saved).WithForced(false);
+        var edited = NewProfileSubtitles.Read(draft);
+        Assert.Equal("German", edited.Language);
+        Assert.Equal("off", edited.Mode);
+        Assert.Equal("small", edited.Style("fontSize"));
+        Assert.False(edited.Forced);
+        Assert.Contains(Key, AdminPlaybackSettingsRules.Validate(new Dictionary<string, string> { [Key] = draft }, [Key]).Keys);
+
+        var corrected = edited.WithLanguage("de");
+        Assert.True(NewProfileSubtitles.IsValid(corrected));
+        var result = NewProfileSubtitles.Read(corrected);
+        Assert.Equal(("de", "off", "small", false), (result.Language, result.Mode, result.Style("fontSize"), result.Forced));
+        Assert.True(NewProfileSubtitles.IsValid(edited.WithLanguage(null)));
+    }
+
+    [Fact]
     public void FutureKeysAndEnumValuesSurviveAnEditOnAnOlderClient()
     {
         var value = NewProfileSubtitles.Read("""
@@ -82,10 +101,20 @@ public sealed class NewProfileSubtitlesTests
     [InlineData("fil-PH", true)]
     [InlineData("es-419", true)]
     [InlineData("en-US-u-ca-gregory-x-test", true)]
+    [InlineData("en-u-attr-kn", true)]
+    [InlineData("en-t-de-Latn-DE", true)]
+    [InlineData("en-t-a0-abc", true)]
+    [InlineData("en-t-zh-Hant-m0-ungegn-u-ca-gregory", true)]
     [InlineData("German", false)]
     [InlineData("Deutsch", false)]
     [InlineData("English", false)]
     [InlineData("en-u", false)]
+    [InlineData("en-u-12", false)]
+    [InlineData("en-U-ca-gregory-a0", false)]
+    [InlineData("en-t-a0", false)]
+    [InlineData("en-T-fr-a0-x-test", false)]
+    [InlineData("en-t-a0-abc-b1", false)]
+    [InlineData("en-t-12-abc", false)]
     [InlineData("en-x", false)]
     [InlineData("en-US-GB", false)]
     [InlineData("en-a-test-A-test", false)]

@@ -23,7 +23,17 @@ public sealed class NewProfileSubtitles
     public string? Style(string property) => _values[StyleKey]?[property]?.GetValue<string>();
 
     public static NewProfileSubtitles Read(string raw) => new(Parse(raw) ?? new JsonObject());
-    public static bool IsValid(string raw) => Parse(raw) != null;
+    public static bool IsValid(string raw) => ValidationError(raw) == null;
+
+    // Read and rebase legacy language strings intact, but require a valid tag or explicit None on save.
+    internal static string? ValidationError(string raw)
+    {
+        var values = Parse(raw);
+        if (values == null) return "Review the subtitle defaults or reset them.";
+        if (values[LanguageKey] is { } language && !MediaLanguageCatalog.IsLanguageTag(language.GetValue<string>()))
+            return "Choose a valid subtitle language or clear the language before saving.";
+        return null;
+    }
 
     // The JSON is an object encoded as one string in the revision-checked settings write.
     // Preserve omitted fields and sparse appearance properties on each edit.
@@ -108,7 +118,7 @@ public sealed class NewProfileSubtitles
 
     private static bool ValidField(string key, JsonElement value) => key switch
     {
-        LanguageKey => value.ValueKind == JsonValueKind.Null || value.GetString() is { } tag && MediaLanguageCatalog.IsLanguageTag(tag),
+        LanguageKey => value.ValueKind == JsonValueKind.Null || value.GetString() is not null,
         ModeKey => value.GetString() is { Length: > 0 },
         ForcedKey => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
         StyleKey => ValidObject(value, ValidStyle) && value.EnumerateObject().Any(),

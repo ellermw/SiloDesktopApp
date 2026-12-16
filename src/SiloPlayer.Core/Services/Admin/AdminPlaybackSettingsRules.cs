@@ -114,8 +114,8 @@ public static class AdminPlaybackSettingsRules
             if (RoutingKeys.Contains(key)) { if (!(key.EndsWith("_egress") ? EgressOptions : ExecutionOptions).Contains(value)) errors[key] = "Choose a routing policy."; continue; }
             var field = Fields.FirstOrDefault(field => field.Key == key);
             if (field == null) { errors[key] = "This setting is not owned by this page."; continue; }
-            if (key == NewProfileSubtitles.Key && !NewProfileSubtitles.IsValid(value))
-                errors[key] = "Review the subtitle defaults or reset them.";
+            if (key == NewProfileSubtitles.Key && NewProfileSubtitles.ValidationError(value) is { } error)
+                errors[key] = error;
             if (field.Kind == "toggle" && value is not ("true" or "false")) errors[key] = "Choose on or off.";
             if (field.Options != null && !field.Options.Contains(value)) errors[key] = "Choose one of the supported values.";
             if (field.Kind == "number" && (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) || number < field.Min || number > field.Max)) errors[key] = $"Enter a whole number from {field.Min} to {field.Max}.";
