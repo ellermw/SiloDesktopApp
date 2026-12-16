@@ -23,6 +23,7 @@ internal sealed partial class AdminPlaybackSettingsPanel
     private Button? _subtitleReset;
     private AdminSettingsRow? _subtitleLanguage;
     private TextBlock? _subtitleError;
+    private Action<AdminPlaybackSettingsState, bool>? _subtitleReview;
     private string? _renderedSubtitles;
 
     private static string SubtitleText(string key) => AppStrings.Get("web.settings.subtitleAppearance." + key);
@@ -48,6 +49,8 @@ internal sealed partial class AdminPlaybackSettingsPanel
         }
         group.State(state.DirtyKeys.Contains(Defaults.Key), P("newProfileSubtitles.description"));
         var locked = raw.Length == 0 || state.Loading || state.Saving || _confirming || state.ManagedByEnv.Contains(Defaults.Key);
+        _subtitleReview!(state, locked);
+        locked |= state.SubtitleConflict;
         var data = Defaults.Read(raw);
         var appearance = data.Appearance;
         foreach (var (input, property) in _subtitleInputs)
@@ -87,6 +90,23 @@ internal sealed partial class AdminPlaybackSettingsPanel
         _subtitleReset = U.Action(AppStrings.Get("web.settings.resetButton.label"), SubtitleId + "reset");
         _subtitleReset.Click += (_, _) => EditSubtitles(_ => "{}");
         group.SetAction(_subtitleReset);
+        var review = new StackPanel { Spacing = 6 };
+        var message = U.Text("", 13);
+        var useServer = U.Action("Use server version", SubtitleId + "useServer");
+        var keepDraft = U.Action("Keep my draft", SubtitleId + "keepDraft");
+        useServer.Click += (_, _) => _controller.ResolveSubtitleConflict(keepDraft: false);
+        keepDraft.Click += (_, _) => _controller.ResolveSubtitleConflict(keepDraft: true);
+        review.Children.Add(U.Alert(message));
+        review.Children.Add(new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 6, Children = { useServer, keepDraft } });
+        group.Add(review);
+        _subtitleReview = (state, locked) =>
+        {
+            review.Visibility = state.SubtitleConflict ? Visibility.Visible : Visibility.Collapsed;
+            useServer.IsEnabled = keepDraft.IsEnabled = !locked;
+            U.UpdateLiveText(message, state.SubtitleConflict
+                ? $"Subtitle defaults changed on the server. Choose which version to keep before saving.\nServer: {state.PersistedValues[Defaults.Key]}\nDraft: {state.Values[Defaults.Key]}"
+                : "");
+        };
         _subtitleLanguage = SubtitleSelect("language", SubtitleText("subtitles.languageLabel"),
             SubtitleText("subtitles.languageDescription"),
             [("", AppStrings.Get("settingsManifest.playback.subtitle_language.unsetLabel")),
@@ -110,6 +130,12 @@ internal sealed partial class AdminPlaybackSettingsPanel
         ConfigureAdvanced(SubtitleGroup, disclosure);
         group.Add(disclosure);
         style.Children.Add(SubtitleSample());
+        var fallback = U.Text("The preview uses defaults for appearance options this app doesn’t support.", 12, true);
+        style.Children.Add(fallback);
+        _subtitleBindings.Add((data, a) => fallback.Visibility =
+            data.Style("fontFamily") is { } font && font != a.FontFamily || data.Style("fontSize") is { } size && size != a.FontSize ||
+            data.Style("position") is { } position && position != a.Position || data.Style("backgroundStyle") is { } background && background != a.BackgroundStyle
+                ? Visibility.Visible : Visibility.Collapsed);
         style.Children.Add(StyleSelect("fontSize", "text.fontSize", a => a.FontSize,
             [("small", "small"), ("medium", "medium"), ("large", "large"), ("xlarge", "xLarge"), ("xxlarge", "xxLarge")]));
         style.Children.Add(StyleSelect("fontFamily", "text.fontFamily", a => a.FontFamily,
@@ -133,7 +159,7 @@ internal sealed partial class AdminPlaybackSettingsPanel
     private AdminSettingsRow StyleSelect(string property, string label, Func<SubtitleAppearance, string> get,
         (string Value, string Key)[] options) => SubtitleSelect(property, SubtitleText(label), "",
             options.Select(pair => (pair.Value, SubtitleOption(property + "." + pair.Key))),
-            (_, appearance) => get(appearance), (data, value) => data.WithAppearance(property, value));
+            (data, appearance) => data.Style(property) ?? get(appearance), (data, value) => data.WithAppearance(property, value));
 
     private AdminSettingsRow SubtitleSelect(string name, string label, string description,
         IEnumerable<(string Value, string Label)> choices, Func<Defaults, SubtitleAppearance, string> get,
@@ -149,7 +175,18 @@ internal sealed partial class AdminPlaybackSettingsPanel
             combo.TextSubmitted += (_, args) =>
             {
                 args.Handled = true;
-                var tag = args.Text.Trim();
+                var text = args.Text.Trim();
+                var tag = text.Replace('_', '-');
+                var match = text.Length == 0 ? null : combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item =>
+                    string.Equals(item.Content as string, text, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(item.Tag as string, tag, StringComparison.OrdinalIgnoreCase));
+                if (match != null)
+                {
+                    combo.SelectedItem = match;
+                    combo.Text = match.Content?.ToString() ?? "";
+                    U.UpdateLiveText(_subtitleError!, "");
+                    return;
+                }
                 if (MediaLanguageCatalog.IsLanguageTag(tag))
                 {
                     EditSubtitles(data => change(data, tag));
@@ -172,7 +209,7 @@ internal sealed partial class AdminPlaybackSettingsPanel
             var selected = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, current));
             if (selected == null)
             {
-                // Keep an existing regional language tag that is absent from the standard choices.
+                // Show the actual stored value even when this app has no built-in option for it.
                 var caption = current;
                 if (name == "language")
                 {

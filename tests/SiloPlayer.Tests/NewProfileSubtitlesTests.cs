@@ -39,6 +39,8 @@ public sealed class NewProfileSubtitlesTests
         var value = NewProfileSubtitles.Read("""
             {"playback.subtitle_language":"fr-CA","playback.subtitle_appearance":{"fontFamily":"Hiragino Sans","textOpacity":1,"backgroundOpacity":0}}
             """);
+        Assert.Equal("Hiragino Sans", value.Style("fontFamily"));
+        Assert.Equal("sans-serif", NewProfileSubtitles.Read(value.WithAppearance("fontFamily", "sans-serif")).Style("fontFamily"));
         var raw = NewProfileSubtitles.Read(value.WithLanguage("")).WithAppearance("textOutline", true);
         using var document = JsonDocument.Parse(raw);
         Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty(NewProfileSubtitles.LanguageKey).ValueKind);
@@ -67,6 +69,7 @@ public sealed class NewProfileSubtitlesTests
         var style = root.GetProperty(NewProfileSubtitles.StyleKey);
         Assert.Equal(42, style.GetProperty("future").GetInt32());
         Assert.Equal("center", style.GetProperty("position").GetString());
+        Assert.Equal("center", NewProfileSubtitles.Read(draft).Style("position"));
         Assert.Equal(65, style.GetProperty("textOpacity").GetInt32());
     }
 
@@ -74,11 +77,29 @@ public sealed class NewProfileSubtitlesTests
     [InlineData("ca", true)]
     [InlineData("es-MX", true)]
     [InlineData("zh-Hant", true)]
+    [InlineData("zh-Hant-TW", true)]
+    [InlineData("pt_BR", true)]
+    [InlineData("fil-PH", true)]
+    [InlineData("es-419", true)]
+    [InlineData("en-US-u-ca-gregory-x-test", true)]
+    [InlineData("German", false)]
+    [InlineData("Deutsch", false)]
+    [InlineData("English", false)]
+    [InlineData("en-u", false)]
+    [InlineData("en-x", false)]
+    [InlineData("en-US-GB", false)]
+    [InlineData("en-a-test-A-test", false)]
+    [InlineData("de-1901-1901", false)]
     [InlineData("es--MX", false)]
     [InlineData("invalid tag", false)]
     [InlineData("", false)]
-    public void CustomSubtitleLanguageMatchesTheViewerPicker(string tag, bool allowed) =>
+    public void CustomSubtitleLanguageMatchesTheViewerPicker(string tag, bool allowed)
+    {
         Assert.Equal(allowed, MediaLanguageCatalog.IsLanguageTag(tag));
+        var snapshot = JsonSerializer.Serialize(new Dictionary<string, string> { [NewProfileSubtitles.LanguageKey] = tag });
+        Assert.Equal(allowed, NewProfileSubtitles.IsValid(snapshot));
+        if (allowed) Assert.Equal(tag, NewProfileSubtitles.Read(snapshot).Language);
+    }
 
     [Theory]
     [InlineData("not JSON")]
@@ -102,6 +123,80 @@ public sealed class NewProfileSubtitlesTests
         Assert.Equal("auto", safe.Mode);
         Assert.Equal("""{"playback.subtitle_mode":"off"}""", safe.WithMode("off"));
         Assert.True(NewProfileSubtitles.IsValid("{}"));
+    }
+
+    [Fact]
+    public void RebaseDistinguishesExplicitNoneFromOmissionAndProtectsConcurrentEditsFromReset()
+    {
+        var none = NewProfileSubtitles.Read("{}").WithLanguage("");
+        var remote = NewProfileSubtitles.Read("{}").WithMode("off");
+        var (merged, conflict) = NewProfileSubtitles.Rebase("{}", none, remote);
+        Assert.False(conflict);
+        using var result = JsonDocument.Parse(merged);
+        Assert.Equal(JsonValueKind.Null, result.RootElement.GetProperty(NewProfileSubtitles.LanguageKey).ValueKind);
+        Assert.Equal("off", result.RootElement.GetProperty(NewProfileSubtitles.ModeKey).GetString());
+        Assert.True(NewProfileSubtitles.Rebase(remote, "{}", merged).Conflict);
+        Assert.Equal((merged, false), NewProfileSubtitles.Rebase("{}", none, merged));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConflictReloadPreservesOtherAdminsChangesAndRequiresReviewForOverlaps(bool overlap)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var api = new AdminServerSettingsApi(kit.Client);
+        using var store = new AdminServerSettingsStore(api, authority, AdminPlaybackSettingsRules.Keys, []);
+        using var controller = new AdminPlaybackSettingsController(api, store, authority, false);
+        var saved = """{"playback.subtitle_language":"fr","playback.subtitle_mode":"auto","playback.subtitle_appearance":{"position":"bottom","fontSize":"medium"}}""";
+        var writes = 0;
+        string? written = null;
+        kit.Http.Respond = async (request, ct) =>
+        {
+            if (request.Method == HttpMethod.Put)
+            {
+                if (++writes == 1) return AdminMonitorKit.Json("""{"type":"precondition_failed","status":412}""", System.Net.HttpStatusCode.PreconditionFailed);
+                Assert.Equal("\"settings-2\"", request.Headers.IfMatch.Single().ToString());
+                using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                written = doc.RootElement.GetProperty("values").GetProperty(Key).GetString();
+                var ack = AdminMonitorKit.Json(JsonSerializer.Serialize(new { values = new Dictionary<string, string?> { [Key] = written }, restart_required = false }));
+                ack.Headers.ETag = new("\"settings-3\"");
+                return ack;
+            }
+            var path = request.RequestUri!.AbsolutePath;
+            var response = AdminMonitorKit.Json(path.EndsWith("effective") ? JsonSerializer.Serialize(new Dictionary<string, string> { [Key] = saved })
+                : path.EndsWith("restart-keys") ? """{"keys":[],"prefixes":[]}""" : """{"configured":[],"managed_by_env":[]}""");
+            response.Headers.ETag = new(writes == 0 ? "\"settings-1\"" : "\"settings-2\"");
+            return response;
+        };
+
+        await controller.OpenAsync();
+        var draft = NewProfileSubtitles.Read(saved).WithMode("always");
+        controller.Set(Key, NewProfileSubtitles.Read(draft).WithAppearance("position", "top"));
+        saved = """{"playback.subtitle_language":"es","playback.subtitle_mode":"auto","future":42,"playback.subtitle_appearance":{"position":"bottom","fontSize":"large","other":true}}""";
+        if (overlap) saved = NewProfileSubtitles.Read(saved).WithAppearance("position", "lower-third");
+        await controller.SaveAsync();
+        Assert.True(controller.State.Conflict);
+        await controller.ReloadAsync(true);
+        Assert.Equal(overlap, controller.State.SubtitleConflict);
+        Assert.Equal(saved, controller.State.PersistedValues[Key]);
+        var merged = controller.State.Values[Key];
+        var data = NewProfileSubtitles.Read(merged);
+        Assert.Equal(("es", "always", "top", "large"), (data.Language, data.Mode, data.Style("position"), data.Style("fontSize")));
+        using var result = JsonDocument.Parse(merged);
+        Assert.Equal(42, result.RootElement.GetProperty("future").GetInt32());
+        Assert.True(result.RootElement.GetProperty(NewProfileSubtitles.StyleKey).GetProperty("other").GetBoolean());
+        if (overlap)
+        {
+            await controller.ReloadAsync(true);
+            await controller.SaveAsync();
+            Assert.Equal(1, writes);
+            controller.ResolveSubtitleConflict(keepDraft: true);
+        }
+        await controller.SaveAsync();
+        Assert.Equal(merged, written);
+        Assert.Empty(controller.State.DirtyKeys);
     }
 
     [Fact]

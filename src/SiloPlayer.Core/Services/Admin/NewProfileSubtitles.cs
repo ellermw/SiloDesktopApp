@@ -20,6 +20,7 @@ public sealed class NewProfileSubtitles
     public string Mode => _values[ModeKey]?.GetValue<string>() ?? "auto";
     public bool Forced => _values[ForcedKey]?.GetValue<bool>() ?? true;
     public SubtitleAppearance Appearance => SubtitleAppearance.Parse(_values[StyleKey]?.ToJsonString());
+    public string? Style(string property) => _values[StyleKey]?[property]?.GetValue<string>();
 
     public static NewProfileSubtitles Read(string raw) => new(Parse(raw) ?? new JsonObject());
     public static bool IsValid(string raw) => Parse(raw) != null;
@@ -42,6 +43,46 @@ public sealed class NewProfileSubtitles
         var style = _values[StyleKey]?.DeepClone().AsObject() ?? new JsonObject();
         style[property] = value;
         return Change(StyleKey, style);
+    }
+
+    // Replay only local changes on the fresh snapshot. A missing language and explicit null differ.
+    internal static (string Draft, bool Conflict) Rebase(string baseline, string draft, string latest)
+    {
+        if (baseline == latest || draft == latest) return (draft, false);
+        var original = Parse(baseline);
+        var local = Parse(draft);
+        var server = Parse(latest);
+        if (original == null || local == null || server == null) return (draft, true);
+        if (JsonNode.DeepEquals(local, server)) return (latest, false);
+        // Reset intentionally replaces the whole object. Never silently reset a newer snapshot.
+        if (local.Count == 0) return (draft, !JsonNode.DeepEquals(original, server));
+
+        var merged = server.DeepClone().AsObject();
+        var conflict = false;
+        Merge(original, local, merged, appearance: false);
+        return (JsonNode.DeepEquals(merged, server) ? latest : merged.ToJsonString(), conflict);
+
+        static bool Same(JsonObject a, JsonObject b, string key) =>
+            a.ContainsKey(key) == b.ContainsKey(key) && JsonNode.DeepEquals(a[key], b[key]);
+
+        void Merge(JsonObject before, JsonObject edited, JsonObject target, bool appearance)
+        {
+            foreach (var key in before.Select(p => p.Key).Union(edited.Select(p => p.Key)))
+            {
+                if (Same(before, edited, key) || Same(edited, target, key)) continue;
+                if (!appearance && key == StyleKey && edited[key] is JsonObject style)
+                {
+                    var next = target[key] as JsonObject ?? new JsonObject();
+                    Merge(before[key] as JsonObject ?? new JsonObject(), style, next, appearance: true);
+                    if (next.Count == 0) target.Remove(key);
+                    else if (next.Parent == null) target[key] = next;
+                    continue;
+                }
+                if (!Same(before, target, key)) conflict = true;
+                if (edited.TryGetPropertyValue(key, out var value)) target[key] = value?.DeepClone();
+                else target.Remove(key);
+            }
+        }
     }
 
     private static JsonObject? Parse(string raw)
@@ -67,8 +108,7 @@ public sealed class NewProfileSubtitles
 
     private static bool ValidField(string key, JsonElement value) => key switch
     {
-        LanguageKey => value.ValueKind == JsonValueKind.Null || value.GetString() is { Length: > 0 } tag &&
-            tag.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'),
+        LanguageKey => value.ValueKind == JsonValueKind.Null || value.GetString() is { } tag && MediaLanguageCatalog.IsLanguageTag(tag),
         ModeKey => value.GetString() is { Length: > 0 },
         ForcedKey => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
         StyleKey => ValidObject(value, ValidStyle) && value.EnumerateObject().Any(),

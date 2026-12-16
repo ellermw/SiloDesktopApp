@@ -58,8 +58,32 @@ public static class MediaLanguageCatalog
         new("vi", "Vietnamese"),
     ];
 
-    public static bool IsLanguageTag(string value) =>
-        System.Text.RegularExpressions.Regex.IsMatch(value, "^(?:[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*|[xXiI](?:-[A-Za-z0-9]{1,8})+)$");
+    // Like the web picker, accept off-list locales, not arbitrary words or partial extensions.
+    public static bool IsLanguageTag(string value)
+    {
+        var parts = value.Replace('_', '-').Split('-');
+        if (parts[0].Length is not (2 or 3) || !parts[0].All(char.IsAsciiLetter) ||
+            parts.Any(part => part.Length is 0 or > 8 || !part.All(char.IsAsciiLetterOrDigit))) return false;
+
+        var i = 1;
+        if (i < parts.Length && parts[i].Length == 4 && parts[i].All(char.IsAsciiLetter)) i++; // script
+        if (i < parts.Length && (parts[i].Length == 2 && parts[i].All(char.IsAsciiLetter) ||
+            parts[i].Length == 3 && parts[i].All(char.IsAsciiDigit))) i++; // region
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (i < parts.Length && (parts[i].Length >= 5 || parts[i].Length == 4 && char.IsAsciiDigit(parts[i][0])))
+            if (!seen.Add(parts[i++])) return false;
+
+        while (i < parts.Length)
+        {
+            var singleton = parts[i++];
+            if (singleton.Length != 1 || !seen.Add(singleton) || i == parts.Length) return false;
+            if (singleton is "x" or "X") return true; // remaining private-use subtags may be single characters
+            if (parts[i].Length < 2) return false;
+            while (i < parts.Length && parts[i].Length >= 2) i++;
+        }
+        return true;
+    }
 
     public static string Label(string? code)
     {

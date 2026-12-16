@@ -100,6 +100,22 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             style.GetProperty("position").GetString() == "top" && style.GetProperty("textOpacity").GetInt32() == 65,
             "the conditional settings write preserves sparse fields and explicit None");
 
+        server.Values[key] = """{"playback.subtitle_mode":"always","playback.show_forced_subtitles":false,"playback.subtitle_appearance":{"fontFamily":"Hiragino Sans","position":"center","fontSize":"huge"}}""";
+        await controller.ReloadAsync(false);
+        await Until(() => Pick("fontFamily").SelectedItem is ComboBoxItem { Tag: "Hiragino Sans" } &&
+            Pick("position").SelectedItem is ComboBoxItem { Tag: "center" } && Pick("fontSize").SelectedItem is ComboBoxItem { Tag: "huge" },
+            "unlisted appearance choices show stored values rather than preview fallbacks");
+        Choose("fontFamily", "sans-serif");
+        await Until(() => NewProfileSubtitles.Read(controller.State.Values[key]).Style("fontFamily") == "sans-serif",
+            "choosing the preview default explicitly replaces the stored font");
+        server.Values[key] = NewProfileSubtitles.Read(server.Values[key]).WithAppearance("fontFamily", "serif");
+        await controller.ReloadAsync(true);
+        await Until(() => Shown(Find<Button>(group, prefix + "useServer")) && !Find<Button>(outer, "PlaybackSave").IsEnabled,
+            "overlapping edits require a decision before saving");
+        Invoke(Find<Button>(group, prefix + "useServer"));
+        await Until(() => Pick("fontFamily").SelectedItem is ComboBoxItem { Tag: "serif" } && !controller.State.DirtyKeys.Contains(key),
+            "using the server version retires the conflicting subtitle draft");
+
         server.Values[key] = "malformed old value";
         await controller.ReloadAsync(false);
         await Until(() => Pick("mode").SelectedItem is ComboBoxItem { Tag: "auto" } && forced.IsOn && Shown(reset) && reset.IsEnabled,
