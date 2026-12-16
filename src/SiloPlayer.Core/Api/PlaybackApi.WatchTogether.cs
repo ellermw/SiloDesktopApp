@@ -25,12 +25,14 @@ public partial class PlaybackApi
         => RoomRequestAsync(HttpMethod.Patch, RoomPath(roomId) + "/policy",
             new Dictionary<string, object?> { ["guest_control_policy"] = guestControlPolicy }, null, ct);
 
-    public Task<WatchTogetherRoomResponse> SelectWatchTogetherRoomItemAsync(string roomId, string contentId, int? fileId = null, int? libraryId = null, CancellationToken ct = default)
+    public Task<WatchTogetherRoomResponse> SelectWatchTogetherRoomItemAsync(string roomId, string contentId, int? fileId = null, int? libraryId = null, CancellationToken ct = default,
+        ApiRequestContext? expectedContext = null)
     {
         var body = new Dictionary<string, object?> { ["content_id"] = contentId };
         if (fileId.HasValue) body["file_id"] = fileId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (libraryId.HasValue) body["library_id"] = libraryId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return RoomRequestAsync(HttpMethod.Put, RoomPath(roomId) + "/selection", body, null, ct);
+        return client.SendRequestWithoutRefreshAsync<WatchTogetherRoomResponse>(expectedContext ?? client.CaptureContext(),
+            HttpMethod.Put, RoomPath(roomId) + "/selection", body, ct);
     }
 
     public Task<WatchTogetherCapabilities> GetWatchTogetherCapabilitiesAsync(CancellationToken ct = default)
@@ -59,12 +61,14 @@ public partial class PlaybackApi
     }
 
     public async Task<WatchTogetherRoomResponse> UpdateWatchTogetherRoomPolicyAsync(ApiRequestContext context,
-        string roomId, string guestControlPolicy, CancellationToken ct = default)
+        string roomId, string guestControlPolicy, CancellationToken ct = default, bool? guestsCanSeek = null)
     {
         // The context-bound refreshing transport retries only while the same
         // authentication/profile generations still own the mutation.
+        var body = new Dictionary<string, object?> { ["guest_control_policy"] = guestControlPolicy };
+        if (guestsCanSeek.HasValue) body["guests_can_seek"] = guestsCanSeek.Value;
         var response = await client.SendRequestAsync<WatchTogetherRoomResponse>(context,
-            HttpMethod.Patch, RoomPath(roomId) + "/policy", new { guest_control_policy = guestControlPolicy }, ct).ConfigureAwait(false);
+            HttpMethod.Patch, RoomPath(roomId) + "/policy", body, ct).ConfigureAwait(false);
         EnsureAuthority(context);
         return response;
     }

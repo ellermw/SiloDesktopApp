@@ -103,6 +103,7 @@
                                     <TextBlock x:Name="StagedTitle" Text="Staged for the room" FontSize="24" LineHeight="32" LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                     <TextBlock x:Name="ReadySummary" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap"/>
                                     <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+                                        <Button x:Name="ResumeStagedButton" Content="Resume together" Click="ResumeStagedButton_Click" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}"/>
                                         <Button x:Name="StartStagedButton" Content="Start for everyone" Click="StartStagedButton_Click" Style="{StaticResource AccentButtonStyle}" Height="36" Padding="12,0" HorizontalAlignment="Left"/>
                                         <Button x:Name="ChangeStagedButton" Click="ChangeStagedButton_Click" Style="{StaticResource OutlineButtonStyle}" Height="36" MinHeight="0" Padding="16,0"><TextBlock Text="Change" loc:Localized.Text="web.watchTogether.common.change" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight"/></Button>
                                         <Button x:Name="LobbyReadyButton" Content="I'm ready" Click="LobbyReadyButton_Click" HorizontalAlignment="Left"/>
@@ -125,6 +126,12 @@
                             <StackPanel x:Name="GuestPausePanel" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"><Grid Width="32" Height="20"><ToggleSwitch x:Name="GuestPauseToggle" Width="44" MinWidth="44" Height="38" Margin="-6,-9,-6,-9" OnContent="" OffContent="" Toggled="GuestPauseToggle_Toggled" AutomationProperties.Name="Guests can pause" loc:Localized.Name="web.watchTogether.inviteBar.guestsCanPause"/></Grid><TextBlock x:Name="GuestPauseLabel" Text="Guests can pause" loc:Localized.Text="web.watchTogether.inviteBar.guestsCanPause" FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" VerticalAlignment="Center"/></StackPanel>
                         </Grid>
                     </Border>
+                </StackPanel>
+                <StackPanel x:Name="PartyOptionsPanel" Spacing="6" Visibility="Collapsed">
+                    <ToggleSwitch x:Name="PartyShareControls" Header="Shared playback controls" loc:Localized.Header="settingsManifest.watch_party.guest_control_policy.label" Toggled="PartyShareControls_Toggled"/>
+                    <TextBlock x:Name="PartyControlsSummary" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}"/>
+                    <Button x:Name="PartyHostOnlyButton" Content="Host only" loc:Localized.Content="settingsManifest.watch_party.guest_control_policy.option.host_only" Click="PartyHostOnlyButton_Click" Visibility="Collapsed"/>
+                    <ToggleSwitch x:Name="PartyAutoAdvance" Header="Automatically play the next episode" loc:Localized.Header="settingsManifest.playback.auto_play_next.label" Toggled="PartyAutoAdvance_Toggled"/>
                 </StackPanel>
                 <Border Background="{StaticResource ErrorTintBrush}" CornerRadius="8" Padding="14,10"
                         Visibility="{x:Bind ViewModel.ErrorMessage, Mode=OneWay, Converter={StaticResource NullToVis}}">
@@ -162,6 +169,16 @@
                         </StackPanel>
                     </Grid>
                 </Border>
+
+                <StackPanel x:Name="PartyCountdownPanel" Visibility="Collapsed" Spacing="8">
+                    <TextBlock x:Name="PartyCountdownStatus" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
+                    <ProgressBar x:Name="PartyCountdownReadiness" Minimum="0" Maximum="1" AutomationProperties.Name="Episode readiness"/>
+                    <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="8">
+                        <Button x:Name="PartyPlayNow" Content="Play now" loc:Localized.Content="upNext.playNow" Click="PartyPlayNow_Click" Style="{StaticResource AccentButtonStyle}"/>
+                        <Button x:Name="PartyCancelNext" Content="Cancel" loc:Localized.Content="common.cancel" Click="PartyCancelNext_Click"/>
+                        <Button x:Name="PartyChangeNext" Content="Change title" loc:Localized.Content="web.watchTogether.room.changeUpNext" Click="PartyChangeNext_Click"/>
+                    </controls:WrapPanel>
+                </StackPanel>
 
                 <!-- Candidate confirmation mirrors the WebUI spotlight before selection/suggestion. -->
                 <Border x:Name="CandidateSpotlight" Visibility="Collapsed"

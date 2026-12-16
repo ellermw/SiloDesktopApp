@@ -3022,7 +3022,31 @@ public sealed partial class ItemDetailPage : Page
             UpdateUI();
     }
 
-    private async Task SendDetailToRoomAsync(SiloPlayer.ViewModels.WatchTogetherRoomViewModel room)
+    private Episode? PartyRow(string id)
+    {
+        var episodes = ViewModel.Episodes.ToArray();
+        var index = EpisodeRange.IndexOfRow(episodes, id);
+        if (index >= 0) return episodes[index];
+        return _episodeRangeRow is { } row && EpisodeRange.IndexOfRow([row], id) >= 0 ? row : null;
+    }
+
+    private async Task<string?> PartySuggestionSubtitleAsync(MediaItemDetail selected, string contentId)
+    {
+        var row = PartyRow(contentId);
+        if (row == null && selected.SeriesId is { } seriesId && selected.SeasonNumber is { } number)
+        {
+            // Shared history may point outside the season mounted on this page.
+            var seasonRows = (await App.Services.GetRequiredService<CatalogApi>().GetEpisodesAsync(seriesId, number)).Episodes;
+            var index = EpisodeRange.IndexOfRow(seasonRows, contentId);
+            if (index >= 0) row = seasonRows[index];
+        }
+        var label = PartyEpisodeSubtitle(selected, row);
+        if (label == null && selected.SeasonNumber is { } season && selected.EpisodeNumber is { } episode)
+            label = EpisodeLabels.PartySubtitle(selected.EpisodeLabels, selected.AirDate, season, episode);
+        return label == null ? null : $"{selected.SeriesTitle} · {label}";
+    }
+
+    private async Task SendDetailToRoomAsync(SiloPlayer.ViewModels.WatchTogetherRoomViewModel room, bool? suggest = null)
     {
         if (ViewModel.Item == null || room.RoomId == null || room.RoomToken == null) return;
         var item = ViewModel.Item;
@@ -3032,14 +3056,34 @@ public sealed partial class ItemDetailPage : Page
         if (contentId == null || !client.IsCurrentContext(authority) || ViewModel.Item != item) return;
         try
         {
+            if (suggest.HasValue)
+            {
+                var coordinator = App.Services.GetRequiredService<WatchTogetherCoordinator>();
+                var library = ViewModel.LibraryId;
+                bool Current() => client.IsCurrentContext(authority) && ReferenceEquals(ViewModel.Item, item) &&
+                    ViewModel.LibraryId == library && IsCurrentDetail(item.ContentId);
+                if (item.Type == "series" && room.RoomId is { } id && room.RoomToken is { } proof)
+                {
+                    var picker = await App.Services.GetRequiredService<PlaybackApi>().GetWatchTogetherPickerAsync(id, proof);
+                    contentId = picker.SharedHistory?.FirstOrDefault(entry => entry.Item.SeriesId == item.ContentId)?.Item.ContentId ?? contentId;
+                }
+                var selected = contentId == item.ContentId ? item : await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(contentId, library);
+                if (!Current() || selected.Type is not ("movie" or "episode") ||
+                    item.Type == "series" && selected.SeriesId is { } series && series != item.ContentId) return;
+                var subtitle = suggest.Value && selected.Type == "episode"
+                    ? await PartySuggestionSubtitleAsync(selected, contentId) : null;
+                if (!Current()) return;
+                await coordinator.SendTitleToPartyAsync(room, contentId, selected.Type, selected.Title, subtitle,
+                    item.PosterUrl, library, item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null,
+                    suggest.Value, XamlRoot, Current);
+                return;
+            }
             var api = App.Services.GetRequiredService<PlaybackApi>();
             if (room.IsHost && !room.IsVoteMode && room.Room?.Phase == "lobby")
                 room.Room = (await api.StageWatchTogetherRoomItemAsync(room.RoomId, contentId, _selectedVersion?.FileId)).Room;
             else
             {
-                var episodes = ViewModel.Episodes.ToArray();
-                var index = EpisodeRange.IndexOfRow(episodes, contentId);
-                var episode = index >= 0 ? episodes[index] : _episodeRangeRow;
+                var episode = PartyRow(contentId);
                 var subtitle = PartyEpisodeSubtitle(item, episode);
                 await api.CreateWatchTogetherSuggestionAsync(room.RoomId, room.RoomToken, contentId,
                     item.Type == "movie" ? "movie" : "episode",
@@ -3177,9 +3221,17 @@ public sealed partial class ItemDetailPage : Page
             var pause = new ToggleSwitch { Header = "Guests can pause", IsOn = savedPolicy == "guest_play_pause" };
             SiloPlayer.Controls.MediaItemCardActions.Localize(pause, header: "web.watchTogether.startSheet.allowPause");
             pause.Toggled += (_, _) => { if (!reflectingPolicy) pauseChoice = pause.IsOn; };
+            var controls = MediaItemCardActions.Localize(new ComboBox { Header = "Playback controls", HorizontalAlignment = HorizontalAlignment.Stretch }, header: "watchParty.next.controls");
+            controls.Items.Add(MediaItemCardActions.Localize(new ComboBoxItem { Content = "Use profile setting" }, content: "web.settings.library.profileDefault"));
+            controls.Items.Add(MediaItemCardActions.Localize(new ComboBoxItem { Content = "Host only" }, content: "watchParty.next.hostOnly"));
+            controls.Items.Add(MediaItemCardActions.Localize(new ComboBoxItem { Content = "Shared playback controls" }, content: "watchParty.next.sharedControls"));
+            controls.SelectedIndex = 0;
             var policyNotice = new TextBlock { Text = savedPolicy == null ? "Saved guest controls could not be read. The room will use its saved policy unless you change this switch." : "", TextWrapping = TextWrapping.Wrap };
             var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Application.Current.Resources["ErrorBrush"], Visibility = Visibility.Collapsed };
-            panel.Children.Add(mode); panel.Children.Add(pause); panel.Children.Add(policyNotice); panel.Children.Add(error);
+            panel.Children.Add(mode);
+            panel.Children.Add(capabilities.PartyUpgrades ? controls : pause);
+            if (!capabilities.PartyUpgrades) panel.Children.Add(policyNotice);
+            panel.Children.Add(error);
             var dialog = SiloPlayer.Controls.MediaItemCardActions.Localize(new ContentDialog { XamlRoot = XamlRoot, Title = "Start a party with this", Content = panel, PrimaryButtonText = "Create room", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary }, title: "web.watchTogether.startSheet.title", primaryButton: "web.watchTogether.hub.create", closeButton: "common.cancel");
             SiloPlayer.Controls.MediaItemCardActions.BindText(dialog, "Controls", _ =>
             {
@@ -3191,7 +3243,7 @@ public sealed partial class ItemDetailPage : Page
             dialog.PrimaryButtonClick += async (_, args) =>
             {
                 args.Cancel = true; var deferral = args.GetDeferral(); dialog.IsPrimaryButtonEnabled = false;
-                pause.IsEnabled = false;
+                pause.IsEnabled = controls.IsEnabled = false;
                 mode.IsEnabled = targetChoice.IsEnabled = false;
                 try
                 {
@@ -3207,16 +3259,19 @@ public sealed partial class ItemDetailPage : Page
                         ? defaultTarget : pickedEpisode?.ContentId ?? defaultTarget;
                     var response = await api.CreateWatchTogetherRoomAsync(mode.SelectedIndex == 1 ? "vote" : "host_pick");
                     if (!client.IsCurrentContext(authority) || response.RoomAccessToken == null) return;
-                    var policy = pause.IsOn ? "guest_play_pause" : "host_only";
-                    if (pauseChoice.HasValue &&
-                        (response.Room.GuestControlPolicy != policy || savedPolicy != policy))
+                    var share = capabilities.PartyUpgrades && controls.SelectedIndex == 2;
+                    var policy = (capabilities.PartyUpgrades ? share : pause.IsOn) ? "guest_play_pause" : "host_only";
+                    var applyPolicy = capabilities.PartyUpgrades ? controls.SelectedIndex > 0
+                        : pauseChoice.HasValue && (response.Room.GuestControlPolicy != policy || savedPolicy != policy);
+                    if (applyPolicy)
                     {
                         try
                         {
-                            var updated = await api.UpdateWatchTogetherRoomPolicyAsync(authority, response.Room.RoomId, policy);
+                            var updated = await api.UpdateWatchTogetherRoomPolicyAsync(authority, response.Room.RoomId, policy,
+                                guestsCanSeek: capabilities.PartyUpgrades ? share : null);
                             if (!client.IsCurrentContext(authority)) return;
                             response.Room = updated.Room;
-                            if (response.Room.GuestControlPolicy != policy)
+                            if (response.Room.GuestControlPolicy != policy || capabilities.PartyUpgrades && response.Room.GuestsCanSeek != share)
                                 App.Services.GetRequiredService<ToastService>().Error("Room created. Guest controls could not be changed; the room shows its actual policy.");
                         }
                         catch
@@ -3228,7 +3283,7 @@ public sealed partial class ItemDetailPage : Page
                     if (!client.IsCurrentContext(authority)) return;
                     // Reflect the server's actual result without turning this
                     // programmatic update into another explicit preference.
-                    if (savedPolicy == null && !pauseChoice.HasValue)
+                    if (!capabilities.PartyUpgrades && savedPolicy == null && !pauseChoice.HasValue)
                         App.Services.GetRequiredService<ToastService>().Info(response.Room.GuestControlPolicy == "guest_play_pause" ? "Room created. Guests can pause." : "Room created. Only the host can pause.");
                     reflectingPolicy = true;
                     try { pause.IsOn = response.Room.GuestControlPolicy == "guest_play_pause"; }
@@ -3236,7 +3291,13 @@ public sealed partial class ItemDetailPage : Page
                     try
                     {
                         if (target != null)
-                            if (mode.SelectedIndex == 0) await api.StageWatchTogetherRoomItemAsync(response.Room.RoomId, target, item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null);
+                            if (mode.SelectedIndex == 0)
+                            {
+                                var staged = await api.StageWatchTogetherRoomItemAsync(response.Room.RoomId, target,
+                                    item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null, libraryId);
+                                response.Room = staged.Room;
+                                response.RoomAccessToken = staged.RoomAccessToken ?? response.RoomAccessToken;
+                            }
                             else
                             {
                                 var partyEpisode = pickedEpisode ?? detailRange;
@@ -3250,11 +3311,13 @@ public sealed partial class ItemDetailPage : Page
                     catch { App.Services.GetRequiredService<ToastService>().Error("Room created. This title could not be queued; choose it from the room."); }
                     if (!client.IsCurrentContext(authority)) return;
                     await RecentPartyStore.RememberAsync(client, App.Services.GetRequiredService<AuthService>(), response);
+                    if (capabilities.PartyUpgrades && client.IsCurrentContext(authority))
+                        WatchTogetherCoordinator.CopyInvite(response.Room);
                     args.Cancel = false;
                     DispatcherQueue.TryEnqueue(() => App.Services.GetRequiredService<NavigationService>().Navigate<WatchTogetherRoomPage>(new WatchTogetherRoomNavigationArgs { RoomId = response.Room.RoomId, RoomAccessToken = response.RoomAccessToken }));
                 }
                 catch (Exception ex) { SiloPlayer.Controls.MediaItemCardActions.BindText(error, "Text", element => element.Text = SiloPlayer.Controls.MediaItemCardActions.Problem(ex)); error.Visibility = Visibility.Visible; }
-                finally { dialog.IsPrimaryButtonEnabled = true; pause.IsEnabled = mode.IsEnabled = targetChoice.IsEnabled = true; deferral.Complete(); }
+                finally { dialog.IsPrimaryButtonEnabled = true; controls.IsEnabled = pause.IsEnabled = mode.IsEnabled = targetChoice.IsEnabled = true; deferral.Complete(); }
             };
             await dialog.ShowAsync();
         }
@@ -3374,8 +3437,16 @@ public sealed partial class ItemDetailPage : Page
                 var go = new MenuFlyoutItem { Text = "Go to live room" };
                 go.Click += (_, _) => App.Services.GetRequiredService<NavigationService>().Navigate<WatchTogetherRoomPage>(new WatchTogetherRoomNavigationArgs { RoomId = active.RoomId, RoomAccessToken = active.RoomToken });
                 MoreFlyout.Items.Add(go);
-                var suggest = new MenuFlyoutItem { Text = active.IsHost ? "Stage this in live room" : "Suggest this to live room" };
-                suggest.Click += async (_, _) => await SendDetailToRoomAsync(active);
+                if (active.Capabilities.PartyUpgrades && active.IsHost && !active.IsVoteMode)
+                {
+                    var pick = new MenuFlyoutItem { Text = active.IsPlaying
+                        ? AppStrings.Get("web.detail.actions.playInRoom", new Dictionary<string, object?> { ["code"] = active.DisplayCode }, $"Play in {active.DisplayCode}")
+                        : AppStrings.Get("web.watchTogether.candidate.stageForRoom", fallback: "Stage it for the room") };
+                    pick.Click += async (_, _) => await SendDetailToRoomAsync(active, suggest: false);
+                    MoreFlyout.Items.Add(pick);
+                }
+                var suggest = new MenuFlyoutItem { Text = active.Capabilities.PartyUpgrades || !active.IsHost ? "Suggest this to live room" : "Stage this in live room" };
+                suggest.Click += async (_, _) => await SendDetailToRoomAsync(active, active.Capabilities.PartyUpgrades ? true : null);
                 MoreFlyout.Items.Add(suggest);
             }
         }

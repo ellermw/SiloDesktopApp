@@ -1084,6 +1084,12 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await QueuedPlayerLogNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "watch-party-upgrades")
+            {
+                await WatchPartyShelvesNativeFixture.RunAsync(parent, upgrades: true);
+                await WatchPartyUpgradesSocketFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "watch-party-source-fallback")
             {
                 await WatchPartySourceFallbackNativeFixture.RunAsync();
