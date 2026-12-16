@@ -5,11 +5,17 @@ namespace SiloPlayer.Core.Api;
 
 public class RecommendationsApi(SiloApiClient client)
 {
+    internal const string DiscoverPath = "/api/v2/recommendations/discover";
+    public long LanguageGeneration => client.LocalizedReads.Generation;
     public ApiRequestContext CaptureContext() => client.CaptureContext();
     public ApiIdentityContext CaptureIdentityContext() => client.CaptureIdentityContext();
     public bool IsCurrentContext(ApiRequestContext context) => client.IsCurrentContext(context);
-    public async Task<RecommendationsResponse> GetForYouRowsAsync(CancellationToken ct = default)
-        => new() { Rows = (await client.GetAsync<BrowseCollection<RecommendationRow>>("/api/v2/recommendations/for-you/rows", ct)).Items };
+    public Task<RecommendationsResponse> GetForYouRowsAsync(CancellationToken ct = default)
+        => GetForYouRowsAsync(CaptureContext(), ct);
+
+    public async Task<RecommendationsResponse> GetForYouRowsAsync(ApiRequestContext owner, CancellationToken ct = default)
+        => new() { Rows = (await client.SendRequestAsync<BrowseCollection<RecommendationRow>>(owner,
+            HttpMethod.Get, "/api/v2/recommendations/for-you/rows", null, ct)).Items };
 
     public Task<SimilarResponse> GetSimilarAsync(string itemId, CancellationToken ct = default)
         => client.GetAsync<SimilarResponse>($"/api/v2/recommendations/similar/{Uri.EscapeDataString(itemId)}", ct);
@@ -17,8 +23,12 @@ public class RecommendationsApi(SiloApiClient client)
     public Task<TasteProfileResponse> GetTasteProfileAsync(CancellationToken ct = default)
         => client.GetAsync<TasteProfileResponse>("/api/v2/recommendations/taste-profile", ct);
 
-    public async Task<DiscoverResponse> GetDiscoverAsync(CancellationToken ct = default)
-        => new() { Rows = (await client.GetAsync<BrowseCollection<DiscoverRow>>("/api/v2/recommendations/discover", ct)).Items };
+    public Task<DiscoverResponse> GetDiscoverAsync(CancellationToken ct = default)
+        => GetDiscoverAsync(CaptureContext(), _ => { }, ct);
+
+    public async Task<DiscoverResponse> GetDiscoverAsync(ApiRequestContext owner, Action<DiscoverScope?> observe,
+        CancellationToken ct = default)
+        => new() { Rows = (await client.ReadDiscoverAsync(owner, observe, ct)).Items };
 
     public Task<RecommendationSectionResponse> GetSectionAsync(string kind, string? key = null, CancellationToken ct = default)
     {
