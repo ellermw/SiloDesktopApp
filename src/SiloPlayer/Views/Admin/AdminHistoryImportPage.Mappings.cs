@@ -27,6 +27,9 @@ public sealed partial class AdminHistoryImportPage
         var actions = Inline(8); Grid.SetColumn(actions, 1); head.Children.Add(actions); _mappingPanel.Children.Add(head);
         if (_mappingsFailed) { _mappingPanel.Children.Add(Text(H("page.mappingsFailed"))); _mappingPanel.Children.Add(Button(H("page.retryMappings"), "ImportRetryMappings", () => _ = LoadSourceDataAsync())); UpdateActions(); return; }
         if (!_mappingsReady) { _mappingPanel.Children.Add(Text(H("page.loadingMappings"), 12, true)); UpdateActions(); return; }
+        var displayed = _mappings;
+        var window = _lookback;
+        bool Current() => ReferenceEquals(source, _source) && ReferenceEquals(displayed, _mappings) && _mappingsReady && _lookback == window;
         // Only Jellyfin sources accept a lookback; the server refuses it elsewhere.
         var lookbackOffered = _capabilities.Flag("played_lookback") && source.Value.Text("source_type") == "jellyfin";
         if (!lookbackOffered) _lookback = null;
@@ -38,7 +41,8 @@ public sealed partial class AdminHistoryImportPage
             var select = Select(H("mappings.lookbackLabel"), choices, _lookback?.ToString(CultureInfo.InvariantCulture) ?? "full", value => { _lookback = int.TryParse(value, out var hours) ? hours : null; RenderMappings(); }); select.MinWidth = 160; Id(select, "ImportLookback");
             actions.Children.Add(select);
         }
-        if (_mappings.Count > 0) actions.Children.Add(WriteButton(H("mappings.importAll"), "ImportBulk", () => _ = BulkAsync(source), enabled: () => runnable && _mappings.Count <= Math.Min(200, Math.Max(_capabilities.Number("max_bulk_mappings"), 1))));
+        window = _lookback;
+        if (displayed.Count > 0) actions.Children.Add(WriteButton(H("mappings.importAll"), "ImportBulk", () => _ = BulkAsync(source, displayed, window), enabled: () => Current() && runnable && displayed.Count <= Math.Min(200, Math.Max(_capabilities.Number("max_bulk_mappings"), 1))));
         actions.Children.Add(WriteButton(H("mappings.discoverUsers"), "ImportDiscover", () => _ = DiscoverAsync(source), accent: true, enabled: () => runnable && _mappingsReady));
         if (_bulk.ValueKind == JsonValueKind.Object)
         {
@@ -58,18 +62,36 @@ public sealed partial class AdminHistoryImportPage
         var sourceUser = Text(H("mappings.column.sourceUser"), 11, true); var siloUser = Text(H("mappings.column.siloUser"), 11, true); var actionsHead = Text(H("mappings.column.actions"), 11, true);
         Grid.SetColumn(siloUser, 1); Grid.SetColumn(actionsHead, 2); header.Children.Add(sourceUser); header.Children.Add(siloUser); header.Children.Add(actionsHead); table.Children.Add(header);
         var runLabel = _lookback is { } hoursChosen ? H("mappings.runImportWithLookback", ("lookback", LookbackLabel(hoursChosen))) : H("mappings.runImport");
-        foreach (var mapping in _mappings.Take(_mappingVisible))
+        foreach (var document in displayed.Take(_mappingVisible))
         {
+            var mapping = document.Value;
             var id = mapping.Text("id"); var external = mapping.Text("external_user_name", mapping.Text("external_user_id"));
             var row = new Grid { ColumnSpacing = 12, Margin = new(0, 4, 0, 4) };
             row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-            var from = Text(external, 14); var to = Text(AccountName(mapping.Text("silo_user_id")), 14); Grid.SetColumn(to, 1);
+            var from = Text(external, 14);
+            var to = Stack(2);
+            to.Children.Add(Text(DestinationAccount(mapping), 14));
+            if (GuardedRuns)
+            {
+                var name = mapping.Text("silo_profile_name");
+                to.Children.Add(Id(Text(name.Length > 0 ? name : mapping.Text("silo_profile_id"), 12, true), "ImportDestination_" + id));
+            }
+            Grid.SetColumn(to, 1);
             var buttons = Inline(4); Grid.SetColumn(buttons, 2);
-            var run = WriteButton(runLabel, "ImportRun_" + id, () => _ = RunAsync(source, mapping), enabled: () => runnable);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(run, runLabel + ", " + external);
-            var remove = WriteButton(H("mappings.removeMapping"), "ImportRemove_" + id, () => _ = DeleteMappingAsync(mapping));
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, H("mappings.removeMapping") + ", " + external);
-            buttons.Children.Add(run); buttons.Children.Add(remove); row.Children.Add(from); row.Children.Add(to); row.Children.Add(buttons); table.Children.Add(row);
+            void AddAction(string label, string prefix, Symbol symbol, Action action, Func<bool> enabled)
+            {
+                var button = WriteButton(label, prefix + id, action, enabled: enabled);
+                button.Content = new SymbolIcon(symbol);
+                button.MinWidth = button.Width = button.Height = 34;
+                button.Padding = new(0);
+                ToolTipService.SetToolTip(button, label);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label + ", " + external);
+                buttons.Children.Add(button);
+            }
+            AddAction(runLabel, "ImportRun_", Symbol.Play, () => _ = RunAsync(source, document, window), () => runnable && Current());
+            if (ProfileEdits) AddAction(H("discover.selectProfile"), "ImportEditMapping_", Symbol.Edit, () => _ = EditMappingAsync(source, document), Current);
+            AddAction(H("mappings.removeMapping"), "ImportRemove_", Symbol.Delete, () => _ = DeleteMappingAsync(document), Current);
+            row.Children.Add(from); row.Children.Add(to); row.Children.Add(buttons); table.Children.Add(row);
         }
         _mappingPanel.Children.Add(Panel(table));
         if (_mappings.Count > _mappingVisible) _mappingPanel.Children.Add(Button("Show more mappings", "ImportMoreMappings", () => { _mappingVisible += 50; RenderMappings(); }));
@@ -92,7 +114,7 @@ public sealed partial class AdminHistoryImportPage
         accountSelect.PlaceholderText = H("discover.selectUser"); Id(accountSelect, "ImportSiloUser");
         profileSelect = Select(H("discover.profile"), [], ""); profileSelect.PlaceholderText = H("discover.selectProfile"); profileSelect.IsEnabled = false; Id(profileSelect, "ImportSiloProfile");
         profileSelect.SelectionChanged += (_, _) => { profile = (profileSelect.SelectedItem as ComboBoxItem)?.Tag as string ?? ""; };
-        var prompt = Text("", 14); var saveRow = Inline(8); var mapped = new HashSet<string>(_mappings.Select(x => x.Text("external_user_id")), StringComparer.Ordinal);
+        var prompt = Text("", 14); var saveRow = Inline(8); var mapped = new HashSet<string>(_mappings.Select(x => x.Value.Text("external_user_id")), StringComparer.Ordinal);
         Button? save = null;
         async Task LoadProfilesAsync(string value)
         {
@@ -144,30 +166,64 @@ public sealed partial class AdminHistoryImportPage
         panel.Children.Add(Text(H("discover.intro"), 12, true)); panel.Children.Add(summary); panel.Children.Add(search); panel.Children.Add(rows); panel.Children.Add(form); Render();
         await _host.ToolDialogAsync(H("discover.title", ("name", Safe(source.Value.Text("name")))), panel, T("common.done"), () => ReferenceEquals(_source, source));
     }
-    private async Task DeleteMappingAsync(JsonElement mapping)
+    private async Task<AdminResourceDocument> LegacyMappingAsync(MonitorAuthorityLease owner, AdminResourceDocument displayed)
     {
-        var pageOwner = Session.Owner; var sourceId = _source?.Value.Text("id"); var mappings = _mappings;
-        var editor = await Session.ReadAsync("mapping", owner => _api.GetImportMappingAsync(owner, mapping.Text("id")));
-        if (editor == null || !Session.IsCurrent(pageOwner) || editor.Value.Text("source_id") != sourceId) return;
-        if (!await _host.ConfirmAsync(H("mappings.removeDialog.title"), H("mappings.removeDialog.description", ("name", Safe(mapping.Text("external_user_name", mapping.Text("external_user_id"))))), H("mappings.removeDialog.confirm"), destructive: true, stillCurrent: () => ReferenceEquals(_mappings, mappings) && _source?.Value.Text("id") == sourceId) || !Session.IsCurrent(pageOwner)) return;
-        if (await Session.WriteAsync(owner => _api.DeleteImportMappingAsync(owner, editor)) && Session.IsCurrent(pageOwner)) await LoadSourceDataAsync();
+        var current = await _api.GetImportMappingAsync(owner, displayed.Value.Text("id"));
+        foreach (var key in new[] { "source_id", "external_user_id", "silo_user_id", "silo_profile_id" })
+            if (current.Value.Text(key) != displayed.Value.Text(key))
+                throw new InvalidOperationException("The import mapping changed. Reload and review its target before starting.");
+        return current;
     }
-    private async Task RunAsync(AdminResourceDocument source, JsonElement mapping)
+
+    private async Task DeleteMappingAsync(AdminResourceDocument displayed)
     {
-        var owner = Session.Owner;
-        if (await Session.WriteAsync(async lease =>
+        var pageOwner = Session.Owner;
+        var source = _source;
+        var mappings = _mappings;
+        bool Current() => Session.IsCurrent(pageOwner) && ReferenceEquals(_source, source) && ReferenceEquals(_mappings, mappings);
+        var editor = GuardedRuns ? displayed : await Session.ReadAsync("mapping", owner => LegacyMappingAsync(owner, displayed));
+        if (editor == null || !Current()) return;
+        var mapping = displayed.Value;
+        var label = mapping.Text("external_user_name", mapping.Text("external_user_id"));
+        if (!await _host.ConfirmAsync(H("mappings.removeDialog.title"), H("mappings.removeDialog.description", ("name", Safe(label))),
+            H("mappings.removeDialog.confirm"), destructive: true, stillCurrent: Current) || !Current()) return;
+        await WriteMappingAsync(owner => _api.DeleteImportMappingAsync(owner, editor));
+    }
+
+    private Task RunAsync(AdminResourceDocument source, AdminResourceDocument mapping, int? hours) =>
+        WriteMappingAsync(async lease =>
         {
-            var current = await _api.GetImportMappingAsync(lease, mapping.Text("id"));
-            foreach (var key in new[] { "source_id", "external_user_id", "silo_user_id", "silo_profile_id" })
-                if (current.Value.Text(key) != mapping.Text(key)) throw new InvalidOperationException("The import mapping changed. Reload and review its target before starting.");
-            var receipt = await _api.StartImportAsync(lease, mapping.Text("id"), source.Value.Text("source_type"), _lookback, _capabilities.Flag("played_lookback"), _capabilities.Number("max_lookback_hours"));
-            _nextPoll = DateTimeOffset.UtcNow + receipt.RetryAfter;
-        }) && Session.IsCurrent(owner)) await LoadSourceDataAsync();
-    }
-    private async Task BulkAsync(AdminResourceDocument source)
+            var guarded = GuardedRuns;
+            if (!guarded) await LegacyMappingAsync(lease, mapping);
+            var receipt = await _api.StartImportAsync(lease, mapping.Value.Text("id"), source.Value.Text("source_type"),
+                hours, _capabilities.Flag("played_lookback"), _capabilities.Number("max_lookback_hours"),
+                displayedMapping: guarded ? mapping : null);
+            if (ReferenceEquals(source, _source)) _nextPoll = DateTimeOffset.UtcNow + receipt.RetryAfter;
+        });
+
+    private Task BulkAsync(AdminResourceDocument source, IReadOnlyList<AdminResourceDocument> displayed, int? hours) =>
+        WriteMappingAsync(async lease =>
+        {
+            var result = await _api.BulkImportAsync(lease, source.Value.Text("id"), source.Value.Text("source_type"),
+                hours, _capabilities.Flag("played_lookback"), _capabilities.Number("max_lookback_hours"),
+                displayedMappings: GuardedRuns ? displayed : null);
+            if (ReferenceEquals(source, _source)) _bulk = result;
+        });
+
+    private async Task WriteMappingAsync(Func<MonitorAuthorityLease, Task> write)
     {
         var owner = Session.Owner;
-        if (await Session.WriteAsync(async lease => _bulk = await _api.BulkImportAsync(lease, source.Value.Text("id"), source.Value.Text("source_type"), _lookback, _capabilities.Flag("played_lookback"), _capabilities.Number("max_lookback_hours"))) && Session.IsCurrent(owner)) await LoadSourceDataAsync();
+        var conflict = false;
+        var saved = await Session.WriteAsync(async lease =>
+        {
+            try { await write(lease); }
+            catch (ApiException ex) when (ex.StatusCode is 409 or 412 or 428)
+            {
+                conflict = true;
+                throw;
+            }
+        });
+        if ((saved || conflict) && Session.IsCurrent(owner)) await LoadSourceDataAsync();
     }
 
     // ---------- runs ----------
@@ -270,6 +326,9 @@ public sealed partial class AdminHistoryImportPage
                 _nextPoll = DateTimeOffset.UtcNow + receipt.RetryAfter;
             }
             if (changed && Session.Owner is { IsCurrent: true } && revision == _sourceDataVersion) RenderRuns();
+            if (GuardedRuns && !Session.Busy && Session.IsCurrent(pageOwner) && revision == _sourceDataVersion &&
+                _source is { } source && source.Value.Flag("has_admin_token") && !source.Value.Flag("needs_reconfiguration"))
+                await RefreshMappingsAsync(source, pageOwner, revision);
         }
         finally { _polling = false; }
     }
