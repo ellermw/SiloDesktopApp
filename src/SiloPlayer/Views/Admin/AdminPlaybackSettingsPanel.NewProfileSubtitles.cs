@@ -1,0 +1,296 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Controls;
+using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Models.Settings;
+using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
+using Windows.UI;
+using Defaults = SiloPlayer.Core.Services.Admin.NewProfileSubtitles;
+using U = SiloPlayer.Controls.AdminSettingsUi;
+
+namespace SiloPlayer.Views.Admin;
+
+internal sealed partial class AdminPlaybackSettingsPanel
+{
+    private const string SubtitleGroup = "newProfileSubtitles";
+    private const string SubtitleId = "PlaybackNewProfileSubtitles_";
+    private readonly List<Action<Defaults, SubtitleAppearance>> _subtitleBindings = [];
+    private readonly List<Control> _subtitleInputs = [];
+    private Button? _subtitleReset;
+    private AdminSettingsRow? _subtitleLanguage;
+    private TextBlock? _subtitleError;
+    private string? _renderedSubtitles;
+
+    private static string SubtitleText(string key) => AppStrings.Get("web.settings.subtitleAppearance." + key);
+    private static string SubtitleOption(string key) => AppStrings.Get("web.settings.subtitleOptions." + key);
+
+    private void BuildNewProfileSubtitles()
+    {
+        var group = new AdminSettingsGroup(P("newProfileSubtitles.heading")) { Visibility = Visibility.Collapsed };
+        AutomationProperties.SetAutomationId(group, SubtitleId + "group");
+        _groups[SubtitleGroup] = group;
+        _fields.Children.Add(group);
+    }
+
+    private void RenderNewProfileSubtitles(AdminPlaybackSettingsState state, bool current)
+    {
+        var group = _groups[SubtitleGroup];
+        var raw = current && state.Loaded ? state.Values.GetValueOrDefault(Defaults.Key, "") : "";
+        group.Visibility = raw.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_subtitleReset == null)
+        {
+            if (raw.Length == 0) return;
+            BuildSubtitleInputs(group);
+        }
+        group.State(state.DirtyKeys.Contains(Defaults.Key), P("newProfileSubtitles.description"));
+        var locked = raw.Length == 0 || state.Loading || state.Saving || _confirming || state.ManagedByEnv.Contains(Defaults.Key);
+        foreach (var input in _subtitleInputs) input.IsEnabled = !locked;
+        _subtitleReset!.IsEnabled = !locked;
+        _subtitleReset.Visibility = raw.Length > 0 && raw != "{}" ? Visibility.Visible : Visibility.Collapsed;
+        _subtitleLanguage!.SetEnvironmentNote(state.EnvManaged.Note(Defaults.Key));
+        _subtitleLanguage.State(false, state.RestartKeys.Has(Defaults.Key));
+        U.UpdateLiveText(_subtitleError!, state.Errors.GetValueOrDefault(Defaults.Key, ""));
+        if (raw == _renderedSubtitles) return;
+        _renderedSubtitles = raw;
+        var data = Defaults.Read(raw);
+        var appearance = data.Appearance;
+        foreach (var bind in _subtitleBindings) bind(data, appearance);
+    }
+
+    private void EditSubtitles(Func<Defaults, string> change)
+    {
+        if (_syncing || _disposed || _confirming) return;
+        var state = _controller.State;
+        var raw = state.Values.GetValueOrDefault(Defaults.Key, "");
+        if (raw.Length == 0 || state.Owner?.IsCurrent != true) return;
+        // Read the latest draft even if another input's render is still queued.
+        _renderedSubtitles = null;
+        Set(Defaults.Key, change(Defaults.Read(raw)));
+    }
+
+    private void BuildSubtitleInputs(AdminSettingsGroup group)
+    {
+        _subtitleReset = U.Action(AppStrings.Get("web.settings.resetButton.label"), SubtitleId + "reset");
+        _subtitleReset.Click += (_, _) => EditSubtitles(_ => "{}");
+        group.SetAction(_subtitleReset);
+        _subtitleLanguage = SubtitleSelect("language", SubtitleText("subtitles.languageLabel"),
+            SubtitleText("subtitles.languageDescription"),
+            [("", AppStrings.Get("settingsManifest.playback.subtitle_language.unsetLabel")),
+                .. MediaLanguageCatalog.All.Select(language => (language.Code, language.Label))],
+            (data, _) => data.Language, (data, value) => data.WithLanguage(value));
+        group.Add(_subtitleLanguage);
+        group.Add(SubtitleSelect("mode", SubtitleText("subtitles.behaviorLabel"), SubtitleText("subtitles.behaviorDescription"),
+            new[] { "auto", "always", "off" }.Select(value => (value, AppStrings.Get("settingsManifest.playback.subtitle_mode.option." + value))),
+            (data, _) => data.Mode, (data, value) => data.WithMode(value)));
+        group.Add(SubtitleToggle("forced", AppStrings.Get("settingsManifest.playback.show_forced_subtitles.label"),
+            SubtitleText("subtitles.forcedDescription"), (data, _) => data.Forced, (data, value) => data.WithForced(value)));
+
+        var style = new StackPanel();
+        var disclosure = new Expander
+        {
+            Header = AppStrings.Get("settingsManifest.playback.subtitle_appearance.label"),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = style,
+        };
+        AutomationProperties.SetAutomationId(disclosure, SubtitleId + "appearance");
+        ConfigureAdvanced(SubtitleGroup, disclosure);
+        group.Add(disclosure);
+        style.Children.Add(SubtitleSample());
+        style.Children.Add(StyleSelect("fontSize", "text.fontSize", a => a.FontSize,
+            [("small", "small"), ("medium", "medium"), ("large", "large"), ("xlarge", "xLarge"), ("xxlarge", "xxLarge")]));
+        style.Children.Add(StyleSelect("fontFamily", "text.fontFamily", a => a.FontFamily,
+            [("sans-serif", "sansSerif"), ("serif", "serif"), ("monospace", "monospace")]));
+        style.Children.Add(SubtitleColors("fontColor", "text.fontColor", a => a.FontColor));
+        style.Children.Add(SubtitleOpacity("textOpacity", "text.opacity", 1, a => a.TextOpacity));
+        style.Children.Add(SubtitleToggle("textOutline", SubtitleText("text.outline"), "", (_, a) => a.TextOutline,
+            (data, value) => data.WithAppearance("textOutline", value)));
+        style.Children.Add(SubtitleColors("textOutlineColor", "text.outlineColor", a => a.TextOutlineColor));
+        style.Children.Add(StyleSelect("backgroundStyle", "background.style", a => a.BackgroundStyle,
+            [("box", "box"), ("shadow", "dropShadow"), ("outline", "outline"), ("none", "none")]));
+        style.Children.Add(SubtitleOpacity("backgroundOpacity", "background.opacity", 0, a => a.BackgroundOpacity));
+        style.Children.Add(SubtitleColors("backgroundColor", "background.color", a => a.BackgroundColor));
+        style.Children.Add(StyleSelect("position", "background.position", a => a.Position,
+            [("bottom", "bottom"), ("lower-third", "lowerThird"), ("top", "top")]));
+        _subtitleError = U.Text("", 12);
+        AutomationProperties.SetLiveSetting(_subtitleError, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        group.Add(_subtitleError);
+    }
+
+    private AdminSettingsRow StyleSelect(string property, string label, Func<SubtitleAppearance, string> get,
+        (string Value, string Key)[] options) => SubtitleSelect(property, SubtitleText(label), "",
+            options.Select(pair => (pair.Value, SubtitleOption(property + "." + pair.Key))),
+            (_, appearance) => get(appearance), (data, value) => data.WithAppearance(property, value));
+
+    private AdminSettingsRow SubtitleSelect(string name, string label, string description,
+        IEnumerable<(string Value, string Label)> choices, Func<Defaults, SubtitleAppearance, string> get,
+        Func<Defaults, string, string> change)
+    {
+        var combo = U.Select(label, SubtitleId + name, choices);
+        combo.Width = 220;
+        _subtitleInputs.Add(combo);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (!_syncing && combo.SelectedItem is ComboBoxItem { Tag: string tag })
+                EditSubtitles(data => change(data, tag));
+        };
+        ComboBoxItem? extra = null;
+        _subtitleBindings.Add((data, appearance) =>
+        {
+            var current = get(data, appearance);
+            if (extra != null && !Equals(extra.Tag, current)) { combo.Items.Remove(extra); extra = null; }
+            var selected = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, current));
+            if (selected == null)
+            {
+                // Keep an existing regional language tag that is absent from the standard choices.
+                selected = extra = new ComboBoxItem { Tag = current, Content = current };
+                combo.Items.Add(extra);
+            }
+            combo.SelectedItem = selected;
+        });
+        return new(label, description, combo);
+    }
+
+    private AdminSettingsRow SubtitleToggle(string name, string label, string help, Func<Defaults, SubtitleAppearance, bool> get,
+        Func<Defaults, bool, string> change)
+    {
+        var toggle = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0 };
+        AutomationProperties.SetAutomationId(toggle, SubtitleId + name);
+        toggle.Toggled += (_, _) => EditSubtitles(data => change(data, toggle.IsOn));
+        _subtitleInputs.Add(toggle);
+        _subtitleBindings.Add((data, appearance) => toggle.IsOn = get(data, appearance));
+        return new(label, help, toggle);
+    }
+
+    private AdminSettingsRow SubtitleOpacity(string property, string label, int minimum, Func<SubtitleAppearance, int> get)
+    {
+        var slider = new Slider { Minimum = minimum, Maximum = 100, StepFrequency = 1, MinWidth = 0 };
+        var text = U.Text("", 13, true);
+        var grid = new Grid { Width = 224, ColumnSpacing = 10 };
+        grid.ColumnDefinitions.Add(new());
+        grid.ColumnDefinitions.Add(new() { Width = new(48) });
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(slider);
+        grid.Children.Add(text);
+        AutomationProperties.SetAutomationId(slider, SubtitleId + property);
+        AutomationProperties.SetName(slider, SubtitleText(label));
+        AutomationProperties.SetHelpText(slider, SubtitleText(label + "Description"));
+        slider.ValueChanged += (_, args) => EditSubtitles(data => data.WithAppearance(property, (int)Math.Round(args.NewValue)));
+        _subtitleInputs.Add(slider);
+        _subtitleBindings.Add((_, appearance) =>
+        {
+            slider.Value = get(appearance);
+            text.Text = $"{get(appearance)}%";
+        });
+        return new(SubtitleText(label), SubtitleText(label + "Description"), grid, nameEditor: false);
+    }
+
+    private static readonly (string Hex, string Name)[] SubtitleFontColors =
+    [
+        ("#ffffff", "white"), ("#facc15", "yellow"), ("#22c55e", "green"), ("#06b6d4", "cyan"),
+        ("#d946ef", "magenta"), ("#ef4444", "red"), ("#3b82f6", "blue"), ("#9ca3af", "gray"), ("#000000", "black"),
+    ];
+    private static readonly (string Hex, string Name)[] SubtitleBoxColors =
+    [
+        ("#000000", "black"), ("#374151", "darkGray"), ("#1e3a5f", "navy"), ("#7f1d1d", "darkRed"), ("#14532d", "darkGreen"),
+    ];
+
+    private AdminSettingsRow SubtitleColors(string property, string label, Func<SubtitleAppearance, string> get)
+    {
+        var background = property == "backgroundColor";
+        var panel = new WrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
+        foreach (var (hex, name) in background ? SubtitleBoxColors : SubtitleFontColors)
+        {
+            var title = SubtitleOption((background ? "backgroundColor." : "fontColor.") + name);
+            var sample = new Border { Background = SubtitleBrush(hex), Width = 22, Height = 22, CornerRadius = new(11) };
+            var button = new ToggleButton
+            {
+                Content = sample, Width = 34, Height = 34, MinWidth = 0, MinHeight = 0,
+                CornerRadius = new(17), Padding = new(2), BorderThickness = new(2),
+            };
+            AutomationProperties.SetName(button, SubtitleText(label) + ", " + title);
+            AutomationProperties.SetAutomationId(button, SubtitleId + property + "_" + name);
+            ToolTipService.SetToolTip(button, title);
+            button.Click += (_, _) => EditSubtitles(data => data.WithAppearance(property, hex));
+            _subtitleInputs.Add(button);
+            _subtitleBindings.Add((_, appearance) =>
+            {
+                var selected = string.Equals(get(appearance), hex, StringComparison.OrdinalIgnoreCase);
+                button.IsChecked = selected;
+                button.BorderBrush = selected ? U.Accent : AdminMonitorUi.Solid(AdminMonitorUi.Border);
+            });
+            panel.Children.Add(button);
+        }
+        var help = property == "textOutlineColor" ? SubtitleText("text.outlineColorDescription") : "";
+        return new(SubtitleText(label), help, panel, nameEditor: false, stacked: true);
+    }
+
+    private static SolidColorBrush SubtitleBrush(string hex, int opacity = 100)
+        => new(Color.FromArgb((byte)Math.Round(opacity * 2.55), Convert.ToByte(hex.Substring(1, 2), 16),
+            Convert.ToByte(hex.Substring(3, 2), 16), Convert.ToByte(hex.Substring(5, 2), 16)));
+
+    private Border SubtitleSample()
+    {
+        var lines = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center };
+        var frame = new Border
+        {
+            CornerRadius = new(20), Child = lines,
+            Background = new LinearGradientBrush
+            {
+                StartPoint = new(0, 0), EndPoint = new(1, 1),
+                GradientStops = { new GradientStop { Color = Color.FromArgb(255, 15, 15, 26) },
+                    new GradientStop { Color = Color.FromArgb(255, 26, 26, 62), Offset = 1 } },
+            },
+        };
+        AutomationProperties.SetAutomationId(frame, SubtitleId + "preview");
+        SubtitleAppearance appearance = new();
+        void Update()
+        {
+            var height = frame.Height = Math.Max(116, frame.ActualWidth * 9 / 16);
+            var top = appearance.Position == "top";
+            var inset = height * (top ? .08 : appearance.Position == "lower-third" ? .12 : .07);
+            lines.VerticalAlignment = top ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+            lines.Margin = new Thickness(4, top ? inset : 0, 4, top ? 0 : inset);
+            lines.Children.Clear();
+            var size = appearance.FontSize switch { "small" => 20, "medium" => 26, "xlarge" => 40, "xxlarge" => 48, _ => 32 };
+            foreach (var key in new[] { "preview.sampleLine1", "preview.sampleLine2" })
+                lines.Children.Add(SubtitleSampleLine(SubtitleText(key), Math.Min(size, Math.Max(12, height * .16)), appearance));
+        }
+        frame.SizeChanged += (_, e) => { if (e.NewSize.Width != e.PreviousSize.Width) Update(); };
+        _subtitleBindings.Add((_, style) => { appearance = style; Update(); });
+        return frame;
+    }
+
+    private static Border SubtitleSampleLine(string text, double size, SubtitleAppearance appearance)
+    {
+        var cue = new Grid();
+        var font = new FontFamily(appearance.FontFamily switch { "monospace" => "Consolas", "serif" => "Georgia", _ => "Segoe UI" });
+        void Layer(Brush brush, double x, double y, bool effect = true)
+        {
+            var line = new TextBlock
+            {
+                Text = text, FontFamily = font, FontSize = size, TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap, Foreground = brush, RenderTransform = new TranslateTransform { X = x, Y = y },
+            };
+            if (effect) AutomationProperties.SetAccessibilityView(line, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+            cue.Children.Add(line);
+        }
+        if (appearance.BackgroundStyle == "shadow") Layer(SubtitleBrush("#000000", 90), 2, 2);
+        if (appearance.BackgroundStyle == "outline" || appearance.TextOutline)
+        {
+            var outline = SubtitleBrush(appearance.TextOutlineColor);
+            foreach (var (x, y) in new[] { (-1, 0), (1, 0), (0, -1), (0, 1) }) Layer(outline, x, y);
+            if (appearance.BackgroundStyle == "outline")
+                foreach (var (x, y) in new[] { (-2, -2), (-2, 2), (2, -2), (2, 2) }) Layer(outline, x, y);
+        }
+        Layer(SubtitleBrush(appearance.FontColor, appearance.TextOpacity), 0, 0, effect: false);
+        return new Border
+        {
+            Child = cue, CornerRadius = new(4), Padding = new(12, 4, 12, 4), HorizontalAlignment = HorizontalAlignment.Center,
+            Background = appearance.BackgroundStyle == "box" ? SubtitleBrush(appearance.BackgroundColor, appearance.BackgroundOpacity) : null,
+        };
+    }
+}

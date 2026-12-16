@@ -85,7 +85,7 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
     }
     private void BuildPlayback()
     {
-        // Official PlaybackSettings.tsx order: Paused playback (#5180) follows Watch behavior.
+        // The optional subtitle defaults follow Watch behavior, before Paused playback (#6312).
         foreach (var groupKey in new[] { "watch", "pausedPlayback", "transcoding", "speedTests", "previews", "markers" })
         {
             var description = groupKey is "previews" or "markers" ? P(groupKey + ".groupDescription") : "";
@@ -109,6 +109,7 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
                     AddField(group, rows, field);
                 }
             }
+            if (groupKey == "watch") BuildNewProfileSubtitles();
             if (groupKey == "markers") group.Add(_tasks);
         }
         _rows["playback.hw_accel"].AddStatus(_hardwareStatus);
@@ -161,7 +162,13 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
         var old = _controller.State.Values.GetValueOrDefault(key, ""); _controller.Set(key, value);
         if (key == "playback.hw_accel" && old == "none" && value != "none" && RefreshSupport != null) _ = RefreshSupport();
     }
-    private static string DisclosureKey(string group) => group == "routing" ? "nodes.routing" : group == "previews" ? "playback.preview_images" : "playback.transcoding";
+    private static string DisclosureKey(string group) => group switch
+    {
+        "routing" => "nodes.routing",
+        "previews" => "playback.preview_images",
+        "newProfileSubtitles" => NewProfileSubtitles.Key,
+        _ => "playback.transcoding",
+    };
     private void ConfigureAdvanced(string group, Expander expander)
     {
         expander.IsExpanded = _preferences.Read(DisclosureKey(group));
@@ -225,7 +232,12 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
             if (editor == _devices) { _devicesEnabled = enabled; SyncDevices(); }
             if (_resets.TryGetValue(key, out var reset)) { reset.Visibility = raw.Length > 0 && raw != PathDefault(key) ? Visibility.Visible : Visibility.Collapsed; reset.IsEnabled = enabled; }
         }
-        if (_routing) RenderRouting(state); else RenderPlayback(state);
+        if (_routing) RenderRouting(state);
+        else
+        {
+            RenderPlayback(state);
+            RenderNewProfileSubtitles(state, current);
+        }
         _syncing = false;
         foreach (var group in _groups.Values) group.RefreshRules();
         SaveBar.State(current ? state.DirtyKeys.Count : 0, state.Saving, current && state.Loaded && !state.Loading && !state.Conflict && !state.OutcomeUnknown && state.Errors.Count == 0 && !_confirming);

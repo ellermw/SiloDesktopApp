@@ -76,6 +76,9 @@ public sealed class AdminPlaybackSettingsController : IDisposable
                 // A key the environment sets now loses its draft, and is never sent.
                 var environment = AdminEnvManagedSettings.Resolve(sensitive, _state.EnvManaged);
                 _form.ApplyEnvironment(environment);
+                // A reload can replace a supporting server with an older node. Never send a hidden draft.
+                if (Keys.Contains(NewProfileSubtitles.Key) && string.IsNullOrEmpty(_form.GetPersisted(NewProfileSubtitles.Key)))
+                    _form.Reset(NewProfileSubtitles.Key);
                 _state = _state with { Loading = false, Loaded = true, Conflict = false, OutcomeUnknown = false, Error = null, ManagedByEnv = environment.Keys, EnvManaged = environment, RestartKeys = restartKeys };
             });
         }
@@ -89,6 +92,7 @@ public sealed class AdminPlaybackSettingsController : IDisposable
         Update(owner, () =>
         {
             if (_form == null || !_state.Loaded || _state.Loading || _state.Saving || _state.ManagedByEnv.Contains(key)) return;
+            if (key == NewProfileSubtitles.Key && string.IsNullOrEmpty(_form.GetPersisted(key))) return;
             _form.Set(key, value);
         });
     }

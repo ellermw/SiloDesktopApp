@@ -159,7 +159,7 @@ internal sealed partial class AdminPlaybackSettingsPanel
         _groups["previews"].State(R.Fields.Where(field => field.Group == "previews").Any(field => state.DirtyKeys.Contains(field.Key)), P(_support?.Trickplay == true ? "previews.groupDescription" : "previews.groupDescriptionNoTrickplay"));
         ForceAdvanced("transcoding", R.Fields.Any(field => field.Group == "transcoding" && field.Advanced && state.DirtyKeys.Contains(field.Key)));
         ForceAdvanced("previews", strandedPreviews || R.Fields.Any(field => field.Group == "previews" && (field.Advanced || !UsableTranscode() && field.Key.EndsWith("_execution")) && state.DirtyKeys.Contains(field.Key)));
-        foreach (var group in _groups.Where(pair => pair.Key != "previews")) group.Value.State(R.Fields.Any(field => field.Group == group.Key && state.DirtyKeys.Contains(field.Key)), group.Key == "markers" ? P("markers.groupDescription") : "");
+        foreach (var group in _groups.Where(pair => pair.Key is not ("previews" or "newProfileSubtitles"))) group.Value.State(R.Fields.Any(field => field.Group == group.Key && state.DirtyKeys.Contains(field.Key)), group.Key == "markers" ? P("markers.groupDescription") : "");
     }
     private static string Detection(AdminPlaybackHardware hardware, AdminPlaybackBackend? backend)
     {

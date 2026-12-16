@@ -16,6 +16,7 @@ public static class AdminPlaybackSettingsRules
     {
         new("playback.watched_threshold", "watch", "watch.markWatched", "watch.markWatchedDescription", "number", "90", 1, 100),
         new("playback.min_resume_threshold", "watch", "watch.minResume", "watch.minResumeDescription", "number", "5", 1, 99),
+        new(NewProfileSubtitles.Key, "newProfileSubtitles", "newProfileSubtitles.heading", "newProfileSubtitles.description", "subtitles", "{}"),
         // Official PausedPlaybackGroup.tsx (#5180): minutes a native video may stay paused before the server ends its session; 0 turns it off.
         new("playback.paused_session_timeout_minutes", "pausedPlayback", "pausedPlayback.timeout", "pausedPlayback.timeoutDescription", "number", "15", 0, 1440),
         new("playback.transcode_enabled", "transcoding", "transcoding.enabled", "transcoding.enabledDescription", "toggle", "true"),
@@ -67,6 +68,7 @@ public static class AdminPlaybackSettingsRules
     /// </summary>
     public static bool IsShown(string key, IReadOnlyDictionary<string, string> values, bool supportsTrickplay, bool detectionKinds, IReadOnlyCollection<string>? dirty)
     {
+        if (key == NewProfileSubtitles.Key) return !string.IsNullOrEmpty(values.GetValueOrDefault(key));
         if (CapabilityHidden(key, supportsTrickplay, detectionKinds)) return false;
         var mode = Get(values, "markers.mode"); var online = mode is "both" or "online"; var local = mode is "both" or "local";
         var shown = key switch
@@ -112,6 +114,8 @@ public static class AdminPlaybackSettingsRules
             if (RoutingKeys.Contains(key)) { if (!(key.EndsWith("_egress") ? EgressOptions : ExecutionOptions).Contains(value)) errors[key] = "Choose a routing policy."; continue; }
             var field = Fields.FirstOrDefault(field => field.Key == key);
             if (field == null) { errors[key] = "This setting is not owned by this page."; continue; }
+            if (key == NewProfileSubtitles.Key && !NewProfileSubtitles.IsValid(value))
+                errors[key] = "Review the subtitle defaults or reset them.";
             if (field.Kind == "toggle" && value is not ("true" or "false")) errors[key] = "Choose on or off.";
             if (field.Options != null && !field.Options.Contains(value)) errors[key] = "Choose one of the supported values.";
             if (field.Kind == "number" && (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) || number < field.Min || number > field.Max)) errors[key] = $"Enter a whole number from {field.Min} to {field.Max}.";
