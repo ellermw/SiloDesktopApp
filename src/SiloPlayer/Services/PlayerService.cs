@@ -2894,6 +2894,7 @@ public partial class PlayerService : IDisposable
         var authority = _activeAuthority;
         var requestGeneration = Volatile.Read(ref _playRequestGeneration);
         var scopedIntent = Volatile.Read(ref _scopedViewerPlayCts);
+        PlaybackManager? requestManager = null;
         // Access revisions retire reads, not the accepted account/profile's
         // playback intent. Each preparation attempt captures a fresh read context.
         bool IsCurrentOwner() => expectedOwner is not { } owner || IsCurrentViewerPlayOwner(authority, owner);
@@ -2901,6 +2902,9 @@ public partial class PlayerService : IDisposable
         {
             requestToken.ThrowIfCancellationRequested();
             if (!IsCurrentOwner()) throw new OperationCanceledException("Playback request owner departed.", requestToken);
+            // Progress starts at adoption, before the first transport or even a visible player.
+            if (requestManager?.CurrentSessionEnded == true)
+                throw new OperationCanceledException("Playback session ended during preparation.", requestToken);
         }
         async Task<T> PrepareReadAsync<T>(Func<ApiRequestContext?, Task<T>> prepare)
         {
@@ -3077,7 +3081,6 @@ public partial class PlayerService : IDisposable
         var loadingOwner = playbackCts;
         loadingWindow?.ShowLoadingOverlay(loadingOwner);
 
-        PlaybackManager? requestManager = null;
         try
         {
             var passthrough = _settingsService.Load().AudioBitstreamPassthrough
@@ -3285,7 +3288,7 @@ public partial class PlayerService : IDisposable
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 if (!_closing && !requestToken.IsCancellationRequested && IsCurrentOwner() &&
-                    requestManager != null && ReferenceEquals(_playbackManager, requestManager) &&
+                    requestManager is { CurrentSessionEnded: false } && ReferenceEquals(_playbackManager, requestManager) &&
                     ReferenceEquals(requestManager.CurrentSession, session))
                     _ = requestManager.ReportRouteEventAsync(session, "plan_failed", failure: PlaybackRouteFailure.MediaLoad);
                 throw;
@@ -3332,6 +3335,12 @@ public partial class PlayerService : IDisposable
             LogToFile("state_trace.txt", "Play() called");
 
             _mpv?.SendScriptMessage("osc-set-play-method", session.PlayMethod ?? "direct");
+        }
+        catch (Exception) when (requestManager?.CurrentSessionEnded == true && ReferenceEquals(requestManager, _playbackManager) &&
+            (_closing || !requestToken.IsCancellationRequested && IsCurrentOwner()))
+        {
+            // SessionEnded owns the notice and close. Keep its manager attached until
+            // the queued handler runs, even if the initial subtitle replan failed first.
         }
         catch (Exception) when (requestToken.IsCancellationRequested || !IsCurrentOwner())
         {
@@ -3460,7 +3469,8 @@ public partial class PlayerService : IDisposable
     private void LeaveServerEndedSession(string sessionId, PlaybackSessionEndReason reason)
     {
         var manager = _playbackManager;
-        if (_closing || State == PlayerState.Idle || manager == null ||
+        if (_closing || manager == null ||
+            (State == PlayerState.Idle && _playbackCts is not { IsCancellationRequested: false }) ||
             !string.Equals(manager.SessionId, sessionId, StringComparison.Ordinal))
         {
             LogToFile("state_trace.txt", $"Session end for {sessionId} ignored: this player no longer plays it.");
@@ -3473,8 +3483,25 @@ public partial class PlayerService : IDisposable
         _serverEndNoticeKey = reason is PlaybackSessionEndReason.Administrator or PlaybackSessionEndReason.Ended
             ? new object() : null;
         App.Services.GetRequiredService<ToastService>().PlaybackEnded(PlaybackSessionEndRules.Notice(reason), _serverEndNoticeKey);
+        if (_serverEndNoticeKey != null && _webSocket is { } socket && socket.SessionId == sessionId)
+        {
+            // Close media now. Only the ended session's socket may outlive close,
+            // and only to enrich the already-keyed notice, never to control playback.
+            _webSocket = null;
+            _ = DrainTerminalCommandAsync(socket);
+        }
         _ = CloseAsync();
         _mpv?.Pause();
+    }
+
+    private async Task DrainTerminalCommandAsync(PlaybackWebSocket socket)
+    {
+        socket.RestrictToTerminalCommands();
+        socket.EventReceived -= HandleWebSocketEvent;
+        socket.SessionEnded -= OnControlSessionEnded;
+        await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        socket.CommandReceived -= HandleWebSocketCommand;
+        socket.Disconnect();
     }
 
     /// <summary>
@@ -5053,7 +5080,7 @@ public partial class PlayerService : IDisposable
             replacement = await manager.ReplanSubtitleAsync(requested < 0 ? null : requested, session.Position, ct,
                 isAutomatic: _pendingAutomaticSubtitleSelection != null);
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested &&
+        catch (Exception ex) when (ex is not PlaybackSessionEndedException && !manager.CurrentSessionEnded && !ct.IsCancellationRequested &&
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(manager.CurrentSession, session))
         {
             // The subtitle request failed before adoption, not the playable start.
@@ -6233,7 +6260,8 @@ public partial class PlayerService : IDisposable
         try { previousSwitch?.Cancel(); } catch (ObjectDisposedException) { }
         try
         {
-            bool CurrentSwitch() => !ct.IsCancellationRequested && !_closing && _playbackTerminalState == null && !IsWatchTogetherPlayback &&
+            bool CurrentSwitch() => !ct.IsCancellationRequested && !_closing && !manager.CurrentSessionEnded &&
+                _playbackTerminalState == null && !IsWatchTogetherPlayback &&
                 roomGeneration == Volatile.Read(ref _roomPlaybackGeneration) &&
                 ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(context) &&
                 ReferenceEquals(manager, _playbackManager) && ReferenceEquals(mpv, _mpv) && content == ContentId &&
@@ -6403,7 +6431,7 @@ public partial class PlayerService : IDisposable
         var audioPreference = CaptureAudioPreference(trackIndex);
         using var switchCts = CancellationTokenSource.CreateLinkedTokenSource(_playbackCts?.Token ?? CancellationToken.None, _authorityLifetimeCts.Token);
         var ct = switchCts.Token;
-        bool CurrentSwitch() => !ct.IsCancellationRequested && !_closing && _playbackTerminalState == null &&
+        bool CurrentSwitch() => !ct.IsCancellationRequested && !_closing && !manager.CurrentSessionEnded && _playbackTerminalState == null &&
             ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(selectionContext) &&
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(selectionMpv, _mpv) && selectionContent == ContentId &&
             selectionPlayGeneration == Volatile.Read(ref _playRequestGeneration) &&
@@ -6997,7 +7025,7 @@ public partial class PlayerService : IDisposable
                         // A queued switch can take the busy flags before it
                         // enters the restart gate. This worker still owns its
                         // native pause until a different file/load replaces it.
-                        if (pausedForReplan && !_closing && _playbackTerminalState == null &&
+                        if (pausedForReplan && !_closing && !manager.CurrentSessionEnded && _playbackTerminalState == null &&
                             ReferenceEquals(authority, _activeAuthority) && ReferenceEquals(manager, _playbackManager) &&
                             ReferenceEquals(mpv, _mpv) && ReferenceEquals(video, _videoWindow) &&
                             ReferenceEquals(loadingOwner, _playbackCts) && content == ContentId &&
@@ -8774,7 +8802,7 @@ public partial class PlayerService : IDisposable
         var loadingOwner = _playbackCts;
         using var switchCts = CancellationTokenSource.CreateLinkedTokenSource(loadingOwner?.Token ?? CancellationToken.None, _authorityLifetimeCts.Token);
         var ct = switchCts.Token;
-        bool CurrentSwitch() => !ct.IsCancellationRequested && !_closing &&
+        bool CurrentSwitch() => !ct.IsCancellationRequested && !_closing && !manager.CurrentSessionEnded &&
             _playbackTerminalState == null && ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(selectionContext) &&
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(selectionMpv, _mpv) && selectionContent == ContentId &&
             selectionPlayGeneration == Volatile.Read(ref _playRequestGeneration) &&
@@ -10720,7 +10748,7 @@ public partial class PlayerService : IDisposable
                 await ReconcileDeferredSubtitleSelectionAsync(manager, currentSession);
                 return new CommandResult();
             }
-            if (_closing || State == PlayerState.Idle ||
+            if (_closing || State == PlayerState.Idle || manager.CurrentSessionEnded ||
                 !ReferenceEquals(_playbackManager, manager) ||
                 !ReferenceEquals(manager.CurrentSession, replacement))
                 return new CommandResult { Status = "rejected", Error = "playback_session_changed" };
@@ -10737,7 +10765,7 @@ public partial class PlayerService : IDisposable
                 currentPosition,
                 ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
-            if (_closing || State == PlayerState.Idle ||
+            if (_closing || State == PlayerState.Idle || manager.CurrentSessionEnded ||
                 !ReferenceEquals(_playbackManager, manager) ||
                 !ReferenceEquals(manager.CurrentSession, replacement))
             {
@@ -10755,6 +10783,11 @@ public partial class PlayerService : IDisposable
                 $"Realtime plan invalidation adopted plan={replacement.PlanId} " +
                 $"reason={invalidation.Reason} position={currentPosition:F1}");
             return new CommandResult();
+        }
+        catch (Exception ex) when (ex is PlaybackSessionEndedException || manager.CurrentSessionEnded)
+        {
+            if (busyOwner != null) ReleasePlaybackBusy(busyOwner);
+            return new CommandResult { Status = "rejected", Error = "playback_session_changed" };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

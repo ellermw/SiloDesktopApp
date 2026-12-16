@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
 using SiloPlayer.Player;
@@ -76,6 +77,7 @@ internal static class ExpiredSessionResumeNativeFixture
             await Task.Delay(120);
             var fixture = new Fixture(service, provider, auth, api, wire, origin, proxy, root);
 
+            await fixture.InteractiveEndAsync();
             await fixture.ProgressFirstWhilePausedAsync();
             await fixture.MediaFirstAsync("direct-origin-404", hls: false, proxyNode: false, MediaServer.Refusal.NotFound);
             await fixture.MediaFirstAsync("direct-proxy-410-then-control-404", hls: false, proxyNode: true, MediaServer.Refusal.Gone);
@@ -90,8 +92,11 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.FinalEndAsync("hls-paused-timeout", hls: true, "playback_session_paused_timeout", "Playback stopped because it was paused for too long.");
             await fixture.AdminStopRaceAsync(progressFirst: false);
             await fixture.AdminStopRaceAsync(progressFirst: true);
+            await fixture.AdminStopRaceAsync(progressFirst: true, holdAck: true);
             await fixture.ConcurrentAndLateKeepaliveAsync();
             await fixture.StaleReplanAnswerAsync();
+            await fixture.PreparationEndAsync(progress: true);
+            await fixture.PreparationEndAsync(progress: false);
             Program.Log("PASS: an expired session (404) is replaced once at the current position with the same file, audio and pause intent, " +
                 "from progress first, from direct and HLS media first, after a proxy's generic 410 and after a 503; a typed final 410 leaves " +
                 "without a new start; concurrent and late answers start nothing more; the old URL is never reopened after a confirmed expiry.");
@@ -281,51 +286,136 @@ internal static class ExpiredSessionResumeNativeFixture
             await EndAsync(run);
         }
 
-        internal async Task AdminStopRaceAsync(bool progressFirst)
+        internal async Task InteractiveEndAsync()
+        {
+            var run = await BeginAsync("quality-410", hls: false, proxyNode: false, cut: false);
+            wire.QueueReplan(run.SessionId, "playback_session_ended");
+            await service.SelectQualityAsync("720p");
+            Check(wire.ReplanStatuses(run.SessionId).SequenceEqual(new[] { 410 }), "Expected a single final quality replan.");
+            Check(service.ErrorMessage == null && Field(service, "_playbackTerminalState") == null &&
+                !service.IsQualitySwitchActive && !service.IsLoading,
+                "A final quality response showed a switch error or retained the busy state.");
+            var toast = (FrameworkElement)root.FindName("ToastHost");
+            await Until(() => service.State == PlayerState.Idle && Descendants(toast).OfType<TextBlock>()
+                .Count(text => text.Text == "Playback ended") == 1, 5, "The final quality response did not leave with one notice.");
+            Check(wire.Starts == run.Starts, "A final quality response started recovery.");
+            run.Manager.Dispose();
+        }
+
+        internal async Task PreparationEndAsync(bool progress)
+        {
+            var toast = (FrameworkElement)root.FindName("ToastHost");
+            var message = progress ? "Playback ended" : "Playback stopped because it was paused for too long.";
+            var starts = wire.Starts;
+            var stops = wire.Stops;
+            var load = Field(service, "_mpvLoadBusyRevision");
+            var id = "fixture-session-" + (starts + 1);
+            wire.NextPlan = new(Hls, origin, BurnIn: true);
+            var hold = wire.HoldReplan(id);
+            try
+            {
+                var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
+                var detail = await freshness.ReadAsync("fixture-episode", _ => Task.FromResult(WatchDetail()), CancellationToken.None);
+                // Off requires a track_change before the burned-in start can load.
+                var play = service.PlayAsync(detail.ContentId, fromStart: true, subtitleSelection: -1, prefetchedWatchDetail: detail);
+                await wire.ReplanHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Check(service.State == PlayerState.Idle && service.IsLoading, "The held replan was not part of initial preparation.");
+                if (progress)
+                {
+                    wire.End(id, "playback_session_ended");
+                    // The first periodic report must cancel the held request without our releasing it.
+                }
+                else
+                {
+                    wire.QueueReplan(id, "playback_session_paused_timeout");
+                    hold.SetResult();
+                }
+                await play.WaitAsync(TimeSpan.FromSeconds(10));
+                await Until(() => service.Manager == null && !service.IsLoading &&
+                    Descendants(toast).OfType<TextBlock>().Count(text => text.Text == message) == 1,
+                    5, "The ended preparation did not close with one notice.");
+                Check((progress ? wire.ProgressStatuses(id) : wire.ReplanStatuses(id)).Contains(410), "No final preparation response.");
+                Check(service.State == PlayerState.Idle && Equals(load, Field(service, "_mpvLoadBusyRevision")) &&
+                    wire.Starts == starts + 1 && wire.Stops == stops, "An ended preparation loaded, restarted or stopped media.");
+            }
+            finally { hold.TrySetResult(); }
+        }
+
+        internal async Task AdminStopRaceAsync(bool progressFirst, bool holdAck = false)
         {
             var toast = (FrameworkElement)root.FindName("ToastHost");
             const string message = "An administrator ended this playback session.";
+            const string generic = "Playback ended";
             await Until(() => !Descendants(toast).OfType<TextBlock>().Any(text =>
                 text.Text.StartsWith(message, StringComparison.Ordinal)), 8, "The previous admin toast did not expire.");
-            string name = progressFirst ? "admin-progress-first" : "admin-command-first";
+            string name = holdAck ? "admin-ack-pending" : progressFirst ? "admin-progress-first" : "admin-command-first";
             var run = await BeginAsync(name, hls: false, proxyNode: false, cut: false);
-            void Stop(string session) => Call(service, "HandleWebSocketCommand", new WebSocketCommand
+            Call(service, "ConnectWebSocket");
+            var socket = (PlaybackWebSocket)Field(service, "_webSocket")!;
+            Check(socket.SessionId == run.SessionId, "The control socket does not own the active session.");
+            var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task Stop(PlaybackWebSocket source, bool blockAck = false)
             {
-                Name = "terminate", IssuedByKind = "admin", OriginSessionId = session, Reason = "Synthetic maintenance",
-            });
-            Stop("retired-session");
+                var json = JsonSerializer.Serialize(new
+                {
+                    type = "command", command_id = Guid.NewGuid().ToString(), session_id = source.SessionId,
+                    name = "terminate", issued_by = new { kind = "admin" }, reason = "Synthetic maintenance", payload = new { },
+                });
+                Func<object, Task> send = frame => blockAck && frame is Dictionary<string, object> fields &&
+                    Equals(fields["type"], "ack") ? ack.Task : Task.CompletedTask;
+                return (Task)Call(source, "HandleMessage", json, send)!;
+            }
+            using var retired = new PlaybackWebSocket(api, provider.GetRequiredService<PlaybackApi>(), "retired-session");
+            retired.CommandReceived += (Func<WebSocketCommand, Task<CommandResult>>)Field(socket, "CommandReceived")!;
+            await Stop(retired);
             await Task.Delay(200);
             Check(service.State != PlayerState.Idle && !Descendants(toast).OfType<TextBlock>()
                 .Any(text => text.Text.Contains("Synthetic maintenance")), "A retired control socket stopped its replacement.");
-            if (!progressFirst) Stop(run.SessionId);
-            run.Manager.ReportServerEnd(run.SessionId, PlaybackSessionEndReason.Administrator);
+            var pending = holdAck ? Stop(socket, blockAck: true) : null;
+            if (pending != null) Check(!pending.IsCompleted, "The command acknowledgement was not held.");
+            if (!progressFirst) await Stop(socket);
+            // The pinned server can send a generic 410 with the detail only on the lane.
+            if (!holdAck) wire.EndReasons[run.SessionId] = "admin";
+            wire.End(run.SessionId, "playback_session_ended");
+            try { await run.Manager.ReportProgressNowAsync(run.Mpv.Position, isPaused: false); }
+            catch (PlaybackSessionEndedException) { }
+            Check(wire.ProgressStatuses(run.SessionId).Contains(410), name + ": no racing 410.");
             if (progressFirst)
             {
-                await Until(() => Descendants(toast).OfType<TextBlock>().Any(text => text.Text == message),
+                await Until(() => Descendants(toast).OfType<TextBlock>().Any(text => text.Text == (holdAck ? generic : message)),
                     3, "The initial administrator notice did not appear before the command.");
-                Stop(run.SessionId);
+                await Until(() => service.State == PlayerState.Idle, 3, "The player waited for the command before closing.");
+                if (pending == null) await Stop(socket);
+                else
+                {
+                    await Until(() => Field(socket, "CommandReceived") == null, 3, "The retired socket was not released.");
+                    ack.SetException(new IOException("Synthetic disconnect during acknowledgement"));
+                    await pending;
+                }
             }
             await Until(() => service.State == PlayerState.Idle, 15, "The administrator stop did not leave the player.");
             await Until(() => Descendants(toast).OfType<TextBlock>().Any(text => text.Text == message + " Synthetic maintenance"),
                 3, "The administrator reason did not survive the command and progress race.");
             await Task.Delay(200);
-            Check(Descendants(toast).OfType<TextBlock>().Count(text => text.Text.StartsWith(message, StringComparison.Ordinal)) == 1,
+            Check(Descendants(toast).OfType<TextBlock>().Count(text => text.Text == generic || text.Text.StartsWith(message, StringComparison.Ordinal)) == 1,
                 "The stop command and progress answer showed duplicate notices.");
             run.Manager.Dispose();
             Program.Log($"PASS: {name}: a retired socket cannot close its replacement and a racing admin stop retains one notice.");
         }
+
+        private static WatchDetailResponse WatchDetail() => new()
+        {
+            ContentId = "fixture-episode", Type = "episode",
+            Versions = [new() { FileId = 42, Duration = 1200, Bitrate = 1536, Container = "mkv", CodecVideo = "h264", CodecAudio = "aac",
+                AudioTracks = [new() { Language = "eng", Default = true }] }],
+        };
 
         private async Task<Case> BeginAsync(string name, bool hls, bool proxyNode, bool cut)
         {
             var media = proxyNode ? proxy : origin;
             wire.NextPlan = new(hls ? Hls : Direct, media);
             var manager = new PlaybackManager(provider.GetRequiredService<PlaybackApi>(), provider.GetRequiredService<CatalogApi>(), auth, api);
-            manager.UseWatchDetail(new()
-            {
-                ContentId = "fixture-episode", Type = "episode",
-                Versions = [new() { FileId = 42, Duration = 1200, Bitrate = 1536, Container = "mkv", CodecVideo = "h264", CodecAudio = "aac",
-                    AudioTracks = [new() { Language = "eng", Default = true }] }],
-            });
+            manager.UseWatchDetail(WatchDetail());
             manager.LeavesOnPausedTimeout = true;
             // PlayCoreAsync subscribes the same handlers; this fixture installs the manager directly.
             manager.SessionEnded += (Action<string, PlaybackSessionEndReason>)Delegate.CreateDelegate(typeof(Action<string, PlaybackSessionEndReason>),
@@ -536,7 +626,7 @@ internal static class ExpiredSessionResumeNativeFixture
     /// </summary>
     private sealed class Wire(MediaServer origin, MediaServer proxy) : HttpMessageHandler
     {
-        internal sealed record Plan(string Delivery, MediaServer Media);
+        internal sealed record Plan(string Delivery, MediaServer Media, bool BurnIn = false);
         internal Plan? NextPlan;
         private readonly ConcurrentDictionary<string, Plan> _plans = new();
         internal readonly ConcurrentDictionary<string, string> EndReasons = new();
@@ -654,7 +744,12 @@ internal static class ExpiredSessionResumeNativeFixture
                     timeline = new { can_seek_anywhere = true },
                     source = new { bitrate_kbps = 1536, duration_seconds = 1200 },
                     selected_tracks = new { audio = new { id = "file:42:audio:" + audio, index = audio } },
-                    subtitle = new { mode = "off", inventory = Array.Empty<object>() },
+                    subtitle = plan.BurnIn ? (object)new
+                    {
+                        mode = "burn_in", track_id = "file:42:subtitle:0",
+                        inventory = new[] { new { track_id = "file:42:subtitle:0", combined_index = 0,
+                            source = "embedded", stream_index = 2, delivery = "burn_in_only" } },
+                    } : new { mode = "off", inventory = Array.Empty<object>() },
                 },
             };
         }

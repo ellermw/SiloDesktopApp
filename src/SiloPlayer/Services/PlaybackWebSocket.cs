@@ -21,6 +21,7 @@ public sealed class PlaybackWebSocket : IDisposable
     private readonly ApiRequestContext _authority;
     private ClientWebSocket? _ws;
     private CancellationTokenSource? _cts;
+    private volatile bool _terminalOnly;
     private readonly HashSet<string> _seenCommandIds = new(StringComparer.Ordinal);
     private readonly object _seenCommandGate = new();
     // The backoff and the Retry-After floor come from PlaybackControlRules.ReconnectDelay.
@@ -63,12 +64,12 @@ public sealed class PlaybackWebSocket : IDisposable
         var ct = _cts.Token;
         var attempt = 0;
 
-        while (!ct.IsCancellationRequested && _apiClient.IsCurrentContext(_authority))
+        while (!_terminalOnly && !ct.IsCancellationRequested && _apiClient.IsCurrentContext(_authority))
         {
             _retryAfterSeconds = null;
             _closeCode = null;
             var connected = await ConnectOnceAsync(ct);
-            if (ct.IsCancellationRequested) break;
+            if (_terminalOnly || ct.IsCancellationRequested) break;
             if (SiloPlayer.Core.Services.PlaybackControlRules.CloseEndsControl(_closeCode))
             {
                 Log("Playback control credential is no longer valid (4002); not reconnecting.");
@@ -150,6 +151,10 @@ public sealed class PlaybackWebSocket : IDisposable
         }
     }
 
+    // A final progress response can beat the admin command on the existing lane.
+    // Never reconnect or let that lane control subsequent playback.
+    internal void RestrictToTerminalCommands() => _terminalOnly = true;
+
     public void Disconnect()
     {
         var cts = Interlocked.Exchange(ref _cts, null);
@@ -192,7 +197,7 @@ public sealed class PlaybackWebSocket : IDisposable
                 if (result.EndOfMessage)
                 {
                     if (!_apiClient.IsCurrentContext(_authority)) break;
-                    await HandleMessage(messageBuffer.Take());
+                    await HandleMessage(messageBuffer.Take(), SendJsonAsync);
                 }
             }
             catch (OperationCanceledException) { break; }
@@ -206,7 +211,7 @@ public sealed class PlaybackWebSocket : IDisposable
         Log("Receive loop ended");
     }
 
-    private async Task HandleMessage(string json)
+    private async Task HandleMessage(string json, Func<object, Task> send)
     {
         try
         {
@@ -247,6 +252,8 @@ public sealed class PlaybackWebSocket : IDisposable
 
             var commandId = root.GetProperty("command_id").GetString() ?? "";
             var name = root.GetProperty("name").GetString() ?? "";
+            // Preserve only terminal deliveries across an in-flight ack and unsubscribe.
+            var terminalHandler = name is "stop" or "terminate" ? CommandReceived : null;
             lock (_seenCommandGate)
             {
                 if (!_seenCommandIds.Add(commandId)) return;
@@ -275,22 +282,30 @@ public sealed class PlaybackWebSocket : IDisposable
 
             Log($"Command received: {name} (id={commandId})");
 
-            // Send ack immediately
-            await SendJsonAsync(new Dictionary<string, object>
+            try
             {
-                ["type"] = "ack",
-                ["command_id"] = commandId,
-                ["session_id"] = _sessionId,
-                ["status"] = "accepted"
-            });
+                await send(new Dictionary<string, object>
+                {
+                    ["type"] = "ack",
+                    ["command_id"] = commandId,
+                    ["session_id"] = _sessionId,
+                    ["status"] = "accepted"
+                });
+            }
+            catch (Exception ex) when (terminalHandler != null)
+            {
+                Log($"Terminal command ack failed: {ex.Message}");
+            }
 
             // Execute command
+            var handler = terminalHandler ?? CommandReceived;
+            if (_terminalOnly && (terminalHandler == null || command.IssuedByKind != "admin")) return;
             var result = new CommandResult { Status = "completed" };
-            if (CommandReceived != null)
+            if (handler != null)
             {
                 try
                 {
-                    result = await CommandReceived(command);
+                    result = await handler(command);
                 }
                 catch (Exception ex)
                 {
@@ -309,7 +324,7 @@ public sealed class PlaybackWebSocket : IDisposable
             if (result.Error != null)
                 resultMsg["error"] = result.Error;
 
-            await SendJsonAsync(resultMsg);
+            await send(resultMsg);
         }
         catch (Exception ex)
         {

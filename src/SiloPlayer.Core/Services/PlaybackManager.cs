@@ -1297,7 +1297,8 @@ public partial class PlaybackManager : IDisposable
                 }
                 finally { _replanGuard.Release(); }
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested && _apiClient.IsCurrentIdentityContext(owner) &&
+            catch (Exception ex) when (ex is not PlaybackSessionEndedException && !CurrentSessionEnded &&
+                !ct.IsCancellationRequested && _apiClient.IsCurrentIdentityContext(owner) &&
                 ReferenceEquals(CurrentSession, response))
             {
                 // The start was already accepted. A rejected subtitle refinement
@@ -1458,7 +1459,7 @@ public partial class PlaybackManager : IDisposable
         EndSession(sessionId, new PlaybackSessionEndedException(sessionId, reason));
 
     /// <summary>Whether the server ended the current session (a 410 on one of its requests).</summary>
-    public bool CurrentSessionEnded => _sessionId is { } current && string.Equals(_endedSessionId, current, StringComparison.Ordinal);
+    public bool CurrentSessionEnded => _sessionId is { } current && string.Equals(Volatile.Read(ref _endedSessionId), current, StringComparison.Ordinal);
 
     /// <summary>
     /// The typed end for a session request the server answered 410 for. Reporting stops and <see cref="SessionEnded"/>
