@@ -692,35 +692,50 @@ internal static class AccountParityNativeFixture
         Program.Log("PASS: library reload preserves queued edits and supersedes a delayed readback.");
 
         // Inverse ordering: the reload fails and waits for playback while the
-        // lost PATCH's readback confirms French and retires the active queue.
-        reads = wire.LibraryReads;
-        audio = wire.LibraryGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        readback = wire.LibraryReadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        var original = vm.LibraryCards.Single();
-        writes = wire.LibraryWrites;
-        original.AudioLanguage = "fr";
-        await UntilAsync(() => wire.LibraryWrites == writes + 1);
-        wire.LibraryGate = null;
-        audio.SetException(new HttpRequestException("Lost audio response"));
-        await UntilAsync(() => wire.LibraryReads == reads + 1);
+        // lost PATCH's readback confirms the edit and retires the active queue.
+        foreach (var (language, failRetry) in new[] { ("fr", false), ("de", true) })
+        {
+            reads = wire.LibraryReads;
+            audio = wire.LibraryGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            readback = wire.LibraryReadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var original = vm.LibraryCards.Single();
+            writes = wire.LibraryWrites;
+            original.AudioLanguage = language;
+            await UntilAsync(() => wire.LibraryWrites == writes + 1);
+            wire.LibraryGate = null;
+            audio.SetException(new HttpRequestException("Lost audio response"));
+            await UntilAsync(() => wire.LibraryReads == reads + 1);
 
-        var playback = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        reload = wire.LibraryReadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        reload.SetResult(new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") });
-        var load = (Task)typeof(SettingsViewModel).GetMethod("LoadLibraryCardsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(vm, [CancellationToken.None, playback.Task])!;
-        await UntilAsync(() => wire.LibraryReads == reads + 2);
-        wire.LibraryReadGate = null;
-        wire.LibraryResponse = """{"items":[{"library_id":"71","audio_language":"fr"}]}""";
-        readback.SetResult(new(HttpStatusCode.OK) { Content = new StringContent(wire.LibraryResponse) });
-        await UntilAsync(() => active.Count == 0);
-        playback.SetResult();
-        await load;
-        var confirmed = vm.LibraryCards.Single();
-        if (wire.LibraryReads != reads + 3 || ReferenceEquals(confirmed, original) ||
-            confirmed.AudioLanguage != "fr" || !confirmed.HasCustomOverrides)
-            throw new InvalidOperationException("Failed reload discarded a confirmed library audio override.");
-        Program.Log("PASS: failed library reload retries after successful reconciliation.");
+            var playback = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            reload = wire.LibraryReadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            reload.SetResult(new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") });
+            var load = (Task)typeof(SettingsViewModel).GetMethod("LoadLibraryCardsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(vm, [CancellationToken.None, playback.Task])!;
+            await UntilAsync(() => wire.LibraryReads == reads + 2);
+            wire.LibraryReadGate = null;
+            wire.LibraryResponse = $$"""{"items":[{"library_id":"71","audio_language":"{{language}}"}]}""";
+            readback.SetResult(new(HttpStatusCode.OK) { Content = new StringContent(wire.LibraryResponse) });
+            await UntilAsync(() => active.Count == 0);
+            if (failRetry)
+            {
+                wire.LibraryReadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                wire.LibraryReadGate.SetResult(new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") });
+            }
+            playback.SetResult();
+            await load;
+            wire.LibraryReadGate = null;
+            var confirmed = vm.LibraryCards.Single();
+            if (wire.LibraryReads != reads + 3 || ReferenceEquals(confirmed, original) ||
+                confirmed.AudioLanguage != language || !confirmed.HasCustomOverrides)
+                throw new InvalidOperationException("Failed reload discarded a confirmed library audio override.");
+
+            wire.FailLibraryWrite = true;
+            confirmed.AudioLanguage = "es";
+            await UntilAsync(() => wire.LibraryWrites == writes + 2 && active.Count == 0);
+            if (confirmed.AudioLanguage != language || !confirmed.HasCustomOverrides || wire.LibraryReads != reads + 3)
+                throw new InvalidOperationException("Rejected audio edit lost the reconciled rollback baseline.");
+        }
+        Program.Log("PASS: confirmed library overrides survive both successful and failed reload retries.");
     }
 
     private sealed class Wire : HttpMessageHandler

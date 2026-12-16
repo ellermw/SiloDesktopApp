@@ -33,6 +33,7 @@ public partial class LibraryCardViewModel : ObservableObject
         public Dictionary<string, string?> Confirmed = [];
         public readonly HashSet<string> Uncertain = [];
         public long Revision;
+        public long LastReconciledVersion;
         public bool NeedsRead => Uncertain.Count != 0;
     }
 
@@ -44,6 +45,28 @@ public partial class LibraryCardViewModel : ObservableObject
     private readonly Action<string> _showStatus;
     private readonly Action<string> _showError;
     private bool _suppressSave;
+
+    internal static Dictionary<int, LibraryCardViewModel> CaptureReloadCards(SettingsApi api, ApiIdentityContext owner,
+        IEnumerable<LibraryCardViewModel> cards)
+    {
+        // A queue from the previous page may retire before this load publishes.
+        var previous = cards.Where(card => card._settingsApi == api && card._owner == owner)
+            .ToDictionary(card => card.LibraryId);
+        foreach (var edits in ActiveEdits.Values)
+            if (edits.Current._settingsApi == api && edits.Current._owner == owner)
+                previous[edits.Current.LibraryId] = edits.Current;
+        return previous;
+    }
+
+    internal void RestoreReconciledPreferences(LibraryCardViewModel previous, long since)
+    {
+        var source = previous._edits;
+        if (source.LastReconciledVersion <= since || source.NeedsRead ||
+            ActiveEdits.ContainsKey((_settingsApi, _owner, LibraryId))) return;
+        _edits.Confirmed = new(source.Confirmed);
+        _edits.Uncertain.Clear();
+        ShowConfirmed(_edits.Confirmed.Keys);
+    }
 
     /// <summary>Fired when the user toggles library visibility so the sidebar can update.</summary>
     public LibraryCardViewModel(Library library, LibraryPlaybackPreference? pref, SettingsApi settingsApi,
@@ -320,7 +343,7 @@ public partial class LibraryCardViewModel : ObservableObject
             var card = _edits.Current;
             _edits.Confirmed = ReadPreferences(response.Preferences.SingleOrDefault(p => p.LibraryId == LibraryId));
             _edits.Uncertain.Clear();
-            ReconciledVersion++;
+            _edits.LastReconciledVersion = ++ReconciledVersion;
             card.ShowConfirmed(_edits.Confirmed.Keys);
         }
         catch (Exception ex)
@@ -996,6 +1019,8 @@ public partial class SettingsViewModel : ObservableObject
         var owner = _settingsApi.CaptureIdentityContext();
         try
         {
+            var reloadStart = LibraryCardViewModel.ReconciledVersion;
+            var previous = LibraryCardViewModel.CaptureReloadCards(_settingsApi, owner, LibraryCards);
             var libraries = await _catalogApi.GetLibrariesAsync(ct, includeHidden: true);
             var disabledTask = ReadIdsAsync("disabled_library_ids");
             var orderTask = ReadIdsAsync("library_order");
@@ -1048,9 +1073,12 @@ public partial class SettingsViewModel : ObservableObject
             foreach (var lib in libraries)
             {
                 prefsMap.TryGetValue(lib.Id, out var pref);
-                LibraryCards.Add(new LibraryCardViewModel(lib, pref, _settingsApi,
+                var card = new LibraryCardViewModel(lib, pref, _settingsApi,
                     !_disabledLibraryIds.Contains(lib.Id), OnLibraryVisibilityChanged, ShowStatus, ShowError,
-                    AudioLanguageRevision, preferencesKnown: prefsResponse?.Preferences != null));
+                    AudioLanguageRevision, preferencesKnown: prefsResponse?.Preferences != null);
+                if (prefsResponse?.Preferences == null && previous.TryGetValue(lib.Id, out var prior))
+                    card.RestoreReconciledPreferences(prior, reloadStart);
+                LibraryCards.Add(card);
             }
             UpdateLibraryCounts();
             OnPropertyChanged(nameof(TotalLibraryCount));
