@@ -96,10 +96,12 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.AdminStopRaceAsync(progressFirst: true, delayedFrame: true);
             await fixture.ConcurrentAndLateKeepaliveAsync();
             await fixture.StaleReplanAnswerAsync();
-            await fixture.ReplacementRefinementEndAsync();
+            await fixture.ReplacementRefinementEndAsync(closeFirst: false);
             await fixture.PreparationEndAsync(progress: true);
             await fixture.PreparationEndAsync(progress: false);
+            await fixture.ReplacementRefinementEndAsync(closeFirst: true);
             await fixture.AudiobookPreparationEndAsync();
+            await fixture.AudiobookRecoveryEndAsync();
             Program.Log("PASS: an expired session (404) is replaced once at the current position with the same file, audio and pause intent, " +
                 "from progress first, from direct and HLS media first, after a proxy's generic 410 and after a 503; a typed final 410 leaves " +
                 "without a new start; concurrent and late answers start nothing more; the old URL is never reopened after a confirmed expiry.");
@@ -318,8 +320,11 @@ internal static class ExpiredSessionResumeNativeFixture
             catch (PlaybackSessionEndedException) { }
         }
 
-        internal async Task ReplacementRefinementEndAsync()
+        internal async Task ReplacementRefinementEndAsync(bool closeFirst)
         {
+            var toast = (FrameworkElement)root.FindName("ToastHost");
+            await Until(() => !Descendants(toast).OfType<TextBlock>().Any(text => text.Text == "Playback ended"),
+                8, "The previous end notice did not expire.");
             var run = await BeginAsync("replacement-refinement-end", hls: false, proxyNode: false, cut: false);
             var load = Field(service, "_mpvLoadBusyRevision");
             run.Manager.RecordLocalSubtitleSelection(null);
@@ -334,12 +339,19 @@ internal static class ExpiredSessionResumeNativeFixture
                 await wire.ReplanHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 EndBeforeDispatch(run.Manager, id, 0);
                 Check(run.Manager.CurrentSessionEnded && wire.ProgressStatuses(id).Contains(410), "The replacement did not end during refinement.");
+                if (closeFirst)
+                {
+                    // The directly installed manager has no playback token to cancel the held 503.
+                    await Until(() => service.State == PlayerState.Idle && service.Manager == null &&
+                        run.Manager.SessionId == null && !(bool)Field(service, "_closing")!,
+                        5, "The 410 did not finish closing before the refinement failed.");
+                    Check(!recovery.IsCompleted, "The refinement did not outlive close.");
+                }
                 hold.SetResult();
                 recovery.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
                 Check(wire.ReplanStatuses(id).SequenceEqual([503]) && service.ErrorMessage == null &&
                     Field(service, "_playbackTerminalState") == null && Equals(load, Field(service, "_mpvLoadBusyRevision")),
                     "A failed subtitle refinement showed a recovery error or loaded the ended replacement.");
-                var toast = (FrameworkElement)root.FindName("ToastHost");
                 await Until(() => service.State == PlayerState.Idle && Descendants(toast).OfType<TextBlock>()
                     .Count(text => text.Text == "Playback ended") == 1, 5, "The ended replacement did not leave with one notice.");
                 Check(wire.Starts == run.Starts + 1, "Recovery restarted the ended replacement.");
@@ -372,6 +384,41 @@ internal static class ExpiredSessionResumeNativeFixture
             Check(item.GetProperty("media_item_id").GetString() == detail.ContentId && item.GetProperty("force_overwrite").GetBoolean() &&
                 item.GetProperty("position_ms").GetInt64() == 4200000 && item.GetProperty("duration_ms").GetInt64() == 4800000,
                 "The final audiobook write lost the accepted position within the second part.");
+        }
+
+        internal async Task AudiobookRecoveryEndAsync()
+        {
+            var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
+            var detail = await freshness.ReadAsync("fixture-book", _ => Task.FromResult(new WatchDetailResponse
+            {
+                ContentId = "fixture-book", Type = "audiobook",
+                Versions = [new() { FileId = 41, Duration = 300, CodecAudio = "aac" },
+                    new() { FileId = 42, Duration = 1200, CodecAudio = "aac" }],
+            }), CancellationToken.None);
+            // Start within the short WAV, then simulate a keepalive failure at book second 900.
+            wire.NextPlan = new(Direct, origin, SourceStart: 1);
+            await service.PlayAsync(detail.ContentId, startPositionOverride: 301, prefetchedWatchDetail: detail);
+            await Until(() => (bool)Field(service, "_transportHasFirstOutput")!, 10, "The second part never produced output.");
+            var load = Field(service, "_mpvLoadBusyRevision");
+            var id = "fixture-session-" + (wire.Starts + 1);
+            var saves = wire.SyncBodies.Count;
+            wire.NextPlan = new(Direct, origin, SourceStart: 598);
+            void End(string session) => EndBeforeDispatch(service.Manager!, session, StartPosition());
+            service.SessionStarted += End;
+            try { await (Task)Call(service, "RecoverInterruptedStreamAsync", 900d, "progress-reporting-failed", null)!; }
+            finally { service.SessionStarted -= End; }
+            await Until(() => service.Manager == null && service.State == PlayerState.Idle && wire.SyncBodies.Count > saves,
+                5, "The ended audiobook replacement did not close and save.");
+            using var start = JsonDocument.Parse(wire.StartBodies.Last());
+            Check(start.RootElement.GetProperty("file_id").GetString() == "42" && StartPosition() == 598 &&
+                start.RootElement.GetProperty("progress_persistence").GetString() == "client" &&
+                wire.ProgressStatuses(id).Contains(410) && Equals(load, Field(service, "_mpvLoadBusyRevision")),
+                "Recovery did not start at part second 598 and end before native loading.");
+            using var sync = JsonDocument.Parse(wire.SyncBodies.Last());
+            var item = sync.RootElement.GetProperty("items")[0];
+            Check(item.GetProperty("media_item_id").GetString() == detail.ContentId && item.GetProperty("force_overwrite").GetBoolean() &&
+                item.GetProperty("position_ms").GetInt64() == 898000 && item.GetProperty("duration_ms").GetInt64() == 1500000,
+                "The final recovery save did not add the audiobook part offset exactly once.");
         }
 
         internal async Task PreparationEndAsync(bool progress)

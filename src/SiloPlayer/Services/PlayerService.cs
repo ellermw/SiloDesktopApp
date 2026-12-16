@@ -4140,6 +4140,13 @@ public partial class PlayerService : IDisposable
         var outagePlayer = _mpv;
         var outageContent = ContentId;
         var outageGeneration = Volatile.Read(ref _playRequestGeneration);
+        var recoveryManager = _playbackManager;
+        var recoveryLifetime = _playbackCts;
+        // Close clears the manager's ended session before a pending recovery can resume.
+        bool OwnsPlayback() => !_closing && State != PlayerState.Idle &&
+            recoveryManager is { CurrentSessionEnded: false } && ReferenceEquals(recoveryManager, _playbackManager) &&
+            recoveryLifetime?.IsCancellationRequested != true && ReferenceEquals(recoveryLifetime, _playbackCts) &&
+            outageGeneration == Volatile.Read(ref _playRequestGeneration);
         try
         {
             if (restartSession != null && (_closing || waitToken.IsCancellationRequested || State == PlayerState.Idle ||
@@ -4154,9 +4161,9 @@ public partial class PlayerService : IDisposable
                 currentPosition = CurrentMediaPosition;
             }
             if (diagnosticReason != "other-playback-recovery") SetPlaybackOutage(true);
-            await RecoverInterruptedStreamCoreAsync(currentPosition, reason, restartSession).ConfigureAwait(false);
+            await RecoverInterruptedStreamCoreAsync(currentPosition, reason, restartSession, OwnsPlayback).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (ownerToken.IsCancellationRequested || _closing || _playbackCts?.IsCancellationRequested == true)
+        catch (Exception ex) when (ex is PlaybackSessionEndedException || ownerToken.IsCancellationRequested || !OwnsPlayback())
         {
             LogToFile("state_trace.txt", $"Stream recovery canceled before restart ({reason})");
         }
@@ -4178,21 +4185,16 @@ public partial class PlayerService : IDisposable
         }
     }
 
-    private async Task RecoverInterruptedStreamCoreAsync(double currentPosition, string reason, PlaybackStartResponse? restartSession)
+    private async Task RecoverInterruptedStreamCoreAsync(double currentPosition, string reason, PlaybackStartResponse? restartSession,
+        Func<bool> ownsPlayback)
     {
         await CancelAndDrainTransportRestartsAsync();
+        if (!ownsPlayback()) return;
         var manager = _playbackManager;
         var session = manager?.CurrentSession ?? restartSession;
         if (_mpv == null || manager == null || session == null)
             throw new PlaybackPlanTerminalException("session_expired",
                 "The playback session is no longer available. Exit the player and start this item again.", retryable: false);
-        // The server ended this session for good; the player is leaving (OnPlaybackSessionEnded), never recovering.
-        if (manager.CurrentSessionEnded)
-        {
-            LogToFile("state_trace.txt", $"Stream recovery ({reason}) skipped: the server ended the session.");
-            return;
-        }
-
         var fileId = manager.CurrentSession == null || manager.SessionRetirementPending
             ? session.MediaFileId
             : _requestedMediaFileId ?? session.MediaFileId;
@@ -4215,6 +4217,8 @@ public partial class PlayerService : IDisposable
         var roomStartupPosition = IsWatchTogetherPlayback && !_transportHasFirstOutput
             ? RoomPlaybackStartPosition?.Invoke() : null;
         var resumePosition = roomStartupPosition ?? Math.Max(0, currentPosition - (_transportHasFirstOutput ? 2 : 0));
+        // Player state uses whole-book time; session requests and native loads use the current part's clock.
+        var sessionPosition = ToSessionPosition(resumePosition);
         var loadingOwner = _playbackCts;
         var ct = loadingOwner?.Token ?? CancellationToken.None;
 
@@ -4266,7 +4270,7 @@ public partial class PlayerService : IDisposable
                 try
                 {
                     replannedSession = await manager.RecoverPlaybackFailureAsync(
-                        resumePosition,
+                        sessionPosition,
                         classification,
                         reason,
                         ct).ConfigureAwait(false);
@@ -4294,11 +4298,9 @@ public partial class PlayerService : IDisposable
                     replannedSession,
                     replannedVersion,
                     replannedStreamUrl,
-                    resumePosition,
+                    sessionPosition,
                     ct).ConfigureAwait(false);
-                if (_closing || State == PlayerState.Idle || manager.CurrentSessionEnded ||
-                    !ReferenceEquals(_playbackManager, manager) ||
-                    !ReferenceEquals(manager.CurrentSession, replannedSession) || ct.IsCancellationRequested)
+                if (!ownsPlayback() || !ReferenceEquals(manager.CurrentSession, replannedSession))
                     return;
                 PlayMethod = replannedSession.PlayMethod;
                 _activeQualityTier = replannedSession.ActiveQuality;
@@ -4341,16 +4343,10 @@ public partial class PlayerService : IDisposable
                         session,
                         currentVersion,
                         currentStreamUrl,
-                        resumePosition,
+                        sessionPosition,
                         ct).ConfigureAwait(false);
 
-                    if (_closing || manager.CurrentSessionEnded ||
-                        State == PlayerState.Idle ||
-                        !ReferenceEquals(_playbackManager, manager) ||
-                        ct.IsCancellationRequested)
-                    {
-                        return;
-                    }
+                    if (!ownsPlayback()) return;
 
                     ApplyPreparedTransport(reloaded);
                     BeginMpvLoad(reloaded, restorePaused);
@@ -4369,15 +4365,15 @@ public partial class PlayerService : IDisposable
 
             var newSession = await manager.StartReplacementSessionAsync(
                 fileId,
-                resumePosition,
+                sessionPosition,
                 forceStartPosition: true,
                 audioTrackIndex: audioTrackIndex,
                 forceDirectAudioSelection:
                     previousPlan?.TransportKind == PlaybackTransportKind.DirectProgressive,
-                previousFinalPosition: resumePosition,
+                previousFinalPosition: sessionPosition,
                 qualityPreference: manager.QualityPreference,
                 ct: ct);
-            if (manager.CurrentSessionEnded) return;
+            if (!ownsPlayback()) return;
             AnnouncePlaybackSession(newSession.SessionId);
             PlayMethod = newSession.PlayMethod;
 
@@ -4391,12 +4387,10 @@ public partial class PlayerService : IDisposable
                 newSession,
                 version,
                 streamUrl,
-                resumePosition,
+                sessionPosition,
                 ct);
 
-            if (_closing || State == PlayerState.Idle || manager.CurrentSessionEnded ||
-                !ReferenceEquals(_playbackManager, manager) || ct.IsCancellationRequested)
-                return;
+            if (!ownsPlayback()) return;
 
             ApplyPreparedTransport(prepared);
             BeginMpvLoad(prepared, restorePaused);
@@ -4404,20 +4398,13 @@ public partial class PlayerService : IDisposable
             _mpv.SendScriptMessage("osc-set-play-method", PlayMethod ?? "direct");
             LogToFile("state_trace.txt", $"Stream recovery ({reason}) LoadFile issued at mediaPos={resumePosition:F1} transport={prepared.Plan.TransportKind}");
         }
-        catch (OperationCanceledException) when (_closing || ct.IsCancellationRequested)
+        catch (Exception ex) when (ex is PlaybackSessionEndedException || !ownsPlayback())
         {
+            // Shutdown owns cleanup. A late refinement failure must not cancel a successor's load timer.
             LogToFile("state_trace.txt", $"Stream recovery ({reason}) canceled");
-        }
-        catch (Exception ex) when (ex is PlaybackSessionEndedException || manager.CurrentSessionEnded)
-        {
-            // Progress can end a replacement while its subtitle refinement fails independently.
-            // OnPlaybackSessionEnded owns shutdown; don't present a second recovery error.
-            CancelPendingFileLoadTimeout();
-            LogToFile("state_trace.txt", $"Stream recovery ({reason}) stopped: the server ended the session.");
         }
         catch (Exception ex)
         {
-            CancelPendingFileLoadTimeout();
             LogToFile("player_recovery_error.txt", ex.ToString());
             EnterPlaybackTerminalState(ex, resumePosition, reason, restorePaused, manager.CurrentSession ?? session);
         }

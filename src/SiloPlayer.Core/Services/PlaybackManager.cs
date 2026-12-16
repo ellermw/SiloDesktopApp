@@ -1222,12 +1222,14 @@ public partial class PlaybackManager : IDisposable
         var retiringTranscode = previousSession?.PlayMethod == "transcode";
         CaptureReplacementSubtitleIntent();
         audioTrackIndex ??= ReplacementAudioIndex(fileId);
+        var clientProgress = _progressPersistenceV3 == "client";
         Task<PlaybackStartResponse> StartReplacementAsync() => StartSessionAsync(
             fileId,
             startPosition,
             forceStartPosition,
             audioTrackIndex,
             forceDirectAudioSelection,
+            disableProgressPersistence: clientProgress,
             qualityPreference: qualityPreference,
             ct: ct,
             preserveTrackIntent: true,
