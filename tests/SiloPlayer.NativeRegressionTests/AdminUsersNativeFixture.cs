@@ -37,6 +37,7 @@ internal static class AdminUsersNativeFixture
     private sealed class Server : HttpMessageHandler
     {
         internal readonly ConcurrentQueue<string> Requests = new();
+        internal bool ReturningDevices, KeyedSession;
         internal readonly ConcurrentQueue<bool?> PasswordRequirements = new();
         internal readonly ConcurrentQueue<string> CreatedBodies = new();
         internal readonly ConcurrentQueue<string> ResetBodies = new();
@@ -218,6 +219,21 @@ internal static class AdminUsersNativeFixture
             var path = request.RequestUri!.AbsolutePath;
             Requests.Enqueue(request.Method + " " + request.RequestUri.PathAndQuery);
             if (ProfilePictureProbe.Answer(request) is { } picture) return picture;
+            if (ReturningDevices && request.Method == HttpMethod.Get)
+            {
+                if (path == "/api/v2/admin/users/capabilities")
+                {
+                    var supported = JsonNode.Parse(Capabilities)!.AsObject();
+                    supported["app_keys"] = true;
+                    return Json(supported.ToJsonString());
+                }
+                if (path == "/api/v2/auth/keys/capability")
+                    return Json("""{"state":"available","sign_in":true,"app_codes":false}""");
+                if (path == "/api/v2/admin/users/2/keys") return Json("""{"devices":[]}""");
+                if (path == "/api/v2/admin/users/2/device-preapprovals") return Json("""{"items":[]}""");
+                if (KeyedSession && path.EndsWith("/login-sessions", StringComparison.Ordinal))
+                    return Json("""{"items":[{"id":"session1","device_name":"Synthetic desktop","current":false,"device_key_id":"device-1"}],"page":{"has_more":false}}""");
+            }
             if (GroupCapability != null && path == "/api/v2/admin/plugins/capabilities")
                 return GroupCapability == "404"
                     ? new(HttpStatusCode.NotFound) { Content = new StringContent("""{"type":"not_found","title":"Not found","status":404}""", Encoding.UTF8, "application/json") }
@@ -725,10 +741,30 @@ internal static class AdminUsersNativeFixture
             { await InvokeAsync(FindButton(users, action)); await CloseDialogAsync(users, action); }
             var unlinkConfirm = await OpenConfirmAsync(window, users, "Unlink Synthetic provider", "confirm-unlink", "Unlink Synthetic provider?", "Unlink", true, "", "Target can no longer sign in with this provider account.");
             await ConfirmCloseAsync(users, unlinkConfirm);
+            server.ReturningDevices = true;
+            static bool DeviceWarning(DependencyObject root) =>
+                Descendants(root is ContentDialog dialog ? (DependencyObject)dialog.Content : root).OfType<FrameworkElement>()
+                .Any(element => AutomationProperties.GetAutomationId(element) == "AppDeviceReturnNotice" &&
+                    element.Visibility == Visibility.Visible);
+            await InvokeAsync(FindButton(users, "Reload / review current server state"));
+            await SettledAsync(() => Ready(users) && DeviceWarning(users));
+            Check(DeviceWarning(users), "The sign-in tab explains returning app devices while enrollment is closed");
             var signOutAllConfirm = await OpenConfirmAsync(window, users, "Sign out all login sessions", "confirm-sign-out-all", "Sign Target out everywhere?", "Sign out everywhere", true, "", "Every active sign-in to Target");
+            Check(DeviceWarning(signOutAllConfirm), "Signing out everywhere warns about app keys");
             await ConfirmCloseAsync(users, signOutAllConfirm);
             var revokeConfirm = await OpenConfirmAsync(window, users, "Sign out this login session", "confirm-revoke-session", "Sign out Synthetic desktop?", "Sign out Synthetic desktop", true, "", "This client on Target");
+            Check(!DeviceWarning(revokeConfirm), "An ordinary session does not warn about an app key");
             await ConfirmCloseAsync(users, revokeConfirm);
+            server.KeyedSession = true;
+            await InvokeAsync(FindButton(users, "Reload / review current server state"));
+            await SettledAsync(() => Ready(users) && DeviceWarning(users));
+            var appConfirm = await OpenConfirmAsync(window, users, "Sign out this login session", "confirm-revoke-app-session",
+                "Sign out Synthetic desktop?", "Sign out Synthetic desktop", true, "", "This client on Target");
+            Check(DeviceWarning(appConfirm), "A device-bound session warns before sign-out");
+            await ConfirmCloseAsync(users, appConfirm);
+            server.KeyedSession = server.ReturningDevices = false;
+            await InvokeAsync(FindButton(users, "Reload / review current server state"));
+            await SettledAsync(() => Ready(users) && !DeviceWarning(users));
             await InvokeAsync(FindButton(users, "Preferences")); await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "preferences");
             foreach (var action in new[] { "View JSON · synthetic.setting", "Edit · synthetic.setting" })
             { await InvokeAsync(FindButton(users, action)); await CloseDialogAsync(users, action); }

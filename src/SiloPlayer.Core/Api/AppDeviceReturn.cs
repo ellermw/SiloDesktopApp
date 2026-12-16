@@ -31,15 +31,3 @@ public static class AppDeviceReturn
         return result;
     }
 }
-
-public sealed partial class AdminMonitorApi
-{
-    internal Task<bool> AppDevicesSignBackInAsync(MonitorAuthorityLease lease, CancellationToken ct)
-        => AppDeviceReturn.AvailableAsync(client, lease, ct);
-}
-
-public sealed partial class AdminUsersApi
-{
-    public Task<bool> AppDevicesSignBackInAsync(MonitorAuthorityLease lease, CancellationToken ct)
-        => AppDeviceReturn.AvailableAsync(client, lease, ct);
-}

@@ -56,8 +56,9 @@ internal static class AppDeviceReturnNativeFixture
             var recovery = Create(_ => Task.FromResult(true), null);
             await Until(() => recovery.Children.OfType<TextBlock>().Any(), "Recovery can show the warning without an account.");
             Check(!HasLink(recovery), "Signed-out recovery has no privileged link.");
-            var unavailable = Create(_ => Task.FromResult(false), () => { });
-            await Until(() => unavailable.IsLoaded, "Disabled capability mounted.");
+            var checkedDisabled = false;
+            var unavailable = Create(_ => { checkedDisabled = true; return Task.FromResult(false); }, () => { });
+            await Until(() => checkedDisabled && unavailable.IsLoaded, "Disabled capability mounted.");
             Check(unavailable.Visibility == Visibility.Collapsed, "Disabled app sign-in hides the warning.");
             var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             CancellationToken readToken = default;

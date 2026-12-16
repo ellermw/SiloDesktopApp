@@ -432,13 +432,13 @@ internal static partial class AdminDashboardNativeFixture
         var dialogTask = (Task)apiView.GetType().GetMethod("ConfirmSignOutAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(apiView, [new SiloPlayer.Core.Models.Admin.DashboardApiClient
                 { UserId = "7", SessionId = "login-1", Username = "Fixture", DeviceName = "Synthetic TV" }])!;
-        ContentDialog? SignOutDialog() => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
-            .SelectMany(popup => Descendants(popup.Child)).OfType<ContentDialog>().FirstOrDefault();
-        await Until(() => SignOutDialog() is { } visible && Descendants(visible).Any(child =>
-            child.GetType().Name == "AppDeviceReturnNotice" && child.Visibility == Visibility.Visible));
-        var signOut = SignOutDialog() ?? throw new InvalidOperationException("The API client sign-out dialog did not open.");
-        Check(Descendants(signOut).Any(child => child.GetType().Name == "AppDeviceReturnNotice" &&
-            child.Visibility == Visibility.Visible), "client sign-out warns even when new app enrollment is disabled");
+        var dialogs = (HashSet<ContentDialog>)typeof(AdminDashboardPage)
+            .GetField("_dialogs", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+        bool ShowsWarning() => dialogs.SingleOrDefault()?.Content is FrameworkElement body && body.IsLoaded &&
+            Descendants(body).Any(child => child.GetType().Name == "AppDeviceReturnNotice" && child.Visibility == Visibility.Visible);
+        await Until(ShowsWarning);
+        var signOut = dialogs.Single();
+        Check(ShowsWarning(), "client sign-out warns even when new app enrollment is disabled");
         await CaptureAsync(signOut, "dashboard-client-signout.png");
         signOut.Hide();
         await dialogTask;
