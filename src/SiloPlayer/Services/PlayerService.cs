@@ -2797,10 +2797,11 @@ public partial class PlayerService : IDisposable
         bool reportAbandonment = false,
         WatchPartyPreparation? watchPartyPreparation = null,
         bool roomPlayback = false,
-        bool automaticContinuation = false)
+        bool automaticContinuation = false,
+        bool soloConfirmed = false)
     {
         var closeGeneration = Volatile.Read(ref _closeGeneration);
-        if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
+        if (!roomPlayback && !automaticContinuation && !soloConfirmed && App.MainWindowInstance != null &&
             (authority == null || ReferenceEquals(authority, _localAuthority)) &&
             App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
         {

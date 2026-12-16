@@ -42,9 +42,19 @@ public partial class PlayerService
             var order = Interlocked.Increment(ref _soloConfirmationOrder);
             var closeGeneration = Volatile.Read(ref _closeGeneration);
             var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
-            if (!await coordinator.ConfirmSoloPlaybackAsync(ct) || ct.IsCancellationRequested || _closing ||
-                closeGeneration != Volatile.Read(ref _closeGeneration) ||
-                !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt) || !TryAcceptSoloConfirmation(order)) return;
+            try
+            {
+                if (!await coordinator.ConfirmSoloPlaybackAsync(ct) || ct.IsCancellationRequested || _closing ||
+                    closeGeneration != Volatile.Read(ref _closeGeneration) ||
+                    !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt) || !TryAcceptSoloConfirmation(order)) return;
+            }
+            catch (OperationCanceledException) { return; }
+            catch
+            {
+                if (!ct.IsCancellationRequested && !_closing)
+                    ReportShuffleFailure(HudText("web.shuffle.startFailed", "Couldn't start shuffle."));
+                return;
+            }
         }
         if (HasRemoteAuthority) await CloseAsync();
         ct.ThrowIfCancellationRequested();
@@ -61,7 +71,8 @@ public partial class PlayerService
                 return;
             }
             int? libraryId = scope.Kind == "library" && int.TryParse(scope.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var library) ? library : null;
-            await PlayAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id, authority: owner, cancellationToken: ct);
+            await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
+                authority: owner, cancellationToken: ct, soloConfirmed: true);
         }
         catch (OperationCanceledException) { }
         catch (ApiException error) when (error.StatusCode == 409) { if (Current()) ReportShuffleFailure(HudText("shuffle.nothingToPlay", "Nothing here can be played.")); }
