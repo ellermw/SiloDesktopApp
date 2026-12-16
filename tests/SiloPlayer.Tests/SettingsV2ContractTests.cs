@@ -2,12 +2,96 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Core.Models.Home;
 
 namespace SiloPlayer.Tests;
 
 public sealed class SettingsV2ContractTests
 {
+    [Theory]
+    [InlineData(null, "", "")]
+    [InlineData("", "", "x-silo-original")]
+    [InlineData("original", "", "x-silo-original")]
+    [InlineData(" X-SiLo-OriGinal ", "", "x-silo-original")]
+    [InlineData("sr-Latn", "sr-Latn", "sr-Latn")]
+    public void OriginalLanguageIsOnePickerRowAndDistinctFromLibraryInheritance(string? raw, string selected, string library)
+    {
+        Assert.Equal(selected, PlaybackAudioLanguage.PickerValue(raw, 35));
+        Assert.Equal(library, PlaybackAudioLanguage.LibraryValue(raw));
+        var admin = AdminDevicePresentation.Definition(PlaybackAudioLanguage.Key, 35)!;
+        var viewer = DeviceSettingDisplay.ForRevision(35).Single(d => d.Key == PlaybackAudioLanguage.Key);
+        foreach (var definition in new[] { admin, viewer })
+        {
+            Assert.Equal(selected, definition.PickerValue(raw ?? ""));
+            Assert.Contains("Original language", definition.Description);
+            var rows = AdminDevicePresentation.Options(definition, raw ?? "");
+            Assert.Equal(("", "Original language"), rows[0]);
+            Assert.DoesNotContain(rows, row => PlaybackAudioLanguage.IsOriginal(row.Value));
+            Assert.Single(rows, row => row.Value == selected);
+        }
+        Assert.Equal("Original language", AdminDevicePresentation.FormatValue(admin.Key, "original", 35));
+        Assert.Equal("No preference", AdminDevicePresentation.FormatValue(admin.Key, "", 34));
+        Assert.Equal("Original language", AdminDevicePresentation.FormatValue(admin.Key, "original", 34));
+        Assert.Equal("x-silo-original", viewer.AtRevision(34).PickerValue("original"));
+        Assert.Equal("original", DeviceSettingDisplay.ForRevision(35).Single(d => d.Key == "playback.subtitle_language").PickerValue("original"));
+    }
+
+    [Fact]
+    public async Task LibraryLanguagesDistinguishAbsentMembersFromStoredNullAndConcreteTags()
+    {
+        var (api, _) = Create("""
+            {"items":[{"library_id":"1"},{"library_id":"2","audio_language":"","subtitle_language":""},
+                      {"library_id":"3","audio_language":"x-silo-original","subtitle_language":"fr"},
+                      {"library_id":"4","audio_language":"en"}]}
+            """);
+        var rows = (await api.GetLibraryPlaybackPrefsAsync(api.CaptureIdentityContext())).Preferences;
+        Assert.Equal(new[] { "", "x-silo-original", "x-silo-original", "en" },
+            rows.Select(row => PlaybackAudioLanguage.LibraryValue(row.AudioLanguage, 35)));
+        Assert.Equal("none", PlaybackAudioLanguage.LibraryValue(rows[1].AudioLanguage, 34));
+        Assert.Null(rows[0].SubtitleLanguage);
+        Assert.Equal("", rows[1].SubtitleLanguage);
+        Assert.Equal("fr", rows[2].SubtitleLanguage);
+    }
+
+    [Theory]
+    [InlineData("subtitle_language")]
+    [InlineData("audio_language")]
+    public async Task LibraryNoneStoresNullWhileProfileDefaultClearsOnlyTheSelectedMember(string member)
+    {
+        var (api, handler) = Create("{}");
+        var owner = api.CaptureIdentityContext();
+        await api.SaveLibraryPlaybackMemberAsync(owner, 7, member, "none");
+        Assert.Equal($"PUT /api/v2/settings/values/playback.{member}?scope=profile_library&library_id=7", handler.Requests.Single());
+        Assert.Equal("""{"value":null}""", handler.Body);
+        await api.SaveLibraryPlaybackMemberAsync(owner, 7, member, null);
+        Assert.Equal("PATCH /api/v2/library-playback-prefs/7", handler.Requests.Last());
+        Assert.Equal($"{{\"{member}\":null}}", handler.Body);
+    }
+
+    [Fact]
+    public async Task LibraryPatchOnlyChangesTheSelectedMemberAndBindsItToTheOriginalProfile()
+    {
+        using var handler = new RecordingHandler("{}");
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http); client.SetBaseUrl("https://silo.example.test"); client.SetProfile("first");
+        var api = new SettingsApi(client);
+        var owner = api.CaptureIdentityContext();
+        await api.SaveLibraryPlaybackMemberAsync(owner, 7, "audio_language", PlaybackAudioLanguage.LibraryValue("original"));
+        Assert.Equal("""{"audio_language":"x-silo-original"}""", handler.Body);
+        await api.SaveLibraryPlaybackMemberAsync(owner, 7, "subtitle_mode", "off");
+        Assert.Equal("""{"subtitle_mode":"off"}""", handler.Body);
+        await api.SaveLibraryPlaybackMemberAsync(owner, 7, "audio_language", null);
+        Assert.Equal("PATCH /api/v2/library-playback-prefs/7", handler.Requests.Last());
+        Assert.Equal("""{"audio_language":null}""", handler.Body);
+        await api.SaveLibraryPlaybackMemberAsync(owner, 7, null, null);
+        Assert.Equal("DELETE /api/v2/library-playback-prefs/7", handler.Requests.Last());
+        client.SetProfile("second");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => api.SaveLibraryPlaybackMemberAsync(owner, 7, "audio_language", "es"));
+        Assert.Equal(4, handler.Requests.Count);
+    }
+
     [Fact]
     public async Task RetiredDeviceOwnerCannotDispatchRenameOrClearNewProfileOverride()
     {

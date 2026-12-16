@@ -2,7 +2,8 @@ namespace SiloPlayer.Core.Models.Catalog;
 
 public class LibraryPlaybackPrefsResponse
 {
-    [System.Text.Json.Serialization.JsonPropertyName("items")]
+    // Only an explicit empty list confirms that no overrides remain after a lost response.
+    [System.Text.Json.Serialization.JsonPropertyName("items"), System.Text.Json.Serialization.JsonRequired]
     public List<LibraryPlaybackPreference> Preferences { get; set; } = [];
 }
 
