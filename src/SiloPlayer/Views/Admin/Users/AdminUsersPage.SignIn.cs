@@ -45,7 +45,7 @@ public sealed partial class AdminUsersPage
 
     private void BringAppDevicesIntoView(long generation)
     {
-        if (_signInCards?.TryGetTarget(out var cards) != true) return;
+        if (_signInCards == null || !_signInCards.TryGetTarget(out var cards)) return;
         var target = cards.Children.OfType<Border>().FirstOrDefault(card =>
             AutomationProperties.GetAutomationId(card) == "AdminSiloAppDevices");
         if (target == null) return;
