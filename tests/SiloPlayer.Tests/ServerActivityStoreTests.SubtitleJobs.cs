@@ -176,6 +176,39 @@ public sealed partial class ServerActivityStoreTests
         Assert.Null(h.Store.Current.SubtitleJobs.FirstPage);
     }
 
+    [Theory]
+    [InlineData(false, HttpStatusCode.Forbidden, AdminSubtitleCancelResult.Failed)]
+    [InlineData(false, HttpStatusCode.Conflict, AdminSubtitleCancelResult.Failed)]
+    [InlineData(true, HttpStatusCode.Forbidden, AdminSubtitleCancelResult.Retired)]
+    public async Task SubtitleJobs_CancelFailureAfterHistoryDenialBelongsToInitiatingAuthority(
+        bool retire, HttpStatusCode status, AdminSubtitleCancelResult expected)
+    {
+        using var h = new Harness();
+        var post = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Override = path => path switch
+        {
+            SubtitlePath + "/capabilities" => Task.FromResult(AdminMonitorKit.Json(SubtitleCapability)),
+            SubtitlePath => Task.FromResult(AdminMonitorKit.Json(SubtitleQueue)),
+            SubtitlePath + "/history" => Task.FromResult(AdminMonitorKit.Json("{}", HttpStatusCode.Forbidden)),
+            SubtitlePath + "/9007199254740993/cancel" => post.Task,
+            _ => Task.FromResult(AdminMonitorKit.Json("{}", HttpStatusCode.NotFound)),
+        };
+        using var demand = h.Store.AcquireReads();
+        await Until(() => h.Store.Current.SubtitleJobs.FirstPage != null && !h.Store.Current.SubtitleJobs.Loading);
+        var before = h.Store.Current.SubtitleJobs;
+        var pending = h.Store.CancelSubtitleJobAsync(before.Grant, Assert.Single(before.FirstPage!.Items));
+        await Until(() => h.HitCount(SubtitlePath + "/9007199254740993/cancel") == 1);
+        await Assert.ThrowsAsync<Core.Api.ApiException>(() =>
+            h.Store.ReadSubtitleJobsHistoryAsync(before.Grant, AdminSubtitleJobPeriod.Day, CancellationToken.None));
+        var denied = h.Store.Current.SubtitleJobs;
+        Assert.False(denied.Available);
+        Assert.NotEqual(before.Grant, denied.Grant);
+        if (retire) h.Authority.Retire();
+        post.SetResult(AdminMonitorKit.Json("{}", status));
+        Assert.Equal(expected, await pending);
+        if (!retire) Assert.Same(denied, h.Store.Current.SubtitleJobs);
+    }
+
     [Fact]
     public async Task SubtitleJobs_ConcurrentCancellationUsesOnePostAndRetiredAuthorityCannotRepeatIt()
     {

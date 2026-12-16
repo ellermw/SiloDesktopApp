@@ -244,6 +244,7 @@ public sealed partial class ServerActivityStore
 
     public async Task<AdminSubtitleCancelResult> CancelSubtitleJobAsync(long grant, AdminSubtitleJob job)
     {
+        MonitorAuthorityLease lease;
         Task request;
         lock (_gate)
         {
@@ -251,19 +252,23 @@ public sealed partial class ServerActivityStore
                 _subtitleJobs.PendingCancellations.Contains(job.Id)) return AdminSubtitleCancelResult.Retired;
             _subtitleJobs = _subtitleJobs with { PendingCancellations = [.. _subtitleJobs.PendingCancellations, job.Id] };
             _version++;
-            request = _api.CancelSubtitleJobAsync(_lease!, job.Id);
+            lease = _lease!;
+            request = _api.CancelSubtitleJobAsync(lease, job.Id);
         }
         Publish();
         var result = AdminSubtitleCancelResult.Acknowledged;
         try { await request.ConfigureAwait(false); }
-        catch (Exception error) when (IsSubtitleAccessDenied(error))
+        catch (Exception error)
         {
-            return RevokeDeniedSubtitleGrant(grant) ? AdminSubtitleCancelResult.Failed : AdminSubtitleCancelResult.Retired;
+            result = AdminSubtitleCancelResult.Failed;
+            if (IsSubtitleAccessDenied(error)) RevokeDeniedSubtitleGrant(grant);
         }
-        catch (Exception) { result = AdminSubtitleCancelResult.Failed; }
         lock (_gate)
         {
-            if (!IsSubtitleGrantCurrentNoLock(grant)) return AdminSubtitleCancelResult.Retired;
+            // A concurrent read can revoke the grant without retiring the administrator who sent the POST.
+            if (!IsSubtitleGrantCurrentNoLock(grant))
+                return result == AdminSubtitleCancelResult.Failed && ReferenceEquals(_lease, lease) && lease.IsCurrent
+                    ? AdminSubtitleCancelResult.Failed : AdminSubtitleCancelResult.Retired;
             _subtitleJobs = _subtitleJobs with
             {
                 PendingCancellations = _subtitleJobs.PendingCancellations.Where(id => id != job.Id).ToArray(),

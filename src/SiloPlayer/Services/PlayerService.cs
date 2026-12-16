@@ -10042,7 +10042,7 @@ public partial class PlayerService : IDisposable
             if (!Current()) return;
 
             List<SubtitleTrackInfo> downloaded;
-            // The list holds the requested subtitle, but its layout withheld that entry's route.
+            // A replacement plan or stored list could not uniquely route the requested subtitle.
             var uncertainPick = false;
             lock (_subtitleSyncGate)
             lock (_subtitleTrackStateLock)
@@ -10051,6 +10051,7 @@ public partial class PlayerService : IDisposable
                 if (!Current()) return;
                 // The file-scoped read is also valid for a same-file plan
                 // accepted while the request was in flight.
+                var replaced = !ReferenceEquals(session, manager.CurrentSession);
                 if (currentOwner != null) session = manager.CurrentSession!;
                 if (!ReferenceEquals(session, manager.CurrentSession)) return;
 
@@ -10059,9 +10060,25 @@ public partial class PlayerService : IDisposable
                 // own activation or need to retire its live cues.
                 if (read < _publishedSubtitleAiInventoryRead)
                 {
-                    downloaded = session.SubtitleUrls.Where(track =>
-                        string.Equals(track.Source, "downloaded", StringComparison.OrdinalIgnoreCase)).ToList();
-                    uncertainPick = downloaded.Any(track => track.Id == preferredSubtitleId && track.Unplayable);
+                    downloaded = [];
+                    if (preferredSubtitleId is > 0 && currentOwner?.HasCurrentSubtitleChoice != false && mayActivate())
+                    {
+                        // A replacement plan can identify the stored track solely by SyncKey.
+                        // Never use the stale list's ordinals or choose between duplicate identities.
+                        var key = "stored-" + preferredSubtitleId;
+                        var matches = session.SubtitleUrls.Where(track =>
+                            string.Equals(track.Source, "downloaded", StringComparison.OrdinalIgnoreCase) &&
+                            (track.Id == preferredSubtitleId || track.SyncKey == key)).Take(2).ToArray();
+                        if (matches is [var match] && !match.Unplayable &&
+                            (match.Id == null || match.Id == preferredSubtitleId) &&
+                            (match.SyncKey?.StartsWith("stored-", StringComparison.Ordinal) != true || match.SyncKey == key))
+                        {
+                            match.Id ??= preferredSubtitleId;
+                            downloaded.Add(match);
+                        }
+                        // Absence from a replacement plan, unlike a newer stored list, is inconclusive.
+                        else uncertainPick = replaced || matches.Length != 0;
+                    }
                 }
                 else
                 {

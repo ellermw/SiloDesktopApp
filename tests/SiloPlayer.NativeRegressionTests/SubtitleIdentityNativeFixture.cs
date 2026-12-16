@@ -2196,6 +2196,7 @@ internal static partial class SubtitleIdentityNativeFixture
                 Program.Log($"PASS: AI quality replan afterBuffer={afterBuffer} retains file ownership, clears buffering, and executes/publishes the completed subtitle.");
                 await ConsecutiveAiJobsAsync(service, manager, mpv, wire, selected);
                 await ReverseAiInventoryResponsesAsync(service, manager, mpv, wire);
+                await LatestAiReadAcrossReplanAsync(service, manager, mpv, wire);
             }
             finally
             {
@@ -2239,6 +2240,43 @@ internal static partial class SubtitleIdentityNativeFixture
                 ReferenceEquals(Get(service, "_executedSubtitleTrack"), selected) && service.ActiveSubtitleServerIndex == selected.Index &&
                 mpv.GetPropertyDouble("sid") == sid && ((Dictionary<int, int>)Get(service, "_loadedExternalSubtitleSids")!)[selected.Index] == sid,
                 "A delayed older AI inventory removed or deselected the newer completed track.");
+        }
+        finally { wire.BeforeAiInventory = null; release.TrySetResult(); }
+    }
+
+    private static async Task LatestAiReadAcrossReplanAsync(PlayerService service, PlaybackManager manager, MpvPlayer mpv, Wire wire)
+    {
+        var session = manager.CurrentSession!;
+        var first = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        var latest = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        Require(Call(service, "AcceptSubtitleAiJob", 103L, first) is true && Call(service, "AcceptSubtitleAiJob", 104L, latest) is true,
+            "Both jobs must be accepted before the latest job starts its inventory read.");
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.BeforeAiInventory = () => { held.TrySetResult(); return release.Task; };
+        var pending = (Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 95L, latest, null, null, 104L)!;
+        try
+        {
+            await held.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            wire.BeforeAiInventory = null;
+            wire.DownloadedInventory = new() { Subtitles = [new() { Id = 91, Language = "fr", Format = "srt" },
+                new() { Id = 92, Language = "es", Format = "srt" }, new() { Id = 93, Language = "de", Format = "srt" },
+                new() { Id = 94, Language = "it", Format = "srt" }, new() { Id = 95, Language = "pt", Format = "srt" }] };
+            await ((Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 94L, first, null, null, 103L)!).WaitAsync(TimeSpan.FromSeconds(4));
+            Require(session.SubtitleUrls.Any(track => track.Id == 95) && service.ActiveSubtitleServerIndex ==
+                session.SubtitleUrls.Single(track => track.Id == 93).Index, "The earlier job must publish without selecting.");
+
+            var replacement = await manager.ReplanQualityAsync("480p", 0);
+            var inventory = replacement.SubtitleUrls;
+            var granted = new SubtitleTrackInfo { MediaFileId = 42, Index = 40, TrackId = "granted-download", SyncKey = "stored-95",
+                Source = "downloaded", Language = "pt", Codec = "srt", Url = $"/stream/{replacement.SessionId}/subtitles/40" };
+            inventory.Add(granted);
+            Require(!ReferenceEquals(session, replacement) && granted.Id == null, "The same-file plan must have only the stored key.");
+            release.TrySetResult();
+            await pending.WaitAsync(TimeSpan.FromSeconds(4));
+            Require(ReferenceEquals(manager.CurrentSession?.SubtitleUrls, inventory) && granted.Id == 95 &&
+                ReferenceEquals(Get(service, "_executedSubtitleTrack"), granted) && service.ActiveSubtitleServerIndex == granted.Index &&
+                mpv.GetPropertyDouble("sid") > 0, "The latest job must select the replacement's stored track without publishing its stale list.");
         }
         finally { wire.BeforeAiInventory = null; release.TrySetResult(); }
     }
