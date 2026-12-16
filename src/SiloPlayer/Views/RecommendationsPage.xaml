@@ -201,9 +201,8 @@
         </StackPanel>
 
         <Border x:Name="RefreshNotice" Background="{StaticResource SurfaceBrush}"
-                Visibility="Collapsed" CornerRadius="22" Padding="20,16" Margin="40,0,40,16"
-                AutomationProperties.LiveSetting="Assertive">
-            <Grid ColumnSpacing="12" RowSpacing="12">
+                Visibility="Collapsed" CornerRadius="22" Padding="20,16" Margin="40,0,40,16">
+            <Grid x:Name="RefreshLayout" ColumnSpacing="12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -212,7 +211,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <TextBlock Text="{x:Bind ViewModel.RefreshError, Mode=OneWay}"
+                <TextBlock x:Name="RefreshMessage" AutomationProperties.LiveSetting="Assertive"
                            TextWrapping="Wrap" FontSize="14" VerticalAlignment="Center"
                            Foreground="{StaticResource SecondaryTextBrush}" />
                 <Button x:Name="RefreshRetry" Grid.Column="1" Style="{StaticResource OutlineButtonStyle}"

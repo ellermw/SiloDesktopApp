@@ -6,6 +6,7 @@ namespace SiloPlayer.Core.Api;
 public class RecommendationsApi(SiloApiClient client)
 {
     internal const string DiscoverPath = "/api/v2/recommendations/discover";
+    public long LanguageGeneration => client.LocalizedReads.Generation;
     public ApiRequestContext CaptureContext() => client.CaptureContext();
     public ApiIdentityContext CaptureIdentityContext() => client.CaptureIdentityContext();
     public bool IsCurrentContext(ApiRequestContext context) => client.IsCurrentContext(context);

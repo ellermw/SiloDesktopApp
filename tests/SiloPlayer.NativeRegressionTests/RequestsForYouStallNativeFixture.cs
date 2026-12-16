@@ -223,8 +223,11 @@ internal static class RequestsForYouStallNativeFixture
         Invoke(error.Children.OfType<Button>().Single());
         await UntilAsync(() => rows.Visibility == Visibility.Visible && !vm.LoadCommand.IsRunning, "full retry recovery");
         wire.DiscoverStatus = HttpStatusCode.ServiceUnavailable;
+        var reads = wire.DiscoverReads;
         client.InvalidateAccessContext();
+        Require(navigation.RefreshCurrentEntry() && ReferenceEquals(page, frame.Content), "The shell remounted For You.");
         await UntilAsync(() => error.Visibility == Visibility.Visible && rows.Children.Count == 0, "access invalidation");
+        Require(wire.DiscoverReads == reads + 1, "The shell refresh and access notification sent duplicate reads.");
         Require(vm.Rows.Count == 0 && vm.RefreshError == null, "The previous viewer policy survived an access change.");
         Program.Log("PASS: an access change retires displayed rows before new ownership is confirmed.");
     }
@@ -600,6 +603,7 @@ internal static class RequestsForYouStallNativeFixture
 
         private string _discovery = MakeDiscovery();
         internal void UseReplacementDiscovery() => _discovery = MakeDiscovery("Replacement", trimmed: true);
+        internal int DiscoverReads;
         internal string? DiscoverScope;
         internal HttpStatusCode DiscoverStatus = HttpStatusCode.OK;
         internal TaskCompletionSource? HoldDiscover;
@@ -633,6 +637,7 @@ internal static class RequestsForYouStallNativeFixture
                     body = _discovery;
                     break;
                 case "/api/v2/recommendations/discover":
+                    Interlocked.Increment(ref DiscoverReads);
                     if (HoldDiscover != null)
                     {
                         RetryStarted.TrySetResult();

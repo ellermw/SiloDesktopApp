@@ -101,13 +101,40 @@ public sealed class DiscoverRefreshTests
         await fixture.Wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
         vm.Suspend();
         Assert.Empty(vm.Rows);
-        fixture.Wire.Hold.SetResult();
-        await pending;
-        Assert.Empty(vm.Rows);
         vm.BeginVisit();
         await vm.LoadCommand.ExecuteAsync(null);
+        Assert.True(vm.IsLoading);
+        Assert.Null(vm.ErrorMessage);
+        fixture.Wire.Hold.SetResult();
+        await pending;
+        await UntilAsync(() => !vm.IsLoading);
+        Assert.Empty(vm.Rows);
         Assert.NotNull(vm.ErrorMessage);
         Assert.Null(vm.RefreshError);
+    }
+
+    [Fact]
+    public async Task ANewMetadataLanguageRetiresThePendingReadAndRefreshesWithoutAnError()
+    {
+        using var fixture = new Fixture();
+        var vm = fixture.ViewModel;
+        await vm.LoadCommand.ExecuteAsync(null);
+        fixture.Wire.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = fixture.RefreshAsync();
+        await fixture.Wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        fixture.Client.LocalizedReads.NotifySettingChanged("catalog.metadata_language");
+        fixture.Wire.Hold.SetResult();
+        await pending;
+        await UntilAsync(() => fixture.Wire.DiscoverReads == 3 && !vm.IsLoading);
+        Assert.Single(vm.Rows);
+        Assert.Null(vm.RefreshError);
+        Assert.Null(vm.ErrorMessage);
+    }
+
+    private static async Task UntilAsync(Func<bool> ready)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        while (!ready()) await Task.Delay(10, deadline.Token);
     }
 
     private sealed class Fixture : IDisposable
@@ -162,7 +189,7 @@ public sealed class DiscoverRefreshTests
             }
             Assert.EndsWith("/recommendations/discover", path);
             ++DiscoverReads;
-            if (Hold != null) { Started.TrySetResult(); await Hold.Task.WaitAsync(ct); }
+            if (Hold != null) { Started.TrySetResult(); await Hold.Task; }
             if (Status == 0) throw new HttpRequestException("Offline");
             var result = new HttpResponseMessage((HttpStatusCode)Status)
             {

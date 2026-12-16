@@ -19,6 +19,8 @@ public partial class RecommendationsViewModel : ObservableObject
     private bool _reloadRequested;
     private bool _hasLoaded;
     private bool _discoverPending;
+    private long _languageGeneration;
+    private CancellationTokenSource? _currentRead;
     private bool _supportsDiscover;
     private DiscoverScope? _scope;
     private bool _active = true;
@@ -71,7 +73,11 @@ public partial class RecommendationsViewModel : ObservableObject
     {
         _active = true;
         RetireChangedOwner();
-        if (_loadInProgress) _reloadRequested = true;
+        if (_loadInProgress)
+        {
+            _reloadRequested = true;
+            if (Rows.Count == 0) IsLoading = true;
+        }
     }
 
     public void Suspend()
@@ -81,18 +87,25 @@ public partial class RecommendationsViewModel : ObservableObject
         if (_discoverPending) ClearRows();
         ++_loadGeneration;
         _reloadRequested = false;
+        _currentRead?.Cancel();
     }
 
     internal bool RetireChangedOwner()
     {
-        if (_loadedContext is not { } context || _catalogApi.IsCurrentContext(context)) return false;
+        if (_loadedContext is not { } context || (_catalogApi.IsCurrentContext(context)
+            && _languageGeneration == _recommendationsApi.LanguageGeneration)) return false;
         ++_loadGeneration;
         _loadedContext = null;
         _supportsDiscover = false;
         ClearRows();
         TasteProfile = null;
         SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
-        if (_loadInProgress) _reloadRequested = _active;
+        if (_loadInProgress)
+        {
+            _reloadRequested = _active;
+            IsLoading = _active;
+            _currentRead?.Cancel();
+        }
         return true;
     }
 
@@ -136,6 +149,9 @@ public partial class RecommendationsViewModel : ObservableObject
         var context = _catalogApi.CaptureContext();
         if (_loadedContext == context && Rows.Count > 0 && DateTime.UtcNow - _lastLoadedAt < CacheDuration) return;
         _loadedContext = context;
+        _languageGeneration = _recommendationsApi.LanguageGeneration;
+        using var read = new CancellationTokenSource();
+        _currentRead = read;
         var generation = ++_loadGeneration;
 
         _loadInProgress = true;
@@ -153,10 +169,11 @@ public partial class RecommendationsViewModel : ObservableObject
             // The WebUI treats taste profile and discover rows as independent
             // queries. Publish the small header card as soon as it is ready;
             // it must not wait behind the much larger discover response.
-            var profileTask = LoadAndPublishTasteProfileAsync(context, generation);
-            var rows = await GetDiscoverRowsAsync(context, scope => observed = scope);
+            var profileTask = LoadAndPublishTasteProfileAsync(context, generation, read.Token);
+            var rows = await GetDiscoverRowsAsync(context, scope => observed = scope, read.Token);
             _discoverPending = false;
-            if (!_catalogApi.IsCurrentContext(context) || generation != _loadGeneration) { await profileTask; return; }
+            if (!_catalogApi.IsCurrentContext(context) || generation != _loadGeneration ||
+                _languageGeneration != _recommendationsApi.LanguageGeneration) return;
             ReconcileRows(rows);
             _scope = observed;
             SetLocalizedMessage(nameof(RefreshError), () => null, value => RefreshError = value);
@@ -170,7 +187,8 @@ public partial class RecommendationsViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            if (!_catalogApi.IsCurrentContext(context) || generation != _loadGeneration) return;
+            if (!_catalogApi.IsCurrentContext(context) || generation != _loadGeneration ||
+                _languageGeneration != _recommendationsApi.LanguageGeneration) return;
             _lastLoadedAt = DateTime.MinValue;
             if (Rows.Any(row => row.Items.Count > 0) && observed?.Confirms(_scope, ex) == true)
             {
@@ -181,31 +199,33 @@ public partial class RecommendationsViewModel : ObservableObject
             {
                 ClearRows();
                 SetLocalizedMessage(nameof(ErrorMessage), () => SiloPlayer.Core.Localization.AppStrings.Get(
-                    "web.library.recommended.loadFailed", fallback: "Failed to load recommendations."), value => ErrorMessage = value);
+                    "web.recommendations.loadFailed", fallback: "Failed to load recommendations."), value => ErrorMessage = value);
             }
         }
         finally
         {
             _discoverPending = false;
+            _currentRead = null;
             RetireChangedOwner();
             _loadInProgress = false;
             LoadCommand.NotifyCanExecuteChanged();
-            IsLoading = false;
+            IsLoading = _active && _reloadRequested && Rows.Count == 0;
             IsTasteProfileLoading = false;
             if (_reloadRequested) { _reloadRequested = false; if (_active) _ = LoadAsync(); }
         }
     }
 
-    private async Task LoadAndPublishTasteProfileAsync(ApiRequestContext context, long generation)
+    private async Task LoadAndPublishTasteProfileAsync(ApiRequestContext context, long generation, CancellationToken ct)
     {
         try
         {
-            var profile = await GetTasteProfileAsync();
-            if (_catalogApi.IsCurrentContext(context) && generation == _loadGeneration) TasteProfile = profile;
+            var profile = await GetTasteProfileAsync(ct);
+            if (_catalogApi.IsCurrentContext(context) && generation == _loadGeneration &&
+                _languageGeneration == _recommendationsApi.LanguageGeneration) TasteProfile = profile;
         }
         finally
         {
-            IsTasteProfileLoading = false;
+            if (generation == _loadGeneration) IsTasteProfileLoading = false;
         }
     }
 
@@ -237,11 +257,11 @@ public partial class RecommendationsViewModel : ObservableObject
         OnPropertyChanged(nameof(Rows));
     }
 
-    private async Task<TasteProfileResponse?> GetTasteProfileAsync()
+    private async Task<TasteProfileResponse?> GetTasteProfileAsync(CancellationToken ct)
     {
         try
         {
-            return await _recommendationsApi.GetTasteProfileAsync();
+            return await _recommendationsApi.GetTasteProfileAsync(ct);
         }
         catch
         {
@@ -251,11 +271,11 @@ public partial class RecommendationsViewModel : ObservableObject
     }
 
     private async Task<IReadOnlyList<RecommendationRowDisplay>> GetDiscoverRowsAsync(
-        ApiRequestContext context, Action<DiscoverScope?> observe)
+        ApiRequestContext context, Action<DiscoverScope?> observe, CancellationToken ct)
     {
         try
         {
-            var response = await _recommendationsApi.GetDiscoverAsync(context, observe);
+            var response = await _recommendationsApi.GetDiscoverAsync(context, observe, ct);
             if (_loadedContext == context) _supportsDiscover = true;
             using var timing = LibraryPerformanceTrace.Measure("for-you-project-response");
             var rows = new List<RecommendationRowDisplay>();
@@ -285,14 +305,14 @@ public partial class RecommendationsViewModel : ObservableObject
         {
             // Only older servers missing /discover use the title-by-title fallback.
             observe(null);
-            return await GetLegacyForYouRowsAsync(context);
+            return await GetLegacyForYouRowsAsync(context, ct);
         }
     }
 
-    private async Task<IReadOnlyList<RecommendationRowDisplay>> GetLegacyForYouRowsAsync(ApiRequestContext context)
+    private async Task<IReadOnlyList<RecommendationRowDisplay>> GetLegacyForYouRowsAsync(ApiRequestContext context, CancellationToken ct)
     {
         var owner = _catalogApi.CaptureIdentityContext();
-        var response = await _recommendationsApi.GetForYouRowsAsync(context);
+        var response = await _recommendationsApi.GetForYouRowsAsync(context, ct);
         var rows = new List<RecommendationRowDisplay>();
 
         foreach (var row in response.Rows)
@@ -310,7 +330,7 @@ public partial class RecommendationsViewModel : ObservableObject
                 try
                 {
                     if (!_catalogApi.IsCurrentContext(context)) return null;
-                    var detail = await _catalogApi.GetItemDetailAsync(owner, recItem.MediaItemId, default);
+                    var detail = await _catalogApi.GetItemDetailAsync(owner, recItem.MediaItemId, ct);
                     var dateMode = SiloPlayer.Core.Services.EpisodeLabels.UsesAirDate(detail.EpisodeLabels);
                     return new MediaItem
                     {

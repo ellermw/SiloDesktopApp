@@ -57,12 +57,14 @@ public sealed partial class RecommendationsPage : Page
             TasteProfilePanel.Visibility = Visibility.Collapsed;
     }
 
-    private void ClientContextInvalidated() => DispatcherQueue.TryEnqueue(() =>
+    private void ClientContextInvalidated() => DispatcherQueue.TryEnqueue(RefreshForCurrentContext);
+
+    internal void RefreshForCurrentContext()
     {
         if (!_pageActive || !IsLoaded || !ViewModel.RetireChangedOwner()) return;
         HideRetiredContent();
         _ = ViewModel.LoadCommand.ExecuteAsync(null);
-    });
+    }
 
     private void Page_Unloaded(object sender, RoutedEventArgs e)
     {
@@ -115,6 +117,7 @@ public sealed partial class RecommendationsPage : Page
         }
 
         var load = ViewModel.LoadCommand.ExecuteAsync(null);
+        if (ViewModel.IsLoading) UpdatePageState();
         timing.Dispose();
         await load;
         using var completionTiming = LibraryPerformanceTrace.Measure("for-you-loaded-completion");
@@ -321,6 +324,7 @@ public sealed partial class RecommendationsPage : Page
 
         RefreshNotice.Visibility = hasContent && !string.IsNullOrEmpty(ViewModel.RefreshError)
             ? Visibility.Visible : Visibility.Collapsed;
+        AdminSettingsUi.UpdateLiveText(RefreshMessage, ViewModel.RefreshError ?? "");
         ErrorState.Visibility = hasError ? Visibility.Visible : Visibility.Collapsed;
         RowsPanel.Visibility = hasContent ? Visibility.Visible : Visibility.Collapsed;
         EmptyState.Visibility = loaded && !hasError && !hasContent
@@ -342,6 +346,7 @@ public sealed partial class RecommendationsPage : Page
 
         var stackHeader = pageWidth < 640;
         RefreshNotice.Margin = new Thickness(gutter, 0, gutter, 16);
+        RefreshLayout.RowSpacing = stackHeader ? 12 : 0;
         Grid.SetRow(RefreshRetry, stackHeader ? 1 : 0);
         Grid.SetColumn(RefreshRetry, stackHeader ? 0 : 1);
         Grid.SetRow(TasteProfileLoadingPanel, stackHeader ? 1 : 0);
