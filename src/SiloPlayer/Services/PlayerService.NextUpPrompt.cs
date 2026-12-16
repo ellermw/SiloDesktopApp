@@ -28,9 +28,14 @@ public partial class PlayerService
 
     private void RetireEpisodeEnd(bool seeking = false)
     {
+        lock (_playbackBusyLock)
         lock (_nextUpPromptGate)
         {
+            // Another scrub can supersede a replan after the outgoing file ended.
+            // Only a still-current signal can follow that file into the new seek.
+            var suppressed = seeking && _suppressedEpisodeEnd is { } held && Current(held) ? held : null;
             var seek = ++_episodeSeek;
+            _suppressedEpisodeEnd = suppressed == null ? null : suppressed with { Seek = seek };
             var pending = _pendingEpisodeEnd ?? _interruptedEpisodeEnd;
             _pendingEpisodeEnd = null;
             // A remux seek may be refused while the old stream stays at EOF.

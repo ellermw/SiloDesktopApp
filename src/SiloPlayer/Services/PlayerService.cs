@@ -5667,20 +5667,26 @@ public partial class PlayerService : IDisposable
     }
 
     private void HandleMpvEndSignal(string trigger)
+        => ProcessMpvEndSignal(trigger, null);
+
+    private void ProcessMpvEndSignal(string trigger, EpisodeEnd? suppressed)
     {
         LogToFile("state_trace.txt", $"{trigger} fired: _switchingContent={_switchingContent} _qualitySwitchActive={_qualitySwitchActive} _prematureEofRecoveryActive={_prematureEofRecoveryActive} _closing={_closing} nextEpisode={NextEpisodeContentId ?? "none"} State={State} thread={Environment.CurrentManagedThreadId}");
         lock (_playbackBusyLock)
         {
+            if (suppressed != null && (!ReferenceEquals(suppressed, _suppressedEpisodeEnd) || !Current(suppressed))) return;
             if (_nativeOutputOwner?.EpisodeEndConsumed == true) return;
             if (_switchingContent || _qualitySwitchActive || Volatile.Read(ref _pendingPlanInvalidations) != 0 ||
                 _prematureEofRecoveryActive || _playbackTerminalState != null)
             {
-                if (_switchingContent && _nativeOutputOwner is { FileLoaded: true } &&
+                if (suppressed == null && _switchingContent && _nativeOutputOwner is { FileLoaded: true } loaded &&
+                    loaded.FileGeneration == Volatile.Read(ref _playbackFileGeneration) &&
                     Volatile.Read(ref _pendingPlanInvalidations) == 0 && !_prematureEofRecoveryActive && _playbackTerminalState == null)
                     _suppressedEpisodeEnd = CaptureEpisodeEnd(trigger);
                 LogToFile("state_trace.txt", $"  -> Suppressed {trigger} (switching content or terminal failure)");
                 return;
             }
+            _suppressedEpisodeEnd = null;
         }
 
         if (_closing || State == PlayerState.Idle)
@@ -5798,7 +5804,7 @@ public partial class PlayerService : IDisposable
         }
         if (!string.IsNullOrWhiteSpace(WatchDetail?.SeriesId))
         {
-            HandleSeriesEnd(CaptureEpisodeEnd(trigger));
+            HandleSeriesEnd(suppressed ?? CaptureEpisodeEnd(trigger));
             return;
         }
 
@@ -6088,10 +6094,13 @@ public partial class PlayerService : IDisposable
             var output = _nativeOutputOwner;
             // Native events order FILE_LOADED before PLAYBACK_RESTART. An old
             // restart cannot frame a submitted load that has not loaded yet.
-            if (output == null || !output.FileLoaded || !OwnsNativeOutput(output) ||
-                _mpv?.IsCurrentInput(output.Url) != true) return;
+            if (output == null || !output.FileLoaded || !ReferenceEquals(player, _mpv) ||
+                output.FileGeneration != Volatile.Read(ref _playbackFileGeneration) || !player.IsCurrentInput(output.Url)) return;
+            // A canceled play reservation can retire the request generation
+            // without replacing this input. Only rearming EOF is file-scoped.
             if (output.EpisodeEndConsumed && !player.GetPropertyFlag("eof-reached"))
                 output.EpisodeEndConsumed = false;
+            if (!OwnsNativeOutput(output)) return;
             var loadingOwner = Volatile.Read(ref _mpvLoadingOverlayOwner);
             _transportHasFirstOutput = true;
             SetPlaybackOutage(false);

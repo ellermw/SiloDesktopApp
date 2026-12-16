@@ -560,24 +560,36 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     Check(mpv.IsPaused && wire.Starts == starts, "Refused seek with Off started playback.");
 
                     // This time the remux seek starts before the outgoing stream ends.
-                    mpv.Seek(5);
-                    mpv.Play();
-                    await Until(() => mpv.Position < 15 && !mpv.IsPaused, "Could not resume before the remux seek.");
-                    wire.NextUpEnabled = true;
-                    Changed();
-                    await Until(() => Lead() == 0, "At end did not load before the remux seek.");
-                    wire.ReplanEntered = false;
-                    wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    service.SeekTo(10);
-                    await Until(() => wire.ReplanEntered, "Playing remux seek did not start.");
-                    mpv.Seek(29.8);
-                    await Until(() => mpv.GetPropertyFlag("eof-reached") && mpv.IsPaused &&
-                        Field(service, "_suppressedEpisodeEnd") != null, "No native EOF during the remux seek.");
-                    Check(!service.IsPostRollActive, "The ended card escaped the remux seek.");
-                    wire.ReplanRelease.TrySetResult();
-                    await Until(() => service.IsPostRollVideoEnded && overlay.Visibility == Visibility.Visible,
-                        "Refused remux seek lost EOF during the replan.");
-                    await TurnOff();
+                    foreach (var supersede in new[] { false, true })
+                    {
+                        mpv.Seek(5);
+                        mpv.Play();
+                        await Until(() => mpv.Position < 15 && !mpv.IsPaused, "Could not resume before the remux seek.");
+                        wire.NextUpEnabled = true;
+                        Changed();
+                        await Until(() => Lead() == 0, "At end did not load before the remux seek.");
+                        wire.ReplanEntered = false;
+                        wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                        service.SeekTo(10);
+                        await Until(() => wire.ReplanEntered, "Playing remux seek did not start.");
+                        mpv.Seek(29.8);
+                        await Until(() => mpv.GetPropertyFlag("eof-reached") && mpv.IsPaused &&
+                            Field(service, "_suppressedEpisodeEnd") != null, "No native EOF during the remux seek.");
+                        if (supersede)
+                        {
+                            var first = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
+                            wire.ReplanEntered = false;
+                            wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                            service.SeekTo(15);
+                            await Until(() => first.IsCancellationRequested && wire.ReplanEntered,
+                                "The second remux seek did not cancel and replace the first.");
+                        }
+                        Check(!service.IsPostRollActive, "The ended card escaped the remux seek.");
+                        wire.ReplanRelease.TrySetResult();
+                        await Until(() => service.IsPostRollVideoEnded && overlay.Visibility == Visibility.Visible,
+                            "Refused remux seek lost EOF during the replan.");
+                        await TurnOff();
+                    }
                 }
                 finally
                 {
@@ -636,6 +648,54 @@ internal static partial class PlaybackHudCompletionNativeFixture
         await Until(() => Lead() == -2 && mpv.Position < 15, "Seeking back did not retire the pending end.");
         Check(service.State != PlayerState.Idle && !service.IsPostRollActive, "A stale Off closed a resumed episode.");
         Program.Log("PASS: a successful seek back retires the held EOF before Off resolves.");
+
+        service.Minimize();
+        var beforeEnd = (long)Field(service, "_episodeSeek")!;
+        wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var audio = service.SwitchAudioTrackAsync(1);
+        await Until(() => wire.ReplanEntered, "Audio switch did not start before EOF.");
+        mpv.Seek(29.8);
+        await Until(() => mpv.IsPaused && mpv.GetPropertyFlag("eof-reached") && Field(service, "_suppressedEpisodeEnd") != null,
+            "Audio switch did not hold the native EOF.");
+        // Model the temporary subtitle drain taking ownership before the first
+        // rejection, then releasing it before the next switch claims the file.
+        var drain = Call(service, "BeginPlaybackBusy", false, null);
+        wire.ReplanRelease.TrySetResult();
+        await audio;
+        Check(Call(service, "ReleasePlaybackBusy", drain, null, false) != null, "Drain lost its busy claim.");
+        wire.ReplanEntered = false;
+        wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quality = service.SelectQualityAsync("720p");
+        await Until(() => wire.ReplanEntered, "Successor quality switch did not start.");
+        Check((long)Field(service, "_episodeSeek")! == beforeEnd, "EOF escaped the intervening busy claim.");
+        wire.ReplanRelease.TrySetResult();
+        await quality;
+        wire.ReplanRelease = null;
+        wire.ReplanEntered = false;
+        await Until(() => service.State == PlayerState.Minimized && (long)Field(service, "_episodeSeek")! > beforeEnd,
+            "Consecutive refused switches lost the compact Off completion.");
+
+        var output = Field(service, "_nativeOutputOwner")!;
+        var play = (long)Field(service, "_playRequestGeneration")!;
+        try { await service.PlayAsync("episode-2", cancellationToken: new CancellationToken(canceled: true)); }
+        catch (OperationCanceledException) { }
+        Check((long)Field(service, "_playRequestGeneration")! > play && ReferenceEquals(output, Field(service, "_nativeOutputOwner")) &&
+            Field(output, "EpisodeEndConsumed") is true && mpv.IsPaused && wire.Starts == starts,
+            "Canceled reservation did not leave the same file at EOF.");
+        service.SeekTo(5);
+        mpv.Play();
+        await Until(() => mpv.Position < 15 && !mpv.IsPaused && !mpv.GetPropertyFlag("eof-reached") &&
+            Field(output, "EpisodeEndConsumed") is false, "Replay did not rearm completion after leaving EOF.");
+        beforeEnd = (long)Field(service, "_episodeSeek")!;
+        mpv.Seek(29.8);
+        await Until(() => mpv.IsPaused && mpv.GetPropertyFlag("eof-reached") && (long)Field(service, "_episodeSeek")! > beforeEnd,
+            "Canceled replacement left completion disarmed on replay.");
+        Check(service.State == PlayerState.Minimized && !service.IsPostRollActive, "Replay ignored compact Off.");
+        service.Expand();
+        service.SeekTo(5);
+        mpv.Play();
+        await Until(() => mpv.Position < 15 && !mpv.IsPaused, "Could not resume after compact replay.");
+
         wire.NextUpReadEntered = false;
         wire.NextUpReadRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
         // Deliver the echo synchronously during the first invalidation. Reserving

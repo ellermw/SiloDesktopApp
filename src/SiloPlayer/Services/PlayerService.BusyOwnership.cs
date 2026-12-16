@@ -60,7 +60,6 @@ public partial class PlayerService
     {
         lock (_playbackBusyLock)
         {
-            if (value && !_switchingContent) _suppressedEpisodeEnd = null;
             if (value) ++_playbackBusyRevision;
             _switchingContent = value;
             if (!value) _transportPauseIntent = null;
@@ -180,15 +179,15 @@ public partial class PlayerService
         lock (_playbackBusyLock)
         {
             if (_switchingContent) return;
+            // Leave the signal on the file while checking mpv. A successor can
+            // claim it before we return to the busy lock for delivery.
             end = _suppressedEpisodeEnd;
-            _suppressedEpisodeEnd = null;
         }
         if (end != null && !_postRollVideoEnded && IsCurrentPlaybackSeriesEpisode() &&
             _nativeOutputOwner is { FileLoaded: true, EpisodeEndConsumed: false } output &&
             OwnsNativeOutput(output) && _mpv is { } mpv && mpv.IsCurrentInput(output.Url) &&
-            mpv.GetPropertyFlag("eof-reached") && IsAtMediaEnd(CurrentMediaPosition, CurrentMediaDuration) &&
-            Current(end))
-            HandleMpvEndSignal(end.Trigger);
+            mpv.GetPropertyFlag("eof-reached") && IsAtMediaEnd(CurrentMediaPosition, CurrentMediaDuration))
+            ProcessMpvEndSignal(end.Trigger, end);
     }
 
     private bool BusyPlaybackMatches(PlaybackBusyOwner owner) => !_closing &&
