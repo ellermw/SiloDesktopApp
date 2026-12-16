@@ -20,7 +20,7 @@ internal static class AdminSubtitleJobRow
         var title = P.JobTitle(job);
         var details = new StackPanel { Spacing = 4 };
         details.Children.Add(A.Text(title, compact ? 12 : 14, A.Foreground, FontWeights.Medium, trim: false));
-        var metadata = new LogsWrapPanel { Spacing = 4 };
+        var metadata = new LogsWrapPanel { Spacing = 12, RowSpacing = 2 };
         metadata.Children.Add(A.Text($"{P.Kind(job)} · {P.Language(job.Language)}", 12, A.Muted, trim: false));
         metadata.Children.Add(A.Text(P.Requester(job), 12, A.Muted, trim: false));
         if (!job.IsActive && DateTimeOffset.TryParse(job.UpdatedAt, CultureInfo.InvariantCulture, out var updated))
@@ -39,13 +39,14 @@ internal static class AdminSubtitleJobRow
             var percent = AdminTasksText.ClampProgress(job.Progress * 100);
             var progress = new ProgressBar
             {
-                Value = percent, Maximum = 100, Height = 4, MinHeight = 0,
+                Style = (Style)Application.Current.Resources["RequestDownloadProgressBarStyle"],
+                Background = A.Solid(A.Primary, .20), Value = percent, Maximum = 100, Height = 4, MinHeight = 4,
                 VerticalAlignment = VerticalAlignment.Center, Foreground = A.Solid(A.Primary),
             };
             AutomationProperties.SetName(progress, title);
             var progressLine = new Grid
             {
-                MaxWidth = 512, HorizontalAlignment = HorizontalAlignment.Stretch, ColumnSpacing = 8,
+                ColumnSpacing = 8, Margin = new(0, 4, 0, 0),
                 ColumnDefinitions = { new() { Width = GridLength.Auto }, new() { Width = new(1, GridUnitType.Star) }, new() { Width = GridLength.Auto } },
             };
             progressLine.Children.Add(A.Text(P.Status(job), 12, A.Muted));
@@ -54,7 +55,13 @@ internal static class AdminSubtitleJobRow
             var percentLabel = A.Text(AdminTasksText.Progress(percent), 12, A.Muted);
             Grid.SetColumn(percentLabel, 2);
             progressLine.Children.Add(percentLabel);
-            details.Children.Add(progressLine);
+            // A maximum width on the stretched line centers it on wide pages.
+            // Constrain the first grid column to keep the bar under its own title.
+            details.Children.Add(new Grid
+            {
+                ColumnDefinitions = { new() { Width = new(1, GridUnitType.Star), MaxWidth = 512 } },
+                Children = { progressLine },
+            });
 
             var name = P.Text("cancel", "title", title);
             var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };

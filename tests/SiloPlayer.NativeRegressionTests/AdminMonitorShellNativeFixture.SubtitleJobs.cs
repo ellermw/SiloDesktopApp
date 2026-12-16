@@ -97,6 +97,15 @@ internal static partial class AdminMonitorShellNativeFixture
         bool Text(DependencyObject root, string value) => Descendants(root).OfType<TextBlock>().Any(item => item.Text == value);
         bool Shows(string value) => Text((DependencyObject)inner.Content, value);
         Button? Toggle() => OnPage<Button>("AdminSubtitleJobsToggle");
+        void VerifyProgress(FrameworkElement root, string layout)
+        {
+            root.UpdateLayout();
+            var progress = Descendants(root).OfType<ProgressBar>().FirstOrDefault(bar => Math.Abs(bar.Value - 42) < .01);
+            var fill = progress == null ? null : Descendants(progress).OfType<Microsoft.UI.Xaml.Shapes.Rectangle>()
+                .FirstOrDefault(rectangle => rectangle.Name == "DeterminateProgressBarIndicator");
+            Check(progress is { ActualWidth: > 0 and <= 512 } && fill is { ActualHeight: >= 3.5 and <= 4.5 } &&
+                Math.Abs(fill.ActualWidth / progress.ActualWidth - .42) < .015, layout + " paints the four-pixel job bar at 42%");
+        }
         async Task Click(string id)
         {
             await Until(() => OnPage<Button>(id) is { IsEnabled: true, IsLoaded: true });
@@ -161,11 +170,13 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(AutomationProperties.GetName(Toggle()!) == "AI subtitle jobs 12" &&
                 indicator.CurrentView.SubtitleJobCount == 12, "the panel and Server Activity share the first-page total");
             await CaptureAsync(OnPage<Border>("AdminSubtitleJobsPanel")!, "subtitle-jobs-desktop.png");
+            VerifyProgress(OnPage<Border>("AdminSubtitleJobsPanel")!, "Desktop");
             await Resize(560);
             var panel = OnPage<Border>("AdminSubtitleJobsPanel")!;
             Check(panel.ActualWidth > 0 && panel.ActualWidth <= frame.ActualWidth &&
                 OnPage<Button>("AdminSubtitleCancel_" + SubtitleJobsWire.JobId) is { ActualWidth: > 0 }, "the narrow panel fits and retains cancellation controls");
             await CaptureAsync(panel, "subtitle-jobs-narrow.png");
+            VerifyProgress(panel, "Narrow");
             await Resize(1440);
 
             await Click("AdminSubtitleJobsNext");
@@ -195,6 +206,7 @@ internal static partial class AdminMonitorShellNativeFixture
                 "Server Activity shows only the first three jobs");
             if (section == null) throw new InvalidOperationException("The subtitle job popover section did not appear.");
             await CaptureAsync(section, "subtitle-jobs-popover.png");
+            VerifyProgress(section, "Server Activity");
             section = Find<Border>(popover, "ServerActivitySubtitleJobs") ?? throw new InvalidOperationException("Lost the open subtitle job popover.");
             Invoke(Descendants(section).OfType<Button>().Single(button =>
                 AutomationProperties.GetName(button) == "View all AI subtitle jobs"));
