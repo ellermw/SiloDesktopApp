@@ -43,14 +43,13 @@ public sealed partial class AdminUsersPage
         if (!_workspace.IsCurrent(generation) || XamlRoot == null) return null;
         var body = new StackPanel { Spacing = 16 };
         body.Children.Add(Text(text.Description, 14, true));
-        var manageDevices = false;
         AppDeviceReturnNotice? deviceNote = null;
-        if (review.User.Flag("enabled") && Feature("app_keys") &&
+        if (review.User.Flag("enabled") && AdminUsersRules.Feature(review.Capabilities, "app_keys") &&
             (write.Operation == AdminUsersOperation.RevokeSessions ||
              write.Operation == AdminUsersOperation.RevokeSession && Rows("login-sessions").Any(row =>
                  row.Text("id") == write.ResourceId && !row.Flag("current") && row.Text("device_key_id").Length > 0)))
         {
-            deviceNote = DeviceReturnNotice(generation, () => { manageDevices = true; _dialog?.Hide(); });
+            deviceNote = DeviceReturnNotice(generation);
             body.Children.Add(deviceNote);
         }
         if (text.Hint != null) body.Children.Add(Notice("info", text.Hint, AdminMonitorUi.ToneColor(ActivityTone.Info)));
@@ -80,11 +79,7 @@ public sealed partial class AdminUsersPage
             ShowResult = sensitiveResult ? result => InvitationResult(result.Body) : null,
         };
         var result = await FormDialogAsync(spec, generation);
-        if (result == null)
-        {
-            if (manageDevices) OpenAppDevices(review.User.Text("id"), generation);
-            return null;
-        }
+        if (result == null) return null;
         // "Disable instead" is a second write in the same window: what follows depends on the one that was sent.
         var completed = spec.Completed ?? write.Operation;
         // The ViewAs caller owns adoption or revocation, including stale receipts.

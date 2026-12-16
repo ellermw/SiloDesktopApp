@@ -58,10 +58,11 @@ internal static class AccountLatestNativeFixture
                 var sessions = (StackPanel)page.FindName("SessionCardsContainer");
                 FrameworkElement? Warning() => All<FrameworkElement>(sessions)
                     .FirstOrDefault(child => child.GetType().Name == "AppDeviceReturnNotice");
-                await Until(() => Warning()?.Visibility == Visibility.Visible);
-                Check(wire.SessionReads == 1 && All<TextBlock>(Warning()!).Any(block =>
+                bool ConfirmedWarning() => Warning() is { Visibility: Visibility.Visible } note && All<TextBlock>(note).Any(block =>
                     block.Text.Contains("sign back in by themselves") ||
-                    Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(block).Contains("sign back in by themselves")),
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(block).Contains("sign back in by themselves"));
+                await Until(ConfirmedWarning);
+                Check(wire.SessionReads == 1 && ConfirmedWarning(),
                     "An active app key warrants the sessions warning with enrollment closed.");
                 await MediaParityNativeFixture.CaptureAsync(sessions, "signed-in-device-warning.png");
                 wire.AppKeyState = "disabled";

@@ -89,9 +89,8 @@ public sealed partial class AdminUsersPage
         var content = new StackPanel { Spacing = 12, MinWidth = 280 };
         var description = Text(Words("web.admin.users.passwordResetDialog.description", "Pick how they get back in. Every option signs them out on all devices."), 14, true);
         content.Children.Add(description);
-        var manageDevices = false;
-        var deviceNote = enabled && Feature("app_keys")
-            ? DeviceReturnNotice(generation, () => { manageDevices = true; _dialog?.Hide(); }) : null;
+        var deviceNote = enabled && AdminUsersRules.Feature(opened.Capabilities, "app_keys")
+            ? DeviceReturnNotice(generation) : null;
         if (deviceNote != null) content.Children.Add(deviceNote);
         content.Children.Add(error); content.Children.Add(status); content.Children.Add(warning); content.Children.Add(linkBox); content.Children.Add(options);
         AutomationProperties.SetAutomationId(content, "PasswordResetForm");
@@ -297,7 +296,6 @@ public sealed partial class AdminUsersPage
                 if (CanPublish(generation) && (_workspace.NeedsReloadReview || HasResetReceipt())) RenderAt();
             }
         }
-        if (manageDevices && !wrote) OpenAppDevices(account, generation);
     }
 
     /// <summary>The capital-letter and special-character rules of the policy, as the official hint sentences.</summary>

@@ -526,16 +526,8 @@ internal sealed class ApiClientsWidget(DashboardWidgetContext c) : DashboardWidg
         if (!Store.IsCurrent || C.Root() is not { } root) return;
         var error = new TextBlock { FontSize = 13, Foreground = B(Destructive), TextWrapping = TextWrapping.WrapWholeWords, Visibility = Visibility.Collapsed };
         var pending = false;
-        var manage = false;
-        var open = C.OpenHref?.Invoke("/admin/users/" + Uri.EscapeDataString(client.UserId) + "?tab=sign-in&section=devices");
-        ContentDialog? dialog = null;
-        var note = new AppDeviceReturnNotice(Store.AppDevicesSignBackInAsync, () => Store.IsCurrent, open == null ? null : () =>
-        {
-            if (pending || !Store.IsCurrent) return;
-            manage = true;
-            dialog?.Hide();
-        });
-        dialog = new ContentDialog
+        var note = new AppDeviceReturnNotice(Store.AppDevicesSignBackInAsync, () => Store.IsCurrent, openDevices: null);
+        var dialog = new ContentDialog
         {
             XamlRoot = root,
             Title = T("web.admin.dashboard.widgets.apiClients.confirmTitle", ("client", ClientLabel(client))),
@@ -576,8 +568,7 @@ internal sealed class ApiClientsWidget(DashboardWidgetContext c) : DashboardWidg
         dialog.Closing += (_, args) => { if (pending) args.Cancel = true; };
         using var tracked = C.TrackDialog(dialog);
         try { await dialog.ShowAsync(); }
-        catch (Exception) { return; }
-        if (manage && Store.IsCurrent) open?.Invoke();
+        catch (Exception) { }
     }
 }
 

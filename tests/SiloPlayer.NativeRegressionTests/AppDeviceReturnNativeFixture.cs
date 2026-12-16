@@ -9,6 +9,11 @@ internal static class AppDeviceReturnNativeFixture
 {
     private const BindingFlags Internal = BindingFlags.Instance | BindingFlags.NonPublic;
 
+    internal static bool PlainWarning(StackPanel? notice, bool pending = false) =>
+        notice is { Visibility: Visibility.Visible } && notice.Children.OfType<TextBlock>().Any(block =>
+            block.Text.Contains(pending ? "may sign back in automatically" : "sign back in by themselves") &&
+            !block.Inlines.OfType<Hyperlink>().Any());
+
     internal static async Task RunAsync(StackPanel parent)
     {
         var type = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Controls.AppDeviceReturnNotice", true)!;
@@ -41,6 +46,7 @@ internal static class AppDeviceReturnNativeFixture
             var reads = 0;
             var note = Create(_ => ++reads == 1 ? Task.FromException<bool>(new IOException()) : Task.FromResult(true), () => { });
             await Until(() => note.Children.OfType<HyperlinkButton>().Any(), "An unavailable capability offers Retry.");
+            Check(PlainWarning(note, pending: true), "A failed lookup retains the conditional warning.");
             var retry = note.Children.OfType<HyperlinkButton>().Single();
             ((IInvokeProvider)new HyperlinkButtonAutomationPeer(retry).GetPattern(PatternInterface.Invoke)).Invoke();
             await Until(() => reads == 2 && HasLink(note), "Retry resolves to a single device management link.");
@@ -53,8 +59,11 @@ internal static class AppDeviceReturnNativeFixture
             Busy(false);
             Check(HasLink(note), "A refused write restores navigation.");
             container.Children.Remove(note);
-            var recovery = Create(_ => Task.FromResult(true), null);
-            await Until(() => recovery.Children.OfType<TextBlock>().Any(), "Recovery can show the warning without an account.");
+            var recoveryRead = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var recovery = Create(_ => recoveryRead.Task, null);
+            Check(PlainWarning(recovery, pending: true), "Recovery warns before the capability request completes.");
+            recoveryRead.SetResult(true);
+            await Until(() => PlainWarning(recovery), "Recovery can show the warning without an account.");
             Check(!HasLink(recovery), "Signed-out recovery has no privileged link.");
             var checkedDisabled = false;
             var unavailable = Create(_ => { checkedDisabled = true; return Task.FromResult(false); }, () => { });
