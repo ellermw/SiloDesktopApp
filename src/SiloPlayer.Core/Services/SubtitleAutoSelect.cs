@@ -168,15 +168,22 @@ public static class SubtitleAutoSelect
     {
         // Only an already compatible row gets the index tie-breaker. In
         // particular, an empty language must never match a named language.
-        int? first = null, unnamed = null;
+        var codec = Normalize(signature.Codec);
+        int? first = null, unnamed = null, literal = null, literalUnnamed = null;
         foreach (var track in tracks)
         {
             if (!MatchesSignature(track, signature, portable)) continue;
             if (track.OriginalIndex == currentTrackIndex) return track.OriginalIndex;
+            var literalCodec = codec.Length > 0 && Normalize(track.Codec) == codec;
             first ??= track.OriginalIndex;
-            if (string.IsNullOrWhiteSpace(track.Label)) unnamed ??= track.OriginalIndex;
+            if (literalCodec) literal ??= track.OriginalIndex;
+            if (string.IsNullOrWhiteSpace(track.Label))
+            {
+                unnamed ??= track.OriginalIndex;
+                if (literalCodec) literalUnnamed ??= track.OriginalIndex;
+            }
         }
-        return unnamed ?? first;
+        return literalUnnamed ?? unnamed ?? literal ?? first;
     }
 
     // Locate the original identity before comparing metadata: even one compatible

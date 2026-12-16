@@ -29,6 +29,19 @@ public sealed class UntaggedSubtitleTests
         Assert.Null(SubtitleAutoSelect.Resolve(new("off", tracks, "", null, null, false, Anonymous(), current)));
     }
 
+    [Theory]
+    [InlineData("ass", "ssa", "ssa", 1)]
+    [InlineData("srt", "srt", "subrip", 0)]
+    public void TitledTracksPreferSavedCodecBeforeAliases(string first, string second, string saved, int expected)
+    {
+        VersionSubtitleTrack[] tracks = [
+            new() { Title = "English", Codec = first },
+            new() { Title = "English", Codec = second }];
+        var candidates = SubtitleAutoSelect.BuildCandidates(tracks, catalogPositions: true);
+        var signature = new SubtitleTrackSignature { Source = "embedded", Label = "English", Codec = saved };
+        Assert.Equal(expected, SubtitleAutoSelect.Resolve(new("always", candidates, "", null, null, false, signature)));
+    }
+
     [Fact]
     public void PickerAndLegacyNumberingShareLanguageFlagAndTitleOrderWithoutLosingCatalogPositions()
     {
