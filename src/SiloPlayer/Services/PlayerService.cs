@@ -10623,12 +10623,19 @@ public partial class PlayerService : IDisposable
 
             case "stop":
             case "terminate":
-                // The player closes at once, so the notice is an app toast that stays on the
-                // page the viewer lands on (official #4554), not a notice inside the player.
-                if (SiloPlayer.Core.Services.PlaybackControlRules.EndNotice(cmd.Name, cmd.GetString("title"), cmd.GetString("message"),
-                        cmd.Reason, cmd.IssuedByKind) is { } endNotice)
-                    App.Services.GetRequiredService<ToastService>().Warning(endNotice);
-                App.MainWindowInstance?.DispatcherQueue?.TryEnqueue(() => _ = CloseAsync());
+                // Serialize this notice with a racing final progress/replan response. A command from
+                // a disconnected control socket must never close the replacement session.
+                App.MainWindowInstance?.DispatcherQueue?.TryEnqueue(() =>
+                {
+                    var sessionId = cmd.OriginSessionId;
+                    if (_closing || sessionId.Length == 0 || _playbackManager?.SessionId != sessionId ||
+                        _serverEndedSessionLeft == sessionId) return;
+                    _serverEndedSessionLeft = sessionId;
+                    if (PlaybackControlRules.EndNotice(cmd.Name, cmd.GetString("title"), cmd.GetString("message"),
+                            cmd.Reason, cmd.IssuedByKind) is { } endNotice)
+                        App.Services.GetRequiredService<ToastService>().Warning(endNotice);
+                    _ = CloseAsync();
+                });
                 return Complete(new CommandResult());
 
             default:

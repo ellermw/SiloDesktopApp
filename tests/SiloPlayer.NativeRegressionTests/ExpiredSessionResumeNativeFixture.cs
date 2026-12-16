@@ -82,8 +82,13 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.MediaFirstAsync("hls-origin-404", hls: true, proxyNode: false, MediaServer.Refusal.NotFound);
             await fixture.MediaFirstAsync("hls-503-then-404", hls: true, proxyNode: false, MediaServer.Refusal.NotFound, replanAnswers: ["unavailable", "missing"]);
             await fixture.DirectUnavailableThenMissingAsync();
-            await fixture.FinalEndAsync("direct-proxy-410-admin-ended", hls: false, "playback_session_ended", "Playback ended");
+            await fixture.FinalEndAsync("direct-proxy-410-unspecified", hls: false, "playback_session_ended", "Playback ended");
+            await fixture.FinalEndAsync("hls-no-progress", hls: true, "playback_session_ended",
+                "Playback stopped because it stalled for too long.", "no_progress");
+            await fixture.FinalEndAsync("direct-admin", hls: false, "playback_session_ended",
+                "An administrator ended this playback session.", "admin");
             await fixture.FinalEndAsync("hls-paused-timeout", hls: true, "playback_session_paused_timeout", "Playback stopped because it was paused for too long.");
+            await fixture.AdminStopRaceAsync();
             await fixture.ConcurrentAndLateKeepaliveAsync();
             await fixture.StaleReplanAnswerAsync();
             Program.Log("PASS: an expired session (404) is replaced once at the current position with the same file, audio and pause intent, " +
@@ -191,11 +196,12 @@ internal static class ExpiredSessionResumeNativeFixture
         }
 
         /// <summary>A typed final 410 on the owned check: the notice-and-close path, no new start, no reopen.</summary>
-        internal async Task FinalEndAsync(string name, bool hls, string code, string notice)
+        internal async Task FinalEndAsync(string name, bool hls, string code, string notice, string? reason = null)
         {
             var run = await BeginAsync(name, hls, proxyNode: !hls, cut: true);
             var stops = wire.Stops;
             // HLS: only the recovery replan answers, so the leave provably comes from that check, not a keepalive report.
+            if (reason != null) wire.EndReasons[run.SessionId] = reason;
             if (hls) wire.QueueReplan(run.SessionId, code);
             else wire.End(run.SessionId, code);
             run.Media.Refuse(run.SessionId, hls ? MediaServer.Refusal.NotFound : MediaServer.Refusal.Gone);
@@ -204,6 +210,8 @@ internal static class ExpiredSessionResumeNativeFixture
             var toast = (FrameworkElement)root.FindName("ToastHost");
             await Until(() => Descendants(toast).OfType<TextBlock>().Any(text => text.Text == notice), 3, name + ": the end's notice was not shown.");
             await Task.Delay(1500);
+            Check(Descendants(toast).OfType<TextBlock>().Count(text => text.Text == notice) == 1,
+                name + ": the session end must produce one toast.");
             Check(wire.Starts == run.Starts, name + ": the ended session started a new attempt.");
             Check(wire.Stops == stops, name + ": a stop was sent to the session the server had already ended.");
             Check(run.Media.LoadsAfterRefusal(run.SessionId) == 0, name + ": the ended session's URL was reopened.");
@@ -270,6 +278,31 @@ internal static class ExpiredSessionResumeNativeFixture
             Check(run.Media.LoadsAfterRefusal(run.SessionId) == 0, name + ": the expired session's URL was reopened.");
             Program.Log($"PASS: {name}: a 404 for an attempt already replaced by {other.SessionId} started nothing and showed no error.");
             await EndAsync(run);
+        }
+
+        internal async Task AdminStopRaceAsync()
+        {
+            var run = await BeginAsync("admin-stop-race", hls: false, proxyNode: false, cut: false);
+            var toast = (FrameworkElement)root.FindName("ToastHost");
+            const string message = "An administrator ended this playback session.";
+            void Stop(string session) => Call(service, "HandleWebSocketCommand", new WebSocketCommand
+            {
+                Name = "terminate", IssuedByKind = "admin", OriginSessionId = session, Reason = "Synthetic maintenance",
+            });
+            Stop("retired-session");
+            await Task.Delay(200);
+            Check(service.State != PlayerState.Idle && !Descendants(toast).OfType<TextBlock>()
+                .Any(text => text.Text.Contains("Synthetic maintenance")), "A retired control socket stopped its replacement.");
+            Stop(run.SessionId);
+            run.Manager.ReportServerEnd(run.SessionId, PlaybackSessionEndReason.Administrator);
+            await Until(() => service.State == PlayerState.Idle, 15, "The administrator stop did not leave the player.");
+            await Until(() => Descendants(toast).OfType<TextBlock>().Any(text => text.Text == message + " Synthetic maintenance"),
+                3, "The administrator reason did not survive the command and progress race.");
+            await Task.Delay(200);
+            Check(Descendants(toast).OfType<TextBlock>().Count(text => text.Text.StartsWith(message, StringComparison.Ordinal)) == 1,
+                "The stop command and progress answer showed duplicate notices.");
+            run.Manager.Dispose();
+            Program.Log("PASS: a retired socket cannot close its replacement and a racing admin stop retains one notice.");
         }
 
         private async Task<Case> BeginAsync(string name, bool hls, bool proxyNode, bool cut)
@@ -496,6 +529,7 @@ internal static class ExpiredSessionResumeNativeFixture
         internal sealed record Plan(string Delivery, MediaServer Media);
         internal Plan? NextPlan;
         private readonly ConcurrentDictionary<string, Plan> _plans = new();
+        internal readonly ConcurrentDictionary<string, string> EndReasons = new();
         private readonly ConcurrentDictionary<string, string> _control = new();
         private readonly ConcurrentDictionary<string, ConcurrentQueue<string>> _replanAnswers = new();
         private readonly ConcurrentDictionary<string, ConcurrentQueue<int>> _progress = new();
@@ -582,7 +616,11 @@ internal static class ExpiredSessionResumeNativeFixture
             if (status is 404 or 410) { origin.Block(session); proxy.Block(session); }
             return (status, new HttpResponseMessage((HttpStatusCode)status)
             {
-                Content = new StringContent($"{{\"type\":\"https://siloserver.org/docs/api/v2/problems/{type}\",\"title\":\"{title}\",\"status\":{status},\"detail\":\"Synthetic answer.\",\"instance\":\"urn:silo:request:1\"}}",
+                Content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    type = "https://siloserver.org/docs/api/v2/problems/" + type, title, status,
+                    detail = "Synthetic answer.", instance = "urn:silo:request:1", reason = EndReasons.GetValueOrDefault(session),
+                }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }),
                     Encoding.UTF8, "application/problem+json"),
             });
         }

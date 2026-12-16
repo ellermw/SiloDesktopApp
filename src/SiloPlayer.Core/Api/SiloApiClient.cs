@@ -15,6 +15,8 @@ public class ApiException(string errorCode, string message, int statusCode, stri
     public double? RetryAfterSeconds { get; } = retryAfterSeconds;
     /// <summary>The v2 problem identifier (final segment of <c>type</c>), when the body was a Problem Details document.</summary>
     public string? ProblemType { get; init; }
+    /// <summary>Recognized reason codes from a final playback response. Never display the raw body.</summary>
+    public string? ProblemReason { get; init; }
     /// <summary>The problem's English <c>title</c> and <c>detail</c> exactly as sent; <see cref="Exception.Message"/> is unchanged.</summary>
     public string? ProblemTitle { get; init; }
     public string? ProblemDetail { get; init; }
@@ -1295,6 +1297,7 @@ public partial class SiloApiClient
         CancellationToken ct)
     {
         string? code = null, detail = null, location = null, problemType = null, problemTitle = null, problemDetail = null;
+        string? problemReason = null;
         var fieldErrors = new List<ApiFieldError>();
         try
         {
@@ -1328,6 +1331,10 @@ public partial class SiloApiClient
             if (code == null && Uri.TryCreate(Text("type"), UriKind.Absolute, out var type) &&
                 type.AbsolutePath.StartsWith("/docs/api/v2/problems/", StringComparison.Ordinal))
                 code = type.Segments.LastOrDefault()?.TrimEnd('/');
+            if (response.StatusCode == System.Net.HttpStatusCode.Gone &&
+                (problemType == "playback_session_ended" || code == "playback_session_ended") &&
+                Text("reason") is { } reason && reason is "admin" or "no_progress")
+                problemReason = reason;
         }
         catch (JsonException) { }
         catch (InvalidOperationException) { } // GetString can reject an unpaired surrogate after parsing succeeds.
@@ -1344,6 +1351,7 @@ public partial class SiloApiClient
             ReadRetryAfterSeconds(response))
         {
             ProblemType = problemType,
+            ProblemReason = problemReason,
             ProblemTitle = problemTitle,
             ProblemDetail = problemDetail,
             CurrentETag = response.StatusCode == System.Net.HttpStatusCode.PreconditionFailed ? response.Headers.ETag?.ToString() : null,

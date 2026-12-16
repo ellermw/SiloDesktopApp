@@ -263,6 +263,7 @@ public sealed class PlaybackWebSocket : IDisposable
 
             var command = new WebSocketCommand
             {
+                OriginSessionId = _sessionId,
                 CommandId = commandId,
                 Name = name,
                 Payload = payload,
@@ -338,6 +339,8 @@ public sealed class PlaybackWebSocket : IDisposable
 
 public class WebSocketCommand
 {
+    /// <summary>Local identity of the receiving socket, independent of the command payload.</summary>
+    public string OriginSessionId { get; init; } = "";
     public string CommandId { get; set; } = "";
     public string Name { get; set; } = "";
     public Dictionary<string, JsonElement>? Payload { get; set; }

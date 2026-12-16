@@ -10,6 +10,10 @@ public enum PlaybackSessionEndReason
     Ended,
     /// <summary>410 playback_session_paused_timeout: it stayed paused past the administrator's timeout.</summary>
     PausedTimeout,
+    /// <summary>The server saw no playback progress for a prolonged period.</summary>
+    NoProgress,
+    /// <summary>The server explicitly attributed the end to an administrator.</summary>
+    Administrator,
 }
 
 /// <summary>A session request learned the server ended the session; the caller leaves instead of retrying or recovering.</summary>
@@ -49,7 +53,12 @@ public static class PlaybackSessionEndRules
     {
         PlaybackSessionEndedException ended => ended.Reason,
         ApiException { StatusCode: 410 } api when Names(api, PausedTimeoutCode) => PlaybackSessionEndReason.PausedTimeout,
-        ApiException { StatusCode: 410 } api when Names(api, EndedCode) => PlaybackSessionEndReason.Ended,
+        ApiException { StatusCode: 410 } api when Names(api, EndedCode) => api.ProblemReason switch
+        {
+            "no_progress" => PlaybackSessionEndReason.NoProgress,
+            "admin" => PlaybackSessionEndReason.Administrator,
+            _ => PlaybackSessionEndReason.Ended,
+        },
         _ => null,
     };
 
@@ -77,9 +86,16 @@ public static class PlaybackSessionEndRules
     public static bool AdvertisesPausedTimeout(bool isAudiobook, bool isCastReceiver, bool hasVideo) => hasVideo && !isAudiobook && !isCastReceiver;
 
     /// <summary>The app toast shown when the player leaves an ended session.</summary>
-    public static string Notice(PlaybackSessionEndReason reason) => reason == PlaybackSessionEndReason.PausedTimeout
-        ? AppStrings.Get("web.player.session.endedPausedTimeout", fallback: "Playback stopped because it was paused for too long.")
-        : AppStrings.Get("web.player.serverMessage.endedTitle", fallback: "Playback ended");
+    public static string Notice(PlaybackSessionEndReason reason) => reason switch
+    {
+        PlaybackSessionEndReason.PausedTimeout => AppStrings.Get("web.player.session.endedPausedTimeout",
+            fallback: "Playback stopped because it was paused for too long."),
+        PlaybackSessionEndReason.NoProgress => AppStrings.Get("web.player.session.endedNoProgress",
+            fallback: "Playback stopped because it stalled for too long."),
+        PlaybackSessionEndReason.Administrator => AppStrings.Get("web.player.session.endedByAdmin",
+            fallback: "An administrator ended this playback session."),
+        _ => AppStrings.Get("web.player.serverMessage.endedTitle", fallback: "Playback ended"),
+    };
 
     private static bool Names(ApiException error, string code) =>
         string.Equals(error.ErrorCode, code, StringComparison.Ordinal) || string.Equals(error.ProblemType, code, StringComparison.Ordinal);
