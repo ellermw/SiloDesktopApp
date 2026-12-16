@@ -1824,7 +1824,8 @@ public partial class PlayerService : IDisposable
             var req = new SubtitlePreferenceRequest
             {
                 SubtitleLanguage = (off ? "" : track?.Language) ?? "",
-                SubtitleTrackIndex = track?.Index ?? -1,
+                SubtitleTrackIndex = track == null ? -1 : SubtitleAutoSelect.PlaybackPreferenceIndex(
+                    track, owner.Manager?.CurrentSession, owner.Manager?.WatchDetail),
                 SubtitleMode = off ? "off" : "always",
                 TrackSignature = off || track == null ? null : new SubtitleTrackSignature
                 {

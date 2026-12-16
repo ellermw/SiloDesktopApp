@@ -141,6 +141,20 @@ public static class SubtitleAutoSelect
     {
         var inventory = session.SubtitleUrls;
         var candidates = BuildCandidates(inventory, version.FileId == session.MediaFileId ? version.SubtitleTracks : null);
+        SubtitleTrackInfo? MatchStream(int streamIndex)
+        {
+            var matches = inventory.Where(t => Normalize(t.Source) == "embedded" && t.StreamIndex == streamIndex).Take(2).ToArray();
+            if (matches.Length != 1 || matches[0].Unplayable) return null;
+            return candidates.Any(t => t.OriginalIndex == matches[0].Index && MatchesSignature(t, signature, true))
+                ? matches[0] : null;
+        }
+
+        // A refreshed watch response may have removed or reused the clicked position.
+        if (signature.ExplicitStream is { } original)
+        {
+            if (original.FileId == session.MediaFileId) return MatchStream(original.StreamIndex);
+            catalogPosition = null;
+        }
         int? current = null;
         if (catalogPosition is >= 0 && version.FileId == session.MediaFileId &&
             version.SubtitleTracks?.ElementAtOrDefault(catalogPosition.Value) is { } picked)
@@ -148,12 +162,7 @@ public static class SubtitleAutoSelect
             var source = picked.External == true ? "external" : "embedded";
             var group = inventory.Where(t => Normalize(t.Source) == source).ToArray();
             if (picked.External != true && picked.Index is int stream && group.Any(t => t.StreamIndex.HasValue))
-            {
-                var byStream = group.Where(t => t.StreamIndex == stream).Take(2).ToArray();
-                if (byStream.Length != 1 || byStream[0].Unplayable) return null;
-                return candidates.Any(t => t.OriginalIndex == byStream[0].Index && MatchesSignature(t, signature, true))
-                    ? byStream[0] : null;
-            }
+                return MatchStream(stream);
             else
             {
                 // The server combines sources. Preserve a position only within
@@ -333,6 +342,50 @@ public static class SubtitleAutoSelect
         return label.Trim();
     }
 
+    // Preferences use the picker index (catalog stream index, or catalog position
+    // when omitted), never an embedded track's combined playback index.
+    public static int PlaybackPreferenceIndex(SubtitleTrackInfo track, PlaybackStartResponse? session, WatchDetailResponse? detail)
+    {
+        var source = Normalize(track.Source ?? "embedded");
+        if (source is not ("embedded" or "external")) return track.Index;
+        var catalog = detail?.Versions.FirstOrDefault(v => v.FileId == session?.MediaFileId)?.SubtitleTracks;
+        if (session != null && catalog is { Count: > 0 })
+        {
+            var rows = session.SubtitleUrls.Where(t => Normalize(t.Source ?? "embedded") == source).ToArray();
+            var ordinal = Array.IndexOf(rows, track);
+            if (ordinal >= 0)
+            {
+                var position = MapCatalogPositions(source, rows, catalog)[ordinal];
+                if (position >= 0) return catalog[position].Index ?? position;
+            }
+        }
+        // Without a reliable mapping, retain only the signature (as for a
+        // picker download) rather than claiming another catalog row's index.
+        return track.StreamIndex ?? -1;
+    }
+
+    private static int[] MapCatalogPositions(string source, SubtitleTrackInfo[] rows, IReadOnlyList<VersionSubtitleTrack> catalog)
+    {
+        var positions = Enumerable.Range(0, catalog.Count)
+            .Where(i => (catalog[i].External == true ? "external" : "embedded") == source).ToArray();
+        var mapped = Enumerable.Repeat(-1, rows.Length).ToArray();
+        for (var i = 0; i < rows.Length; i++)
+        {
+            var position = positions.Length == rows.Length ? positions[i] : -1;
+            if (source == "embedded" && rows[i].StreamIndex is int stream)
+            {
+                var matches = positions.Where(p => catalog[p].Index == stream).Take(2).ToArray();
+                if (matches.Length > 0 || (position >= 0 && catalog[position].Index.HasValue))
+                    position = matches.Length == 1 && rows.Count(t => t.StreamIndex == stream) == 1 ? matches[0] : -1;
+            }
+            else if (source == "embedded" && position >= 0 && catalog[position].Index is int claimed &&
+                rows.Any(t => t.StreamIndex == claimed))
+                position = -1;
+            mapped[i] = position;
+        }
+        return mapped;
+    }
+
     public static List<SubtitleCandidate> BuildCandidates(IEnumerable<SubtitleTrackInfo>? tracks,
         IEnumerable<VersionSubtitleTrack>? versionTracks = null, Func<SubtitleTrackInfo, bool>? hasRoute = null)
     {
@@ -340,36 +393,27 @@ public static class SubtitleAutoSelect
         var inventory = tracks.ToArray();
         var catalog = versionTracks?.ToArray() ?? [];
         var numbers = LegacyNumbers(catalog);
-        var identities = new Dictionary<SubtitleTrackInfo, (int Number, int? PreferenceIndex)>();
+        var identities = new Dictionary<SubtitleTrackInfo, (int? Number, int? PreferenceIndex)>();
         // Number the full section before dropping unavailable rows. Only watch
         // detail supplies default flags, so prefer its order when we can map it.
         foreach (var section in inventory.GroupBy(t => Normalize(t.Source)))
         {
             var rows = section.ToArray();
-            var positions = Enumerable.Range(0, catalog.Length)
-                .Where(i => (catalog[i].External == true ? "external" : "embedded") == section.Key).ToArray();
-            int[]? fallback = null;
+            var positions = MapCatalogPositions(section.Key, rows, catalog);
+            // Mixing two numbering schemes can give a new row the same label
+            // as a mapped stream. Fall back only for an entirely unmapped section.
+            var fallback = positions.Any(p => p >= 0) ? null : LegacyNumbers(rows.Select(t => new VersionSubtitleTrack
+            {
+                Language = t.Language, Forced = t.Forced, Title = PlaybackLabel(t), Codec = t.Codec,
+            }).ToArray());
             for (var i = 0; i < rows.Length; i++)
             {
                 var row = rows[i];
-                var position = positions.Length == rows.Length ? positions[i] : -1;
-                if (section.Key == "embedded" && row.StreamIndex is int stream)
-                {
-                    // Watch detail omits zero indexes. Only use an ordinal for
-                    // an unindexed row, never in place of a conflicting stream.
-                    var match = positions.FirstOrDefault(p => catalog[p].Index == stream, -1);
-                    if (match >= 0 || (position >= 0 && catalog[position].Index.HasValue)) position = match;
-                }
+                var position = positions[i];
                 if (position >= 0)
                     identities[row] = (numbers[position], catalog[position].Index ?? position);
                 else
-                {
-                    fallback ??= LegacyNumbers(rows.Select(t => new VersionSubtitleTrack
-                    {
-                        Language = t.Language, Forced = t.Forced, Title = PlaybackLabel(t), Codec = t.Codec,
-                    }).ToArray());
-                    identities[row] = (fallback[i], row.StreamIndex);
-                }
+                    identities[row] = (fallback?[i], row.StreamIndex);
             }
         }
         return inventory.Where(t => !t.Unplayable && (hasRoute == null || hasRoute(t)) && (Normalize(t.Source) is "" or "embedded"
@@ -380,7 +424,7 @@ public static class SubtitleAutoSelect
             Forced: t.Forced,
             Codec: t.Codec,
             Label: PlaybackLabel(t),
-            LegacyLabel: $"Subtitle {identities[t].Number}",
+            LegacyLabel: identities[t].Number is int number ? $"Subtitle {number}" : null,
             PreferenceIndex: identities[t].PreferenceIndex,
             HearingImpaired: t.HearingImpaired,
             BurnIn: string.Equals(t.Delivery, "burn_in_only", StringComparison.OrdinalIgnoreCase))).ToList();

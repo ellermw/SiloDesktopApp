@@ -79,19 +79,56 @@ public sealed class UntaggedSubtitleTests
     }
 
     [Fact]
-    public async Task NativeNullLabelIsNotReplacedWithAnEmptyPickerLabel()
+    public void PartialInventoryDoesNotReuseAMappedLegacyNumber()
+    {
+        VersionSubtitleTrack[] catalog = [new() { Index = 16, Codec = "srt" }, new() { Index = 27, Codec = "srt", Default = true }];
+        SubtitleTrackInfo[] inventory = [
+            new() { Index = 0, Source = "embedded", StreamIndex = 7, Codec = "srt" },
+            new() { Index = 1, Source = "embedded", StreamIndex = 27, Codec = "srt" }];
+        var candidates = SubtitleAutoSelect.BuildCandidates(inventory, catalog);
+        Assert.Null(candidates[0].LegacyLabel);
+        Assert.Equal(1, SubtitleAutoSelect.FindSignatureMatch(candidates, Anonymous("Subtitle 1")));
+        Assert.Null(SubtitleAutoSelect.FindSignatureMatch(candidates, Anonymous("Subtitle 2")));
+        inventory[1].Unplayable = true;
+        Assert.Null(SubtitleAutoSelect.FindSignatureMatch(SubtitleAutoSelect.BuildCandidates(inventory, catalog), Anonymous("Subtitle 1")));
+    }
+
+    [Theory]
+    [InlineData("spa")]
+    [InlineData("")]
+    public async Task MissingNativeTitleStaysNullInternallyAndWritesAString(string language)
     {
         using var wire = new Wire();
         using var http = new HttpClient(wire);
         var client = new SiloApiClient(http);
         client.SetBaseUrl("https://subtitles.example.test");
         client.SetProfile("viewer");
+        var signature = new SubtitleTrackSignature { Source = "external", Language = language, Codec = "srt", Label = null };
         await new PlaybackApi(client).SaveSubtitlePrefsAsync("series", new SubtitlePreferenceRequest
         {
-            SubtitleLanguage = "spa", SubtitleMode = "always", SubtitleTrackIndex = 1,
-            TrackSignature = new() { Source = "external", Language = "spa", Codec = "srt", Label = null },
+            SubtitleLanguage = language, SubtitleMode = "always", SubtitleTrackIndex = 1, TrackSignature = signature,
         });
-        Assert.Equal(JsonValueKind.Null, wire.Body.GetProperty("track_signature").GetProperty("label").ValueKind);
+        Assert.Null(signature.Label);
+        Assert.Equal("", wire.Body.GetProperty("track_signature").GetProperty("label").GetString());
+    }
+
+    [Fact]
+    public void PlaybackSaveUsesCatalogIdentityInsteadOfCombinedIndex()
+    {
+        var version = new FileVersion { FileId = 42, SubtitleTracks = [new() { Index = 16 }, new() { Index = 27 }] };
+        var detail = new WatchDetailResponse { Versions = [version] };
+        var session = new PlaybackStartResponse { MediaFileId = 42, SubtitleUrls = [
+            new() { Index = 0, Source = "external" }, new() { Index = 1, Source = "embedded", StreamIndex = 16 },
+            new() { Index = 2, Source = "embedded", StreamIndex = 27 }] };
+        var picked = session.SubtitleUrls[2];
+        Assert.Equal(27, SubtitleAutoSelect.PlaybackPreferenceIndex(picked, session, detail));
+        Assert.Equal(27, SubtitleAutoSelect.PlaybackPreferenceIndex(picked, session, null));
+        picked.StreamIndex = null;
+        Assert.Equal(27, SubtitleAutoSelect.PlaybackPreferenceIndex(picked, session, detail));
+        version.SubtitleTracks[1].Index = null;
+        Assert.Equal(1, SubtitleAutoSelect.PlaybackPreferenceIndex(picked, session, detail));
+        session.SubtitleUrls.RemoveAt(1);
+        Assert.Equal(-1, SubtitleAutoSelect.PlaybackPreferenceIndex(picked, session, detail));
     }
 
     [Fact]
@@ -108,6 +145,30 @@ public sealed class UntaggedSubtitleTests
         Assert.Equal(2, SubtitleAutoSelect.Resolve(options with { Tracks = SubtitleAutoSelect.BuildCandidates(inventory, tracks) }));
         inventory[2].Language = "en";
         Assert.Equal(1, SubtitleAutoSelect.Resolve(options with { Tracks = SubtitleAutoSelect.BuildCandidates(inventory, tracks) }));
+    }
+
+    [Fact]
+    public void ExplicitStreamSurvivesAWatchRefreshWithoutFollowingAReplacementRow()
+    {
+        var version = new FileVersion { FileId = 42, SubtitleTracks = [new() { Index = 16 }, new() { Index = 27 }] };
+        var signature = Anonymous();
+        signature.ExplicitStream = (version.FileId, version.SubtitleTracks[1].Index!.Value);
+        var intent = DetailPlaybackIntent.Create(version, null, null, false, null, 1, signature);
+        var refreshed = new FileVersion { FileId = 42, SubtitleTracks = [new() { Index = 16 }] };
+        var session = new PlaybackStartResponse { MediaFileId = 42, SubtitleUrls = [
+            new() { Index = 0, Source = "embedded", StreamIndex = 16, Codec = "srt" }] };
+        SubtitleTrackInfo? Resolve() => SubtitleAutoSelect.ResolveExplicit(refreshed, session, intent.SubtitleIndex, intent.SubtitleSignature!);
+        Assert.Null(Resolve());
+        refreshed.SubtitleTracks.Add(new() { Index = 35 });
+        session.SubtitleUrls.Add(new() { Index = 1, Source = "embedded", StreamIndex = 35, Codec = "srt" });
+        Assert.Null(Resolve());
+        refreshed.SubtitleTracks.Insert(0, new() { Index = 27 });
+        session.SubtitleUrls.Add(new() { Index = 2, Source = "embedded", StreamIndex = 27, Codec = "srt" });
+        Assert.Equal(2, Resolve()?.Index);
+        foreach (var row in session.SubtitleUrls) row.StreamIndex = null;
+        Assert.Null(Resolve());
+        refreshed.FileId = session.MediaFileId = 99;
+        Assert.Equal(0, Resolve()?.Index);
     }
 
     [Fact]

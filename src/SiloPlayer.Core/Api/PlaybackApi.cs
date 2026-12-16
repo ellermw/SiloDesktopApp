@@ -140,10 +140,7 @@ public partial class PlaybackApi(SiloApiClient client)
                 ["source"] = request.TrackSignature.Source,
                 ["language"] = SubtitleAutoSelect.PreferenceLanguage(request.TrackSignature.Language),
                 ["codec"] = request.TrackSignature.Codec,
-                // Only the picker's unknown placeholder needs an empty label.
-                // A missing native v3 title must stay null.
-                ["label"] = request.TrackSignature.Label ??
-                    (string.Equals(request.TrackSignature.Language?.Trim(), "unknown", StringComparison.OrdinalIgnoreCase) ? "" : null),
+                ["label"] = request.TrackSignature.Label ?? "",
                 ["forced"] = request.TrackSignature.Forced,
                 ["hearing_impaired"] = request.TrackSignature.HearingImpaired,
             };

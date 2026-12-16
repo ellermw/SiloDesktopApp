@@ -5703,6 +5703,8 @@ public sealed partial class ItemDetailPage : Page
                     {
                         _prePlaySubtitleRollback ??= (_selectedSubtitleIndex, _selectedSubtitleSignature);
                         _selectedSubtitleIndex = idx;
+                        if (sub.External != true && sub.Index is int stream)
+                            signature.ExplicitStream = (version.FileId, stream);
                         _selectedSubtitleSignature = signature;
                         UpdateSubtitlesPopoverSummary(subs);
                         SubtitlesPopoverFlyout.Hide();

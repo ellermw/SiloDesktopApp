@@ -340,6 +340,8 @@ internal static class Oct24TrackChoicesNativeFixture
             await Until(() => invalidations.Count == 1 && Get<int?>(page, "_selectedSubtitleIndex") == 1 && Checked(Choices()[3]));
             var request = wire.Subtitles.Last();
             var signature = request.GetProperty("track_signature");
+            Require(Get<SubtitleTrackSignature>(page, "_selectedSubtitleSignature")?.ExplicitStream == (version.FileId, 27) &&
+                !signature.TryGetProperty("explicit_stream", out _), "The file-bound stream must remain local to the explicit pick.");
             Require(request.GetProperty("subtitle_track_index").GetInt32() == 27 &&
                 request.GetProperty("subtitle_language").GetString() == "" &&
                 signature.GetProperty("language").GetString() == "" && signature.GetProperty("label").GetString() == "" &&

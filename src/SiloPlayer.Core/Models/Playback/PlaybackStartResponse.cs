@@ -88,6 +88,10 @@ public class SubtitlePreferenceRequest
 /// </summary>
 public class SubtitleTrackSignature
 {
+    // Local click identity only. Never persist it in the portable signature.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public (int FileId, int StreamIndex)? ExplicitStream { get; set; }
+
     public string Source { get; set; } = ""; // "embedded" | "external" | "downloaded"
     public string? Language { get; set; }
     public string? Codec { get; set; }
