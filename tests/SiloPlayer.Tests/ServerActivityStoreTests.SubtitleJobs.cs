@@ -27,6 +27,35 @@ public sealed partial class ServerActivityStoreTests
         Assert.Equal(0, h.HitCount(SubtitlePath + "/history"));
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.OK)]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.MethodNotAllowed)]
+    [InlineData(HttpStatusCode.NotImplemented)]
+    public async Task SubtitleJobs_RechecksUnavailableCapabilityWithoutNewDemand(HttpStatusCode initialStatus)
+    {
+        using var h = new Harness();
+        var probes = 0;
+        h.Override = path => Task.FromResult(path switch
+        {
+            SubtitlePath + "/capabilities" => Interlocked.Increment(ref probes) == 1
+                ? AdminMonitorKit.Json("""{"available":false,"allowed":false}""", initialStatus)
+                : AdminMonitorKit.Json(SubtitleCapability),
+            SubtitlePath => AdminMonitorKit.Json(SubtitleQueue),
+            _ => AdminMonitorKit.Json("{}", HttpStatusCode.NotFound),
+        });
+        using var demand = h.Store.AcquireReads();
+        await Until(() => h.HitCount(SubtitlePath + "/capabilities") == 1 && !h.Store.Current.SubtitleJobs.Loading);
+        h.Scheduler.Advance(TimeSpan.FromSeconds(299));
+        Assert.Equal(1, h.HitCount(SubtitlePath + "/capabilities"));
+        Assert.Equal(0, h.HitCount(SubtitlePath));
+        Assert.Equal(0, h.HitCount(SubtitlePath + "/history"));
+        h.Scheduler.Advance(TimeSpan.FromSeconds(1));
+        await Until(() => h.Store.Current.SubtitleJobs.FirstPage != null);
+        Assert.Equal(2, h.HitCount(SubtitlePath + "/capabilities"));
+        Assert.Equal(1, h.HitCount(SubtitlePath));
+    }
+
     [Fact]
     public async Task SubtitleJobs_ActivePollIsSharedAndStopsWithTheLastConsumer()
     {
@@ -101,6 +130,50 @@ public sealed partial class ServerActivityStoreTests
         await h.Store.RefreshSubtitleJobsAsync();
         Assert.True(h.Store.Current.SubtitleJobs.Available);
         Assert.NotEqual(grant, h.Store.Current.SubtitleJobs.Grant);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    public async Task SubtitleJobs_DeniedCancellationRevokesGrantAndDropsEarlierQueueRead(HttpStatusCode denial)
+    {
+        using var h = new Harness();
+        var delayed = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        h.Override = path => path switch
+        {
+            SubtitlePath + "/capabilities" => Task.FromResult(AdminMonitorKit.Json(SubtitleCapability)),
+            SubtitlePath => Interlocked.Increment(ref reads) switch
+            {
+                1 => Task.FromResult(AdminMonitorKit.Json(SubtitleQueue)),
+                2 => delayed.Task,
+                _ => Task.FromResult(AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable)),
+            },
+            SubtitlePath + "/9007199254740993/cancel" => Task.FromResult(AdminMonitorKit.Json("{}", denial)),
+            _ => Task.FromResult(AdminMonitorKit.Json("{}", HttpStatusCode.NotFound)),
+        };
+        using var demand = h.Store.AcquireReads();
+        await Until(() => h.Store.Current.SubtitleJobs.FirstPage != null && !h.Store.Current.SubtitleJobs.Loading);
+        var before = h.Store.Current.SubtitleJobs;
+        var job = Assert.Single(before.FirstPage!.Items);
+        var refresh = h.Store.RefreshSubtitleJobsAsync();
+        await Until(() => h.HitCount(SubtitlePath) == 2);
+        Assert.Equal(AdminSubtitleCancelResult.Failed, await h.Store.CancelSubtitleJobAsync(before.Grant, job));
+        var denied = h.Store.Current.SubtitleJobs;
+        Assert.NotEqual(before.Grant, denied.Grant);
+        Assert.False(denied.Available);
+        Assert.True(denied.HasError);
+        Assert.Null(denied.FirstPage);
+        Assert.Empty(denied.PendingCancellations);
+        Assert.Equal(AdminSubtitleCancelResult.Retired, await h.Store.CancelSubtitleJobAsync(before.Grant, job));
+        delayed.SetResult(AdminMonitorKit.Json(SubtitleQueue));
+        await refresh;
+        Assert.Same(denied, h.Store.Current.SubtitleJobs);
+        h.Scheduler.Advance(TimeSpan.FromSeconds(30));
+        await Until(() => h.HitCount(SubtitlePath) == 3 && !h.Store.Current.SubtitleJobs.Loading);
+        Assert.Equal(3, h.HitCount(SubtitlePath + "/capabilities"));
+        Assert.True(h.Store.Current.SubtitleJobs.HasError);
+        Assert.Null(h.Store.Current.SubtitleJobs.FirstPage);
     }
 
     [Fact]

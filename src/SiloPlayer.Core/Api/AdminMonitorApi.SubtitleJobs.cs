@@ -23,9 +23,24 @@ public sealed partial class AdminMonitorApi
         owner.ThrowIfRetired();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(owner.Token, ct);
         linked.CancelAfter(SubtitleJobDeadline);
-        var response = await client.SendRequestAsync<T>(owner.Context, HttpMethod.Get, path, null, linked.Token).ConfigureAwait(false);
+        T response;
+        try
+        {
+            response = await client.SendRequestAsync<T>(owner.Context, HttpMethod.Get, path, null, linked.Token).ConfigureAwait(false);
+        }
+        catch (System.Text.Json.JsonException error)
+        {
+            throw new InvalidDataException("Invalid subtitle jobs response.", error);
+        }
         owner.ThrowIfRetired();
         ct.ThrowIfCancellationRequested();
+        if (response is AdminSubtitleJobPage page &&
+            (page.Page == null || page.Items == null || page.Items.Any(job => job == null)))
+            throw new InvalidDataException("Invalid subtitle jobs page.");
+        if (response is AdminSubtitleJobHistory history &&
+            (history.Recent == null || history.Recent.Any(job => job == null) ||
+             history.Languages == null || history.Languages.Any(entry => entry == null)))
+            throw new InvalidDataException("Invalid subtitle jobs history.");
         return response ?? throw new InvalidDataException("Empty subtitle jobs response.");
     }
 

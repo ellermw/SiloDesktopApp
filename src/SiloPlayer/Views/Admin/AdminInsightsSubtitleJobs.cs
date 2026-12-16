@@ -329,7 +329,7 @@ internal sealed class AdminInsightsSubtitleJobs : IDisposable
         if (!CanRead) return;
         if (_historyFailed) _history.Children.Add(Message(P.Text("historyError"), error: true));
         if (_report is not { } report) return;
-        if (report.Recent.Count == 0)
+        if (P.IsHistoryEmpty(report))
         {
             _history.Children.Add(Message(P.Text("empty")));
             return;

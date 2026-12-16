@@ -45,7 +45,40 @@ public sealed class AdminSubtitleJobsTests
         Assert.Equal(12, history.Completed);
         Assert.Equal(4, history.Failed);
         Assert.Equal(6, Assert.Single(history.Languages).Completed);
+        Assert.False(AdminSubtitleJobsPresentation.IsHistoryEmpty(history));
+        Assert.True(AdminSubtitleJobsPresentation.IsHistoryEmpty(new()));
         await api.CancelSubtitleJobAsync(lease, job.Id);
+    }
+
+    [Theory]
+    [InlineData("""{"items":null,"page":{"has_more":false},"total":1}""")]
+    [InlineData("""{"items":[null],"page":{"has_more":false}}""")]
+    [InlineData("""{"items":[],"page":null}""")]
+    [InlineData("""{"items":[]}""")]
+    public async Task RejectsMalformedFirstAndContinuationPages(string body)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        var api = new AdminMonitorApi(kit.Client);
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json(body));
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.ListSubtitleJobsAsync(lease));
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.ListSubtitleJobsAsync(lease, "next"));
+    }
+
+    [Theory]
+    [InlineData("""{"recent":null,"languages":[]}""")]
+    [InlineData("""{"recent":[null],"languages":[]}""")]
+    [InlineData("""{"recent":[],"languages":null}""")]
+    [InlineData("""{"recent":[],"languages":[null]}""")]
+    public async Task RejectsMalformedHistory(string body)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var lease = authority.Capture();
+        var api = new AdminMonitorApi(kit.Client);
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json(body));
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.GetSubtitleJobHistoryAsync(lease, AdminSubtitleJobPeriod.Day));
     }
 
     [Fact]

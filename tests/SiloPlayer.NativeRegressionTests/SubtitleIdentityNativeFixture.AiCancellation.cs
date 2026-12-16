@@ -43,24 +43,38 @@ internal static partial class SubtitleIdentityNativeFixture
         wire.AiJobStatus = "cancelled";
         var statusEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseStatus = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         wire.BeforeAiJob = () => { statusEntered.TrySetResult(); return releaseStatus.Task; };
         Task? showing = null;
-        try
+        async Task SubmitAsync(string language)
         {
             showing = showDialog();
             await UntilAsync(() => AiDialogs(parent.XamlRoot).OfType<SubtitleAiDialog>().Any(dialog => dialog.IsLoaded));
             var dialog = AiDialogs(parent.XamlRoot).OfType<SubtitleAiDialog>().Single(item => item.IsLoaded);
             var target = (ComboBox)dialog.FindName("TargetLanguageComboBox");
-            target.SelectedItem = target.Items.OfType<ComboBoxItem>().Single(item => item.Tag?.ToString() == "fr");
+            target.SelectedItem = target.Items.OfType<ComboBoxItem>().Single(item => item.Tag?.ToString() == language);
             var submit = (Button)dialog.FindName("SubmitButton");
             ((IInvokeProvider)new ButtonAutomationPeer(submit).GetPattern(PatternInterface.Invoke)).Invoke();
             await statusEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
             await showing.WaitAsync(TimeSpan.FromSeconds(4));
             showing = null;
+        }
+        try
+        {
+            await SubmitAsync("fr");
             Require(wire.AiStarts == 1 && wire.AiJobReads == 1 && (long)Get(service, "_liveSubtitleJobId")! == 77,
                 "the initial job read is in flight immediately after dialog acceptance");
 
-            // No terminal socket event arrives until after the status read.
+            // The server deduplicates the second translation without attaching live delivery.
+            wire.AiStartJobId = 78;
+            statusEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeAiJob = () => { statusEntered.TrySetResult(); return releaseSecond.Task; };
+            await SubmitAsync("de");
+            Require(wire.AiStarts == 2 && wire.AiJobReads == 2 && (long)Get(service, "_liveSubtitleJobId")! == 77 &&
+                mpv.GetPropertyDouble("sid") == (int)Get(service, "_liveSubtitleSid")!,
+                "a second running job is monitored independently without replacing live cues");
+
+            // No terminal socket event arrives until after the first status read.
             releaseStatus.TrySetResult();
             await UntilAsync(() => (long)Get(service, "_liveSubtitleJobId")! == 0 &&
                 AiDescendants(container).OfType<TextBlock>().Any(label => label.Text == "Subtitle processing failed"));
@@ -73,11 +87,23 @@ internal static partial class SubtitleIdentityNativeFixture
             Require(AiDescendants(container).OfType<TextBlock>().Count(label => label.Text == "Subtitle processing failed") == 1,
                 "a late realtime failure does not notify twice");
             await MediaParityNativeFixture.CaptureAsync(parent, "playback-subtitle-job-cancellation.png");
-            Program.Log("PASS: status reconciliation restores the previous native subtitle after a missed cancellation event.");
+
+            var newerOwner = Call(service, "CaptureSubtitleOperationOwner", session);
+            Require(Call(service, "AcceptSubtitleAiJob", 79L, newerOwner) is true, "a newer job owns automatic selection");
+            wire.AiJobStatus = "completed";
+            wire.AiResultSubtitleId = 91;
+            wire.DownloadedInventory = new() { Subtitles = [new() { Id = 91, Language = "de", Format = "srt" }] };
+            releaseSecond.TrySetResult();
+            await UntilAsync(() => session.SubtitleUrls.Any(row => row.Id == 91));
+            Require(wire.AiInventoryReads == 1 && service.ActiveSubtitleServerIndex == track.Index &&
+                mpv.GetPropertyDouble("sid") == previousSid && mpv.IsPaused && wire.PreferenceWrites == preferenceWrites,
+                "an earlier non-live completion refreshes inventory without selecting or saving over a newer choice");
+            Program.Log("PASS: independent job reconciliation restores a cancelled live track and retains earlier non-live results.");
         }
         finally
         {
             releaseStatus.TrySetResult();
+            releaseSecond.TrySetResult();
             wire.BeforeAiJob = null;
             foreach (var dialog in AiDialogs(parent.XamlRoot)) dialog.Hide();
             if (showing != null) await showing.WaitAsync(TimeSpan.FromSeconds(4));

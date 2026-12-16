@@ -66,7 +66,7 @@ public sealed partial class ServerActivityStore
             var checkCapability = forceCapability || now >= _subtitleCapabilityDue;
             if (!checkCapability && (!_subtitleJobs.Available || now < _subtitleQueueDue))
             {
-                if (_subtitleJobs.Available || _subtitleJobs.HasError) ArmSubtitlePollNoLock(lease, now);
+                ArmSubtitlePollNoLock(lease, now);
                 return Task.CompletedTask;
             }
             var loading = _subtitleJobs.FirstPage == null && !_subtitleJobs.Loading;
@@ -157,7 +157,7 @@ public sealed partial class ServerActivityStore
 
     private void ArmSubtitlePollNoLock(MonitorAuthorityLease lease, DateTimeOffset now)
     {
-        if (_demand == 0 || !_subtitleJobsVisible || (!_subtitleJobs.Available && !_subtitleJobs.HasError)) return;
+        if (_demand == 0 || !_subtitleJobsVisible) return;
         StopSubtitleJobsPollNoLock();
         var due = !_subtitleJobs.Available || _subtitleCapabilityDue < _subtitleQueueDue ? _subtitleCapabilityDue : _subtitleQueueDue;
         _subtitlePoll = _scheduler.Schedule(due - now, () =>
@@ -219,21 +219,27 @@ public sealed partial class ServerActivityStore
         }
         catch (Exception error) when (IsSubtitleAccessDenied(error) && !ct.IsCancellationRequested)
         {
-            lock (_gate)
-            {
-                if (!IsSubtitleGrantCurrentNoLock(grant)) throw new MonitorAuthorityRetiredException();
-                _subtitleReadVersion++;
-                _subtitleRead = null;
-                RevokeSubtitleGrantNoLock(error: true);
-                _subtitleJobs = _subtitleJobs with { Loading = false };
-                var now = _scheduler.UtcNow;
-                _subtitleCapabilityDue = now + IdleSubtitlePoll;
-                ArmSubtitlePollNoLock(lease, now);
-                _version++;
-            }
-            Publish();
+            if (!RevokeDeniedSubtitleGrant(grant)) throw new MonitorAuthorityRetiredException();
             throw;
         }
+    }
+
+    private bool RevokeDeniedSubtitleGrant(long grant)
+    {
+        lock (_gate)
+        {
+            if (!IsSubtitleGrantCurrentNoLock(grant)) return false;
+            _subtitleReadVersion++;
+            _subtitleRead = null;
+            RevokeSubtitleGrantNoLock(error: true);
+            _subtitleJobs = _subtitleJobs with { Loading = false };
+            var now = _scheduler.UtcNow;
+            _subtitleCapabilityDue = now + IdleSubtitlePoll;
+            ArmSubtitlePollNoLock(_lease!, now);
+            _version++;
+        }
+        Publish();
+        return true;
     }
 
     public async Task<AdminSubtitleCancelResult> CancelSubtitleJobAsync(long grant, AdminSubtitleJob job)
@@ -250,6 +256,10 @@ public sealed partial class ServerActivityStore
         Publish();
         var result = AdminSubtitleCancelResult.Acknowledged;
         try { await request.ConfigureAwait(false); }
+        catch (Exception error) when (IsSubtitleAccessDenied(error))
+        {
+            return RevokeDeniedSubtitleGrant(grant) ? AdminSubtitleCancelResult.Failed : AdminSubtitleCancelResult.Retired;
+        }
         catch (Exception) { result = AdminSubtitleCancelResult.Failed; }
         lock (_gate)
         {

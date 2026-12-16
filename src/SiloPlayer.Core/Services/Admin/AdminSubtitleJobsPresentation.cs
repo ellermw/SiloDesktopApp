@@ -48,6 +48,9 @@ public static class AdminSubtitleJobsPresentation
 
     public static string Number(int value) => value.ToString("N0", AppStrings.FormatCulture);
 
+    public static bool IsHistoryEmpty(AdminSubtitleJobHistory report) =>
+        report.Completed == 0 && report.Failed == 0 && report.Languages.Count == 0 && report.Recent.Count == 0;
+
     public static string JobTitle(AdminSubtitleJob job)
     {
         var name = string.IsNullOrEmpty(job.Title) ? Text("file", "id", job.MediaFileId) : job.Title;

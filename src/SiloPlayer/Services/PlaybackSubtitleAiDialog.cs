@@ -108,7 +108,7 @@ internal sealed class PlaybackSubtitleAiDialog
                 if (started.Job.Status == "completed" && started.Job.ResultSubtitleId is { } storedSubtitle)
                 {
                     _ = _playerService.RefreshSubtitlesAfterAiForOwnerAsync(session.MediaFileId, storedSubtitle, operationOwner,
-                        isCurrent: () => _playerService.IsAcceptedSubtitleAiJob(started.Job.Id, operationOwner));
+                        isCurrent: () => _playerService.IsAcceptedSubtitleAiJob(started.Job.Id, operationOwner), completedJobId: started.Job.Id);
                     return;
                 }
                 if (started.Job.Status is "failed" or "cancelled")
@@ -184,7 +184,7 @@ internal sealed class PlaybackSubtitleAiDialog
                 _dispatcherQueue.TryEnqueue(() =>
                 {
                     if (CurrentJob()) _ = _playerService.RefreshSubtitlesAfterAiForOwnerAsync(
-                        mediaFileId, job.ResultSubtitleId, operationOwner, isCurrent: CurrentJob);
+                        mediaFileId, job.ResultSubtitleId, operationOwner, isCurrent: CurrentJob, completedJobId: jobId);
                 });
                 return;
             }

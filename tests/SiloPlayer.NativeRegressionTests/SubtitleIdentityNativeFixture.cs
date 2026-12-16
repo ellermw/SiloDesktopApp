@@ -2621,6 +2621,7 @@ internal static partial class SubtitleIdentityNativeFixture
         public int? ReplanFileId;
         public int AiJobReads, AiInventoryReads;
         public long? AiResultSubtitleId;
+        public long AiStartJobId = 77;
         public string AiJobStatus = "completed";
         public JsonElement? AiStartRequest;
         public string? StoredSubtitleResponse;
@@ -2645,12 +2646,13 @@ internal static partial class SubtitleIdentityNativeFixture
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 AiStartRequest = body.RootElement.Clone();
                 AiStarts++; if (BeforeAiStart is {} before) await before();
-                return Json("""{"job":{"id":77,"status":"running"}}""");
+                return Json(JsonSerializer.Serialize(new { job = new { id = AiStartJobId, status = "running" }, live_delivery_attached = false }));
             }
-            if (path == "/api/v2/subtitles/ai/jobs/77")
+            if (path is "/api/v2/subtitles/ai/jobs/77" or "/api/v2/subtitles/ai/jobs/78")
             {
+                var id = path.EndsWith("/77", StringComparison.Ordinal) ? 77 : 78;
                 AiJobReads++; if (BeforeAiJob is {} before) await before();
-                return Json(JsonSerializer.Serialize(new { job = new { id = 77, status = AiJobStatus, result_subtitle_id = AiResultSubtitleId } }));
+                return Json(JsonSerializer.Serialize(new { job = new { id, status = AiJobStatus, result_subtitle_id = AiResultSubtitleId } }));
             }
             if (path == "/api/v2/subtitles/42")
             {

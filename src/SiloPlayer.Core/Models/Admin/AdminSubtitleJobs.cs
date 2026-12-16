@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SiloPlayer.Core.Models.Admin;
 
 public sealed class AdminSubtitleJobCapability
@@ -28,8 +30,8 @@ public sealed record AdminSubtitleJob
 
 public sealed class AdminSubtitleJobPage
 {
-    public IReadOnlyList<AdminSubtitleJob> Items { get; init; } = [];
-    public AdminProviderPageInfo Page { get; init; } = new();
+    [JsonRequired] public IReadOnlyList<AdminSubtitleJob> Items { get; init; } = [];
+    [JsonRequired] public AdminProviderPageInfo Page { get; init; } = new();
     public int? Total { get; init; }
 }
 
@@ -37,10 +39,10 @@ public enum AdminSubtitleJobPeriod { Day, Week, Month }
 
 public sealed class AdminSubtitleJobHistory
 {
-    public IReadOnlyList<AdminSubtitleJob> Recent { get; init; } = [];
+    [JsonRequired] public IReadOnlyList<AdminSubtitleJob> Recent { get; init; } = [];
     public int Completed { get; init; }
     public int Failed { get; init; }
-    public IReadOnlyList<AdminSubtitleJobLanguageCount> Languages { get; init; } = [];
+    [JsonRequired] public IReadOnlyList<AdminSubtitleJobLanguageCount> Languages { get; init; } = [];
 }
 
 public sealed class AdminSubtitleJobLanguageCount

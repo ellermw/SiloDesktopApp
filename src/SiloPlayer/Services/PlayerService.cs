@@ -227,8 +227,9 @@ public partial class PlayerService : IDisposable
     private object _subtitleActivationIntent = new();
     private sealed record SubtitleAiActivation(long JobId, int MediaFileId, Func<bool> IsCurrent);
     private SubtitleAiActivation? _subtitleAiActivation;
-    private AcceptedSubtitleAiJob? _acceptedSubtitleAiJob;
-    private AcceptedSubtitleAiJob? _reportedSubtitleAiFailure;
+    // Refresh callbacks check membership while holding the inventory gate, so they must not take the live lock.
+    private readonly ConcurrentDictionary<long, AcceptedSubtitleAiJob> _acceptedSubtitleAiJobs = new();
+    private AcceptedSubtitleAiJob? _latestSubtitleAiJob;
     private Func<bool>? _liveSubtitleActivation;
 
     // Stored mpv event handlers for proper unsubscription
@@ -9693,7 +9694,7 @@ public partial class PlayerService : IDisposable
         lock (_subtitleTrackStateLock)
         lock (_liveSubtitleLock)
         {
-            if (_reportedSubtitleAiFailure is { } reported && reported.Id == jobId && reported.Owner.IsCurrentForAi) return;
+            if (_acceptedSubtitleAiJobs.TryGetValue(jobId, out var reported) && reported.Failed && reported.Owner.IsCurrentForAi) return;
             if (_liveSubtitleJobId == jobId)
             {
                 if (_liveSubtitleOperationOwner == null && owner != null) _liveSubtitleOperationOwner = owner;
@@ -9832,7 +9833,7 @@ public partial class PlayerService : IDisposable
             ? registered.IsCurrent : _liveSubtitleJobId == jobId ? _liveSubtitleActivation : null;
         _ = owner == null
             ? RefreshSubtitlesAfterAiAsync(fileId, subtitleId, mayActivate: activation ?? (() => false))
-            : RefreshSubtitlesAfterAiForOwnerAsync(fileId, subtitleId, owner, mayActivate: activation ?? (() => false));
+            : RefreshSubtitlesAfterAiForOwnerAsync(fileId, subtitleId, owner, mayActivate: activation ?? (() => false), completedJobId: jobId);
     }
 
     private void ApplySubtitleTranslationFailed(JsonElement payload)
@@ -9841,20 +9842,25 @@ public partial class PlayerService : IDisposable
         FailLiveSubtitleTranslation(jobId, TryGetPayloadString(payload, "message"));
     }
 
-    private sealed record AcceptedSubtitleAiJob(long Id, SubtitleOperationOwner Owner);
+    private sealed record AcceptedSubtitleAiJob(long Id, SubtitleOperationOwner Owner, bool Failed = false);
 
     internal bool AcceptSubtitleAiJob(long jobId, SubtitleOperationOwner owner)
     {
         lock (_liveSubtitleLock)
         {
             if (jobId <= 0 || !owner.IsCurrentForAi) return false;
-            Volatile.Write(ref _acceptedSubtitleAiJob, new(jobId, owner));
+            foreach (var job in _acceptedSubtitleAiJobs.Values)
+                if (!job.Owner.IsCurrentForAi) _acceptedSubtitleAiJobs.TryRemove(job.Id, out _);
+            if (_acceptedSubtitleAiJobs.TryGetValue(jobId, out var previous) && previous.Failed) return false;
+            var accepted = new AcceptedSubtitleAiJob(jobId, owner);
+            _acceptedSubtitleAiJobs[jobId] = accepted;
+            Volatile.Write(ref _latestSubtitleAiJob, accepted);
             return true;
         }
     }
 
     internal bool IsAcceptedSubtitleAiJob(long jobId, SubtitleOperationOwner owner) =>
-        Volatile.Read(ref _acceptedSubtitleAiJob) is { } accepted && accepted.Id == jobId &&
+        _acceptedSubtitleAiJobs.TryGetValue(jobId, out var accepted) && !accepted.Failed && accepted.Id == jobId &&
         ReferenceEquals(accepted.Owner, owner) && owner.IsCurrentForAi;
 
     public void FailLiveSubtitleTranslation(long jobId, string? message) => FailSubtitleAiJob(jobId, message, null);
@@ -9868,18 +9874,18 @@ public partial class PlayerService : IDisposable
         {
             if (pollingOwner != null && !IsAcceptedSubtitleAiJob(jobId, pollingOwner)) return;
             var live = TryRetainLiveSubtitleTranslationLocked(jobId);
-            owner = live ? _liveSubtitleOperationOwner :
-                _acceptedSubtitleAiJob is { } accepted && accepted.Id == jobId ? accepted.Owner : null;
+            _acceptedSubtitleAiJobs.TryGetValue(jobId, out var accepted);
+            owner = live ? _liveSubtitleOperationOwner : accepted?.Owner;
             if (owner?.IsCurrentForAi != true) return;
             if (live) ClearLiveSubtitleTranslationLocked(restorePreviousSubtitle: true);
-            if (_reportedSubtitleAiFailure is { } reported && reported.Id == jobId && reported.Owner.IsCurrentForAi) return;
-            _reportedSubtitleAiFailure = new(jobId, owner);
+            if (accepted is { Failed: true } && accepted.Owner.IsCurrentForAi) return;
+            _acceptedSubtitleAiJobs[jobId] = new(jobId, owner, Failed: true);
         }
         try
         {
             var title = AppStrings.Get("web.player.subtitles.processingFailed", fallback: "Subtitle processing failed");
             App.Services.GetService<ToastService>()?.Error(string.IsNullOrWhiteSpace(message) ? title : $"{title}\n{message}",
-                isCurrent: () => owner.IsCurrentForAi && (pollingOwner == null || IsAcceptedSubtitleAiJob(jobId, pollingOwner)));
+                isCurrent: () => owner.IsCurrentForAi);
         }
         catch { }
     }
@@ -9958,7 +9964,7 @@ public partial class PlayerService : IDisposable
     }
 
     internal async Task RefreshSubtitlesAfterAiForOwnerAsync(int mediaFileId, long? preferredSubtitleId,
-        SubtitleOperationOwner? currentOwner, Func<bool>? mayActivate = null, Func<bool>? isCurrent = null)
+        SubtitleOperationOwner? currentOwner, Func<bool>? mayActivate = null, Func<bool>? isCurrent = null, long? completedJobId = null)
     {
         var manager = _playbackManager;
         var session = manager?.CurrentSession;
@@ -9967,7 +9973,12 @@ public partial class PlayerService : IDisposable
         var identity = authority.ApiClient.CaptureIdentityContext();
         var mpv = _mpv;
         var playGeneration = Volatile.Read(ref _playRequestGeneration);
-        mayActivate ??= CaptureSubtitleActivationIntent();
+        var intent = mayActivate ?? CaptureSubtitleActivationIntent();
+        // All accepted jobs can refresh inventory. Only the latest can select a result;
+        // a realtime completion can also arrive before its acceptance response.
+        mayActivate = () => intent() && (completedJobId == null ||
+            !_acceptedSubtitleAiJobs.TryGetValue(completedJobId.Value, out var accepted) ||
+            ReferenceEquals(Volatile.Read(ref _latestSubtitleAiJob), accepted));
         bool Current() => !_closing && isCurrent?.Invoke() != false && currentOwner?.IsCurrentForAi != false &&
             ReferenceEquals(authority, _activeAuthority) && ReferenceEquals(mpv, _mpv) &&
             playGeneration == Volatile.Read(ref _playRequestGeneration) &&
@@ -10017,7 +10028,7 @@ public partial class PlayerService : IDisposable
                     liveJobId == (_liveSubtitleFileId == mediaFileId ? Volatile.Read(ref _liveSubtitleJobId) : 0) &&
                     manager.CurrentSession is { } current &&
                     current.SessionId == applied.SessionId && current.MediaFileId == mediaFileId)
-                    _ = RefreshSubtitlesAfterAiForOwnerAsync(mediaFileId, preferredSubtitleId, currentOwner, mayActivate, isCurrent);
+                    _ = RefreshSubtitlesAfterAiForOwnerAsync(mediaFileId, preferredSubtitleId, currentOwner, mayActivate, isCurrent, completedJobId);
             });
         };
         if (currentOwner == null && preferredSubtitleId.HasValue)
@@ -10280,10 +10291,11 @@ public partial class PlayerService : IDisposable
                 lock (_subtitleTrackStateLock)
                 lock (_liveSubtitleLock)
                 {
-                    if (Current() && liveJobId > 0 && _liveSubtitleJobId == liveJobId)
+                    if (Current() && liveJobId > 0 && _liveSubtitleJobId == liveJobId &&
+                        (completedJobId == null || completedJobId == liveJobId))
                     {
                         ResumeAfterLiveSubtitleBuffer(liveJobId);
-                        ClearLiveSubtitleTranslationLocked(restorePreviousSubtitle: false);
+                        ClearLiveSubtitleTranslationLocked(restorePreviousSubtitle: completedJobId == liveJobId && currentOwner?.HasCurrentSubtitleChoice == true);
                     }
                 }
                 return;
@@ -10359,7 +10371,7 @@ public partial class PlayerService : IDisposable
                 else if (currentOwner != null && Current())
                 {
                     MarkStoredSubtitlePickReplanned(published, requested);
-                    await RefreshSubtitlesAfterAiForOwnerAsync(mediaFileId, preferredSubtitleId, currentOwner, mayActivate, isCurrent).ConfigureAwait(false);
+                    await RefreshSubtitlesAfterAiForOwnerAsync(mediaFileId, preferredSubtitleId, currentOwner, mayActivate, isCurrent, completedJobId).ConfigureAwait(false);
                 }
             }
         }

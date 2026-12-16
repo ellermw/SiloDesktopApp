@@ -691,7 +691,7 @@ public sealed class SubtitleReviewRegressionTests
         // An owner holds no registration to start it over: it follows the plan itself.
         var followed = ownedRefresh.IndexOf("MarkStoredSubtitlePickReplanned(published, requested);", StringComparison.Ordinal);
         Assert.True(followed >= 0 && ownedRefresh.IndexOf(
-            "await RefreshSubtitlesAfterAiForOwnerAsync(mediaFileId, preferredSubtitleId, currentOwner, mayActivate, isCurrent)",
+            "await RefreshSubtitlesAfterAiForOwnerAsync(mediaFileId, preferredSubtitleId, currentOwner, mayActivate, isCurrent, completedJobId)",
             followed, StringComparison.Ordinal) > followed);
 
         var ready = Read("PlayerService.SubtitleReady.cs");
@@ -797,8 +797,8 @@ public sealed class SubtitleReviewRegressionTests
                 notice, StringComparison.Ordinal) > notice);
         }
         Assert.Contains("deferred = AwaitsDeferredSubtitleReadyAnnouncement(session, currentOwner != null ? superseded : null);", ownedRefresh);
-        // Started over, an owner's refresh keeps its owner.
-        Assert.Contains("_ = RefreshSubtitlesAfterAiForOwnerAsync(mediaFileId, preferredSubtitleId, currentOwner, mayActivate, isCurrent);", ownedRefresh);
+        // A restarted refresh keeps its owner and the identity of the job it can retire.
+        Assert.Contains("_ = RefreshSubtitlesAfterAiForOwnerAsync(mediaFileId, preferredSubtitleId, currentOwner, mayActivate, isCurrent, completedJobId);", ownedRefresh);
     }
 
     [Fact]

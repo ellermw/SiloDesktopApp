@@ -567,7 +567,7 @@ public sealed partial class ServerActivityStoreTests
     {
         using var h = new Harness();
         using var demand = h.Store.AcquireReads();
-        await Until(() => h.Store.Current.SessionsLoaded && h.Store.Current.Preparations != null);
+        await Until(() => h.Store.Current.SessionsLoaded && h.Store.Current.Preparations != null && h.Scheduler.Pending == 1);
 
         h.Channel.Event("sessions", "sessions.replaced", "{}");
         await Until(() => h.HitCount("/api/v2/admin/sessions") == 2);
@@ -578,10 +578,10 @@ public sealed partial class ServerActivityStoreTests
 
         // The just-fired handle must not remain installed as the trailing timer.
         h.Channel.Event("sessions", "sessions.replaced", "{}");
-        Assert.Equal(1, h.Scheduler.Pending);
+        Assert.Equal(2, h.Scheduler.Pending); // trailing refresh and subtitle capability recheck
         h.Scheduler.Advance(ServerActivityStore.EventCoalescing);
         await Until(() => h.HitCount("/api/v2/admin/sessions") == 4);
-        Assert.Equal(0, h.Scheduler.Pending);
+        Assert.Equal(1, h.Scheduler.Pending); // only the capability recheck remains
     }
 
     [Fact]
@@ -593,12 +593,12 @@ public sealed partial class ServerActivityStoreTests
         h.Preparations = """{"counts":{"running":0,"queued":1,"retrying":0,"paused":0,"failed_recent":0},"items":[]}""";
         using (h.Store.AcquireReads())
         {
-            await Until(() => h.Store.Current.SessionsLoaded && h.Scheduler.Pending == 1); // preparation maintenance
+            await Until(() => h.Store.Current.SessionsLoaded && h.Scheduler.Pending == 2); // preparation maintenance and subtitle capability recheck
             h.Sessions = """{"items":[{"session_id":"s","user_id":"7","media_file_id":"1","requested_media_file_id":"1"}],"page":{"has_more":false}}""";
             h.Channel.Event("sessions", "sessions.replaced", "{}");
             await Until(() => h.Store.Current.Sessions.Count == 1);
             h.Channel.Event("sessions", "sessions.replaced", "{}");
-            Assert.Equal(2, h.Scheduler.Pending); // maintenance and trailing sessions refresh
+            Assert.Equal(3, h.Scheduler.Pending); // maintenance, capability recheck and trailing sessions refresh
         }
 
         h.Scheduler.Advance(ServerActivityStore.PreparationMaintenance);
