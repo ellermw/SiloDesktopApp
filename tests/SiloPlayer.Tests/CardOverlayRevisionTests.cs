@@ -138,6 +138,35 @@ public sealed class CardOverlayRevisionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task CountRecoveryUsesEffectiveProfileWhenStoredReadFails(bool hasCachedProfile)
+    {
+        using var wire = new OverlayWire(34, """{"version":2,"preset":"plate","items":{"resolution":{"enabled":true}}}""")
+        {
+            FailCapabilities = true, FailConfig = true,
+            DocumentError = hasCachedProfile ? null : HttpStatusCode.InternalServerError,
+        };
+        var service = await wire.LoadAsync();
+        Assert.Equal(hasCachedProfile ? "plate" : "classic", service.Preset);
+
+        wire.FailCapabilities = wire.FailConfig = false;
+        wire.Defaults = """{"version":2,"preset":"band","items":{"resolution":{"enabled":true}}}""";
+        wire.DocumentError = HttpStatusCode.InternalServerError;
+        wire.EffectiveSettings = [
+            new { key = "ui.card_overlays", scope = "profile", source = "profile",
+                value = new { version = 2, preset = "classic", items = new { resolution = new { enabled = false } } } },
+            new { key = "ui.card_unstarted_episode_counts", value = true },
+        ];
+        await service.RefreshUnstartedCountsAsync();
+
+        Assert.True(service.UnstartedCounts);
+        Assert.True(service.HasProfileOverride);
+        Assert.Equal("classic", service.Preset);
+        Assert.False(service.GetDocument().Items["resolution"].Enabled);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task CountRecoveryUsesRecoveredDefaultsWhenProfileReadFailsAndBatchConfirmsInheritance(bool initiallyMissing)
     {
         using var wire = new OverlayWire(34, """{"version":2,"preset":"plate","items":{}}""")

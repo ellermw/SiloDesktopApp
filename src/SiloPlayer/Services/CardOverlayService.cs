@@ -576,9 +576,13 @@ public partial class CardOverlayService
                 if (effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_overlays") is { } overlays)
                 {
                     hasOverride = overlays.Scope == "profile";
-                    if (storedOverride is null && (overlays.Value.ValueKind == JsonValueKind.Null ||
-                        (!hasOverride && overlays.Source == "default")))
-                        profileDocument = null;
+                    if (storedOverride is null)
+                    {
+                        if (hasOverride && overlays.Value.ValueKind == JsonValueKind.Object)
+                            profileDocument = ParsePrefs(overlays.Value.GetRawText()) ?? profileDocument;
+                        else if (overlays.Value.ValueKind == JsonValueKind.Null || (!hasOverride && overlays.Source == "default"))
+                            profileDocument = null;
+                    }
                 }
                 generalAvailable = manifestRevision >= 8;
             }
