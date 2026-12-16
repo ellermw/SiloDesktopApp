@@ -2812,9 +2812,11 @@ _webhookPlexAuthCts?.Cancel();
         outerStack.Children.Add(editButton);
 
         // --- Spoken language dropdown ---
-        expandPanel.Children.Add(BuildDropdownRow(
+        StackPanel SpokenLanguageRow() => BuildDropdownRow(
             L("web.settings.library.spokenLanguage", "Spoken language"), AudioLanguageOptions(vm.AudioLanguageRevision), vm.AudioLanguage,
-            (tag) => vm.AudioLanguage = tag, languages: true));
+            (tag) => vm.AudioLanguage = tag, languages: true);
+        var spokenLanguageIndex = expandPanel.Children.Count;
+        expandPanel.Children.Add(SpokenLanguageRow());
 
         // --- Subtitle language dropdown ---
         expandPanel.Children.Add(BuildDropdownRow(
@@ -2844,7 +2846,9 @@ _webhookPlexAuthCts?.Cancel();
 
         vm.PropertyChanged += (s, e) =>
         {
-            if (e.PropertyName is nameof(LibraryCardViewModel.AudioLanguage)
+            if (e.PropertyName == nameof(LibraryCardViewModel.AudioLanguageRevision))
+                expandPanel.Children[spokenLanguageIndex] = SpokenLanguageRow();
+            else if (e.PropertyName is nameof(LibraryCardViewModel.AudioLanguage)
                 or nameof(LibraryCardViewModel.SubtitleLanguage)
                 or nameof(LibraryCardViewModel.SubtitleMode)
                 or nameof(LibraryCardViewModel.ForcedSubtitles))

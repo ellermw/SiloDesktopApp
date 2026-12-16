@@ -30,9 +30,10 @@ public partial class LibraryCardViewModel : ObservableObject
         public LibraryCardViewModel Current = card;
         public readonly SemaphoreSlim Gate = new(1, 1);
         public readonly Dictionary<string, long> Pending = [];
-        public Dictionary<string, string> Confirmed = [];
+        public Dictionary<string, string?> Confirmed = [];
+        public readonly HashSet<string> Uncertain = [];
         public long Revision;
-        public bool NeedsRead;
+        public bool NeedsRead => Uncertain.Count != 0;
     }
 
     private static readonly Dictionary<(SettingsApi, ApiIdentityContext, int), PreferenceEdits> ActiveEdits = [];
@@ -67,22 +68,31 @@ public partial class LibraryCardViewModel : ObservableObject
             _edits = edits;
             var previous = edits.Current;
             edits.Current = this;
-            _audioLanguage = previous.AudioLanguage;
+            _audioOverride = previous._audioOverride;
             _subtitleLanguage = previous.SubtitleLanguage;
             _subtitleMode = previous.SubtitleMode;
             _forcedSubtitles = previous.ForcedSubtitles;
-            UpdateSummary();
+            if (preferencesKnown)
+            {
+                var snapshot = ReadPreferences(pref);
+                var refreshed = snapshot.Keys.Where(key => !edits.Pending.ContainsKey(key)).ToArray();
+                foreach (var key in refreshed) edits.Confirmed[key] = snapshot[key];
+                edits.Uncertain.ExceptWith(refreshed);
+                ShowConfirmed(refreshed);
+            }
+            else UpdateSummary();
         }
         else
         {
-            _edits = new(this) { Confirmed = ReadPreferences(pref), NeedsRead = !preferencesKnown };
+            _edits = new(this) { Confirmed = ReadPreferences(pref) };
+            if (!preferencesKnown) _edits.Uncertain.UnionWith(_edits.Confirmed.Keys);
             ShowConfirmed(_edits.Confirmed.Keys);
         }
     }
 
-    private Dictionary<string, string> ReadPreferences(LibraryPlaybackPreference? pref) => new()
+    private static Dictionary<string, string?> ReadPreferences(LibraryPlaybackPreference? pref) => new()
     {
-        ["audio_language"] = PlaybackAudioLanguage.LibraryValue(pref?.AudioLanguage, AudioLanguageRevision),
+        ["audio_language"] = pref?.AudioLanguage,
         ["subtitle_language"] = pref?.SubtitleLanguage switch { null => "", "" => "none", var tag => tag },
         ["subtitle_mode"] = pref?.SubtitleMode ?? "",
         ["show_forced_subtitles"] = pref?.ShowForcedSubtitles switch { true => "on", false => "off", null => "" },
@@ -98,10 +108,10 @@ public partial class LibraryCardViewModel : ObservableObject
                 var value = _edits.Confirmed[key];
                 switch (key)
                 {
-                    case "audio_language": AudioLanguage = value; break;
-                    case "subtitle_language": SubtitleLanguage = value; break;
-                    case "subtitle_mode": SubtitleMode = value; break;
-                    case "show_forced_subtitles": ForcedSubtitles = value; break;
+                    case "audio_language": SetProperty(ref _audioOverride, value, nameof(AudioLanguage)); break;
+                    case "subtitle_language": SubtitleLanguage = value ?? ""; break;
+                    case "subtitle_mode": SubtitleMode = value ?? ""; break;
+                    case "show_forced_subtitles": ForcedSubtitles = value ?? ""; break;
                 }
             }
         }
@@ -109,7 +119,18 @@ public partial class LibraryCardViewModel : ObservableObject
         UpdateSummary();
     }
 
-    public int AudioLanguageRevision { get; }
+    public int AudioLanguageRevision { get; private set; }
+
+    internal void UpdateAudioLanguageRevision(ApiIdentityContext owner, int revision)
+    {
+        if (_owner != owner || AudioLanguageRevision == revision) return;
+        var previous = AudioLanguage;
+        AudioLanguageRevision = revision;
+        OnPropertyChanged(nameof(AudioLanguageRevision));
+        if (previous != AudioLanguage) OnPropertyChanged(nameof(AudioLanguage));
+        UpdateSummary();
+    }
+
     public int LibraryId { get; }
     public string LibraryName { get; }
     public string LibraryType { get; }
@@ -129,8 +150,20 @@ public partial class LibraryCardViewModel : ObservableObject
         _suppressSave = false;
     }
 
-    [ObservableProperty]
-    private string _audioLanguage = "";
+    // Keep the list representation even for optimistic edits: null inherits,
+    // while an empty string is a stored null whose label depends on the manifest.
+    private string? _audioOverride;
+    private static string? AudioOverride(string tag) => tag switch { "" => null, "none" => "", _ => tag };
+    public string AudioLanguage
+    {
+        get => PlaybackAudioLanguage.LibraryValue(_audioOverride, AudioLanguageRevision);
+        set
+        {
+            if (value == AudioLanguage) return;
+            var tag = PlaybackAudioLanguage.LibraryTag(value);
+            if (SetProperty(ref _audioOverride, AudioOverride(tag))) OnPrefChanged("audio_language", tag);
+        }
+    }
 
     [ObservableProperty]
     private string _subtitleLanguage = "";
@@ -210,7 +243,6 @@ public partial class LibraryCardViewModel : ObservableObject
         };
     }
 
-    partial void OnAudioLanguageChanged(string value) => OnPrefChanged("audio_language", PlaybackAudioLanguage.LibraryTag(value));
     partial void OnSubtitleLanguageChanged(string value) => OnPrefChanged("subtitle_language", value);
     partial void OnSubtitleModeChanged(string value) => OnPrefChanged("subtitle_mode", value);
     partial void OnForcedSubtitlesChanged(string value) => OnPrefChanged("show_forced_subtitles", value);
@@ -239,16 +271,19 @@ public partial class LibraryCardViewModel : ObservableObject
                 object? payload = value.Length == 0 ? null : member == "show_forced_subtitles" ? value == "on" : value;
                 await _settingsApi.SaveLibraryPlaybackMemberAsync(_owner, LibraryId, member, payload);
                 if (_settingsApi.CaptureIdentityContext() != _owner) return;
-                foreach (var key in changed) _edits.Confirmed[key] = value;
+                foreach (var key in changed)
+                    _edits.Confirmed[key] = key == "audio_language" ? AudioOverride(value) : value;
+                _edits.Uncertain.ExceptWith(changed);
+                _edits.Current.UpdateSummary();
                 _edits.Current._showStatus(member == null ? AppStrings.Get("web.settings.library.resetToProfileDefaults") : "Saved");
             }
             catch (Exception ex)
             {
                 if (_settingsApi.CaptureIdentityContext() != _owner) return;
                 var refused = SettingSaveReconciler.IsDefinitiveRejection(ex);
-                if (!refused) _edits.NeedsRead = true;
-                if (!_edits.NeedsRead)
-                    _edits.Current.ShowConfirmed(changed.Where(key => _edits.Pending[key] == revision));
+                if (!refused) _edits.Uncertain.UnionWith(changed);
+                else _edits.Current.ShowConfirmed(changed.Where(key =>
+                    _edits.Pending[key] == revision && !_edits.Uncertain.Contains(key)));
                 _edits.Current._showError(refused ? $"Failed to save library prefs: {ex.DisplayMessage()}"
                     : $"Could not confirm the library change: {ex.DisplayMessage()}");
             }
@@ -259,11 +294,11 @@ public partial class LibraryCardViewModel : ObservableObject
         }
         finally
         {
-            if (revision == _edits.Revision)
-            {
-                ActiveEdits.Remove(identity);
-                SettledVersion++;
-            }
+            foreach (var key in changed)
+                if (_edits.Pending[key] == revision) _edits.Pending.Remove(key);
+            // A list GET can straddle one completed member even while another is queued.
+            SettledVersion++;
+            if (revision == _edits.Revision) ActiveEdits.Remove(identity);
             _edits.Gate.Release();
         }
     }
@@ -275,8 +310,8 @@ public partial class LibraryCardViewModel : ObservableObject
             var response = await _settingsApi.GetLibraryPlaybackPrefsAsync(_owner);
             if (_settingsApi.CaptureIdentityContext() != _owner || revision != _edits.Revision) return;
             var card = _edits.Current;
-            _edits.Confirmed = card.ReadPreferences(response.Preferences.SingleOrDefault(p => p.LibraryId == LibraryId));
-            _edits.NeedsRead = false;
+            _edits.Confirmed = ReadPreferences(response.Preferences.SingleOrDefault(p => p.LibraryId == LibraryId));
+            _edits.Uncertain.Clear();
             card.ShowConfirmed(_edits.Confirmed.Keys);
         }
         catch (Exception ex)
@@ -851,6 +886,7 @@ public partial class SettingsViewModel : ObservableObject
             ct.ThrowIfCancellationRequested();
             if (!_settingsApi.IsCurrentContext(context)) return;
             _audioLanguageManifest = (owner, capability.ApiVersion == 1 ? capability.Revision : 0);
+            foreach (var card in LibraryCards) card.UpdateAudioLanguageRevision(owner, AudioLanguageRevision);
             AudioLanguage = PlaybackAudioLanguage.PickerValue(
                 !playbackOnly && _profile != null ? _profile.Language : AudioLanguage, AudioLanguageRevision);
             var supported = capability.ApiVersion == 1 && capability.Revision >= 9 && capability.SupportsBatchedEffective && capability.SupportsIdempotentWrites;

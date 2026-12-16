@@ -88,8 +88,26 @@ internal static class AccountParityNativeFixture
                 throw new InvalidOperationException("Narrow Interface heading falls outside the viewport.");
             await CaptureAsync(page, "account-interface-narrow.png");
             var language = (ComboBox)page.FindName("SpokenLanguageComboBox");
+            handler.FailNextCapabilities = true;
+            handler.LibraryResponse = """{"items":[{"library_id":"71","audio_language":""}]}""";
+            await vm.LoadCommand.ExecuteAsync(null);
+            var library = vm.LibraryCards.Single();
+            var cards = (FrameworkElement)page.FindName("LibraryCardsContainer");
+            if (library.AudioLanguageRevision != 0 || library.AudioLanguage != "none" ||
+                Descendants<ComboBox>(cards).First().SelectedItem is not ComboBoxItem { Tag: "none" })
+                throw new InvalidOperationException("Failed capability discovery lost the legacy library null selection.");
+            handler.ManifestRevision = 35;
+            await vm.RefreshPlaybackSettingsSectionAsync(false, CancellationToken.None);
+            var spoken = Descendants<ComboBox>(cards).First();
+            if (library.AudioLanguageRevision != 35 || library.AudioLanguage != PlaybackAudioLanguage.Original ||
+                spoken.SelectedItem is not ComboBoxItem { Tag: PlaybackAudioLanguage.Original } ||
+                spoken.Items.OfType<ComboBoxItem>().Any(item => Equals(item.Tag, "none")) || handler.LibraryWrites != 0)
+                throw new InvalidOperationException("Capability retry did not refresh the library picker without saving.");
+            handler.ManifestRevision = 15;
             await vm.RefreshPlaybackSettingsSectionAsync(false, CancellationToken.None);
             Invoke(page, "SyncComboBoxes");
+            if (library.AudioLanguage != "none" || handler.LibraryWrites != 0)
+                throw new InvalidOperationException("Changing revisions lost the stored library null or issued a write.");
             if ((language.Items[0] as ComboBoxItem)?.Content as string != "No preference")
                 throw new InvalidOperationException("An older server advertised the new unset audio behavior.");
             handler.ManifestRevision = 35;
@@ -585,6 +603,35 @@ internal static class AccountParityNativeFixture
         await UntilAsync(() => replacement.HasCustomOverrides && replacement.SubtitleLanguage == "none");
         if (replacement.AudioLanguage != "es" || replacement.SubtitleMode != "always")
             throw new InvalidOperationException("A failed library readback was not retried after the next save.");
+
+        // Another client changed only subtitles. A reload during an audio PATCH
+        // must adopt that change both on screen and as the next rollback baseline.
+        var beforeSave = saves;
+        var writes = wire.LibraryWrites;
+        gate = wire.LibraryGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        replacement.AudioLanguage = "fr";
+        await UntilAsync(() => wire.LibraryWrites == writes + 1);
+        var reloaded = new LibraryCardViewModel(new() { Id = 71 }, new() { AudioLanguage = "es", SubtitleMode = "auto" },
+            api, true, (_, _) => { }, _ => saves++, _ => errors++);
+        if (reloaded.AudioLanguage != "fr" || reloaded.SubtitleMode != "auto")
+            throw new InvalidOperationException("Reload lost a pending audio edit or ignored fresh subtitle preferences.");
+        wire.LibraryGate = null;
+        gate.SetResult(new(HttpStatusCode.NoContent));
+        await UntilAsync(() => saves == beforeSave + 1);
+
+        var beforeErrors = errors;
+        wire.LibraryResponse = "{}";
+        gate = wire.LibraryGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        reloaded.AudioLanguage = "de";
+        await UntilAsync(() => wire.LibraryWrites == writes + 2);
+        wire.LibraryGate = null;
+        gate.SetException(new HttpRequestException("Lost audio response"));
+        await UntilAsync(() => errors == beforeErrors + 2); // write and failed readback
+        wire.FailLibraryWrite = true;
+        reloaded.SubtitleMode = "off";
+        await UntilAsync(() => errors == beforeErrors + 4);
+        if (reloaded.SubtitleMode != "auto" || reloaded.AudioLanguage != "de" || !reloaded.SummaryText.Contains("Could not verify"))
+            throw new InvalidOperationException("Uncertain audio suppressed rollback of a definitively rejected subtitle edit.");
         Program.Log("PASS: device original override versus reset, library alias and rollback with a newer queued edit.");
     }
 
@@ -594,6 +641,7 @@ internal static class AccountParityNativeFixture
         internal int PasswordWrites;
         internal int PolicyMinimum = 8;
         internal int ManifestRevision = 15;
+        internal bool FailNextCapabilities;
         internal bool FailEffectivePlayback;
         internal readonly List<(HttpMethod Method, string Body)> DeviceBitrate = [];
         internal string? Spoken;
@@ -641,6 +689,12 @@ internal static class AccountParityNativeFixture
             else if (path == "/api/v2/auth/signup") body = new { enabled = true };
             else if (path == "/api/v2/auth/providers") body = new { items = new[] { new { id = "local", display_name = "Password", mode = "credentials" } } };
             else if (path == "/api/v2/capabilities/password-reset") body = new { state = "available" };
+            else if (path == "/api/v2/user/libraries") body = new { items = new[] { new { id = "71", name = "Drama", type = "movies" } } };
+            else if (path == "/api/v2/settings/contract/capabilities" && FailNextCapabilities)
+            {
+                FailNextCapabilities = false;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") });
+            }
             else if (path == "/api/v2/settings/contract/capabilities") body = new { api_version = 1, manifest_revision = ManifestRevision, supports_batched_effective = true, supports_idempotent_writes = true, supports_atomic_shortcuts = true, client_families = new[] { "desktop", "web" } };
             else if (path == "/api/v2/profiles" && FailEffectivePlayback)
                 body = new { items = new[] { new { id = "fixture", language = "original" } } };
