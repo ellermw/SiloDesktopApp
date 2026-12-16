@@ -897,6 +897,8 @@ public sealed class DashboardDataStore : IDisposable
         }
     }
 
+    public Task<bool> AppDevicesSignBackInAsync(CancellationToken ct) => _api.AppDevicesSignBackInAsync(_lease, ct);
+
     /// <summary>Signs out one login session (after the caller's confirmation). True only on confirmed success.</summary>
     public async Task<bool> RevokeLoginSessionAsync(string userId, string sessionId)
     {

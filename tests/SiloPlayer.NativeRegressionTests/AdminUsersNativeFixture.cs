@@ -37,6 +37,9 @@ internal static class AdminUsersNativeFixture
     private sealed class Server : HttpMessageHandler
     {
         internal readonly ConcurrentQueue<string> Requests = new();
+        internal bool ReturningDevices, KeyedSession;
+        internal TaskCompletionSource? HoldAppKeyRead;
+        internal bool UnconfirmedResetEmail;
         internal readonly ConcurrentQueue<bool?> PasswordRequirements = new();
         internal readonly ConcurrentQueue<string> CreatedBodies = new();
         internal readonly ConcurrentQueue<string> ResetBodies = new();
@@ -221,6 +224,24 @@ internal static class AdminUsersNativeFixture
             var path = request.RequestUri!.AbsolutePath;
             Requests.Enqueue(request.Method + " " + request.RequestUri.PathAndQuery);
             if (ProfilePictureProbe.Answer(request) is { } picture) return picture;
+            if (ReturningDevices && request.Method == HttpMethod.Get)
+            {
+                if (path == "/api/v2/admin/users/capabilities")
+                {
+                    var supported = JsonNode.Parse(Capabilities)!.AsObject();
+                    supported["app_keys"] = true;
+                    return Json(supported.ToJsonString());
+                }
+                if (path == "/api/v2/auth/keys/capability")
+                {
+                    if (HoldAppKeyRead is { } probe) await probe.Task.WaitAsync(token);
+                    return Json("""{"state":"available","sign_in":true,"app_codes":false}""");
+                }
+                if (path == "/api/v2/admin/users/2/keys") return Json("""{"devices":[]}""");
+                if (path == "/api/v2/admin/users/2/device-preapprovals") return Json("""{"items":[]}""");
+                if (KeyedSession && path.EndsWith("/login-sessions", StringComparison.Ordinal))
+                    return Json("""{"items":[{"id":"session1","device_name":"Synthetic desktop","current":false,"device_key_id":"device-1"}],"page":{"has_more":false}}""");
+            }
             if (GroupCapability != null && path == "/api/v2/admin/plugins/capabilities")
                 return GroupCapability == "404"
                     ? new(HttpStatusCode.NotFound) { Content = new StringContent("""{"type":"not_found","title":"Not found","status":404}""", Encoding.UTF8, "application/json") }
@@ -264,6 +285,8 @@ internal static class AdminUsersNativeFixture
                     throw new HttpRequestException("Synthetic password reset response lost.");
                 }
                 var link = JsonNode.Parse(resetBody)!["delivery"]!.GetValue<string>() == "link";
+                if (!link && UnconfirmedResetEmail)
+                    return Json("""{"delivery":"email","delivery_status":"failed_or_unknown","expires_at":"2026-11-27T10:00:00Z"}""");
                 return new(HttpStatusCode.OK) { Content = new StringContent(link ? """{"delivery":"link","reset_url":"https://silo.example.test/reset-password?token=fixture-token-0123456789abcdef","expires_at":"2026-11-27T10:00:00Z"}"""
                     : """{"delivery":"email","delivery_status":"sent","expires_at":"2026-11-27T10:00:00Z"}""", Encoding.UTF8, "application/json") };
             }
@@ -766,10 +789,83 @@ internal static class AdminUsersNativeFixture
             { await InvokeAsync(FindButton(users, action)); await CloseDialogAsync(users, action); }
             var unlinkConfirm = await OpenConfirmAsync(window, users, "Unlink Synthetic provider", "confirm-unlink", "Unlink Synthetic provider?", "Unlink", true, "", "Target can no longer sign in with this provider account.");
             await ConfirmCloseAsync(users, unlinkConfirm);
+            static StackPanel? DeviceNote(DependencyObject root) =>
+                Descendants(root is ContentDialog dialog ? (DependencyObject)dialog.Content : root).OfType<StackPanel>()
+                .FirstOrDefault(element => AutomationProperties.GetAutomationId(element) == "AppDeviceReturnNotice");
+            static bool DeviceWarning(DependencyObject root) => AppDeviceReturnNativeFixture.PlainWarning(DeviceNote(root));
+            async Task CheckFreshWarningsAsync(bool enabled)
+            {
+                server.ReturningDevices = enabled; // Do not reload the page before opening either dialog.
+                foreach (var action in new[] { "Sign out all login sessions", "Set account password" })
+                {
+                    await InvokeAsync(FindButton(users, action));
+                    await SettledAsync(() => Field(users, "_dialog") is ContentDialog { IsLoaded: true });
+                    var opened = (ContentDialog)Field(users, "_dialog")!;
+                    if (enabled) await SettledAsync(() => DeviceWarning(opened));
+                    Check(enabled ? DeviceWarning(opened) : DeviceNote(opened) == null,
+                        action + " follows the fresh app-key flag: " + enabled);
+                    await CloseDialogAsync(users, action);
+                }
+            }
+            await CheckFreshWarningsAsync(true);
+            await InvokeAsync(FindButton(users, "Reload / review current server state"));
+            await SettledAsync(() => Ready(users) && DeviceWarning(users));
+            Check(DeviceWarning(users), "The sign-in tab explains returning app devices while enrollment is closed");
+            await CheckFreshWarningsAsync(false);
+            server.ReturningDevices = true;
             var signOutAllConfirm = await OpenConfirmAsync(window, users, "Sign out all login sessions", "confirm-sign-out-all", "Sign Target out everywhere?", "Sign out everywhere", true, "", "Every active sign-in to Target");
+            Check(DeviceWarning(signOutAllConfirm), "Signing out everywhere warns about app keys");
             await ConfirmCloseAsync(users, signOutAllConfirm);
             var revokeConfirm = await OpenConfirmAsync(window, users, "Sign out this login session", "confirm-revoke-session", "Sign out Synthetic desktop?", "Sign out Synthetic desktop", true, "", "This client on Target");
+            Check(DeviceNote(revokeConfirm) == null, "An ordinary session does not warn about an app key");
             await ConfirmCloseAsync(users, revokeConfirm);
+            server.KeyedSession = true;
+            await InvokeAsync(FindButton(users, "Reload / review current server state"));
+            await SettledAsync(() => Ready(users) && DeviceWarning(users));
+            var appConfirm = await OpenConfirmAsync(window, users, "Sign out this login session", "confirm-revoke-app-session",
+                "Sign out Synthetic desktop?", "Sign out Synthetic desktop", true, "", "This client on Target");
+            Check(DeviceWarning(appConfirm), "A device-bound session warns before sign-out");
+            await ConfirmCloseAsync(users, appConfirm);
+            Check(server.Deletes.IsEmpty && server.ResetBodies.IsEmpty, "Closing the warnings submits no sign-out or reset");
+            var heldKeys = server.HoldAppKeyRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.UnconfirmedResetEmail = true;
+            try
+            {
+                const string probePath = "/api/v2/auth/keys/capability";
+                var beforePage = ReadCount(probePath);
+                await InvokeAsync(FindButton(users, "Reload / review current server state"));
+                await SettledAsync(() => Ready(users) && ReadCount(probePath) > beforePage &&
+                    AppDeviceReturnNativeFixture.PlainWarning(DeviceNote(users), pending: true));
+                var beforeDialog = ReadCount(probePath);
+                await InvokeAsync(FindButton(users, "Set account password"));
+                await SettledAsync(() => Field(users, "_dialog") is ContentDialog && ReadCount(probePath) > beforeDialog);
+                var emailDialog = (ContentDialog)Field(users, "_dialog")!;
+                Descendants((DependencyObject)emailDialog.Content).OfType<RadioButton>().Single(radio =>
+                    AutomationProperties.GetAutomationId(radio) == "PasswordResetOption_email").IsChecked = true;
+                Check(AppDeviceReturnNativeFixture.PlainWarning(DeviceNote(emailDialog), pending: true),
+                    "The reset warning is visible before the probe completes");
+                await InvokeAsync(DialogButton(window, "PrimaryButton"));
+                var unconfirmed = SiloPlayer.Core.Localization.AppStrings.Get("web.admin.users.passwordResetDialog.emailUnconfirmed",
+                    fallback: "The mail server did not confirm delivery. Send it again, or create a link to share.");
+                await SettledAsync(() => emailDialog.IsPrimaryButtonEnabled && Texts(emailDialog).Contains(unconfirmed));
+                Check(!heldKeys.Task.IsCompleted && server.ResetBodies.TryDequeue(out var sent) &&
+                    JsonNode.Parse(sent)!.Text("delivery") == "email" && server.ResetBodies.IsEmpty,
+                    "One email reset completes without waiting for either optional probe");
+                heldKeys.SetResult();
+                await SettledAsync(() => DeviceWarning(emailDialog));
+                Check(DeviceWarning(emailDialog), "Unconfirmed delivery keeps the warning without a dead navigation link");
+                await CloseDialogAsync(users, "Unconfirmed reset email");
+                await SettledAsync(() => Ready(users));
+            }
+            finally
+            {
+                server.HoldAppKeyRead = null;
+                server.UnconfirmedResetEmail = false;
+                heldKeys.TrySetResult();
+            }
+            server.KeyedSession = server.ReturningDevices = false;
+            await InvokeAsync(FindButton(users, "Reload / review current server state"));
+            await SettledAsync(() => Ready(users) && DeviceNote(users) == null);
             await InvokeAsync(FindButton(users, "Preferences")); await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "preferences");
             foreach (var action in new[] { "View JSON · synthetic.setting", "Edit · synthetic.setting" })
             { await InvokeAsync(FindButton(users, action)); await CloseDialogAsync(users, action); }

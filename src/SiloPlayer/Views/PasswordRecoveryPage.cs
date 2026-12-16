@@ -158,6 +158,8 @@ public sealed partial class PasswordRecoveryPage : Page
     private void Render(string state, Func<string> title, Func<string> description, string? server = null)
     {
         _state = state;
+        if (_resetForm.Children.FirstOrDefault() is Controls.AppDeviceReturnNotice)
+            _resetForm.Children.RemoveAt(0);
         if (Content is Grid shell) shell.Children.OfType<ScrollViewer>().Single().Visibility = state == "loading" ? Visibility.Collapsed : Visibility.Visible;
         _loading.IsActive = state == "loading"; _loading.Visibility = state == "loading" ? Visibility.Visible : Visibility.Collapsed;
         _localizedTitle = title; _localizedDescription = description; _localizedStatus = null;
@@ -225,7 +227,13 @@ public sealed partial class PasswordRecoveryPage : Page
             var result = await _flow.LookupAsync(_link.Text, _lifetime.Token);
             await RefreshPasswordPolicyAsync();
             var expires = DateTimeOffset.Parse(result.ExpiresAt).ToLocalTime();
+            var client = App.Services.GetRequiredService<SiloApiClient>();
+            var owner = client.CaptureContext();
             Render("reset", () => AppStrings.Get("web.auth.passwordRules.chooseNewPassword", fallback: "Choose a new password"), () => AppStrings.Get("web.auth.passwordReset.description", new Dictionary<string, object?> { ["username"] = result.Username, ["expires"] = DateTimeDisplay.FormatDateTime(expires, seconds: true) }, $"For {result.Username}. The link expires {DateTimeDisplay.FormatDateTime(expires, seconds: true)}. Saving signs this account out on every device."), result.ServerName);
+            // A signed-out recovery session cannot open account management.
+            _resetForm.Children.Insert(0, new Controls.AppDeviceReturnNotice(
+                ct => AppDeviceReturn.AvailableAsync(client, owner.BaseUrl, ct),
+                () => !_lifetime.IsCancellationRequested && !_auth.IsLoggedIn && client.IsCurrentContext(owner), null));
             _password.Focus(FocusState.Programmatic);
         }
         catch (OperationCanceledException) { }

@@ -1,6 +1,5 @@
 using System.Globalization;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
@@ -19,6 +18,11 @@ public sealed partial class AdminUsersPage
         foreach (var child in children) stack.Children.Add(child);
         return new Border { Child = stack, Padding = new(Gutter, 14, Gutter, 16) };
     }
+
+    // Admin Users has no app-device management card for the reviewed account.
+    private AppDeviceReturnNotice DeviceReturnNotice(long generation)
+        => new(ct => _workspace.AppDevicesSignBackInAsync(generation, _api, ct),
+            () => CanPublish(generation), openDevices: null);
 
     private FrameworkElement SignInTab()
     {
@@ -189,6 +193,12 @@ public sealed partial class AdminUsersPage
                 more = new LogsWrapPanel { Spacing = 12, RowSpacing = 8 };
                 more.Children.Add(Text(T("admin.native.users.partial", ("count", state.Items.Count)), 13, true));
                 more.Children.Add(Action(T("web.settings.sessions.loadMore"), () => MoreAsync("login-sessions"), state.Items.Count < AdminUsersApi.MaxRows && state.Seen.Count < 9));
+            }
+            if (user.Flag("enabled") && Feature("app_keys"))
+            {
+                var note = DeviceReturnNotice(_generation);
+                note.Margin = new(Gutter, 8, Gutter, 8);
+                list = new StackPanel { Children = { note, list } };
             }
             panel.Children.Add(DetailCard(T("web.settings.sessions.title"), T("web.settings.sessions.adminDescription", ("username", username)), signOutAll, list,
                 more, "UsersSignInSessions"));

@@ -36,6 +36,9 @@ public sealed class AdminUsersReviewRequiredException() : InvalidOperationExcept
 
 public sealed partial class AdminUsersApi(SiloApiClient client)
 {
+    public Task<bool> AppDevicesSignBackInAsync(MonitorAuthorityLease lease, CancellationToken ct)
+        => AppDeviceReturn.AvailableAsync(client, lease, ct);
+
     public const int MaxRows = 1000;
     public static string Segment(string value) => string.IsNullOrWhiteSpace(value) || value is "." or ".." || value.Length > 256
         ? throw new ArgumentException("A complete resource identity is required.") : Uri.EscapeDataString(value);
