@@ -25,13 +25,14 @@ public sealed partial class AdminHistoryImportPage
 
         var label = Safe(mapping.Text("external_user_name"), max: 0);
         if (!Visible(label)) label = Safe(mapping.Text("external_user_id"), max: 0);
-        var key = "#" + mapping.Text("id");
+        // A literal source name can itself look like a generated mapping label.
+        var key = "(#" + mapping.Text("id") + ")";
         if (!Visible(label)) return key;
-        if (new StringInfo(label).LengthInTextElements <= AdminNameText.MaxLabelElements) return label;
 
-        // Keep the full source in the row and actions, with the same identifier as the shortened dialog label.
-        var suffix = " (" + key + ")";
-        if (bounded) label = AdminNameText.LeadingGraphemes(label, AdminNameText.MaxLabelElements - suffix.Length - 1).TrimEnd() + "…";
+        var suffix = " " + key;
+        var available = AdminNameText.MaxLabelElements - suffix.Length;
+        if (bounded && new StringInfo(label).LengthInTextElements > available)
+            label = AdminNameText.LeadingGraphemes(label, available - 1).TrimEnd() + "…";
         return label + suffix;
     }
 
