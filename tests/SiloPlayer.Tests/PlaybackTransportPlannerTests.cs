@@ -49,14 +49,14 @@ public sealed class PlaybackTransportPlannerTests
     }
 
     [Theory]
-    [InlineData(0, 0, null)]
-    [InlineData(600, 600, null)]
-    [InlineData(600, null, 3392)]
-    [InlineData(600, 600, 600)]
-    [InlineData(600, 600, 599)]
-    [InlineData(600, 600, double.PositiveInfinity)]
-    [InlineData(600, 599, 3392)]
-    [InlineData(0, -1, 3392)]
+    [InlineData(0d, 0d, null)]
+    [InlineData(600d, 600d, null)]
+    [InlineData(600d, null, 3392d)]
+    [InlineData(600d, 600d, 600d)]
+    [InlineData(600d, 600d, 599d)]
+    [InlineData(600d, 600d, double.PositiveInfinity)]
+    [InlineData(600d, 599d, 3392d)]
+    [InlineData(0d, -1d, 3392d)]
     public void IncompleteOrInconsistentCopyPlansRequireReanchor(double origin, double? start, double? end)
     {
         var plan = PlaybackTransportPlanner.Plan(Copy(origin, start, end));
