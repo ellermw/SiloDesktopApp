@@ -24,6 +24,8 @@ internal static partial class AdminUserResourcesNativeFixture
             Click(Find<Button>(c.History, "ImportRetry"));
             await Until(() => Has(c.History, "ImportDiscover") && Find<Button>(c.History, "ImportDiscover").IsEnabled, "the retry loads the configured source");
             await Until(() => HasText(c.History, "member-one"), "mapping rows name the Silo account, not an id");
+            Check(!Has(c.History, "ImportDestination_9") && !Has(c.History, "ImportEditMapping_9"),
+                "older servers retain account-only mappings");
             Check(Has(c.History, "ImportExpand_run1") && HasText(c.History, T("web.admin.historyImport.status.running")), "a running import is listed with its status");
             await CaptureAsync(c.History, "admin-history-import-wide.png");
             c.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(800, 900)); await Task.Delay(150);
@@ -138,12 +140,222 @@ internal static partial class AdminUserResourcesNativeFixture
             SelectTag(Find<ComboBox>(c.History, "ImportLookback"), "72");
             Click(Find<Button>(c.History, "ImportRun_9")); await Until(() => s.Count("POST", "/mappings/9/run") == 1 && Has(c.History, "ImportExpand_run2"), "starting an import adds the run");
             Check(JsonNode.Parse(s.Last("POST", "/mappings/9/run")!.Body)!["lookback_hours"]!.GetValue<int>() == 72, "the run body carries the lookback window");
+            Check(JsonNode.Parse(s.Last("POST", "/mappings/9/run")!.Body)!["mapping_etags"] == null,
+                "the legacy run payload omits destination guards");
             s.LoseAnswer("POST", ImportPath + "/mappings/9/run"); Click(Find<Button>(c.History, "ImportRun_9"));
             await Until(() => c.History.Session.NeedsReview, "a lost answer to a run is an unknown outcome");
             Check(s.Count("POST", "/mappings/9/run") == 2 && !Find<Button>(c.History, "ImportRun_9").IsEnabled, "the lost run was not replayed and cannot be repeated");
             Click(Find<Button>(c.History, "ResourceReload")); await Until(() => !c.History.Session.NeedsReview && Has(c.History, "ImportCancel_run2"), "the reload shows the active run");
             Click(Find<Button>(c.History, "ImportCancel_run2")); await Until(() => s.Count("POST", "/runs/run2/cancel") == 1 && !Has(c.History, "ImportCancel_run2") || HasText(c.History, T("web.admin.historyImport.status.canceling")), "cancel is sent once");
             Click(Find<Button>(c.History, "ImportBulk")); await Until(() => HasText(c.History, "Synthetic bulk failure"), "bulk import lists each outcome with its error");
+        });
+
+        await ScenarioAsync(c, "history import: guarded destinations before profile editing support", async () =>
+        {
+            s.Reset();
+            s.GuardedRuns = true;
+            s.Runs[1]!["user_id"] = "8";
+            s.Mappings[0]!["silo_username"] = "Destination account";
+            s.Mappings[0]!["silo_profile_name"] = "Alex";
+            await c.OpenAsync(SourceRoute(), "History Import");
+            await Until(() => All(c.Frame).OfType<AdminHistoryImportPage>().Any() && Has(c.History, "ImportDestination_9") &&
+                Has(c.History, "ImportExpand_run1"), "guarded destination loaded");
+            Check(HasText(c.History, "Destination account") && Find<TextBlock>(c.History, "ImportDestination_9").Text == "Alex" &&
+                !Has(c.History, "ImportEditMapping_9"), "guarded runs alone show the destination with no profile editor");
+            Check(HasText(c.History, "member-two"), "an unmapped account retains its name on an older run");
+            s.Mappings[0]!["silo_profile_name"] = "Renamed profile";
+            s.TouchMapping("9");
+            Click(Find<Button>(c.History, "ImportRun_9"));
+            await Until(() => HasText(c.History, "Renamed profile") && !c.History.Session.Busy,
+                "a conflict refreshes the displayed destination");
+            Check(s.Count("POST", "/mappings/9/run") == 1 && s.Count("GET", "/mappings/9") == 0 &&
+                JsonNode.Parse(s.Last("POST", "/mappings/9/run")!.Body)!["mapping_etags"]![0]!.GetValue<string>() == "\"mapping9-0\"",
+                "the previous tag went once without a silent detail read, redirect or retry");
+            s.User("7")["username"] = "Renamed account";
+            s.Mappings[0]!.AsObject().Remove("silo_username");
+            s.Mappings[0]!["silo_profile_name"] = "Final profile";
+            s.TouchMapping("9");
+            await Until(() => HasText(c.History, "Final profile"), "active run polling also checks the mapping labels", 16000);
+            Check(HasText(c.History, T("web.admin.historyImport.userFallback", ("id", "7"))),
+                "a fresh mapping without a username shows the stable account ID, not the cached pre-rename name");
+        });
+
+        await ScenarioAsync(c, "history import: account names after deletion and review of every guarded bulk row", async () =>
+        {
+            s.Reset();
+            s.GuardedRuns = true;
+            s.Mappings.Clear();
+            await c.OpenAsync(SourceRoute(), "History Import");
+            await Until(() => All(c.Frame).OfType<AdminHistoryImportPage>().Any() && Has(c.History, "ImportDiscoverEmpty") &&
+                Has(c.History, "ImportExpand_run0"), "runs shown without mappings");
+            Check(HasText(c.History, "member-one"), "historical run names survive deletion of all mappings");
+            for (var number = 1; number <= 51; number++)
+            {
+                s.Mappings.Add(new JsonObject
+                {
+                    ["id"] = number.ToString(), ["source_id"] = "3", ["external_user_id"] = "external-" + number,
+                    ["silo_user_id"] = "7", ["silo_username"] = "member-one", ["silo_profile_id"] = "p" + number,
+                });
+            }
+            Click(Find<Button>(c.History, "ResourceReload"));
+            await Until(() => Has(c.History, "ImportBulk") && Find<Button>(c.History, "ImportBulk").IsEnabled, "bulk is available");
+            Check(Has(c.History, "ImportDestination_51") && !Has(c.History, "ImportMoreMappings"),
+                "all 51 destinations are present before a guarded bulk run");
+        });
+
+        await ScenarioAsync(c, "history import: invisible source names fall back to external IDs", async () =>
+        {
+            s.Reset();
+            s.GuardedRuns = s.GuardedProfileEdits = true;
+            s.Mappings[0]!["external_user_id"] = "joiner-user";
+            s.Mappings[0]!["external_user_name"] = "\u200D";
+            s.Mappings.Add(AdminUserResourcesFakeServer.Obj("""{"id":"10","source_id":"3","external_user_id":"direction-user","external_user_name":"\u202E\u202C","silo_user_id":"8","silo_profile_id":"p1"}"""));
+            s.Mappings.Add(AdminUserResourcesFakeServer.Obj("""{"id":"11","source_id":"3","external_user_id":"mixed-user","external_user_name":"\u200D \u200D","silo_user_id":"7","silo_profile_id":"p7"}"""));
+            s.Mappings.Add(AdminUserResourcesFakeServer.Obj("""{"id":"12","source_id":"3","external_user_id":"\u200C \u200D","external_user_name":"","silo_user_id":"7","silo_profile_id":"p7"}"""));
+            s.Mappings.Add(AdminUserResourcesFakeServer.Obj("""{"id":"13","source_id":"3","external_user_id":"literal-user","external_user_name":"#12","silo_user_id":"7","silo_profile_id":"p7"}"""));
+            await c.OpenAsync(SourceRoute(), "History Import");
+            await Until(() => All(c.Frame).OfType<AdminHistoryImportPage>().Any() && Has(c.History, "ImportEditMapping_10") &&
+                Has(c.History, "ImportExpand_run0"), "source mappings loaded");
+            Check(HasText(c.History, "joiner-user") && AutomationProperties.GetName(Find<Button>(c.History, "ImportRemove_9")).Contains("joiner-user"),
+                "a joiner-only name uses the external ID in the row and remove action");
+            Check(HasText(c.History, "direction-user") && AutomationProperties.GetName(Find<Button>(c.History, "ImportEditMapping_10")).Contains("direction-user"),
+                "direction controls alone use the external ID in the row and edit action");
+            Check(HasText(c.History, "mixed-user") && AutomationProperties.GetName(Find<Button>(c.History, "ImportRun_11")).Contains("mixed-user"),
+                "joiners separated by whitespace use the external ID in the row and run action");
+            foreach (var (id, label) in new[] { ("12", "(#12)"), ("13", "#12 (#13)") })
+            {
+                Check(All(c.History).OfType<TextBlock>().Any(t => t.Text == label), "the row distinguishes the fallback from a literal #12");
+                foreach (var action in new[] { "ImportRun_", "ImportEditMapping_", "ImportRemove_" })
+                    Check(AutomationProperties.GetName(Find<Button>(c.History, action + id)).EndsWith(", " + label, StringComparison.Ordinal),
+                        "the action identifies mapping " + id);
+                await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportRemove_" + id), "remove confirmation opened");
+                Check(HasText(Dialog(c.Frame)!, label), "the confirmation identifies mapping " + id);
+                Dialog(c.Frame)!.Hide(); await GoneAsync(c, "removal cancelled");
+            }
+            await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportRemove_9"), "remove confirmation opened");
+            Check(HasText(Dialog(c.Frame)!, "joiner-user"), "the removal confirmation identifies the source user");
+            Dialog(c.Frame)!.Hide(); await GoneAsync(c, "removal cancelled");
+            await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportEditMapping_10"), "profile editor opened");
+            await Until(() => HasText(Dialog(c.Frame)!, "direction-user"), "the editor identifies the source user");
+            Dialog(c.Frame)!.Hide(); await GoneAsync(c, "editor closed");
+        });
+
+        await ScenarioAsync(c, "history import: long source IDs remain distinguishable", async () =>
+        {
+            s.Reset();
+            s.GuardedRuns = s.GuardedProfileEdits = true;
+            var prefix = new string('x', 80);
+            s.Mappings[0]!["external_user_name"] = "";
+            s.Mappings[0]!["external_user_id"] = prefix + "A";
+            var second = s.Mappings[0]!.DeepClone();
+            second["id"] = "10";
+            second["external_user_id"] = prefix + "B";
+            s.Mappings.Add(second);
+            var literal = second.DeepClone();
+            literal["id"] = "11";
+            literal["external_user_id"] = "literal-user";
+            literal["external_user_name"] = prefix[..74] + "… (#9)";
+            s.Mappings.Add(literal);
+            await c.OpenAsync(SourceRoute(), "History Import");
+            await Until(() => All(c.Frame).OfType<AdminHistoryImportPage>().Any() && Has(c.History, "ImportEditMapping_10") &&
+                Has(c.History, "ImportExpand_run0"), "long source IDs loaded");
+            foreach (var (id, external) in new[] { ("9", prefix + "A"), ("10", prefix + "B") })
+            {
+                Check(HasText(c.History, external + " (#" + id + ")"), "the full source ID and mapping identifier appear together");
+                foreach (var action in new[] { "ImportRun_", "ImportEditMapping_", "ImportRemove_" })
+                    Check(AutomationProperties.GetName(Find<Button>(c.History, action + id)).Contains(external), "the action names the full source ID");
+            }
+            await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportRemove_9"), "remove confirmation opened");
+            Check(HasText(Dialog(c.Frame)!, "… (#9)") && !HasText(Dialog(c.Frame)!, prefix), "the bounded confirmation identifies the first mapping");
+            Dialog(c.Frame)!.Hide(); await GoneAsync(c, "removal cancelled");
+            await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportRemove_11"), "remove confirmation opened");
+            Check(HasText(Dialog(c.Frame)!, prefix[..73] + "… (#11)"), "a literal copy of the first confirmation label retains its own mapping ID within 80 elements");
+            Dialog(c.Frame)!.Hide(); await GoneAsync(c, "removal cancelled");
+            await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportEditMapping_10"), "profile editor opened");
+            await Until(() => HasText(Dialog(c.Frame)!, "… (#10)") && !HasText(Dialog(c.Frame)!, prefix), "the bounded editor identifies the second mapping");
+            Dialog(c.Frame)!.Hide(); await GoneAsync(c, "editor closed");
+        });
+
+        await ScenarioAsync(c, "history import: guarded profile edit, rename conflict, review and bulk start", async () =>
+        {
+            s.Reset();
+            s.GuardedRuns = s.GuardedProfileEdits = true;
+            s.Runs.RemoveAt(0); // Only the completed run remains, so no poll can consume the held runs read.
+            s.Mappings[0]!["silo_username"] = "Destination household";
+            s.Mappings[0]!["silo_profile_name"] = "Alex";
+            s.Mappings.Add(AdminUserResourcesFakeServer.Obj("""{"id":"10","source_id":"3","external_user_id":"ext-2","external_user_name":"","silo_user_id":"8","silo_username":"Second household","silo_profile_id":"p1"}"""));
+            await c.OpenAsync(SourceRoute(), "History Import");
+            await Until(() => All(c.Frame).OfType<AdminHistoryImportPage>().Any() && Has(c.History, "ImportEditMapping_9") &&
+                Has(c.History, "ImportExpand_run0"), "editable destination loaded");
+            Check(Find<TextBlock>(c.History, "ImportDestination_10").Text == "p1", "missing profile name falls back to its id");
+            Check(HasText(c.History, "ext-2") && AutomationProperties.GetName(Find<Button>(c.History, "ImportRemove_10")).Contains("ext-2"),
+                "an empty source name uses the external ID in the row and action name");
+            await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportRemove_10"), "remove confirmation opened");
+            Check(HasText(Dialog(c.Frame)!, "ext-2"), "the confirmation identifies the unnamed source user");
+            Dialog(c.Frame)!.Hide(); await GoneAsync(c, "removal cancelled");
+            await CaptureAsync(c.History, "history-destinations-wide.png");
+            c.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(800, 900)); await Task.Delay(200);
+            await CaptureAsync(c.History, "history-destinations-compact.png");
+            s.Fail("GET", "/api/v2/admin/users/7/profiles", 503);
+            await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportEditMapping_9"), "the profile editor opens");
+            var dialog = Dialog(c.Frame)!;
+            await Until(() => Has(dialog, "ImportEditRetry") && Find<Button>(dialog, "ImportEditRetry").Visibility == Visibility.Visible,
+                "a failed profile read can be retried");
+            Check(!dialog.IsPrimaryButtonEnabled, "save stays unavailable until the profile list succeeds");
+            Click(Find<Button>(dialog, "ImportEditRetry"));
+            var profiles = Find<ComboBox>(dialog, "ImportEditProfile");
+            await Until(() => profiles.IsEnabled && profiles.Items.Count == 2 && profiles.SelectedIndex == 0, "account profiles loaded");
+            Check(!dialog.IsPrimaryButtonEnabled && HasText(dialog, "Destination household"),
+                "the original profile and account cannot be submitted unchanged");
+            profiles.SelectedIndex = 1;
+            await Until(() => dialog.IsPrimaryButtonEnabled, "a different profile enables save");
+            await CaptureAsync((FrameworkElement)dialog.Content, "history-edit-profile.png");
+            s.OtherProfileName = "Sam renamed";
+            Click(Primary(dialog));
+            await Until(() => HasText(dialog, T("web.admin.historyImport.conflict.message")), "renamed profile refused");
+            Check(!profiles.IsEnabled && !dialog.IsPrimaryButtonEnabled && s.Count("PUT", "/mappings/9") == 1,
+                "a refusal keeps the draft and requires a reload");
+            Click(Find<Button>(dialog, "ImportEditRetry"));
+            await Until(() => profiles.IsEnabled && profiles.SelectedIndex == 0 &&
+                ((ComboBoxItem)profiles.Items[1]).Content?.ToString() == "Sam renamed", "reload gets the mapping and new profiles");
+            Check(!dialog.IsPrimaryButtonEnabled && s.Count("GET", "/mappings/9") == 1, "reload clears the previous choice");
+            profiles.SelectedIndex = 1;
+            var reads = s.Count("GET", ImportPath + "/runs");
+            var held = s.HoldAnswer("GET", ImportPath + "/runs");
+            try
+            {
+                Click(Primary(dialog));
+                await GoneAsync(c, "saved profile");
+                await Until(() => s.Count("GET", ImportPath + "/runs") == reads + 1 &&
+                    Find<TextBlock>(c.History, "ImportDestination_9").Text == "Sam renamed" &&
+                    Find<Button>(c.History, "ImportRun_9").IsEnabled && Find<Button>(c.History, "ImportEditMapping_9").IsEnabled &&
+                    Find<Button>(c.History, "ImportRemove_9").IsEnabled, "the new profile and controls are live before the runs response");
+                await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportEditMapping_9"), "edit works while runs are pending");
+                await Until(() => Find<ComboBox>(Dialog(c.Frame)!, "ImportEditProfile").SelectedIndex == 1,
+                    "the reopened editor uses the new destination");
+                Dialog(c.Frame)!.Hide(); await GoneAsync(c, "reopened editor closed");
+            }
+            finally { held.TrySetResult(); }
+            var put = s.Last("PUT", "/mappings/9")!;
+            var sent = JsonNode.Parse(put.Body)!.AsObject();
+            Check(put.IfMatch == "\"mapping9-0\"" && sent.Count == 2 && sent["silo_profile_id"]!.GetValue<string>() == "p8" &&
+                sent["expected_profile_name"]!.GetValue<string>() == "Sam renamed", "the new name and exact tag guard the selected profile");
+            SelectTag(Find<ComboBox>(c.History, "ImportLookback"), "72");
+            Click(Find<Button>(c.History, "ImportBulk"));
+            await Until(() => HasText(c.History, "Synthetic bulk failure") && Has(c.History, "ImportExpand_run2"), "guarded bulk shows mixed outcomes");
+            Check(s.Runs[0]!["profile_id"]!.GetValue<string>() == "p8", "the accepted run targets the edited profile");
+            var bulk = JsonNode.Parse(s.Last("POST", "/bulk-run")!.Body)!;
+            Check(bulk["lookback_hours"]!.GetValue<int>() == 72 && bulk["mapping_etags"]!.AsArray().Select(tag => tag!.GetValue<string>())
+                .SequenceEqual(["\"mapping9-1\"", "\"mapping10-0\""]), "all rendered versions and the selected time span go together");
+            s.Mappings[0]!["silo_profile_name"] = "Changed elsewhere";
+            s.TouchMapping("9");
+            Click(Find<Button>(c.History, "ImportBulk"));
+            await Until(() => s.Count("POST", "/bulk-run") == 2 && HasText(c.History, "Changed elsewhere") && c.History.Session.Error != null,
+                "a refused bulk attempt refreshes the changed destination and reports the conflict");
+            Check(!HasText(c.History, "Synthetic bulk failure") && !HasText(c.History,
+                T("web.admin.historyImport.mappings.bulkSummary", ("accepted", 1), ("active", 0), ("failed", 1))),
+                "a conflict retires the previous bulk summary and individual outcomes");
+            c.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900)); await Task.Delay(150);
         });
 
         await ScenarioAsync(c, "history import: a run started while an earlier refresh is still reading is listed and polled", async () =>
