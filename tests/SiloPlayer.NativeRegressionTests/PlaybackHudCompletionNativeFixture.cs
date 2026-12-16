@@ -419,6 +419,19 @@ internal static partial class PlaybackHudCompletionNativeFixture
         var starts = wire.Starts;
         void Changed() => Call(service, "ReceivePlaybackSettingChange", "user_settings", "user_settings.changed",
             JsonSerializer.SerializeToElement(new { key = "playback.next_up_enabled", profile_id = "fixture" }));
+        async Task SwitchBitmapSubtitleAsync()
+        {
+            var manager = (PlaybackManager)Field(service, "_playbackManager")!;
+            var session = manager.CurrentSession!;
+            var bitmap = new SiloPlayer.Core.Models.Playback.SubtitleTrackInfo
+            {
+                MediaFileId = session.MediaFileId, Index = 0, TrackId = "fixture-bitmap",
+                Source = "embedded", Codec = "dvdsub", Language = "en"
+            };
+            lock (manager.SubtitleInventorySyncRoot) session.SubtitleUrls.Add(bitmap);
+            try { await service.SetSubtitleTrackAndPersistAsync(1, bitmap.Language, bitmap); }
+            finally { lock (manager.SubtitleInventorySyncRoot) session.SubtitleUrls.Remove(bitmap); }
+        }
         int Lead() => (int)Field(service, "_nextUpPromptSeconds")!;
         await Until(() => Lead() == -2, "Off did not resolve for the initial file.");
         var initialFile = (long)Field(service, "_playbackFileGeneration")!;
@@ -560,7 +573,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     Check(mpv.IsPaused && wire.Starts == starts, "Refused seek with Off started playback.");
 
                     // This time the remux seek starts before the outgoing stream ends.
-                    foreach (var timing in new[] { "single", "before claim", "after claim", "after claim then audio", "queued card" })
+                    foreach (var timing in new[] { "single", "before claim", "after claim", "after claim then audio", "after claim then subtitle", "queued card" })
                     {
                         mpv.Seek(5);
                         mpv.Play();
@@ -599,20 +612,20 @@ internal static partial class PlaybackHudCompletionNativeFixture
                             if (timing == "queued card") await Task.Yield();
                             else if (claimed != null) Call(service, "HandleSeriesEnd", claimed);
                         }
-                        Task? audioSwitch = null;
-                        if (timing == "after claim then audio")
+                        Task? successor = null;
+                        if (timing is "after claim then audio" or "after claim then subtitle")
                         {
                             var second = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
                             wire.ReplanEntered = false;
                             wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                            audioSwitch = service.SwitchAudioTrackAsync(1);
+                            successor = timing == "after claim then audio" ? service.SwitchAudioTrackAsync(1) : SwitchBitmapSubtitleAsync();
                             await Until(() => second.IsCancellationRequested && wire.ReplanEntered,
-                                "The audio switch did not cancel the second seek.");
+                                $"{timing}: the switch did not cancel the second seek.");
                         }
                         Check(!service.IsPostRollActive && overlay.Visibility == Visibility.Collapsed && Field(window, "_playingNextTimer") == null,
                             $"{timing}: the ended card escaped the transport claim.");
                         wire.ReplanRelease.TrySetResult();
-                        if (audioSwitch != null) await audioSwitch;
+                        if (successor != null) await successor;
                         await Until(() => service.IsPostRollVideoEnded && overlay.Visibility == Visibility.Visible,
                             $"{timing}: refused replan lost EOF.");
                         if (timing == "queued card")
@@ -767,6 +780,37 @@ internal static partial class PlaybackHudCompletionNativeFixture
             Check(ReferenceEquals(output, Field(service, "_nativeOutputOwner")) && service.State == PlayerState.Minimized &&
                 mpv.IsPaused && !service.IsPostRollActive && wire.Starts == starts, "Rejected replay switch ignored compact Off.");
         }
+
+        service.SeekTo(5);
+        mpv.Play();
+        wire.NextUpEnabled = true;
+        Changed();
+        await Until(() => Lead() == 0 && mpv.Position < 15 && !mpv.IsPaused && Field(output, "EpisodeEndConsumed") is false,
+            "Could not rearm At end before canceling a replacement.");
+        var claim = Call(service, "BeginPlaybackBusy", false, null);
+        mpv.Seek(29.8);
+        await Until(() => mpv.IsPaused && mpv.GetPropertyFlag("eof-reached") && Field(service, "_suppressedEpisodeEnd") != null,
+            "The file did not reach EOF under the temporary claim.");
+        var presentations = 0;
+        void CountEnded(bool ended) { if (ended) ++presentations; }
+        service.ShowPlayingNextRequested += CountEnded;
+        // Release and cancel on the same UI turn, before the queued card can commit.
+        play = (long)Field(service, "_playRequestGeneration")!;
+        Check(Call(service, "ReleasePlaybackBusy", claim, null, true) != null && Field(service, "_interruptedEpisodeEnd") != null &&
+            !service.IsPostRollActive, "The ended card was not queued before cancellation.");
+        try { await service.PlayAsync("episode-2", cancellationToken: new CancellationToken(canceled: true)); }
+        catch (OperationCanceledException) { }
+        await Until(() => service.IsPostRollVideoEnded && overlay.Visibility == Visibility.Visible && Field(window, "_playingNextTimer") != null,
+            "Canceled replacement discarded the queued ended card.");
+        await Task.Yield();
+        service.ShowPlayingNextRequested -= CountEnded;
+        Check(presentations == 1 && (long)Field(service, "_playRequestGeneration")! > play &&
+            ReferenceEquals(output, Field(service, "_nativeOutputOwner")) && wire.Starts == starts,
+            "Canceled replacement did not present the surviving file's end exactly once.");
+        wire.NextUpEnabled = false;
+        Changed();
+        await Until(() => Lead() == -2 && !service.IsPostRollActive && overlay.Visibility == Visibility.Collapsed,
+            "Off did not dismiss the rebound card.");
         service.Expand();
         service.SeekTo(5);
         mpv.Play();

@@ -64,15 +64,28 @@ public partial class PlayerService
     {
         if (_closing || _switchingContent || State == PlayerState.Idle || IsWatchTogetherPlayback ||
             !IsCurrentPlaybackSeriesEpisode() || _playbackManager?.CurrentSession == null) return;
+        EpisodeEnd? rebound = null;
         long revision;
         lock (_nextUpPromptGate)
         {
-            if (_nextUpPromptSeconds != NextUpPromptUnloaded || _nextUpReadFile != Volatile.Read(ref _fileLoadGeneration) ||
-                _nextUpReadPlay == Volatile.Read(ref _playRequestGeneration)) return;
-            // A reserved start was abandoned before replacing the file.
-            if (_pendingEpisodeEnd is { } held && held.Load == _nextUpReadFile)
-                _pendingEpisodeEnd = held with { Play = Volatile.Read(ref _playRequestGeneration) };
+            var play = Volatile.Read(ref _playRequestGeneration);
+            var load = Volatile.Read(ref _fileLoadGeneration);
+            // An abandoned reservation invalidates queued delivery, not the surviving file's EOF.
+            if (_interruptedEpisodeEnd is { } end && end.Play != play && end.Load == load &&
+                end.Seek == _episodeSeek && Volatile.Read(ref _seekRestartCts) == null)
+                _interruptedEpisodeEnd = rebound = end with { Play = play };
+            else
+            {
+                if (_nextUpPromptSeconds != NextUpPromptUnloaded || _nextUpReadFile != load || _nextUpReadPlay == play) return;
+                if (_pendingEpisodeEnd is { } held && held.Load == _nextUpReadFile)
+                    _pendingEpisodeEnd = held with { Play = play };
+            }
             revision = _nextUpPromptRevision;
+        }
+        if (rebound != null)
+        {
+            HandleSeriesEnd(rebound);
+            return;
         }
         _ = RefreshNextUpPromptSecondsAsync(_authorityLifetimeCts.Token, reset: true, replacing: revision);
     }
