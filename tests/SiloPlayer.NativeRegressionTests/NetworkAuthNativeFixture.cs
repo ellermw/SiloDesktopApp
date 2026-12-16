@@ -37,6 +37,14 @@ internal static class NetworkAuthNativeFixture
             Check(!vm.ShowPasswordForm && !vm.ShouldAutoRedirect, "Network-only discovery incorrectly shows passwords or starts OAuth");
             page = new LoginPage { Width = 900, Height = 740 }; parent.Children.Add(page);
             await Task.Delay(100); page.UpdateLayout();
+            var link = All<HyperlinkButton>(page).Single(button => Equals(button.Content, "Open sign-in link"));
+            Check(!vm.CanRecoverPassword && link.IsEnabled && link.ActualWidth > 0, "Link entry requires password reset or a password provider");
+            wire.ResetReadFails = true;
+            await vm.LoadAuthInfoCommand.ExecuteAsync(null);
+            page.UpdateLayout();
+            Check(!vm.CanRecoverPassword && link.IsEnabled && link.ActualWidth > 0, "A failed reset capability read hid link entry");
+            await CheckRecoveryAsync(parent, services.GetRequiredService<NavigationService>(), link, wire);
+            wire.ResetReadFails = false;
             Button NetworkButton() => All<Button>(page).Single(button => All<TextBlock>(button).Any(text => text.Text == "Continue as Fixture Owner"));
             Task Ready() => Until(() => All<Button>(page).Any(button => button.IsEnabled && All<TextBlock>(button).Any(text => text.Text == "Continue as Fixture Owner")));
             foreach (var width in new[] { 900, 460 })
@@ -93,6 +101,46 @@ internal static class NetworkAuthNativeFixture
         }
         finally { vm.CancelAuthFlows(); wire.Pending?.TrySetResult(Tokens()); if (page is not null) parent.Children.Remove(page); field.SetValue(null, previous); }
     }
+    private static async Task CheckRecoveryAsync(StackPanel parent, NavigationService navigation, HyperlinkButton link, Wire wire)
+    {
+        var frame = new Frame { Width = 900, Height = 740 };
+        parent.Children.Add(frame);
+        navigation.Frame = frame;
+        try
+        {
+            ((IInvokeProvider)new HyperlinkButtonAutomationPeer(link).GetPattern(PatternInterface.Invoke)).Invoke();
+            await Until(() => frame.Content is PasswordRecoveryPage { IsLoaded: true });
+            var page = (PasswordRecoveryPage)frame.Content;
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            T Field<T>(string name) => (T)typeof(PasswordRecoveryPage).GetField(name, flags)!.GetValue(page)!;
+            Task<bool> CanLeave() => (Task<bool>)typeof(PasswordRecoveryPage).GetMethod("CanLeaveAsync", flags)!.Invoke(page, null)!;
+            var input = Field<TextBox>("_signInLinkInput");
+            await Until(() => input.ActualWidth > 0);
+            input.Text = Wire.Server + "/sign-in-link#fixture-link";
+            Click(Field<Button>("_openSignInLink"));
+            var redeem = Field<Button>("_redeem");
+            await Until(() => redeem.Visibility == Visibility.Visible);
+            Check(wire.Redemptions == 0 && await CanLeave(), "Opening a link must not redeem it");
+            wire.Pending = NewGate();
+            Click(redeem);
+            await Until(() => wire.Redemptions == 1);
+            Check(!await CanLeave(), "Closing during redemption discards the one-time response");
+            wire.Pending.SetResult(Reply(new { set_password_token = "fixture-grant" }));
+            await Until(() => redeem.IsEnabled && Field<PasswordBox>("_password").Visibility == Visibility.Visible);
+            var close = CanLeave();
+            await Until(() => Field<ContentDialog?>("_departureDialog")?.IsLoaded == true);
+            Check(!close.IsCompleted && !await CanLeave(), "Concurrent close attempts must not bypass or duplicate confirmation");
+            Field<ContentDialog>("_departureDialog").Hide();
+            Check(!await close && Field<PasswordRecovery>("_flow").HasSignInPasswordChoice, "Canceling close lost the password choice");
+        }
+        finally
+        {
+            wire.Pending?.TrySetCanceled(); wire.Pending = null;
+            navigation.Frame = null;
+            parent.Children.Remove(frame);
+        }
+    }
+
     private static TaskCompletionSource<HttpResponseMessage> NewGate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static HttpResponseMessage Tokens() => Reply(new { access_token = "fixture-network-access", refresh_token = "fixture-network-refresh", expires_in = 86400 });
     private static HttpResponseMessage Reject(string code, HttpStatusCode status) => Reply(new { type = "https://silo.example/docs/api/v2/problems/" + code, detail = "Fixture refusal" }, status);
@@ -104,6 +152,8 @@ internal static class NetworkAuthNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         internal const string Server = "https://network-auth-fixture.invalid";
+        internal bool ResetReadFails;
+        internal int Redemptions;
         internal bool Mixed, Authenticated; internal int Writes, MeReads, Refreshes; internal string Body = "", RequestHost = "";
         internal TaskCompletionSource<HttpResponseMessage>? Pending;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -124,7 +174,10 @@ internal static class NetworkAuthNativeFixture
             if (path == "/api/v2/account/me") { ++MeReads; return Reply(new { id = "network-user", username = "fixture", role = "user" }); }
             if (path == "/api/v2/auth/refresh") { ++Refreshes; throw new InvalidOperationException("Unexpected login refresh"); }
             if (path == "/api/v2/theme/branding") return Reply(new { server_name = "Fixture Silo" });
-            if (path == "/api/v2/capabilities/password-reset") return Reply(new { state = "unavailable" });
+            if (path == "/api/v2/capabilities/password-reset") return ResetReadFails
+                ? Reply(new { }, HttpStatusCode.ServiceUnavailable) : Reply(new { state = "unavailable" });
+            if (path == "/api/v2/auth/sign-in-links/redeem") { ++Redemptions; return await Pending!.Task; }
+            if (path == "/api/v2/auth/password-policy") return Reply(new { minimum_length = 8, maximum_bytes = 72 });
             if (path == "/api/v2/auth/signup") return Reply(new { enabled = false });
             return Reply(new { items = Array.Empty<object>() });
         }

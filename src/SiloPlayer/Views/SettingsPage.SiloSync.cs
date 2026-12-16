@@ -134,19 +134,57 @@ public sealed partial class SettingsPage
                 list.Children.Add(SecondaryText(L("web.settings.appKeys.off", "Silo app sign-in is off. You can still remove devices.")));
             else if (capability.State == "not_configured")
                 list.Children.Add(SecondaryText(L("web.settings.appKeys.unavailable", "Silo app sign-in is unavailable. You can still remove devices.")));
-            if (!access.List) list.Children.Add(SecondaryText(AppKeyAccessNotice(access)));
-            else
+            deviceHost.Children.Add(devicesGroup);
+            deviceHost.Visibility = Visibility.Visible;
+            if (_scrollToAppDevices) { _scrollToAppDevices = false; devicesGroup.StartBringIntoView(); }
+            RebuildSessionCards();
+            if (!access.List)
             {
-                var keysTask = api.GetKeysAsync(owner, ct: ct);
-                var approvalsTask = ReadOwnPreapprovalsAsync(api, owner, ct);
-                await Task.WhenAll(keysTask, approvalsTask);
-                if (!Current()) return;
-                var keys = await keysTask;
-                var approvals = await approvalsTask;
+                list.Children.Add(SecondaryText(AppKeyAccessNotice(access)));
+                return;
+            }
+
+            var keysEmpty = false;
+            var approvalsEmpty = false;
+            await Task.WhenAll(
+                LoadSectionAsync(() => api.GetKeysAsync(owner, ct), ShowKeys,
+                    "Couldn't load Silo app devices.", "RetrySiloAppKeys"),
+                LoadSectionAsync(() => ReadOwnPreapprovalsAsync(api, owner, ct), ShowApprovals,
+                    "Couldn't load advance sign-in approvals.", "RetrySiloPreapprovals"));
+
+            async Task LoadSectionAsync<T>(Func<Task<T>> read, Action<T> show, string message, string retryId)
+            {
+                try
+                {
+                    var result = await read();
+                    if (!Current()) return;
+                    show(result);
+                    if (keysEmpty && approvalsEmpty)
+                        list.Children.Add(SecondaryText(L("web.settings.appKeys.empty", "No Silo app devices or connected apps.")));
+                }
+                catch (Exception)
+                {
+                    if (!Current()) return;
+                    var error = ErrorText(message);
+                    var retry = SyncButton(L("common.retry", "Retry"), retryId);
+                    retry.Click += async (_, _) =>
+                    {
+                        if (!Current()) return;
+                        list.Children.Remove(error);
+                        list.Children.Remove(retry);
+                        await LoadSectionAsync(read, show, message, retryId);
+                    };
+                    list.Children.Add(error);
+                    list.Children.Add(retry);
+                }
+            }
+
+            void ShowKeys(AppKeyList keys)
+            {
+                if (keys.Devices.Any(device => device == null)) throw new InvalidDataException();
+                keysEmpty = keys.Devices.Count == 0;
                 if (keys.PersonKey is { } key)
                     list.Children.Add(SecondaryText(SyncKeyDetails(L("web.settings.appKeys.personKey.title", "Account key"), key)));
-                if (keys.Devices.Count == 0 && approvals.Items.Count == 0)
-                    list.Children.Add(SecondaryText(L("web.settings.appKeys.empty", "No Silo app devices or connected apps.")));
                 foreach (var device in keys.Devices)
                 {
                     var card = SettingsSurface();
@@ -172,6 +210,13 @@ public sealed partial class SettingsPage
                             () => api.RevokeDeviceAsync(owner, device.Id, ct: ct));
                     list.Children.Add(card);
                 }
+            }
+
+            void ShowApprovals(DevicePreapprovals? approvals)
+            {
+                if (approvals == null) return;
+                if (approvals.Items.Any(item => item == null)) throw new InvalidDataException();
+                approvalsEmpty = approvals.Items.Count == 0;
                 foreach (var item in approvals.Items)
                 {
                     var card = SettingsSurface();
@@ -182,10 +227,6 @@ public sealed partial class SettingsPage
                     list.Children.Add(card);
                 }
             }
-            deviceHost.Children.Add(devicesGroup);
-            deviceHost.Visibility = Visibility.Visible;
-            if (_scrollToAppDevices) { _scrollToAppDevices = false; devicesGroup.StartBringIntoView(); }
-            RebuildSessionCards();
         }
         catch (OperationCanceledException) when (!Current()) { }
         catch (Exception)
@@ -238,10 +279,10 @@ public sealed partial class SettingsPage
         else { _scrollToAppDevices = true; ShowSettingsDetail(SessionsTab); }
     }
 
-    private static async Task<DevicePreapprovals> ReadOwnPreapprovalsAsync(SiloSyncApi api, ApiRequestContext owner, CancellationToken ct)
+    private static async Task<DevicePreapprovals?> ReadOwnPreapprovalsAsync(SiloSyncApi api, ApiRequestContext owner, CancellationToken ct)
     {
-        try { return await api.GetPreapprovalsAsync(owner, ct: ct); }
-        catch (ApiException ex) when (ex.StatusCode is 403 or 404 or 501) { return new(); }
+        try { return await api.GetPreapprovalsAsync(owner, ct: ct) ?? throw new InvalidDataException(); }
+        catch (ApiException ex) when (ex.StatusCode is 403 or 404 or 501) { return null; }
     }
 
     private static Button SyncButton(string label, string id)

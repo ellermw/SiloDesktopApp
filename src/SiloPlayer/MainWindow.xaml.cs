@@ -573,9 +573,24 @@ public sealed partial class MainWindow : Window
     {
         if (_receiverShutdownStarted) return;
         _receiverShutdownStarted = true;
+        var recovery = ContentFrame.Content as PasswordRecoveryPage;
         try
         {
             if (ContentFrame.Content is SiloPlayer.Views.Admin.AdminShellPage admin && !await admin.CanLeaveAsync()) return;
+            if (recovery != null)
+            {
+                if (!await recovery.CanLeaveAsync())
+                {
+                    if (_manualUpdateRequested)
+                    {
+                        _manualUpdateRequested = false;
+                        (App.Services.GetService<IAppUpdateInstaller>() as IStagedAppUpdateInstaller)?.CancelPreparedHandoff();
+                    }
+                    return;
+                }
+                // Don't let a redemption start while shutdown is awaiting the update handoff.
+                recovery.IsEnabled = false;
+            }
             if (!await PrepareAppUpdateExitAsync()) return;
             await DrainPlaybackForCloseAsync();
             try { await App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().ShutdownAsync(); }
@@ -590,7 +605,11 @@ public sealed partial class MainWindow : Window
         finally
         {
             // A cancelled or failed leave/update guard must allow another close attempt.
-            if (!_receiverShutdownComplete) _receiverShutdownStarted = false;
+            if (!_receiverShutdownComplete)
+            {
+                _receiverShutdownStarted = false;
+                if (recovery != null) recovery.IsEnabled = true;
+            }
         }
     }
 

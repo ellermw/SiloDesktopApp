@@ -70,6 +70,7 @@ internal static class AdminUsersNativeFixture
         internal HttpStatusCode ReadFaultStatus = HttpStatusCode.Forbidden;
         internal bool UsersCapabilityUnavailable;
         internal bool SiloAppDevicesSupported;
+        internal bool AppBoundToProvider;
         internal bool SiloAppSignInDisabled;
         internal string? SecondCode;
         internal bool LoseCodeWrite;
@@ -401,7 +402,9 @@ internal static class AdminUsersNativeFixture
                 return Json(SiloAppSignInDisabled ? """{"state":"disabled","sign_in":false,"app_codes":false}""" :
                     """{"state":"available","sign_in":true,"app_codes":false}""");
             if (SiloAppDevicesSupported && path == "/api/v2/admin/users/2/keys")
-                return Json("""{"devices":[{"id":"0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11","kind":"app","name":"Fixture connected app","status":"active"}]}""");
+                return Json(AppBoundToProvider
+                    ? """{"devices":[{"id":"0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11","kind":"app","name":"Fixture connected app","status":"active","identity_id":"external1","provider_bound":true}]}"""
+                    : """{"devices":[{"id":"0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11","kind":"app","name":"Fixture connected app","status":"active"}]}""");
             if (SiloAppDevicesSupported && path == "/api/v2/admin/users/2/device-preapprovals")
                 return Json("""{"items":[{"id":"5b1d7f0e-6a57-4d4e-8c59-0f3f3a0f4a10","device_name":"Fixture approved TV","expires_at":"2099-01-01T00:00:00Z"}]}""");
             if (SiloAppDevicesSupported && path == "/api/v2/admin/users/2/profile-set/edits")
@@ -728,6 +731,9 @@ internal static class AdminUsersNativeFixture
             await SettledAsync(() => Descendants(users).OfType<TextBlock>().Any(block => block.Text == "Fixture connected app"));
             Check(Descendants(users).OfType<TextBlock>().Any(block => block.Text == "Fixture approved TV"),
                 "Admin sign-in shows existing connected apps and advance approvals with enrollment closed");
+            server.AppBoundToProvider = true;
+            var boundUnlink = await OpenConfirmAsync(window, users, "Unlink Synthetic provider", "confirm-unlink-app", "Unlink Synthetic provider?", "Unlink", true, "", "Silo app keys linked to this provider account");
+            await ConfirmCloseAsync(users, boundUnlink);
             server.SiloAppSignInDisabled = true;
             await InvokeAsync(FindButton(users, "Reload / review current server state"));
             await SettledAsync(() => Ready(users) && Descendants(users).OfType<TextBlock>().Any(block =>

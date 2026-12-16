@@ -69,8 +69,10 @@ public partial class SiloApiClient
             if (!ReferenceEquals(authority.Client, this) || !authority.IsCurrent)
                 throw new OperationCanceledException("The profile session changed.", ct);
             var origin = new Uri(authority.Owner.BaseUrl.TrimEnd('/') + "/");
-            var target = new Uri(origin, path);
-            if (target.Scheme != origin.Scheme || target.Host != origin.Host || target.Port != origin.Port)
+            // API paths start at the configured deployment, not the host root.
+            var target = path.StartsWith('/') && !path.StartsWith("//", StringComparison.Ordinal) && !path.Contains('\\')
+                ? new Uri(BuildUrl(path)) : new Uri(origin, path);
+            if (target.Scheme != origin.Scheme || target.Host != origin.Host || target.Port != origin.Port || !origin.IsBaseOf(target))
                 throw new ArgumentException("Profile requests must use the connected server.", nameof(path));
             var request = new HttpRequestMessage(method, target);
             request.Options.Set(AuthenticationGenerationOption, authority.Owner.AuthenticationGeneration);

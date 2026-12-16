@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -92,12 +91,10 @@ public sealed partial class AdminUsersPage
                     var path = AdminUsersApi.UserPath(user.Text("id")) + "/identities";
                     var baseline = await ReadResourceAsync(path, generation);
                     var lastWay = !user.Flag("password_login") && !user.Flag("break_glass") && Rows("identities").Count == 1;
-                    var keys = Document("app-keys");
-                    var bound = (keys?["devices"] as JsonArray ?? []).Append(keys?["person_key"]).Any(key =>
-                        key.Text("identity_id") == identity.Text("id") && !key.Flag("identity_gone"));
                     var detail = T("web.admin.common.adminUserSignIn.unlinkConfirm.description", ("username", username), ("last_way", lastWay ? "yes" : "no"));
-                    if (Feature("app_keys") && (keys == null || bound))
-                        detail += " Silo app keys linked to this provider account will be revoked.";
+                    // A key can be enrolled even while the confirmation is open.
+                    if (Feature("app_keys"))
+                        detail += " Any Silo app keys linked to this provider account will be revoked.";
                     await ConfirmAsync(new(identity.Text("provider_name").Length > 0 ? T("web.admin.common.adminUserSignIn.unlinkConfirm.title", ("provider", identity.Text("provider_name"))) : T("web.admin.common.adminUserSignIn.unlinkConfirm.titleUnknownProvider"),
                         detail, T("web.admin.common.adminUserSignIn.unlink"), Destructive: true),
                         new(AdminUsersOperation.UnlinkIdentity, ResourceId: identity.Text("id"), Readbacks: [new(path, baseline.Body!)]), expectedGeneration: generation);

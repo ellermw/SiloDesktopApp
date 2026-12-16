@@ -14,6 +14,45 @@ public sealed class SiloSyncCustomerTests
     private static readonly string FixtureCode = new('A', 43);
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PinRetryStaysOnTheSelectedDeployment(bool issueCode)
+    {
+        const string deployment = Server + "/silo";
+        var path = issueCode ? "/api/v2/auth/app-codes" : $"/api/v2/auth/keys/pending/{Device}/approve";
+        var attempts = 0;
+        using var transport = new Wire((request, _) =>
+        {
+            Assert.Equal(deployment + path, request.RequestUri!.AbsoluteUri);
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("synthetic-session", request.Headers.Authorization!.Parameter);
+            var proof = request.Headers.GetValues("X-Profile-Token").Single();
+            if (++attempts == 1)
+            {
+                Assert.Equal("old-proof", proof);
+                return new(HttpStatusCode.Forbidden) { Content = new StringContent("""{"type":"profile_verification_required"}""") };
+            }
+            Assert.Equal("new-proof", proof);
+            return issueCode ? Json(new { code = FixtureCode, server_address = deployment, expires_in = 60 })
+                : new(HttpStatusCode.NoContent);
+        });
+        using var http = new HttpClient(transport);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl(deployment);
+        client.SetAccessToken("synthetic-session");
+        client.SetProfile("main-fixture", "old-proof");
+        var owner = client.CaptureContext();
+        var api = new SiloSyncApi(client);
+        Task Send(string? proof) => issueCode ? api.IssueSessionCodeAsync(owner, profileProof: proof)
+            : api.ApprovePendingAsync(owner, Device, profileProof: proof);
+        var challenge = await Assert.ThrowsAsync<ApiException>(() => Send(null));
+        Assert.Equal("profile_verification_required", challenge.ProblemType);
+        await Send("new-proof");
+        Assert.Equal(2, attempts);
+        Assert.Equal("old-proof", client.ProfileToken);
+    }
+
+    [Theory]
     [InlineData("available", true, false, false, true)]
     [InlineData("available", true, true, true, true)]
     [InlineData("disabled", true, true, false, false)]

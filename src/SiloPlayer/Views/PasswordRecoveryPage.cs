@@ -16,6 +16,7 @@ namespace SiloPlayer.Views;
 public sealed partial class PasswordRecoveryPage : Page
 {
     public sealed record RecoveryNavigation(string Link, long SessionGeneration);
+    internal sealed record SignInLinkEntry;
     private readonly AuthService _auth = App.Services.GetRequiredService<AuthService>();
     private readonly PasswordRecovery _flow;
     private readonly NewPasswordField _passwordField;
@@ -45,7 +46,8 @@ public sealed partial class PasswordRecoveryPage : Page
     private bool _requestAvailable;
     private string _state = "loading";
     private bool _signInLink;
-    private bool _allowRecoveryDeparture, _confirmingRecoveryDeparture;
+    private bool _allowRecoveryDeparture;
+    private ContentDialog? _departureDialog;
     private readonly Button _redeem = Action("Continue", "web.ui.continue");
     private readonly Button _showCode = Action("Show the code for the Silo app", "web.settings.openInSilo.action");
     private readonly TextBox _signInLinkInput = new() { Header = "Sign-in link", PlaceholderText = "Paste the link from your administrator" };
@@ -142,7 +144,13 @@ public sealed partial class PasswordRecoveryPage : Page
             _status.Visibility = Visibility.Visible;
             return;
         }
-        if (_signInLink) RenderSignInLinkPrompt();
+        if (e.Parameter is SignInLinkEntry)
+        {
+            Render("sign-in-link-entry", () => AppStrings.Get("web.auth.signInLink.title", fallback: "Sign-in link"),
+                () => ServerOriginDisplay.Format(_auth.ConfiguredServerUrl));
+            _signInLinkInput.Focus(FocusState.Programmatic);
+        }
+        else if (_signInLink) RenderSignInLinkPrompt();
         else if (!string.IsNullOrWhiteSpace(_link.Text)) await LookupAsync();
         else await AvailabilityAsync();
     }
@@ -162,11 +170,11 @@ public sealed partial class PasswordRecoveryPage : Page
         _login.Visibility = _request.Visibility = state == "request" ? Visibility.Visible : Visibility.Collapsed;
         _redeem.Visibility = state == "sign-in-link" ? Visibility.Visible : Visibility.Collapsed;
         _showCode.Visibility = _appCode != null && (state is "reset" or "app-code") ? Visibility.Visible : Visibility.Collapsed;
-        _signInLinkEntry.Visibility = state is "request" or "unavailable" or "availability-failed" ? Visibility.Visible : Visibility.Collapsed;
+        _signInLinkEntry.Visibility = state is "sign-in-link-entry" or "request" or "unavailable" or "availability-failed" ? Visibility.Visible : Visibility.Collapsed;
         _lookup.Visibility = state == "lookup-failed" || state == "reset" && _flow.NeedsReload ? Visibility.Visible : Visibility.Collapsed;
         _retryAvailability.Visibility = state == "availability-failed" ? Visibility.Visible : Visibility.Collapsed;
         _signOut.Visibility = state == "signed-in" ? Visibility.Visible : Visibility.Collapsed;
-        _signIn.Visibility = (state is "sent" or "completed") || state == "link-unavailable" && _requestAvailable ? Visibility.Visible : Visibility.Collapsed;
+        _signIn.Visibility = (state is "sign-in-link-entry" or "sent" or "completed") || state == "link-unavailable" && _requestAvailable ? Visibility.Visible : Visibility.Collapsed;
         Localized.SetContent(_signIn, state == "completed" ? "web.auth.signIn" : state == "link-unavailable" ? "web.auth.passwordReset.requestNewLink" : "web.auth.forgotPassword.backToSignIn");
         _hint.Visibility = state is "request" or "reset" or "availability-failed" or "unavailable" or "lookup-failed" or "link-unavailable" ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -401,40 +409,50 @@ public sealed partial class PasswordRecoveryPage : Page
         Localized.SetText(group.Children[0], key);
         group.Children.Add(input); return group;
     }
+    private bool GuardRecoveryDeparture => _signInLink && !_auth.IsLoggedIn && !_lifetime.IsCancellationRequested &&
+        (_busy || _flow.HasSignInPasswordChoice || (_appCode != null && DateTimeOffset.UtcNow < _codeExpiresAt));
+
+    internal async Task<bool> CanLeaveAsync()
+    {
+        if (_departureDialog != null) return false;
+        if (!GuardRecoveryDeparture) return true;
+        if (_busy || XamlRoot == null) return false;
+        try
+        {
+            _departureDialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = AppStrings.Get("web.auth.signInLink.leaveTitle"),
+                Content = Copy(AppStrings.Get("web.auth.signInLink.keepOpen")),
+                PrimaryButtonText = AppStrings.Get("web.auth.signInLink.leaveAction"),
+                CloseButtonText = AppStrings.Get("common.cancel"),
+                DefaultButton = ContentDialogButton.Close,
+            };
+            return await _departureDialog.ShowAsync() == ContentDialogResult.Primary && !_busy && ReferenceEquals(Frame?.Content, this);
+        }
+        finally { _departureDialog = null; }
+    }
+
     protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
     {
         base.OnNavigatingFrom(e);
-        if (!_signInLink || _allowRecoveryDeparture || _auth.IsLoggedIn || _lifetime.IsCancellationRequested ||
-            _state is not ("sign-in-link" or "reset" or "app-code")) return;
-        if (_busy) { e.Cancel = true; return; }
-        if (!_flow.HasSignInPasswordChoice && (_appCode == null || DateTimeOffset.UtcNow >= _codeExpiresAt)) return;
-        if (Frame is not { } frame || XamlRoot == null) return;
+        if (_allowRecoveryDeparture || !GuardRecoveryDeparture) return;
         e.Cancel = true;
-        if (_confirmingRecoveryDeparture) return;
-        _confirmingRecoveryDeparture = true;
+        if (_busy || _departureDialog != null || Frame is not { } frame) return;
         var mode = e.NavigationMode;
         var target = e.SourcePageType;
         var parameter = e.Parameter;
         DispatcherQueue.TryEnqueue(async () =>
         {
+            if (!ReferenceEquals(frame.Content, this) || !await CanLeaveAsync()) return;
+            _allowRecoveryDeparture = true;
             try
             {
-                var dialog = new ContentDialog
-                {
-                    XamlRoot = XamlRoot,
-                    Title = AppStrings.Get("web.auth.signInLink.leaveTitle"),
-                    Content = Copy(AppStrings.Get("web.auth.signInLink.keepOpen")),
-                    PrimaryButtonText = AppStrings.Get("web.auth.signInLink.leaveAction"),
-                    CloseButtonText = AppStrings.Get("common.cancel"),
-                    DefaultButton = ContentDialogButton.Close,
-                };
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary || _busy || !ReferenceEquals(frame.Content, this)) return;
-                _allowRecoveryDeparture = true;
-                if (mode == NavigationMode.Back && frame.CanGoBack) frame.GoBack();
+                if (mode == NavigationMode.Back && frame.CanGoBack) frame.GoBack(PageTransitionHelper.ForPageChange());
                 else if (mode == NavigationMode.Forward && frame.CanGoForward) frame.GoForward();
-                else if (mode == NavigationMode.New) frame.Navigate(target, parameter);
+                else if (mode == NavigationMode.New) frame.Navigate(target, parameter, PageTransitionHelper.ForPageChange());
             }
-            finally { _allowRecoveryDeparture = _confirmingRecoveryDeparture = false; }
+            finally { _allowRecoveryDeparture = false; }
         });
     }
 
