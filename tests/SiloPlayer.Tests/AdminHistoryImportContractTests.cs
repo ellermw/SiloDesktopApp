@@ -84,7 +84,7 @@ public sealed class AdminHistoryImportContractTests
                 return Task.FromResult(MappingPage(Destination("9", "\"first\""), Destination("10", "\"second\"")));
             if (request.RequestUri!.AbsolutePath.EndsWith("/bulk-run"))
                 return Task.FromResult(Reply("""{"accepted":0,"active":0,"failed":2,"outcomes":[{"mapping_id":"9","status":"failed"},{"mapping_id":"10","status":"failed"}]}"""));
-            var accepted = Reply("""{"id":"r9","terminal":false,"cancelable":true}""", status: HttpStatusCode.Accepted);
+            var accepted = Reply("""{"id":"r9","mapping_id":"9","profile_id":"p7","terminal":false,"cancelable":true}""", status: HttpStatusCode.Accepted);
             accepted.Headers.Location = new("/api/v2/admin/history-imports/runs/r9", UriKind.Relative);
             return Task.FromResult(accepted);
         };
@@ -103,6 +103,52 @@ public sealed class AdminHistoryImportContractTests
         using var other = otherAuthority.Capture();
         await Assert.ThrowsAsync<MonitorAuthorityRetiredException>(() => api.UpdateImportMappingProfileAsync(other, displayed[0], "p8", "Sam"));
         Assert.Equal(3, kit.Http.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("9", "p8")]
+    [InlineData("10", "p7")]
+    [InlineData(null, "p7")]
+    [InlineData("9", null)]
+    public async Task GuardedStartsRequireTheReviewedDestinationOnAcceptedRuns(string? mapping, string? profile)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var owner = authority.Capture();
+        var api = new AdminUserResourcesApi(kit.Client);
+        kit.Http.Respond = (_, _) => Task.FromResult(MappingPage(Destination("9", "\"first\"")));
+        var displayed = await api.LoadImportMappingsAsync(owner, "3", true);
+        var run = new { id = "r9", mapping_id = mapping, profile_id = profile, terminal = false, cancelable = true };
+        const string location = "/api/v2/admin/history-imports/runs/r9";
+        kit.Http.Respond = (_, _) =>
+        {
+            var accepted = Reply(JsonSerializer.Serialize(run), status: HttpStatusCode.Accepted);
+            accepted.Headers.Location = new(location, UriKind.Relative);
+            return Task.FromResult(accepted);
+        };
+        await Assert.ThrowsAsync<AdminResourceOutcomeUnknownException>(() =>
+            api.StartImportAsync(owner, "9", "jellyfin", null, true, 100, displayedMapping: displayed[0]));
+        var outcomes = new[] { new { mapping_id = "9", status = "accepted", run, location } };
+        kit.Http.Respond = (_, _) => Task.FromResult(Reply(JsonSerializer.Serialize(new { accepted = 1, active = 0, failed = 0, outcomes })));
+        await Assert.ThrowsAsync<AdminResourceOutcomeUnknownException>(() =>
+            api.BulkImportAsync(owner, "3", "jellyfin", null, true, 100, displayedMappings: displayed));
+    }
+
+    [Theory]
+    [InlineData("9")]
+    [InlineData("9", "11")]
+    public async Task GuardedBulkRequiresExactlyTheReviewedMappingIds(params string[] ids)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var owner = authority.Capture();
+        var api = new AdminUserResourcesApi(kit.Client);
+        kit.Http.Respond = (_, _) => Task.FromResult(MappingPage(Destination("9", "\"first\""), Destination("10", "\"second\"")));
+        var displayed = await api.LoadImportMappingsAsync(owner, "3", true);
+        var outcomes = ids.Select(id => new { mapping_id = id, status = "failed" });
+        kit.Http.Respond = (_, _) => Task.FromResult(Reply(JsonSerializer.Serialize(new { accepted = 0, active = 0, failed = ids.Length, outcomes })));
+        await Assert.ThrowsAsync<AdminResourceOutcomeUnknownException>(() =>
+            api.BulkImportAsync(owner, "3", "jellyfin", null, true, 100, displayedMappings: displayed));
     }
 
     [Theory]

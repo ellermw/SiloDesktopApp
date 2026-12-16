@@ -50,9 +50,7 @@ public sealed partial class AdminHistoryImportPage
             {
                 if (!Active()) return;
                 var row = editor.Value;
-                var external = row.Text("external_user_name");
-                if (external.Length == 0) external = row.Text("external_user_id");
-                description.Text = Safe(external) + "  →  " + Safe(DestinationAccount(row));
+                description.Text = Safe(SourceUserLabel(row)) + "  →  " + Safe(DestinationAccount(row));
                 dialog.PrimaryButtonText = saving ? H("credential.saving") : H("discover.saveMapping");
                 retry.Content = conflict ? H("conflict.reload") : T("common.retry");
                 retry.Visibility = canRetry ? Visibility.Visible : Visibility.Collapsed;
@@ -152,9 +150,9 @@ public sealed partial class AdminHistoryImportPage
             return dialog;
         }
 
-        await _host.CustomDialogAsync(Create, async _ =>
-        {
-            if (reloadPage && Current()) await LoadSourceDataAsync();
-        }, () => Current() && _mappings.Any(row => ReferenceEquals(row, displayed)));
+        await _host.CustomDialogAsync(Create, _ => Task.CompletedTask,
+            () => Current() && _mappings.Any(row => ReferenceEquals(row, displayed)));
+        // Release the dialog slot before the refreshed controls become usable.
+        if (reloadPage && Current()) await LoadSourceDataAsync();
     }
 }

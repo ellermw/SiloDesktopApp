@@ -630,6 +630,7 @@
     "src/SiloPlayer/Views/Admin/AdminDevicesPage.Detail.cs",
     "src/SiloPlayer/Views/Admin/AdminDevicesPage.Look.cs",
     "src/SiloPlayer/Views/Admin/AdminSettingSlider.cs",
-    "src/SiloPlayer/Views/Admin/AdminHistoryImportPage.Mappings.cs"
+    "src/SiloPlayer/Views/Admin/AdminHistoryImportPage.Mappings.cs",
+    "src/SiloPlayer/Views/Admin/AdminHistoryImportPage.Profile.cs"
   ]
 }

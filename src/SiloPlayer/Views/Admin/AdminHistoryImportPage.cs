@@ -153,26 +153,34 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
             _runsFailed = page == null;
             if (page != null) { _runs.Clear(); _runs.AddRange(page.Items); _nextRun = page.NextCursor; _runCursors.Clear(); }
             if (_source != source || Session.Owner is not { IsCurrent: true }) return;
-            RenderMappings(); RenderRuns();
+            if (!GuardedRuns) RenderMappings();
+            RenderRuns();
         }
         finally { if (revision == _sourceDataVersion) _loadingSourceData = false; }
     }
-    private async Task RefreshMappingsAsync(AdminResourceDocument source, MonitorAuthorityLease? pageOwner, long revision, bool polling = false)
+    private async Task RefreshMappingsAsync(AdminResourceDocument source, MonitorAuthorityLease? pageOwner, long revision)
     {
         var mappings = await Session.ReadAsync("mappings", owner => _api.LoadImportMappingsAsync(owner, source.Value.Text("id"), GuardedRuns));
         if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion || !ReferenceEquals(source, _source)) return;
         if (mappings != null && _mappingsReady && mappings.Count == _mappings.Count &&
             mappings.Zip(_mappings).All(pair => pair.First.ETag == pair.Second.ETag &&
                 pair.First.Value.GetRawText() == pair.Second.Value.GetRawText())) return;
+        var replacing = _mappingsReady;
         _mappingsReady = mappings != null;
         _mappingsFailed = mappings == null;
         _mappings = mappings ?? [];
-        // Full loads draw once with the account labels. Failed reads hide stale controls at once.
-        if (polling || _mappingsFailed) RenderMappings();
+        // Swap visible controls with their snapshot, without waiting for account or run reads.
+        if (GuardedRuns || replacing || _mappingsFailed) RenderMappings();
     }
 
-    private string DestinationAccount(JsonElement mapping) =>
-        mapping.Text("silo_username") is { Length: > 0 } name ? name : AccountName(mapping.Text("silo_user_id"));
+    private string DestinationAccount(JsonElement mapping)
+    {
+        var name = mapping.Text("silo_username");
+        if (!string.IsNullOrWhiteSpace(name)) return name;
+        var id = mapping.Text("silo_user_id");
+        // The account cache is not part of the reviewed mapping version.
+        return GuardedRuns ? H("userFallback", ("id", id)) : AccountName(id);
+    }
 
     /// <summary>Account names for the mapping and run rows. They are display only: a failed read leaves "User #id" and raises no error.</summary>
     private async Task LoadAccountNamesAsync(MonitorAuthorityLease? pageOwner, long revision)

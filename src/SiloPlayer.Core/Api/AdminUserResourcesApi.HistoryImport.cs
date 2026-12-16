@@ -134,15 +134,24 @@ public sealed partial class AdminUserResourcesApi
         var body = RunBody(sourceType, hours, lookbackSupported, maximum,
             displayedMapping == null ? null : [displayedMapping.ETag!]);
         var result = await SendAsync(owner, HttpMethod.Post, path + "/run", body, ct: ct).ConfigureAwait(false);
+        if (displayedMapping != null) RequireRunDestination(result.Body, displayedMapping);
         return Receipt(result, requireLocation: true);
+    }
+    private static void RequireRunDestination(JsonElement run, AdminResourceDocument mapping)
+    {
+        if (run.Text("mapping_id") != mapping.Value.Text("id") || run.Text("profile_id") != mapping.Value.Text("silo_profile_id"))
+            throw new AdminResourceOutcomeUnknownException();
     }
     public async Task<JsonElement> BulkImportAsync(MonitorAuthorityLease owner, string source, string sourceType, int? hours, bool lookbackSupported, int maximum,
         CancellationToken ct = default, IReadOnlyList<AdminResourceDocument>? displayedMappings = null)
     {
+        var reviewed = new Dictionary<string, AdminResourceDocument>(StringComparer.Ordinal);
         var tags = displayedMappings?.Select(mapping =>
         {
-            mapping.RequireOwner(owner, Import + "/mappings/" + NumericId(mapping.Value.Text("id")));
+            var id = NumericId(mapping.Value.Text("id"));
+            mapping.RequireOwner(owner, Import + "/mappings/" + id);
             if (mapping.Value.Text("source_id") != source) throw new ArgumentException("Mapping belongs to a different source.");
+            reviewed.Add(id, mapping);
             return mapping.ETag!;
         }).ToArray();
         var body = RunBody(sourceType, hours, lookbackSupported, maximum, tags);
@@ -151,8 +160,16 @@ public sealed partial class AdminUserResourcesApi
         if (result.Body.Member("outcomes")?.ValueKind != JsonValueKind.Array || outcomes.Count > 200 || outcomes.Select(x => x.Text("mapping_id")).Distinct().Count() != outcomes.Count ||
             outcomes.Any(x => string.IsNullOrEmpty(x.Text("mapping_id")) || x.Text("status") is not ("accepted" or "active" or "failed")) ||
             outcomes.Count(x => x.Text("status") == "accepted") != result.Body.Number("accepted", -1) || outcomes.Count(x => x.Text("status") == "active") != result.Body.Number("active", -1) || outcomes.Count(x => x.Text("status") == "failed") != result.Body.Number("failed", -1)) throw new AdminResourceOutcomeUnknownException();
+        if (displayedMappings != null && (outcomes.Count != reviewed.Count || outcomes.Any(x => !reviewed.ContainsKey(x.Text("mapping_id")))))
+            throw new AdminResourceOutcomeUnknownException();
         foreach (var outcome in outcomes.Where(x => x.Text("status") is "accepted" or "active"))
-            if (outcome.Member("run") is not { ValueKind: JsonValueKind.Object } run || outcome.Text("location") != RunPath(run.Text("id"))) throw new AdminResourceOutcomeUnknownException();
+        {
+            if (outcome.Member("run") is not { ValueKind: JsonValueKind.Object } run || outcome.Text("location") != ReceiptPath(run))
+                throw new AdminResourceOutcomeUnknownException();
+            // An already active run may predate the reviewed profile selection.
+            if (displayedMappings != null && outcome.Text("status") == "accepted")
+                RequireRunDestination(run, reviewed[outcome.Text("mapping_id")]);
+        }
         return result.Body;
     }
     public Task<AdminResourcePage> ListImportRunsAsync(MonitorAuthorityLease owner, string source, string? cursor = null, CancellationToken ct = default) =>
@@ -169,10 +186,13 @@ public sealed partial class AdminUserResourcesApi
         if (result.Body.Text("id") != id) throw new AdminResourceOutcomeUnknownException(); return Receipt(result, result.Status == 202);
     }
     private static string RunPath(string id) => Import + "/runs/" + Segment(id);
+    private static string ReceiptPath(JsonElement run)
+    {
+        try { return RunPath(run.Text("id")); } catch { throw new AdminResourceOutcomeUnknownException(); }
+    }
     private static AdminImportReceipt Receipt(AdminResourceResponse response, bool requireLocation)
     {
-        string path;
-        try { path = RunPath(response.Body.Text("id")); } catch { throw new AdminResourceOutcomeUnknownException(); }
+        var path = ReceiptPath(response.Body);
         if ((requireLocation || response.Location != null) && response.Location != path || response.Body.Member("terminal")?.ValueKind is not (JsonValueKind.True or JsonValueKind.False) || response.Body.Member("cancelable")?.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw new AdminResourceOutcomeUnknownException();
         return new(response.Body, path, response.RetryAfter);
     }

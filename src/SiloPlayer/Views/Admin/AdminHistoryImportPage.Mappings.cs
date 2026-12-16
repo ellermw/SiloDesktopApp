@@ -17,6 +17,12 @@ public sealed partial class AdminHistoryImportPage
     private static readonly (int Hours, string Key)[] LookbackChoices = [(24, "last24Hours"), (72, "last72Hours"), (168, "last7Days"), (720, "last30Days")];
     private string LookbackLabel(int? hours) => hours == null ? H("lookback.full") : H("lookback." + LookbackChoices.First(x => x.Hours == hours).Key);
 
+    private static string SourceUserLabel(JsonElement mapping)
+    {
+        var name = mapping.Text("external_user_name");
+        return string.IsNullOrWhiteSpace(name) ? mapping.Text("external_user_id") : name;
+    }
+
     private void RenderMappings()
     {
         ForgetButtons(_mappingPanel); _mappingPanel.Children.Clear();
@@ -66,7 +72,7 @@ public sealed partial class AdminHistoryImportPage
         foreach (var document in displayed.Take(visible))
         {
             var mapping = document.Value;
-            var id = mapping.Text("id"); var external = mapping.Text("external_user_name", mapping.Text("external_user_id"));
+            var id = mapping.Text("id"); var external = SourceUserLabel(mapping);
             var row = new Grid { ColumnSpacing = 12, Margin = new(0, 4, 0, 4) };
             row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             var from = Text(external, 14);
@@ -184,8 +190,7 @@ public sealed partial class AdminHistoryImportPage
         bool Current() => Session.IsCurrent(pageOwner) && ReferenceEquals(_source, source) && ReferenceEquals(_mappings, mappings);
         var editor = GuardedRuns ? displayed : await Session.ReadAsync("mapping", owner => LegacyMappingAsync(owner, displayed));
         if (editor == null || !Current()) return;
-        var mapping = displayed.Value;
-        var label = mapping.Text("external_user_name", mapping.Text("external_user_id"));
+        var label = SourceUserLabel(displayed.Value);
         if (!await _host.ConfirmAsync(H("mappings.removeDialog.title"), H("mappings.removeDialog.description", ("name", Safe(label))),
             H("mappings.removeDialog.confirm"), destructive: true, stillCurrent: Current) || !Current()) return;
         await WriteMappingAsync(owner => _api.DeleteImportMappingAsync(owner, editor));
@@ -205,10 +210,17 @@ public sealed partial class AdminHistoryImportPage
     private Task BulkAsync(AdminResourceDocument source, IReadOnlyList<AdminResourceDocument> displayed, int? hours) =>
         WriteMappingAsync(async lease =>
         {
+            if (_bulk.ValueKind == JsonValueKind.Object)
+            {
+                _bulk = default;
+                RenderMappings();
+            }
             var result = await _api.BulkImportAsync(lease, source.Value.Text("id"), source.Value.Text("source_type"),
                 hours, _capabilities.Flag("played_lookback"), _capabilities.Number("max_lookback_hours"),
                 displayedMappings: GuardedRuns ? displayed : null);
-            if (ReferenceEquals(source, _source)) _bulk = result;
+            if (!ReferenceEquals(source, _source)) return;
+            _bulk = result;
+            RenderMappings();
         });
 
     private async Task WriteMappingAsync(Func<MonitorAuthorityLease, Task> write)
@@ -329,7 +341,7 @@ public sealed partial class AdminHistoryImportPage
             if (changed && Session.Owner is { IsCurrent: true } && revision == _sourceDataVersion) RenderRuns();
             if (GuardedRuns && !Session.Busy && Session.IsCurrent(pageOwner) && revision == _sourceDataVersion &&
                 _source is { } source && source.Value.Flag("has_admin_token") && !source.Value.Flag("needs_reconfiguration"))
-                await RefreshMappingsAsync(source, pageOwner, revision, polling: true);
+                await RefreshMappingsAsync(source, pageOwner, revision);
         }
         finally { _polling = false; }
     }
