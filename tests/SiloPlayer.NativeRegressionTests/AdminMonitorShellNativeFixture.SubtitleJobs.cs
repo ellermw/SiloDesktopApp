@@ -247,6 +247,30 @@ internal static partial class AdminMonitorShellNativeFixture
             await Until(() => Shows("No results found") && indicator.CurrentView.SubtitleJobCount == 0);
             Check(wire.CancelPosts == 2 && Shows("No results found") && indicator.CurrentView.SubtitleJobCount == 0,
                 "an acknowledged request reloads the real queue and updates the shared count");
+
+            wire.Cancelled = false;
+            foreach (var compact in new[] { false, true })
+            {
+                wire.CancelStatus = compact ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden;
+                await store.RefreshSubtitleJobsAsync();
+                await Until(() => Shows("Synthetic Series · S02E03") && indicator.CurrentView.SubtitleJobCount == 12);
+                var previous = Descendants(notifications).OfType<TextBlock>().ToArray();
+                bool NewError() => Descendants(notifications).OfType<TextBlock>().Any(label =>
+                    label.Text == "Couldn’t cancel the subtitle job." && !previous.Contains(label));
+                if (compact)
+                {
+                    flyout.ShowAt(trigger);
+                    await Until(() => flyout.IsOpen && Find<Button>(popover, cancelId) is { IsLoaded: true, IsEnabled: true });
+                    Invoke(Find<Button>(popover, cancelId)!);
+                }
+                else await Click(cancelId);
+                await Until(() => NewError() && !store.Current.SubtitleJobs.Available && !Shows("Synthetic Series · S02E03") &&
+                    indicator.CurrentView.SubtitleJobCount == 0);
+                Check(NewError() && store.Current.SubtitleJobs.FirstPage == null && OnPage<Button>(cancelId) == null &&
+                    indicator.CurrentView.SubtitleJobCount == 0, (compact ? "Server Activity" : "Insights") +
+                    " reports a denied cancellation even after access to the job is revoked");
+                if (compact) { flyout.Hide(); await Until(() => !flyout.IsOpen); }
+            }
             await Click("AdminInsightsTab_playback");
             Check(shell.CurrentRequest.Get("view") == null && Toggle() == null, "leaving Activity clears the subtitle view and unmounts the section");
         }

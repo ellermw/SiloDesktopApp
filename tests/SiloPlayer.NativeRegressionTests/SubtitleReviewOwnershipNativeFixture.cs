@@ -177,7 +177,7 @@ internal static partial class SubtitleIdentityNativeFixture
         if (scenario.EndsWith("-completion", StringComparison.Ordinal))
         {
             wire.DownloadedInventory = new() { Subtitles = [new() { Id = 91, Language = "fr", Format = "srt" }] };
-            await ((Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 91L, owner)!).WaitAsync(TimeSpan.FromSeconds(4));
+            await ((Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 91L, owner, null, null, 77L)!).WaitAsync(TimeSpan.FromSeconds(4));
             Require(manager.CurrentSession!.SubtitleUrls.Any(track => track.Id == 91),
                 "Retiring automatic activation incorrectly suppressed the accepted job's background inventory refresh.");
         }

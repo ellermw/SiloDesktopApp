@@ -78,11 +78,12 @@ internal static class AdminSubtitleJobRow
             cancel.IsEnabled = !snapshot.PendingCancellations.Contains(job.Id);
             cancel.Click += async (_, _) =>
             {
+                // A denial revokes the subtitle grant, not the administrator's ownership of the error.
+                var epoch = store.Current.Epoch;
+                bool SameAuthority() => store.Current is { IsActingAdmin: true } current && current.Epoch == epoch;
                 var result = await store.CancelSubtitleJobAsync(snapshot.Grant, job);
-                if (result == AdminSubtitleCancelResult.Failed &&
-                    store.Current.SubtitleJobs is { Available: true } current && current.Grant == snapshot.Grant)
-                    App.Services.GetService<ToastService>()?.Error(P.Text("cancelError"), isCurrent: () =>
-                        store.Current.SubtitleJobs is { Available: true } shown && shown.Grant == snapshot.Grant);
+                if (result == AdminSubtitleCancelResult.Failed && SameAuthority())
+                    App.Services.GetService<ToastService>()?.Error(P.Text("cancelError"), isCurrent: SameAuthority);
             };
             action = cancel;
         }

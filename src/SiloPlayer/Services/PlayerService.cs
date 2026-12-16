@@ -230,6 +230,8 @@ public partial class PlayerService : IDisposable
     // Refresh callbacks check membership while holding the inventory gate, so they must not take the live lock.
     private readonly ConcurrentDictionary<long, AcceptedSubtitleAiJob> _acceptedSubtitleAiJobs = new();
     private AcceptedSubtitleAiJob? _latestSubtitleAiJob;
+    private long _subtitleAiInventoryRead;
+    private long _publishedSubtitleAiInventoryRead;
     private Func<bool>? _liveSubtitleActivation;
 
     // Stored mpv event handlers for proper unsubscription
@@ -10035,6 +10037,7 @@ public partial class PlayerService : IDisposable
             lock (_subtitleReadyRefreshLock) _storedSubtitleListRefreshes.Add(superseded);
         try
         {
+            var read = Interlocked.Increment(ref _subtitleAiInventoryRead);
             var response = await authority.PlaybackApi.GetSubtitlesAsync(mediaFileId).ConfigureAwait(false);
             if (!Current()) return;
 
@@ -10051,6 +10054,24 @@ public partial class PlayerService : IDisposable
                 if (currentOwner != null) session = manager.CurrentSession!;
                 if (!ReferenceEquals(session, manager.CurrentSession)) return;
 
+                // Completion order need not match job acceptance order. A later read
+                // that already committed owns the inventory, but this job may still
+                // own activation or need to retire its live cues.
+                if (read < _publishedSubtitleAiInventoryRead)
+                {
+                    downloaded = session.SubtitleUrls.Where(track =>
+                        string.Equals(track.Source, "downloaded", StringComparison.OrdinalIgnoreCase)).ToList();
+                    uncertainPick = downloaded.Any(track => track.Id == preferredSubtitleId && track.Unplayable);
+                }
+                else
+                {
+                    PublishInventory();
+                    _publishedSubtitleAiInventoryRead = read;
+                }
+            }
+
+            void PublishInventory()
+            {
                 var previousInventory = session.SubtitleUrls;
                 var previousDownloads = previousInventory
                     .Where(track => string.Equals(track.Source, "downloaded", StringComparison.OrdinalIgnoreCase)).ToArray();
