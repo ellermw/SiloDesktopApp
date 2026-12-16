@@ -134,6 +134,26 @@ public sealed class AdminHistoryImportContractTests
             api.BulkImportAsync(owner, "3", "jellyfin", null, true, 100, displayedMappings: displayed));
     }
 
+    [Fact]
+    public async Task GuardedBulkRejectsOneAcceptedRunForTwoReviewedDestinations()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var owner = authority.Capture();
+        var api = new AdminUserResourcesApi(kit.Client);
+        kit.Http.Respond = (_, _) => Task.FromResult(MappingPage(Destination("9", "\"first\""),
+            new { id = "10", source_id = "3", external_user_id = "member-10", silo_user_id = "7", silo_profile_id = "p8", etag = "\"second\"" }));
+        var displayed = await api.LoadImportMappingsAsync(owner, "3", true);
+        kit.Http.Respond = (_, _) => Task.FromResult(Reply("""
+            {"accepted":2,"active":0,"failed":0,"outcomes":[
+              {"mapping_id":"9","status":"accepted","location":"/api/v2/admin/history-imports/runs/r1","run":{"id":"r1","mapping_id":"9","profile_id":"p7"}},
+              {"mapping_id":"10","status":"accepted","location":"/api/v2/admin/history-imports/runs/r1","run":{"id":"r1","mapping_id":"10","profile_id":"p8"}}
+            ]}
+            """));
+        await Assert.ThrowsAsync<AdminResourceOutcomeUnknownException>(() =>
+            api.BulkImportAsync(owner, "3", "jellyfin", null, true, 100, displayedMappings: displayed));
+    }
+
     [Theory]
     [InlineData("9")]
     [InlineData("9", "11")]

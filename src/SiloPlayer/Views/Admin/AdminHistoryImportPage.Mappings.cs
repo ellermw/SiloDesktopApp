@@ -19,8 +19,8 @@ public sealed partial class AdminHistoryImportPage
 
     private static string SourceUserLabel(JsonElement mapping)
     {
-        var name = mapping.Text("external_user_name");
-        return string.IsNullOrWhiteSpace(name) ? mapping.Text("external_user_id") : name;
+        var name = Safe(mapping.Text("external_user_name"));
+        return name.Length == 0 ? Safe(mapping.Text("external_user_id")) : name;
     }
 
     private void RenderMappings()
@@ -191,7 +191,7 @@ public sealed partial class AdminHistoryImportPage
         var editor = GuardedRuns ? displayed : await Session.ReadAsync("mapping", owner => LegacyMappingAsync(owner, displayed));
         if (editor == null || !Current()) return;
         var label = SourceUserLabel(displayed.Value);
-        if (!await _host.ConfirmAsync(H("mappings.removeDialog.title"), H("mappings.removeDialog.description", ("name", Safe(label))),
+        if (!await _host.ConfirmAsync(H("mappings.removeDialog.title"), H("mappings.removeDialog.description", ("name", label)),
             H("mappings.removeDialog.confirm"), destructive: true, stillCurrent: Current) || !Current()) return;
         await WriteMappingAsync(owner => _api.DeleteImportMappingAsync(owner, editor));
     }

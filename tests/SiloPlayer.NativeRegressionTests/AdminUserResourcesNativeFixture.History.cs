@@ -203,6 +203,28 @@ internal static partial class AdminUserResourcesNativeFixture
                 "all 51 destinations are present before a guarded bulk run");
         });
 
+        await ScenarioAsync(c, "history import: invisible source names fall back to external IDs", async () =>
+        {
+            s.Reset();
+            s.GuardedRuns = s.GuardedProfileEdits = true;
+            s.Mappings[0]!["external_user_id"] = "joiner-user";
+            s.Mappings[0]!["external_user_name"] = "\u200D";
+            s.Mappings.Add(AdminUserResourcesFakeServer.Obj("""{"id":"10","source_id":"3","external_user_id":"direction-user","external_user_name":"\u202E\u202C","silo_user_id":"8","silo_profile_id":"p1"}"""));
+            await c.OpenAsync(SourceRoute(), "History Import");
+            await Until(() => All(c.Frame).OfType<AdminHistoryImportPage>().Any() && Has(c.History, "ImportEditMapping_10") &&
+                Has(c.History, "ImportExpand_run0"), "both source mappings loaded");
+            Check(HasText(c.History, "joiner-user") && AutomationProperties.GetName(Find<Button>(c.History, "ImportRemove_9")).Contains("joiner-user"),
+                "a joiner-only name uses the external ID in the row and remove action");
+            Check(HasText(c.History, "direction-user") && AutomationProperties.GetName(Find<Button>(c.History, "ImportEditMapping_10")).Contains("direction-user"),
+                "direction controls alone use the external ID in the row and edit action");
+            await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportRemove_9"), "remove confirmation opened");
+            Check(HasText(Dialog(c.Frame)!, "joiner-user"), "the removal confirmation identifies the source user");
+            Dialog(c.Frame)!.Hide(); await GoneAsync(c, "removal cancelled");
+            await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportEditMapping_10"), "profile editor opened");
+            await Until(() => HasText(Dialog(c.Frame)!, "direction-user"), "the editor identifies the source user");
+            Dialog(c.Frame)!.Hide(); await GoneAsync(c, "editor closed");
+        });
+
         await ScenarioAsync(c, "history import: guarded profile edit, rename conflict, review and bulk start", async () =>
         {
             s.Reset();

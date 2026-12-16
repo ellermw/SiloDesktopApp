@@ -50,7 +50,7 @@ public sealed partial class AdminHistoryImportPage
             {
                 if (!Active()) return;
                 var row = editor.Value;
-                description.Text = Safe(SourceUserLabel(row)) + "  →  " + Safe(DestinationAccount(row));
+                description.Text = SourceUserLabel(row) + "  →  " + Safe(DestinationAccount(row));
                 dialog.PrimaryButtonText = saving ? H("credential.saving") : H("discover.saveMapping");
                 retry.Content = conflict ? H("conflict.reload") : T("common.retry");
                 retry.Visibility = canRetry ? Visibility.Visible : Visibility.Collapsed;
