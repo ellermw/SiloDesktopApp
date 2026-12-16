@@ -128,7 +128,10 @@ public sealed class AdminNavigationTests
         Assert.True(confirmation >= 0 && approved > confirmation && navigate > approved && error > navigate,
             "Cancel must return before Frame navigation and ErrorState; Discard must bypass the Frame guard's queued dirty health.");
         Assert.Contains("NavView.SelectedItem = HomeNavItem;", home);
-        Assert.Contains("finally { _adminNavigationApproved = false; _adminNavigationPending = false; }", home);
+        Assert.Contains("finally { CompleteAdminNavigation(); }", home);
+
+        var monitor = File.ReadAllText(Path.Combine(sourceRoot, "MainWindow.AdminMonitor.cs"));
+        Assert.Matches(@"private void CompleteAdminNavigation\(\)\s*\{\s*_adminNavigationApproved = false;\s*_adminNavigationPending = false;", monitor);
     }
 
     [Fact]

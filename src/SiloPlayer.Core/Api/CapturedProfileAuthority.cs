@@ -69,8 +69,10 @@ public partial class SiloApiClient
             if (!ReferenceEquals(authority.Client, this) || !authority.IsCurrent)
                 throw new OperationCanceledException("The profile session changed.", ct);
             var origin = new Uri(authority.Owner.BaseUrl.TrimEnd('/') + "/");
-            var target = new Uri(origin, path);
-            if (target.Scheme != origin.Scheme || target.Host != origin.Host || target.Port != origin.Port)
+            // API paths start at the configured deployment, not the host root.
+            var target = path.StartsWith('/') && !path.StartsWith("//", StringComparison.Ordinal) && !path.Contains('\\')
+                ? new Uri(BuildUrl(path)) : new Uri(origin, path);
+            if (target.Scheme != origin.Scheme || target.Host != origin.Host || target.Port != origin.Port || !origin.IsBaseOf(target))
                 throw new ArgumentException("Profile requests must use the connected server.", nameof(path));
             var request = new HttpRequestMessage(method, target);
             request.Options.Set(AuthenticationGenerationOption, authority.Owner.AuthenticationGeneration);
@@ -85,11 +87,24 @@ public partial class SiloApiClient
         }
     }
 
-    public async Task<T> SendCapturedProfileAsync<T>(CapturedProfileAuthority authority, HttpMethod method, string path, object? body, CancellationToken ct = default)
+    public async Task<T> SendCapturedProfileAsync<T>(CapturedProfileAuthority authority, HttpMethod method, string path, object? body,
+        CancellationToken ct = default, bool allowNoContent = false)
     {
         using var request = CreateDetachedRequest(authority, method, path, body, ct);
-        var result = await SendAsync<T>(request, ct, allowTokenRefresh: false).ConfigureAwait(false);
+        var result = await SendAsync<T>(request, ct, allowTokenRefresh: false, allowNoContent: allowNoContent).ConfigureAwait(false);
         EnsureCapturedCurrent(authority, ct);
+        return result;
+    }
+
+    internal async Task<T> SendProfileManagementWithoutRefreshAsync<T>(ApiRequestContext owner, string path, object body,
+        CancellationToken ct, bool allowNoContent)
+    {
+        using var request = CreateContextBoundRequest(owner, HttpMethod.Post, path, body);
+        // The caller can request a PIN for this operation without changing the active profile.
+        request.Options.Set(DetachedProfileOption, true);
+        var result = await SendAsync<T>(request, ct, allowTokenRefresh: false, allowNoContent: allowNoContent).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (!IsCurrentContext(owner)) throw new OperationCanceledException("The profile session changed.", ct);
         return result;
     }
 

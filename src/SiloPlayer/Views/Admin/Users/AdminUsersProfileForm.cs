@@ -131,7 +131,14 @@ internal sealed class AdminUsersProfileForm : IDisposable
             pinField.Children.Add(_pinToggle);
         }
         pinField.Children.Add(_pinProblem);
-        fields.Children.Add(nameField); fields.Children.Add(pinField);
+        fields.Children.Add(nameField);
+        if ((_saved?.Text("sync_id") ?? "").Length == 0) fields.Children.Add(pinField);
+        else
+        {
+            _draft = _draft with { Pin = "", ClearPin = false };
+            _pin.Password = "";
+            fields.Children.Add(Text(S("web.profiles.editor.sharedPinDescription", "The account holder manages this shared profile's PIN."), 12, true));
+        }
         Grid.SetColumn(fields, 1); top.Children.Add(fields);
         // Narrow: the preview card sits above the fields.
         var stacked = false;

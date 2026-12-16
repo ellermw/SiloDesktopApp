@@ -69,12 +69,13 @@ public sealed partial class LoginPage : Page
         _appearanceCancellation?.Cancel();
         _appearanceCancellation?.Dispose();
         _appearanceCancellation = new CancellationTokenSource();
-        _ = RefreshSharedAppearanceAsync(_appearanceCancellation.Token);
+        var visit = _appearanceCancellation.Token;
+        _ = RefreshSharedAppearanceAsync(visit);
 
-        // Load auth providers and signup status
+        // Discovery can finish after the user has opened a sign-in link.
         await ViewModel.LoadAuthInfoCommand.ExecuteAsync(null);
-        if (ViewModel.ShouldAutoRedirect)
-            await StartOAuthAsync(ViewModel.OAuthProviders[0]);
+        if (IsCurrentVisit(visit) && ViewModel.ShouldAutoRedirect)
+            await StartOAuthAsync(ViewModel.OAuthProviders[0], visit);
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
@@ -107,6 +108,9 @@ public sealed partial class LoginPage : Page
 
     private void ForgotPassword_Click(object sender, RoutedEventArgs e)
         => App.Services.GetRequiredService<NavigationService>().Navigate<PasswordRecoveryPage>();
+
+    private void OpenSignInLink_Click(object sender, RoutedEventArgs e)
+        => App.Services.GetRequiredService<NavigationService>().Navigate<PasswordRecoveryPage>(new PasswordRecoveryPage.SignInLinkEntry());
 
     private void BackButton_Click(object sender, RoutedEventArgs e)
     {
@@ -165,8 +169,8 @@ public sealed partial class LoginPage : Page
         if (sender is not Button btn || btn.Tag is not AuthProvider provider || provider.InstallationId <= 0)
             return;
 
-        if (!ViewModel.CanStartAuthentication) return;
-        await StartOAuthAsync(provider);
+        if (!ViewModel.CanStartAuthentication || _appearanceCancellation is not { } visit) return;
+        await StartOAuthAsync(provider, visit.Token);
     }
 
     private async void NetworkProviderButton_Click(object sender, RoutedEventArgs e)
@@ -175,18 +179,22 @@ public sealed partial class LoginPage : Page
             await ViewModel.BeginNetworkSignInAsync(provider, _appearanceCancellation?.Token ?? CancellationToken.None);
     }
 
-    private async Task StartOAuthAsync(AuthProvider provider)
+    private bool IsCurrentVisit(CancellationToken visit) => !visit.IsCancellationRequested &&
+        _appearanceCancellation?.Token == visit && ReferenceEquals(Frame?.Content, this);
+
+    private async Task StartOAuthAsync(AuthProvider provider, CancellationToken visit)
     {
         try
         {
-            var authorizeUri = await ViewModel.BeginOAuthAsync(provider, _appearanceCancellation?.Token ?? CancellationToken.None);
+            var authorizeUri = await ViewModel.BeginOAuthAsync(provider, visit);
+            if (!IsCurrentVisit(visit)) return;
             if (!await Windows.System.Launcher.LaunchUriAsync(authorizeUri))
                 throw new InvalidOperationException("The sign-in browser could not be opened.");
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (_appearanceCancellation?.IsCancellationRequested != false) return;
+            if (!IsCurrentVisit(visit)) return;
             ViewModel.CancelOAuth();
             ViewModel.ErrorMessage = $"Couldn't start OAuth sign-in: {ex.Message}";
         }

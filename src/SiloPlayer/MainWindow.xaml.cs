@@ -573,9 +573,28 @@ public sealed partial class MainWindow : Window
     {
         if (_receiverShutdownStarted) return;
         _receiverShutdownStarted = true;
+        object? localFrameEnabled = null;
+        // Activation and history navigation can bypass disabled controls.
+        static void BlockRecoveryNavigation(object sender, Microsoft.UI.Xaml.Navigation.NavigatingCancelEventArgs e)
+        {
+            if (e.SourcePageType == typeof(PasswordRecoveryPage)) e.Cancel = true;
+        }
+        ContentFrame.Navigating += BlockRecoveryNavigation;
         try
         {
             if (ContentFrame.Content is SiloPlayer.Views.Admin.AdminShellPage admin && !await admin.CanLeaveAsync()) return;
+            if (ContentFrame.Content is PasswordRecoveryPage recovery && !await recovery.CanLeaveAsync())
+            {
+                if (_manualUpdateRequested)
+                {
+                    _manualUpdateRequested = false;
+                    (App.Services.GetService<IAppUpdateInstaller>() as IStagedAppUpdateInstaller)?.CancelPreparedHandoff();
+                }
+                return;
+            }
+            // Now Listening can disable the parent until playback stops during handoff.
+            localFrameEnabled = ContentFrame.ReadLocalValue(Control.IsEnabledProperty);
+            ContentFrame.IsEnabled = false;
             if (!await PrepareAppUpdateExitAsync()) return;
             await DrainPlaybackForCloseAsync();
             try { await App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().ShutdownAsync(); }
@@ -590,7 +609,16 @@ public sealed partial class MainWindow : Window
         finally
         {
             // A cancelled or failed leave/update guard must allow another close attempt.
-            if (!_receiverShutdownComplete) _receiverShutdownStarted = false;
+            if (!_receiverShutdownComplete)
+            {
+                ContentFrame.Navigating -= BlockRecoveryNavigation;
+                if (localFrameEnabled == DependencyProperty.UnsetValue)
+                    ContentFrame.ClearValue(Control.IsEnabledProperty);
+                else if (localFrameEnabled is bool enabled)
+                    ContentFrame.IsEnabled = enabled;
+                _receiverShutdownStarted = false;
+                if (_navigationHostLoaded) TryConsumePendingActivation();
+            }
         }
     }
 
@@ -1410,8 +1438,8 @@ public sealed partial class MainWindow : Window
     }
 
     private bool TryConsumePendingActivation() => _pendingActivations.DrainReady(
-        argument => !string.IsNullOrWhiteSpace(_apiClient.BaseUrl)
-            || !(IsResetActivationRoute(argument) || InviteDeepLink.IsServerLinkRoute(argument)),
+        argument => !_receiverShutdownStarted && !_adminNavigationPending && (!string.IsNullOrWhiteSpace(_apiClient.BaseUrl)
+            || !(IsResetActivationRoute(argument) || InviteDeepLink.IsServerLinkRoute(argument))),
         HandleActivation);
 
     private bool HandleActivation(string argument)
@@ -3510,7 +3538,7 @@ public sealed partial class MainWindow : Window
             }
             NavView.SelectedItem = HomeNavItem;
         }
-        finally { _adminNavigationApproved = false; _adminNavigationPending = false; }
+        finally { CompleteAdminNavigation(); }
     }
 
     public bool TryEnterAuthenticatedPage(Type pageType, object? parameter, out Exception? failure)

@@ -119,7 +119,8 @@ public sealed partial class AdminUsersPage
     private Task CopySensitiveAsync(string value)
     {
         if (!_workspace.IsCurrent(_generation)) return Task.CompletedTask;
-        var package = new DataPackage(); package.SetText(value); Clipboard.SetContent(package);
+        var package = new DataPackage(); package.SetText(value);
+        Clipboard.SetContentWithOptions(package, new ClipboardContentOptions { IsAllowedInHistory = false, IsRoamable = false });
         return Task.CompletedTask;
     }
 }

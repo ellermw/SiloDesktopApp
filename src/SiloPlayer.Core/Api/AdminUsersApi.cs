@@ -26,7 +26,9 @@ public enum AdminUsersOperation
     CreateUser, UpdateAccount, UpdatePolicy, DeleteAccount, ViewAs, Transfer, ResetLink, ResetEmail,
     CreateProfile, UpdateProfile, DeleteProfile, LinkIdentity, UnlinkIdentity, RevokeSession, RevokeSessions,
     Quota, SetSetting, ResetSetting, SaveSections, ResetSections, CreateInvitation, ResendInvitation,
-    RevokeInvitation, CreateCode, UpdateCode, TopUpCode, DeleteCode, SetGroupManagement
+    RevokeInvitation, CreateCode, UpdateCode, TopUpCode, DeleteCode, SetGroupManagement,
+    CreateSignInLink, RemoveAppDevice, RemovePersonKey, DenyAppDevice, WithdrawDeviceApproval,
+    ClearProfileSetOverride, ClearHiddenProfile, DismissSettledProfileEdit
 }
 public sealed record AdminUsersWrite(AdminUsersOperation Operation, JsonObject? Body = null, string? ResourceId = null,
     AdminUserSettingIdentity? Identity = null, string? SettingKey = null, IReadOnlyList<AdminUsersReadback>? Readbacks = null);
@@ -224,6 +226,59 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
             case AdminUsersOperation.ResetEmail:
                 Require(manage && target.Flag("password_login")); Feature(operation == AdminUsersOperation.ResetLink ? "password_reset_link" : "password_reset_email");
                 path += "/password-reset"; body = new JsonObject { ["delivery"] = operation == AdminUsersOperation.ResetLink ? "link" : "email" }; break;
+            case AdminUsersOperation.CreateSignInLink:
+                Require(manage && target.Flag("enabled") && target.Flag("local_password_allowed"));
+                Feature("sign_in_links");
+                var sendEmail = body.Flag("send_email");
+                if (sendEmail) { Feature("sign_in_link_email"); Require(target.Text("email").Length > 0); }
+                path += "/sign-in-links"; body = new JsonObject { ["send_email"] = sendEmail }; break;
+            case AdminUsersOperation.RemoveAppDevice:
+            case AdminUsersOperation.RemovePersonKey:
+            case AdminUsersOperation.DenyAppDevice:
+            case AdminUsersOperation.WithdrawDeviceApproval:
+                Require(manage); Feature("app_keys");
+                var keyList = root + (operation == AdminUsersOperation.WithdrawDeviceApproval ? "/device-preapprovals" : "/keys");
+                Require(write.Readbacks?.Any(entry => entry.Path == keyList) == true);
+                method = HttpMethod.Delete;
+                if (operation == AdminUsersOperation.RemovePersonKey) path += "/keys/person";
+                else
+                {
+                    Require(Guid.TryParseExact(write.ResourceId, "D", out _));
+                    var keyId = Segment(write.ResourceId!);
+                    if (operation == AdminUsersOperation.WithdrawDeviceApproval) path += "/device-preapprovals/" + keyId;
+                    else if (operation == AdminUsersOperation.RemoveAppDevice) path += "/keys/devices/" + keyId;
+                    else { method = HttpMethod.Post; path += "/keys/pending/" + keyId + "/deny"; body = new JsonObject(); }
+                }
+                break;
+            case AdminUsersOperation.ClearProfileSetOverride:
+            case AdminUsersOperation.ClearHiddenProfile:
+            case AdminUsersOperation.DismissSettledProfileEdit:
+                Require(AdminUsersRules.CanManageProfiles(target, lease.AccountId, owner)); Feature("profile_set_edits");
+                var edits = write.Readbacks?.SingleOrDefault(entry => entry.Path == root + "/profile-set/edits");
+                Require(edits != null);
+                method = HttpMethod.Delete;
+                if (operation == AdminUsersOperation.ClearHiddenProfile)
+                {
+                    Require(Guid.TryParseExact(write.ResourceId, "D", out _));
+                    path += "/profile-set/hidden/" + Segment(write.ResourceId!);
+                }
+                else
+                {
+                    var field = Segment(write.SettingKey!);
+                    var profilePath = "/profiles/" + Segment(write.ResourceId!);
+                    if (operation == AdminUsersOperation.DismissSettledProfileEdit) path += profilePath + "/settled-edits/" + field;
+                    else
+                    {
+                        var record = (edits!.Body["edits"] as JsonArray ?? []).OfType<JsonObject>().SingleOrDefault(entry =>
+                            entry.Text("kind") == "override" && entry.Text("profile_id") == write.ResourceId && entry.Text("field") == write.SettingKey);
+                        Require(record != null && field != "pin");
+                        tag = AdminValidators.RequireStrong(record.Text("etag"));
+                        method = HttpMethod.Patch;
+                        path += profilePath + "/overrides/" + field;
+                        body = new JsonObject { ["state"] = "cleared" };
+                    }
+                }
+                break;
             case AdminUsersOperation.CreateProfile:
             case AdminUsersOperation.UpdateProfile:
             case AdminUsersOperation.DeleteProfile:
@@ -234,7 +289,11 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
                     Require(write.Readbacks?.Any(readback => readback.Path == path && readback.Body.Text("id") == write.ResourceId) == true);
                     var profile = write.Readbacks!.First(readback => readback.Path == path).Body;
                     if (operation == AdminUsersOperation.DeleteProfile) { Require(!profile.Flag("is_primary")); method = HttpMethod.Delete; }
-                    else { method = HttpMethod.Patch; Validate("ProfileUpdate"); AdminUsersRules.ValidateProfile(body!, profile.Flag("is_primary")); }
+                    else
+                    {
+                        if (profile.Text("sync_id").Length > 0) Require(body?.ContainsKey("pin") != true);
+                        method = HttpMethod.Patch; Validate("ProfileUpdate"); AdminUsersRules.ValidateProfile(body!, profile.Flag("is_primary"));
+                    }
                 }
                 else { Validate("ProfileCreate"); AdminUsersRules.ValidateProfile(body!, false); }
                 break;
@@ -369,6 +428,9 @@ public sealed partial class AdminUsersApi(SiloApiClient client)
         {
             if (operation == AdminUsersOperation.ViewAs && (result.Body?["user"] is not JsonObject user || user.Text("id") != target.Text("id") || result.Body.Text("access_token").Length == 0))
                 throw new InvalidDataException("The temporary sign-in result did not identify the reviewed account. Read back/review; nothing was replayed.");
+            if (operation == AdminUsersOperation.CreateSignInLink &&
+                !SiloPlayer.Core.Models.Auth.AdminSignInLink.IsValid(result.Body.Text("url")))
+                throw new InvalidDataException("The server returned an invalid sign-in link.");
             return result;
         }
         catch

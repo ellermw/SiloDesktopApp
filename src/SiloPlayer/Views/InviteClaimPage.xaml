@@ -70,6 +70,22 @@
                            Foreground="{StaticResource PrimaryTextBrush}"
                            Visibility="{x:Bind ViewModel.StatusMessage, Mode=OneWay, Converter={StaticResource NullToVis}}" />
 
+                <StackPanel x:Name="InviteJoinChoices" Spacing="8" Visibility="Collapsed">
+                    <Button x:Name="JoinWithAppButton" Content="Join with the Silo app" loc:Localized.Content="web.auth.invite.joinWithApp"
+                            AutomationProperties.AutomationId="InviteJoinWithApp" Click="JoinWithApp_Click" />
+                    <Button x:Name="JoinWithPasswordButton" Content="Use a password" loc:Localized.Content="web.auth.invite.usePassword"
+                            Click="JoinWithPassword_Click" />
+                </StackPanel>
+                <StackPanel x:Name="InviteAppFields" Spacing="8" Visibility="Collapsed">
+                    <TextBox x:Name="InviteAppUsername" Header="Username" loc:Localized.Header="web.auth.username" />
+                    <TextBox x:Name="InviteAppEmail" Header="Email (optional)" loc:Localized.Header="web.auth.invite.emailOptional" />
+                    <Button x:Name="CreateInviteAppCodeButton" Content="Create app code" AutomationProperties.AutomationId="CreateInviteAppCode"
+                            loc:Localized.Content="web.settings.openInSilo.action" Click="CreateInviteAppCode_Click" />
+                </StackPanel>
+                <TextBlock x:Name="InviteJoinUnavailable" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                <Button x:Name="RetryInviteLookup" Content="Reload invitation" loc:Localized.Content="web.auth.invite.reload"
+                        Visibility="Collapsed" Click="Retry_Click" />
+
                 <StackPanel x:Name="ClaimFormFields" Spacing="16">
                     <StackPanel Spacing="6">
                         <TextBlock Text="Email" loc:Localized.Text="web.auth.email" FontSize="14" FontWeight="Medium" />
