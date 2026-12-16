@@ -80,6 +80,8 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.InteractiveEndAsync();
             await fixture.ProgressFirstWhilePausedAsync();
             await fixture.CanceledPlayDuringRecoveryAsync();
+            await fixture.CanceledPlayDuringRecoveryAsync(pauseDuringStart: true);
+            await fixture.CanceledPlayDuringNativeLoadAsync();
             await fixture.MediaFirstAsync("direct-origin-404", hls: false, proxyNode: false, MediaServer.Refusal.NotFound);
             await fixture.MediaFirstAsync("direct-proxy-410-then-control-404", hls: false, proxyNode: true, MediaServer.Refusal.Gone);
             await fixture.MediaFirstAsync("hls-origin-404", hls: true, proxyNode: false, MediaServer.Refusal.NotFound);
@@ -148,9 +150,18 @@ internal static class ExpiredSessionResumeNativeFixture
             await EndAsync(run);
         }
 
-        internal async Task CanceledPlayDuringRecoveryAsync()
+        private async Task CancelPlayAsync(Case run)
+        {
+            var canceled = new CancellationToken(canceled: true);
+            try { await service.PlayAsync("another-episode", cancellationToken: canceled); }
+            catch (OperationCanceledException ex) when (ex.CancellationToken == canceled) { }
+            Check(ReferenceEquals(service.Manager, run.Manager), "The canceled play replaced the active manager.");
+        }
+
+        internal async Task CanceledPlayDuringRecoveryAsync(bool pauseDuringStart = false)
         {
             var run = await BeginAsync("canceled-play-during-recovery", hls: false, proxyNode: false, cut: false);
+            await Until(() => !run.Mpv.IsPaused && !service.IsPaused, 3, "Recovery must start while playing.");
             var position = run.Mpv.Position;
             var hold = wire.HoldNextStart();
             var recovery = (Task)Call(service, "RecoverInterruptedStreamAsync", position, "progress-reporting-failed", null)!;
@@ -158,18 +169,58 @@ internal static class ExpiredSessionResumeNativeFixture
             {
                 await wire.StartHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 Check(service.IsLoading, "Recovery was not loading while the replacement start was held.");
-                var canceled = new CancellationToken(canceled: true);
-                try { await service.PlayAsync("another-episode", cancellationToken: canceled); }
-                catch (OperationCanceledException ex) when (ex.CancellationToken == canceled) { }
-                Check(ReferenceEquals(service.Manager, run.Manager), "The canceled play replaced the active manager.");
+                if (pauseDuringStart) service.SetPaused(true);
+                await CancelPlayAsync(run);
             }
             finally { hold.TrySetResult(); }
 
             await recovery.WaitAsync(TimeSpan.FromSeconds(10));
             await Until(() => Replaced(run), 10, "The canceled play stranded the recovery before native loading.");
+            if (pauseDuringStart)
+            {
+                await Until(() => !service.IsLoading && (bool)Field(service, "_transportHasFirstOutput")!,
+                    10, "The paused replacement did not finish loading.");
+                Check(run.Mpv.IsPaused && service.IsPaused, "The canceled play lost the viewer's newer pause.");
+                service.SetPaused(false);
+            }
             await PlayingAsync(run);
             await Until(() => !service.IsLoading && !(bool)Field(service, "_switchingContent")! &&
                 !(bool)Field(service, "_prematureEofRecoveryActive")!, 5, "The recovered player remained busy.");
+            AssertOneReplacement(run, expected: Math.Max(0, position - 2), tolerance: 0.6);
+            await EndAsync(run);
+        }
+
+        internal async Task CanceledPlayDuringNativeLoadAsync()
+        {
+            // Give the directly installed manager the shell cover owner normally created by PlayCoreAsync.
+            Set(service, "_playbackCts", new CancellationTokenSource());
+            var run = await BeginAsync("canceled-play-during-native-load", hls: false, proxyNode: false, cut: false);
+            var cover = (FrameworkElement)root.FindName("LoadingOverlay");
+            await Until(() => cover.Visibility == Visibility.Collapsed && !run.Mpv.IsPaused, 5, "Initial playback did not settle.");
+            var position = run.Mpv.Position;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            run.Media.HoldResponse("fixture-session-" + (run.Starts + 1), release.Task);
+            // mpv dispatches these events serially. This subscriber runs after the player's
+            // FILE_LOADED handler, before the event pump can dispatch PLAYBACK_RESTART.
+            var afterLoad = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Loaded() => afterLoad.TrySetResult(CancelPlayAsync(run));
+            run.Mpv.FileLoaded += Loaded;
+            try
+            {
+                var recovery = (Task)Call(service, "RecoverInterruptedStreamAsync", position, "progress-reporting-failed", null)!;
+                await recovery.WaitAsync(TimeSpan.FromSeconds(10));
+                await Until(() => cover.Visibility == Visibility.Visible && Field(service, "_fileLoadTimeoutCts") != null,
+                    5, "The submitted replacement did not show its cover before FILE_LOADED.");
+                await CancelPlayAsync(run);
+                release.TrySetResult();
+                await afterLoad.Task.Unwrap().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally { release.TrySetResult(); run.Mpv.FileLoaded -= Loaded; }
+
+            await Until(() => Replaced(run), 10, "The canceled play stranded the submitted replacement.");
+            await PlayingAsync(run);
+            await Until(() => !service.IsLoading && !service.IsSwitchingContent && Field(service, "_fileLoadTimeoutCts") == null &&
+                cover.Visibility == Visibility.Collapsed, 5, "The recovered load retained its busy state or cover.");
             AssertOneReplacement(run, expected: Math.Max(0, position - 2), tolerance: 0.6);
             await EndAsync(run);
         }
@@ -675,6 +726,7 @@ internal static class ExpiredSessionResumeNativeFixture
             internal int LoadsAfterRefusal, Violations;
             internal volatile bool Blocked;
             internal Action? OnReopen;
+            internal Task? ResponseHold;
             internal readonly TaskCompletionSource Refused = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
         private readonly HttpListener _listener = new();
@@ -687,6 +739,7 @@ internal static class ExpiredSessionResumeNativeFixture
             Origin = "http://127.0.0.1:" + number; _listener.Prefixes.Add(Origin + "/"); _listener.Start(); _ = Serve();
         }
         internal string Url(string session) => Origin + "/stream/direct/" + session;
+        internal void HoldResponse(string session, Task hold) => Get(session).ResponseHold = hold;
         internal void Cut(string session, double seconds) => Get(session).Cut = 44 + (long)(seconds * 192000);
         internal void Refuse(string session, Refusal refusal) { var entry = Get(session); entry.Refusal = refusal; entry.Refused.TrySetResult(); }
         /// <summary>The server answered a session request 404 or 410 for this attempt: any later load of its URL is a violation.</summary>
@@ -717,6 +770,7 @@ internal static class ExpiredSessionResumeNativeFixture
                 var path = context.Request.Url!.AbsolutePath;
                 if (!path.StartsWith("/stream/direct/", StringComparison.Ordinal)) { context.Response.StatusCode = 404; context.Response.Close(); return; }
                 var entry = Get(path["/stream/direct/".Length..]);
+                if (entry.ResponseHold is { } hold) await hold;
                 var range = (context.Request.Headers["Range"] ?? "bytes=0-").Split('=')[1].Split('-');
                 var start = long.Parse(range[0]);
                 long? to = range.Length > 1 && range[1].Length > 0 ? long.Parse(range[1]) : null;

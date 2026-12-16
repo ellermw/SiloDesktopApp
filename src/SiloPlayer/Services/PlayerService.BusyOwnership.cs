@@ -33,10 +33,9 @@ public partial class PlayerService
         {
             var manager = _playbackManager; var lifetime = _playbackCts;
             var authority = _activeAuthority; var identity = authority.ApiClient.CaptureIdentityContext();
-            var play = Volatile.Read(ref _playRequestGeneration);
             _transportPauseIntent = new(_playbackBusyRevision,
                 () => ReferenceEquals(manager, _playbackManager) && ReferenceEquals(lifetime, _playbackCts) &&
-                    play == Volatile.Read(ref _playRequestGeneration) && ReferenceEquals(authority, _activeAuthority) &&
+                    lifetime?.IsCancellationRequested != true && ReferenceEquals(authority, _activeAuthority) &&
                     authority.ApiClient.IsCurrentIdentityContext(identity), paused);
         }
     }

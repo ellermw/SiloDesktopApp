@@ -3633,10 +3633,10 @@ public partial class PlayerService : IDisposable
             Volatile.Write(ref _mpvLoadingOverlayOwner, loadingOwner);
             var authority = _activeAuthority;
             var identity = authority.ApiClient.CaptureIdentityContext();
-            var play = Volatile.Read(ref _playRequestGeneration);
+            // A play reservation can be abandoned without retiring this native load.
             bool SessionCurrent() => !_closing && ReferenceEquals(mpv, _mpv) &&
                 ReferenceEquals(manager, _playbackManager) && manager.SessionId == sessionId &&
-                ReferenceEquals(loadingOwner, _playbackCts) && play == Volatile.Read(ref _playRequestGeneration) &&
+                ReferenceEquals(loadingOwner, _playbackCts) && loadingOwner?.IsCancellationRequested != true &&
                 ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity);
             var output = new NativeOutputOwner(SessionCurrent, fileOwner, prepared.LocalUrl) { Session = manager.CurrentSession };
             _nativeOutputOwner = output;
