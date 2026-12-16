@@ -54,7 +54,11 @@ public sealed class SubtitleReviewRegressionTests
         Assert.Contains("if (_switchingContent || IsLoading) _restorePausedAfterLoad = false;", live);
         Assert.Contains("else if (_mpv?.IsPaused == true) _mpv.Play();", live);
         var dialog = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services", "PlaybackSubtitleAiDialog.cs"));
-        Assert.Contains("bool currentOwner() => operationOwner.IsCurrentForAi;", dialog);
+        Assert.Contains("bool CurrentJob() => _playerService.IsAcceptedSubtitleAiJob(jobId, operationOwner);", dialog);
+        var accepted = Between(service, "internal bool IsAcceptedSubtitleAiJob(", "public void FailLiveSubtitleTranslation(");
+        Assert.Contains("accepted.Id == jobId", accepted);
+        Assert.Contains("ReferenceEquals(accepted.Owner, owner) && owner.IsCurrentForAi", accepted);
+        Assert.Contains("operationOwner.CaptureAiRequestContext(), jobId, operationOwner.Token", dialog);
     }
 
     [Fact]
@@ -71,11 +75,17 @@ public sealed class SubtitleReviewRegressionTests
         {
             ("private void ApplySubtitleTranslationCues(", "private void ApplySubtitleTranslationCompleted("),
             ("private void ApplySubtitleTranslationCompleted(", "private void ApplySubtitleTranslationFailed("),
-            ("private void ApplySubtitleTranslationFailed(", "public void FailLiveSubtitleTranslation("),
-            ("public void FailLiveSubtitleTranslation(", "private void ResumeAfterLiveSubtitleBuffer("),
             ("private void ResumeAfterLiveSubtitleBuffer(", "private bool TryRetainLiveSubtitleTranslationLocked("),
         })
             Assert.Contains("if (!TryRetainLiveSubtitleTranslationLocked(jobId)", Between(service, first, next));
+        Assert.Contains("FailLiveSubtitleTranslation(jobId, TryGetPayloadString(payload, \"message\"))",
+            Between(service, "private void ApplySubtitleTranslationFailed(", "private sealed record AcceptedSubtitleAiJob("));
+        Assert.Contains("=> FailSubtitleAiJob(jobId, message, null);",
+            Between(service, "public void FailLiveSubtitleTranslation(", "internal void FailSubtitleAiJob("));
+        var failure = Between(service, "internal void FailSubtitleAiJob(", "private void ResumeAfterLiveSubtitleBuffer(");
+        Assert.Contains("if (pollingOwner != null && !IsAcceptedSubtitleAiJob(jobId, pollingOwner)) return;", failure);
+        Assert.Contains("var live = TryRetainLiveSubtitleTranslationLocked(jobId);", failure);
+        Assert.Contains("if (live) ClearLiveSubtitleTranslationLocked(restorePreviousSubtitle: true);", failure);
 
         var load = Between(service, "private void BeginMpvLoad(", "private void ConfigureAudioOutput(");
         var generation = load.IndexOf("Interlocked.Increment(ref _fileLoadGeneration)", StringComparison.Ordinal);
@@ -681,7 +691,7 @@ public sealed class SubtitleReviewRegressionTests
         // An owner holds no registration to start it over: it follows the plan itself.
         var followed = ownedRefresh.IndexOf("MarkStoredSubtitlePickReplanned(published, requested);", StringComparison.Ordinal);
         Assert.True(followed >= 0 && ownedRefresh.IndexOf(
-            "await RefreshSubtitlesAfterAiForOwnerAsync(mediaFileId, preferredSubtitleId, currentOwner, mayActivate, isCurrent)",
+            "await RefreshSubtitlesAfterAiForOwnerAsync(mediaFileId, preferredSubtitleId, currentOwner, mayActivate, isCurrent, completedJobId)",
             followed, StringComparison.Ordinal) > followed);
 
         var ready = Read("PlayerService.SubtitleReady.cs");
@@ -787,8 +797,8 @@ public sealed class SubtitleReviewRegressionTests
                 notice, StringComparison.Ordinal) > notice);
         }
         Assert.Contains("deferred = AwaitsDeferredSubtitleReadyAnnouncement(session, currentOwner != null ? superseded : null);", ownedRefresh);
-        // Started over, an owner's refresh keeps its owner.
-        Assert.Contains("_ = RefreshSubtitlesAfterAiForOwnerAsync(mediaFileId, preferredSubtitleId, currentOwner, mayActivate, isCurrent);", ownedRefresh);
+        // A restarted refresh keeps its owner and the identity of the job it can retire.
+        Assert.Contains("_ = RefreshSubtitlesAfterAiForOwnerAsync(mediaFileId, preferredSubtitleId, currentOwner, mayActivate, isCurrent, completedJobId);", ownedRefresh);
     }
 
     [Fact]

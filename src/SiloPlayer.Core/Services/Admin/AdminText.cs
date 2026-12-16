@@ -19,6 +19,7 @@ public static class AdminText
 {
     private static readonly IReadOnlyDictionary<string, string> English = new Dictionary<string, string>(StringComparer.Ordinal)
     {
+        [AdminSubtitleJobsPresentation.TitleKey] = AdminSubtitleJobsPresentation.TitleEnglish,
         ["web.admin.settings.signIn.appKeys.group"] = "Silo app",
         ["web.admin.settings.signIn.appKeys.label"] = "Allow Silo app sign-in",
         ["web.admin.settings.signIn.appKeys.description"] = "Allow Silo app devices and connected apps to sign in with their keys.",

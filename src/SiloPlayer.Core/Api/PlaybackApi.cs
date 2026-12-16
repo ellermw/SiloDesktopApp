@@ -69,7 +69,10 @@ public partial class PlaybackApi(SiloApiClient client)
     }
 
     public Task<SubtitleAiStartResponse> StartSubtitleAiAsync(SubtitleAiRequest request, CancellationToken ct = default)
-        => client.PostAsync<SubtitleAiStartResponse>("/api/v2/subtitles/ai/translate", new Dictionary<string, object?>
+        => StartSubtitleAiAsync(client.CaptureContext(), request, ct);
+
+    public Task<SubtitleAiStartResponse> StartSubtitleAiAsync(ApiRequestContext context, SubtitleAiRequest request, CancellationToken ct = default)
+        => client.SendRequestAsync<SubtitleAiStartResponse>(context, HttpMethod.Post, "/api/v2/subtitles/ai/translate", new Dictionary<string, object?>
         {
             ["media_file_id"] = request.MediaFileId.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["kind"] = request.Kind ?? "translate",
@@ -80,8 +83,12 @@ public partial class PlaybackApi(SiloApiClient client)
             ["start_position"] = request.StartPosition,
         }, ct);
 
-    public async Task<SubtitleAiJob> GetSubtitleAiJobAsync(long jobId, CancellationToken ct = default)
-        => (await client.GetAsync<SubtitleAiStartResponse>($"/api/v2/subtitles/ai/jobs/{jobId}", ct).ConfigureAwait(false)).Job;
+    public Task<SubtitleAiJob> GetSubtitleAiJobAsync(long jobId, CancellationToken ct = default)
+        => GetSubtitleAiJobAsync(client.CaptureContext(), jobId, ct);
+
+    public async Task<SubtitleAiJob> GetSubtitleAiJobAsync(ApiRequestContext context, long jobId, CancellationToken ct = default)
+        => (await client.SendRequestAsync<SubtitleAiStartResponse>(context, HttpMethod.Get,
+            $"/api/v2/subtitles/ai/jobs/{jobId.ToString(System.Globalization.CultureInfo.InvariantCulture)}", null, ct).ConfigureAwait(false)).Job;
 
     public Task<SubtitleAiQuota> GetSubtitleAiQuotaAsync(CancellationToken ct = default)
         => client.GetAsync<SubtitleAiQuota>("/api/v2/subtitles/ai/quota", ct);

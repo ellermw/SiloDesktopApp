@@ -883,6 +883,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await SubtitleIdentityNativeFixture.RunAsync(_window, parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "playback-subtitle-job-cancellation")
+            {
+                await SubtitleIdentityNativeFixture.RunAsync(_window, parent, presentationCase: "presentation-ai-cancelled");
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "subtitle-cue-authority")
             {
                 await SubtitleCueAuthorityNativeFixture.RunAsync(parent);
@@ -1469,6 +1474,12 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-insights-ai")
             {
                 Environment.SetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE", "insights-ai");
+                await AdminMonitorShellNativeFixture.RunAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-subtitle-jobs")
+            {
+                Environment.SetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE", "subtitle-jobs");
                 await AdminMonitorShellNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }

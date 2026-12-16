@@ -101,9 +101,13 @@ internal static partial class AdminMonitorShellNativeFixture
         public string IpLookupUsername = "synthetic-viewer";
         /// <summary>Synthetic Insights reads, the dashboard layout and the account profiles the Insights tabs and panels use (see AdminMonitorShellNativeFixture.InsightsTabs.cs).</summary>
         public readonly InsightsTabsState Insights = new();
+        public SubtitleJobsWire? SubtitleJobs;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path.StartsWith(SubtitleJobsWire.Path, StringComparison.Ordinal))
+                return SubtitleJobs != null ? await SubtitleJobs.RespondAsync(request, cancellationToken)
+                    : new HttpResponseMessage(HttpStatusCode.NotFound);
             if (path == "/insights-fixture-poster.png" && InsightsPoster is { } poster)
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(poster) { Headers = { ContentType = new("image/png") } } };
             if (path.EndsWith("wordmark.png", StringComparison.Ordinal) && WordmarkBytes is { } bytes)
@@ -203,7 +207,7 @@ internal static partial class AdminMonitorShellNativeFixture
     internal static async Task RunAsync(Window window)
     {
         var mode = Environment.GetEnvironmentVariable("SILO_NATIVE_ADMIN_CASE") ?? "";
-        if (mode is not ("" or "indicator" or "activity" or "ownership" or "activity-scroll" or "activity-correction" or "insights" or "insights-tabs" or "insights-people" or "insights-ai" or "insights-problems" or "shell-branding" or "shell-unload" or "sidebar-navigation"))
+        if (mode is not ("" or "indicator" or "activity" or "ownership" or "activity-scroll" or "activity-correction" or "insights" or "insights-tabs" or "insights-people" or "insights-ai" or "insights-problems" or "subtitle-jobs" or "shell-branding" or "shell-unload" or "sidebar-navigation"))
             throw new ArgumentException("Unknown Admin Monitor fixture case: " + mode);
         var server = new Server();
         using var http = new HttpClient(server);
@@ -250,6 +254,8 @@ internal static partial class AdminMonitorShellNativeFixture
             if (mode is "" or "insights-people") await InsightsPeopleAsync(window, server, auth, navigation).WaitAsync(TimeSpan.FromMinutes(8));
             if (mode is "" or "insights-ai") await InsightsAiAsync(window, server, auth, navigation).WaitAsync(TimeSpan.FromMinutes(8));
             if (mode is "" or "insights-problems") await InsightsProblemsAsync(window, server, auth, navigation).WaitAsync(TimeSpan.FromMinutes(8));
+            if (mode is "" or "subtitle-jobs") await RunShellCaseAsync(() => SubtitleJobsAsync(window, server, auth, store, navigation,
+                services.GetRequiredService<ToastService>()).WaitAsync(TimeSpan.FromMinutes(3)));
             if (mode is "" or "activity") await RunShellCaseAsync(() => ActivityAsync(window, server, store));
             if (mode is "" or "ownership") await OwnershipAsync(window, server, auth, store);
             if (mode is "" or "activity-scroll") await RunShellCaseAsync(() => ActivityScrollAsync(window, server, store));

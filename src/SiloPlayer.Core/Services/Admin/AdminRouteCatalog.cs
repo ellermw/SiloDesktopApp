@@ -118,10 +118,10 @@ public static class AdminRouteCatalog
         ["overview", "stats", "health", "scan all"], [], []);
     private static readonly AdminNavLeaf ActivityLeaf = Page(AdminRoute.Activity, "/admin/activity", "radio", "activity", null, "activity",
         ["streams", "sessions", "now playing", "transcode"]);
-    // Official c59798116 PAGES.insights (BarChart3).
+    // Official PAGES.insights (BarChart3), including #6314's search terms.
     private static readonly AdminNavLeaf InsightsLeaf = Page(AdminRoute.Insights, "/admin/insights", "bar-chart-3", "insights", null, "insights",
-        ["activity", "live", "streams", "sessions", "now playing", "analytics", "insights", "playback", "watch time", "bandwidth", "egress",
-         "devices", "codecs", "transcode", "heatmap", "leaderboard"]);
+        ["activity", "live", "streams", "sessions", "now playing", "transcription", "translation", "analytics", "insights", "playback", "watch time", "bandwidth", "egress",
+         "devices", "codecs", "transcode", "heatmap", "leaderboard"], [AdminSubtitleJobsPresentation.TitleKey]);
     private static readonly AdminNavLeaf ServerLogLeaf = Page(AdminRoute.ServerLog, "/admin/logs", "scroll-text", "logs",
         "web.admin.shell.nav.item.serverLog", "logs", ["logs", "server logs", "debug", "tail", "events"]);
     private static readonly AdminNavLeaf DiagnosticsLeaf = Page(AdminRoute.ClientDiagnostics, "/admin/diagnostics", "scroll-text", "diagnostics",
