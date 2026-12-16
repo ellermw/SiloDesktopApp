@@ -34,9 +34,10 @@ internal static class AccountParityNativeFixture
         var api = new SettingsApi(client);
         var settings = new SettingsService(Path.Combine(Program.ResultDirectory, "account-parity-settings"));
         var theme = new ThemeService(settings, api);
-        var vm = new SettingsViewModel(api, new CatalogApi(client), new AuthApi(client), new HistoryImportApi(client), new WatchProvidersApi(client), auth, theme, settings, new AccessibilityService(settings, theme));
+        var catalog = new CatalogApi(client);
+        var vm = new SettingsViewModel(api, catalog, new AuthApi(client), new HistoryImportApi(client), new WatchProvidersApi(client), auth, theme, settings, new AccessibilityService(settings, theme));
         using var services = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(api).AddSingleton(settings)
-            .AddSingleton(new AuthApi(client)).AddSingleton(vm).AddSingleton(new NavigationService()).AddSingleton(new ToastService())
+            .AddSingleton(catalog).AddSingleton(new AuthApi(client)).AddSingleton(vm).AddSingleton(new NavigationService()).AddSingleton(new ToastService())
             .AddSingleton<LoginViewModel>().AddSingleton<SignupViewModel>()
             .AddSingleton(new CardOverlayService(api)).AddSingleton(new UICustomizationService(api)).BuildServiceProvider();
         field.SetValue(null, services);
@@ -101,6 +102,8 @@ internal static class AccountParityNativeFixture
                 language.Items.OfType<ComboBoxItem>().Any(option => PlaybackAudioLanguage.IsOriginal(option.Tag as string)) ||
                 handler.SpokenWrites.Count != 0)
                 throw new InvalidOperationException("The original-language alias was duplicated, mislabelled or written during load.");
+            if (!string.IsNullOrEmpty(vm.ErrorMessage))
+                throw new InvalidOperationException("The profile audio setting must render without a page error.");
             await CaptureAsync(page, "account-original-language.png");
             language.SelectedIndex = 1;
             await UntilAsync(() => handler.SpokenWrites.Count == 1);
