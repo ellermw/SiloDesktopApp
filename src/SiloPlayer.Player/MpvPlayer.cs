@@ -740,11 +740,8 @@ public sealed partial class MpvPlayer : IDisposable
         if (!double.IsFinite(seconds)) return false;
         using var lease = EnterNative();
         if (!lease.Active) return false;
-        for (var i = 0; i < 32; i++)
+        foreach (var (start, end) in ReadSeekableRanges(_mpvHandle))
         {
-            if (mpv_get_property_double(_mpvHandle, $"demuxer-cache-state/seekable-ranges/{i}/start", MPV_FORMAT_DOUBLE, out var start) < 0 ||
-                mpv_get_property_double(_mpvHandle, $"demuxer-cache-state/seekable-ranges/{i}/end", MPV_FORMAT_DOUBLE, out var end) < 0)
-                break;
             if (seconds >= start && seconds <= end) return true;
         }
         return false;

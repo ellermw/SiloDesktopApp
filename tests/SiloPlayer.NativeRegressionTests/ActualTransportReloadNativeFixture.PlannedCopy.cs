@@ -86,6 +86,11 @@ internal static partial class ActualTransportReloadNativeFixture
         var growing = scenario == "copy-growing";
         if (growing)
         {
+            await Until(() => mpv.GetPropertyDouble("demuxer-cache-duration") >= 5,
+                "The fixture did not buffer the pre-roll target.");
+            Program.Log($"TRACE: buffered {mpv.GetPropertyDouble("demuxer-cache-duration"):F1}s, " +
+                $"indexed end {mpv.GetPropertyDouble("demuxer-cache-state/seekable-ranges/0/end"):F1}s, " +
+                $"range contains 4s: {mpv.IsPositionCached(4)}.");
             await Until(() => mpv.IsPositionCached(4), "The growing plan had no cached keyframe pre-roll.");
             Require(service.IsRoomTargetBuffered(start + 4) && service.CanSeekRoomTargetLocally(start + 4),
                 "A growing playlist lost local room correction inside the cache.");
