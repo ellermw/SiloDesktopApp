@@ -130,6 +130,8 @@ public sealed partial class ItemDetailPage : Page
     /// </summary>
     private int? _selectedSubtitleIndex;
     private SubtitleTrackSignature? _selectedSubtitleSignature;
+    private readonly SemaphoreSlim _prePlaySubtitleWrites = new(1, 1);
+    private long _prePlaySubtitleGeneration;
     private long _prePlaySubtitleWriteRevision;
     // The Subs choice to go back to when a save fails: the last saved one (official #4538). Null while nothing is unsaved.
     private (int? Index, SubtitleTrackSignature? Signature)? _prePlaySubtitleRollback;
@@ -5675,6 +5677,12 @@ public sealed partial class ItemDetailPage : Page
             _selectedSubtitleIndex = null; // Reset only on an actual version change.
             _selectedSubtitleSignature = null; _prePlaySubtitleRollback = null;
         }
+        else if (_selectedSubtitleSignature?.ExplicitStream != null)
+        {
+            // Same-file refreshes and save rollbacks can both leave a stale
+            // position. Keep the click identity even if its row disappeared.
+            _selectedSubtitleIndex = SubtitleAutoSelect.ResolveExplicitPosition(version, _selectedSubtitleSignature);
+        }
 
         var downloaded = _downloadedSubtitles ?? [];
         var hasSubtitleInventory = subs.Count > 0 || downloaded.Count > 0;
@@ -5689,7 +5697,7 @@ public sealed partial class ItemDetailPage : Page
             UpdateSubtitlesPopoverSummary(subs);
         });
 
-        if (hasSubtitleInventory)
+        if (hasSubtitleInventory || _selectedSubtitleSignature?.ExplicitStream != null)
             UpdateSubtitlesPopoverSummary(subs);
         else
             SiloPlayer.Controls.MediaItemCardActions.BindText(SubtitlesSummary, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.tracks.autoSummary", new Dictionary<string, object?> { ["summary"] = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.subtitles.off") }));
@@ -5705,6 +5713,8 @@ public sealed partial class ItemDetailPage : Page
         var preferredSignature = _selectedSubtitleIndex is null && _selectedSubtitleSignature is null
             ? _watchDetail?.EffectiveSubtitleTrackSignature
             : null;
+        var downloadedSelection = string.Equals(preferredSignature?.Source, "downloaded", StringComparison.OrdinalIgnoreCase)
+            ? FindDownloadedSubtitle(preferredSignature!) : null;
         var autoItem = CreateTrackSelectionRow(
             SiloPlayer.Core.Localization.AppStrings.Get("web.detail.tracks.auto"),
             preferredSignature is null
@@ -5719,8 +5729,7 @@ public sealed partial class ItemDetailPage : Page
             _selectedSubtitleSignature = null;
             UpdateSubtitlesPopoverSummary(subs);
             SubtitlesPopoverFlyout.Hide();
-            if (await ResetPrePlaySubtitlePreferenceAsync()) UpdateSubtitlesPopoverSummary(subs);
-            RenderSubtitlesPopoverFlyout(version, subs, downloaded);
+            if (await ResetPrePlaySubtitlePreferenceAsync()) BuildSubtitlesPopoverFlyout(_selectedVersion, false);
         };
         SubtitlesPopoverContent.Children.Add(autoItem);
 
@@ -5732,8 +5741,7 @@ public sealed partial class ItemDetailPage : Page
             _selectedSubtitleSignature = null;
             UpdateSubtitlesPopoverSummary(subs);
             SubtitlesPopoverFlyout.Hide();
-            if (await PersistPrePlaySubtitlePreferenceAsync(null, -1, "off")) UpdateSubtitlesPopoverSummary(subs);
-            RenderSubtitlesPopoverFlyout(version, subs, downloaded);
+            if (await PersistPrePlaySubtitlePreferenceAsync(null, -1, "off")) BuildSubtitlesPopoverFlyout(_selectedVersion, false);
         };
         SubtitlesPopoverContent.Children.Add(offItem);
 
@@ -5767,32 +5775,26 @@ public sealed partial class ItemDetailPage : Page
                         FormatSubtitleTrackSummary(sub),
                         SubtitleTrackDescription(sub),
                         badges,
-                        (_selectedSubtitleIndex == idx && SubtitleSignaturesEqual(_selectedSubtitleSignature, signature)) ||
+                        (_selectedSubtitleIndex == idx && (_selectedSubtitleSignature?.ExplicitStream != null ||
+                            SubtitleSignaturesEqual(_selectedSubtitleSignature, signature))) ||
                         (_selectedSubtitleIndex is null && _selectedSubtitleSignature is null &&
-                         SubtitleSignaturesEqual(preferredSignature, signature)));
+                         preferredSignature != null && downloadedSelection == null && ReferenceEquals(sub, autoCandidate)));
                     item.Click += async (_, _) =>
                     {
                         _prePlaySubtitleRollback ??= (_selectedSubtitleIndex, _selectedSubtitleSignature);
                         _selectedSubtitleIndex = idx;
+                        var preferenceIndex = SubtitleAutoSelect.BindExplicitStream(signature, version.FileId, subs, idx);
                         _selectedSubtitleSignature = signature;
                         UpdateSubtitlesPopoverSummary(subs);
                         SubtitlesPopoverFlyout.Hide();
-                        if (await PersistPrePlaySubtitlePreferenceAsync(signature, sub.Index ?? idx, "always")) UpdateSubtitlesPopoverSummary(subs);
-                        RenderSubtitlesPopoverFlyout(version, subs, downloaded);
+                        if (await PersistPrePlaySubtitlePreferenceAsync(signature, preferenceIndex, "always"))
+                            BuildSubtitlesPopoverFlyout(_selectedVersion, false);
                     };
                     SubtitlesPopoverContent.Children.Add(item);
                 }
             }
 
-            var indexedTracks = subs
-                .Select((track, index) => (Track: track, Index: index))
-                .OrderBy(row => MediaLanguageCatalog.Label(row.Track.Language),
-                    StringComparer.CurrentCultureIgnoreCase)
-                .ThenByDescending(row => row.Track.Forced == true)
-                .ThenByDescending(row => row.Track.Default == true)
-                .ThenBy(
-                    row => row.Track.Title ?? row.Track.EmbeddedTitle ?? row.Track.Codec ?? "",
-                    StringComparer.CurrentCultureIgnoreCase);
+            var indexedTracks = SubtitleAutoSelect.DisplayOrder(subs);
             AddTrackGroup(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.embedded"), indexedTracks.Where(row => row.Track.External != true));
             AddTrackGroup(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.external"), indexedTracks.Where(row => row.Track.External == true));
 
@@ -5834,7 +5836,7 @@ public sealed partial class ItemDetailPage : Page
                         badges,
                         SubtitleSignaturesEqual(_selectedSubtitleSignature, signature) ||
                         (_selectedSubtitleIndex is null && _selectedSubtitleSignature is null &&
-                         SubtitleSignaturesEqual(preferredSignature, signature)));
+                         ReferenceEquals(downloadedSelection, downloadedSubtitle)));
                     item.Click += async (_, _) =>
                     {
                         _prePlaySubtitleRollback ??= (_selectedSubtitleIndex, _selectedSubtitleSignature);
@@ -5842,8 +5844,8 @@ public sealed partial class ItemDetailPage : Page
                         _selectedSubtitleSignature = signature;
                         SubtitlesSummary.Text = FormatDownloadedSubtitleSummary(downloadedSubtitle);
                         SubtitlesPopoverFlyout.Hide();
-                        if (await PersistPrePlaySubtitlePreferenceAsync(signature, -1, "always")) UpdateSubtitlesPopoverSummary(subs);
-                        RenderSubtitlesPopoverFlyout(version, subs, downloaded);
+                        if (await PersistPrePlaySubtitlePreferenceAsync(signature, -1, "always"))
+                            BuildSubtitlesPopoverFlyout(_selectedVersion, false);
                     };
                     SubtitlesPopoverContent.Children.Add(item);
                 }
@@ -5962,6 +5964,11 @@ public sealed partial class ItemDetailPage : Page
         }
         if (_selectedSubtitleIndex == null)
         {
+            if (_selectedSubtitleSignature?.ExplicitStream != null)
+            {
+                SubtitlesSummary.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.page.notFoundTitle");
+                return;
+            }
             // Resolve what "Auto" picks using profile prefs + effective audio language
             // so the user can see what will actually turn on. The WebUI uses
             // "Auto: Off" when the policy does not resolve a candidate. A
@@ -6034,7 +6041,9 @@ public sealed partial class ItemDetailPage : Page
                 audioLang = _selectedVersion.EffectiveAudioLanguage;
         }
 
-        var candidates = SubtitleAutoSelect.BuildCandidates(subs);
+        // A track index can occur in both embedded and external sections.
+        // Resolve against catalog positions, independent of display order.
+        var candidates = SubtitleAutoSelect.BuildCandidates(subs, catalogPositions: true);
         var idx = SubtitleAutoSelect.Resolve(new SubtitleAutoSelect.Options(
             Mode: SubtitleAutoSelect.NormalizeSubtitleMode(mode),
             Tracks: candidates,
@@ -6043,21 +6052,17 @@ public sealed partial class ItemDetailPage : Page
             ProfileLanguage: App.Services.GetRequiredService<Core.Services.AuthService>()
                 .SelectedProfile?.Language,
             ShowForcedSubtitles: showForced ?? true,
-            PreferredTrackSignature: _watchDetail.EffectiveSubtitleTrackSignature));
+            PreferredTrackSignature: _watchDetail.EffectiveSubtitleTrackSignature,
+            SavedTrackIndex: _watchDetail.SavedSubtitleTrackIndex));
 
-        if (idx == null) return null;
-        // Resolve back to a VersionSubtitleTrack. OriginalIndex was set to track.Index ?? fallback.
-        var track = subs.FirstOrDefault(s => (s.Index ?? -1) == idx.Value);
-        if (track != null) return track;
-        // Fallback: position-based lookup if tracks lack Index.
-        return idx.Value >= 0 && idx.Value < subs.Count ? subs[idx.Value] : null;
+        return idx is >= 0 && idx.Value < subs.Count ? subs[idx.Value] : null;
     }
 
     /// <summary>Current WebUI pill label: "English · SRT", "Japanese (Forced) · ASS", etc.</summary>
     private static string FormatSubtitleTrackSummary(VersionSubtitleTrack sub)
     {
-        var name = !string.IsNullOrWhiteSpace(sub.Language)
-            ? MediaLanguageCatalog.Label(sub.Language)
+        var name = SubtitleAutoSelect.PreferenceLanguage(sub.Language) is { Length: > 0 } language
+            ? MediaLanguageCatalog.Label(language)
             : !string.IsNullOrWhiteSpace(sub.Title)
                 ? sub.Title!
                 : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.subtitles.unknown");
@@ -6158,7 +6163,7 @@ public sealed partial class ItemDetailPage : Page
 
     private static string? SubtitleTrackDescription(VersionSubtitleTrack sub)
     {
-        var description = sub.Title?.Trim() ?? sub.EmbeddedTitle?.Trim() ?? sub.FileName?.Trim();
+        var description = SubtitleAutoSelect.CatalogTitle(sub);
         if (string.IsNullOrWhiteSpace(description)) return null;
         var normalizedDescription = NormalizeSubtitleDisplayToken(description);
         if (normalizedDescription == NormalizeSubtitleDisplayToken(sub.Codec) ||
@@ -6171,7 +6176,8 @@ public sealed partial class ItemDetailPage : Page
     private static bool SubtitleSignaturesEqual(SubtitleTrackSignature? left, SubtitleTrackSignature? right)
         => left is not null && right is not null &&
            string.Equals(left.Source, right.Source, StringComparison.OrdinalIgnoreCase) &&
-           string.Equals(MediaLanguageCatalog.Normalize(left.Language), MediaLanguageCatalog.Normalize(right.Language), StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(MediaLanguageCatalog.Normalize(SubtitleAutoSelect.PreferenceLanguage(left.Language)),
+               MediaLanguageCatalog.Normalize(SubtitleAutoSelect.PreferenceLanguage(right.Language)), StringComparison.OrdinalIgnoreCase) &&
            string.Equals(SubtitleFormatLabel(left.Codec), SubtitleFormatLabel(right.Codec), StringComparison.OrdinalIgnoreCase) &&
            string.Equals(left.Label?.Trim(), right.Label?.Trim(), StringComparison.OrdinalIgnoreCase) &&
            left.Forced == right.Forced &&
@@ -6182,92 +6188,67 @@ public sealed partial class ItemDetailPage : Page
             ? _watchDetail.SeriesId
             : _watchDetail?.ContentId;
 
-    /// <summary>Saves the picked Subs choice. True when the save failed and the menu went back to the last saved choice.</summary>
+    private Task<bool> ResetPrePlaySubtitlePreferenceAsync()
+        => PersistPrePlaySubtitlePreferenceAsync(null, null, "auto");
+
+    // Serialize acknowledgements as well as requests. Every successful PUT or
+    // DELETE advances rollback, but only the latest choice may request a repaint.
     private async Task<bool> PersistPrePlaySubtitlePreferenceAsync(
         SubtitleTrackSignature? signature,
-        int trackIndex,
+        int? trackIndex,
         string mode)
     {
         var preferenceId = PrePlaySubtitlePreferenceId();
-        if (string.IsNullOrWhiteSpace(preferenceId)) { _prePlaySubtitleRollback = null; return false; }
+        if (string.IsNullOrWhiteSpace(preferenceId)) { _prePlaySubtitleRollback = null; return true; }
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var owner = client.CaptureContext();
-        var detail = _watchDetail;
+        var contentId = _watchDetail?.ContentId;
+        var fileId = _selectedVersion?.FileId;
+        var generation = _prePlaySubtitleGeneration;
         var revision = ++_prePlaySubtitleWriteRevision;
+        var choice = (_selectedSubtitleIndex, signature);
         var token = _navigationCts?.Token ?? CancellationToken.None;
+        bool Current() => !token.IsCancellationRequested && client.IsCurrentContext(owner) &&
+            generation == _prePlaySubtitleGeneration && _selectedVersion?.FileId == fileId &&
+            _watchDetail?.ContentId == contentId && PrePlaySubtitlePreferenceId() == preferenceId;
+
+        await _prePlaySubtitleWrites.WaitAsync();
         try
         {
-            await App.Services.GetRequiredService<PlaybackApi>().SaveSubtitlePrefsAsync(
-                owner,
-                preferenceId,
-                new SubtitlePreferenceRequest
+            var api = App.Services.GetRequiredService<PlaybackApi>();
+            if (trackIndex is int index)
+                await api.SaveSubtitlePrefsAsync(owner, preferenceId, new SubtitlePreferenceRequest
                 {
                     SubtitleLanguage = signature?.Language ?? "",
-                    SubtitleTrackIndex = trackIndex,
+                    SubtitleTrackIndex = index,
                     SubtitleMode = mode,
                     TrackSignature = signature,
                 }, token);
-            if (detail is not null && ReferenceEquals(detail, _watchDetail) &&
-                client.IsCurrentContext(owner) && revision == _prePlaySubtitleWriteRevision && !token.IsCancellationRequested)
-            {
-                _watchDetail.EffectiveSubtitleLanguage = signature?.Language;
-                _watchDetail.EffectiveSubtitleMode = mode;
-                _watchDetail.EffectiveSubtitleTrackSignature = signature;
-                _prePlaySubtitleRollback = null;
-            }
+            else
+                await api.DeleteSubtitlePrefsAsync(owner, preferenceId, token);
+
+            if (!Current() || _watchDetail is not { } detail) return false;
+            detail.EffectiveSubtitleLanguage = signature?.Language;
+            detail.EffectiveSubtitleMode = mode;
+            detail.EffectiveSubtitleTrackSignature = signature;
+            detail.SavedSubtitleTrackIndex = trackIndex is >= 0 ? trackIndex : null;
+            _prePlaySubtitleRollback = revision == _prePlaySubtitleWriteRevision ? null : choice;
+            return revision == _prePlaySubtitleWriteRevision;
         }
-        // A timeout is also an OperationCanceledException: only a cancelled page or a changed owner is silent (official #4537).
-        catch (OperationCanceledException) when (token.IsCancellationRequested || !client.IsCurrentContext(owner)) { }
         catch (Exception ex)
         {
+            // Timeouts are failures too; only a retired page or choice is silent.
+            if (!Current() || revision != _prePlaySubtitleWriteRevision) return false;
             App.Services.GetRequiredService<ToastService>().Error(ex, SiloPlayer.Core.Localization.ReadableErrorText.Get(ex,
-                SiloPlayer.Core.Localization.AppStrings.Get("web.common.toast.subtitles.savePreferenceFailed", fallback: "Failed to save subtitle preference")));
-            return RollBackPrePlaySubtitleChoice(detail, client, owner, revision);
+                trackIndex.HasValue
+                    ? SiloPlayer.Core.Localization.AppStrings.Get("web.common.toast.subtitles.savePreferenceFailed", fallback: "Failed to save subtitle preference")
+                    : SiloPlayer.Core.Localization.AppStrings.Get("web.common.toast.subtitles.resetPreferenceFailed", fallback: "Failed to reset subtitle preference")));
+            if (_prePlaySubtitleRollback is not { } saved) return false;
+            (_selectedSubtitleIndex, _selectedSubtitleSignature) = saved;
+            _prePlaySubtitleRollback = null;
+            return true;
         }
-        return false;
-    }
-
-    // Only the newest write decides: an older failure must not undo a newer pick, and a page that moved on keeps its own state.
-    private bool RollBackPrePlaySubtitleChoice(object? detail, SiloApiClient client, ApiRequestContext owner, long revision)
-    {
-        if (detail is null || !ReferenceEquals(detail, _watchDetail) || !client.IsCurrentContext(owner) ||
-            revision != _prePlaySubtitleWriteRevision || _prePlaySubtitleRollback is not { } saved) return false;
-        _selectedSubtitleIndex = saved.Index;
-        _selectedSubtitleSignature = saved.Signature;
-        _prePlaySubtitleRollback = null;
-        return true;
-    }
-
-    /// <summary>Clears the saved Subs choice. True when that failed and the menu went back to the last saved choice.</summary>
-    private async Task<bool> ResetPrePlaySubtitlePreferenceAsync()
-    {
-        var preferenceId = PrePlaySubtitlePreferenceId();
-        if (string.IsNullOrWhiteSpace(preferenceId)) { _prePlaySubtitleRollback = null; return false; }
-        var client = App.Services.GetRequiredService<SiloApiClient>();
-        var owner = client.CaptureContext();
-        var detail = _watchDetail;
-        var revision = ++_prePlaySubtitleWriteRevision;
-        var token = _navigationCts?.Token ?? CancellationToken.None;
-        try
-        {
-            await App.Services.GetRequiredService<PlaybackApi>().DeleteSubtitlePrefsAsync(owner, preferenceId, token);
-            if (detail is not null && ReferenceEquals(detail, _watchDetail) &&
-                client.IsCurrentContext(owner) && revision == _prePlaySubtitleWriteRevision && !token.IsCancellationRequested)
-            {
-                _watchDetail.EffectiveSubtitleLanguage = null;
-                _watchDetail.EffectiveSubtitleMode = "auto";
-                _watchDetail.EffectiveSubtitleTrackSignature = null;
-                _prePlaySubtitleRollback = null;
-            }
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested || !client.IsCurrentContext(owner)) { }
-        catch (Exception ex)
-        {
-            App.Services.GetRequiredService<ToastService>().Error(ex, SiloPlayer.Core.Localization.ReadableErrorText.Get(ex,
-                SiloPlayer.Core.Localization.AppStrings.Get("web.common.toast.subtitles.resetPreferenceFailed", fallback: "Failed to reset subtitle preference")));
-            return RollBackPrePlaySubtitleChoice(detail, client, owner, revision);
-        }
-        return false;
+        finally { _prePlaySubtitleWrites.Release(); }
     }
 
     private static string FormatAudioChannels(int channels) => channels switch
@@ -6338,15 +6319,9 @@ public sealed partial class ItemDetailPage : Page
         => new()
         {
             Source = sub.External == true ? "external" : "embedded",
-            Language = sub.Language,
+            Language = SubtitleAutoSelect.PreferenceLanguage(sub.Language),
             Codec = sub.Codec,
-            Label = !string.IsNullOrWhiteSpace(sub.Title)
-                ? sub.Title
-                : !string.IsNullOrWhiteSpace(sub.EmbeddedTitle)
-                    ? sub.EmbeddedTitle
-                    : !string.IsNullOrWhiteSpace(sub.FileName)
-                        ? sub.FileName
-                        : sub.Language,
+            Label = SubtitleAutoSelect.CatalogLabel(sub),
             Forced = sub.Forced == true,
             HearingImpaired = sub.HearingImpaired == true,
         };

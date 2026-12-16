@@ -346,9 +346,12 @@ public sealed class ItemDetailCurrentParityTests
         Assert.Contains("web.detail.mediaInfo.embedded", page);
         Assert.Contains("web.detail.mediaInfo.external", page);
         Assert.Contains("Text = \"Downloaded\"", page);
-        Assert.Contains("OrderBy(row => MediaLanguageCatalog.Label(row.Track.Language)", page);
-        Assert.Contains("ThenByDescending(row => row.Track.Forced == true)", page);
-        Assert.Contains("ThenByDescending(row => row.Track.Default == true)", page);
+        var order = Read("src", "SiloPlayer.Core", "Services", "SubtitleAutoSelect.cs");
+        Assert.Contains("SubtitleAutoSelect.DisplayOrder(subs)", page);
+        Assert.Contains("OrderBy(row => MediaLanguageCatalog.Label(PreferenceLanguage(row.Track.Language))", order);
+        Assert.Contains("ThenByDescending(row => row.Track.Forced == true)", order);
+        Assert.Contains("ThenByDescending(row => row.Track.Default == true)", order);
+        Assert.Contains("foreach (var row in DisplayOrder(catalog))", order);
         Assert.Contains("OrderByDescending(entry => entry.Score)", page);
         Assert.Contains("SubtitleTrackDescription(sub)", page);
         Assert.Contains("PersistPrePlaySubtitlePreferenceAsync", page);

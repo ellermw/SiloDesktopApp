@@ -1,4 +1,5 @@
 using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Api;
 
@@ -18,6 +19,27 @@ public partial class PlaybackApi(SiloApiClient client)
         if (backdropWidth is > 0) query.Add("backdrop_width=" + Math.Clamp(backdropWidth.Value, 320, 7680).ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (query.Count > 0) path += "?" + string.Join('&', query);
         var detail = await client.SendRequestAsync<WatchDetailResponse>(context, HttpMethod.Get, path, null, ct);
+        if (detail.EffectiveSubtitleTrackSignature is { } signature &&
+            SubtitleAutoSelect.PreferenceLanguage(signature.Language) == "" && string.IsNullOrWhiteSpace(signature.Label) &&
+            detail.Versions.Any(v => SubtitleAutoSelect.HasAmbiguousAnonymousMatch(v, signature)))
+        {
+            var preferenceId = string.IsNullOrWhiteSpace(detail.SeriesId) ? contentId : detail.SeriesId;
+            try
+            {
+                var saved = await client.SendRequestAsync<SubtitlePreferenceRequest>(context, HttpMethod.Get,
+                    $"/api/v2/subtitle-prefs/{Uri.EscapeDataString(preferenceId)}", null, ct);
+                if (saved.SubtitleTrackIndex >= 0 && saved.TrackSignature is { } track &&
+                    track.Source == signature.Source && SubtitleAutoSelect.CanonicalCodec(track.Codec) == SubtitleAutoSelect.CanonicalCodec(signature.Codec) &&
+                    track.Forced == signature.Forced && track.HearingImpaired == signature.HearingImpaired &&
+                    SubtitleAutoSelect.PreferenceLanguage(track.Language) == "" && string.IsNullOrWhiteSpace(track.Label))
+                    detail.SavedSubtitleTrackIndex = saved.SubtitleTrackIndex;
+            }
+            catch (Exception ex) when (ex is ApiException or HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
+            {
+                // A missing or unavailable tie-breaker must not prevent playback.
+                ct.ThrowIfCancellationRequested();
+            }
+        }
         if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Watch preparation authority changed.", ct);
         detail.PreparedLibraryId = libraryId; detail.PreparedFileId = fileId;
         return detail;
@@ -112,7 +134,7 @@ public partial class PlaybackApi(SiloApiClient client)
         // anonymous-type properties (established gotcha in this codebase).
         var body = new Dictionary<string, object?>
         {
-            ["subtitle_language"] = request.SubtitleLanguage ?? "",
+            ["subtitle_language"] = SubtitleAutoSelect.PreferenceLanguage(request.SubtitleLanguage),
             ["subtitle_track_index"] = request.SubtitleTrackIndex,
             ["subtitle_mode"] = request.SubtitleMode,
         };
@@ -123,9 +145,9 @@ public partial class PlaybackApi(SiloApiClient client)
             body["track_signature"] = new Dictionary<string, object?>
             {
                 ["source"] = request.TrackSignature.Source,
-                ["language"] = request.TrackSignature.Language,
+                ["language"] = SubtitleAutoSelect.PreferenceLanguage(request.TrackSignature.Language),
                 ["codec"] = request.TrackSignature.Codec,
-                ["label"] = request.TrackSignature.Label,
+                ["label"] = request.TrackSignature.Label ?? "",
                 ["forced"] = request.TrackSignature.Forced,
                 ["hearing_impaired"] = request.TrackSignature.HearingImpaired,
             };

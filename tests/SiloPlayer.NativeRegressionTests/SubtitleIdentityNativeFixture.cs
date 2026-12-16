@@ -797,6 +797,19 @@ internal static partial class SubtitleIdentityNativeFixture
                 ? embedded.Any(t => t.Id == 1 && t.ContainerTrackId == "2") && embedded.Any(t => t.Id == 2 && t.ContainerTrackId == "3")
                 : embedded.Any(t => t.Id == 1 && t.StreamIndex == 1) && embedded.Any(t => t.Id == 2 && t.StreamIndex == 2)),
                 "Loaded Matroska subtitle identities do not match the attested demuxer namespace.");
+            if (!regionalOnly && !unresolvedOnly && presentation == null)
+            {
+                var old = new SubtitleTrackInfo { Index = 11, TrackId = "old-anonymous", Source = "embedded", Codec = "srt", Label = "Subtitle" };
+                var current = new SubtitleTrackInfo { Index = 16, TrackId = "new-anonymous", Source = "embedded", Codec = "srt", Label = "Subtitle" };
+                session.SubtitleUrls.Add(current);
+                try
+                {
+                    Require(ReferenceEquals(Call(service, "ResolveReloadSubtitleChoice", old, (int?)41), current),
+                        "A synthetic title prevented an anonymous pick from following a file change.");
+                    Program.Log("PASS: a pending untagged choice follows the new file without reusing its old index.");
+                }
+                finally { session.SubtitleUrls.Remove(current); }
+            }
             if (presentationOnly)
             {
                 using var video = presentation is "presentation-flyout" or "presentation-ai-menu" ? new MpvVideoWindow() : null;
@@ -1354,6 +1367,23 @@ internal static partial class SubtitleIdentityNativeFixture
             Require(mpv.GetPropertyDouble("sid") == 1 && service.ActiveSubtitleServerIndex == 8 &&
                 manager.SubtitleSelectionForLoad == 8 && wire.PreferenceWrites == writes + 1 && mpv.IsPaused,
                 "A container-only row without a sidecar failed to select its loaded container identity or unique metadata match.");
+            // The second native stream is #2, but its combined playback index is #4.
+            var priorRows = session.SubtitleUrls;
+            try
+            {
+                session.SubtitleUrls = [
+                    new() { Index = 2, StreamIndex = 1, ContainerTrackId = "2", Source = "embedded", Codec = "subrip" },
+                    new() { Index = 4, StreamIndex = 2, ContainerTrackId = "3", Source = "embedded", Codec = "subrip" }];
+                await service.SetSubtitleTrackAndPersistAsync(5, "", session.SubtitleUrls[1]);
+                Require(service.ActiveSubtitleServerIndex == 4 && mpv.GetPropertyDouble("sid") == 2 && wire.PreferenceWrites == writes + 2,
+                    "The second anonymous native subtitle did not execute and save exactly once.");
+                var fresh = await new PlaybackApi(api).GetWatchDetailAsync("movie");
+                var catalog = SubtitleAutoSelect.BuildCandidates(fresh.Versions.Single().SubtitleTracks, catalogPositions: true);
+                Require(fresh.SavedSubtitleTrackIndex == 2 && SubtitleAutoSelect.Resolve(new("always", catalog, "", null, null,
+                    false, fresh.EffectiveSubtitleTrackSignature, SavedTrackIndex: fresh.SavedSubtitleTrackIndex)) == 1,
+                    "A playback save restored the wrong anonymous row in fresh watch detail.");
+            }
+            finally { session.SubtitleUrls = priorRows; }
             await service.SetSubtitleTrackAndPersistAsync(0, null, null);
             session.SubtitleUrls.Remove(containerOnly);
             Require(mpv.GetPropertyDouble("sid") <= 0 && mpv.IsPaused, "Explicit Off changed viewer pause intent.");
@@ -2786,6 +2816,7 @@ internal static partial class SubtitleIdentityNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         public int PreferenceWrites, Replans;
+        private JsonElement? _lastSubtitlePreference;
         public string? LastSubtitleMode;
         public string? SubtitleList;
         public System.Collections.Concurrent.ConcurrentQueue<string?> SavedLabels = new();
@@ -2841,12 +2872,24 @@ internal static partial class SubtitleIdentityNativeFixture
             if (path == "/api/v2/subtitles/42" && DownloadedInventory != null)
                 return Json(JsonSerializer.Serialize(DownloadedInventory,
                     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower }));
+            if (request.Method == HttpMethod.Get && _lastSubtitlePreference is { } saved)
+            {
+                if (path == "/api/v2/subtitle-prefs/series") return Json(saved.GetRawText());
+                if (path == "/api/v2/watch/movie" && InitialPlaybackUrl == null)
+                    return Json(JsonSerializer.Serialize(new
+                    {
+                        content_id = "movie", series_id = "series", effective_subtitle_mode = "always", effective_subtitle_language = "",
+                        effective_subtitle_track_signature = saved.GetProperty("track_signature"),
+                        versions = new[] { new { file_id = "42", subtitle_tracks = new[] { new { index = 1, codec = "subrip" }, new { index = 2, codec = "subrip" } } } },
+                    }));
+            }
             if (path.Contains("-prefs/"))
             {
                 PreferenceWrites++;
                 if (request.Content != null)
                 {
                     using var body = JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct));
+                    if (path == "/api/v2/subtitle-prefs/series") _lastSubtitlePreference = body.RootElement.Clone();
                     LastSubtitleMode = body.RootElement.GetProperty("subtitle_mode").GetString();
                     if (body.RootElement.TryGetProperty("track_signature", out var signature) && signature.ValueKind == JsonValueKind.Object)
                         SavedLabels.Enqueue(signature.GetProperty("label").GetString());

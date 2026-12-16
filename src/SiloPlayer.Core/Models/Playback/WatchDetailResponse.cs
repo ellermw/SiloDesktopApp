@@ -32,6 +32,8 @@ public class WatchDetailResponse
     public string? EffectiveSubtitleMode { get; set; }
     public bool? EffectiveShowForcedSubtitles { get; set; }
     public SubtitleTrackSignature? EffectiveSubtitleTrackSignature { get; set; }
+    // Only the separate subtitle-prefs response carries the saved track index.
+    [JsonIgnore] public int? SavedSubtitleTrackIndex { get; set; }
     public string? EffectiveVersionResolution { get; set; }
     public bool? EffectiveVersionHdr { get; set; }
     public string? EffectiveVersionCodecVideo { get; set; }

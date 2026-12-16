@@ -450,6 +450,8 @@ public partial class App : Application
             var cache = new ItemDetailPrefetchCache(
                 provider.GetRequiredService<CatalogApi>(),
                 provider.GetRequiredService<AuthService>());
+            provider.GetRequiredService<PlaybackApi>().SubtitlePreferenceChanged +=
+                preferenceId => cache.InvalidateUserState([preferenceId], [preferenceId]);
             DetailCacheInvalidation.Attach(cache,
                 isCurrentIdentity: provider.GetRequiredService<SiloApiClient>().IsCurrentIdentityContext);
             return cache;

@@ -267,6 +267,7 @@ public partial class PlayerService : IDisposable
             isCurrentIdentity: _localAuthority.ApiClient.IsCurrentIdentityContext);
         _watchDetailFreshness = new(_userStateRevision, finalSaveBarrier: TimeSpan.FromSeconds(5),
             contentOf: detail => detail.ContentId, seriesOf: detail => detail.SeriesId);
+        _localAuthority.PlaybackApi.SubtitlePreferenceChanged += InvalidateWatchDetail;
         _localAuthority.SettingsApi.LocalProfileSettingChanged += OnLocalPlaybackSettingChanged;
         _localAuthority.Auth.ProfileChanged += CancelRetiredPlaybackSettings;
         _localAuthority.Auth.UserChanged += CancelRetiredPlaybackSettings;
@@ -1839,7 +1840,8 @@ public partial class PlayerService : IDisposable
             var req = new SubtitlePreferenceRequest
             {
                 SubtitleLanguage = (off ? "" : track?.Language) ?? "",
-                SubtitleTrackIndex = track?.Index ?? -1,
+                SubtitleTrackIndex = track == null ? -1 : SubtitleAutoSelect.PlaybackPreferenceIndex(
+                    track, owner.Manager?.CurrentSession, owner.Manager?.WatchDetail),
                 SubtitleMode = off ? "off" : "always",
                 TrackSignature = off || track == null ? null : new SubtitleTrackSignature
                 {
@@ -3298,7 +3300,9 @@ public partial class PlayerService : IDisposable
                 bestVersion,
                 session,
                 selectedAudioTrackIndex,
-                subtitleSelection,
+                subtitleSelection is >= 0 && subtitleTrackSignature != null &&
+                    !(fileId == session.MediaFileId || (fileId == null && watchDetail.Versions.Count == 1))
+                    ? null : subtitleSelection,
                 subtitleTrackSignature);
             session = await ReconcileInitialSubtitlePlanAsync(session, requestToken);
             EnsureCurrentOwner();
@@ -3920,7 +3924,10 @@ public partial class PlayerService : IDisposable
                             var routes = CaptureSubtitleSelectionRoutes(session.SubtitleUrls);
                             var automaticIndex = SubtitleAutoSelect.Resolve(automatic with
                             {
-                                Tracks = SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls.Where(t => HasSubtitleSelectionRoute(t, routes))),
+                                Tracks = SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls,
+                                    subtitleManager.WatchDetail?.Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)?.SubtitleTracks,
+                                    t => HasSubtitleSelectionRoute(t, routes)),
+                                CurrentTrackIndex = SubtitleAutoSelect.GrantedIndex(session),
                             });
                             _pendingAutomaticSubtitleSelection = null;
                             _pendingInitialServerSubtitleIndex = automaticIndex ?? -1;
@@ -4882,37 +4889,7 @@ public partial class PlayerService : IDisposable
 
         if (explicitSignature != null)
         {
-            selectedTrack = session.SubtitleUrls.FirstOrDefault(track =>
-                !track.Unplayable &&
-                (string.IsNullOrWhiteSpace(explicitSignature.Source) ||
-                    string.Equals(track.Source, explicitSignature.Source, StringComparison.OrdinalIgnoreCase)) &&
-                (string.IsNullOrWhiteSpace(explicitSignature.Language) ||
-                    string.Equals(track.Language, explicitSignature.Language, StringComparison.OrdinalIgnoreCase)) &&
-                (string.IsNullOrWhiteSpace(explicitSignature.Codec) ||
-                    string.Equals(track.Codec, explicitSignature.Codec, StringComparison.OrdinalIgnoreCase)) &&
-                (string.IsNullOrWhiteSpace(explicitSignature.Label) ||
-                    string.Equals(track.Label, explicitSignature.Label, StringComparison.OrdinalIgnoreCase)) &&
-                track.Forced == explicitSignature.Forced &&
-                track.HearingImpaired == explicitSignature.HearingImpaired);
-
-            // Older playback responses may normalize downloaded sidecars to
-            // "external". Keep the signature strict first, then allow only
-            // that known source alias while preserving every track attribute.
-            if (selectedTrack == null &&
-                string.Equals(explicitSignature.Source, "downloaded", StringComparison.OrdinalIgnoreCase))
-            {
-                selectedTrack = session.SubtitleUrls.FirstOrDefault(track =>
-                    !track.Unplayable &&
-                    string.Equals(track.Source, "external", StringComparison.OrdinalIgnoreCase) &&
-                    (string.IsNullOrWhiteSpace(explicitSignature.Language) ||
-                        string.Equals(track.Language, explicitSignature.Language, StringComparison.OrdinalIgnoreCase)) &&
-                    (string.IsNullOrWhiteSpace(explicitSignature.Codec) ||
-                        string.Equals(track.Codec, explicitSignature.Codec, StringComparison.OrdinalIgnoreCase)) &&
-                    (string.IsNullOrWhiteSpace(explicitSignature.Label) ||
-                        string.Equals(track.Label, explicitSignature.Label, StringComparison.OrdinalIgnoreCase)) &&
-                    track.Forced == explicitSignature.Forced &&
-                    track.HearingImpaired == explicitSignature.HearingImpaired);
-            }
+            selectedTrack = SubtitleAutoSelect.ResolveExplicit(version, session, explicitSelection, explicitSignature);
         }
         else if (explicitSelection is >= 0)
         {
@@ -4928,7 +4905,8 @@ public partial class PlayerService : IDisposable
                 var identities = requested.External != true && requested.Index is int streamIndex
                     ? sourceInventory.Where(track => track.StreamIndex == streamIndex).Take(2).ToArray()
                     : [];
-                if (identities.Length > 0)
+                if (identities.Length > 0 || (version.FileId == session.MediaFileId && requested.External != true &&
+                    requested.Index.HasValue && sourceInventory.Any(track => track.StreamIndex.HasValue)))
                 {
                     // An unavailable or ambiguous identity cannot be replaced
                     // with a different row that happens to share its metadata.
@@ -4938,7 +4916,8 @@ public partial class PlayerService : IDisposable
                 {
                     var title = string.IsNullOrWhiteSpace(requested.Title) ? requested.EmbeddedTitle : requested.Title;
                     var matches = sourceInventory.Where(track => !track.Unplayable &&
-                        string.Equals(track.Language, requested.Language, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(SubtitleAutoSelect.PreferenceLanguage(track.Language),
+                            SubtitleAutoSelect.PreferenceLanguage(requested.Language), StringComparison.OrdinalIgnoreCase) &&
                         string.Equals(track.Codec, requested.Codec, StringComparison.OrdinalIgnoreCase) &&
                         (string.IsNullOrWhiteSpace(title) ||
                             string.Equals(track.NativeTitle ?? track.Label, title, StringComparison.OrdinalIgnoreCase)) &&
@@ -4976,12 +4955,14 @@ public partial class PlayerService : IDisposable
 
             var automatic = new SubtitleAutoSelect.Options(
                 Mode: SubtitleAutoSelect.NormalizeSubtitleMode(mode),
-                Tracks: SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls),
+                Tracks: SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls, version.SubtitleTracks),
                 PreferredLanguage: preferredLanguage,
                 AudioLanguage: audioLanguage,
                 ProfileLanguage: _authService.SelectedProfile?.Language,
                 ShowForcedSubtitles: showForced ?? true,
-                PreferredTrackSignature: watchDetail.EffectiveSubtitleTrackSignature);
+                PreferredTrackSignature: watchDetail.EffectiveSubtitleTrackSignature,
+                CurrentTrackIndex: SubtitleAutoSelect.GrantedIndex(session),
+                SavedTrackIndex: watchDetail.SavedSubtitleTrackIndex);
             _pendingAutomaticSubtitleSelection = automatic;
             var selectedIndex = SubtitleAutoSelect.Resolve(automatic);
             if (selectedIndex is int index)
@@ -9507,6 +9488,7 @@ public partial class PlayerService : IDisposable
         _localAuthority.Auth.ProfileChanged -= CancelRetiredPlaybackSettings;
         _localAuthority.Auth.UserChanged -= CancelRetiredPlaybackSettings;
         _localAuthority.Auth.LoggedOut -= CancelRetiredPlaybackSettings;
+        _localAuthority.PlaybackApi.SubtitlePreferenceChanged -= InvalidateWatchDetail;
         _localAuthority.SettingsApi.LocalProfileSettingChanged -= OnLocalPlaybackSettingChanged;
         _subtitleOffsetDelay?.Cancel();
         _closing = true;

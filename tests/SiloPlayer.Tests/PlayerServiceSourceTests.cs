@@ -870,7 +870,9 @@ public sealed class PlayerServiceSourceTests
             "PlayerService.cs"));
 
         Assert.Contains("ResolveInitialSubtitleSelection(", source);
-        Assert.Contains("SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls)", source);
+        Assert.Contains("Tracks: SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls, version.SubtitleTracks)", source);
+        Assert.Contains("CurrentTrackIndex: SubtitleAutoSelect.GrantedIndex(session)", source);
+        Assert.Contains("SavedTrackIndex: watchDetail.SavedSubtitleTrackIndex", source);
         Assert.Contains("PreferredTrackSignature: watchDetail.EffectiveSubtitleTrackSignature", source);
         Assert.Contains("SelectSubtitleByServerIndexAsync(initialSubtitleIndex, persist: false)", source);
     }
