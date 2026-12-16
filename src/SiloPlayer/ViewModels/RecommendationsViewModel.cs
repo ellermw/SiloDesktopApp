@@ -180,8 +180,9 @@ public partial class RecommendationsViewModel : ObservableObject
                 languageGeneration != _recommendationsApi.LanguageGeneration) return;
             if (generation != _loadGeneration)
             {
-                // A queued content read supersedes the results, not the scope decision.
-                if (observed?.Matches(_scope) != true) ClearRows();
+                // An unscoped success keeps the mounted rows but cannot confirm a later failure.
+                if (observed == null) _scope = null;
+                else if (_scope != null && !observed.Matches(_scope)) ClearRows();
                 return;
             }
             ReconcileRows(rows);
@@ -374,8 +375,9 @@ public partial class RecommendationsViewModel : ObservableObject
                     // The title may no longer be in the catalog.
                     return null;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (!ct.IsCancellationRequested && OwnsPresentedRows)
                 {
+                    // A detail timeout cancels that request, not the entire read.
                     Interlocked.CompareExchange(ref detailFailure, ex, null);
                     return null;
                 }

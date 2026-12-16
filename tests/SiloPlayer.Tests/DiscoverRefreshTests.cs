@@ -91,13 +91,16 @@ public sealed class DiscoverRefreshTests
         Assert.Null(vm.RefreshError);
     }
 
-    [Fact]
-    public async Task LegacyDetailFailuresOfferRetryAndPartialRecoveryShowsTheAvailableCard()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyDetailFailuresOfferRetryAndPartialRecoveryShowsTheAvailableCard(bool timeout)
     {
         using var fixture = new Fixture();
         var vm = fixture.ViewModel;
         var wire = fixture.Wire;
         wire.Status = 405;
+        wire.TimeoutDetails = timeout;
         wire.LegacyRows = """{"items":[{"type":"cluster","title":"Drama","items":[{"content_id":"1"},{"content_id":"2"}]}]}""";
         await vm.LoadCommand.ExecuteAsync(null);
         Assert.Equal(2, wire.DetailReads);
@@ -115,6 +118,26 @@ public sealed class DiscoverRefreshTests
     }
 
     [Fact]
+    public async Task SuspendingDuringLegacyDetailsCancelsTheReadWithoutPublishingPartialRows()
+    {
+        using var fixture = new Fixture();
+        var vm = fixture.ViewModel;
+        var wire = fixture.Wire;
+        wire.Status = 405;
+        wire.LegacyRows = """{"items":[{"type":"cluster","title":"Drama","items":[{"content_id":"1"},{"content_id":"2"}]}]}""";
+        wire.FirstDetail = """{"content_id":"1","title":"First"}""";
+        wire.WaitForDetailCancellation = true;
+        var pending = vm.LoadCommand.ExecuteAsync(null);
+        await wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        vm.Suspend();
+        await pending.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Empty(vm.Rows);
+        Assert.False(vm.IsLoading);
+        Assert.Null(vm.ErrorMessage);
+        Assert.Null(vm.RefreshError);
+    }
+
+    [Fact]
     public async Task FilteredLegacyDetailsAreNotFailures()
     {
         using var fixture = new Fixture();
@@ -126,6 +149,37 @@ public sealed class DiscoverRefreshTests
         Assert.Equal(1, fixture.Wire.DetailReads);
         Assert.Empty(vm.Rows);
         Assert.Null(vm.ErrorMessage);
+        Assert.Null(vm.RefreshError);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("same")]
+    public async Task SupersededUnscopedSuccessKeepsRowsMountedButCannotConfirmQueuedFailure(string? initialScope)
+    {
+        using var fixture = new Fixture();
+        var vm = fixture.ViewModel;
+        var wire = fixture.Wire;
+        wire.Scope = initialScope;
+        await vm.LoadCommand.ExecuteAsync(null);
+        var mounted = Assert.Single(vm.Rows);
+        wire.Scope = null;
+        var first = wire.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = fixture.RefreshAsync();
+        await wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        WeakReferenceMessenger.Default.Send(new RecommendationsInvalidated(fixture.Client.CaptureIdentityContext()));
+        wire.Status = 503;
+        wire.Scope = "same";
+        wire.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.SetResult();
+        await pending;
+        Assert.Equal(3, wire.DiscoverReads);
+        Assert.Same(mounted, Assert.Single(vm.Rows));
+        Assert.False(vm.IsLoading);
+        wire.Hold.SetResult();
+        await UntilAsync(() => vm.LoadCommand.CanExecute(null));
+        Assert.Empty(vm.Rows);
+        Assert.NotNull(vm.ErrorMessage);
         Assert.Null(vm.RefreshError);
     }
 
@@ -285,6 +339,7 @@ public sealed class DiscoverRefreshTests
         public int FallbackReads, DiscoverReads, DetailReads;
         public string LegacyRows = """{"items":[]}""";
         public string? FirstDetail;
+        public bool TimeoutDetails, WaitForDetailCancellation;
         public bool HoldProfile;
         public string? Scope = "same";
         public TaskCompletionSource? Hold;
@@ -308,6 +363,12 @@ public sealed class DiscoverRefreshTests
                 Interlocked.Increment(ref DetailReads);
                 if (path.EndsWith("/1") && FirstDetail != null)
                     return new(HttpStatusCode.OK) { Content = new StringContent(FirstDetail) };
+                if (WaitForDetailCancellation)
+                {
+                    Started.TrySetResult();
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+                if (TimeoutDetails) throw new TaskCanceledException("Detail timed out.", new TimeoutException());
                 return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
             }
             Assert.EndsWith("/recommendations/discover", path);
