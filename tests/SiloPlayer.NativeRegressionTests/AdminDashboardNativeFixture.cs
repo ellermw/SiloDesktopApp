@@ -109,6 +109,8 @@ internal static partial class AdminDashboardNativeFixture
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v2/auth/keys/capability")
+                return Json("""{"state":"available","app_codes":false}""");
             if (path.StartsWith("/api/v2/artwork/synthetic-", StringComparison.Ordinal))
             {
                 ArtworkReads.AddOrUpdate(path, 1, (_, count) => count + 1);
@@ -427,6 +429,19 @@ internal static partial class AdminDashboardNativeFixture
         await Until(() => Descendants(apiView).OfType<Button>().Any(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) == "Synthetic TV"));
         Click(ClientButton());
         await Task.Delay(100);
+        var dialogTask = (Task)apiView.GetType().GetMethod("ConfirmSignOutAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(apiView, [new SiloPlayer.Core.Models.Admin.DashboardApiClient
+                { UserId = "7", SessionId = "login-1", Username = "Fixture", DeviceName = "Synthetic TV" }])!;
+        ContentDialog? SignOutDialog() => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
+            .SelectMany(popup => Descendants(popup.Child)).OfType<ContentDialog>().FirstOrDefault();
+        await Until(() => SignOutDialog() is { } visible && Descendants(visible).Any(child =>
+            child.GetType().Name == "AppDeviceReturnNotice" && child.Visibility == Visibility.Visible));
+        var signOut = SignOutDialog() ?? throw new InvalidOperationException("The API client sign-out dialog did not open.");
+        Check(Descendants(signOut).Any(child => child.GetType().Name == "AppDeviceReturnNotice" &&
+            child.Visibility == Visibility.Visible), "client sign-out warns even when new app enrollment is disabled");
+        await CaptureAsync(signOut, "dashboard-client-signout.png");
+        signOut.Hide();
+        await dialogTask;
         var detailReads = server.Reads.Count(path => path.Contains("/endpoints?"));
         page.Store!.Invalidate("api-clients:");
         await Task.Delay(100);

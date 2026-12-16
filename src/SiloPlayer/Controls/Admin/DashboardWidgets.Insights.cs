@@ -525,7 +525,17 @@ internal sealed class ApiClientsWidget(DashboardWidgetContext c) : DashboardWidg
     {
         if (!Store.IsCurrent || C.Root() is not { } root) return;
         var error = new TextBlock { FontSize = 13, Foreground = B(Destructive), TextWrapping = TextWrapping.WrapWholeWords, Visibility = Visibility.Collapsed };
-        var dialog = new ContentDialog
+        var pending = false;
+        var manage = false;
+        var open = C.OpenHref?.Invoke("/admin/users/" + Uri.EscapeDataString(client.UserId) + "?tab=sign-in&section=devices");
+        ContentDialog? dialog = null;
+        var note = new AppDeviceReturnNotice(Store.AppDevicesSignBackInAsync, () => Store.IsCurrent, open == null ? null : () =>
+        {
+            if (pending || !Store.IsCurrent) return;
+            manage = true;
+            dialog?.Hide();
+        });
+        dialog = new ContentDialog
         {
             XamlRoot = root,
             Title = T("web.admin.dashboard.widgets.apiClients.confirmTitle", ("client", ClientLabel(client))),
@@ -537,7 +547,7 @@ internal sealed class ApiClientsWidget(DashboardWidgetContext c) : DashboardWidg
                     TextWrapping = TextWrapping.WrapWholeWords,
                     Foreground = B(MutedForeground),
                 },
-                error),
+                note, error),
             PrimaryButtonText = T("web.admin.dashboard.widgets.apiClients.confirmLabel"),
             CloseButtonText = T("common.cancel"),
             DefaultButton = ContentDialogButton.Close,
@@ -545,7 +555,6 @@ internal sealed class ApiClientsWidget(DashboardWidgetContext c) : DashboardWidg
         dialog.Resources["AccentButtonBackground"] = B(DestructiveFill);
         dialog.Resources["AccentButtonBackgroundPointerOver"] = B(DestructiveFill, 0.9);
         dialog.Resources["AccentButtonForeground"] = B(Microsoft.UI.Colors.White);
-        var pending = false;
         dialog.PrimaryButtonClick += async (sender, args) =>
         {
             var deferral = args.GetDeferral();
@@ -553,8 +562,10 @@ internal sealed class ApiClientsWidget(DashboardWidgetContext c) : DashboardWidg
             if (pending) { deferral.Complete(); return; }
             pending = true;
             sender.IsPrimaryButtonEnabled = false;
+            note.SetBusy(true);
             var ok = await Store.RevokeLoginSessionAsync(client.UserId, client.SessionId);
             pending = false;
+            note.SetBusy(false);
             sender.IsPrimaryButtonEnabled = true;
             if (!Store.IsCurrent) { deferral.Complete(); sender.Hide(); return; }
             if (ok) { deferral.Complete(); sender.Hide(); return; }
@@ -565,7 +576,8 @@ internal sealed class ApiClientsWidget(DashboardWidgetContext c) : DashboardWidg
         dialog.Closing += (_, args) => { if (pending) args.Cancel = true; };
         using var tracked = C.TrackDialog(dialog);
         try { await dialog.ShowAsync(); }
-        catch (Exception) { }
+        catch (Exception) { return; }
+        if (manage && Store.IsCurrent) open?.Invoke();
     }
 }
 

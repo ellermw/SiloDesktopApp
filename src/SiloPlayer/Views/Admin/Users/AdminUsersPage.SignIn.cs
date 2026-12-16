@@ -21,11 +21,47 @@ public sealed partial class AdminUsersPage
         return new Border { Child = stack, Padding = new(Gutter, 14, Gutter, 16) };
     }
 
+    private WeakReference<StackPanel>? _signInCards;
+
+    private AppDeviceReturnNotice DeviceReturnNotice(long generation, Action open, bool useDocument = false)
+        => new(ct =>
+        {
+            if (useDocument && Document("app-key-capability") is { } capability &&
+                capability.Text("state") is "available" or "disabled" or "not_configured")
+                return Task.FromResult(capability.Text("state") == "available");
+            return _workspace.ReadAsync(generation, async (lease, token) =>
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, ct);
+                return await _api.AppDevicesSignBackInAsync(lease, linked.Token);
+            });
+        }, () => CanPublish(generation), open);
+
+    private void OpenAppDevices(string account, long generation)
+    {
+        if (!CanPublish(generation) || _dialog != null || _location.Segment(0) != account) return;
+        if (DetailTab == "sign-in") BringAppDevicesIntoView(generation);
+        else Navigate(account, "sign-in", devices: true);
+    }
+
+    private void BringAppDevicesIntoView(long generation)
+    {
+        if (_signInCards?.TryGetTarget(out var cards) != true) return;
+        var target = cards.Children.OfType<Border>().FirstOrDefault(card =>
+            AutomationProperties.GetAutomationId(card) == "AdminSiloAppDevices");
+        if (target == null) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (target.IsLoaded && CanPublish(generation) && DetailTab == "sign-in")
+                target.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0 });
+        });
+    }
+
     private FrameworkElement SignInTab()
     {
         var user = _review!.User;
         var username = user.Text("username");
         var panel = new StackPanel { Spacing = 24 };
+        _signInCards = new(panel);
 
         // Password sign-in
         var password = new List<UIElement>
@@ -183,6 +219,14 @@ public sealed partial class AdminUsersPage
                 more = new LogsWrapPanel { Spacing = 12, RowSpacing = 8 };
                 more.Children.Add(Text(T("admin.native.users.partial", ("count", state.Items.Count)), 13, true));
                 more.Children.Add(Action(T("web.settings.sessions.loadMore"), () => MoreAsync("login-sessions"), state.Items.Count < AdminUsersApi.MaxRows && state.Seen.Count < 9));
+            }
+            if (user.Flag("enabled") && Feature("app_keys"))
+            {
+                var owner = _generation;
+                var account = user.Text("id");
+                var note = DeviceReturnNotice(owner, () => OpenAppDevices(account, owner), useDocument: true);
+                note.Margin = new(Gutter, 8, Gutter, 8);
+                list = new StackPanel { Children = { note, list } };
             }
             panel.Children.Add(DetailCard(T("web.settings.sessions.title"), T("web.settings.sessions.adminDescription", ("username", username)), signOutAll, list,
                 more, "UsersSignInSessions"));

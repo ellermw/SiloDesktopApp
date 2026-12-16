@@ -269,6 +269,8 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             if (!CanPublish(generation)) return;
             _notice.Text = ""; _loading = _loadingLocation = false; _pendingRender = 0;
             RenderAt();
+            if (account != null && DetailTab == "sign-in" && _location.Get("section") == "devices")
+                BringAppDevicesIntoView(generation);
         }
         catch (Exception error)
         {
@@ -607,11 +609,12 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         panel.Children.Add(Action(AdminUsersUi.T("admin.native.users.reload"), () => LoadAsync(_location)));
         _body.Children.Add(AdminUsersUi.AlertBox(panel));
     }
-    private void Navigate(string? id, string tab, string? level = null, bool force = false)
+    private void Navigate(string? id, string tab, string? level = null, bool force = false, bool devices = false)
     {
         if (id != null) _ = AdminUsersApi.UserPath(id);
         var query = new Dictionary<string, string> { ["tab"] = tab };
         if (level != null) query["level"] = level;
+        if (devices) query["section"] = "devices";
         if (id == null && tab == "users" && _listIdentity != null) query["identity"] = _listIdentity;
         var request = new AdminRouteRequest(AdminRoute.Users, query) { Segments = id == null ? [] : [id] };
         if (!AdminShellPage.TryReplace(this, request)) return;
