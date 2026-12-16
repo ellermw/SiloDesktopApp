@@ -22,6 +22,7 @@ public sealed class PlaybackWebSocket : IDisposable
     private ClientWebSocket? _ws;
     private CancellationTokenSource? _cts;
     private volatile bool _terminalOnly;
+    private readonly TaskCompletionSource _adminEndReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly HashSet<string> _seenCommandIds = new(StringComparer.Ordinal);
     private readonly object _seenCommandGate = new();
     // The backoff and the Retry-After floor come from PlaybackControlRules.ReconnectDelay.
@@ -153,7 +154,11 @@ public sealed class PlaybackWebSocket : IDisposable
 
     // A final progress response can beat the admin command on the existing lane.
     // Never reconnect or let that lane control subsequent playback.
-    internal void RestrictToTerminalCommands() => _terminalOnly = true;
+    internal Task RestrictToTerminalCommands()
+    {
+        _terminalOnly = true;
+        return _adminEndReceived.Task;
+    }
 
     public void Disconnect()
     {
@@ -284,13 +289,16 @@ public sealed class PlaybackWebSocket : IDisposable
 
             try
             {
-                await send(new Dictionary<string, object>
+                var ack = send(new Dictionary<string, object>
                 {
                     ["type"] = "ack",
                     ["command_id"] = commandId,
                     ["session_id"] = _sessionId,
                     ["status"] = "accepted"
                 });
+                // The captured handler can deliver the detail even if draining interrupts the ack.
+                if (terminalHandler != null && command.IssuedByKind == "admin") _adminEndReceived.TrySetResult();
+                await ack;
             }
             catch (Exception ex) when (terminalHandler != null)
             {

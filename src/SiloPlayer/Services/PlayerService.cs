@@ -3446,7 +3446,7 @@ public partial class PlayerService : IDisposable
 
     // The session this player already left for a server end, so a second answer for it shows nothing more.
     private string? _serverEndedSessionLeft;
-    private object? _serverEndNoticeKey;
+    private TaskCompletionSource? _serverEndNoticeKey;
 
     /// <summary>
     /// Handles <see cref="PlaybackManager.SessionEnded"/>: the server ended this session for good (official #5180 and
@@ -3481,25 +3481,25 @@ public partial class PlayerService : IDisposable
         // The toast stays on the page the viewer lands on. Closing first keeps the pause below from reporting
         // to the ended session.
         _serverEndNoticeKey = reason is PlaybackSessionEndReason.Administrator or PlaybackSessionEndReason.Ended
-            ? new object() : null;
+            ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
         App.Services.GetRequiredService<ToastService>().PlaybackEnded(PlaybackSessionEndRules.Notice(reason), _serverEndNoticeKey);
-        if (_serverEndNoticeKey != null && _webSocket is { } socket && socket.SessionId == sessionId)
+        if (_serverEndNoticeKey is { } notice && _webSocket is { } socket && socket.SessionId == sessionId)
         {
             // Close media now. Only the ended session's socket may outlive close,
             // and only to enrich the already-keyed notice, never to control playback.
             _webSocket = null;
-            _ = DrainTerminalCommandAsync(socket);
+            _ = DrainTerminalCommandAsync(socket, notice.Task);
         }
         _ = CloseAsync();
         _mpv?.Pause();
     }
 
-    private async Task DrainTerminalCommandAsync(PlaybackWebSocket socket)
+    private async Task DrainTerminalCommandAsync(PlaybackWebSocket socket, Task noticeDismissed)
     {
-        socket.RestrictToTerminalCommands();
+        var received = socket.RestrictToTerminalCommands();
         socket.EventReceived -= HandleWebSocketEvent;
         socket.SessionEnded -= OnControlSessionEnded;
-        await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        await Task.WhenAny(received, noticeDismissed).ConfigureAwait(false);
         socket.CommandReceived -= HandleWebSocketCommand;
         socket.Disconnect();
     }
@@ -4296,7 +4296,7 @@ public partial class PlayerService : IDisposable
                     replannedStreamUrl,
                     resumePosition,
                     ct).ConfigureAwait(false);
-                if (_closing || State == PlayerState.Idle ||
+                if (_closing || State == PlayerState.Idle || manager.CurrentSessionEnded ||
                     !ReferenceEquals(_playbackManager, manager) ||
                     !ReferenceEquals(manager.CurrentSession, replannedSession) || ct.IsCancellationRequested)
                     return;
@@ -4344,7 +4344,7 @@ public partial class PlayerService : IDisposable
                         resumePosition,
                         ct).ConfigureAwait(false);
 
-                    if (_closing ||
+                    if (_closing || manager.CurrentSessionEnded ||
                         State == PlayerState.Idle ||
                         !ReferenceEquals(_playbackManager, manager) ||
                         ct.IsCancellationRequested)
@@ -4377,6 +4377,7 @@ public partial class PlayerService : IDisposable
                 previousFinalPosition: resumePosition,
                 qualityPreference: manager.QualityPreference,
                 ct: ct);
+            if (manager.CurrentSessionEnded) return;
             AnnouncePlaybackSession(newSession.SessionId);
             PlayMethod = newSession.PlayMethod;
 
@@ -4393,7 +4394,8 @@ public partial class PlayerService : IDisposable
                 resumePosition,
                 ct);
 
-            if (_closing || State == PlayerState.Idle || !ReferenceEquals(_playbackManager, manager) || ct.IsCancellationRequested)
+            if (_closing || State == PlayerState.Idle || manager.CurrentSessionEnded ||
+                !ReferenceEquals(_playbackManager, manager) || ct.IsCancellationRequested)
                 return;
 
             ApplyPreparedTransport(prepared);
@@ -4406,11 +4408,12 @@ public partial class PlayerService : IDisposable
         {
             LogToFile("state_trace.txt", $"Stream recovery ({reason}) canceled");
         }
-        catch (PlaybackSessionEndedException ended) when (manager.CurrentSessionEnded)
+        catch (Exception ex) when (ex is PlaybackSessionEndedException || manager.CurrentSessionEnded)
         {
-            // The server ended the session: the player leaves (OnPlaybackSessionEnded); nothing reopens or restarts.
+            // Progress can end a replacement while its subtitle refinement fails independently.
+            // OnPlaybackSessionEnded owns shutdown; don't present a second recovery error.
             CancelPendingFileLoadTimeout();
-            LogToFile("state_trace.txt", $"Stream recovery ({reason}) stopped: the server ended the session ({ended.Reason}).");
+            LogToFile("state_trace.txt", $"Stream recovery ({reason}) stopped: the server ended the session.");
         }
         catch (Exception ex)
         {
@@ -9326,12 +9329,17 @@ public partial class PlayerService : IDisposable
             ExitAnyFullscreen();
 
         string? closedContentId = ContentId;
-        double closedPosition = PlaybackRecoveryPosition;
+        var closingManager = _playbackManager;
+        // Progress starts at adoption. Before this session's first native load, mpv may
+        // still point at the previous file; the accepted position is relative to the part.
+        double closedPosition = IsAudiobook && closingManager is { CurrentSessionEnded: true, CurrentSession: { } ended } &&
+            _nativeOutputOwner?.Session?.SessionId != ended.SessionId
+            ? _audiobookPartOffsetSeconds + ended.Position
+            : PlaybackRecoveryPosition;
         double closedDuration = CurrentMediaDuration;
         var audiobookProgressTask = IsAudiobook
             ? ReportAudiobookProgressAsync(closedPosition, force: true)
             : Task.CompletedTask;
-        var closingManager = _playbackManager;
         var closingIdentity = ProgressIdentityFor(closingManager);
         var sessionStopTask = closingManager != null
             ? closingManager.StopSessionAsync(

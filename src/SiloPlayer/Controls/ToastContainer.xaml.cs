@@ -39,7 +39,7 @@ public sealed partial class ToastContainer : UserControl
     public void Show(string message, ToastKind kind, int durationMs = 4000, string? actionLabel = null, Func<Task>? action = null)
         => ShowTimedToast(BuildToast(message, kind, actionLabel, action), durationMs);
 
-    internal void ShowPlaybackEnd(string message, object? key, bool replaceOnly)
+    internal void ShowPlaybackEnd(string message, TaskCompletionSource? key, bool replaceOnly)
     {
         if (replaceOnly)
         {
@@ -133,6 +133,8 @@ public sealed partial class ToastContainer : UserControl
     private void DismissToast(Border toast)
     {
         if (!ToastStack.Children.Contains(toast) || !_dismissing.Add(toast)) return;
+        // Playback-end details can no longer replace this toast once fading starts.
+        if (toast.Tag is TaskCompletionSource dismissed) dismissed.TrySetResult();
         if (_timers.Remove(toast, out var previous)) previous.Stop();
         var fade = new DoubleAnimation
         {
