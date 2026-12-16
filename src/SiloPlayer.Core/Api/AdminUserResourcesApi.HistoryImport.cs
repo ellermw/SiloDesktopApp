@@ -162,17 +162,20 @@ public sealed partial class AdminUserResourcesApi
             outcomes.Count(x => x.Text("status") == "accepted") != result.Body.Number("accepted", -1) || outcomes.Count(x => x.Text("status") == "active") != result.Body.Number("active", -1) || outcomes.Count(x => x.Text("status") == "failed") != result.Body.Number("failed", -1)) throw new AdminResourceOutcomeUnknownException();
         if (displayedMappings != null && (outcomes.Count != reviewed.Count || outcomes.Any(x => !reviewed.ContainsKey(x.Text("mapping_id")))))
             throw new AdminResourceOutcomeUnknownException();
-        var acceptedRunIds = new HashSet<string>(StringComparer.Ordinal);
+        var runDestinations = new Dictionary<string, (string Mapping, string Profile)>(StringComparer.Ordinal);
         foreach (var outcome in outcomes.Where(x => x.Text("status") is "accepted" or "active"))
         {
             if (outcome.Member("run") is not { ValueKind: JsonValueKind.Object } run || outcome.Text("location") != ReceiptPath(run))
                 throw new AdminResourceOutcomeUnknownException();
-            // An already active run may predate the reviewed profile selection.
-            if (displayedMappings != null && outcome.Text("status") == "accepted")
-            {
+            if (displayedMappings == null) continue;
+            // An active run may predate the reviewed profile, but a durable run has only one destination.
+            var runId = run.Text("id");
+            var destination = (run.Text("mapping_id"), run.Text("profile_id"));
+            if (runDestinations.TryGetValue(runId, out var previous) && previous != destination)
+                throw new AdminResourceOutcomeUnknownException();
+            runDestinations[runId] = destination;
+            if (outcome.Text("status") == "accepted")
                 RequireRunDestination(run, reviewed[outcome.Text("mapping_id")]);
-                if (!acceptedRunIds.Add(run.Text("id"))) throw new AdminResourceOutcomeUnknownException();
-            }
         }
         return result.Body;
     }

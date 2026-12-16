@@ -155,6 +155,35 @@ public sealed class AdminHistoryImportContractTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GuardedBulkChecksRunIdentityAcrossAcceptedAndActiveOutcomes(bool activeFirst)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var owner = authority.Capture();
+        var api = new AdminUserResourcesApi(kit.Client);
+        kit.Http.Respond = (_, _) => Task.FromResult(MappingPage(Destination("9", "\"first\""), Destination("10", "\"second\"")));
+        var displayed = await api.LoadImportMappingsAsync(owner, "3", true);
+        HttpResponseMessage Bulk(string activeId)
+        {
+            const string path = "/api/v2/admin/history-imports/runs/";
+            var queued = new { mapping_id = "9", status = "accepted", location = path + "r1", run = new { id = "r1", mapping_id = "9", profile_id = "p7" } };
+            var existing = new { mapping_id = "10", status = "active", location = path + activeId, run = new { id = activeId, mapping_id = "10", profile_id = "p8" } };
+            var outcomes = activeFirst ? new[] { existing, queued } : new[] { queued, existing };
+            return Reply(JsonSerializer.Serialize(new { accepted = 1, active = 1, failed = 0, outcomes }));
+        }
+        kit.Http.Respond = (_, _) => Task.FromResult(Bulk("r1"));
+        await Assert.ThrowsAsync<AdminResourceOutcomeUnknownException>(() =>
+            api.BulkImportAsync(owner, "3", "jellyfin", null, true, 100, displayedMappings: displayed));
+
+        // A different active run may still target the profile from before the edit.
+        kit.Http.Respond = (_, _) => Task.FromResult(Bulk("r2"));
+        var result = await api.BulkImportAsync(owner, "3", "jellyfin", null, true, 100, displayedMappings: displayed);
+        Assert.Equal(1, result.Number("active"));
+    }
+
+    [Theory]
     [InlineData("9")]
     [InlineData("9", "11")]
     public async Task GuardedBulkRequiresExactlyTheReviewedMappingIds(params string[] ids)

@@ -210,18 +210,52 @@ internal static partial class AdminUserResourcesNativeFixture
             s.Mappings[0]!["external_user_id"] = "joiner-user";
             s.Mappings[0]!["external_user_name"] = "\u200D";
             s.Mappings.Add(AdminUserResourcesFakeServer.Obj("""{"id":"10","source_id":"3","external_user_id":"direction-user","external_user_name":"\u202E\u202C","silo_user_id":"8","silo_profile_id":"p1"}"""));
+            s.Mappings.Add(AdminUserResourcesFakeServer.Obj("""{"id":"11","source_id":"3","external_user_id":"mixed-user","external_user_name":"\u200D \u200D","silo_user_id":"7","silo_profile_id":"p7"}"""));
+            s.Mappings.Add(AdminUserResourcesFakeServer.Obj("""{"id":"12","source_id":"3","external_user_id":"\u200C \u200D","external_user_name":"","silo_user_id":"7","silo_profile_id":"p7"}"""));
             await c.OpenAsync(SourceRoute(), "History Import");
             await Until(() => All(c.Frame).OfType<AdminHistoryImportPage>().Any() && Has(c.History, "ImportEditMapping_10") &&
-                Has(c.History, "ImportExpand_run0"), "both source mappings loaded");
+                Has(c.History, "ImportExpand_run0"), "source mappings loaded");
             Check(HasText(c.History, "joiner-user") && AutomationProperties.GetName(Find<Button>(c.History, "ImportRemove_9")).Contains("joiner-user"),
                 "a joiner-only name uses the external ID in the row and remove action");
             Check(HasText(c.History, "direction-user") && AutomationProperties.GetName(Find<Button>(c.History, "ImportEditMapping_10")).Contains("direction-user"),
                 "direction controls alone use the external ID in the row and edit action");
+            Check(HasText(c.History, "mixed-user") && AutomationProperties.GetName(Find<Button>(c.History, "ImportRun_11")).Contains("mixed-user"),
+                "joiners separated by whitespace use the external ID in the row and run action");
+            Check(HasText(c.History, "#12") && AutomationProperties.GetName(Find<Button>(c.History, "ImportRemove_12")).Contains("#12"),
+                "an invisible external ID falls back to the mapping identifier");
             await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportRemove_9"), "remove confirmation opened");
             Check(HasText(Dialog(c.Frame)!, "joiner-user"), "the removal confirmation identifies the source user");
             Dialog(c.Frame)!.Hide(); await GoneAsync(c, "removal cancelled");
             await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportEditMapping_10"), "profile editor opened");
             await Until(() => HasText(Dialog(c.Frame)!, "direction-user"), "the editor identifies the source user");
+            Dialog(c.Frame)!.Hide(); await GoneAsync(c, "editor closed");
+        });
+
+        await ScenarioAsync(c, "history import: long source IDs remain distinguishable", async () =>
+        {
+            s.Reset();
+            s.GuardedRuns = s.GuardedProfileEdits = true;
+            var prefix = new string('x', 80);
+            s.Mappings[0]!["external_user_name"] = "";
+            s.Mappings[0]!["external_user_id"] = prefix + "A";
+            var second = s.Mappings[0]!.DeepClone();
+            second["id"] = "10";
+            second["external_user_id"] = prefix + "B";
+            s.Mappings.Add(second);
+            await c.OpenAsync(SourceRoute(), "History Import");
+            await Until(() => All(c.Frame).OfType<AdminHistoryImportPage>().Any() && Has(c.History, "ImportEditMapping_10") &&
+                Has(c.History, "ImportExpand_run0"), "long source IDs loaded");
+            foreach (var (id, external) in new[] { ("9", prefix + "A"), ("10", prefix + "B") })
+            {
+                Check(HasText(c.History, external + " (#" + id + ")"), "the full source ID and mapping identifier appear together");
+                foreach (var action in new[] { "ImportRun_", "ImportEditMapping_", "ImportRemove_" })
+                    Check(AutomationProperties.GetName(Find<Button>(c.History, action + id)).Contains(external), "the action names the full source ID");
+            }
+            await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportRemove_9"), "remove confirmation opened");
+            Check(HasText(Dialog(c.Frame)!, "… (#9)") && !HasText(Dialog(c.Frame)!, prefix), "the bounded confirmation identifies the first mapping");
+            Dialog(c.Frame)!.Hide(); await GoneAsync(c, "removal cancelled");
+            await OpenDialogAsync(c, () => Find<Button>(c.History, "ImportEditMapping_10"), "profile editor opened");
+            await Until(() => HasText(Dialog(c.Frame)!, "… (#10)") && !HasText(Dialog(c.Frame)!, prefix), "the bounded editor identifies the second mapping");
             Dialog(c.Frame)!.Hide(); await GoneAsync(c, "editor closed");
         });
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -17,10 +18,21 @@ public sealed partial class AdminHistoryImportPage
     private static readonly (int Hours, string Key)[] LookbackChoices = [(24, "last24Hours"), (72, "last72Hours"), (168, "last7Days"), (720, "last30Days")];
     private string LookbackLabel(int? hours) => hours == null ? H("lookback.full") : H("lookback." + LookbackChoices.First(x => x.Hours == hours).Key);
 
-    private static string SourceUserLabel(JsonElement mapping)
+    private static string SourceUserLabel(JsonElement mapping, bool bounded = true)
     {
-        var name = Safe(mapping.Text("external_user_name"));
-        return name.Length == 0 ? Safe(mapping.Text("external_user_id")) : name;
+        static bool Visible(string text) => text.EnumerateRunes().Any(rune => !Rune.IsWhiteSpace(rune) &&
+            Rune.GetUnicodeCategory(rune) is not (UnicodeCategory.Format or UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark));
+
+        var label = Safe(mapping.Text("external_user_name"), max: 0);
+        if (!Visible(label)) label = Safe(mapping.Text("external_user_id"), max: 0);
+        var key = "#" + mapping.Text("id");
+        if (!Visible(label)) return key;
+        if (new StringInfo(label).LengthInTextElements <= AdminNameText.MaxLabelElements) return label;
+
+        // Keep the full source in the row and actions, with the same identifier as the shortened dialog label.
+        var suffix = " (" + key + ")";
+        if (bounded) label = AdminNameText.LeadingGraphemes(label, AdminNameText.MaxLabelElements - suffix.Length - 1).TrimEnd() + "…";
+        return label + suffix;
     }
 
     private void RenderMappings()
@@ -72,7 +84,7 @@ public sealed partial class AdminHistoryImportPage
         foreach (var document in displayed.Take(visible))
         {
             var mapping = document.Value;
-            var id = mapping.Text("id"); var external = SourceUserLabel(mapping);
+            var id = mapping.Text("id"); var external = SourceUserLabel(mapping, bounded: false);
             var row = new Grid { ColumnSpacing = 12, Margin = new(0, 4, 0, 4) };
             row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             var from = Text(external, 14);
