@@ -144,8 +144,8 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
             {
                 await RefreshMappingsAsync(source, pageOwner, revision);
                 if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
-                if (_mappingsReady && _mappings.Any(m => m.Value.Text("silo_username").Length == 0))
-                    await LoadAccountNamesAsync(pageOwner, revision);
+                // Historical runs can outlive a mapping. Their account may be absent from every current row.
+                if (_mappingsReady) await LoadAccountNamesAsync(pageOwner, revision);
                 if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
             }
             var page = await Session.ReadAsync("runs", owner => _api.ListImportRunsAsync(owner, id));
@@ -157,7 +157,7 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
         }
         finally { if (revision == _sourceDataVersion) _loadingSourceData = false; }
     }
-    private async Task RefreshMappingsAsync(AdminResourceDocument source, MonitorAuthorityLease? pageOwner, long revision)
+    private async Task RefreshMappingsAsync(AdminResourceDocument source, MonitorAuthorityLease? pageOwner, long revision, bool polling = false)
     {
         var mappings = await Session.ReadAsync("mappings", owner => _api.LoadImportMappingsAsync(owner, source.Value.Text("id"), GuardedRuns));
         if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion || !ReferenceEquals(source, _source)) return;
@@ -167,7 +167,8 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
         _mappingsReady = mappings != null;
         _mappingsFailed = mappings == null;
         _mappings = mappings ?? [];
-        RenderMappings();
+        // Full loads draw once with the account labels. Failed reads hide stale controls at once.
+        if (polling || _mappingsFailed) RenderMappings();
     }
 
     private string DestinationAccount(JsonElement mapping) =>

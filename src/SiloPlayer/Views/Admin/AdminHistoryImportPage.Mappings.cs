@@ -28,8 +28,6 @@ public sealed partial class AdminHistoryImportPage
         if (_mappingsFailed) { _mappingPanel.Children.Add(Text(H("page.mappingsFailed"))); _mappingPanel.Children.Add(Button(H("page.retryMappings"), "ImportRetryMappings", () => _ = LoadSourceDataAsync())); UpdateActions(); return; }
         if (!_mappingsReady) { _mappingPanel.Children.Add(Text(H("page.loadingMappings"), 12, true)); UpdateActions(); return; }
         var displayed = _mappings;
-        var window = _lookback;
-        bool Current() => ReferenceEquals(source, _source) && ReferenceEquals(displayed, _mappings) && _mappingsReady && _lookback == window;
         // Only Jellyfin sources accept a lookback; the server refuses it elsewhere.
         var lookbackOffered = _capabilities.Flag("played_lookback") && source.Value.Text("source_type") == "jellyfin";
         if (!lookbackOffered) _lookback = null;
@@ -41,7 +39,8 @@ public sealed partial class AdminHistoryImportPage
             var select = Select(H("mappings.lookbackLabel"), choices, _lookback?.ToString(CultureInfo.InvariantCulture) ?? "full", value => { _lookback = int.TryParse(value, out var hours) ? hours : null; RenderMappings(); }); select.MinWidth = 160; Id(select, "ImportLookback");
             actions.Children.Add(select);
         }
-        window = _lookback;
+        var window = _lookback;
+        bool Current() => ReferenceEquals(source, _source) && ReferenceEquals(displayed, _mappings) && _mappingsReady && _lookback == window;
         if (displayed.Count > 0) actions.Children.Add(WriteButton(H("mappings.importAll"), "ImportBulk", () => _ = BulkAsync(source, displayed, window), enabled: () => Current() && runnable && displayed.Count <= Math.Min(200, Math.Max(_capabilities.Number("max_bulk_mappings"), 1))));
         actions.Children.Add(WriteButton(H("mappings.discoverUsers"), "ImportDiscover", () => _ = DiscoverAsync(source), accent: true, enabled: () => runnable && _mappingsReady));
         if (_bulk.ValueKind == JsonValueKind.Object)
@@ -62,7 +61,9 @@ public sealed partial class AdminHistoryImportPage
         var sourceUser = Text(H("mappings.column.sourceUser"), 11, true); var siloUser = Text(H("mappings.column.siloUser"), 11, true); var actionsHead = Text(H("mappings.column.actions"), 11, true);
         Grid.SetColumn(siloUser, 1); Grid.SetColumn(actionsHead, 2); header.Children.Add(sourceUser); header.Children.Add(siloUser); header.Children.Add(actionsHead); table.Children.Add(header);
         var runLabel = _lookback is { } hoursChosen ? H("mappings.runImportWithLookback", ("lookback", LookbackLabel(hoursChosen))) : H("mappings.runImport");
-        foreach (var document in displayed.Take(_mappingVisible))
+        // Every destination covered by an enabled guarded bulk action must be on the page.
+        var visible = GuardedRuns && displayed.Count <= 200 ? displayed.Count : _mappingVisible;
+        foreach (var document in displayed.Take(visible))
         {
             var mapping = document.Value;
             var id = mapping.Text("id"); var external = mapping.Text("external_user_name", mapping.Text("external_user_id"));
@@ -94,7 +95,7 @@ public sealed partial class AdminHistoryImportPage
             row.Children.Add(from); row.Children.Add(to); row.Children.Add(buttons); table.Children.Add(row);
         }
         _mappingPanel.Children.Add(Panel(table));
-        if (_mappings.Count > _mappingVisible) _mappingPanel.Children.Add(Button("Show more mappings", "ImportMoreMappings", () => { _mappingVisible += 50; RenderMappings(); }));
+        if (displayed.Count > visible) _mappingPanel.Children.Add(Button("Show more mappings", "ImportMoreMappings", () => { _mappingVisible += 50; RenderMappings(); }));
         UpdateActions();
     }
 
@@ -328,7 +329,7 @@ public sealed partial class AdminHistoryImportPage
             if (changed && Session.Owner is { IsCurrent: true } && revision == _sourceDataVersion) RenderRuns();
             if (GuardedRuns && !Session.Busy && Session.IsCurrent(pageOwner) && revision == _sourceDataVersion &&
                 _source is { } source && source.Value.Flag("has_admin_token") && !source.Value.Flag("needs_reconfiguration"))
-                await RefreshMappingsAsync(source, pageOwner, revision);
+                await RefreshMappingsAsync(source, pageOwner, revision, polling: true);
         }
         finally { _polling = false; }
     }

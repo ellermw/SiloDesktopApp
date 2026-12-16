@@ -154,6 +154,7 @@ internal static partial class AdminUserResourcesNativeFixture
         {
             s.Reset();
             s.GuardedRuns = true;
+            s.Runs[1]!["user_id"] = "8";
             s.Mappings[0]!["silo_username"] = "Destination account";
             s.Mappings[0]!["silo_profile_name"] = "Alex";
             await c.OpenAsync(SourceRoute(), "History Import");
@@ -161,6 +162,7 @@ internal static partial class AdminUserResourcesNativeFixture
                 Has(c.History, "ImportExpand_run1"), "guarded destination loaded");
             Check(HasText(c.History, "Destination account") && Find<TextBlock>(c.History, "ImportDestination_9").Text == "Alex" &&
                 !Has(c.History, "ImportEditMapping_9"), "guarded runs alone show the destination with no profile editor");
+            Check(HasText(c.History, "member-two"), "an unmapped account retains its name on an older run");
             s.Mappings[0]!["silo_profile_name"] = "Renamed profile";
             s.TouchMapping("9");
             Click(Find<Button>(c.History, "ImportRun_9"));
@@ -172,6 +174,29 @@ internal static partial class AdminUserResourcesNativeFixture
             s.Mappings[0]!["silo_profile_name"] = "Final profile";
             s.TouchMapping("9");
             await Until(() => HasText(c.History, "Final profile"), "active run polling also checks the mapping labels", 16000);
+        });
+
+        await ScenarioAsync(c, "history import: account names after deletion and review of every guarded bulk row", async () =>
+        {
+            s.Reset();
+            s.GuardedRuns = true;
+            s.Mappings.Clear();
+            await c.OpenAsync(SourceRoute(), "History Import");
+            await Until(() => All(c.Frame).OfType<AdminHistoryImportPage>().Any() && Has(c.History, "ImportDiscoverEmpty") &&
+                Has(c.History, "ImportExpand_run0"), "runs shown without mappings");
+            Check(HasText(c.History, "member-one"), "historical run names survive deletion of all mappings");
+            for (var number = 1; number <= 51; number++)
+            {
+                s.Mappings.Add(new JsonObject
+                {
+                    ["id"] = number.ToString(), ["source_id"] = "3", ["external_user_id"] = "external-" + number,
+                    ["silo_user_id"] = "7", ["silo_username"] = "member-one", ["silo_profile_id"] = "p" + number,
+                });
+            }
+            Click(Find<Button>(c.History, "ResourceReload"));
+            await Until(() => Has(c.History, "ImportBulk") && Find<Button>(c.History, "ImportBulk").IsEnabled, "bulk is available");
+            Check(Has(c.History, "ImportDestination_51") && !Has(c.History, "ImportMoreMappings"),
+                "all 51 destinations are present before a guarded bulk run");
         });
 
         await ScenarioAsync(c, "history import: guarded profile edit, rename conflict, review and bulk start", async () =>
