@@ -573,8 +573,10 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     Check(mpv.IsPaused && wire.Starts == starts, "Refused seek with Off started playback.");
 
                     // This time the remux seek starts before the outgoing stream ends.
-                    foreach (var timing in new[] { "single", "before claim", "after claim", "after claim then audio", "after claim then subtitle", "queued card" })
+                    foreach (var timing in new[] { "single", "before claim", "after claim", "after claim then audio",
+                        "after claim then subtitle", "subtitle then Off", "queued card", "queued card then canceled play" })
                     {
+                        var queuedCard = timing is "queued card" or "queued card then canceled play";
                         mpv.Seek(5);
                         mpv.Play();
                         await Until(() => mpv.Position < 15 && !mpv.IsPaused, "Could not resume before the remux seek.");
@@ -602,18 +604,27 @@ internal static partial class PlaybackHudCompletionNativeFixture
                                     "Recovery did not retain the claimed EOF for a racing seek.");
                                 // Stay on the UI thread until SeekTo takes ownership, so
                                 // the posted presentation cannot run before the seek.
-                                if (timing == "queued card") Call(service, "HandleSeriesEnd", claimed);
+                                if (queuedCard) Call(service, "HandleSeriesEnd", claimed);
                             }
                             wire.ReplanEntered = false;
                             wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
                             service.SeekTo(15);
                             await Until(() => first.IsCancellationRequested && wire.ReplanEntered,
                                 "The second remux seek did not cancel and replace the first.");
-                            if (timing == "queued card") await Task.Yield();
+                            if (queuedCard) await Task.Yield();
                             else if (claimed != null) Call(service, "HandleSeriesEnd", claimed);
+                            if (timing == "queued card then canceled play")
+                            {
+                                var priorPlay = (long)Field(service, "_playRequestGeneration")!;
+                                try { await service.PlayAsync("episode-2", cancellationToken: new CancellationToken(canceled: true)); }
+                                catch (OperationCanceledException) { }
+                                Check((long)Field(service, "_playRequestGeneration")! > priorPlay && wire.Starts == starts &&
+                                    Field(service, "_seekRestartCts") is CancellationTokenSource { IsCancellationRequested: false },
+                                    "Canceled play did not leave the remux seek in progress.");
+                            }
                         }
                         Task? successor = null;
-                        if (timing is "after claim then audio" or "after claim then subtitle")
+                        if (timing is "after claim then audio" or "after claim then subtitle" or "subtitle then Off")
                         {
                             var second = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
                             wire.ReplanEntered = false;
@@ -621,6 +632,11 @@ internal static partial class PlaybackHudCompletionNativeFixture
                             successor = timing == "after claim then audio" ? service.SwitchAudioTrackAsync(1) : SwitchBitmapSubtitleAsync();
                             await Until(() => second.IsCancellationRequested && wire.ReplanEntered,
                                 $"{timing}: the switch did not cancel the second seek.");
+                            if (timing == "subtitle then Off")
+                            {
+                                await service.SetSubtitleTrackAndPersistAsync(0, null, null);
+                                Check(Field(service, "_pendingSubtitlePreferenceIndex") is -1, "Subtitle Off was not deferred.");
+                            }
                         }
                         Check(!service.IsPostRollActive && overlay.Visibility == Visibility.Collapsed && Field(window, "_playingNextTimer") == null,
                             $"{timing}: the ended card escaped the transport claim.");
@@ -628,7 +644,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         if (successor != null) await successor;
                         await Until(() => service.IsPostRollVideoEnded && overlay.Visibility == Visibility.Visible,
                             $"{timing}: refused replan lost EOF.");
-                        if (timing == "queued card")
+                        if (queuedCard)
                         {
                             await Until(() => Field(window, "_playingNextTimer") != null, "Recovered card did not start its countdown.");
                             var timer = Field(window, "_playingNextTimer");

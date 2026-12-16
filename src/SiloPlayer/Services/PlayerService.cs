@@ -1113,7 +1113,10 @@ public partial class PlayerService : IDisposable
         }
         if (refusedSeek && !ct.IsCancellationRequested && generation == Volatile.Read(ref _seekRestartGeneration) &&
             manager != null && ReferenceEquals(manager, _playbackManager) && ReferenceEquals(survivingSession, manager.CurrentSession))
+        {
             RestoreRefusedEpisodeEnd();
+            ResumeInterruptedNextUpRead();
+        }
         // Burn-in reconciliation can re-enter the restart gate and drain the
         // seek owner. Release both before consuming a choice with no load.
         if (reconcileSubtitles && !ct.IsCancellationRequested &&
@@ -7076,10 +7079,10 @@ public partial class PlayerService : IDisposable
                 }
             }
             finally { _transportRestartGate.Release(); }
-            if (restoreEpisodeEnd && !reconcileDeferredSelection && CurrentOwner() && ReferenceEquals(manager.CurrentSession, session))
-                RestoreRefusedEpisodeEnd();
             if (reconcileDeferredSelection && CurrentOwner())
                 await ReconcileDeferredSubtitleSelectionAsync(manager, session);
+            if (restoreEpisodeEnd && CurrentOwner() && ReferenceEquals(manager.CurrentSession, session))
+                RestoreRefusedEpisodeEnd();
         }
         return SubtitleTransportResult.Failed;
     }
