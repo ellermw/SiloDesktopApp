@@ -98,6 +98,8 @@ internal static partial class AdminDashboardNativeFixture
         public readonly List<string> LayoutBodies = [];
         public string[]? SessionRows;
         public TaskCompletionSource? HoldWidgetReads;
+        public TaskCompletionSource? HoldAppKeyRead;
+        public int AppKeyReads;
         public int LogVersion;
         /// <summary>A server older than Insights: every Insights read answers 404.</summary>
         public bool InsightsUnsupported;
@@ -109,6 +111,12 @@ internal static partial class AdminDashboardNativeFixture
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v2/auth/keys/capability")
+            {
+                Interlocked.Increment(ref AppKeyReads);
+                if (HoldAppKeyRead is { } probe) await probe.Task.WaitAsync(cancellationToken);
+                return Json("""{"state":"available","app_codes":false}""");
+            }
             if (path.StartsWith("/api/v2/artwork/synthetic-", StringComparison.Ordinal))
             {
                 ArtworkReads.AddOrUpdate(path, 1, (_, count) => count + 1);
@@ -122,6 +130,8 @@ internal static partial class AdminDashboardNativeFixture
             if (request.Method != HttpMethod.Get)
             {
                 lock (Writes) Writes.Add($"{request.Method} {path} If-Match={string.Join(",", request.Headers.IfMatch)}");
+                if (request.Method == HttpMethod.Delete && path.Contains("/login-sessions/"))
+                    return new HttpResponseMessage(HttpStatusCode.NoContent);
                 if (path.EndsWith("/message", StringComparison.Ordinal) && ReplayMessageDelivery is { } delivery)
                 {
                     using var command = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
@@ -427,6 +437,40 @@ internal static partial class AdminDashboardNativeFixture
         await Until(() => Descendants(apiView).OfType<Button>().Any(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) == "Synthetic TV"));
         Click(ClientButton());
         await Task.Delay(100);
+        const string loginSession = "6f1c2a1e-8d3b-4f0e-9a7c-2b5d8e1f3a4c";
+        Task ConfirmSignOut() => (Task)apiView.GetType().GetMethod("ConfirmSignOutAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(apiView, [new SiloPlayer.Core.Models.Admin.DashboardApiClient
+                { UserId = "7", SessionId = loginSession, Username = "Fixture", DeviceName = "Synthetic TV" }])!;
+        var dialogTask = ConfirmSignOut();
+        var dialogs = (HashSet<ContentDialog>)typeof(AdminDashboardPage)
+            .GetField("_dialogs", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+        bool ShowsWarning(bool pending) => dialogs.SingleOrDefault()?.Content is FrameworkElement body && body.IsLoaded &&
+            AppDeviceReturnNativeFixture.PlainWarning(Descendants(body).OfType<StackPanel>()
+                .FirstOrDefault(child => child.GetType().Name == "AppDeviceReturnNotice"), pending);
+        await Until(() => ShowsWarning(false));
+        var signOut = dialogs.Single();
+        Check(ShowsWarning(false), "client sign-out warns without a dead link even when new app enrollment is disabled");
+        await CaptureAsync(signOut, "dashboard-client-signout.png");
+        signOut.Hide();
+        await dialogTask;
+        const string revoke = "DELETE /api/v2/admin/users/7/login-sessions/" + loginSession + " ";
+        lock (server.Writes) Check(!server.Writes.Any(write => write.StartsWith(revoke)), "cancel sends no sign-out");
+        var keyReads = server.AppKeyReads;
+        var heldKeys = server.HoldAppKeyRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var pendingDialog = ConfirmSignOut();
+            await Until(() => server.AppKeyReads > keyReads && ShowsWarning(true));
+            Check(ShowsWarning(true), "client sign-out warns before the capability response arrives");
+            var primary = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
+                .Where(popup => popup.Child != null).SelectMany(popup => Descendants(popup.Child!))
+                .OfType<Button>().Single(button => button.Name == "PrimaryButton");
+            Click(primary);
+            await pendingDialog.WaitAsync(TimeSpan.FromSeconds(5));
+            lock (server.Writes) Check(!heldKeys.Task.IsCompleted && server.Writes.Count(write => write.StartsWith(revoke)) == 1,
+                "one successful client sign-out finishes while the optional probe is held");
+        }
+        finally { server.HoldAppKeyRead = null; heldKeys.TrySetResult(); }
         var detailReads = server.Reads.Count(path => path.Contains("/endpoints?"));
         page.Store!.Invalidate("api-clients:");
         await Task.Delay(100);

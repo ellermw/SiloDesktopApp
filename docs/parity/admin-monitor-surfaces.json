@@ -1,6 +1,12 @@
 {
-  "scope": "Monitor Dashboard (including Dashboard Insights widgets), Insights (read-only Core contract, live Activity with its session-details panel, Playback, Problems, Titles, Library, People, Devices & Quality, Bandwidth, AI usage, title and person details, and Add to dashboard), Server Log, Client Diagnostics, Logging Settings, shared Server Activity and the Admin Manage navigation foundation (route identities, page registration, guards, bounded list contracts; Subtitle Files, Libraries and Prepared Files pages, Playback History and Skip Markers read-only pages), the Library settings page (Manage > Libraries > Library settings), the Home sections page (Manage > Libraries > Home sections, /admin/sections), the complete Requests Queue/Discover/Settings page, and the Configure catalog with the General, Appearance (with its card overlay editor and badge-image library), Email, Notifications, Providers, Security and Storage settings pages, the Network access and Scheduled Tasks tool pages and the Search settings page with its runtime status, the Sign-in, API Keys and Policy pages, and Admin Manage Users account, profile, invitation and invite-code workflows, and the Manage > Users resource pages Access Groups, Devices and History Import, and Autoscan Activity (Scans/Polls history, numbered pagination, status and live queue, poll inspector sheet), and the Admin Plugin Apps navigation group with its isolated plugin page host",
+  "scope": "Monitor Dashboard (including Dashboard Insights widgets), Insights (read-only Core contract, live Activity with its session-details panel and AI subtitle job monitoring and cancellation shared with Server Activity (requires server-wide /api/v2/admin/subtitle-jobs capabilities, queue, history and cancellation; unavailable on Silo Server 160465c753de1e19ccd8d1729715244b9b23628c, whose profile-scoped per-file API is not a substitute), Playback, Problems, Titles, Library, People, Devices & Quality, Bandwidth, AI usage, title and person details, and Add to dashboard), Server Log, Client Diagnostics, Logging Settings, shared Server Activity and the Admin Manage navigation foundation (route identities, page registration, guards, bounded list contracts; Subtitle Files, Libraries and Prepared Files pages, Playback History and Skip Markers read-only pages), the Library settings page (Manage > Libraries > Library settings), the Home sections page (Manage > Libraries > Home sections, /admin/sections), the complete Requests Queue/Discover/Settings page, and the Configure catalog with the General, Appearance (with its card overlay editor and badge-image library), Email, Notifications, Providers, Security and Storage settings pages, the Network access and Scheduled Tasks tool pages and the Search settings page with its runtime status, the Sign-in, API Keys and Policy pages, and Admin Manage Users account, profile, invitation and invite-code workflows, and the Manage > Users resource pages Access Groups, Devices and History Import, and Autoscan Activity (Scans/Polls history, numbered pagination, status and live queue, poll inspector sheet), and the Admin Plugin Apps navigation group with its isolated plugin page host",
   "sourceFiles": [
+    "src/SiloPlayer.Core/Api/AdminMonitorApi.SubtitleJobs.cs",
+    "src/SiloPlayer.Core/Models/Admin/AdminSubtitleJobs.cs",
+    "src/SiloPlayer.Core/Services/Admin/AdminSubtitleJobsPresentation.cs",
+    "src/SiloPlayer.Core/Services/Admin/ServerActivityStore.SubtitleJobs.cs",
+    "src/SiloPlayer/Controls/AdminSubtitleJobRow.cs",
+    "src/SiloPlayer/Views/Admin/AdminInsightsSubtitleJobs.cs",
     "src/SiloPlayer.Core/Api/AdminInsightsApi.cs",
     "src/SiloPlayer.Core/Models/Admin/AdminInsightsModels.cs",
     "src/SiloPlayer.Core/Models/Admin/AdminInsightsQuery.cs",
@@ -148,6 +154,7 @@
     "src/SiloPlayer.Core/Services/Admin/AdminPlaybackNodesController.cs",
     "src/SiloPlayer.Core/Services/Admin/AdminPlaybackSettingsController.cs",
     "src/SiloPlayer.Core/Services/Admin/AdminPlaybackSettingsRules.cs",
+    "src/SiloPlayer.Core/Services/Admin/NewProfileSubtitles.cs",
     "src/SiloPlayer/Views/Admin/AdminNodesPage.cs",
     "src/SiloPlayer/Views/Admin/AdminNodesPage.Dialogs.cs",
     "src/SiloPlayer/Views/Admin/AdminNodesPage.Mac.cs",
@@ -157,6 +164,7 @@
     "src/SiloPlayer/Views/Admin/AdminPlaybackSettingsPage.xaml",
     "src/SiloPlayer/Views/Admin/AdminPlaybackSettingsPanel.cs",
     "src/SiloPlayer/Views/Admin/AdminPlaybackSettingsPanel.Conditions.cs",
+    "src/SiloPlayer/Views/Admin/AdminPlaybackSettingsPanel.NewProfileSubtitles.cs",
     "src/SiloPlayer.Core/Api/AdminRequestsApi.cs",
     "src/SiloPlayer.Core/Api/AdminIssuesApi.cs",
     "src/SiloPlayer.Core/Api/SiloApiClient.AdminIssues.cs",
@@ -411,6 +419,7 @@
     "src/SiloPlayer/Views/Admin/AdminPolicyPage.cs",
     "src/SiloPlayer/Views/Admin/AdminPolicyPage.xaml",
     "src/SiloPlayer/Views/Admin/AdminSignInSecurityRegistration.cs",
+    "src/SiloPlayer/Views/Admin/AdminSignInSettingsPage.AppKeys.cs",
     "src/SiloPlayer/Views/Admin/AdminSignInSettingsPage.GroupMapping.cs",
     "src/SiloPlayer/Views/Admin/AdminSignInSettingsPage.PasswordsOff.cs",
     "src/SiloPlayer/Views/Admin/AdminSignInSettingsPage.cs",
@@ -592,6 +601,7 @@
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.Preferences.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.Profiles.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.SignIn.cs",
+    "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.SiloSync.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.ViewAs.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersPage.xaml",
@@ -630,6 +640,7 @@
     "src/SiloPlayer/Views/Admin/AdminDevicesPage.Detail.cs",
     "src/SiloPlayer/Views/Admin/AdminDevicesPage.Look.cs",
     "src/SiloPlayer/Views/Admin/AdminSettingSlider.cs",
-    "src/SiloPlayer/Views/Admin/AdminHistoryImportPage.Mappings.cs"
+    "src/SiloPlayer/Views/Admin/AdminHistoryImportPage.Mappings.cs",
+    "src/SiloPlayer/Views/Admin/AdminHistoryImportPage.Profile.cs"
   ]
 }

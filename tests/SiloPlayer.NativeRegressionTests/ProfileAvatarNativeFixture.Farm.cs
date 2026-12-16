@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
@@ -103,6 +104,15 @@ internal static partial class ProfileAvatarNativeFixture
         Check(Selected(dialog) == "animals" && Marked(dialog) == "" && Status(dialog) == "Initials fallback", "An unknown stored avatar marks a picture");
         body = await SaveAsync(dialog, closed, wire);
         Check(!body.ContainsKey("avatar"), "An unknown stored avatar is overwritten by a save that did not touch it");
+        (dialog, closed) = await OpenAsync(owner, wire, new Profile
+        {
+            Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-red-tractor",
+            AvatarSource = "preset", AvatarUrl = "https://avatars.invalid/profile-avatars/farm-red-tractor.png",
+        });
+        Check(Marked(dialog) == "" && Status(dialog) == "Profile avatar" && Loaded(Preview(dialog)),
+            "A saved picture outside the fallback catalog lost its preview.");
+        body = await SaveAsync(dialog, closed, wire);
+        Check(!body.ContainsKey("avatar"), "A missing catalog caused a replacement avatar write.");
         Program.Log("PASS: farm picker save bodies: unrelated edit omits, chosen and new send preset:farm-*, unknown reference is kept.");
 
         await PendingUploadAsync(owner, wire);
@@ -126,15 +136,145 @@ internal static partial class ProfileAvatarNativeFixture
         // A server without the capability gets no picker; uploads are offered as before.
         await ResizeAsync(window, owner, 1440, 1000);
         wire.Farm = false;
+        var reads = wire.CatalogReads.Count;
         (dialog, closed) = await OpenAsync(owner, wire, new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:avatar-3", AvatarSource = "preset" });
         Check(Picker(dialog) == null && All<ToggleButton>(dialog).All(tile => !Id(tile).StartsWith("farm-", StringComparison.Ordinal))
             && All<Button>(dialog).Any(button => button.Content as string == "Choose image") && Status(dialog) == "Initials fallback",
             "A server without farm avatars is still offered the picker");
         await CaptureAsync(dialog, "farm-editor-unsupported-wide.png");
         body = await SaveAsync(dialog, closed, wire);
-        Check(!body.ContainsKey("avatar"), "A server without farm avatars receives an avatar write");
+        Check(!body.ContainsKey("avatar") && wire.CatalogReads.Count == reads, "A server without farm avatars receives an avatar write or catalog read");
         wire.Farm = true;
         Program.Log("PASS: farm picker wraps in a narrow window and is absent without farm_avatars_supported.");
+
+        // Official #6326. The names come from the response, including icons not in the bundled catalog.
+        var additions = new Dictionary<string, string>
+        {
+            ["animals"] = "laughing-cow startled-hen winking-pig sleeping-sheep honking-goose highland-calf excited-puppy skeptical-owl laughing-horse startled-rabbit smirking-fox grumpy-llama happy-frog sleepy-duckling proud-turkey nervous-raccoon",
+            ["farmers"] = "laughing-farmer surprised-farmer winking-farmer skeptical-farmer whistling-farmer grinning-farmer doubtful-farmer smiling-farmer",
+            ["buildings"] = "greenhouse water-tower produce-stand watermill",
+            ["machines"] = "red-tractor milk-tanker crop-duster farm-quad",
+        };
+        wire.Catalog = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            categories = FarmAvatars.Categories.Select(group => new
+            {
+                id = group.Id, label = group.Label,
+                presets = group.Avatars.Select(icon => icon.Id)
+                    .Concat((additions.GetValueOrDefault(group.Id) ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(icon => "farm-" + icon))
+                    .Select(id => new { id, label = "Catalog " + id, url = "/profile-avatars/" + id + ".png" }),
+            }),
+        });
+        var tractor = new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-red-tractor", AvatarSource = "preset" };
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.CatalogDelay = release.Task;
+        (dialog, closed) = await OpenAsync(owner, wire, tractor);
+        Check(Tile(dialog, "farm-cow").Focus(FocusState.Keyboard), "Could not focus the fallback cow");
+        release.SetResult();
+        await UntilAsync(() => Status(dialog) == "Catalog farm-red-tractor", "Delayed discovery did not finish");
+        Check(Selected(dialog) == "animals" && FocusedTile(dialog) == "farm-cow", "Discovery moved focus to the stored preset's category");
+        wire.CatalogDelay = null;
+        var locales = LocaleService.Shared;
+        var original = locales.Current.Resolution;
+        var catalog = wire.Catalog;
+        try
+        {
+            wire.Catalog = catalog!.Replace("Catalog farm-red-tractor", "Roter Traktor");
+            ApplyGerman();
+            await UntilAsync(() => Status(dialog) == "Roter Traktor", "The new catalog did not replace the retained label");
+            Check(FocusedTile(dialog) == "farm-cow", "The locale refresh lost keyboard focus");
+            await CloseAsync(dialog, closed);
+        }
+        finally
+        {
+            wire.Catalog = catalog;
+            locales.Apply(locales.Create(original));
+        }
+
+        (dialog, closed) = await OpenAsync(owner, wire, tractor);
+        await UntilAsync(() => Selected(dialog) == "machines" && Marked(dialog) == "farm-red-tractor", "Newly discovered preset was not selected");
+        Check(Status(dialog) == "Catalog farm-red-tractor" && wire.CatalogReads.Last() == "?locale=en", "Preview did not use the requested locale and catalog label");
+        var total = 0;
+        foreach (var group in FarmAvatars.Categories)
+        {
+            await CategoryAsync(dialog, group.Id);
+            total += Tiles(dialog).Length;
+        }
+        Check(total == 72, "The expanded catalog should offer all 72 choices");
+        await CategoryAsync(dialog, "animals");
+        var owl = Tile(dialog, "farm-skeptical-owl");
+        Check(AutomationProperties.GetName(owl) == "Catalog farm-skeptical-owl", "New preset's localized accessible name missing");
+        Toggle(owl);
+        await Task.Delay(200);
+        await CaptureAsync(dialog, "farm-editor-catalog-animals.png");
+        Check(owl.Focus(FocusState.Keyboard), "Could not focus the chosen owl");
+        wire.Catalog = null;
+        try
+        {
+            release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.CatalogDelay = release.Task;
+            ApplyGerman();
+            Check(FocusedTile(dialog) == "farm-skeptical-owl" && Marked(dialog) == "farm-skeptical-owl" && Status(dialog) == "Catalog farm-skeptical-owl",
+                "The pending locale request lost the focused selection or preview");
+            release.SetResult();
+            await UntilAsync(() => wire.CatalogReads.Last() == "?locale=de" && Loaded(Preview(dialog)), "Failed locale refresh lost the viewer picture");
+            Check(FocusedTile(dialog) == "farm-skeptical-owl" && Marked(dialog) == "farm-skeptical-owl" && Status(dialog) == "Catalog farm-skeptical-owl",
+                "Failed locale refresh lost the viewer selection or caption");
+            body = await SaveAsync(dialog, closed, wire);
+            Check(body["avatar"]!.GetValue<string>() == "preset:farm-skeptical-owl", "Discovered icon was not saved");
+        }
+        finally
+        {
+            wire.CatalogDelay = null;
+            wire.Catalog = catalog;
+            locales.Apply(locales.Create(original));
+        }
+        await AdminCatalogAsync(owner, client, wire);
+        Program.Log("PASS: 72 server choices, saved category, localized labels, exact selected reference.");
+    }
+
+    private static string? FocusedTile(ContentDialog dialog) =>
+        Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot) is ToggleButton tile ? Id(tile) : null;
+
+    private static void ApplyGerman() => LocaleService.Shared.Apply(LocaleService.Shared.Create(AppLocaleResolution.Resolve("de", ["en-US"], "en-US")));
+
+    private static async Task AdminCatalogAsync(Panel owner, SiloApiClient client, Wire wire)
+    {
+        var type = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Views.Admin.AdminUsersProfileForm", true)!;
+        var saved = new JsonObject { ["id"] = "p2", ["name"] = "Avery", ["avatar"] = "preset:farm-red-tractor", ["avatar_source"] = "preset" };
+        using var form = (IDisposable)type.GetConstructors(Hidden).Single().Invoke([saved, false, Array.Empty<JsonObject>(), new AdminProfileSupport(false, false, false, true), client, null]);
+        var content = (FrameworkElement)type.GetProperty("Content", Hidden)!.GetValue(form)!;
+        owner.Children.Add(content);
+        var original = LocaleService.Shared.Current.Resolution;
+        var catalog = wire.Catalog;
+        try
+        {
+            ToggleButton? TileById(string id) => All<ToggleButton>(content).FirstOrDefault(tile => Id(tile) == id);
+            await UntilAsync(() => TileById("farm-red-tractor")?.IsChecked == true, "Admin form did not mark a discovered avatar");
+            Check(All<TextBlock>(content).Any(label => label.Text == "Catalog farm-red-tractor"), "Admin form lost the catalog caption");
+            Toggle(TileById("farm-milk-tanker")!);
+            var reads = wire.CatalogReads.Count;
+            wire.Catalog = null;
+            ApplyGerman();
+            var picture = (Ellipse)type.GetField("_previewImage", Hidden)!.GetValue(form)!;
+            var caption = (TextBlock)type.GetField("_previewLabel", Hidden)!.GetValue(form)!;
+            await UntilAsync(() => wire.CatalogReads.Count > reads && wire.CatalogReads.Last() == "?locale=de" && Loaded(picture),
+                "Failed locale refresh lost the admin picture");
+            Check(TileById("farm-milk-tanker")?.IsChecked == true && caption.Text == "Catalog farm-milk-tanker",
+                "Failed locale refresh lost the admin selection or caption");
+            var body = (JsonObject)type.GetMethod("Body", Hidden)!.Invoke(form, null)!;
+            Check(body["avatar"]?.GetValue<string>() == "preset:farm-milk-tanker", "Admin form did not save the discovered preset");
+            Toggle(TileById("farm-milk-tanker")!);
+            body = (JsonObject)type.GetMethod("Body", Hidden)!.Invoke(form, null)!;
+            Check(picture.Visibility == Visibility.Collapsed && body.ContainsKey("avatar") && body["avatar"] == null,
+                "The retained preset could not be cleared");
+        }
+        finally
+        {
+            owner.Children.Remove(content);
+            wire.Catalog = catalog;
+            LocaleService.Shared.Apply(LocaleService.Shared.Create(original));
+        }
     }
 
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -262,6 +402,7 @@ internal static partial class ProfileAvatarNativeFixture
                      ("upload:x", "upload", "/photo.png", "Custom upload", true),
                      ("preset:farm-cow", "preset", "/profile-avatars/farm-cow.png", "Cow", true),
                      ("preset:farm-hen", "preset", "/profile-avatars/farm-hen.png", "Hen", false),
+                     ("preset:farm-red-tractor", "preset", "/profile-avatars/farm-red-tractor.png", "Profile avatar", true),
                  })
         {
             var saved = new JsonObject { ["id"] = "p2", ["name"] = "Avery", ["avatar"] = avatar, ["avatar_source"] = source, ["avatar_url"] = url };

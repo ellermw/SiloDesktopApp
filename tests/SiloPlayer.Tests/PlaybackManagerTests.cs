@@ -251,6 +251,97 @@ public sealed class PlaybackManagerTests
         await manager.StopSessionAsync();
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task WatchPartyRecoveryUsesPreparationOnlyUntilRelease(bool release, bool limited)
+    {
+        var handler = new ReplacementPlaybackHandler
+        {
+            ReplacementFile = 123, TransportRejection = true,
+            RejectionReason = limited ? "stream_limit_reached" : null,
+        };
+        var api = new SiloApiClient(new HttpClient(handler));
+        api.SetBaseUrl("https://example.test");
+        using var manager = new PlaybackManager(new PlaybackApi(api), new CatalogApi(api), new AuthService(api, new AuthApi(api)), api);
+        var transition = new SiloPlayer.Core.Models.Playback.WatchPartyPreparation("room", "next");
+        await manager.StartSessionAsync(123, forceStartPosition: true, watchPartyPreparation: transition);
+        Assert.True(manager.RoomPreparationPending);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.StartReplacementSessionAsync(456, 120));
+        manager.MarkRoomPreparationReleased(release ? transition : new("room", "stale"));
+        Assert.True(manager.RoomPreparationPending);
+        handler.ReleasePreviousDelete.TrySetResult();
+        var replacement = await manager.StartReplacementSessionAsync(123, 120, previousFinalPosition: 120);
+        await handler.PreviousDeleteStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, handler.PreviousProgressCount);
+        Assert.Equal(limited ? 3 : 2, handler.StartBodies.Count);
+        foreach (var body in handler.StartBodies.Skip(1))
+        {
+            using var json = JsonDocument.Parse(body);
+            Assert.Equal(!release, json.RootElement.TryGetProperty("watch_party_preparation", out var preparation));
+            if (!release)
+            {
+                Assert.Equal("next", preparation.GetProperty("transition_id").GetString());
+                Assert.False(json.RootElement.GetProperty("allow_alternate_versions").GetBoolean());
+            }
+        }
+        manager.MarkRoomPlaybackStarted("session-1");
+        Assert.Equal(!release, manager.RoomPreparationPending);
+        manager.MarkRoomPlaybackStarted(replacement.SessionId);
+        Assert.False(manager.RoomPreparationPending);
+        await manager.StopSessionAsync();
+    }
+
+    private sealed class ProgressClock : TimeProvider
+    {
+        public Action Tick { get; private set; } = null!;
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Tick = () => callback(state);
+            return new Timer(callback, state, Timeout.Infinite, Timeout.Infinite);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreparedEpisodeOnlyPublishesSamplesAfterPlaybackStarts(bool started)
+    {
+        var clock = new ProgressClock();
+        var handler = new ReplacementPlaybackHandler();
+        handler.ReleasePreviousDelete.TrySetResult();
+        using var http = new HttpClient(handler);
+        var api = new SiloApiClient(http);
+        api.SetBaseUrl("https://example.test");
+        using var auth = new AuthService(api, new AuthApi(api));
+        using var manager = new PlaybackManager(new(api), new(api), auth, api) { ProgressTimerClock = clock };
+        var preparation = new WatchPartyPreparation("room", "next");
+        var session = await manager.StartSessionAsync(123, watchPartyPreparation: preparation);
+        await manager.ReportProgressNowAsync(12, true);
+        clock.Tick();
+        Assert.Equal(0, handler.PreviousProgressCount);
+        if (started)
+        {
+            manager.MarkRoomPreparationReleased(preparation);
+            clock.Tick();
+            Assert.Equal(0, handler.PreviousProgressCount);
+            manager.MarkRoomPlaybackStarted(session.SessionId);
+            manager.UpdatePosition(13, false);
+            clock.Tick();
+            Assert.Equal(1, handler.PreviousProgressCount);
+            await manager.ReportProgressNowAsync(14, false);
+            Assert.Equal(2, handler.PreviousProgressCount);
+        }
+        await manager.StopSessionAsync(15, true);
+        Assert.Equal(started ? 3 : 0, handler.PreviousProgressCount);
+        using var stop = JsonDocument.Parse(handler.PreviousStopBody!);
+        foreach (var key in new[] { "sequence", "position", "is_paused" })
+            Assert.Equal(started, stop.RootElement.TryGetProperty(key, out _));
+        if (started) Assert.Equal(15, stop.RootElement.GetProperty("position").GetDouble());
+    }
+
     public static IEnumerable<object[]> ReplacementAccountLimits()
     {
         foreach (var alias in new[] { "stream_limit_reached", "too_many_streams", "transcode_limit_reached", "too_many_transcodes" })
@@ -657,6 +748,9 @@ public sealed class PlaybackManagerTests
         public HttpStatusCode RejectionStatus { get; set; } = HttpStatusCode.TooManyRequests;
         public string Delivery { get; set; } = "original_http";
         public List<string> StartBodies { get; } = [];
+        public int ReplacementFile { get; set; } = 456;
+        public int PreviousProgressCount { get; private set; }
+        public string? PreviousStopBody { get; private set; }
         public int PreviousDeleteCount { get; private set; }
         public TaskCompletionSource PreviousDeleteStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleasePreviousDelete { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -680,7 +774,7 @@ public sealed class PlaybackManagerTests
                     if (TransportRejection) refusal.StatusCode = RejectionStatus;
                     return refusal;
                 }
-                var fileId = number == 1 ? 123 : 456;
+                var fileId = number == 1 ? 123 : ReplacementFile;
                 var position = number == 1 ? 0 : 120;
                 return JsonResponse($$"""
                     {
@@ -709,10 +803,14 @@ public sealed class PlaybackManagerTests
             }
 
             if (request.Method == HttpMethod.Post && path.Contains("/progress", StringComparison.Ordinal))
-                return JsonResponse(request.Method == HttpMethod.Delete ? "{\"outcome\":\"stopped\"}" : "{\"outcome\":\"applied\"}");
+            {
+                if (path.Contains("/session-1/")) PreviousProgressCount++;
+                return JsonResponse("{\"outcome\":\"applied\"}");
+            }
 
             if (request.Method == HttpMethod.Delete && path == "/api/v2/playback/session-1")
             {
+                PreviousStopBody = await request.Content!.ReadAsStringAsync(cancellationToken);
                 PreviousDeleteCount++;
                 PreviousDeleteStarted.TrySetResult();
                 await ReleasePreviousDelete.Task.WaitAsync(cancellationToken);

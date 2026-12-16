@@ -573,9 +573,28 @@ public sealed partial class MainWindow : Window
     {
         if (_receiverShutdownStarted) return;
         _receiverShutdownStarted = true;
+        object? localFrameEnabled = null;
+        // Activation and history navigation can bypass disabled controls.
+        static void BlockRecoveryNavigation(object sender, Microsoft.UI.Xaml.Navigation.NavigatingCancelEventArgs e)
+        {
+            if (e.SourcePageType == typeof(PasswordRecoveryPage)) e.Cancel = true;
+        }
+        ContentFrame.Navigating += BlockRecoveryNavigation;
         try
         {
             if (ContentFrame.Content is SiloPlayer.Views.Admin.AdminShellPage admin && !await admin.CanLeaveAsync()) return;
+            if (ContentFrame.Content is PasswordRecoveryPage recovery && !await recovery.CanLeaveAsync())
+            {
+                if (_manualUpdateRequested)
+                {
+                    _manualUpdateRequested = false;
+                    (App.Services.GetService<IAppUpdateInstaller>() as IStagedAppUpdateInstaller)?.CancelPreparedHandoff();
+                }
+                return;
+            }
+            // Now Listening can disable the parent until playback stops during handoff.
+            localFrameEnabled = ContentFrame.ReadLocalValue(Control.IsEnabledProperty);
+            ContentFrame.IsEnabled = false;
             if (!await PrepareAppUpdateExitAsync()) return;
             await DrainPlaybackForCloseAsync();
             try { await App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().ShutdownAsync(); }
@@ -590,7 +609,16 @@ public sealed partial class MainWindow : Window
         finally
         {
             // A cancelled or failed leave/update guard must allow another close attempt.
-            if (!_receiverShutdownComplete) _receiverShutdownStarted = false;
+            if (!_receiverShutdownComplete)
+            {
+                ContentFrame.Navigating -= BlockRecoveryNavigation;
+                if (localFrameEnabled == DependencyProperty.UnsetValue)
+                    ContentFrame.ClearValue(Control.IsEnabledProperty);
+                else if (localFrameEnabled is bool enabled)
+                    ContentFrame.IsEnabled = enabled;
+                _receiverShutdownStarted = false;
+                if (_navigationHostLoaded) TryConsumePendingActivation();
+            }
         }
     }
 
@@ -1410,8 +1438,8 @@ public sealed partial class MainWindow : Window
     }
 
     private bool TryConsumePendingActivation() => _pendingActivations.DrainReady(
-        argument => !string.IsNullOrWhiteSpace(_apiClient.BaseUrl)
-            || !(IsResetActivationRoute(argument) || InviteDeepLink.IsServerLinkRoute(argument)),
+        argument => !_receiverShutdownStarted && !_adminNavigationPending && (!string.IsNullOrWhiteSpace(_apiClient.BaseUrl)
+            || !(IsResetActivationRoute(argument) || InviteDeepLink.IsServerLinkRoute(argument))),
         HandleActivation);
 
     private bool HandleActivation(string argument)
@@ -1847,6 +1875,7 @@ public sealed partial class MainWindow : Window
             if (_windowClosed || !_apiClient.IsCurrentContext(context) || !CanExposeAuthenticatedNavigation) return;
             using var stall = UiStallLog.Shared.Measure("catch-up", UiStallMonitor.LocationOf(ContentFrame.Content));
             RefreshAppLanguageForOwner(catchUp: true);
+            _ = App.Services.GetRequiredService<CardOverlayService>().RefreshUnstartedCountsAsync();
             _catalogApi.InvalidateLibraryCache();
             _catalogApi.InvalidateFilterCache();
             _catalogApi.InvalidateRatingCapability();
@@ -2226,6 +2255,11 @@ public sealed partial class MainWindow : Window
             App.Services.GetService<DetailMetadataChangeHub>()?.Receive(channel, eventName, data);
             _apiClient.LocalizedReads.NotifyRealtime(channel, eventName, data, _authService.SelectedProfileId);
             App.Services.GetRequiredService<SettingsApi>().LibraryPageState.NotifyRealtime(channel, eventName, data);
+            if (channel == "user_settings" && eventName == "user_settings.changed" &&
+                data.ValueKind == System.Text.Json.JsonValueKind.Object && data.TryGetProperty("key", out var countKey) &&
+                countKey.ValueKind == System.Text.Json.JsonValueKind.String && countKey.GetString() == CardOverlayService.UnstartedCountsKey &&
+                NotificationBelongsToSelectedProfile(data, _authService.SelectedProfileId))
+                DispatcherQueue.TryEnqueue(() => _ = App.Services.GetRequiredService<CardOverlayService>().RefreshUnstartedCountsAsync());
             if (channel == "user_settings" && eventName == "user_settings.changed" &&
                 data.ValueKind == System.Text.Json.JsonValueKind.Object && data.TryGetProperty("key", out var key) &&
                 key.ValueKind == System.Text.Json.JsonValueKind.String && key.GetString() == "ui.disabled_library_ids" &&
@@ -3504,7 +3538,7 @@ public sealed partial class MainWindow : Window
             }
             NavView.SelectedItem = HomeNavItem;
         }
-        finally { _adminNavigationApproved = false; _adminNavigationPending = false; }
+        finally { CompleteAdminNavigation(); }
     }
 
     public bool TryEnterAuthenticatedPage(Type pageType, object? parameter, out Exception? failure)

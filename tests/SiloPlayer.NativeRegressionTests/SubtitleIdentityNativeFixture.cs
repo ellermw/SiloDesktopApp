@@ -704,9 +704,9 @@ internal static partial class SubtitleIdentityNativeFixture
             (int)owner.GetType().GetField("PreferenceClaimed")!.GetValue(owner)! == 0;
     }
 
-    internal static async Task RunAsync(Window window, StackPanel parent, bool unresolvedOnly = false, bool regionalOnly = false)
+    internal static async Task RunAsync(Window window, StackPanel parent, bool unresolvedOnly = false, bool regionalOnly = false, string? presentationCase = null)
     {
-        var presentation = Environment.GetEnvironmentVariable("SILO_NATIVE_SUBTITLE_IDENTITY_CASE");
+        var presentation = presentationCase ?? Environment.GetEnvironmentVariable("SILO_NATIVE_SUBTITLE_IDENTITY_CASE");
         if (presentation is "ambiguous-rebind" or "refresh-reindex" or "refresh-held" or "refresh-removed" or "legacy-preplay")
         {
             await RunAdditionalIdentityCasesAsync(parent);
@@ -719,7 +719,7 @@ internal static partial class SubtitleIdentityNativeFixture
         }
         var aiCallback = presentation is "presentation-ai-post" or "presentation-ai-post-current" or "presentation-ai-post-access" or
             "presentation-ai-job" or "presentation-ai-job-current" or "presentation-ai-job-access" or "presentation-ai-refresh" or "presentation-ai-refresh-access" or
-            "presentation-ai-prefetch" or "presentation-ai-prefetch-access" or "presentation-ai-cues" or "presentation-ai-cues-access";
+            "presentation-ai-prefetch" or "presentation-ai-prefetch-access" or "presentation-ai-cues" or "presentation-ai-cues-access" or "presentation-ai-cancelled";
         var presentationOnly = aiCallback || presentation is "presentation-flyout" or "presentation-osc" or "presentation-ai-menu" or "presentation-ai-dialog" or "presentation-ai-profile" or "presentation-ai-access";
         var assets = Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_READER_FIXTURES")!, "..", "fixtures", "subtitle-identity"));
         if (presentation == "review-consecutive-ai")
@@ -797,6 +797,19 @@ internal static partial class SubtitleIdentityNativeFixture
                 ? embedded.Any(t => t.Id == 1 && t.ContainerTrackId == "2") && embedded.Any(t => t.Id == 2 && t.ContainerTrackId == "3")
                 : embedded.Any(t => t.Id == 1 && t.StreamIndex == 1) && embedded.Any(t => t.Id == 2 && t.StreamIndex == 2)),
                 "Loaded Matroska subtitle identities do not match the attested demuxer namespace.");
+            if (!regionalOnly && !unresolvedOnly && presentation == null)
+            {
+                var old = new SubtitleTrackInfo { Index = 11, TrackId = "old-anonymous", Source = "embedded", Codec = "srt", Label = "Subtitle" };
+                var current = new SubtitleTrackInfo { Index = 16, TrackId = "new-anonymous", Source = "embedded", Codec = "srt", Label = "Subtitle" };
+                session.SubtitleUrls.Add(current);
+                try
+                {
+                    Require(ReferenceEquals(Call(service, "ResolveReloadSubtitleChoice", old, (int?)41), current),
+                        "A synthetic title prevented an anonymous pick from following a file change.");
+                    Program.Log("PASS: a pending untagged choice follows the new file without reusing its old index.");
+                }
+                finally { session.SubtitleUrls.Remove(current); }
+            }
             if (presentationOnly)
             {
                 using var video = presentation is "presentation-flyout" or "presentation-ai-menu" ? new MpvVideoWindow() : null;
@@ -1354,6 +1367,23 @@ internal static partial class SubtitleIdentityNativeFixture
             Require(mpv.GetPropertyDouble("sid") == 1 && service.ActiveSubtitleServerIndex == 8 &&
                 manager.SubtitleSelectionForLoad == 8 && wire.PreferenceWrites == writes + 1 && mpv.IsPaused,
                 "A container-only row without a sidecar failed to select its loaded container identity or unique metadata match.");
+            // The second native stream is #2, but its combined playback index is #4.
+            var priorRows = session.SubtitleUrls;
+            try
+            {
+                session.SubtitleUrls = [
+                    new() { Index = 2, StreamIndex = 1, ContainerTrackId = "2", Source = "embedded", Codec = "subrip" },
+                    new() { Index = 4, StreamIndex = 2, ContainerTrackId = "3", Source = "embedded", Codec = "subrip" }];
+                await service.SetSubtitleTrackAndPersistAsync(5, "", session.SubtitleUrls[1]);
+                Require(service.ActiveSubtitleServerIndex == 4 && mpv.GetPropertyDouble("sid") == 2 && wire.PreferenceWrites == writes + 2,
+                    "The second anonymous native subtitle did not execute and save exactly once.");
+                var fresh = await new PlaybackApi(api).GetWatchDetailAsync("movie");
+                var catalog = SubtitleAutoSelect.BuildCandidates(fresh.Versions.Single().SubtitleTracks, catalogPositions: true);
+                Require(fresh.SavedSubtitleTrackIndex == 2 && SubtitleAutoSelect.Resolve(new("always", catalog, "", null, null,
+                    false, fresh.EffectiveSubtitleTrackSignature, SavedTrackIndex: fresh.SavedSubtitleTrackIndex)) == 1,
+                    "A playback save restored the wrong anonymous row in fresh watch detail.");
+            }
+            finally { session.SubtitleUrls = priorRows; }
             await service.SetSubtitleTrackAndPersistAsync(0, null, null);
             session.SubtitleUrls.Remove(containerOnly);
             Require(mpv.GetPropertyDouble("sid") <= 0 && mpv.IsPaused, "Explicit Off changed viewer pause intent.");
@@ -1654,6 +1684,11 @@ internal static partial class SubtitleIdentityNativeFixture
         Task? showing = null;
         try
         {
+            if (scenario == "presentation-ai-cancelled")
+            {
+                await VerifyAiCancellationAsync(parent, ShowDialog, service, session, mpv, wire);
+                return;
+            }
             if (callback)
             {
                 await VerifyAiCallbackAsync(parent, dialogHost, ShowDialog, service, session, mpv, wire, scenario);
@@ -1792,7 +1827,9 @@ internal static partial class SubtitleIdentityNativeFixture
             field.SetValue(null, new PresentationServices(previous, service, toast));
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowJobRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             wire.BeforeAiStart = () => { entered.TrySetResult(); return release.Task; };
+            wire.BeforeAiJob = () => allowJobRead.Task;
             Task? showing = null;
             try
             {
@@ -1811,7 +1848,7 @@ internal static partial class SubtitleIdentityNativeFixture
                 var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 parent.DispatcherQueue.TryEnqueue(() => drained.TrySetResult()); await drained.Task.WaitAsync(TimeSpan.FromSeconds(4));
                 var stack = (StackPanel)container.FindName("ToastStack");
-                Require(stack.Children.Count == (current ? 1 : 0) && wire.AiStarts == 1 && wire.AiJobReads == 0 &&
+                Require(stack.Children.Count == (current ? 1 : 0) && wire.AiStarts == 1 && wire.AiJobReads == (current ? 1 : 0) &&
                     wire.AiStartRequest?.GetProperty("source_index").GetInt32() == 2 &&
                     wire.AiStartRequest?.GetProperty("media_file_id").GetString() == "42" &&
                     (long)Get(service, "_liveSubtitleJobId")! == 0,
@@ -1819,7 +1856,7 @@ internal static partial class SubtitleIdentityNativeFixture
             }
             finally
             {
-                release.TrySetResult(); wire.BeforeAiStart = null;
+                release.TrySetResult(); allowJobRead.TrySetResult(); wire.BeforeAiStart = wire.BeforeAiJob = null;
                 foreach (var dialog in AiDialogs(parent.XamlRoot)) dialog.Hide();
                 if (showing != null) await showing.WaitAsync(TimeSpan.FromSeconds(4));
                 toast.Unregister(); parent.Children.Remove(container); field.SetValue(null, previous);
@@ -1844,6 +1881,7 @@ internal static partial class SubtitleIdentityNativeFixture
             wire.DownloadedInventory = new() { Subtitles = [new() { Id = 91, Language = "fr", Format = "srt" }] };
             var monitor = dialogHost.GetType().GetMethod("MonitorSubtitleAiJobAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var capturedOwner = typeof(PlayerService).GetMethod("CaptureSubtitleOperationOwner", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(service, [session]);
+            Require(Call(service, "AcceptSubtitleAiJob", 77L, capturedOwner) is true, "AI callback fixture records the accepted job.");
             var pending = (Task)monitor.Invoke(dialogHost, [authority.PlaybackApi, 77L, 42, capturedOwner])!;
             try
             {
@@ -2174,7 +2212,7 @@ internal static partial class SubtitleIdentityNativeFixture
                 await cleared.Task.WaitAsync(TimeSpan.FromSeconds(4));
                 Require(!mpv.IsPaused && Get(service, "_liveSubtitleResumeCts") == null,
                     "Same-file replan stranded the AI buffer pause or timer.");
-                await (Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, (long?)91, owner, null, null)!;
+                await (Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, (long?)91, owner, null, null, 77L)!;
                 await active.Task.WaitAsync(TimeSpan.FromSeconds(4));
                 var selected = manager.CurrentSession!.SubtitleUrls.Single(track => track.Id == 91);
                 var sids = (Dictionary<int, int>)Get(service, "_loadedExternalSubtitleSids")!;
@@ -2187,6 +2225,10 @@ internal static partial class SubtitleIdentityNativeFixture
                     "AI completion after a same-file replan lost its subtitle, OSC selection, preference or play intent.");
                 Program.Log($"PASS: AI quality replan afterBuffer={afterBuffer} retains file ownership, clears buffering, and executes/publishes the completed subtitle.");
                 await ConsecutiveAiJobsAsync(service, manager, mpv, wire, selected);
+                await ReverseAiInventoryResponsesAsync(service, manager, mpv, wire);
+                await LatestAiReadAcrossReplanAsync(service, manager, mpv, wire);
+                await LatestAiReadWithKeylessDownloadAsync(service, manager, mpv, wire);
+                await ReverseKeylessAiRetryAsync(service, manager, mpv, wire);
             }
             finally
             {
@@ -2196,6 +2238,177 @@ internal static partial class SubtitleIdentityNativeFixture
                 Call(service, "CancelPendingLoadedMediaInitialization"); Call(service, "CancelPendingFileLoadTimeout");
                 Set(service, "_mpv", null); Set(service, "_playbackManager", null);
             }
+        }
+    }
+
+    private static async Task ReverseAiInventoryResponsesAsync(PlayerService service, PlaybackManager manager, MpvPlayer mpv, Wire wire)
+    {
+        var session = manager.CurrentSession!;
+        var first = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        var second = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        Require(Call(service, "AcceptSubtitleAiJob", 101L, first) is true && Call(service, "AcceptSubtitleAiJob", 102L, second) is true,
+            "Both same-file AI jobs must be accepted.");
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.BeforeAiInventory = () => { held.TrySetResult(); return release.Task; };
+        var earlier = (Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 92L, first, null, null, 101L)!;
+        try
+        {
+            await held.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            wire.BeforeAiInventory = null;
+            wire.DownloadedInventory = new() { Subtitles = [new() { Id = 91, Language = "fr", Format = "srt" },
+                new() { Id = 92, Language = "es", Format = "srt" }, new() { Id = 93, Language = "de", Format = "srt" }] };
+            await ((Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 93L, second, null, null, 102L)!).WaitAsync(TimeSpan.FromSeconds(4));
+            var selected = session.SubtitleUrls.Single(track => track.Id == 93);
+            var sid = mpv.GetPropertyDouble("sid");
+            Require(sid > 0 && ReferenceEquals(Get(service, "_executedSubtitleTrack"), selected), "The newer AI result must execute first.");
+
+            // Wire serializes the stored list after the gate opens. Deliver the older snapshot last.
+            wire.DownloadedInventory = new() { Subtitles = [new() { Id = 91, Language = "fr", Format = "srt" },
+                new() { Id = 92, Language = "es", Format = "srt" }] };
+            release.TrySetResult();
+            await earlier.WaitAsync(TimeSpan.FromSeconds(4));
+            Require(session.SubtitleUrls.Any(track => track.Id == 92) && session.SubtitleUrls.Contains(selected) &&
+                ReferenceEquals(Get(service, "_executedSubtitleTrack"), selected) && service.ActiveSubtitleServerIndex == selected.Index &&
+                mpv.GetPropertyDouble("sid") == sid && ((Dictionary<int, int>)Get(service, "_loadedExternalSubtitleSids")!)[selected.Index] == sid,
+                "A delayed older AI inventory removed or deselected the newer completed track.");
+        }
+        finally { wire.BeforeAiInventory = null; release.TrySetResult(); }
+    }
+
+    private static async Task LatestAiReadAcrossReplanAsync(PlayerService service, PlaybackManager manager, MpvPlayer mpv, Wire wire)
+    {
+        var session = manager.CurrentSession!;
+        var first = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        var latest = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        Require(Call(service, "AcceptSubtitleAiJob", 103L, first) is true && Call(service, "AcceptSubtitleAiJob", 104L, latest) is true,
+            "Both jobs must be accepted before the latest job starts its inventory read.");
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.BeforeAiInventory = () => { held.TrySetResult(); return release.Task; };
+        var pending = (Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 95L, latest, null, null, 104L)!;
+        try
+        {
+            await held.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            wire.BeforeAiInventory = null;
+            wire.DownloadedInventory = new() { Subtitles = [new() { Id = 91, Language = "fr", Format = "srt" },
+                new() { Id = 92, Language = "es", Format = "srt" }, new() { Id = 93, Language = "de", Format = "srt" },
+                new() { Id = 94, Language = "it", Format = "srt" }, new() { Id = 95, Language = "pt", Format = "srt" }] };
+            await ((Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 94L, first, null, null, 103L)!).WaitAsync(TimeSpan.FromSeconds(4));
+            Require(session.SubtitleUrls.Any(track => track.Id == 95) && service.ActiveSubtitleServerIndex ==
+                session.SubtitleUrls.Single(track => track.Id == 93).Index, "The earlier job must publish without selecting.");
+
+            var replacement = await manager.ReplanQualityAsync("480p", 0);
+            var inventory = replacement.SubtitleUrls;
+            var granted = new SubtitleTrackInfo { MediaFileId = 42, Index = 40, TrackId = "granted-download", SyncKey = "stored-95",
+                Source = "downloaded", Language = "pt", Codec = "srt", Url = $"/stream/{replacement.SessionId}/subtitles/40" };
+            inventory.Add(granted);
+            Require(!ReferenceEquals(session, replacement) && granted.Id == null, "The same-file plan must have only the stored key.");
+            release.TrySetResult();
+            await pending.WaitAsync(TimeSpan.FromSeconds(4));
+            Require(ReferenceEquals(manager.CurrentSession?.SubtitleUrls, inventory) && granted.Id == 95 &&
+                ReferenceEquals(Get(service, "_executedSubtitleTrack"), granted) && service.ActiveSubtitleServerIndex == granted.Index &&
+                mpv.GetPropertyDouble("sid") > 0, "The latest job must select the replacement's stored track without publishing its stale list.");
+        }
+        finally { wire.BeforeAiInventory = null; release.TrySetResult(); }
+    }
+
+    private static async Task LatestAiReadWithKeylessDownloadAsync(PlayerService service, PlaybackManager manager, MpvPlayer mpv, Wire wire)
+    {
+        var session = manager.CurrentSession!;
+        var index = session.SubtitleUrls.Where(track => track.Source != "downloaded").Max(track => track.Index) + 3;
+        var keyless = new SubtitleTrackInfo { MediaFileId = 42, Index = index, TrackId = "plan-only-download", Delivery = "sidecar",
+            Source = "downloaded", Language = "nl", Codec = "srt", Url = $"/stream/{session.SessionId}/subtitles/{index}" };
+        session.SubtitleUrls.Add(keyless);
+        wire.DownloadedInventory = new() { Subtitles = [new() { Id = 95, Language = "pt", Format = "srt" },
+            new() { Id = 96, Language = "it", Format = "srt" }, new() { Id = 97, Language = "nl", Format = "srt" }] };
+        var first = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        var latest = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        Require(Call(service, "AcceptSubtitleAiJob", 105L, first) is true && Call(service, "AcceptSubtitleAiJob", 106L, latest) is true,
+            "Both jobs must be accepted on the same plan.");
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.BeforeAiInventory = () => { held.TrySetResult(); return release.Task; };
+        var pending = (Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 97L, latest, null, null, 106L)!;
+        try
+        {
+            await held.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            wire.BeforeAiInventory = null;
+            await ((Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 96L, first, null, null, 105L)!).WaitAsync(TimeSpan.FromSeconds(4));
+            Require(ReferenceEquals(manager.CurrentSession, session) && session.SubtitleUrls.Contains(keyless) &&
+                session.SubtitleUrls.Any(track => track.Id == 96) && !session.SubtitleUrls.Any(track => track.Id == 97 || track.SyncKey == "stored-97"),
+                "The earlier job must retain the latest job's canonical row without assigning its stored identity.");
+            var replans = wire.Replans;
+            var reads = wire.AiInventoryReads;
+            release.TrySetResult();
+            await pending.WaitAsync(TimeSpan.FromSeconds(4));
+            var selected = manager.CurrentSession!.SubtitleUrls.Single(track => track.Id == 97);
+            Require(wire.Replans == replans + 1 && wire.AiInventoryReads == reads + 1 && keyless.Id == null &&
+                ReferenceEquals(Get(service, "_executedSubtitleTrack"), selected) && service.ActiveSubtitleServerIndex == selected.Index &&
+                mpv.GetPropertyDouble("sid") > 0, "The latest job must replan once and select from the fresh list, not the stale ordinal.");
+        }
+        finally { wire.BeforeAiInventory = null; release.TrySetResult(); }
+    }
+
+    private static async Task ReverseKeylessAiRetryAsync(PlayerService service, PlaybackManager manager, MpvPlayer mpv, Wire wire)
+    {
+        var session = manager.CurrentSession!;
+        var first = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        var second = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        var latest = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        Require(Call(service, "AcceptSubtitleAiJob", 107L, first) is true && Call(service, "AcceptSubtitleAiJob", 108L, second) is true &&
+            Call(service, "AcceptSubtitleAiJob", 109L, latest) is true, "Three same-file jobs must be accepted in order.");
+        wire.DownloadedInventory = new() { Subtitles = [new() { Id = 95, Language = "pt", Format = "srt" },
+            new() { Id = 96, Language = "it", Format = "srt" }, new() { Id = 97, Language = "nl", Format = "srt" },
+            new() { Id = 98, Language = "es", Format = "srt" }, new() { Id = 99, Language = "de", Format = "srt" },
+            new() { Id = 100, Language = "fr", Format = "srt" }] };
+        var index = session.SubtitleUrls.Where(track => track.Source != "downloaded").Max(track => track.Index) + 6;
+        var url = $"/stream/{session.SessionId}/subtitles/{index}";
+        var original = new SubtitleTrackInfo { MediaFileId = 42, Index = index, TrackId = "original-keyless", Delivery = "sidecar",
+            Source = "downloaded", Language = "fr", Codec = "srt", Url = url };
+        session.SubtitleUrls.Add(original);
+        wire.ReplanDownloads = [new { track_id = "replacement-keyless", combined_index = index, delivery = "sidecar",
+            source = "downloaded", language = "fr", codec = "srt", url }];
+        var reads = wire.AiInventoryReads;
+        var replans = wire.Replans;
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retryHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRetry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.BeforeAiInventory = () => { held.TrySetResult(); return release.Task; };
+        var pending = (Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 100L, latest, null, null, 109L)!;
+        try
+        {
+            await held.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            wire.BeforeAiInventory = null;
+            await ((Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 98L, first, null, null, 107L)!).WaitAsync(TimeSpan.FromSeconds(4));
+            Require(session.SubtitleUrls.Contains(original) && original.Id == null && session.SubtitleUrls.Any(row => row.Id == 98),
+                "The first job must publish without binding the latest job's row.");
+            wire.BeforeAiInventory = () => { retryHeld.TrySetResult(); return releaseRetry.Task; };
+            release.TrySetResult();
+            await retryHeld.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            var replacement = manager.CurrentSession!;
+            var keyless = replacement.SubtitleUrls.Single(row => row.TrackId == "replacement-keyless");
+            Require(!ReferenceEquals(replacement, session) && keyless.Id == null && string.IsNullOrEmpty(keyless.SyncKey),
+                "The replan must supply a new keyless canonical track.");
+            wire.BeforeAiInventory = null;
+            await ((Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 99L, second, null, null, 108L)!).WaitAsync(TimeSpan.FromSeconds(4));
+            var published = replacement.SubtitleUrls;
+            Require(published.Contains(keyless) && keyless.Id == null && published.Any(row => row.Id == 99),
+                "The second job must also publish before the latest job's read completes.");
+            releaseRetry.TrySetResult();
+            await pending.WaitAsync(TimeSpan.FromSeconds(4));
+            Require(wire.Replans == replans + 1 && wire.AiInventoryReads == reads + 4 && original.Id == null &&
+                ReferenceEquals(manager.CurrentSession?.SubtitleUrls, published) && keyless.Id == 100 &&
+                ReferenceEquals(Get(service, "_executedSubtitleTrack"), keyless) && service.ActiveSubtitleServerIndex == index &&
+                mpv.GetPropertyDouble("sid") > 0, "Two reversed reads must select the published replacement without another replan.");
+        }
+        finally
+        {
+            wire.BeforeAiInventory = null;
+            wire.ReplanDownloads = [];
+            release.TrySetResult();
+            releaseRetry.TrySetResult();
         }
     }
 
@@ -2603,6 +2816,7 @@ internal static partial class SubtitleIdentityNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         public int PreferenceWrites, Replans;
+        private JsonElement? _lastSubtitlePreference;
         public string? LastSubtitleMode;
         public string? SubtitleList;
         public System.Collections.Concurrent.ConcurrentQueue<string?> SavedLabels = new();
@@ -2611,8 +2825,11 @@ internal static partial class SubtitleIdentityNativeFixture
         public Func<Task>? BeforeAiStatus;
         public Func<Task>? BeforeAiStart, BeforeAiJob, BeforeAiInventory;
         public int? ReplanFileId;
+        public object[] ReplanDownloads = [];
         public int AiJobReads, AiInventoryReads;
         public long? AiResultSubtitleId;
+        public long AiStartJobId = 77;
+        public string AiJobStatus = "completed";
         public JsonElement? AiStartRequest;
         public string? StoredSubtitleResponse;
         public readonly System.Collections.Concurrent.ConcurrentQueue<int> StoredPreferenceIndices = new();
@@ -2636,12 +2853,13 @@ internal static partial class SubtitleIdentityNativeFixture
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 AiStartRequest = body.RootElement.Clone();
                 AiStarts++; if (BeforeAiStart is {} before) await before();
-                return Json("""{"job":{"id":77,"status":"running"}}""");
+                return Json(JsonSerializer.Serialize(new { job = new { id = AiStartJobId, status = "running" }, live_delivery_attached = false }));
             }
-            if (path == "/api/v2/subtitles/ai/jobs/77")
+            if (path is "/api/v2/subtitles/ai/jobs/77" or "/api/v2/subtitles/ai/jobs/78")
             {
+                var id = path.EndsWith("/77", StringComparison.Ordinal) ? 77 : 78;
                 AiJobReads++; if (BeforeAiJob is {} before) await before();
-                return Json(JsonSerializer.Serialize(new { job = new { id = 77, status = "completed", result_subtitle_id = AiResultSubtitleId } }));
+                return Json(JsonSerializer.Serialize(new { job = new { id, status = AiJobStatus, result_subtitle_id = AiResultSubtitleId } }));
             }
             if (path == "/api/v2/subtitles/42")
             {
@@ -2654,12 +2872,24 @@ internal static partial class SubtitleIdentityNativeFixture
             if (path == "/api/v2/subtitles/42" && DownloadedInventory != null)
                 return Json(JsonSerializer.Serialize(DownloadedInventory,
                     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower }));
+            if (request.Method == HttpMethod.Get && _lastSubtitlePreference is { } saved)
+            {
+                if (path == "/api/v2/subtitle-prefs/series") return Json(saved.GetRawText());
+                if (path == "/api/v2/watch/movie" && InitialPlaybackUrl == null)
+                    return Json(JsonSerializer.Serialize(new
+                    {
+                        content_id = "movie", series_id = "series", effective_subtitle_mode = "always", effective_subtitle_language = "",
+                        effective_subtitle_track_signature = saved.GetProperty("track_signature"),
+                        versions = new[] { new { file_id = "42", subtitle_tracks = new[] { new { index = 1, codec = "subrip" }, new { index = 2, codec = "subrip" } } } },
+                    }));
+            }
             if (path.Contains("-prefs/"))
             {
                 PreferenceWrites++;
                 if (request.Content != null)
                 {
                     using var body = JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct));
+                    if (path == "/api/v2/subtitle-prefs/series") _lastSubtitlePreference = body.RootElement.Clone();
                     LastSubtitleMode = body.RootElement.GetProperty("subtitle_mode").GetString();
                     if (body.RootElement.TryGetProperty("track_signature", out var signature) && signature.ValueKind == JsonValueKind.Object)
                         SavedLabels.Enqueue(signature.GetProperty("label").GetString());
@@ -2693,11 +2923,12 @@ internal static partial class SubtitleIdentityNativeFixture
                             stream = new { url = InitialPlaybackUrl }, timeline = new { can_seek_anywhere = true },
                             source = new { duration_seconds = 60 },
                             selected_tracks = new { audio = new { id = "file:42:audio:0", index = 0 } },
-                            subtitle = new { mode = "off", inventory = new[]
-                            {
+                            subtitle = new { mode = "off", inventory = (object[])
+                            [
                                 new { track_id = "index-only", combined_index = 9, stream_index = 77,
                                     language = "eng", codec = "webvtt", source = "embedded", native_selectable = false },
-                            } },
+                                .. ReplanDownloads,
+                            ] },
                         },
                     }));
             }

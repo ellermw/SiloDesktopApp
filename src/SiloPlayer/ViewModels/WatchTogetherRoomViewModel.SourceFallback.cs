@@ -47,7 +47,7 @@ public partial class WatchTogetherRoomViewModel
                 outcome = WatchPartySourceFallback.ClassifyReply(current, response.Room, plan);
                 if (outcome != SourceFallbackOutcome.Moved &&
                     WatchPartySourceFallback.ShouldAssignReply(current, response.Room, _socketSnapshotVersion != socketVersion))
-                    Room = response.Room;
+                    ApplyRoomSnapshot(response.Room);
             });
             return outcome;
         }

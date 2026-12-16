@@ -5,6 +5,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
@@ -37,6 +39,7 @@ internal static class RequestsLifecycleNativeFixture
             await Until(() => ((FrameworkElement)page.FindName("MyRequestsSection")).Visibility == Visibility.Visible);
             if (!vm.IsLoadingDiscovery || vm.IsLoadingMine || vm.IsLoading)
                 throw new InvalidOperationException("Actual Requests hides ready account rows behind pending discovery.");
+            await Until(() => HasAppAttribution((DependencyObject)page.FindName("MyRequestsList")));
             await MediaParityNativeFixture.CaptureAsync(page, "requests-independent-yours.png");
             Invoke((Button)page.FindName("DiscoverTabButton"));
             if (!((StackPanel)page.FindName("GenresPanel")).Children.Any() || ((FrameworkElement)page.FindName("DiscoverySection")).Visibility != Visibility.Visible)
@@ -86,6 +89,13 @@ internal static class RequestsLifecycleNativeFixture
         }
     }
     private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+    private static bool HasAppAttribution(DependencyObject parent)
+    {
+        if (parent is FrameworkElement element && AutomationProperties.GetAutomationId(element) == "RequestedByApp") return true;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+            if (HasAppAttribution(VisualTreeHelper.GetChild(parent, index))) return true;
+        return false;
+    }
     private static async Task Until(Func<bool> ready)
     { var end = DateTime.UtcNow.AddSeconds(5); while (!ready()) { if (DateTime.UtcNow > end) throw new TimeoutException("Requests lifecycle did not settle."); await Task.Delay(15); } }
     private static HttpResponseMessage Response(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json) };
@@ -102,7 +112,7 @@ internal static class RequestsLifecycleNativeFixture
             if (path.EndsWith("/mine"))
             {
                 MineReads++; if (PendingMine is { } pending) return await pending.Task.WaitAsync(ct);
-                return Response("{\"items\":[{\"id\":\"mine\",\"title\":\"Live download\",\"status\":\"processing\"" +
+                return Response("{\"items\":[{\"id\":\"mine\",\"title\":\"Live download\",\"status\":\"processing\",\"requested_by_app\":\"Fixture request app\"" +
                     (Finished ? "" : ",\"download\":{\"phase\":\"downloading\",\"percent\":" + (MineReads == 1 ? "42" : "78") + "}") + "}]}");
             }
             return Response(path.EndsWith("/status") ? "{\"requests_enabled\":true}" : path.EndsWith("/genres")

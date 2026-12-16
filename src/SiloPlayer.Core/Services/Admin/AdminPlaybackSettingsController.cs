@@ -12,6 +12,8 @@ public sealed record AdminPlaybackSettingsState
     public bool Saving { get; init; }
     public bool Conflict { get; init; }
     public bool OutcomeUnknown { get; init; }
+    public bool SubtitleConflict { get; init; }
+    public bool NeedsReview => Conflict || OutcomeUnknown || SubtitleConflict;
     public bool RestartRequired { get; init; }
     public string? Error { get; init; }
     public IReadOnlyDictionary<string, string> Values { get; init; } = new Dictionary<string, string>();
@@ -72,11 +74,23 @@ public sealed class AdminPlaybackSettingsController : IDisposable
             var snapshot = await effective.ConfigureAwait(false);
             Update(owner, () =>
             {
-                if (_form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft); else _form = new(Keys, [], snapshot.Values, snapshot.ETag);
-                // A key the environment sets now loses its draft, and is never sent.
+                const string key = NewProfileSubtitles.Key;
                 var environment = AdminEnvManagedSettings.Resolve(sensitive, _state.EnvManaged);
+                string? draft = null;
+                var subtitleConflict = false;
+                // Merge before advancing the form's ETag so a failed merge cannot authorize a stale write.
+                if (preserveDraft && _form != null && _form.DirtyKeys.Contains(key) && !environment.IsManaged(key) &&
+                    snapshot.Values.GetValueOrDefault(key) is { Length: > 0 } latest)
+                {
+                    (draft, subtitleConflict) = NewProfileSubtitles.Rebase(_form.GetPersisted(key), _form.Get(key), latest);
+                    subtitleConflict = draft != latest && (subtitleConflict || _state.SubtitleConflict);
+                }
+                if (_form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft); else _form = new(Keys, [], snapshot.Values, snapshot.ETag);
                 _form.ApplyEnvironment(environment);
-                _state = _state with { Loading = false, Loaded = true, Conflict = false, OutcomeUnknown = false, Error = null, ManagedByEnv = environment.Keys, EnvManaged = environment, RestartKeys = restartKeys };
+                // A reload can replace a supporting server with an older node. Never send a hidden draft.
+                if (draft != null) _form.Set(key, draft);
+                else if (_form.DirtyKeys.Contains(key)) _form.Reset(key);
+                _state = _state with { Loading = false, Loaded = true, Conflict = false, OutcomeUnknown = false, SubtitleConflict = subtitleConflict, Error = null, ManagedByEnv = environment.Keys, EnvManaged = environment, RestartKeys = restartKeys };
             });
         }
         catch (OperationCanceledException) when (!owner.IsCurrent) { }
@@ -89,6 +103,7 @@ public sealed class AdminPlaybackSettingsController : IDisposable
         Update(owner, () =>
         {
             if (_form == null || !_state.Loaded || _state.Loading || _state.Saving || _state.ManagedByEnv.Contains(key)) return;
+            if (key == NewProfileSubtitles.Key && (_state.SubtitleConflict || string.IsNullOrEmpty(_form.GetPersisted(key)))) return;
             _form.Set(key, value);
         });
     }
@@ -102,7 +117,25 @@ public sealed class AdminPlaybackSettingsController : IDisposable
         Update(owner, () => { _supportsTrickplay = supportsTrickplay ?? _supportsTrickplay; _detectionKinds = detectionKinds ?? _detectionKinds; });
     }
     public void ApplyPreset(string preset) { foreach (var (key, value) in AdminPlaybackSettingsRules.Preset(preset)) Set(key, value); }
-    public void Discard() { if (_lifetime.Owner is { } owner) Update(owner, () => { if (!_state.Saving) _form?.Discard(); }); }
+    public void ResolveSubtitleConflict(bool keepDraft)
+    {
+        if (_lifetime.Owner is not { } owner) return;
+        Update(owner, () =>
+        {
+            if (_form == null || !_state.SubtitleConflict || _state.Loading || _state.Saving) return;
+            if (!keepDraft) _form.Reset(NewProfileSubtitles.Key);
+            _state = _state with { SubtitleConflict = false };
+        });
+    }
+    public void Discard()
+    {
+        if (_lifetime.Owner is { } owner) Update(owner, () =>
+        {
+            if (_state.Saving) return;
+            _form?.Discard();
+            _state = _state with { SubtitleConflict = false };
+        });
+    }
     public async Task SaveAsync()
     {
         MonitorAuthorityLease owner; try { owner = _lifetime.CaptureAction(); } catch (OperationCanceledException) { return; }
@@ -111,7 +144,7 @@ public sealed class AdminPlaybackSettingsController : IDisposable
             AdminSettingsSaveIntent intent;
             lock (_gate)
             {
-                if (_disposed || !_lifetime.IsCurrent(owner) || _form == null || !_state.Loaded || _state.Saving || _state.Loading || _state.Conflict || _state.OutcomeUnknown || _state.Errors.Count > 0) return;
+                if (_disposed || !_lifetime.IsCurrent(owner) || _form == null || !_state.Loaded || _state.Saving || _state.Loading || _state.NeedsReview || _state.Errors.Count > 0) return;
                 intent = _form.CaptureSave(_state.ManagedByEnv); if (intent.Values.Count == 0) { _form.EndSave(intent); return; }
                 _state = _state with { Saving = true, Error = null };
             }

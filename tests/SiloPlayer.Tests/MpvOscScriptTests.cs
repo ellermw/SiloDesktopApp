@@ -375,7 +375,8 @@ public sealed class MpvOscScriptTests
         Assert.Contains("state.intro_mode == \"always\" and not state.intro_prompt_resolved", script);
         Assert.Contains("state.auto_skip_recap and not state.recap_auto_skipped", script);
         Assert.Contains("state.auto_skip_credits and not state.credits_auto_skipped", script);
-        Assert.Contains("state.watch_party == nil or state.watch_party.is_host == true", script);
+        Assert.Contains("local can_manage_timeline = state.watch_party == nil or", script);
+        Assert.Contains("(state.watch_party.is_host == true and state.watch_party.party_upgrades ~= true)", script);
         Assert.Contains("seek_and_resume(state.intro_end", script);
         Assert.Contains("data.reset_auto_skip == true", script);
         Assert.Contains("state.marker_content_id ~= incoming_content_id", script);

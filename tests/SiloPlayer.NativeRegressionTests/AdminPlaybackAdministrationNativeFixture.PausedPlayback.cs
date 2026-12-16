@@ -5,7 +5,7 @@ using SiloPlayer.Core.Services.Admin;
 
 /// <summary>
 /// Admin > Playback "Paused playback" (official silo-server #5180, PausedPlaybackGroup.tsx at c59798116): the group follows
-/// Watch behavior, holds one minutes field from 0 to 1440 with the official label, unit and help, and saves through the
+/// the optional new-profile defaults, holds one minutes field from 0 to 1440 with the official label, unit and help, and saves through the
 /// page's own form. Captured at 1440 and 800 wide.
 /// </summary>
 internal static partial class AdminPlaybackAdministrationNativeFixture
@@ -21,7 +21,9 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         var groups = (System.Collections.IDictionary)Field(panel, "_groups")!;
         UIElement Group(string key) => (UIElement)groups[key]!;
         int At(string group) => fields.Children.IndexOf(Group(group));
-        Check(At("pausedPlayback") == At("watch") + 1 && At("transcoding") == At("pausedPlayback") + 1, "Paused playback sits between Watch behavior and Transcoding (official PlaybackSettings.tsx order)");
+        Check(At("newProfileSubtitles") == At("watch") + 1 && At("pausedPlayback") == At("newProfileSubtitles") + 1 &&
+            At("transcoding") == At("pausedPlayback") + 1, "Watch behavior, optional subtitle defaults, Paused playback and Transcoding follow PlaybackSettings.tsx order");
+        Check(Group("newProfileSubtitles").Visibility == Visibility.Collapsed, "servers without subtitle defaults keep Paused playback directly after Watch behavior");
         Check(All(Group("pausedPlayback")).OfType<TextBlock>().Any(text => text.Text == "Paused playback"), "the group carries the official title");
         var row = Find<FrameworkElement>(playback, "PlaybackRow_" + PausedKey);
         var box = Find<TextBox>(playback, "Playback_" + PausedKey);

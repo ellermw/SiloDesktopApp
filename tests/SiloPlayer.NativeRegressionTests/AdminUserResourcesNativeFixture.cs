@@ -140,7 +140,7 @@ internal static partial class AdminUserResourcesNativeFixture
             if (Dialog(Frame) is { } prompt && prompt.PrimaryButtonText == "Discard") { Click(Primary(prompt)); await Task.Delay(150); }
         }
     }
-    internal static async Task RunAsync(Window window)
+    internal static async Task RunAsync(Window window, bool historyOnly = false)
     {
         using var server = new AdminUserResourcesFakeServer(); using var http = new HttpClient(server);
         var client = new SiloApiClient(http); client.SetBaseUrl("https://fixture.invalid");
@@ -168,13 +168,16 @@ internal static partial class AdminUserResourcesNativeFixture
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
             Check(!services.GetServices<AdminPageRegistration>().Any(x => x.Route == AdminRoute.Users), "family does not register or reimplement the Users page");
             Check(new[] { AdminRoute.AccessGroups, AdminRoute.Devices, AdminRoute.HistoryImport }.All(route => services.GetServices<AdminPageRegistration>().Any(x => x.Route == route)), "all three routes are registered");
-            await AccessGroupsAsync(context);
-            await DevicesAsync(context);
-            await GuttersAsync(context);
-            await RefreshAsync(context);
-            await ScaledDisplayAsync(context);
-            await ReviewFixAsync(context);
-            await BrightnessAsync(context);
+            if (!historyOnly)
+            {
+                await AccessGroupsAsync(context);
+                await DevicesAsync(context);
+                await GuttersAsync(context);
+                await RefreshAsync(context);
+                await ScaledDisplayAsync(context);
+                await ReviewFixAsync(context);
+                await BrightnessAsync(context);
+            }
             await HistoryImportAsync(context);
             if (Failures.Count > 0) throw new InvalidOperationException(Failures.Count + " scenario(s) failed: " + string.Join("; ", Failures));
             Program.Log("INFO: dialog-opening button presses: " + DialogClicks + "; dialogs opened by them: " + DialogsOpened + " (one press each)");

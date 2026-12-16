@@ -56,6 +56,7 @@ public partial class InviteClaimViewModel(
     [ObservableProperty] private bool _requiresReload;
     /// <summary>Password sign-in is off on this server; the invitation is unspent but cannot be accepted here.</summary>
     [ObservableProperty] private bool _localLoginDisabled;
+    [ObservableProperty] private bool _appEnrollmentRefused;
 
     public bool EmailRequired => Invitation?.EmailRequired == true;
 
@@ -80,6 +81,7 @@ public partial class InviteClaimViewModel(
         AccountCreated = false;
         RequiresReload = false;
         LocalLoginDisabled = false;
+        AppEnrollmentRefused = false;
         Email = "";
         authService.ConfigureServer(navigation.ServerUrl);
 
@@ -131,10 +133,66 @@ public partial class InviteClaimViewModel(
         return at > 0 && at == value.LastIndexOf('@') && at < value.Length - 1 && !value.Any(char.IsWhiteSpace);
     }
 
+    internal string? AppCodeErrorField { get; private set; }
+
+    internal async Task<AppSetupCode?> CreateAppCodeAsync(string? username, string? email, CancellationToken ct)
+    {
+        if (Invitation?.OffersAppCode != true || _navigation is not { } navigation ||
+            AppEnrollmentRefused || RequiresReload || LocalLoginDisabled || AccountCreated || IsSubmitting) return null;
+        var lifetime = _lifetime?.Token ?? new CancellationToken(true);
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime, ct);
+        AppCodeErrorField = null;
+        username = username?.Trim();
+        email = email?.Trim();
+        if (Invitation.EmailRequired && (string.IsNullOrEmpty(username) ||
+            username.Contains('@') && !string.Equals(username, email, StringComparison.OrdinalIgnoreCase)))
+        {
+            AppCodeErrorField = "username";
+            ErrorMessage = AppStrings.Get(string.IsNullOrEmpty(username)
+                ? "web.auth.invite.usernameRequired" : "web.auth.invite.usernameIsAddress");
+            return null;
+        }
+        if (Invitation.EmailRequired && !string.IsNullOrEmpty(email) && !LooksLikeEmail(email))
+        {
+            AppCodeErrorField = "email";
+            ErrorMessage = AppStrings.Get("web.auth.invalidEmail", fallback: "Enter a valid email address.");
+            return null;
+        }
+        IsSubmitting = true;
+        ErrorMessage = null;
+        try
+        {
+            var response = await new SiloSyncApi(apiClient).IssueInvitationCodeAsync(navigation.ServerUrl, navigation.Token,
+                Invitation.EmailRequired ? username : null, Invitation.EmailRequired ? email : null, request.Token);
+            return request.IsCancellationRequested || !ReferenceEquals(navigation, _navigation) ? null : response;
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (ApiException ex)
+        {
+            if (request.IsCancellationRequested || !ReferenceEquals(navigation, _navigation)) return null;
+            if (ex.StatusCode == 404) { ApplyFailure(ex); return null; }
+            var reason = ex.ProblemType ?? ex.ErrorCode;
+            if (reason is "provider_sign_in_required" or "local_login_disabled") LocalLoginDisabled = true;
+            if (LocalLoginDisabled || reason == "capability_disabled" || ex.StatusCode is 405 or 501)
+                AppEnrollmentRefused = true;
+            var refusal = AppCodeRefusal.For(ex, invitation: true);
+            AppCodeErrorField = Invitation?.EmailRequired == true ? refusal.Field : null;
+            var server = Invitation?.ServerName;
+            ErrorMessage = ShellText(nameof(ErrorMessage), () => refusal.Message(server));
+        }
+        catch (Exception)
+        {
+            if (!request.IsCancellationRequested)
+                ErrorMessage = AppStrings.Get("web.auth.appCode.failed", fallback: "Couldn't create an app code. Try again.");
+        }
+        finally { if (!lifetime.IsCancellationRequested) IsSubmitting = false; }
+        return null;
+    }
+
     [RelayCommand]
     private async Task AcceptAsync()
     {
-        if (_navigation == null || Invitation == null || IsSubmitting) return;
+        if (_navigation == null || Invitation?.OffersPassword != true || IsSubmitting) return;
         // Blocked states are final until the invitation is reloaded; pressing Create again does not retry them.
         if (AccountCreated || RequiresReload || LocalLoginDisabled) return;
         ErrorMessage = PasswordError = null;

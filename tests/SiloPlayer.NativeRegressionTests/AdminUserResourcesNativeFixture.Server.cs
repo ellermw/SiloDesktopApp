@@ -32,7 +32,8 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
     private readonly Dictionary<string, JsonObject> _limits = [];
     private readonly Dictionary<string, int> _etags = new(StringComparer.Ordinal);
     private int _runPolls, _runSeq;
-    internal bool EmptyFleet, EmptyGroups, NoToken;
+    internal bool EmptyFleet, EmptyGroups, NoToken, GuardedRuns, GuardedProfileEdits;
+    internal string OtherProfileName = "Sam";
     /// <summary>The settings contract revision the values route reports (29 after <see cref="Reset"/>).</summary>
     internal int Revision { get => _revision; set => _revision = value; }
 
@@ -40,6 +41,8 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
 
     internal void Reset()
     {
+        GuardedRuns = GuardedProfileEdits = false;
+        OtherProfileName = "Sam";
         Calls.Clear(); Scripts.Clear(); _etags.Clear(); _runPolls = 0; _runSeq = 1; EmptyFleet = EmptyGroups = NoToken = false; _nextGroup = 4; _revision = 29;
         _groups = Arr("""
             [{"id":"2","name":"Family","description":"Synthetic household","library_ids":null,"max_playback_quality":"","download_allowed":true,"download_transcode_allowed":true,"transcode_allowed":true,"audio_transcode_allowed":true,
@@ -92,6 +95,7 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
     internal JsonArray Sources => _sources;
     internal JsonObject Limit(string id) => _limits[id];
     internal void TouchGroup(string id) => Bump("group" + id);
+    internal void TouchMapping(string id) => Bump("mapping" + id);
     internal void TouchSource(string id) => Bump("source" + id);
     internal int Count(string method, string pathContains) => Calls.Count(x => x.Method == method && x.Path.Contains(pathContains, StringComparison.Ordinal));
     internal Call? Last(string method, string pathContains) => Calls.LastOrDefault(x => x.Method == method && x.Path.Contains(pathContains, StringComparison.Ordinal));
@@ -163,7 +167,11 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
             user["access_group_id"] = payload!["access_group_id"]?.GetValue<string>(); Bump("user" + Id(2)); return Json(Clone(user), etag: Tag("user" + Id(2)));
         }
         if (Is("GET", "admin", "users", "*", "profiles"))
-            return Json(Page(Id(2) == "7" ? Arr("""[{"id":"p7","name":"Alex"},{"id":"p8","name":"Sam"}]""") : Arr("""[{"id":"p1","name":"Primary"}]""")));
+        {
+            var profiles = Id(2) == "7" ? Arr("""[{"id":"p7","name":"Alex"},{"id":"p8","name":"Sam"}]""") : Arr("""[{"id":"p1","name":"Primary"}]""");
+            if (Id(2) == "7") profiles[1]!["name"] = OtherProfileName;
+            return Json(Page(profiles));
+        }
 
         // ----- access groups -----
         if (Is("GET", "admin", "access-groups")) return Json(EmptyGroups ? Page([]) : Page(new JsonArray(_groups.OfType<JsonObject>().Select(group => { var item = Clone(group); item["member_count"] = _users.OfType<JsonObject>().Count(x => x["access_group_id"]?.GetValue<string>() == group["id"]!.GetValue<string>() && x["role"]!.GetValue<string>() != "admin"); return (JsonNode?)item; }).ToArray())));
@@ -220,7 +228,13 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
         }
 
         // ----- history import -----
-        if (Is("GET", "admin", "history-imports", "capabilities")) return Json(Obj("""{"available":true,"guarded_configuration":true,"durable_runs":true,"max_bulk_mappings":200,"played_lookback":true,"max_lookback_hours":8760,"revision":"1","state":"available","allowed":true}"""));
+        if (Is("GET", "admin", "history-imports", "capabilities"))
+        {
+            var capabilities = Obj("""{"available":true,"guarded_configuration":true,"durable_runs":true,"max_bulk_mappings":200,"played_lookback":true,"max_lookback_hours":8760,"revision":"1","state":"available","allowed":true}""");
+            if (GuardedRuns) capabilities["guarded_runs"] = true;
+            if (GuardedProfileEdits) capabilities["guarded_profile_edits"] = true;
+            return Json(capabilities);
+        }
         if (Is("GET", "admin", "history-import-sources")) return Json(Page(Clone2(_sources)));
         if (Is("POST", "admin", "history-import-sources"))
         {
@@ -246,7 +260,23 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
             Source(Id(3))["has_admin_token"] = false; Bump("source" + Id(3)); return new HttpResponseMessage(HttpStatusCode.NoContent);
         }
         if (Is("POST", "admin", "history-imports", "plex", "login")) return Json(Obj("""{"token":"synthetic-plex-credential"}"""));
-        if (Is("GET", "admin", "history-imports", "mappings")) return Json(Page(Clone2(_mappings)));
+        if (Is("GET", "admin", "history-imports", "mappings"))
+        {
+            var rows = Clone2(_mappings);
+            if (GuardedRuns)
+                foreach (var row in rows.OfType<JsonObject>()) row["etag"] = Tag("mapping" + row["id"]!.GetValue<string>());
+            return Json(Page(rows));
+        }
+        if (Is("PUT", "admin", "history-imports", "mappings", "*"))
+        {
+            var mapping = _mappings.OfType<JsonObject>().Single(x => x["id"]!.GetValue<string>() == Id(3));
+            if (call.IfMatch != Tag("mapping" + Id(3)) || payload?["expected_profile_name"]?.GetValue<string>() != OtherProfileName)
+                return Problem(HttpStatusCode.PreconditionFailed, "Changed", "The profile changed.", "precondition_failed");
+            mapping["silo_profile_id"] = payload["silo_profile_id"]!.GetValue<string>();
+            mapping["silo_profile_name"] = OtherProfileName;
+            Bump("mapping" + Id(3));
+            return Json(Clone(mapping), etag: Tag("mapping" + Id(3)));
+        }
         if (Is("GET", "admin", "history-imports", "mappings", "*")) { var mapping = _mappings.OfType<JsonObject>().FirstOrDefault(x => x["id"]!.GetValue<string>() == Id(3)); return mapping == null ? Problem(HttpStatusCode.NotFound, "Not found", "No such mapping.", "not_found") : Json(Clone(mapping), etag: Tag("mapping" + Id(3))); }
         if (Is("POST", "admin", "history-imports", "mappings"))
         {
@@ -263,8 +293,10 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
         }
         if (Is("POST", "admin", "history-imports", "mappings", "*", "run"))
         {
-            var runId = "run" + (++_runSeq); var run = Obj($$"""{"id":"{{runId}}","mapping_id":"{{Id(3)}}","user_id":"7","profile_id":"p7","source_type":"jellyfin","connection_mode":"admin_token","status":"queued","terminal":false,"cancelable":true,"fetched":0,"matched":0,"unmatched":0,"progress_updated":0,"history_created":0,"watchlist_added":0,"favorites_imported":0,"skipped":0,"warnings":[],"unmatched_samples":[],"created_at":"2026-11-20T11:00:00Z"}""");
-            _runs.Insert(0, run); return Json(Clone(run), HttpStatusCode.Accepted, location: "/api/v2/admin/history-imports/runs/" + runId, retryAfter: 5);
+            if (GuardedRuns && payload?["mapping_etags"]?[0]?.GetValue<string>() != Tag("mapping" + Id(3)))
+                return Problem(HttpStatusCode.Conflict, "Changed", "Destination changed.", "conflict");
+            var run = QueueRun(_mappings.OfType<JsonObject>().Single(x => x["id"]!.GetValue<string>() == Id(3)));
+            return Json(Clone(run), HttpStatusCode.Accepted, location: "/api/v2/admin/history-imports/runs/" + run["id"]!.GetValue<string>(), retryAfter: 5);
         }
         if (Is("POST", "admin", "history-imports", "runs", "*", "cancel"))
         {
@@ -273,10 +305,36 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
         }
         if (Is("POST", "admin", "history-imports", "sources", "*", "bulk-run"))
         {
-            var run = Obj("""{"id":"run3","mapping_id":"9","user_id":"7","profile_id":"p7","source_type":"jellyfin","connection_mode":"admin_token","status":"queued","terminal":false,"cancelable":true,"fetched":0,"matched":0,"unmatched":0,"progress_updated":0,"history_created":0,"watchlist_added":0,"favorites_imported":0,"skipped":0,"warnings":[],"unmatched_samples":[],"created_at":"2026-11-20T11:00:00Z"}""");
-            return Json(Obj($$"""{"accepted":1,"active":0,"failed":1,"outcomes":[{"mapping_id":"9","status":"accepted","location":"/api/v2/admin/history-imports/runs/run3","run":{{run.ToJsonString()}}},{"mapping_id":"10","status":"failed","error":"Synthetic bulk failure"}]}"""));
+            var mappings = _mappings.OfType<JsonObject>().Where(x => x["source_id"]!.GetValue<string>() == Id(3)).ToArray();
+            if (GuardedRuns && (payload?["mapping_etags"] is not JsonArray tags ||
+                !tags.Select(x => x!.GetValue<string>()).SequenceEqual(mappings.Select(x => Tag("mapping" + x["id"]!.GetValue<string>())))))
+                return Problem(HttpStatusCode.Conflict, "Changed", "Destination changed.", "conflict");
+            var outcomes = new JsonArray();
+            foreach (var mapping in mappings)
+            {
+                var id = mapping["id"]!.GetValue<string>();
+                if (outcomes.Count == 0)
+                {
+                    var run = QueueRun(mapping);
+                    outcomes.Add(new JsonObject { ["mapping_id"] = id, ["status"] = "accepted", ["run"] = Clone(run),
+                        ["location"] = "/api/v2/admin/history-imports/runs/" + run["id"]!.GetValue<string>() });
+                }
+                else outcomes.Add(new JsonObject { ["mapping_id"] = id, ["status"] = "failed", ["error"] = "Synthetic bulk failure" });
+            }
+            var accepted = Math.Min(1, outcomes.Count);
+            return Json(new JsonObject { ["accepted"] = accepted, ["active"] = 0, ["failed"] = outcomes.Count - accepted, ["outcomes"] = outcomes });
         }
         return Problem(HttpStatusCode.NotFound, "Not found", "Unknown synthetic route " + method + " " + path, "not_found");
+    }
+    private JsonObject QueueRun(JsonObject mapping)
+    {
+        var run = Obj("""{"source_type":"jellyfin","connection_mode":"admin_token","status":"queued","terminal":false,"cancelable":true,"fetched":0,"matched":0,"unmatched":0,"progress_updated":0,"history_created":0,"watchlist_added":0,"favorites_imported":0,"skipped":0,"warnings":[],"unmatched_samples":[],"created_at":"2026-11-20T11:00:00Z"}""");
+        run["id"] = "run" + (++_runSeq);
+        run["mapping_id"] = mapping["id"]!.GetValue<string>();
+        run["user_id"] = mapping["silo_user_id"]!.GetValue<string>();
+        run["profile_id"] = mapping["silo_profile_id"]!.GetValue<string>();
+        _runs.Insert(0, run);
+        return run;
     }
     private static JsonArray Clone2(JsonArray array) => new(array.Select(x => x?.DeepClone()).ToArray());
 }

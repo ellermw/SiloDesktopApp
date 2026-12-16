@@ -65,7 +65,7 @@ public partial class WatchTogetherRoomViewModel
             // A newer socket generation wins an older REST response. In
             // particular Stop must not overwrite a newer playing selection.
             if (Current() && response.Room.RoomId == roomId && response.Room.Generation >= (Room?.Generation ?? 0))
-                Room = response.Room;
+                ApplyRoomSnapshot(response.Room);
         }
         catch (Exception)
         {

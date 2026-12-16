@@ -13,7 +13,7 @@ internal sealed class AdminUsersReceiptReviews
     private static AdminUsersOperation Family(AdminUsersOperation operation) =>
         operation == AdminUsersOperation.ResetEmail ? AdminUsersOperation.ResetLink : operation;
     internal static bool Tracks(AdminUsersOperation operation) =>
-        operation is AdminUsersOperation.ViewAs or AdminUsersOperation.ResetLink or AdminUsersOperation.ResetEmail;
+        operation is AdminUsersOperation.ViewAs or AdminUsersOperation.ResetLink or AdminUsersOperation.ResetEmail or AdminUsersOperation.CreateSignInLink;
     internal bool Any { get { lock (_pending) return _pending.Count != 0; } }
     internal AdminUsersReconciliation? Find(string account, AdminUsersOperation operation)
     {
@@ -136,6 +136,25 @@ public sealed class AdminUsersWorkspace : IDisposable
     public Task<T> ReadAsync<T>(long generation, Func<MonitorAuthorityLease, CancellationToken, Task<T>> read) =>
         RunAsync(generation, read, exclusive: false);
 
+    // This public hint is not a write baseline. Keep its lifetime scoped to the page
+    // without making a reviewed write wait for the capability endpoint.
+    public async Task<bool> AppDevicesSignBackInAsync(long generation, AdminUsersApi api, CancellationToken ct)
+    {
+        CancellationToken location;
+        lock (_gate)
+        {
+            if (!IsCurrent(generation)) throw new MonitorAuthorityRetiredException();
+            location = _location!.Token;
+        }
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(location, ct);
+        using var lease = _lifetime.CaptureAction();
+        linked.Token.ThrowIfCancellationRequested();
+        var available = await api.AppDevicesSignBackInAsync(lease, linked.Token).ConfigureAwait(false);
+        linked.Token.ThrowIfCancellationRequested();
+        if (!IsCurrent(generation)) throw new MonitorAuthorityRetiredException();
+        return available;
+    }
+
     private async Task<T> RunAsync<T>(long generation, Func<MonitorAuthorityLease, CancellationToken, Task<T>> action, bool exclusive)
     {
         CancellationToken token;
@@ -253,6 +272,11 @@ public sealed class AdminUsersWorkspace : IDisposable
                 => new(operation, account, root + "/profiles", true, true),
             AdminUsersOperation.LinkIdentity or AdminUsersOperation.UnlinkIdentity => new(operation, account, root + "/identities", true, true),
             AdminUsersOperation.RevokeSession or AdminUsersOperation.RevokeSessions => new(operation, account, root + "/login-sessions", true, true),
+            AdminUsersOperation.RemoveAppDevice or AdminUsersOperation.RemovePersonKey or AdminUsersOperation.DenyAppDevice
+                => new(operation, account, root + "/keys", false, true),
+            AdminUsersOperation.WithdrawDeviceApproval => new(operation, account, root + "/device-preapprovals", false, true),
+            AdminUsersOperation.ClearProfileSetOverride or AdminUsersOperation.ClearHiddenProfile or AdminUsersOperation.DismissSettledProfileEdit
+                => new(operation, account, root + "/profile-set/edits", false, true),
             AdminUsersOperation.SetSetting or AdminUsersOperation.ResetSetting => new(operation, account, root + "/settings/values", true, true),
             AdminUsersOperation.SaveSections or AdminUsersOperation.ResetSections
                 => new(operation, account, root + "/profiles/" + AdminUsersApi.Segment(write.ResourceId!) + "/sections?scope=home", true, true),

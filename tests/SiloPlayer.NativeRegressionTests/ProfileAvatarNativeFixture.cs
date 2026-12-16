@@ -85,6 +85,9 @@ internal static partial class ProfileAvatarNativeFixture
     {
         /// <summary>Whether the profile list answers <c>farm_avatars_supported</c>.</summary>
         internal bool Farm { get; set; } = true;
+        internal string? Catalog { get; set; }
+        internal Task? CatalogDelay { get; set; }
+        internal List<string> CatalogReads { get; } = [];
         internal JsonObject? LastWrite { get; set; }
         internal byte[]? Upload { get; set; }
         internal int Deletes { get; set; }
@@ -93,6 +96,13 @@ internal static partial class ProfileAvatarNativeFixture
         {
             var uri = request.RequestUri!;
             if (uri.Host != "avatars.invalid") throw new InvalidOperationException("External avatar fixture request refused.");
+            if (uri.AbsolutePath == "/api/v2/profiles/avatar-catalog")
+            {
+                if (CatalogDelay is { } delay) await delay.WaitAsync(ct);
+                CatalogReads.Add(uri.Query);
+                return Catalog == null ? new(HttpStatusCode.NotFound)
+                    : new(HttpStatusCode.OK) { Content = new StringContent(Catalog, Encoding.UTF8, "application/json") };
+            }
             // One picture the server cannot deliver, for the tile that falls back to its name.
             if (uri.AbsolutePath == "/profile-avatars/farm-hen.png") return new(HttpStatusCode.NotFound);
             if (uri.AbsolutePath.StartsWith("/profile-avatars/farm-", StringComparison.Ordinal)) return FarmAvatarArt.Response(uri.AbsolutePath);

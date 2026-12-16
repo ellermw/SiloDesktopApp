@@ -1,3 +1,65 @@
+# December 15 — Silo Server parity from desktop v1.2.2703-beta.1
+
+The [official comparison](https://github.com/Silo-Server/silo-server/compare/160465c753de1e19ccd8d1729715244b9b23628c...5de016e815a186e8b0f0f626de83b60d53e1805a) covers **42 commits and 1,311 changed files**. It starts at `160465c753de1e19ccd8d1729715244b9b23628c`, the checkpoint recorded in [desktop #587](https://github.com/ellermw/SiloDesktopApp/pull/587). The latest direct fetch of official main returned `5de016e815a186e8b0f0f626de83b60d53e1805a`.
+
+All 17 feature PRs started independently at the requested desktop tag `v1.2.2703-beta.1` (`86edc8fd51cc6d5ada4b50598aea6bc993cc2aef`). The stable tag `v1.2.2703` (`17fbad37be8cf416979349536838c3605283053d`) is a direct child of that commit. Its changes under `src` and `tests` are limited to version fields in the three project files. The December 15 pass did not change versions or publish another release.
+
+The first upstream fetch was `067d7a251cfca68019c2a482062e2e14d3495d2f`. The three later commits through `5de016e81` changed CI job documentation ([#6351](https://github.com/Silo-Server/silo-server/pull/6351)), scheduled work in disposable server sandboxes ([#6349](https://github.com/Silo-Server/silo-server/pull/6349)) and parallel CI checks ([#6352](https://github.com/Silo-Server/silo-server/pull/6352)). None changed the desktop contract or the WebUI.
+
+## Changes sent to Beta
+
+Heads and focused results below refer to the original submissions. The local logs confirm all 17 unit test counts and 43 native test runs. Test filters overlap, so the counts should not be added together.
+
+| Desktop PR and head | Upstream | What changed | Local verification |
+|---|---|---|---|
+| [#588](https://github.com/ellermw/SiloDesktopApp/pull/588) `52e65bf32` | Translation release `2026.12.14-9db429a` | Imported 7,723 messages per language across 39 languages, with 126 new keys. Verified the pinned source and output hashes. | `dec15-locale-1` · 799 tests. `shell-localization` |
+| [#589](https://github.com/ellermw/SiloDesktopApp/pull/589) `26fdb9a5a` | [#5803](https://github.com/Silo-Server/silo-server/pull/5803), [#6282](https://github.com/Silo-Server/silo-server/pull/6282) | Save markers to the displayed file, including 64-bit identities. Show sharing-only, error and setup states on provider cards. | `dec15-markers-1`, `dec15-markers-2` · 116 tests. `media-tools-dialogs`, `admin-configure-providers` |
+| [#590](https://github.com/ellermw/SiloDesktopApp/pull/590) `19ca2295a` | [#6326](https://github.com/Silo-Server/silo-server/pull/6326) | Discover the localized 72-avatar catalog in both editors. Retain the 40 built-in presets on older servers and preserve unknown saved choices. | `dec15-avatars-2` · 82 tests. `profile-avatar`, `settings-localization` |
+| [#591](https://github.com/ellermw/SiloDesktopApp/pull/591) `de72bd1cf` | [#6015](https://github.com/Silo-Server/silo-server/pull/6015) | Opt into counts for unstarted shows and seasons. Refresh retained library cards when the setting changes and keep missing counts distinct from zero. | `dec15-counts-2` · 235 tests. `overlay-revisions`, `advanced-overlays` |
+| [#592](https://github.com/ellermw/SiloDesktopApp/pull/592) `51577e717` | [#4503](https://github.com/Silo-Server/silo-server/pull/4503) | Save Next Up Off separately from its timing, including device overrides. Resolve pending refreshes and seeks before acting at the episode boundary. | `dec15-next-up-3` · 267 tests. `next-up-off`, `live-playback-settings`, `hud-completion`, `settings-visual-oct24` |
+| [#593](https://github.com/ellermw/SiloDesktopApp/pull/593) `a041c9df7` | [#6308](https://github.com/Silo-Server/silo-server/pull/6308) | Prepare pinned episodes and start on the server clock. Add guest controls, party activity, shared and private picks, queue, undo and resume. | `dec15-party-4` · 781 tests. `watch-party-upgrades`, `watch-party-policy`, `watch-party-source-fallback`, `native-party-menu`, `native-party-end`, `native-party-actions`, `room-navigation-ownership` |
+| [#594](https://github.com/ellermw/SiloDesktopApp/pull/594) `3e520bd66` | [#6305](https://github.com/Silo-Server/silo-server/pull/6305), [#6315](https://github.com/Silo-Server/silo-server/pull/6315), [#6333](https://github.com/Silo-Server/silo-server/pull/6333) | Separate app code issuance from device access and removal. Add app approvals, account recovery, sign-in links, shared profiles, request attribution and admin controls. | `dec15-sync-2`, `dec15-sync-3` · 380 tests. `password-sessions`, `admin-users`, `request-interactions`, `admin-configure-security`, `admin-signin-security` |
+| [#595](https://github.com/ellermw/SiloDesktopApp/pull/595) `a5d09cfd0` | [#6314](https://github.com/Silo-Server/silo-server/pull/6314) | Share the AI subtitle queue across Insights and Server Activity. Add history, paging and cancellation. Restore playback subtitles after cancellation. | `dec15-ai-jobs-4` · 105 tests. `admin-subtitle-jobs`, `playback-subtitle-job-cancellation` |
+| [#596](https://github.com/ellermw/SiloDesktopApp/pull/596) `27bd56e74` | [#6283](https://github.com/Silo-Server/silo-server/pull/6283) | Distinguish Original language from inheritance and preserve older-server choices across profile, device, admin and library settings. | `dec15-audio-3` · 67 tests. `account-parity` |
+| [#597](https://github.com/ellermw/SiloDesktopApp/pull/597) `bd463e240` | [#6163](https://github.com/Silo-Server/silo-server/pull/6163) | Keep untagged subtitle choices file-specific, including downloaded tracks, version switches and prefetched playback data. | `dec15-subtitle-3` · 849 tests. `oct24-track-choices`, `subtitle-regional`, `subtitle-unresolved`, `subtitle-identity` |
+| [#598](https://github.com/ellermw/SiloDesktopApp/pull/598) `ef4e89f81` | [#6232](https://github.com/Silo-Server/silo-server/pull/6232) | Retain For You cards on eligible transient errors only after the server confirms the same viewer and scope. Offer Retry and clear unconfirmed rows. | `dec15-discover-3` · 123 tests. `for-you-refresh`, `requests-for-you-stall` |
+| [#599](https://github.com/ellermw/SiloDesktopApp/pull/599) `2d0d0dd8e` | [#6312](https://github.com/Silo-Server/silo-server/pull/6312) | Edit new-profile subtitle language, mode and appearance with a responsive preview, dependent controls and conditional saves. | `dec15-defaults-3` · 298 tests. `admin-new-profile-subtitles` |
+| [#600](https://github.com/ellermw/SiloDesktopApp/pull/600) `f00e6bedc` | [#6311](https://github.com/Silo-Server/silo-server/pull/6311) | Show the destination profile before a history import and guard individual, bulk and edit actions against changed mappings. | `dec15-history-2` · 363 tests. `admin-history-import` |
+| [#601](https://github.com/ellermw/SiloDesktopApp/pull/601) `3fd073943` | [#5586](https://github.com/Silo-Server/silo-server/pull/5586) | Explain no-progress and administrator stops. Coalesce racing notices without losing an administrator’s message or closing a replacement session. | `dec15-end-reasons-3` · 318 tests. `expired-session-resume` |
+| [#602](https://github.com/ellermw/SiloDesktopApp/pull/602) `a6371554e` | [#6283](https://github.com/Silo-Server/silo-server/pull/6283) | Describe the selected original audio track in Playback Info, including codec, title, channels, bitrate and sample rate. | `dec15-source-info-2` · 949 tests. Includes the mpv overlay runtime tests. |
+| [#603](https://github.com/ellermw/SiloDesktopApp/pull/603) `a4b65b68b` | [#5776](https://github.com/Silo-Server/silo-server/pull/5776) | Seek inside complete HLS copy windows, preserve cached room corrections on growing plans and retire old bounds when overlapping replans can change the source. | `dec15-copy-4` · 460 tests. `planned-copy-seeks`, `watch-party-policy`, `oct24-connection-transport`, `seek-previews` |
+| [#604](https://github.com/ellermw/SiloDesktopApp/pull/604) `1fffc180d` | [#6305](https://github.com/Silo-Server/silo-server/pull/6305), [#6315](https://github.com/Silo-Server/silo-server/pull/6315), [#6333](https://github.com/Silo-Server/silo-server/pull/6333) | Warn about returning app devices during sign-out and password recovery. Disable links during pending writes and keep new enrollment separate. | `dec15-warnings-2` · 545 tests. `app-device-return`, `admin-users`, `admin-dashboard`, `password-sessions` |
+
+## Changes checked without a desktop patch
+
+- The WebUI moved its two-column A–Z rail clear of the library tabs ([#5703](https://github.com/Silo-Server/silo-server/pull/5703)). Desktop already lays the rail out below the header. On the untouched base, `dec15-letters-1` passed 97 focused tests and the native `library-letters` layout and retry checks at 1280 × 1000 and 960 × 550.
+- Manual artwork ([#6313](https://github.com/Silo-Server/silo-server/pull/6313)) now uses stored provider IDs on the server. The client already reads all cursor pages under one authority and reports provider failures.
+- Track selection respects the server's effective file and audio index. The server skips versions that would require forbidden audio conversion ([#6170](https://github.com/Silo-Server/silo-server/pull/6170)). The speech-provider language hint ([#6310](https://github.com/Silo-Server/silo-server/pull/6310)), marker comparisons ([#6251](https://github.com/Silo-Server/silo-server/pull/6251)) and badge lookup improvements ([#6169](https://github.com/Silo-Server/silo-server/pull/6169), [#6284](https://github.com/Silo-Server/silo-server/pull/6284), [#6151](https://github.com/Silo-Server/silo-server/pull/6151)) run on the server.
+- Complete MPEG-TS playlist support ([#5764](https://github.com/Silo-Server/silo-server/pull/5764)) requires a capability the desktop does not advertise. Node moves ([#5770](https://github.com/Silo-Server/silo-server/pull/5770)) preserve the existing timeline server-side. The desktop uses the seek window only when both bounds are present and consistent.
+- The remaining scanner, metadata, Jellyfin compatibility, Plex, plugin delivery, task tests, CI, FFmpeg and dependency changes have no additional desktop-facing contract in this comparison.
+
+## Verification and integration notes
+
+The Windows runs used the guarded D: checkout, x64 Release publishes, scoped .NET tests, and native WinUI and libmpv fixtures with synthetic accounts and media. Evidence is under `D:\SiloPlayer-build\parity-nov23\dec15-verify\logs` and `results` until normal retention. The local integration commits are verification snapshots, with no push or merge.
+
+- `dec15-unit-baseline-1` passed all 15,998 tests on `86edc8fd5`.
+- `dec15-combined-1` (`f1c03cb14`) passed 16,198 of 16,203 tests. All six mounted UI groups passed. The failures covered the approved admin file list, two recovery navigation calls, the device setting count, the source-audio field assertion and the distinction between an omitted and a reported zero watched count. The audio assertion now follows the working formatter through serialization.
+- `AdminText.cs` received adjacent entries in #594 and #595. Keep both sets during integration. The local verification build preserved all the app sign-in text and the subtitle job heading. No submitted branch was edited for this check.
+- `dec15-combined-2` published the x64 Release build at `3ee024c9347ce1af9e046580d32cc95d69ee4fbf`. This brought all 17 changes together on the same desktop baseline. It used the heads in the table except for seven later revisions already present locally (#589 `c5e3572c8`, #590 `c4f405e2e`, #591 `94ff9bed7`, #592 `fd98e3ae9`, #593 `45e9ecc20`, #594 `f0e3757d8`, #595 `7065f5c2f`). This is a local compatibility check. It does not represent a published Beta build.
+- **16,244 of 16,245 tests passed**, with no skips. The one failing test, `DesktopProjectContainsOnlyApprovedMonitorAdministrationSurfaces`, found three new admin files missing from `docs/parity/admin-monitor-surfaces.json`. Review `src/SiloPlayer.Core/Services/Admin/NewProfileSubtitles.cs` and `src/SiloPlayer/Views/Admin/AdminPlaybackSettingsPanel.NewProfileSubtitles.cs` from #599, plus `src/SiloPlayer/Views/Admin/AdminHistoryImportPage.Profile.cs` from #600, against that list.
+- Source review of the combined build identified two missing translation keys. In #594, `common.close` can surface as a raw key in the sign-in risk dialog or as English in the setup dialog. The WebUI uses `common.cancel` for a pending turn-off action and `web.ui.close` for dismissal. In #593, `common.undo` can fall back to English after hiding a party suggestion. The translated key is `watchParty.next.undo`. All three replacement keys are in the 39 imported catalogs.
+- **All 15 native groups passed on that same build.** The unit failure above accounts for the combined run's nonzero exit. The groups were `app-device-return`, `password-sessions`, `admin-users`, `admin-dashboard`, `watch-party-upgrades`, `planned-copy-seeks`, `next-up-off`, `expired-session-resume`, `admin-subtitle-jobs`, `account-parity`, `settings-localization`, `profile-avatar`, `overlay-revisions`, `admin-history-import`, `admin-new-profile-subtitles`.
+- The Windows tests exercised both orders of a racing administrator stop, a seek while the episode-end setting was pending, a missing device override versus an explicit original-language choice, and a seek outside the initial libmpv buffer. The account and admin captures also show the returning-device warning alongside the connected-app work.
+
+## Limits and next comparison
+
+- Earlier native stops also reproduced on unchanged `86edc8fd5` in `settings-localization` (the old avatar test), `reader-party-language` (two reader checks), `ui-stall-log` (opening Admin Activity) and `not-interested` (Home Undo). The updated avatar test passed with the picker open in German, Arabic and Japanese. The reader and navigation checks remain separate gaps. The marker text-size and admin sign-in dialog checks each passed on a rerun of the same revision.
+- Native fixtures, screenshots and WebUI source comparisons covered desktop and narrow layouts, selection and loading states, keyboard and pointer paths, and error handling. The avatars, accounts, playlists and room members in those fixtures were synthetic. The Watch Together captures include a disconnected room with partial discovery results. The dashboard fixture showed the returning-device warning without a device-management destination. The viewer and admin account fixtures showed the link. In the compact History Import capture, the inactive Recent imports filter labels are hard to read against the transparent background. Their contrast in the full window still needs confirmation.
+- Live verification remains open for mobile enrollment, email delivery, timing across real Watch Together clients, physical controller use, growing playlists and media-node moves. The visual checks did not include a complete side-by-side comparison against a running WebUI.
+- The Beta pipeline owns review, Windows QA and delivery. No application version, installer, installed-player session or production service was changed in this pass.
+
+Use `5de016e815a186e8b0f0f626de83b60d53e1805a` as the next official comparison point once the chosen desktop baseline includes #588 through #604. For an earlier desktop baseline, account for the missing changes in the table as well.
+
 # December 12 — Parity pass against official Silo Server `7fc2ead30`
 
 Official `Silo-Server/silo-server` main was fetched at `7fc2ead30310e6da9d7721e558b0ffe37088cf0c` (December 12). The previous pass reviewed `6fe738191`, and #526 to #532 from it have all merged, so that is the checkpoint this range starts from: 57 commits. Branches were cut from Beta `b94494c68438a2f550d2d75785fe745f5c3b4723` (1.2.2644-beta.1). No version was changed by these PRs and no release was made by this pass.
@@ -4795,7 +4857,7 @@ Retained review limits: a household read cancelled without a catch-up (for examp
 
 Reconciles Beta `f3a463074023bf636037a6f4fb01fc1b4d7f8218` with pending PR #141 at `97528979a4d04e48f9873d0f7a14929d93b2bc2e`, including its pipeline fixes, where source was **1.2.981-beta.1** (Windows file version **1.2.980.1**) when this entry was written; since merged with newer Beta. No stamps changed. Beta 981 did not contain the still-open PR. The sole merge conflict was this document; both sets of historical records are retained below.
 
-Source version: `1.2.2703-beta.1`; numeric version: `1.2.2702.1`.
+Source version: `1.2.2703`; numeric version: `1.2.2703.0`.
 
 These are the existing stamps after that merge; this change alters none. The verification below was recorded against the earlier base and does not verify the merged source; no builds or tests were run for the merge.
 
@@ -4811,7 +4873,7 @@ App DLL SHA256 `F77623EFF7E90940F920AFB677E5B4DC61BEC5821A18E8E90DBB0D10649B89EE
 
 Official Server/WebUI main rechecked directly at `4a9e527a432e8ef3a15dcd568802a45c15169039`. Reconciled with fetched Beta `97cc284a53f94adc7d1f675a6294fda828c41640`, where source was **1.2.970** when this entry was written; since merged with newer Beta. Stamps and packaging remain owned by the Beta pipeline.
 
-Source version: `1.2.2703-beta.1`; numeric version: `1.2.2702.1`.
+Source version: `1.2.2703`; numeric version: `1.2.2703.0`.
 
 These are the existing stamps after that merge; this change alters none. The verification below was recorded against the earlier base and does not verify the merged source; no builds or tests were run for the merge.
 
@@ -4827,7 +4889,7 @@ Synthetic HTTP/media/native fixtures do not certify a live room/server or full v
 
 Based on Beta `16f43b3a24a0372e2b85bf1c059ea3462b14690a`, where source was **1.2.973-beta.1** when this entry was written; since merged with newer Beta. Version stamps remain pipeline-owned.
 
-Source version: `1.2.2703-beta.1`; numeric version: `1.2.2702.1`.
+Source version: `1.2.2703`; numeric version: `1.2.2703.0`.
 
 These are the existing stamps after that merge; this change alters none. The verification below was recorded against the earlier base and does not verify the merged source; no builds or tests were run for the merge.
 
@@ -4845,7 +4907,7 @@ This Lua-only layout fix does not claim a full unit/native suite, physical point
 
 Official Server/WebUI main rechecked at `4a9e527a432e8ef3a15dcd568802a45c15169039`. Reconciled with fresh Desktop Beta `97cc284a53f94adc7d1f675a6294fda828c41640`, where source was **1.2.970** when this entry was written; since merged with newer Beta. Stamps and packaging remain owned by the Beta pipeline.
 
-Source version: `1.2.2703-beta.1`; numeric version: `1.2.2702.1`.
+Source version: `1.2.2703`; numeric version: `1.2.2703.0`.
 
 These are the existing stamps after that merge; this change alters none. The verification below was recorded against the earlier base and does not verify the merged source; no builds or tests were run for the merge.
 
@@ -4861,7 +4923,7 @@ The independent final review found two P2s; the lead reproduced both before fixi
 
 Based on Beta `94687096195771dbfa62d0b82d3d3004a09cf1a0`, where source was **1.2.973-beta.1** (Windows file version **1.2.972.1**) when this entry was written; since merged with newer Beta. Version stamps remain pipeline-owned. This deliberately supersedes the older context below.
 
-Source version: `1.2.2703-beta.1`; numeric version: `1.2.2702.1`.
+Source version: `1.2.2703`; numeric version: `1.2.2703.0`.
 
 These are the existing stamps after that merge; this change alters none. The verification below was recorded against the earlier base and does not verify the merged source; no builds or tests were run for the merge.
 
@@ -4879,7 +4941,7 @@ Receipts, original failures, baseline comparison, screenshots and review: `D:/Si
 
 Based on freshly fetched Beta `370ada819d2675a9e98f76a6aff7fe3994b67407`; official Server/WebUI main reviewed through `4a9e527a432e8ef3a15dcd568802a45c15169039`, following prior scoped reference `bb1ee4352b1bec38b4a6441ba81e61a92da81d54`. The Beta pipeline owns integration, versioning and publication.
 
-Source version: `1.2.2703-beta.1`; numeric version: `1.2.2702.1`.
+Source version: `1.2.2703`; numeric version: `1.2.2703.0`.
 
 These are the existing app, updater, launcher and installer-default stamps; this change alters no version stamps. Version statements in the older entries below, including `1.2.970`, are historical: each records the source at the time that entry was written, not the current stamps.
 
@@ -5079,7 +5141,7 @@ Limits: Existing sidebar-publication IsPaneOpen failure reproduces on baseline a
 
 Source head: `01bd0534a533f33392ad4e52ac2a701a67049a0a` (reviewed PR #91 input); integrated with Beta's native Audio and Watch Party changes below.
 
-Source version: `1.2.2703-beta.1`; numeric version: `1.2.2702.1`.
+Source version: `1.2.2703`; numeric version: `1.2.2703.0`.
 
 These are the existing app, updater, launcher and installer-default stamps; this merge changes no version stamps. The input identities and earlier verification records below are historical and do not verify the merged source. No builds or tests were run for this merge; fresh pipeline verification and final commit binding are required.
 
@@ -5087,7 +5149,7 @@ These are the existing app, updater, launcher and installer-default stamps; this
 
 Source head: `2e359e6055440789dfc7e42b171519e5e9c58ee3`.
 
-Source version: `1.2.2703-beta.1`; numeric version: `1.2.2702.1`.
+Source version: `1.2.2703`; numeric version: `1.2.2703.0`.
 
 The app, update host, launcher and installer defaults already carry this identity; no version stamps were changed for this QA correction. This is an inspected source-identity record, not a build, test or release receipt. Builds and tests were not run for this correction; the pipeline must verify the corrected source. Earlier candidate and PR #86 identities and verification receipts below are historical and do not certify PR #90.
 
@@ -5095,7 +5157,7 @@ The app, update host, launcher and installer defaults already carry this identit
 
 Source head: `9f0495bbc2990b45ea0c7b1d6a69c1687c6e6c4e`.
 
-Source version: `1.2.2703-beta.1`; numeric version: `1.2.2702.1`.
+Source version: `1.2.2703`; numeric version: `1.2.2703.0`.
 
 These values match the existing app, updater, launcher and installer-default stamps; this correction changes no version stamps. Earlier source identities and verification receipts below describe historical candidates, not this head. No builds or tests were run for this correction; the pipeline must verify the corrected source.
 
@@ -5125,7 +5187,7 @@ Evidence and exact committed source binding: `D:/SiloPlayer/.codex-tmp/browse-po
 
 ## Current source identity — native Quality menu (PR #89)
 
-Source version: `1.2.2703-beta.1`; numeric version: `1.2.2702.1`.
+Source version: `1.2.2703`; numeric version: `1.2.2703.0`.
 
 Source head: `5f38c219a0b5f53b32446e0d936631ef6fa99642`. This records the existing app, updater, launcher and installer-default stamps without changing them. No builds or tests were run for this documentation correction; pipeline verification is required. The PR #86 review and verification records below remain historical and do not verify this head.
 

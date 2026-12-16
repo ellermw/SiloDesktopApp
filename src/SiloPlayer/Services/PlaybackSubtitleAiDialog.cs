@@ -102,9 +102,20 @@ internal sealed class PlaybackSubtitleAiDialog
                 }
 
                 SubtitleAiStartResponse started;
-                try { started = await api.StartSubtitleAiAsync(request); }
+                try { started = await api.StartSubtitleAiAsync(context, request, operationOwner.Token); }
                 catch when (!Current()) { return; }
-                if (!operationOwner.IsCurrentForAi) return;
+                if (!_playerService.AcceptSubtitleAiJob(started.Job.Id, operationOwner)) return;
+                if (started.Job.Status == "completed" && started.Job.ResultSubtitleId is { } storedSubtitle)
+                {
+                    _ = _playerService.RefreshSubtitlesAfterAiForOwnerAsync(session.MediaFileId, storedSubtitle, operationOwner,
+                        isCurrent: () => _playerService.IsAcceptedSubtitleAiJob(started.Job.Id, operationOwner), completedJobId: started.Job.Id);
+                    return;
+                }
+                if (started.Job.Status is "failed" or "cancelled")
+                {
+                    _playerService.FailSubtitleAiJob(started.Job.Id, started.Job.ErrorMessage, operationOwner);
+                    return;
+                }
                 var liveLanguage = string.IsNullOrWhiteSpace(request.TargetLanguage)
                     ? request.SourceLanguage
                     : request.TargetLanguage;
@@ -142,39 +153,43 @@ internal sealed class PlaybackSubtitleAiDialog
 
     private async Task MonitorSubtitleAiJobAsync(PlaybackApi api, long jobId, int mediaFileId, PlayerService.SubtitleOperationOwner operationOwner)
     {
-        bool currentOwner() => operationOwner.IsCurrentForAi;
+        bool CurrentJob() => _playerService.IsAcceptedSubtitleAiJob(jobId, operationOwner);
         if (jobId <= 0) return;
         for (var attempt = 0; attempt < 3600; attempt++)
         {
             var activeSession = _playerService.Manager?.CurrentSession;
-            if (!currentOwner() || activeSession == null ||
+            if (!CurrentJob() || activeSession == null ||
                 activeSession.MediaFileId != mediaFileId ||
                 _playerService.State == PlayerState.Idle)
             {
                 return;
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(2));
-            if (!currentOwner()) return;
-            SubtitleAiJob job;
-            try { job = await api.GetSubtitleAiJobAsync(jobId); }
-            catch { if (!currentOwner()) return; continue; }
-            if (!currentOwner()) return;
-            if (job.Status is "failed" or "cancelled")
+            // The first read reconciles a stop that beat the acceptance
+            // response. Later reads cover missed realtime events.
+            SubtitleAiJob? job = null;
+            try { job = await api.GetSubtitleAiJobAsync(operationOwner.CaptureAiRequestContext(), jobId, operationOwner.Token); }
+            catch (Exception) { if (!CurrentJob()) return; }
+            if (!CurrentJob()) return;
+            if (job?.Status is "failed" or "cancelled")
             {
                 _dispatcherQueue.TryEnqueue(() =>
                 {
-                    if (currentOwner()) _playerService.FailLiveSubtitleTranslation(jobId, job.ErrorMessage);
+                    if (CurrentJob()) _playerService.FailSubtitleAiJob(jobId, job.ErrorMessage, operationOwner);
                 });
                 return;
             }
-            if (job.Status != "completed") continue;
-            _dispatcherQueue.TryEnqueue(() =>
+            if (job?.Status == "completed")
             {
-                if (currentOwner()) _ = _playerService.RefreshSubtitlesAfterAiForOwnerAsync(
-                    mediaFileId, job.ResultSubtitleId, operationOwner);
-            });
-            return;
+                _dispatcherQueue.TryEnqueue(() =>
+                {
+                    if (CurrentJob()) _ = _playerService.RefreshSubtitlesAfterAiForOwnerAsync(
+                        mediaFileId, job.ResultSubtitleId, operationOwner, isCurrent: CurrentJob, completedJobId: jobId);
+                });
+                return;
+            }
+            try { await Task.Delay(TimeSpan.FromSeconds(2), operationOwner.Token); }
+            catch (OperationCanceledException) { return; }
         }
     }
 

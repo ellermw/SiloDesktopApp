@@ -36,7 +36,7 @@ public static class MediaItemStateUpdater
     public static bool SetWatched(MediaItem item, bool value)
     {
         var state = EnsureUserState(item);
-        var changed = state.Played != value || state.WatchedCount != 0 || state.UnplayedCount != 0;
+        var changed = state.Played != value || state.WatchedCount.GetValueOrDefault() != 0 || state.UnplayedCount != 0;
         state.Played = value;
         state.WatchedCount = state.UnplayedCount = 0;
         return changed;

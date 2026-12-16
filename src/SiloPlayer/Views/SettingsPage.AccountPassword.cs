@@ -40,11 +40,16 @@ public sealed partial class SettingsPage
         }
         finally { _syncingAccountPasswords = false; }
 
-        var allowed = _accountPassword.CanChangePassword;
+        var adding = _accountPassword.CanAddPassword;
+        var allowed = _accountPassword.CanChangePassword || adding;
         var loading = _accountPassword.IsLoading;
         AccountPasswordLoading.IsActive = loading;
         AccountPasswordLoading.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
         AccountPasswordForm.Visibility = !loading && allowed ? Visibility.Visible : Visibility.Collapsed;
+        AccountCurrentPassword.Visibility = adding ? Visibility.Collapsed : Visibility.Visible;
+        AccountPasswordDescription.Text = adding
+            ? L("web.settings.account.password.addDescription", "Add a password you can use to sign in to this server.")
+            : L("web.settings.account.password.description", "Only the primary profile can change the shared account password. Your current password is required.");
         AccountCurrentPassword.IsEnabled = !_accountPassword.IsSubmitting;
         AccountNewPassword.IsEnabled = !_accountPassword.IsSubmitting;
         AccountConfirmPassword.IsEnabled = !_accountPassword.IsSubmitting;
@@ -57,7 +62,9 @@ public sealed partial class SettingsPage
         AccountNewPasswordError.Visibility = _accountPassword.PasswordError is null ? Visibility.Collapsed : Visibility.Visible;
         AccountPasswordRequirements.Text = _accountPassword.Requirements;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(AccountNewPassword, _accountPassword.PasswordError ?? _accountPassword.Requirements);
-        AccountPasswordSubmit.Content = _accountPassword.IsSubmitting ? L("web.settings.account.password.changing", "Changing…") : L("web.settings.account.password.change", "Change password");
+        AccountPasswordSubmit.Content = adding
+            ? (_accountPassword.IsSubmitting ? L("web.settings.account.password.adding", "Adding…") : L("web.settings.account.password.add", "Add password"))
+            : (_accountPassword.IsSubmitting ? L("web.settings.account.password.changing", "Changing…") : L("web.settings.account.password.change", "Change password"));
         AccountPasswordSubmit.IsEnabled = allowed && !_accountPassword.IsSubmitting;
         AccountPasswordMessage.Message = _accountPassword.ErrorMessage ?? _accountPassword.SuccessMessage ?? "";
         AccountPasswordMessage.Severity = _accountPassword.ErrorMessage is null ? InfoBarSeverity.Success : InfoBarSeverity.Error;
@@ -69,7 +76,7 @@ public sealed partial class SettingsPage
     private void AccountPassword_Changed(object sender, RoutedEventArgs e)
     {
         if (_syncingAccountPasswords) return;
-        if (!_accountPassword.CanChangePassword)
+        if (!_accountPassword.CanChangePassword && !_accountPassword.CanAddPassword)
         {
             // A queued input event can arrive after the profile/page departed.
             if (sender is PasswordBox box && box.Password.Length > 0) box.Password = "";
@@ -94,4 +101,6 @@ public sealed partial class SettingsPage
 
     private async void AccountPasswordRetry_Click(object sender, RoutedEventArgs e)
         => await _accountPassword.LoadAsync();
+
+    private void AccountPasswordAppKeys_Click(object sender, RoutedEventArgs e) => OpenSiloAppDevices();
 }

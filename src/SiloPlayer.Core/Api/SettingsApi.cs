@@ -87,6 +87,9 @@ public sealed class SettingsContractCapabilities
     [JsonPropertyName("supports_device_rename")] public bool SupportsDeviceRename { get; set; }
     [JsonPropertyName("supports_overlay_images")] public bool SupportsOverlayImages { get; set; }
 
+    [JsonIgnore] public bool SupportsUnstartedEpisodeCounts =>
+        ApiVersion == 1 && Revision >= 34 && SupportsBatchedEffective;
+
     public bool SupportsRevision5Customization =>
         ApiVersion == 1 && Revision >= 5 &&
         SupportsBatchedEffective && SupportsIdempotentWrites &&
@@ -480,7 +483,28 @@ public partial class SettingsApi(SiloApiClient client)
     // ===== Library Playback Preferences =====
 
     public Task<LibraryPlaybackPrefsResponse> GetLibraryPlaybackPrefsAsync(CancellationToken ct = default)
-        => client.GetAsync<LibraryPlaybackPrefsResponse>("/api/v2/library-playback-prefs", ct);
+        => GetLibraryPlaybackPrefsAsync(client.CaptureIdentityContext(), ct);
+
+    public Task<LibraryPlaybackPrefsResponse> GetLibraryPlaybackPrefsAsync(ApiIdentityContext owner, CancellationToken ct = default)
+        => client.SendIdentityBoundRequestAsync<LibraryPlaybackPrefsResponse>(owner, HttpMethod.Get,
+            "/api/v2/library-playback-prefs", null, ct);
+
+    public Task SaveLibraryPlaybackMemberAsync(ApiIdentityContext owner, int libraryId, string? member, object? value,
+        CancellationToken ct = default)
+    {
+        if (member is not (null or "audio_language" or "subtitle_language" or "subtitle_mode" or "show_forced_subtitles"))
+            throw new ArgumentOutOfRangeException(nameof(member));
+        // PATCH null removes the row. An explicit None must store a canonical null instead.
+        if (value is "none" && member is ("audio_language" or "subtitle_language"))
+            return client.SendIdentityBoundRequestAsync<ContractEffectiveSettingEntry>(owner, HttpMethod.Put,
+                $"/api/v2/settings/values/playback.{member}?scope=profile_library&library_id={libraryId}",
+                new Dictionary<string, object?> { ["value"] = null }, ct);
+        var path = $"/api/v2/library-playback-prefs/{libraryId}";
+        return member == null
+            ? client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Delete, path, null, ct)
+            : client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Patch, path,
+                new Dictionary<string, object?> { [member] = value }, ct);
+    }
 
     public Task SetLibraryPlaybackPrefsAsync(int libraryId, object prefs, CancellationToken ct = default)
         => client.SendNoContentRequestAsync(HttpMethod.Patch, $"/api/v2/library-playback-prefs/{libraryId}", prefs, null, ct);

@@ -40,7 +40,8 @@ public sealed partial class AdminUsersPage
                 break;
             case "profiles":
                 await Task.WhenAll(RowsAsync("profiles", root + "/profiles", generation, true),
-                    DocumentAsync("profile-flags", "/api/v2/profiles", generation));
+                    DocumentAsync("profile-flags", "/api/v2/profiles", generation),
+                    Feature("profile_set_edits") ? DocumentAsync("profile-set-edits", root + "/profile-set/edits", generation) : Task.CompletedTask);
                 break;
             case "access":
                 await Task.WhenAll(
@@ -53,7 +54,7 @@ public sealed partial class AdminUsersPage
                     ReadGroupManagementAsync(generation));
                 break;
             case "sign-in":
-                await Task.WhenAll(ReadIdentitiesAsync(), ReadLoginSessionsAsync());
+                await Task.WhenAll(ReadIdentitiesAsync(), ReadLoginSessionsAsync(), ReadAdminAppDevicesAsync(generation, root));
                 break;
             case "activity":
                 await Task.WhenAll(
@@ -199,6 +200,9 @@ public sealed partial class AdminUsersPage
             }
         }
         var more = new List<Button>();
+        if (manageable && Feature("sign_in_links") && user.Flag("enabled") && user.Flag("local_password_allowed"))
+            more.Add(Wire(MenuButton(SyncText("web.admin.users.signInLinkDialog.action", "Create sign-in link")), CreateSignInLinkAsync,
+                !_workspace.NeedsReviewFor(id, AdminUsersOperation.CreateSignInLink)));
         if (Feature("ownership_transfer") && AdminUsersRules.CanTransfer(user, _review.Viewer.Text("id"), _review.Viewer.Flag("is_owner")))
             more.Add(Wire(MenuButton(T("web.admin.users.detail.header.makeOwner"), hint: T("web.admin.users.detail.header.makeOwnerHint")),
                 () => ConfirmTransferAsync()));
@@ -217,7 +221,7 @@ public sealed partial class AdminUsersPage
         top.Children.Add(new SplitRow(identity, actions) { MinStart = 300, Gap = 16, RowGap = 16 });
         shell.Children.Add(top);
         if (_workspace.Reconciliation is { } pending) shell.Children.Add(ReconciliationAlert(pending, pending.AccountId == id));
-        foreach (var operation in new[] { AdminUsersOperation.ViewAs, AdminUsersOperation.ResetLink })
+        foreach (var operation in new[] { AdminUsersOperation.ViewAs, AdminUsersOperation.ResetLink, AdminUsersOperation.CreateSignInLink })
             if (_workspace.ReceiptReview(id, operation) is { } receipt) shell.Children.Add(ReconciliationAlert(receipt, affected: true));
         AddLoadFailures();
         if (_loadErrors.Count > 0) { var alert = _body.Children[^1]; _body.Children.RemoveAt(_body.Children.Count - 1); shell.Children.Add(alert); }
@@ -567,6 +571,7 @@ public sealed partial class AdminUsersPage
         else body = RowStack(profiles.Select((profile, index) => ProfileRow(profile, index, profiles.Count)));
         if (!ProfilesManage) panel.Children.Add(Text(T(Manage ? "web.admin.users.detail.profiles.readOnly.unsupported" : "web.admin.users.detail.profiles.readOnly.ownerOnly"), 14, true));
         panel.Children.Add(DetailCard(T("web.admin.users.detail.profiles.title"), _rows.ContainsKey("profiles") ? T("web.admin.users.detail.common.profilesAllowed", ("count", profiles.Count), ("max", limit)) : null, add, body));
+        if (Feature("profile_set_edits")) panel.Children.Add(ProfileSetEditsCard());
         return panel;
     }
 
@@ -581,6 +586,8 @@ public sealed partial class AdminUsersPage
         if (profile.Flag("is_primary")) badges.Children.Add(AdminLibrariesUi.Badge(T("web.admin.users.detail.profiles.badge.primary"), AdminLibrariesUi.BadgeTone.Secondary));
         if (profile.Flag("is_child")) badges.Children.Add(AdminLibrariesUi.Badge(T("web.admin.users.detail.profiles.badge.kids"), AdminLibrariesUi.BadgeTone.Secondary));
         if (profile.Flag("has_pin")) badges.Children.Add(AdminLibrariesUi.Badge(T("web.admin.users.detail.profiles.badge.pin"), AdminLibrariesUi.BadgeTone.Outline));
+        if (ProfileSetEdits().Any(edit => edit.Text("profile_id") == profile.Text("id") && edit.Text("kind") == "override" && edit.Text("field") != "pin"))
+            badges.Children.Add(AdminLibrariesUi.Badge(SyncText("web.admin.users.detail.profiles.badge.changedHere", "Changed here"), AdminLibrariesUi.BadgeTone.Outline));
         var trailing = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         if (!_phone) trailing.Children.Add(Trailing(profile.Text("last_seen_at").Length > 0 ? LastSeen(profile.Text("last_seen_at")) : T("web.admin.users.detail.common.noDeviceActivity")));
         if (ProfilesManage)
@@ -588,9 +595,12 @@ public sealed partial class AdminUsersPage
             var items = new List<Button>
             {
                 Wire(MenuButton(T("web.admin.users.detail.profiles.editProfile")), () => ProfileAsync(profile.Text("id"))),
-                Wire(MenuButton(profile.Flag("has_pin") ? T("web.admin.users.detail.profiles.changePin") : T("web.admin.users.detail.profiles.setPin")), () => ProfilePinAsync(profile, false)),
             };
-            if (profile.Flag("has_pin")) items.Add(Wire(MenuButton(T("web.admin.users.detail.profiles.removePin")), () => ProfilePinAsync(profile, true)));
+            if (profile.Text("sync_id").Length == 0)
+            {
+                items.Add(Wire(MenuButton(profile.Flag("has_pin") ? T("web.admin.users.detail.profiles.changePin") : T("web.admin.users.detail.profiles.setPin")), () => ProfilePinAsync(profile, false)));
+                if (profile.Flag("has_pin")) items.Add(Wire(MenuButton(T("web.admin.users.detail.profiles.removePin")), () => ProfilePinAsync(profile, true)));
+            }
             if (!profile.Flag("is_primary") && count > 1) items.Add(Wire(MenuButton(T("web.admin.users.detail.profiles.deleteProfile"), destructive: true), () => DeleteProfileAsync(profile)));
             trailing.Children.Add(MenuTrigger(items, T("web.admin.users.detail.profiles.actionsFor", ("name", name))));
         }
