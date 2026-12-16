@@ -16,7 +16,7 @@ public sealed class AudioTrackDisplayTextTests
     [InlineData(-1, "TrueHD Atmos", 8, 3600, 48000)]
     [InlineData(4, "TrueHD Atmos", 8, 3600, 48000)]
     [InlineData(null, "TrueHD Atmos", 8, 3600, 48000)]
-    public void PlaybackInfoUsesTheGrantThenTheDefaultOnThatFile(int? selected, string expected, int channels, int bitrate, int sampleRate)
+    public void PackagedPlaybackInfoUsesTheGrantThenTheDefaultOnThatFile(int? selected, string expected, int channels, int bitrate, int sampleRate)
     {
         var version = new FileVersion
         {
@@ -29,11 +29,16 @@ public sealed class AudioTrackDisplayTextTests
                 new() { Codec = "ac3", Title = "", EmbeddedTitle = "Description", Channels = 6, Bitrate = 448, SampleRate = 48000 },
             ],
         };
+        var aid = 0;
+        var direct = NativeAudioSelection.Apply(PlaybackTransportKind.TranscodeHls, selected ?? 0,
+            [7], id => aid = id, () => aid, version);
+        Assert.Equal(7, aid);
+        Assert.Null(direct);
         var info = new Dictionary<string, object?>();
         AudioTrackDisplayText.AddPlaybackSourceInfo(info, version, new()
         {
             ProtocolVersion = 3,
-            ProtocolPlan = new() { SelectedTracks = new() { Audio = selected.HasValue ? new() { Index = selected.Value } : null } },
+            ProtocolPlan = new() { Delivery = "server_transcode_hls", SelectedTracks = new() { Audio = selected.HasValue ? new() { Index = selected.Value } : null } },
         });
         Assert.Equal(expected, info["audio_title"]);
         Assert.Equal(channels, info["audio_channels"]);

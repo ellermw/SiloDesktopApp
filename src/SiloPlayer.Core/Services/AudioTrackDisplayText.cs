@@ -27,9 +27,18 @@ public static partial class AudioTrackDisplayText
     /// <summary>The source rows in Playback Info describe the selected track on the effective file.</summary>
     public static void AddPlaybackSourceInfo(IDictionary<string, object?> info, FileVersion version, PlaybackStartResponse session)
     {
-        // A v3 plan without an audio identity has no selected index. AudioTrackIndex alone
-        // cannot distinguish that case from an explicit selection of the first track.
-        int? index = session.ProtocolPlan is { } plan ? plan.SelectedTracks.Audio?.Index : session.AudioTrackIndex;
+        // Before native activation, original_http uses the manager's adapted ordinal (zero
+        // for omitted audio). A packaged plan without an identity has no known source index.
+        int? index = session.ProtocolPlan is { } plan && plan.Delivery != "original_http"
+            ? plan.SelectedTracks.Audio?.Index : session.AudioTrackIndex;
+        AddSourceFields(info, version, index);
+    }
+
+    public static void AddPlaybackSourceInfo(IDictionary<string, object?> info, DirectAudioSource direct)
+        => AddSourceFields(info, direct.Version, direct.Index);
+
+    private static void AddSourceFields(IDictionary<string, object?> info, FileVersion version, int? index)
+    {
         var tracks = version.AudioTracks;
         var track = (index is >= 0 ? tracks?.ElementAtOrDefault(index.Value) : null)
             ?? tracks?.FirstOrDefault(candidate => candidate.Default) ?? tracks?.FirstOrDefault();
