@@ -560,7 +560,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     Check(mpv.IsPaused && wire.Starts == starts, "Refused seek with Off started playback.");
 
                     // This time the remux seek starts before the outgoing stream ends.
-                    foreach (var supersede in new[] { false, true })
+                    foreach (var timing in new[] { "single", "before claim", "after claim" })
                     {
                         mpv.Seek(5);
                         mpv.Play();
@@ -575,14 +575,26 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         mpv.Seek(29.8);
                         await Until(() => mpv.GetPropertyFlag("eof-reached") && mpv.IsPaused &&
                             Field(service, "_suppressedEpisodeEnd") != null, "No native EOF during the remux seek.");
-                        if (supersede)
+                        if (timing != "single")
                         {
                             var first = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
+                            object? claimed = null;
+                            if (timing == "after claim")
+                            {
+                                // Step through the first refusal's release and claim, holding
+                                // its delivery until the second seek owns the boundary.
+                                Call(service, "SetSwitchingContent", false);
+                                claimed = Field(service, "_suppressedEpisodeEnd")!;
+                                Check(claimed != null && Call(service, "TryClaimMpvEndSignal", "eof-reached", claimed) is true &&
+                                    Field(service, "_suppressedEpisodeEnd") == null && ReferenceEquals(claimed, Field(service, "_interruptedEpisodeEnd")),
+                                    "Recovery did not retain the claimed EOF for a racing seek.");
+                            }
                             wire.ReplanEntered = false;
                             wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
                             service.SeekTo(15);
                             await Until(() => first.IsCancellationRequested && wire.ReplanEntered,
                                 "The second remux seek did not cancel and replace the first.");
+                            if (claimed != null) Call(service, "HandleSeriesEnd", claimed);
                         }
                         Check(!service.IsPostRollActive, "The ended card escaped the remux seek.");
                         wire.ReplanRelease.TrySetResult();
@@ -691,6 +703,47 @@ internal static partial class PlaybackHudCompletionNativeFixture
         await Until(() => mpv.IsPaused && mpv.GetPropertyFlag("eof-reached") && (long)Field(service, "_episodeSeek")! > beforeEnd,
             "Canceled replacement left completion disarmed on replay.");
         Check(service.State == PlayerState.Minimized && !service.IsPostRollActive, "Replay ignored compact Off.");
+
+        foreach (var switchVersion in new[] { false, true })
+        {
+            service.SeekTo(5);
+            mpv.Play();
+            await Until(() => mpv.Position < 15 && !mpv.IsPaused && Field(output, "EpisodeEndConsumed") is false,
+                "Surviving file did not rearm for a switch during replay.");
+            beforeEnd = (long)Field(service, "_episodeSeek")!;
+            wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            audio = service.SwitchAudioTrackAsync(1);
+            await Until(() => wire.ReplanEntered, "Replay audio switch did not start.");
+            mpv.Seek(29.8);
+            await Until(() => mpv.IsPaused && mpv.GetPropertyFlag("eof-reached") && Field(service, "_suppressedEpisodeEnd") != null,
+                "Replay audio switch did not hold EOF.");
+            Task? version = null;
+            if (switchVersion)
+            {
+                wire.FailStart = true;
+                wire.StartRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                version = service.SwitchVersionAsync(new() { FileId = 43 });
+                await Until(() => wire.Starts == starts + 1, "Successor version switch did not start.");
+                ++starts; // Only this explicit, rejected replacement may issue a start.
+            }
+            wire.ReplanRelease.TrySetResult();
+            await audio;
+            wire.ReplanRelease = null;
+            wire.ReplanEntered = false;
+            if (version != null)
+            {
+                Check(Field(service, "_suppressedEpisodeEnd") != null && (long)Field(service, "_episodeSeek")! == beforeEnd,
+                    "Audio rejection consumed EOF owned by the version switch.");
+                wire.StartRelease!.TrySetResult();
+                await version;
+                wire.StartRelease = null;
+                wire.FailStart = false;
+            }
+            await Until(() => (long)Field(service, "_episodeSeek")! > beforeEnd && Field(output, "EpisodeEndConsumed") is true,
+                switchVersion ? "Version rejection lost inherited EOF." : "Audio rejection lost EOF after a canceled replacement.");
+            Check(ReferenceEquals(output, Field(service, "_nativeOutputOwner")) && service.State == PlayerState.Minimized &&
+                mpv.IsPaused && !service.IsPostRollActive && wire.Starts == starts, "Rejected replay switch ignored compact Off.");
+        }
         service.Expand();
         service.SeekTo(5);
         mpv.Play();
@@ -730,7 +783,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
         internal int NextUpSeconds, CreditsWrites, LiveSettingsReads;
         internal bool NextUpFixture, NextUpEnabled, NextUpReadEntered, LegacyNextUp, NextUpUnavailable;
         internal int NextUpFailures;
-        internal TaskCompletionSource? NextUpReadRelease, ReplanRelease;
+        internal TaskCompletionSource? NextUpReadRelease, ReplanRelease, StartRelease;
         internal bool ReplanEntered, AcceptReplan;
         internal int VideoSkipForward = 30, SubtitleOffsetMs;
         internal double PlaybackSpeed = 1;
@@ -949,6 +1002,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
             {
                 var start = path.EndsWith("/start");
                 if (start) ++Starts;
+                if (start && StartRelease is { } releaseStart) await releaseStart.Task.WaitAsync(ct);
                 if (start && FailStart) return new(HttpStatusCode.Forbidden){Content=new StringContent("{\"code\":\"denied\"}")};
                 return Json(new { protocol_version = 3, outcome = "playable", session_id = "fixture-session", playback_plan = new { plan_id = start ? "fixture-plan" : "reload-plan", plan_attempt_key = start ? "fixture-key" : "reload-key", session_id = "fixture-session", effective_media_file_id = 42, delivery = "original_http", active_quality = "original", stream = new { url = origin + "/video.y4m", protocol = "http_progressive" }, timeline = new { can_seek_anywhere = true }, source = new { bitrate_kbps = 1536, duration_seconds = 30 }, selected_tracks = new { audio = new { id = "file:42:audio:0", index = 0 } }, subtitle = new { mode = "off", inventory = Array.Empty<object>() } } });
             }

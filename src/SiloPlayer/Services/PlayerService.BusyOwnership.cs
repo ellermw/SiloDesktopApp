@@ -185,7 +185,8 @@ public partial class PlayerService
         }
         if (end != null && !_postRollVideoEnded && IsCurrentPlaybackSeriesEpisode() &&
             _nativeOutputOwner is { FileLoaded: true, EpisodeEndConsumed: false } output &&
-            OwnsNativeOutput(output) && _mpv is { } mpv && mpv.IsCurrentInput(output.Url) &&
+            _mpv is { } mpv && output.FileCurrent() && ReferenceEquals(output, _nativeOutputOwner) &&
+            output.FileGeneration == Volatile.Read(ref _playbackFileGeneration) && mpv.IsCurrentInput(output.Url) &&
             mpv.GetPropertyFlag("eof-reached") && IsAtMediaEnd(CurrentMediaPosition, CurrentMediaDuration))
             ProcessMpvEndSignal(end.Trigger, end);
     }

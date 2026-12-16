@@ -712,7 +712,7 @@ public partial class PlayerService : IDisposable
     // First-output knowledge belongs to the accepted session, not the player lifetime.
     private Func<bool>? _framedSession;
     private bool _sessionHasFramed => _framedSession?.Invoke() == true;
-    private sealed record NativeOutputOwner(Func<bool> SessionCurrent, long FileGeneration, string Url)
+    private sealed record NativeOutputOwner(Func<bool> SessionCurrent, Func<bool> FileCurrent, long FileGeneration, string Url)
     {
         internal volatile PlaybackStartResponse? Session;
         internal volatile bool FileLoaded;
@@ -3616,11 +3616,14 @@ public partial class PlayerService : IDisposable
             var authority = _activeAuthority;
             var identity = authority.ApiClient.CaptureIdentityContext();
             var play = Volatile.Read(ref _playRequestGeneration);
-            bool SessionCurrent() => !_closing && ReferenceEquals(mpv, _mpv) &&
+            // Reserving another play can invalidate request-scoped work without
+            // replacing the native file or the playback identity that owns it.
+            bool FileCurrent() => !_closing && ReferenceEquals(mpv, _mpv) &&
                 ReferenceEquals(manager, _playbackManager) && manager.SessionId == sessionId &&
-                ReferenceEquals(loadingOwner, _playbackCts) && play == Volatile.Read(ref _playRequestGeneration) &&
+                ReferenceEquals(loadingOwner, _playbackCts) &&
                 ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity);
-            var output = new NativeOutputOwner(SessionCurrent, fileOwner, prepared.LocalUrl) { Session = manager.CurrentSession };
+            bool SessionCurrent() => FileCurrent() && play == Volatile.Read(ref _playRequestGeneration);
+            var output = new NativeOutputOwner(SessionCurrent, FileCurrent, fileOwner, prepared.LocalUrl) { Session = manager.CurrentSession };
             _nativeOutputOwner = output;
             try { mpv.LoadFile(prepared.LocalUrl, null, prepared.MpvLoadStartSeconds, fileGeneration: fileOwner); }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -5669,13 +5672,13 @@ public partial class PlayerService : IDisposable
     private void HandleMpvEndSignal(string trigger)
         => ProcessMpvEndSignal(trigger, null);
 
-    private void ProcessMpvEndSignal(string trigger, EpisodeEnd? suppressed)
+    private bool TryClaimMpvEndSignal(string trigger, EpisodeEnd? suppressed)
     {
         LogToFile("state_trace.txt", $"{trigger} fired: _switchingContent={_switchingContent} _qualitySwitchActive={_qualitySwitchActive} _prematureEofRecoveryActive={_prematureEofRecoveryActive} _closing={_closing} nextEpisode={NextEpisodeContentId ?? "none"} State={State} thread={Environment.CurrentManagedThreadId}");
         lock (_playbackBusyLock)
         {
-            if (suppressed != null && (!ReferenceEquals(suppressed, _suppressedEpisodeEnd) || !Current(suppressed))) return;
-            if (_nativeOutputOwner?.EpisodeEndConsumed == true) return;
+            if (suppressed != null && (!ReferenceEquals(suppressed, _suppressedEpisodeEnd) || !Current(suppressed))) return false;
+            if (_nativeOutputOwner?.EpisodeEndConsumed == true) return false;
             if (_switchingContent || _qualitySwitchActive || Volatile.Read(ref _pendingPlanInvalidations) != 0 ||
                 _prematureEofRecoveryActive || _playbackTerminalState != null)
             {
@@ -5684,10 +5687,22 @@ public partial class PlayerService : IDisposable
                     Volatile.Read(ref _pendingPlanInvalidations) == 0 && !_prematureEofRecoveryActive && _playbackTerminalState == null)
                     _suppressedEpisodeEnd = CaptureEpisodeEnd(trigger);
                 LogToFile("state_trace.txt", $"  -> Suppressed {trigger} (switching content or terminal failure)");
-                return;
+                return false;
+            }
+            // Keep a verified episode boundary inheritable until delivery commits.
+            // An intermediate file must still go through part continuation instead.
+            if (suppressed != null && PlaybackPartSequence.NextFileId(WatchDetail, ActiveMediaFileId) == null)
+            {
+                lock (_nextUpPromptGate) _interruptedEpisodeEnd = suppressed;
             }
             _suppressedEpisodeEnd = null;
+            return true;
         }
+    }
+
+    private void ProcessMpvEndSignal(string trigger, EpisodeEnd? suppressed)
+    {
+        if (!TryClaimMpvEndSignal(trigger, suppressed)) return;
 
         if (_closing || State == PlayerState.Idle)
         {
@@ -5818,26 +5833,24 @@ public partial class PlayerService : IDisposable
             _ = CloseAsync();
     }
 
-    private void ShowEndedNextUp(string trigger)
+    private void ShowEndedNextUp(string trigger, EpisodeEnd? end = null)
     {
-        if (_playingNextShown)
+        bool alreadyShown;
+        lock (_nextUpPromptGate)
         {
-            if (!_postRollVideoEnded)
-            {
-                LogToFile("state_trace.txt", "  -> Early post-roll reached true media end");
-                _postRollActive = true;
-                _postRollVideoEnded = true;
-                InvokeSubscribersSafely(ShowPlayingNextRequested, true, nameof(ShowPlayingNextRequested));
-            }
-            return;
+            if (end != null && !Current(end)) return;
+            _interruptedEpisodeEnd = null;
+            alreadyShown = _playingNextShown;
+            if (alreadyShown && _postRollVideoEnded) return;
+            _playingNextShown = _postRollActive = _postRollVideoEnded = true;
         }
-
-        LogToFile("state_trace.txt", $"  -> Series post-roll requested at media end ({trigger})");
-        _playingNextShown = true;
-        RetireNativeMenus();
-        _postRollActive = true;
-        _postRollVideoEnded = true;
-        PrefetchQueuedEpisodeWatchDetail();
+        if (alreadyShown) LogToFile("state_trace.txt", "  -> Early post-roll reached true media end");
+        else
+        {
+            LogToFile("state_trace.txt", $"  -> Series post-roll requested at media end ({trigger})");
+            RetireNativeMenus();
+            PrefetchQueuedEpisodeWatchDetail();
+        }
         InvokeSubscribersSafely(ShowPlayingNextRequested, true, nameof(ShowPlayingNextRequested));
     }
 
@@ -6357,7 +6370,10 @@ public partial class PlayerService : IDisposable
                 if (!CurrentSwitch()) return;
                 if (ReferenceEquals(manager, _playbackManager))
                     busyOwner = busyOwner with { Session = manager.CurrentSession };
-                var released = ReleasePlaybackBusy(busyOwner, () => _subtitleVersionSwitchActive = false);
+                var released = ReleasePlaybackBusy(busyOwner, () => _subtitleVersionSwitchActive = false,
+                    rejectedSwitch: !replacementAccepted && survivingSession != null &&
+                        ReferenceEquals(survivingSession, manager.CurrentSession) && !manager.SessionRetirementPending &&
+                        !manager.CurrentSessionEnded && !_prematureEofRecoveryActive);
                 if (released == null) return;
                 RunIfBusyReleaseCurrent(released, () =>
                 {

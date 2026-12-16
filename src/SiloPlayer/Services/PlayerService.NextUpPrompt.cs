@@ -22,6 +22,8 @@ public partial class PlayerService
     private long _episodeSeek;
     private sealed record EpisodeEnd(long Play, long Load, long Seek, string Trigger);
     private EpisodeEnd? _pendingEpisodeEnd;
+    // An EOF in delivery or interrupted by a remux seek stays attached to the
+    // outgoing file until the card, Off, or a successful seek/load commits.
     private EpisodeEnd? _interruptedEpisodeEnd;
     internal bool NextUpAllowed => IsShufflePlayback || Volatile.Read(ref _nextUpPromptSeconds) >= 0;
     internal bool NextUpOff => !IsShufflePlayback && Volatile.Read(ref _nextUpPromptSeconds) == NextUpDisabled;
@@ -51,7 +53,8 @@ public partial class PlayerService
         {
             // A live Off can queue the already-presented end during the replan.
             end = _pendingEpisodeEnd ?? _interruptedEpisodeEnd;
-            _pendingEpisodeEnd = _interruptedEpisodeEnd = null;
+            _interruptedEpisodeEnd = end;
+            _pendingEpisodeEnd = null;
         }
         if (end != null) HandleSeriesEnd(end);
         else ResumeSuppressedEpisodeEnd();
@@ -87,14 +90,11 @@ public partial class PlayerService
         lock (_nextUpPromptGate)
         {
             if (!Current(end)) return;
-            if (_switchingContent)
+            if (_switchingContent || _nextUpPromptSeconds == NextUpPromptUnloaded)
             {
+                _interruptedEpisodeEnd = null;
                 _pendingEpisodeEnd = end;
-                return;
-            }
-            if (_nextUpPromptSeconds == NextUpPromptUnloaded)
-            {
-                _pendingEpisodeEnd = end;
+                if (_switchingContent) return;
                 if (_nextUpReadPlay == end.Play && _nextUpReadFile == end.Load &&
                     (_liveNextUpRead != 0 || _nextUpPromptRead != null)) return;
                 restart = _nextUpPromptRevision;
@@ -105,17 +105,26 @@ public partial class PlayerService
             _ = RefreshNextUpPromptSecondsAsync(_authorityLifetimeCts.Token, reset: true, replacing: restart);
             return;
         }
-        if (NextUpAllowed) { ShowEndedNextUp(end.Trigger); return; }
+        if (NextUpAllowed) { ShowEndedNextUp(end.Trigger, end); return; }
         void CloseIfCurrent()
         {
-            if (!Current(end)) return;
-            if (_switchingContent || !NextUpOff) { HandleSeriesEnd(end); return; }
-            // keep-open leaves eof-reached set even after the compact player expands.
-            if (_nativeOutputOwner is { } output) output.EpisodeEndConsumed = true;
-            var dismiss = _postRollActive;
-            _postRollActive = _postRollVideoEnded = _playingNextShown = false;
+            bool dismiss, retry;
+            lock (_playbackBusyLock)
+            lock (_nextUpPromptGate)
+            {
+                if (!Current(end)) return;
+                retry = _switchingContent || !NextUpOff;
+                dismiss = _postRollActive;
+                if (!retry)
+                {
+                    // keep-open leaves eof-reached set even after the compact player expands.
+                    if (_nativeOutputOwner is { } output) output.EpisodeEndConsumed = true;
+                    _postRollActive = _postRollVideoEnded = _playingNextShown = false;
+                    RetireEpisodeEnd();
+                }
+            }
+            if (retry) { HandleSeriesEnd(end); return; }
             if (dismiss) InvokeSubscribersSafely(PostRollReturnRequested, nameof(PostRollReturnRequested));
-            RetireEpisodeEnd();
             // Leave the surface being browsed alone, just like the WebUI mini player.
             if (State is PlayerState.Minimized or PlayerState.PictureInPicture)
             {
@@ -140,6 +149,7 @@ public partial class PlayerService
             pending = _pendingEpisodeEnd;
             if (pending == null) return false;
             if (_switchingContent || _nextUpPromptSeconds == NextUpPromptUnloaded) return true;
+            _interruptedEpisodeEnd = pending;
             _pendingEpisodeEnd = null;
         }
         HandleSeriesEnd(pending);
