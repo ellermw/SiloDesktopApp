@@ -132,6 +132,62 @@ public sealed class UntaggedSubtitleTests
     }
 
     [Fact]
+    public void ReorderedAnonymousExternalsRoundTripByOrdinalNotInventoryOrder()
+    {
+        var version = new FileVersion { FileId = 42, SubtitleTracks = [
+            new() { External = true, Codec = "srt" }, new() { Index = 16, Codec = "srt" },
+            new() { External = true, Index = 1, Codec = "srt" }] };
+        var detail = new WatchDetailResponse { Versions = [version] };
+        var session = new PlaybackStartResponse { MediaFileId = 42, SubtitleUrls = [
+            new() { Index = 1, Source = "external", Codec = "srt" },
+            new() { Index = 0, Source = "external", Codec = "srt" }] };
+        var signature = new SubtitleTrackSignature { Source = "external", Codec = "srt" };
+        var catalog = SubtitleAutoSelect.BuildCandidates(version.SubtitleTracks, catalogPositions: true);
+        foreach (var picked in session.SubtitleUrls)
+        {
+            var saved = SubtitleAutoSelect.PlaybackPreferenceIndex(picked, session, detail);
+            Assert.Equal(picked.Index, saved);
+            var options = new SubtitleAutoSelect.Options("always", catalog, "", null, null, false, signature, SavedTrackIndex: saved);
+            var position = SubtitleAutoSelect.Resolve(options);
+            Assert.Equal(picked.Index == 0 ? 0 : 2, position);
+            Assert.Same(picked, SubtitleAutoSelect.ResolveExplicit(version, session, position, signature));
+            var playback = SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls, version.SubtitleTracks);
+            Assert.Equal(picked.Index, SubtitleAutoSelect.Resolve(options with { Tracks = playback }));
+        }
+    }
+
+    [Fact]
+    public void UnreliableExternalOrdinalsCannotSupplyAPreferenceIndex()
+    {
+        var version = new FileVersion { FileId = 42, SubtitleTracks = [
+            new() { External = true, Index = 0 }, new() { External = true, Index = 1 }] };
+        var detail = new WatchDetailResponse { Versions = [version] };
+        var session = new PlaybackStartResponse { MediaFileId = 42, SubtitleUrls = [
+            new() { Index = 1, Source = "external" }, new() { Index = 1, Source = "external", StreamIndex = 8 }] };
+        var picked = session.SubtitleUrls[1];
+        void Unmapped()
+        {
+            Assert.Equal(-1, SubtitleAutoSelect.PlaybackPreferenceIndex(picked, session, detail));
+            var candidate = SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls, version.SubtitleTracks)[1];
+            Assert.Null(candidate.PreferenceIndex);
+            Assert.Null(candidate.LegacyLabel);
+        }
+        Unmapped();
+        picked.Index = 11;
+        Unmapped();
+        picked.Index = 0;
+        version.SubtitleTracks[1].Index = 0;
+        Unmapped();
+        version.SubtitleTracks[1].Index = 1;
+        picked.Language = "es";
+        Unmapped();
+        picked.Language = "";
+        picked.NativeTitle = "Full";
+        version.SubtitleTracks[0].Title = "Signs";
+        Unmapped();
+    }
+
+    [Fact]
     public void AnonymousPreferenceUsesTheSavedStreamAcrossCatalogAndPlaybackNamespaces()
     {
         VersionSubtitleTrack[] tracks = [new() { Index = 16, Codec = "srt" }, new() { Index = 27, Codec = "srt" }];

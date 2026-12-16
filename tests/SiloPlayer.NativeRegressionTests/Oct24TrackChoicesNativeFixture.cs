@@ -348,6 +348,27 @@ internal static class Oct24TrackChoicesNativeFixture
                 Choices().Count(Checked) == 1, "The second untagged subtitle lost its identity or wrote a display label.");
             await Task.Delay(160);
             await MediaParityNativeFixture.CaptureAsync(surface, "subtitle-untagged-460.png");
+            var summary = (TextBlock)page.FindName("SubtitlesSummary");
+            var selectedSummary = summary.Text;
+            version.SubtitleTracks.Reverse();
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(Get<int?>(page, "_selectedSubtitleIndex") == 0 && Checked(Choices()[2]) &&
+                Choices().Count(Checked) == 1 && summary.Text == selectedSummary,
+                "Reordering anonymous streams detached the checkmark or summary from stream 27.");
+            version.SubtitleTracks[0] = new() { Index = 35, Codec = "srt", Language = "unknown" };
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(Get<int?>(page, "_selectedSubtitleIndex") == null && !Choices().Any(Checked) &&
+                Get<SubtitleTrackSignature>(page, "_selectedSubtitleSignature")?.ExplicitStream == (version.FileId, 27) &&
+                summary.Text == SiloPlayer.Core.Localization.AppStrings.Get("web.detail.page.notFoundTitle"),
+                "A replacement anonymous row inherited the missing stream's selection or summary.");
+            version.SubtitleTracks[0].Index = version.SubtitleTracks[1].Index = 27;
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(!Choices().Any(Checked) && Get<int?>(page, "_selectedSubtitleIndex") == null,
+                "An ambiguous stream identity must not select either duplicate.");
+            version.SubtitleTracks[0].Index = 16;
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(Checked(Choices()[3]) && Choices().Count(Checked) == 1 && summary.Text == selectedSummary,
+                "The returning unique stream did not recover its explicit choice.");
             Call(page, "RetirePrePlayTrackChoices");
             var fresh = await playback.GetWatchDetailAsync("episode");
             var file = fresh.Versions.Single();
@@ -423,6 +444,19 @@ internal static class Oct24TrackChoicesNativeFixture
         await FinishAsync(first);
         Require(Selected() == 1 && detail.SavedSubtitleTrackIndex == 27,
             "A failed overlapping PUT rolled back past the previous successful choice.");
+
+        var beforeReorder = await HoldAsync(3);
+        wire.FailNext = true;
+        Invoke(Choices()[1]);
+        await Until(() => Selected() == -1);
+        file.SubtitleTracks!.Reverse();
+        Call(page, "BuildSubtitlesPopoverFlyout", file, false);
+        await FinishAsync(beforeReorder);
+        Require(Selected() == 0 && file.SubtitleTracks[0].Index == 27 && detail.SavedSubtitleTrackIndex == 27 &&
+            Choices()[2].Content is Grid selectedRow && selectedRow.Children.OfType<FontIcon>().Any(),
+            "A failed Off restored the acknowledged position instead of its stream after refresh.");
+        file.SubtitleTracks.Reverse();
+        Call(page, "BuildSubtitlesPopoverFlyout", file, false);
 
         var reset = await HoldAsync(0);
         wire.FailNext = true;

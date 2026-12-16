@@ -161,7 +161,15 @@ public static class SubtitleAutoSelect
         {
             var source = picked.External == true ? "external" : "embedded";
             var group = inventory.Where(t => Normalize(t.Source) == source).ToArray();
-            if (picked.External != true && picked.Index is int stream && group.Any(t => t.StreamIndex.HasValue))
+            if (picked.External == true)
+            {
+                var mapped = MapCatalogPositions(source, group, version.SubtitleTracks);
+                var row = Array.IndexOf(mapped, catalogPosition.Value);
+                if (row < 0 || group[row].Unplayable) return null;
+                return candidates.Any(t => t.OriginalIndex == group[row].Index && MatchesSignature(t, signature, true))
+                    ? group[row] : null;
+            }
+            if (picked.Index is int stream && group.Any(t => t.StreamIndex.HasValue))
                 return MatchStream(stream);
             else
             {
@@ -361,7 +369,7 @@ public static class SubtitleAutoSelect
         }
         // Without a reliable mapping, retain only the signature (as for a
         // picker download) rather than claiming another catalog row's index.
-        return track.StreamIndex ?? -1;
+        return source == "embedded" ? track.StreamIndex ?? -1 : -1;
     }
 
     private static int[] MapCatalogPositions(string source, SubtitleTrackInfo[] rows, IReadOnlyList<VersionSubtitleTrack> catalog)
@@ -371,6 +379,27 @@ public static class SubtitleAutoSelect
         var mapped = Enumerable.Repeat(-1, rows.Length).ToArray();
         for (var i = 0; i < rows.Length; i++)
         {
+            if (source == "external")
+            {
+                // External routes occupy the first combined ordinals, regardless
+                // of inventory serialization order. Watch may omit index zero.
+                var row = rows[i];
+                if (row.Index < 0 || row.Index >= positions.Length || rows.Count(t => t.Index == row.Index) != 1)
+                    continue;
+                var matches = positions.Where((p, ordinal) => (catalog[p].Index ?? ordinal) == row.Index).Take(2).ToArray();
+                if (matches.Length != 1) continue;
+                var externalPosition = matches[0];
+                var track = catalog[externalPosition];
+                var title = string.IsNullOrWhiteSpace(track.Title) ? track.EmbeddedTitle : track.Title;
+                if (positions.Count(j => (catalog[j].Index ?? j) == (track.Index ?? externalPosition)) != 1 ||
+                    Normalize(PreferenceLanguage(track.Language)) != Normalize(PreferenceLanguage(row.Language)) ||
+                    (!string.IsNullOrWhiteSpace(track.Codec) && !string.IsNullOrWhiteSpace(row.Codec) && Normalize(track.Codec) != Normalize(row.Codec)) ||
+                    (!string.IsNullOrWhiteSpace(title) && !string.IsNullOrWhiteSpace(row.NativeTitle) && Normalize(title) != Normalize(row.NativeTitle)) ||
+                    (track.Forced == true) != row.Forced || (track.HearingImpaired == true) != row.HearingImpaired)
+                    continue;
+                mapped[i] = externalPosition;
+                continue;
+            }
             var position = positions.Length == rows.Length ? positions[i] : -1;
             if (source == "embedded" && rows[i].StreamIndex is int stream)
             {
@@ -402,7 +431,8 @@ public static class SubtitleAutoSelect
             var positions = MapCatalogPositions(section.Key, rows, catalog);
             // Mixing two numbering schemes can give a new row the same label
             // as a mapped stream. Fall back only for an entirely unmapped section.
-            var fallback = positions.Any(p => p >= 0) ? null : LegacyNumbers(rows.Select(t => new VersionSubtitleTrack
+            var fallback = positions.Any(p => p >= 0) || (section.Key == "external" && catalog.Any(t => t.External == true))
+                ? null : LegacyNumbers(rows.Select(t => new VersionSubtitleTrack
             {
                 Language = t.Language, Forced = t.Forced, Title = PlaybackLabel(t), Codec = t.Codec,
             }).ToArray());
@@ -413,7 +443,7 @@ public static class SubtitleAutoSelect
                 if (position >= 0)
                     identities[row] = (numbers[position], catalog[position].Index ?? position);
                 else
-                    identities[row] = (fallback?[i], row.StreamIndex);
+                    identities[row] = (fallback?[i], section.Key == "external" ? null : row.StreamIndex);
             }
         }
         return inventory.Where(t => !t.Unplayable && (hasRoute == null || hasRoute(t)) && (Normalize(t.Source) is "" or "embedded"

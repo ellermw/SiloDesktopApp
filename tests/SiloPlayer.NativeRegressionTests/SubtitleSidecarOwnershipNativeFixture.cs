@@ -477,6 +477,10 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 if (choice == "busy-text-switching") Set(service, "_switchingContent", false);
                 if (newerChoice != null) await newerChoice.WaitAsync(TimeSpan.FromSeconds(12));
                 await Until(() => !service.IsLoading && Get(service, "_loadedMediaInitCts") == null);
+                // The replacement grant is for file 43, but watch detail only
+                // describes 42. Its combined indexes 7/8 are not preferences.
+                bool SavedWithoutCatalog(string? label) => wire.RequestedPreferences.SequenceEqual(new[] { -1 }) &&
+                    (label == null ? wire.RequestedLabels.IsEmpty : wire.RequestedLabels.SequenceEqual(new[] { label }));
                 if (castChoice)
                 {
                     var superseded = choice.EndsWith("-newer-off", StringComparison.Ordinal);
@@ -485,7 +489,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                     Require(superseded ? commandError is ArgumentException : commandError == null,
                         "SiloCast rejected an accepted remapped subtitle or acknowledged a request superseded by newer Off.");
                     Require(manager.CurrentSession!.MediaFileId == 43 && service.ActiveSubtitleServerIndex == expectedIndex &&
-                        manager.SubtitleSelectionForLoad == expectedIndex && wire.RequestedPreferences.SequenceEqual(new[] { expectedIndex }) &&
+                        manager.SubtitleSelectionForLoad == expectedIndex && SavedWithoutCatalog(superseded ? null : "spa") &&
                         (superseded ? mpv.GetPropertyDouble("sid") <= 0 : mpv.GetPropertyDouble("sid") > 0),
                         "Changed-file SiloCast acknowledgement lost actual SID, latest intent, or exactly-once granted-file preference.");
                     using var castLog = new FileStream(Path.Combine(Program.ResultDirectory, "mpv_log.txt"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -544,7 +548,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                     await service.SetSubtitleTrackAndPersistAsync(8, retryTrack.Language, retryTrack);
                     Require(Get(service, "_pendingSubtitlePreferenceOwner") == null && Get(service, "_pendingSubtitlePreferenceIndex") == null &&
                         service.ActiveSubtitleServerIndex == 7 && mpv.GetPropertyDouble("sid") > 0 &&
-                        wire.RequestedPreferences.SequenceEqual(new[] { 7 }),
+                        SavedWithoutCatalog("eng"),
                         "Fresh explicit retry did not execute and persist its granted-file preference exactly once.");
                     var retryOwner = Get(service, "_subtitleSelectionOperation")!;
                     Require(!ReferenceEquals(exhaustedOwner, retryOwner) &&
@@ -571,7 +575,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                     Require((File.Exists(subtitleErrorPath) ? new FileInfo(subtitleErrorPath).Length : 0) == subtitleErrorStart,
                         "A stale old-file combined index triggered subtitle-switch recovery.");
                     Require(manager.CurrentSession!.MediaFileId == 43 && service.ActiveSubtitleServerIndex == 8 &&
-                        manager.SubtitleSelectionForLoad == 8 && wire.RequestedPreferences.SequenceEqual(new[] { 8 }) && mpv.GetPropertyDouble("sid") > 0,
+                        manager.SubtitleSelectionForLoad == 8 && SavedWithoutCatalog("spa") && mpv.GetPropertyDouble("sid") > 0,
                         $"A newer manual choice was lost or persisted in the obsolete file's index space: file={manager.CurrentSession!.MediaFileId}, active={service.ActiveSubtitleServerIndex}, next={manager.SubtitleSelectionForLoad}, prefs={string.Join(',', wire.RequestedPreferences)}, sid={mpv.GetPropertyDouble("sid")}.");
                 }
                 Require(mpv.IsPaused, "Burned-to-text readiness changed viewer pause intent.");
@@ -821,13 +825,14 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             {
                 spanish.NativeTitle = null; spanish.Label = "spa";
                 await service.SetSubtitleTrackAndPersistAsync(1, spanish.Language, spanish);
+                Require(spanish.NativeTitle == null, "Serializing a missing v3 title must not change the native title hint.");
                 spanish.NativeTitle = "Server title"; spanish.Label = "Display only";
                 await service.SetSubtitleTrackAndPersistAsync(1, spanish.Language, spanish);
                 manager.CurrentSession.ProtocolVersion = 2;
                 spanish.NativeTitle = null; spanish.Label = "Legacy title";
                 await service.SetSubtitleTrackAndPersistAsync(1, spanish.Language, spanish);
-                Require(wire.RequestedLabels.SequenceEqual(new string?[] { null, "Server title", "Legacy title" }),
-                    "Saved signatures must use the raw v3 label (including null), while preserving legacy labels.");
+                Require(wire.RequestedLabels.SequenceEqual(new string?[] { "", "Server title", "Legacy title" }),
+                    "Missing v3 titles must serialize as empty strings, preserving raw v3 and legacy labels.");
                 return;
             }
             wire.FailNextPreference = scenario == "failed-retry";
@@ -2652,6 +2657,8 @@ internal static class SubtitleSidecarOwnershipNativeFixture
     {
         var blockingAdd = scenario.StartsWith("blocking-add-", StringComparison.Ordinal);
         var legacyDirectReopen = scenario == "legacy-direct-reopen";
+        // tracks.mkv's second subtitle is stream 2 even when mpv exposes only container ID 3.
+        const int legacyStreamIndex = 2;
         var failedSwitch = scenario.StartsWith("failed-", StringComparison.Ordinal);
         var refreshing = scenario.StartsWith("refresh-", StringComparison.Ordinal);
         using var subtitles = new HeldSubtitleServer(scenario == "oversized-chunked");
@@ -2692,6 +2699,11 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             track.NativeTitle = native.Title; track.Label = native.Title ?? "";
             track.StreamIndex = native.StreamIndex; track.ContainerTrackId = native.ContainerTrackId;
             track.Forced = native.Forced; track.HearingImpaired = native.HearingImpaired;
+            manager.WatchDetail!.Versions.Single().SubtitleTracks![1] = new()
+            {
+                Index = legacyStreamIndex, Language = track.Language, Codec = track.Codec, Title = native.Title,
+                Forced = track.Forced, HearingImpaired = track.HearingImpaired,
+            };
         }
         if (blockingAdd)
         {
@@ -2701,6 +2713,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
             remote.Url = subtitles.Origin + "/eng.raw";
             remote.Codec = null;
             manager.CurrentSession.SubtitleUrls.Add(new() { Index = 3, Source = "embedded", Codec = "subrip", Language = "ja", StreamIndex = 2, ContainerTrackId = "3" });
+            manager.WatchDetail!.Versions.Single().SubtitleTracks!.Add(new() { Index = 2, Codec = "subrip", Language = "ja" });
         }
         if (refreshing)
         {
@@ -2752,10 +2765,10 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                 Require(nativeSid > 0 && service.ActiveSubtitleServerIndex == track.Index &&
                     !manager.CaptureLocalSubtitleIntent().HasSelection &&
                     Get(service, "_pendingInitialServerSubtitleIndex") == null &&
-                    wire.RequestedPreferences.SequenceEqual(new[] { track.Index }),
+                    wire.RequestedPreferences.SequenceEqual(new[] { legacyStreamIndex }),
                     "Legacy reopen must start with an executed native choice, without manager intent or a pending initial slot.");
                 subtitles.ReplacementMedia = await File.ReadAllBytesAsync(nativeMedia);
-                var prepare = (Task)Call(service, "PreparePlaybackTransportAsync", session, Version(),
+                var prepare = (Task)Call(service, "PreparePlaybackTransportAsync", session, manager.WatchDetail!.Versions.Single(),
                     subtitles.Origin + "/stream/direct/replacement.wav", 0d, CancellationToken.None)!;
                 await prepare;
                 var prepared = prepare.GetType().GetProperty("Result")!.GetValue(prepare)!;
@@ -2778,7 +2791,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                     ReferenceEquals(Get(service, "_executedSubtitleTrack"), track) &&
                     service.CaptureSiloCastState()["selectedSubtitleTrackId"]!.GetValue<int>() == track.Index + 1 &&
                     !manager.CaptureLocalSubtitleIntent().HasSelection && wire.Replans == 0 &&
-                    wire.RequestedPreferences.SequenceEqual(new[] { track.Index }) && subtitles.EnglishRequests == 0,
+                    wire.RequestedPreferences.SequenceEqual(new[] { legacyStreamIndex }) && subtitles.EnglishRequests == 0,
                     "Legacy direct reopen lost the executed native subtitle, changed intent, downloaded a sidecar, or saved it again.");
                 await Until(() => seen.LastOrDefault() == track.Index.ToString());
                 return;
@@ -3072,7 +3085,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                         "A superseded managed read did not retire promptly while the newer Off/native choice applied.");
                     Require(!((Dictionary<int, string>)Get(service, "_prefetchedSubtitleFiles")!).ContainsKey(0) &&
                         mpv.GetSubtitleTrackIds(externalOnly: true).Count == 0 &&
-                        wire.RequestedPreferences.SequenceEqual(new[] { selected }),
+                        wire.RequestedPreferences.SequenceEqual(new[] { selected < 0 ? -1 : 2 }),
                         "The canceled managed read registered a sidecar or persisted before its held response was released.");
                 }
             }
@@ -3141,7 +3154,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                     map.TryGetValue(selected, out var sid) && mpv.GetPropertyDouble("sid") == sid,
                     "Native SID differs from the latest viewer selection.");
                 Require(manager.SubtitleSelectionForLoad == selected && wire.PreferenceWrites == 1 &&
-                    wire.RequestedPreferences.LastOrDefault() == selected,
+                    wire.RequestedPreferences.LastOrDefault() == (blockingAdd && selected >= 0 ? 2 : selected),
                     "Superseded A changed the latest intent or persisted a stale subtitle preference.");
                 if (blockingAdd)
                     Require(!map.ContainsKey(0) && mpv.GetSubtitleTrackIds(externalOnly: true).Count == 0,

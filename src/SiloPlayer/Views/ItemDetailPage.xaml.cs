@@ -5604,6 +5604,16 @@ public sealed partial class ItemDetailPage : Page
             _selectedSubtitleIndex = null; // Reset only on an actual version change.
             _selectedSubtitleSignature = null; _prePlaySubtitleRollback = null;
         }
+        else if (_selectedSubtitleSignature?.ExplicitStream is { } picked)
+        {
+            // Same-file refreshes and save rollbacks can both leave a stale
+            // position. Keep the click identity even if its stream disappeared.
+            var matches = Enumerable.Range(0, subs.Count)
+                .Where(i => subs[i].External != true && subs[i].Index == picked.StreamIndex).Take(2).ToArray();
+            _selectedSubtitleIndex = picked.FileId == version.FileId && matches.Length == 1 &&
+                SubtitleSignaturesEqual(_selectedSubtitleSignature, BuildSubtitleSignature(subs[matches[0]]))
+                ? matches[0] : null;
+        }
 
         var downloaded = _downloadedSubtitles ?? [];
         var hasSubtitleInventory = subs.Count > 0 || downloaded.Count > 0;
@@ -5618,7 +5628,7 @@ public sealed partial class ItemDetailPage : Page
             UpdateSubtitlesPopoverSummary(subs);
         });
 
-        if (hasSubtitleInventory)
+        if (hasSubtitleInventory || _selectedSubtitleSignature?.ExplicitStream != null)
             UpdateSubtitlesPopoverSummary(subs);
         else
             SiloPlayer.Controls.MediaItemCardActions.BindText(SubtitlesSummary, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.tracks.autoSummary", new Dictionary<string, object?> { ["summary"] = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.subtitles.off") }));
@@ -5885,6 +5895,11 @@ public sealed partial class ItemDetailPage : Page
         }
         if (_selectedSubtitleIndex == null)
         {
+            if (_selectedSubtitleSignature?.ExplicitStream != null)
+            {
+                SubtitlesSummary.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.page.notFoundTitle");
+                return;
+            }
             // Resolve what "Auto" picks using profile prefs + effective audio language
             // so the user can see what will actually turn on. The WebUI uses
             // "Auto: Off" when the policy does not resolve a candidate. A
