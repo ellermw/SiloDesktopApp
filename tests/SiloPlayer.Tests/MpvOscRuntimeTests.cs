@@ -1377,6 +1377,32 @@ public sealed partial class MpvOscRuntimeTests
     }
 
     [Fact]
+    public void PlaybackInfoRendersOriginalTrackInsteadOfDefaultDubOrDeliveredCodec()
+    {
+        var info = new Dictionary<string, object?>();
+        Core.Services.AudioTrackDisplayText.AddPlaybackSourceInfo(info, new()
+        {
+            CodecAudio = "aac", AudioChannels = 2, AudioTracks =
+            [
+                new() { Default = true, Title = "Dub", Codec = "aac", Channels = 2, Bitrate = 128, SampleRate = 44100 },
+                new() { Codec = "truehd", Channels = 8, Bitrate = 960, SampleRate = 48000 },
+            ],
+        }, new() { ProtocolVersion = 3, ProtocolPlan = new() { SelectedTracks = new() { Audio = new() { Index = 1 } } } });
+        var setup = $$"""
+            mp.commandv('script-message', 'osc-set-media-info', '{{System.Text.Json.JsonSerializer.Serialize(info)}}')
+            mp.commandv('script-message', 'osc-set-stream-info', 'Transcode', 'HLS', 'https', 'H264', 'AAC', '6000')
+            """;
+        var text = CaptureStats(1920, 1080, 1920, 1080, false, setup);
+        var sections = text.Split("CURRENT SOURCE FILE");
+        Assert.Contains("Audio codecAAC", sections[0]);
+        Assert.Contains("Audio codecTrueHD", sections[1]);
+        Assert.Contains("Audio bitrate960 kbps", sections[1]);
+        Assert.Contains("Audio channels8", sections[1]);
+        Assert.Contains("Audio sample rate48,000 Hz", sections[1]);
+        Assert.DoesNotContain("Dub", sections[1]);
+    }
+
+    [Fact]
     public void MediaAndServerTrackTextCannotInjectAssOverrideTags()
     {
         // Track titles come from media-file metadata and tier labels from the

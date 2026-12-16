@@ -7935,7 +7935,6 @@ public partial class PlayerService : IDisposable
         var version = wd.Versions?.FirstOrDefault(v => v.FileId == session.MediaFileId);
         if (version == null) return;
 
-        var audioTrack = version.AudioTracks?.ElementAtOrDefault(session.AudioTrackIndex);
         var videoTrack = version.VideoTracks?.FirstOrDefault();
 
         var info = new Dictionary<string, object?>
@@ -7944,21 +7943,17 @@ public partial class PlayerService : IDisposable
             ["file_size"] = version.FileSize,
             ["bitrate"] = version.Bitrate,
             ["codec_video"] = version.CodecVideo ?? "",
-            ["codec_audio"] = version.CodecAudio ?? "",
             ["hdr"] = version.Hdr,
             ["resolution"] = version.Resolution ?? "",
-            ["audio_channels"] = audioTrack?.Channels ?? version.AudioChannels ?? 0,
-            ["audio_title"] = audioTrack?.Title ?? audioTrack?.EmbeddedTitle ?? "",
             ["video_profile"] = videoTrack?.Profile ?? "",
             ["video_bitrate"] = videoTrack?.Bitrate ?? 0,
             ["video_range"] = FormatVideoRangeForHud(version, videoTrack),
             ["color_range"] = videoTrack?.ColorRange ?? "",
-            ["audio_bitrate"] = audioTrack?.Bitrate ?? 0,
-            ["audio_sample_rate"] = audioTrack?.SampleRate ?? 0,
             ["requested_source"] = BuildRequestedSourceLabel(version),
             ["buffering_limit"] = BufferingQualityPlaybackInfo,
         };
 
+        AudioTrackDisplayText.AddPlaybackSourceInfo(info, version, session);
         var json = System.Text.Json.JsonSerializer.Serialize(info);
         _mpv.SendScriptMessage("osc-set-media-info", json);
 
