@@ -69,6 +69,9 @@ internal static class AdminUsersNativeFixture
         internal int ReadFaultSkip;
         internal HttpStatusCode ReadFaultStatus = HttpStatusCode.Forbidden;
         internal bool UsersCapabilityUnavailable;
+        internal bool SiloAppDevicesSupported;
+        internal bool AppBoundToProvider;
+        internal bool SiloAppSignInDisabled;
         internal string? SecondCode;
         internal bool LoseCodeWrite;
         internal bool RejectCodeWrite;
@@ -384,9 +387,28 @@ internal static class AdminUsersNativeFixture
                     ["page"] = new JsonObject { ["has_more"] = true, ["next_cursor"] = (index + 1).ToString() } }.ToJsonString());
             }
             if (path == "/api/v2/admin/users/capabilities" && UsersCapabilityUnavailable) return Json("""{"available":false,"state":"unavailable"}""");
+            if (path == "/api/v2/admin/users/capabilities" && SiloAppDevicesSupported)
+            {
+                var caps = JsonNode.Parse(Capabilities)!.AsObject();
+                caps["app_keys"] = true;
+                caps["profile_set_edits"] = true;
+                caps["sign_in_links"] = true;
+                return Json(caps.ToJsonString());
+            }
             if (path.EndsWith("/capabilities", StringComparison.Ordinal)) return Json(Capabilities);
             if (path == "/api/v2/admin/users/1") return Json("""{"id":"1","username":"Owner","role":"admin","is_owner":true,"enabled":true,"password_login":true}""", "\"owner-1\"");
             if (path == "/api/v2/admin/users/2") return Json(Target.ToJsonString(), "\"account-" + Version + "\"");
+            if (SiloAppDevicesSupported && path == "/api/v2/auth/keys/capability")
+                return Json(SiloAppSignInDisabled ? """{"state":"disabled","sign_in":false,"app_codes":false}""" :
+                    """{"state":"available","sign_in":true,"app_codes":false}""");
+            if (SiloAppDevicesSupported && path == "/api/v2/admin/users/2/keys")
+                return Json(AppBoundToProvider
+                    ? """{"devices":[{"id":"0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11","kind":"app","name":"Fixture connected app","status":"active","identity_id":"external1","provider_bound":true}]}"""
+                    : """{"devices":[{"id":"0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11","kind":"app","name":"Fixture connected app","status":"active"}]}""");
+            if (SiloAppDevicesSupported && path == "/api/v2/admin/users/2/device-preapprovals")
+                return Json("""{"items":[{"id":"5b1d7f0e-6a57-4d4e-8c59-0f3f3a0f4a10","device_name":"Fixture approved TV","expires_at":"2099-01-01T00:00:00Z"}]}""");
+            if (SiloAppDevicesSupported && path == "/api/v2/admin/users/2/profile-set/edits")
+                return Json("""{"edits":[{"kind":"override","profile_id":"p2","profile_name":"Primary","field":"name","etag":"\"override-v1\"","clear_applies":true,"value":"Primary","set_value":"From app"}]}""");
             if (path == "/api/v2/admin/users/3" && ShowSecondUser) return Json(SecondUser, "\"other-1\"");
             if (path == "/api/v2/admin/users")
             {
@@ -699,7 +721,26 @@ internal static class AdminUsersNativeFixture
             Check(server.ProfileCreates.TryDequeue(out var profileCreate) && profileCreate.Text("name") == "Fixture Profile" && !profileCreate.ContainsKey("pin") && !profileCreate.ContainsKey("max_content_rating") && profileCreate.Count("max_profiles") == 0
                 && !profileCreate.Flag("library_restrictions_enabled") && profileCreate["allowed_library_ids"] is JsonArray { Count: 0 }, "Add profile sends the name, the kids and library settings, and what was chosen");
             Check(profileCreate.ContainsKey("avatar") && profileCreate.Text("avatar") == "preset:farm-hen", "Add profile sends the preset that was picked");
+            server.SiloAppDevicesSupported = true;
+            await InvokeAsync(FindButton(users, "Reload / review current server state"));
+            await SettledAsync(() => Ready(users) && Descendants(users).OfType<FrameworkElement>()
+                .Any(element => AutomationProperties.GetAutomationId(element) == "AdminProfileSetEdits"));
+            Check(FindButton(users, "Clear override") != null,
+                "Admin profile sharing exposes the reviewed override action");
             await InvokeAsync(FindButton(users, "Sign-in")); await SettledAsync(() => Ready(users) && shell.CurrentRequest.Get("tab") == "sign-in");
+            await SettledAsync(() => Descendants(users).OfType<TextBlock>().Any(block => block.Text == "Fixture connected app"));
+            Check(Descendants(users).OfType<TextBlock>().Any(block => block.Text == "Fixture approved TV"),
+                "Admin sign-in shows existing connected apps and advance approvals with enrollment closed");
+            server.AppBoundToProvider = true;
+            var boundUnlink = await OpenConfirmAsync(window, users, "Unlink Synthetic provider", "confirm-unlink-app", "Unlink Synthetic provider?", "Unlink", true, "", "Silo app keys linked to this provider account");
+            await ConfirmCloseAsync(users, boundUnlink);
+            server.SiloAppSignInDisabled = true;
+            await InvokeAsync(FindButton(users, "Reload / review current server state"));
+            await SettledAsync(() => Ready(users) && Descendants(users).OfType<TextBlock>().Any(block =>
+                block.Text == SiloPlayer.Core.Localization.AppStrings.Get("web.settings.appKeys.off")));
+            Check(Descendants(users).OfType<TextBlock>().Any(block => block.Text == "Fixture connected app"),
+                "A disabled app sign-in notice leaves connected devices visible for removal");
+            server.SiloAppDevicesSupported = false;
             server.Target["break_glass"] = true; server.Target["password_login"] = false; server.Version++;
             await InvokeAsync(FindButton(users, "Reload / review current server state")); await SettledAsync(() => Ready(users));
             Check(HasBreakGlassWarning(users), "the owner sees the break-glass warning without opening the editor");

@@ -1039,6 +1039,24 @@ public sealed partial class MpvOscRuntimeTests
     }
 
     [Fact]
+    public void WatchPartyUpgradesOfferManualIntroAgainWithoutChangingSoloAlways()
+    {
+        var result = CaptureStats(1920, 1080, 1920, 1080, false, setup: """
+            local state = osc_test_state
+            state.visible = false; state.intro_mode = 'always'; state.marker_content_id = 'episode'
+            state.intro_start = 0; state.intro_end = 30; state.time_pos = 5
+            state.watch_party = {is_host=true, party_upgrades=true}
+            osc_test_check(); assert(not state.intro_pending and state.skip_visible)
+            state.intro_prompt_remaining = 0; osc_test_check(); assert(not state.skip_visible)
+            state.visible = true; osc_test_check()
+            assert(state.skip_visible and state.skip_label == 'Skip Intro' and not state.intro_pending)
+            state.watch_party = nil
+            mp.set_property('user-data/probe-result', state.intro_mode)
+            """, rawAss: true, resultProperty: "user-data/probe-result");
+        Assert.Equal("always", result);
+    }
+
+    [Fact]
     public void ExpiredAskOfferFollowsControlsWithoutRenewingTimerOrCapturingSpaceAndFocus()
     {
         var result = CaptureStats(1920, 1080, 1920, 1080, false, setup: """

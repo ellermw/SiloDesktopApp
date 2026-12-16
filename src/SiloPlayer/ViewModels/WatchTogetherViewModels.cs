@@ -219,7 +219,14 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         _adoptableInitializationGeneration = generation;
         bool IsCurrent() => !_disposed && generation == _initializationGeneration && ownsJoin()
             && _apiClient.IsCurrentContext(authority) && RoomId == roomId && RoomToken == roomToken;
-        if (RoomId != roomId) RoomClock.Reset();
+        if (RoomId != roomId)
+        {
+            RoomClock.Reset();
+            Room = null;
+            _activity.Clear();
+            LastAutoStartRevision = -1;
+            ShouldAutoStartPlayback = false;
+        }
         RoomId = roomId;
         RoomToken = roomToken;
         ErrorMessage = null;
@@ -229,7 +236,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         {
             var detail = await _playbackApi.GetWatchTogetherRoomAsync(roomId, roomToken);
             if (!IsCurrent()) return;
-            Room = detail.Room;
+            ApplyRoomSnapshot(detail.Room);
         }
         catch (ApiException ex) when (ex.StatusCode == 404 || ex.StatusCode == 410)
         {
@@ -304,7 +311,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         try
         {
             var resp = await _playbackApi.PromoteWatchTogetherSuggestionAsync(RoomId, RoomToken, suggestionId);
-            Room = resp.Room;
+            ApplyRoomSnapshot(resp.Room);
         }
         catch (Exception ex) { SetLocalizedError(WatchPartyText.ActionFailure("web.watchTogether.actions.promoteFailed", "Could not start that suggestion", ex)); }
     }
@@ -345,7 +352,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
     {
         if (IsBusy || !IsHost || Room?.Phase != "lobby" || string.IsNullOrWhiteSpace(Room.SelectedContentId) || !Capabilities.StagedSelection) return;
         IsBusy = true; ErrorMessage = null;
-        try { Room = (await _playbackApi.StartWatchTogetherRoomPlaybackAsync(RoomId!)).Room; }
+        try { ApplyRoomSnapshot((await _playbackApi.StartWatchTogetherRoomPlaybackAsync(RoomId!)).Room); }
         catch (Exception ex) { SetLocalizedError(WatchPartyText.ActionFailure("web.watchTogether.actions.startFailed", "Could not start playback", ex)); }
         finally { IsBusy = false; }
     }
@@ -353,7 +360,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
     {
         if (IsBusy || !IsHost || Room?.Phase != "lobby" || !Capabilities.SelectionModeSwitch) return;
         IsBusy = true; ErrorMessage = null;
-        try { Room = (await _playbackApi.UpdateWatchTogetherSelectionModeAsync(RoomId!, mode)).Room; UpdateSuggestionPermissions(Suggestions); }
+        try { ApplyRoomSnapshot((await _playbackApi.UpdateWatchTogetherSelectionModeAsync(RoomId!, mode)).Room); UpdateSuggestionPermissions(Suggestions); }
         catch (Exception ex) { SetLocalizedError(WatchPartyText.ActionFailure("web.watchTogether.actions.modeFailed", "Could not change how the room picks", ex)); }
         finally { IsBusy = false; }
     }
@@ -390,19 +397,21 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
     /// <c>transport_command</c> that all peers will apply via
     /// <see cref="TransportCommandReceived"/>.
     /// </summary>
-    public void RequestTransport(string action, double positionSeconds, bool isPaused)
+    public void RequestTransport(string action, double positionSeconds, bool isPaused, string? intent = null)
     {
         if (string.IsNullOrEmpty(AttachedSessionId)) return;
         if (ConnectionState != "connected") return;
-        if (Room?.Phase != "playing" ||
-            (action == "seek" ? !Room.SelfCanManageRoom : !Room.SelfCanControlTransport)) return;
-        _ = SendWsMessageAsync(new Dictionary<string, object?>
+        if (Room is not { Phase: "playing", UpNext: null, PreparationPending: false } ||
+            (action == "seek" ? !Room.CanSeek : !Room.SelfCanControlTransport)) return;
+        var message = new Dictionary<string, object?>
         {
             ["type"] = "transport_request",
             ["action"] = action,
             ["position_seconds"] = positionSeconds,
             ["is_paused"] = isPaused,
-        });
+        };
+        if (Capabilities.PartyUpgrades && intent is ("skip_intro" or "skip_recap")) message["intent"] = intent;
+        _ = SendWsMessageAsync(message);
     }
 
     /// <summary>Periodic state report. Sent 1.5s-ish by the coordinator so the
@@ -500,26 +509,27 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
         }
     }
 
-    private async Task SendWsMessageAsync(IDictionary<string, object?> body)
+    private async Task<bool> SendWsMessageAsync(IDictionary<string, object?> body, ClientWebSocket? expectedSocket = null)
     {
-        var ws = _ws;
+        var ws = expectedSocket ?? _ws;
         var ct = _wsCts?.Token ?? CancellationToken.None;
         var authority = _apiClient.CaptureContext();
-        if (ws == null || ws.State != WebSocketState.Open) return;
+        if (ws == null || ws.State != WebSocketState.Open) return false;
         var entered = false;
         try
         {
             await _wsSendGate.WaitAsync(ct);
             entered = true;
             if (!ReferenceEquals(ws, _ws) || ws.State != WebSocketState.Open || _disposed ||
-                !_apiClient.IsCurrentContext(authority)) return;
+                !_apiClient.IsCurrentContext(authority)) return false;
             if (body.TryGetValue("session_id", out var session) && session is string sessionId &&
-                sessionId != AttachedSessionId) return;
+                sessionId != AttachedSessionId) return false;
             var json = JsonSerializer.Serialize(body);
             var bytes = Encoding.UTF8.GetBytes(json);
             await ws.SendAsync(bytes, WebSocketMessageType.Text, true, ct);
+            return true;
         }
-        catch { /* best effort — next attempt will retry */ }
+        catch { return false; }
         finally { if (entered) _wsSendGate.Release(); }
     }
 
@@ -648,6 +658,8 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
                 RoomToken != roomToken || !ReferenceEquals(_ws, ws)) return null;
             if (ws.SubProtocol != ticket.Protocol) throw new InvalidOperationException("Room socket protocol was not negotiated.");
             onConnected?.Invoke();
+            if (Capabilities.PartyUpgrades && !await SendWsMessageAsync(new Dictionary<string, object?>
+                { ["type"] = "party_features", ["preparation"] = true }, ws)) return null;
             await RunOnUiThreadAsync(() => ConnectionState = "connected");
             await RunOnUiThreadAsync(() => StartClockPings(ws));
 
@@ -666,6 +678,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
 
                 if (result.MessageType == WebSocketMessageType.Close) return (int?)result.CloseStatus;
 
+                if (message.Length + result.Count > 16 * 1024 * 1024) return null;
                 message.Write(buffer, 0, result.Count);
                 if (!result.EndOfMessage) continue;
                 var receivedAt = DateTimeOffset.UtcNow;
@@ -676,7 +689,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
                 if (!_apiClient.IsCurrentContext(authority) || RoomId != roomId || RoomToken != roomToken) return null;
                 await RunOnUiThreadAsync(() =>
                 {
-                    if (_apiClient.IsCurrentContext(authority) && RoomId == roomId && RoomToken == roomToken)
+                    if (ReferenceEquals(_ws, ws) && _apiClient.IsCurrentContext(authority) && RoomId == roomId && RoomToken == roomToken)
                         HandleFrameAt(json, receivedAt);
                 });
             }
@@ -697,13 +710,18 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
 
     private void SetConnectionState(string value)
     {
+        void Apply()
+        {
+            if (value != "connected") RetirePartyRequests();
+            ConnectionState = value;
+        }
         if (_dispatcher == null || _dispatcher.HasThreadAccess)
         {
-            ConnectionState = value;
+            Apply();
             return;
         }
 
-        _dispatcher.TryEnqueue(() => ConnectionState = value);
+        _dispatcher.TryEnqueue(Apply);
     }
 
     private Task RunOnUiThreadAsync(Action action)
@@ -749,7 +767,7 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
                     {
                         var snap = JsonSerializer.Deserialize<WatchTogetherRoomSnapshot>(
                             roomEl.GetRawText(), SnakeJsonOptions);
-                        if (snap != null) { Room = snap; _socketSnapshotVersion++; }
+                        if (snap != null) { ApplyRoomSnapshot(snap); _socketSnapshotVersion++; }
                     }
                     break;
                 case "suggestions_update":
@@ -793,6 +811,12 @@ public partial class WatchTogetherRoomViewModel : ObservableObject, IDisposable
                     break;
                 case "pong":
                     RecordClockPong(root, receivedAt);
+                    break;
+                case "party_result":
+                    CompletePartyRequest(root);
+                    break;
+                case "room_activity":
+                    ReceivePartyActivity(root);
                     break;
             }
         }

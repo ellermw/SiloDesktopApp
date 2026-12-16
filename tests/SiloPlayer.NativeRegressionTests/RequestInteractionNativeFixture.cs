@@ -111,7 +111,10 @@ internal static class RequestInteractionNativeFixture
                     // then mount the menu before invoking its real Click handler.
                     Program.Log($"TRACE: seasons action before opening: text={seasonsAction!.Text}; loaded={seasonsAction.IsLoaded}.");
                     more.ShowAt((Button)detail.FindName("MoreButton"));
-                    await UntilAsync(() => seasonsAction!.IsLoaded && seasonsAction.IsEnabled,
+                    // Finishing capability reads may replace the flyout entry
+                    // between ShowAt and Loaded. Invoke the actual mounted item.
+                    await UntilAsync(() => (seasonsAction = more.Items.OfType<MenuFlyoutItem>().SingleOrDefault(item =>
+                            Localized.GetText(item) == "web.detail.actions.requestSeasons")) is { IsLoaded: true, IsEnabled: true },
                         "season-menu-open", () => SeasonSetupState(detail, more, handler));
                     Program.Log($"PASS: promoted series naturally exposes Request seasons (staged={staged}) after its actual navigation load.");
                     if (!staged)

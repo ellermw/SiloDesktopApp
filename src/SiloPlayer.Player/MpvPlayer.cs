@@ -735,9 +735,11 @@ public sealed partial class MpvPlayer : IDisposable
     }
 
     /// <summary>Read mpv's actual cached seek ranges rather than guessing from cache duration.</summary>
-    public bool IsPositionCached(double seconds)
+    public bool IsPositionCached(double seconds) => IsRangeCached(seconds, seconds, allowInitialGap: false);
+
+    public bool IsRangeCached(double from, double to, bool allowInitialGap = true)
     {
-        if (!double.IsFinite(seconds)) return false;
+        if (!double.IsFinite(from) || !double.IsFinite(to) || from > to) return false;
         using var lease = EnterNative();
         if (!lease.Active) return false;
         for (var i = 0; i < 32; i++)
@@ -745,7 +747,7 @@ public sealed partial class MpvPlayer : IDisposable
             if (mpv_get_property_double(_mpvHandle, $"demuxer-cache-state/seekable-ranges/{i}/start", MPV_FORMAT_DOUBLE, out var start) < 0 ||
                 mpv_get_property_double(_mpvHandle, $"demuxer-cache-state/seekable-ranges/{i}/end", MPV_FORMAT_DOUBLE, out var end) < 0)
                 break;
-            if (seconds >= start && seconds <= end) return true;
+            if ((from >= start || allowInitialGap && from == 0 && start <= .05) && to <= end) return true;
         }
         return false;
     }

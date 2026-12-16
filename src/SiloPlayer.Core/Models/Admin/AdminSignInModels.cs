@@ -13,7 +13,13 @@ public sealed class AdminSignInCapabilities
     public bool LocalPasswordOffAccounts { get; set; }
 }
 
-public enum AdminPasswordOffGroup { EmailMatch, AdminLink }
+public enum AdminPasswordOffGroup { EmailMatch, AdminLink, Blocking }
+
+public sealed record AppSignInRisk(string Id, string Username, DateTimeOffset? SignInLinkExpiresAt)
+{
+    public static bool CanTurnOff(IReadOnlyList<AppSignInRisk>? accounts, DateTimeOffset now) =>
+        accounts != null && accounts.All(account => account.SignInLinkExpiresAt > now);
+}
 
 public sealed class AdminPasswordOffAccount
 {
@@ -38,6 +44,7 @@ public sealed class AdminPasswordOffTotals
 {
     [JsonRequired] public int EmailMatch { get; set; }
     [JsonRequired] public int AdminLink { get; set; }
+    public int Blocking { get; set; }
 }
 
 public sealed class AdminSignInProvider

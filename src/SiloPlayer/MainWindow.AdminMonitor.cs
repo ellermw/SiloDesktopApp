@@ -125,7 +125,16 @@ public sealed partial class MainWindow
             else if (mode == Microsoft.UI.Xaml.Navigation.NavigationMode.Forward && ContentFrame.CanGoForward) _navigationService.GoForwardImmediately();
             else _navigationService.NavigateImmediately(type, parameter);
         }
-        finally { _adminNavigationApproved = false; _adminNavigationPending = false; }
+        finally { CompleteAdminNavigation(); }
+    }
+
+    private void CompleteAdminNavigation()
+    {
+        _adminNavigationApproved = false;
+        _adminNavigationPending = false;
+        // A cancelled departure has no Navigated event. Resume outside the frame callback either way.
+        if (_navigationHostLoaded && _pendingActivations.HasPending)
+            DispatcherQueue.TryEnqueue(() => { if (!_windowClosed) TryConsumePendingActivation(); });
     }
 
     private void OnMaintenanceCatalogChanged(ApiRequestContext context, long epoch) => DispatcherQueue.TryEnqueue(() =>

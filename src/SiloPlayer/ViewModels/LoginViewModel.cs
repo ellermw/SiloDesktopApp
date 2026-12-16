@@ -495,7 +495,7 @@ public partial class LoginViewModel : ObservableObject
         }
     }
 
-    private static async Task<BitmapImage> CreateQrImageAsync(string value)
+    internal static async Task<BitmapImage> CreateQrImageAsync(string value)
     {
         if (string.IsNullOrWhiteSpace(value))
             throw new InvalidOperationException("The server did not provide a device verification URL.");

@@ -99,6 +99,54 @@ public static class MediaItemMenu
             flyout.Opening += (_, _) => RefreshRestartAction();
         }
 
+        if (item.Type is "movie" or "episode" or "season" or "series" &&
+            App.Services.GetService<WatchTogetherCoordinator>() is { ActiveRoom: { Capabilities.PartyUpgrades: true, Room: { } room } live } party)
+        {
+            var library = OpenedInLibrary();
+            bool OwnsPartyCard() => client.IsCurrentIdentityContext(menuOwner) && ReferenceEquals(live, party.ActiveRoom) &&
+                (owner == null || owner.IsLoaded && OpenedInLibrary() == library &&
+                    (owner is not IMediaItemOwner current || OwnsContent(current.MediaItem, item)));
+            async Task SendPartyCardAsync(bool suggest)
+            {
+                if (!OwnsPartyCard() || live.RoomId is not { } roomId || live.RoomToken is not { } proof) return;
+                try
+                {
+                    var detail = await catalog.GetItemDetailAsync(item.ContentId, library);
+                    if (!OwnsPartyCard()) return;
+                    if (detail.Type is "series" or "season")
+                    {
+                        string? shared = null;
+                        if (detail.Type == "series")
+                        {
+                            var picker = await App.Services.GetRequiredService<PlaybackApi>().GetWatchTogetherPickerAsync(roomId, proof);
+                            shared = picker.SharedHistory?.FirstOrDefault(entry => entry.Item.SeriesId == detail.ContentId)?.Item.ContentId;
+                        }
+                        var candidate = shared ?? detail.PlayContentId;
+                        if (!OwnsPartyCard() || string.IsNullOrEmpty(candidate)) return;
+                        detail = await catalog.GetItemDetailAsync(candidate, library);
+                        if (detail.Type != "episode" || item.Type == "series" && detail.SeriesId is { } series && series != item.ContentId) return;
+                    }
+                    if (!OwnsPartyCard() || detail.Type is not ("movie" or "episode")) return;
+                    var subtitle = detail.Type == "episode" && detail.SeasonNumber is { } season && detail.EpisodeNumber is { } episode
+                        ? $"{detail.SeriesTitle} · {EpisodeLabels.PartySubtitle(detail.EpisodeLabels, detail.AirDate, season, episode)}" : null;
+                    await party.SendTitleToPartyAsync(live, detail.ContentId, detail.Type, detail.Title, subtitle,
+                        detail.Type == "movie" ? detail.PosterUrl : item.PosterUrl, library, null, suggest, DialogRoot(), OwnsPartyCard);
+                }
+                catch (Exception ex)
+                {
+                    if (OwnsPartyCard()) toast.Error(ex, MediaItemCardActions.Problem(ex));
+                }
+            }
+            var args = new Dictionary<string, object?> { ["code"] = room.Code };
+            if (room.SelfCanManageRoom && room.SelectionMode == "host_pick")
+                flyout.Items.Add(BuildItem(() => room.Phase == "lobby"
+                    ? Core.Localization.AppStrings.Get("web.watchTogether.candidate.stageForRoom", fallback: "Stage it for the room")
+                    : Core.Localization.AppStrings.Get("web.detail.actions.playInRoom", args, $"Play in {room.Code}"),
+                    "\uE716", () => SendPartyCardAsync(false)));
+            flyout.Items.Add(BuildItem(() => Core.Localization.AppStrings.Get("web.detail.actions.suggestToRoom", args, $"Suggest to {room.Code}"),
+                "\uE716", () => SendPartyCardAsync(true)));
+        }
+
         if (item.UserState != null)
         {
             MenuFlyoutItem watchedAction = null!;

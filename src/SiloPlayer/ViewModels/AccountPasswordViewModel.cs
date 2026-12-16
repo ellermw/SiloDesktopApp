@@ -30,6 +30,8 @@ public sealed class AccountPasswordViewModel(AccountPasswordApi api) : Observabl
     public bool IsSubmitting { get => _isSubmitting; private set => SetProperty(ref _isSubmitting, value); }
     public bool CanChangePassword => _context is { } context && api.IsCurrentContext(context)
         && _capability is { State: "available", Allowed: true, MinimumPasswordLength: > 0, MaximumPasswordBytes: > 0 };
+    public bool CanAddPassword => _context is { } context && api.IsCurrentContext(context)
+        && _capability is { Allowed: false, AddPassword: true };
     public bool CanSignOutOtherSessions => CanChangePassword && _capability?.SignOutOtherSessions == true;
     public bool SignOutOtherSessions
     {
@@ -55,7 +57,7 @@ public sealed class AccountPasswordViewModel(AccountPasswordApi api) : Observabl
         {
             var capability = await api.GetCapabilityAsync(context, ct);
             if (!IsCurrent(generation, context)) return;
-            var policy = capability is { Allowed: true, MinimumPasswordLength: > 0, MaximumPasswordBytes: > 0 }
+            var policy = (capability.Allowed || capability.AddPassword) && capability.MinimumPasswordLength > 0 && capability.MaximumPasswordBytes > 0
                 ? await api.GetPolicyAsync(context, new PasswordPolicy
                 {
                     MinimumLength = capability.MinimumPasswordLength,
@@ -66,6 +68,7 @@ public sealed class AccountPasswordViewModel(AccountPasswordApi api) : Observabl
             _capability = capability;
             _policy = policy;
             OnPropertyChanged(nameof(CanChangePassword));
+            OnPropertyChanged(nameof(CanAddPassword));
             OnPropertyChanged(nameof(CanSignOutOtherSessions));
             OnPropertyChanged(nameof(Requirements));
         }
@@ -95,9 +98,10 @@ public sealed class AccountPasswordViewModel(AccountPasswordApi api) : Observabl
         }
         ErrorMessage = null;
         SuccessMessage = PasswordError = null;
-        if (!CanChangePassword)
+        var adding = CanAddPassword;
+        if (!CanChangePassword && !adding)
             ErrorMessage = AppStrings.Get("web.settings.account.password.error.unavailable");
-        else if (CurrentPassword.Length == 0)
+        else if (!adding && CurrentPassword.Length == 0)
             ErrorMessage = "Current password is required.";
         else if (NewPassword != ConfirmPassword)
             PasswordError = AppStrings.Get("web.settings.account.password.error.mismatch");
@@ -112,8 +116,18 @@ public sealed class AccountPasswordViewModel(AccountPasswordApi api) : Observabl
         IsSubmitting = true;
         try
         {
-            await api.ChangePasswordAsync(context, CurrentPassword, submittedPassword, signOutOthers, ct);
+            if (adding) await api.AddPasswordAsync(context, submittedPassword, ct);
+            else await api.ChangePasswordAsync(context, CurrentPassword, submittedPassword, signOutOthers, ct);
             if (!IsCurrent(generation, context)) return;
+            if (adding)
+            {
+                var reload = LoadAsync();
+                var reloadGeneration = _generation;
+                await reload;
+                if (IsCurrent(reloadGeneration, context))
+                    SuccessMessage = AppStrings.Get("web.settings.account.password.added", fallback: "Password added.");
+                return;
+            }
             ClearPasswords();
             SetProperty(ref _signOutOtherSessions, false, nameof(SignOutOtherSessions));
             SuccessMessage = signOutOthers ? AppStrings.Get("web.settings.account.password.changedSignedOutOthers") : AppStrings.Get("web.settings.account.password.changed");
@@ -161,6 +175,7 @@ public sealed class AccountPasswordViewModel(AccountPasswordApi api) : Observabl
         ErrorMessage = SuccessMessage = PasswordError = null;
         IsLoading = IsSubmitting = false;
         OnPropertyChanged(nameof(CanChangePassword));
+        OnPropertyChanged(nameof(CanAddPassword));
         OnPropertyChanged(nameof(CanSignOutOtherSessions));
         OnPropertyChanged(nameof(Requirements));
     }

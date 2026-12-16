@@ -33,6 +33,7 @@ internal static partial class AppUpdateNativeFixture
 
     internal static void Configure(IServiceCollection services)
     {
+        services.AddTransient<SiloPlayer.ViewModels.LoginViewModel>();
         services.AddSingleton<UpdateWire>();
         services.AddSingleton(provider => new AppUpdateService(new HttpClient(provider.GetRequiredService<UpdateWire>()),
             Path.Combine(Program.ResultDirectory, "updates"), typeof(App).Assembly.GetName().Version!)
@@ -314,6 +315,25 @@ internal static partial class AppUpdateNativeFixture
             var primary = Descendants<Button>(active).Single(button => button.Name == "PrimaryButton");
             Click(primary);
         }
+        else if (scenario == "automatic")
+        {
+            navigation.Navigate<LoginPage>();
+            await Until(() => navigation.Frame?.Content is LoginPage { IsLoaded: true });
+            var frame = navigation.Frame!;
+            var login = (LoginPage)frame.Content;
+            var link = Descendants<HyperlinkButton>(login).Single(button => Equals(button.Content, "Open sign-in link"));
+            var handoff = installer.Handoff = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(window), 0x10, IntPtr.Zero, IntPtr.Zero);
+                await Until(() => installer.Calls == 1);
+                if (link.IsEnabled) throw new InvalidOperationException("Sign-in link remained enabled during update handoff.");
+                frame.Navigate(typeof(PasswordRecoveryPage), "https://fixture.invalid/sign-in-link#fixture-link");
+                if (!ReferenceEquals(frame.Content, login) || closed.Task.IsCompleted)
+                    throw new InvalidOperationException("Recovery activation bypassed the pending shutdown guard.");
+            }
+            finally { handoff.TrySetResult(true); }
+        }
         else SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(window), 0x10, IntPtr.Zero, IntPtr.Zero);
         await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var expectedCalls = scenario is "notify" or "session" ? 0 : 1;
@@ -368,9 +388,30 @@ internal static partial class AppUpdateNativeFixture
             if (client.IsCurrentIdentityContext(saveIdentity) || !player.PendingProgressSave.IsCompleted || heldSave.Task.IsCompleted)
                 throw new InvalidOperationException("The retired save must be excluded from the current viewer's navigation barrier while remaining outstanding.");
         }
+        var root = (Panel)window.Content;
+        var nav = (NavigationView)root.FindName("NavView");
+        var frame = (Frame)root.FindName("ContentFrame");
         try
         {
-            SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(window), 0x10, IntPtr.Zero, IntPtr.Zero);
+            if (scenario == "staged-drain-held")
+            {
+                // Exercise the loaded activation path without running saved-account startup.
+                typeof(MainWindow).GetField("_navigationHostLoaded", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
+                var overlay = (UIElement)root.FindName("AudiobookNowListeningControl");
+                var scope = new NowListeningFocusScope();
+                scope.Open(root, overlay, null, () => true);
+                try
+                {
+                    if (frame.IsEnabled) throw new InvalidOperationException("Now Listening did not disable the covered frame.");
+                    SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(window), 0x10, IntPtr.Zero, IntPtr.Zero);
+                    await Until(() => frame.ReadLocalValue(Control.IsEnabledProperty) is false);
+                }
+                finally { scope.Close(overlay, returnFocus: false); }
+                window.ActivateFromArgument(client.BaseUrl.TrimEnd('/') + "/sign-in-link#fixture-link");
+                if (frame.Content is not HomePage || !nav.IsPaneVisible || frame.IsEnabled)
+                    throw new InvalidOperationException("A pending recovery activation changed the guarded Home shell.");
+            }
+            else SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(window), 0x10, IntPtr.Zero, IntPtr.Zero);
             if (scenario == "staged-drain-complete")
             {
                 await closed.WaitAsync(TimeSpan.FromSeconds(9));
@@ -387,6 +428,12 @@ internal static partial class AppUpdateNativeFixture
                 var lifetime = (CancellationTokenSource)typeof(MainWindow).GetField("_appUpdateLifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
                 if (lifetime.IsCancellationRequested || (bool)typeof(MainWindow).GetField("_receiverShutdownStarted", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!)
                     throw new InvalidOperationException("A failed manual update left the still-open app's lifetime or close state stopped.");
+                if (scenario == "staged-drain-held")
+                {
+                    await Until(() => frame.Content is PasswordRecoveryPage { IsLoaded: true } && !nav.IsPaneVisible);
+                    if (!frame.IsEnabled || !Descendants<Button>(frame).Any(button => button.IsEnabled && button.Visibility == Visibility.Visible))
+                        throw new InvalidOperationException("Recovery controls stayed disabled after Now Listening and the failed handoff ended.");
+                }
             }
             Program.Log($"PASS: actual MainWindow {scenario} preserves the completed-stage playback-save gate: prepares={installer.Prepares}, arms={installer.Arms}, preparedCloses={installer.PreparedCloses}, cancels={installer.Cancels}; no helper/installer executed.");
         }
@@ -696,11 +743,12 @@ internal static partial class AppUpdateNativeFixture
         public string? LauncherRoot;
         public bool CanScheduleFullInstaller => LauncherRoot is null || UpdateInstallation.SupportsVersionedFullInstaller(LauncherRoot);
         public int Calls; public bool Restart; public int ConfirmedCloses;
+        public TaskCompletionSource<bool>? Handoff;
         public Task<bool> ScheduleAsync(AppRelease release, string path, bool restart, CancellationToken ct)
         {
             if (!CanScheduleFullInstaller) return Task.FromResult(false);
             if (!File.Exists(path)) throw new InvalidOperationException("Missing synthetic staged package.");
-            Calls++; Restart = restart; return Task.FromResult(true);
+            Calls++; Restart = restart; return Handoff?.Task ?? Task.FromResult(true);
         }
         public void ConfirmNormalClose() { if (Calls != 0) ConfirmedCloses++; }
     }

@@ -216,6 +216,7 @@ public sealed partial class SettingsPage : Page
             ViewModel.CloseNewEpisodesPreference();
             StopHouseholdSessionsPolling();
             DeactivateDevices();
+            DeactivateSiloSync();
         };
         BuildSubtitleColorSwatches();
         InitializeNotInterested();
@@ -628,6 +629,7 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
         DeactivateDevices();
         DeactivateApiKeys();
         DeactivateLoginSessions();
+        DeactivateSiloSync();
         DeactivateLayoutTransfer();
         ViewModel.CloseNewEpisodesPreference();
         ViewModel.DeactivateTitleArt();
@@ -1248,6 +1250,7 @@ _webhookPlexAuthCts?.Cancel();
         RetireWebhookOwnership();
         DeactivateDevices();
         DeactivateLoginSessions();
+        DeactivateSiloSync();
         DeactivateApiKeys();
         DeactivateConnectApps();
         DeactivateYourData();
@@ -1400,6 +1403,7 @@ _webhookPlexAuthCts?.Cancel();
 
         if (tag == "CardOverlays") { SelectSettingsSection("Interface"); return; }
         var tabs = new[] { InterfaceTab, PlaybackTab, LibrariesTab, SubtitlesTab, HomeScreenTab, TitlePagesTab, CardOverlaysTab, PersonalizeTab, RequestsTab, ImportTab, WebhookSyncTab, WatchProvidersTab, DevicesTab, NotificationsSettingsTab, ConnectAppsTab, ApiKeysTab, ProfilesTab, AccountPasswordTab, AccessibilityTab, PluginsTab, YourDataTab, SessionsTab };
+        DeactivateSiloSync();
         foreach (var tab in tabs)
         {
             tab.Style = (Style)Resources["InactiveTabStyle"];
@@ -1408,7 +1412,7 @@ _webhookPlexAuthCts?.Cancel();
         clickedButton.Style = (Style)Resources["ActiveTabStyle"];
 
         AccountPasswordPanel.Visibility = tag == "Account" ? Visibility.Visible : Visibility.Collapsed;
-        if (tag == "Account") { _ = _accountPassword.LoadAsync(); _ = LoadAccountSignInAsync(); }
+        if (tag == "Account") { _ = _accountPassword.LoadAsync(); _ = LoadAccountSignInAsync(); _ = LoadSiloSyncAsync(false); }
         else { _accountPassword.Deactivate(); DeactivateAccountSignIn(); }
         if (tag != "Interface") ++_overlayLoadGeneration;
         InterfacePanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
@@ -1471,6 +1475,7 @@ _webhookPlexAuthCts?.Cancel();
         else if (tag == "Sessions")
         {
             _ = LoadSessionsAsync();
+            _ = LoadSiloSyncAsync(true);
         }
         else if (tag == "ApiKeys")
         {
@@ -2077,7 +2082,10 @@ _webhookPlexAuthCts?.Cancel();
         var draftOwner = client.CaptureIdentityContext();
         try
         {
+            var retryCounts = _cardOverlayService.CountsReadFailed;
             await _cardOverlayService.EnsureLoadedAsync();
+            if (retryCounts && _cardOverlayService.CountsReadFailed && client.IsCurrentContext(context))
+                await _cardOverlayService.RefreshUnstartedCountsAsync();
             var catalog = App.Services.GetRequiredService<CatalogApi>();
             IReadOnlySet<string> shown;
             try { shown = await catalog.GetShownRatingSourcesAsync(); }
@@ -2130,6 +2138,7 @@ _webhookPlexAuthCts?.Cancel();
         actions.Children.Add(mode); actions.Children.Add(enabled); body.Children.Add(actionRow);
         var badgeRow = SettingsRow("Card overlay badges", "Show overlay badges on media cards for this profile.", out var badgeControl);
         badgeControl.Children.Add(badges); body.Children.Add(badgeRow);
+        var afterBadges = body.Children.Count;
         if (_cardOverlayService.HasProfileOverride)
         {
             var restore = new Button { Content = "Restore default server settings", HorizontalAlignment = HorizontalAlignment.Left };
@@ -2147,7 +2156,81 @@ _webhookPlexAuthCts?.Cancel();
             body.Children.Add(SecondaryText("These controls need a compatible server and successfully loaded profile settings. Reopen this page to retry."));
             SetSettingsEnabled(general, false);
         }
+        // The watch-status corner is available even when the server or profile turns badges off.
+        if (_cardOverlayService.SupportsUnstartedCounts || _cardOverlayService.CountsReadFailed)
+            body.Children.Insert(afterBadges, BuildUnstartedCountsRow(api));
         CardOverlaysGeneralHost.Children.Add(general);
+    }
+
+    private ApiIdentityContext? _savingUnstartedCounts;
+    private event Action? UnstartedSaveFinished;
+
+    private Grid BuildUnstartedCountsRow(SettingsApi api)
+    {
+        var owner = api.CaptureIdentityContext();
+        var generation = _overlayLoadGeneration;
+        var label = L("settingsManifest.ui.card_unstarted_episode_counts.label", "Episode counts on unstarted shows");
+        var description = L("settingsManifest.ui.card_unstarted_episode_counts.description",
+            "Show how many episodes a series or season has on its poster before you start watching it.");
+        var row = SettingsRow(label, description, out var controls);
+        var detail = (TextBlock)((StackPanel)row.Children[0]).Children[1];
+        var toggle = new ToggleSwitch { OnContent = "", OffContent = "" };
+        AutomationProperties.SetName(toggle, label);
+        AutomationProperties.SetAutomationId(toggle, "CardUnstartedEpisodeCounts");
+        var binding = false;
+        bool Current() => generation == _overlayLoadGeneration && IsCurrentCardOverlayDraft() &&
+            _cardOverlayService.IsCurrentImageOwner(owner);
+        void Render()
+        {
+            var value = _cardOverlayService.UnstartedCounts;
+            row.Visibility = Current() && _cardOverlayService.SupportsUnstartedCounts ? Visibility.Visible : Visibility.Collapsed;
+            detail.Text = _cardOverlayService.CountsReadFailed
+                ? L("web.settings.cardOverlay.unstartedCountsLoadFailed", "Couldn't load this setting. Refresh the page to try again.")
+                : description;
+            if (value is not bool known) { controls.Children.Clear(); return; }
+            binding = true;
+            toggle.IsOn = known;
+            toggle.IsEnabled = _savingUnstartedCounts != owner;
+            if (controls.Children.Count == 0) controls.Children.Add(toggle);
+            binding = false;
+        }
+        void Refresh() => row.DispatcherQueue.TryEnqueue(() => { if (row.IsLoaded) Render(); });
+        row.Loaded += (_, _) =>
+        {
+            _cardOverlayService.Changed -= Refresh;
+            _cardOverlayService.Changed += Refresh;
+            UnstartedSaveFinished -= Refresh;
+            UnstartedSaveFinished += Refresh;
+            Render();
+        };
+        row.Unloaded += (_, _) =>
+        {
+            if (row.IsLoaded) return;
+            _cardOverlayService.Changed -= Refresh;
+            UnstartedSaveFinished -= Refresh;
+        };
+        toggle.Toggled += async (_, _) =>
+        {
+            if (binding || !row.IsLoaded || !Current() || _savingUnstartedCounts == owner ||
+                _cardOverlayService.UnstartedCounts is not bool known || known == toggle.IsOn) return;
+            _savingUnstartedCounts = owner;
+            toggle.IsEnabled = false;
+            try
+            {
+                await _cardOverlayService.SaveUnstartedCountsAsync(owner, toggle.IsOn);
+            }
+            catch (Exception ex)
+            {
+                if (Current() && row.IsLoaded) ViewModel.ErrorMessage = ex.DisplayMessage();
+            }
+            finally
+            {
+                if (_savingUnstartedCounts == owner) _savingUnstartedCounts = null;
+                UnstartedSaveFinished?.Invoke();
+            }
+        };
+        Render();
+        return row;
     }
 
     private static readonly (string Title, string Description, string[] Ids)[] OverlayGroups =

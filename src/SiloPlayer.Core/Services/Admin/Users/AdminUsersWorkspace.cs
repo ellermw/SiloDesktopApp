@@ -13,7 +13,7 @@ internal sealed class AdminUsersReceiptReviews
     private static AdminUsersOperation Family(AdminUsersOperation operation) =>
         operation == AdminUsersOperation.ResetEmail ? AdminUsersOperation.ResetLink : operation;
     internal static bool Tracks(AdminUsersOperation operation) =>
-        operation is AdminUsersOperation.ViewAs or AdminUsersOperation.ResetLink or AdminUsersOperation.ResetEmail;
+        operation is AdminUsersOperation.ViewAs or AdminUsersOperation.ResetLink or AdminUsersOperation.ResetEmail or AdminUsersOperation.CreateSignInLink;
     internal bool Any { get { lock (_pending) return _pending.Count != 0; } }
     internal AdminUsersReconciliation? Find(string account, AdminUsersOperation operation)
     {
@@ -253,6 +253,11 @@ public sealed class AdminUsersWorkspace : IDisposable
                 => new(operation, account, root + "/profiles", true, true),
             AdminUsersOperation.LinkIdentity or AdminUsersOperation.UnlinkIdentity => new(operation, account, root + "/identities", true, true),
             AdminUsersOperation.RevokeSession or AdminUsersOperation.RevokeSessions => new(operation, account, root + "/login-sessions", true, true),
+            AdminUsersOperation.RemoveAppDevice or AdminUsersOperation.RemovePersonKey or AdminUsersOperation.DenyAppDevice
+                => new(operation, account, root + "/keys", false, true),
+            AdminUsersOperation.WithdrawDeviceApproval => new(operation, account, root + "/device-preapprovals", false, true),
+            AdminUsersOperation.ClearProfileSetOverride or AdminUsersOperation.ClearHiddenProfile or AdminUsersOperation.DismissSettledProfileEdit
+                => new(operation, account, root + "/profile-set/edits", false, true),
             AdminUsersOperation.SetSetting or AdminUsersOperation.ResetSetting => new(operation, account, root + "/settings/values", true, true),
             AdminUsersOperation.SaveSections or AdminUsersOperation.ResetSections
                 => new(operation, account, root + "/profiles/" + AdminUsersApi.Segment(write.ResourceId!) + "/sections?scope=home", true, true),

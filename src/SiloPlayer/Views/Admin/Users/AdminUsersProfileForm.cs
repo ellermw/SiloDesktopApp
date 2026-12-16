@@ -65,7 +65,12 @@ internal sealed class AdminUsersProfileForm : IDisposable
             _avatarChanged = previous._avatarChanged;
         }
         _client = client;
-        if (support.Avatars) { _avatars = new FarmAvatarPicker(client.BaseUrl, FarmAvatars.ParseId(_draft.Avatar)); _avatars.Pressed += AvatarPressed; }
+        if (support.Avatars)
+        {
+            _avatars = new FarmAvatarPicker(client, FarmAvatars.ParseId(_draft.Avatar), previous?._avatars);
+            _avatars.Pressed += AvatarPressed;
+            _avatars.CatalogChanged += RefreshAvatar;
+        }
         _pinToggle = ActionButton("", style: "GhostButtonStyle", height: 28);
         var root = new StackPanel { Spacing = 20 };
         root.Children.Add(ProfileSection());
@@ -126,7 +131,14 @@ internal sealed class AdminUsersProfileForm : IDisposable
             pinField.Children.Add(_pinToggle);
         }
         pinField.Children.Add(_pinProblem);
-        fields.Children.Add(nameField); fields.Children.Add(pinField);
+        fields.Children.Add(nameField);
+        if ((_saved?.Text("sync_id") ?? "").Length == 0) fields.Children.Add(pinField);
+        else
+        {
+            _draft = _draft with { Pin = "", ClearPin = false };
+            _pin.Password = "";
+            fields.Children.Add(Text(S("web.profiles.editor.sharedPinDescription", "The account holder manages this shared profile's PIN."), 12, true));
+        }
         Grid.SetColumn(fields, 1); top.Children.Add(fields);
         // Narrow: the preview card sits above the fields.
         var stacked = false;
@@ -159,15 +171,17 @@ internal sealed class AdminUsersProfileForm : IDisposable
     /// <summary>The preview's picture and its caption: the chosen icon, else the stored upload while it stands, else initials.</summary>
     private void RefreshAvatar()
     {
-        var chosen = FarmAvatars.Find(FarmAvatars.ParseId(_draft.Avatar));
+        var id = FarmAvatars.ParseId(_draft.Avatar);
+        var chosen = _avatars?.Find(id) ?? FarmAvatars.Find(id);
         var kept = !_avatarChanged && _saved?.Text("avatar_source") == "upload";
-        _avatars?.Show(chosen?.Id ?? "", hint: !kept);
+        _avatars?.Show(id, hint: !kept);
         // An upload the server cannot address (its store is unavailable) reads as initials, as on the web.
-        var uploaded = kept ? _client.ResolveServerUrl(_saved!.Text("avatar_url")) : null;
-        var address = chosen?.Url(_client.BaseUrl) ?? uploaded;
+        var stored = !_avatarChanged && _saved != null ? _client.ResolveServerUrl(_saved.Text("avatar_url")) : null;
+        var address = chosen?.Url(_client.BaseUrl) ?? stored;
         var picture = address == null ? null : Pictures.Convert(address, typeof(ImageSource), 96d, "") as ImageSource;
         FarmAvatarPicker.ShowPreview(_previewImage, picture, _initial);
-        _previewLabel.Text = chosen?.Label ?? (uploaded != null ? S("web.profiles.editor.customUpload", "Custom upload") : S("web.profiles.editor.initialsFallback", "Initials fallback"));
+        _previewLabel.Text = chosen?.Label ?? (stored == null ? S("web.profiles.editor.initialsFallback", "Initials fallback")
+            : kept ? S("web.profiles.editor.customUpload", "Custom upload") : S("web.profiles.editor.avatarAlt", "Profile avatar"));
     }
 
     private void Refresh()
@@ -350,7 +364,11 @@ internal sealed class AdminUsersProfileForm : IDisposable
 
     public void Dispose()
     {
-        if (_avatars != null) _avatars.Pressed -= AvatarPressed;
+        if (_avatars != null)
+        {
+            _avatars.Pressed -= AvatarPressed;
+            _avatars.CatalogChanged -= RefreshAvatar;
+        }
         _previewImage.Fill = null;
     }
 }

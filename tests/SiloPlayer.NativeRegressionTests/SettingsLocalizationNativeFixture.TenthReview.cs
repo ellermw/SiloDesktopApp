@@ -75,6 +75,7 @@ internal static partial class SettingsLocalizationNativeFixture
         Apply("en");
         var ctor = typeof(ProfileEditorDialog).GetConstructors(Private).Single();
         var editor = ctor.Invoke([parent.XamlRoot, new SiloPlayer.Core.Models.Auth.Profile { Id = "secondary", Name = "Raw profile" }, Array.Empty<Library>(), false, new AuthApi(client), true, true, false]);
+        typeof(ProfileEditorDialog).GetMethod("ConfigureFarmAvatars", Private)!.Invoke(editor, [true]);
         var profileDialog = Field<ContentDialog>(editor, "_dialog");
         await OpenReviewDialog(profileDialog, async () =>
         {
@@ -82,10 +83,11 @@ internal static partial class SettingsLocalizationNativeFixture
             foreach (var language in new[] { "de", "ar", "ja" })
             {
                 Apply(language); await Settle(profileDialog);
-                foreach (var key in new[] { "presetsHint", "moreOptions", "uploadsUnavailable", "uploadsUnavailableHint" })
+                foreach (var key in new[] { "presetsHint", "presets", "uploadsUnavailable", "uploadsUnavailableHint" })
                     RequireText((DependencyObject)profileDialog.Content, "web.profiles.editor." + key, "");
-                Check(name.Text == "Unsaved profile", "Generated profile label refresh lost name draft.");
-                Check(Descendants(profileDialog).OfType<Button>().Any(button => AutomationProperties.GetName(button) == AppStrings.Get("web.profiles.editor.moreOptions")), "More options accessible name did not refresh.");
+                Check(name.Text == "Unsaved profile", "Farm avatar label refresh lost name draft.");
+                Check(Descendants(profileDialog).OfType<Button>().Any(button => AutomationProperties.GetAutomationId(button) == "FarmCategory_animals" &&
+                    AutomationProperties.GetName(button) == AppStrings.Get("profiles.farm.animals")), "The farm category accessible name did not refresh.");
             }
         });
         Apply("en"); wire.TranslationAvailable = true;

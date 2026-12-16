@@ -137,6 +137,7 @@ internal static class CardOverlayRevisionNativeFixture
             library.Reset();
             Check(((FrameworkElement)Get(library, "_watchStatus")!).Visibility == Visibility.Collapsed, "library placeholder clears status");
             await CheckRightToLeftArtworkAsync(parent, service);
+            await CheckUnstartedCountsAsync(parent, servicesField);
             Program.Log("PASS: overlay revision cards, rail limits/centering, status/disable/recycle and quick-action interaction.");
         }
         finally
@@ -144,6 +145,199 @@ internal static class CardOverlayRevisionNativeFixture
             parent.Children.Remove(surface);
             await Task.Delay(100);
             servicesField.SetValue(null, previous);
+        }
+    }
+
+    private static async Task CheckUnstartedCountsAsync(StackPanel parent, FieldInfo services)
+    {
+        var saved = (IServiceProvider)services.GetValue(null)!;
+        var wire = new CountsWire();
+        using var http = new HttpClient(wire);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://fixture.invalid");
+        client.SetProfile("counts-profile");
+        var api = new SettingsApi(client);
+        var service = new CardOverlayService(api);
+        await service.EnsureLoadedAsync();
+        var host = new StackPanel { Width = 765, Padding = new Thickness(12), Spacing = 10 };
+        services.SetValue(null, new FixtureServices(saved, service, api));
+        parent.Children.Insert(0, host);
+        try
+        {
+            var page = new SettingsPage();
+            typeof(SettingsPage).GetMethod("BuildCardOverlayGeneralControls", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page, null);
+            var general = (Panel)page.FindName("CardOverlaysGeneralHost");
+            var panel = (Border)general.Children.Single();
+            general.Children.Clear();
+            host.Children.Add(panel);
+            var row = ((StackPanel)panel.Child).Children.OfType<Grid>().Single(g => Texts(g).Contains("Episode counts on unstarted shows"));
+            var controls = (Panel)row.Children[1];
+            await Task.Delay(100);
+            Check(controls.Children.Count == 0 && Texts(row).Any(s => s.Contains("Couldn't load")),
+                "unknown count preference shows the failed read without a switch");
+            wire.Value = false;
+            await service.RefreshUnstartedCountsAsync();
+            await WaitAsync(() => controls.Children.Count == 1);
+            var toggle = (ToggleSwitch)controls.Children[0];
+            Check(toggle.IsEnabled && !toggle.IsOn && wire.Writes == 0 && !service.Enabled,
+                "disabled badges do not disable the separate count preference or cause a write");
+            var item = new MediaItem { ContentId = "counted", Title = "New series", Type = "series",
+                UserState = new() { WatchedCount = 0, UnplayedCount = 12 } };
+            var poster = new PosterCard { SuppressImageLoading = true, MediaItem = item };
+            poster.SetCatalogGridLayout(185);
+            var library = new LibraryGridCard();
+            library.Bind(item, null);
+            var cards = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20 };
+            cards.Children.Add(poster); cards.Children.Add(library); host.Children.Add(cards);
+            await Task.Delay(90);
+            toggle.IsOn = true;
+            await WaitAsync(() => wire.Writes == 1 && toggle.IsEnabled && Status(poster).Visibility == Visibility.Visible);
+            var libraryStatus = (FrameworkElement)Get(library, "_watchStatus")!;
+            Check(wire.WroteProfile && AutomationProperties.GetName(Status(poster)) == "12 episodes left" &&
+                AutomationProperties.GetName(libraryStatus) == "12 episodes left", "a profile save refreshes both loaded poster hosts");
+            var detail = new ItemDetailPage();
+            Set(detail, "_seasonCardWidth", 185d);
+            var season = new Season { ContentId = "new-season", SeasonNumber = 1, EpisodeCount = 12,
+                UserData = new() { WatchedCount = 0, UnplayedCount = 12 } };
+            var createCard = typeof(ItemDetailPage).GetMethod("CreateSeasonCard", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var card = (Button)createCard.Invoke(detail, [season])!;
+            cards.Children.Add(card);
+            await Task.Delay(90); host.UpdateLayout();
+            var art = (Grid)((StackPanel)card.Content).Children[0];
+            Check(AutomationProperties.GetName(art.Children.OfType<CardWatchStatusIndicator>().Single()) == "12 episodes left",
+                "the same opt-in covers the season poster");
+            await MediaParityNativeFixture.CaptureAsync(host, "overlay-unstarted-counts.png");
+            foreach (var value in new[] { false, true })
+            {
+                cards.Children.Remove(library);
+                await WaitAsync(() => !library.IsLoaded);
+                wire.Value = value;
+                await service.RefreshUnstartedCountsAsync();
+                await WaitAsync(() => toggle.IsOn == value);
+                cards.Children.Insert(1, library);
+                await WaitAsync(() => library.IsLoaded);
+                Check((libraryStatus.Visibility == Visibility.Visible) == value && ReferenceEquals(library.MediaItem, item),
+                    "returning to a cached library updates the existing card when counts change to " + value);
+            }
+            wire.Value = null;
+            await service.RefreshUnstartedCountsAsync();
+            await WaitAsync(() => Texts(row).Any(s => s.Contains("Couldn't load")));
+            Check(toggle.IsOn && toggle.IsEnabled && wire.Writes == 1, "failed refetch retains the previous value with a warning");
+            wire.FailSave = true;
+            toggle.IsOn = false;
+            await WaitAsync(() => wire.Writes == 2 && toggle.IsEnabled);
+            Check(toggle.IsOn && !string.IsNullOrEmpty(page.ViewModel.ErrorMessage), "a rejected count write rolls the switch back and reports the error");
+            wire.FailSave = false;
+            foreach (var value in new[] { false, true })
+            {
+                var expectedWrites = wire.Writes + 1;
+                wire.FailEffective = true;
+                toggle.IsOn = value;
+                await WaitAsync(() => wire.Writes == expectedWrites && toggle.IsEnabled &&
+                    Texts(row).Any(s => s.Contains("Couldn't load")) && (Status(poster).Visibility == Visibility.Visible) == value);
+                Check(wire.Value == value && toggle.IsOn == value && service.UnstartedCounts == value && service.CountsReadFailed,
+                    "an accepted profile write survives failed verification when set to " + value);
+                wire.FailEffective = false;
+                await service.RefreshUnstartedCountsAsync();
+                await WaitAsync(() => !Texts(row).Any(s => s.Contains("Couldn't load")));
+            }
+
+            cards.Children.Remove(card);
+            Set(service, "_enabled", true);
+            var prefs = OverlayRegistry.DefaultPrefs;
+            prefs["availability"] = new(true, OverlayPosition.TopLeft);
+            Set(service, "_document", new CardOverlayPrefs(2, "plate", [], prefs) { Style = new() { Size = 2 } });
+            season.Availability = new() { Have = 1234, Total = 1235 };
+            season.EpisodeCount = season.UserData!.UnplayedCount = 1234;
+            var largeCard = (Button)createCard.Invoke(detail, [season])!;
+            cards.Children.Add(largeCard);
+            await Task.Delay(90); host.UpdateLayout();
+            var artwork = (Grid)((StackPanel)largeCard.Content).Children[0];
+            var badge = artwork.Children.OfType<StackPanel>().Single(p =>
+                p.HorizontalAlignment == HorizontalAlignment.Left && p.VerticalAlignment == VerticalAlignment.Top);
+            var status = artwork.Children.OfType<CardWatchStatusIndicator>().Single();
+            var left = badge.TransformToVisual(artwork).TransformBounds(new Rect(0, 0, badge.ActualWidth, badge.ActualHeight));
+            var right = status.TransformToVisual(artwork).TransformBounds(new Rect(0, 0, status.ActualWidth, status.ActualHeight));
+            Check(badge.Children.Count > 0 && left.Width > 0 && right.Width > 0 && left.Right < right.Left &&
+                badge.MaxWidth + status.ReservedWidth + 2 * status.Margin.Right < artwork.Width,
+                "maximum-size season availability stays clear of a four-digit unstarted count");
+
+            cards.Children.Remove(largeCard);
+            wire.FailCapabilities = true;
+            wire.OverlayEnabled = true;
+            await service.RefreshPreferencesAsync();
+            Check(service.CountsReadFailed && service.UnstartedCounts == true,
+                "failed discovery retains the same profile's count preference");
+            season.Availability = new() { Have = 10, Total = 12 };
+            season.EpisodeCount = season.UserData!.UnplayedCount = 12;
+            var legacyCard = (Button)createCard.Invoke(detail, [season])!;
+            cards.Children.Add(legacyCard);
+            await Task.Delay(90); host.UpdateLayout();
+            var legacyArt = (Grid)((StackPanel)legacyCard.Content).Children[0];
+            var topRight = legacyArt.Children.OfType<StackPanel>().Single(p =>
+                p.HorizontalAlignment == HorizontalAlignment.Right && p.VerticalAlignment == VerticalAlignment.Top);
+            var retained = legacyArt.Children.OfType<CardWatchStatusIndicator>().Single();
+            var availabilityBounds = topRight.TransformToVisual(legacyArt).TransformBounds(new Rect(0, 0, topRight.ActualWidth, topRight.ActualHeight));
+            var countBounds = retained.TransformToVisual(legacyArt).TransformBounds(new Rect(0, 0, retained.ActualWidth, retained.ActualHeight));
+            Check(topRight.Children.Count > 0 && availabilityBounds.Height > 0 && countBounds.Height > 0 &&
+                availabilityBounds.Top > countBounds.Bottom && AutomationProperties.GetName(retained) == "12 episodes left",
+                "stored top-right season availability sits below the retained count during discovery failure");
+            wire.FailCapabilities = false;
+            await service.RefreshUnstartedCountsAsync();
+            await WaitAsync(() => row.Visibility == Visibility.Visible && toggle.IsOn && toggle.IsEnabled);
+            client.SetProfile("different-profile");
+            toggle.IsOn = false;
+            await Task.Delay(60);
+            Check(wire.Writes == 4 && service.UnstartedCounts is null, "a retired settings row cannot change a different profile");
+        }
+        finally
+        {
+            parent.Children.Remove(host);
+            await Task.Delay(80);
+            services.SetValue(null, saved);
+        }
+
+        static async Task WaitAsync(Func<bool> ready)
+        {
+            for (var i = 0; i < 60 && !ready(); i++) await Task.Delay(35);
+            if (!ready()) throw new InvalidOperationException("Episode count controls did not settle.");
+        }
+    }
+
+    private sealed class CountsWire : HttpMessageHandler
+    {
+        public bool? Value;
+        public int Writes;
+        public bool WroteProfile, FailSave, FailEffective, FailCapabilities, OverlayEnabled;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            const string key = "ui.card_unstarted_episode_counts";
+            var uri = request.RequestUri!;
+            object body = new { };
+            if (uri.AbsolutePath.EndsWith("/contract/capabilities"))
+            {
+                if (FailCapabilities) return new(System.Net.HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
+                body = new { api_version = 1, manifest_revision = 34, supports_batched_effective = true };
+            }
+            else if (uri.AbsolutePath.EndsWith("/overlay-config")) body = new { enabled = OverlayEnabled };
+            else if (uri.AbsolutePath.EndsWith("/values/ui.card_overlays"))
+                body = new { key = "ui.card_overlays", value = new { version = 2, preset = "classic",
+                    items = new { availability = new { enabled = true, position = "top-right" } } } };
+            else if (uri.AbsolutePath.EndsWith("/values/effective"))
+            {
+                if (FailEffective) return new(System.Net.HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
+                body = new { items = new[] { new { key, value = Value } } };
+            }
+            else if (request.Method == HttpMethod.Put && uri.AbsolutePath.EndsWith("/values/" + key))
+            {
+                Writes++;
+                WroteProfile = uri.Query == "?scope=profile&profile_id=counts-profile";
+                if (FailSave) return new(System.Net.HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
+                using var doc = System.Text.Json.JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                Value = doc.RootElement.GetProperty("value").GetBoolean();
+                body = new { key, value = Value };
+            }
+            return new(System.Net.HttpStatusCode.OK) { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json") };
         }
     }
 
@@ -393,9 +587,11 @@ internal static class CardOverlayRevisionNativeFixture
         foreach (var next in children)
         foreach (var value in Texts(next)) yield return value;
     }
-    private sealed class FixtureServices(IServiceProvider fallback, CardOverlayService overlays) : IServiceProvider
+    private sealed class FixtureServices(IServiceProvider fallback, CardOverlayService overlays, SettingsApi? api = null) : IServiceProvider
     {
         private readonly SiloPlayer.Helpers.NavigationService navigation = new();
-        public object? GetService(Type type) => type == typeof(CardOverlayService) ? overlays : type == typeof(SiloPlayer.Helpers.NavigationService) ? navigation : fallback.GetService(type);
+        public object? GetService(Type type) => type == typeof(CardOverlayService) ? overlays :
+            type == typeof(SettingsApi) && api is not null ? api :
+            type == typeof(SiloPlayer.Helpers.NavigationService) ? navigation : fallback.GetService(type);
     }
 }

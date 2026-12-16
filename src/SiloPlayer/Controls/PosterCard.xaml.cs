@@ -63,10 +63,11 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         OverlayLeftEdge.Margin = OverlayRightEdge.Margin = new Thickness(edge);
         // Shown rail badges keep the inset their hosts chose; quick actions reset geometry without a rebind.
         _badges?.UpdateRailInset();
-        WatchStatus.Update(MediaItem?.UserState, _overlayGeometry);
+        var overlays = App.Services.GetRequiredService<CardOverlayService>();
+        WatchStatus.Update(MediaItem?.UserState, _overlayGeometry, showUnstarted: overlays.ShowUnstartedCountsFor(MediaItem));
         if (WatchStatus.Visibility == Visibility.Visible)
             OverlayTopLeft.MaxWidth = Math.Max(0, Width - 2 * edge - WatchStatus.ReservedWidth - _overlayGeometry.StackGap);
-        if (App.Services.GetRequiredService<CardOverlayService>().ManifestRevision < 25 && WatchStatus.Visibility == Visibility.Visible)
+        if (overlays.ManifestRevision < 25 && WatchStatus.Visibility == Visibility.Visible)
             OverlayTopRight.Margin = new Thickness(edge, edge + _overlayGeometry.WatchStatusSize + _overlayGeometry.StackGap, edge, edge);
     }
 
@@ -508,7 +509,8 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     {
         RefreshSpoilerArtwork();
         if (MediaItem is not { } item) return;
-        WatchStatus.Update(item.UserState, _overlayGeometry);
+        WatchStatus.Update(item.UserState, _overlayGeometry,
+            showUnstarted: App.Services.GetRequiredService<CardOverlayService>().ShowUnstartedCountsFor(item));
         SiloPlayer.Controls.MediaItemCardActions.BindText(SubtitleText, "Text", element => element.Text = ReferenceEquals(MediaItem, item) ? (item.UpcomingEvent is { } upcoming
             ? MediaItemCardActions.UpcomingSchedule(upcoming)
             : MediaItemCardActions.CardSubtitle(item, CurrentSortKey)) : SubtitleText.Text);

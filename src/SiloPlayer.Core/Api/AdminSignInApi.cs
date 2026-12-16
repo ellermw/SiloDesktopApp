@@ -34,6 +34,21 @@ public sealed class AdminSignInApi(SiloApiClient client)
     }
     public Task<AdminAccessPage<AdminAccessAccount>> AccountsAsync(MonitorAuthorityLease owner, string? cursor = null) => AdminAccessRules.AccountsAsync(client, owner, cursor);
 
+    private sealed class SignInRiskList
+    {
+        [System.Text.Json.Serialization.JsonRequired]
+        public List<AppSignInRisk>? Items { get; set; }
+    }
+
+    public async Task<IReadOnlyList<AppSignInRisk>> ReadAppSignInRiskAsync(MonitorAuthorityLease owner, CancellationToken ct = default)
+    {
+        var result = (await client.AdminAccessSendAsync<SignInRiskList>(owner, HttpMethod.Get,
+            "/api/v2/admin/sign-in/accounts-at-risk?change=app_keys_off", ct: ct).ConfigureAwait(false)).Body;
+        if (result.Items is not { } items || items.Any(account => account == null || string.IsNullOrWhiteSpace(account.Id)))
+            throw new AdminAccessException("invalid_response");
+        return items;
+    }
+
     public async Task<AdminPasswordOffAccounts> PasswordOffAccountsAsync(MonitorAuthorityLease owner, AdminPasswordOffGroup group,
         bool emailMatch, string? cursor = null, CancellationToken ct = default)
     {
@@ -41,18 +56,27 @@ public sealed class AdminSignInApi(SiloApiClient client)
         {
             AdminPasswordOffGroup.EmailMatch => "email_match",
             AdminPasswordOffGroup.AdminLink => "admin_link",
+            AdminPasswordOffGroup.Blocking => "blocking",
             _ => throw new ArgumentOutOfRangeException(nameof(group)),
         };
         var query = $"/api/v2/admin/sign-in/local-password-off/accounts?group={groupName}&email_auto_match={(emailMatch ? "true" : "false")}";
         var path = AdminPaging.WithPage(query, PasswordOffPageSize, cursor);
         var result = (await client.AdminAccessSendAsync<AdminPasswordOffAccounts>(owner, HttpMethod.Get, path, ct: ct).ConfigureAwait(false)).Body;
         AdminAccessRules.Page(new AdminAccessPage<AdminPasswordOffAccount> { Items = result.Items, Page = result.Page }, cursor, PasswordOffPageSize);
-        if (result.EmailAutoMatch != emailMatch || result.Totals is not { EmailMatch: >= 0, AdminLink: >= 0 } ||
+        if (result.EmailAutoMatch != emailMatch || result.Totals is not { EmailMatch: >= 0, AdminLink: >= 0, Blocking: >= 0 } ||
             result.Items.Any(account => account == null || string.IsNullOrEmpty(account.Id) || account.Username == null || account.Email == null ||
                 account.Role is not ("admin" or "user") ||
-                (group == AdminPasswordOffGroup.EmailMatch ? account.Reason != "email_match" : account.Reason is not ("administrator" or "email_match_off" or "no_email"))))
+                !ValidReason(group, account.Reason)))
             throw new AdminAccessException("invalid_response");
         return result;
+
+        static bool ValidReason(AdminPasswordOffGroup group, string reason) => group switch
+        {
+            AdminPasswordOffGroup.EmailMatch => reason == "email_match",
+            AdminPasswordOffGroup.AdminLink => reason is "administrator" or "email_match_off" or "no_email",
+            AdminPasswordOffGroup.Blocking => reason is "keys_only" or "no_way_in",
+            _ => false
+        };
     }
 
     public async Task<AdminAccessAccount> AccountAsync(MonitorAuthorityLease owner, string id)

@@ -384,6 +384,27 @@ public sealed class AdminProvidersTests
         Assert.False(next.Dirty);
     }
 
+    [Theory]
+    [InlineData(true, true, true, true, "Connected", true)]
+    [InlineData(true, false, false, null, "Connected", true)]
+    [InlineData(false, true, true, true, "Sharing only", true)]
+    [InlineData(false, true, true, null, "Sharing only", false)]
+    [InlineData(false, false, true, true, "Configured · off", false)]
+    [InlineData(false, true, false, true, "Configured · off", false)]
+    [InlineData(false, true, true, false, "Needs setup", false)]
+    [InlineData(true, true, true, false, "Needs setup", false)]
+    public void MarkerTileDistinguishesSharingFromLookup(bool fetch, bool submitter, bool share,
+        bool? ready, string label, bool connected)
+    {
+        var provider = new AdminMarkerProvider { Provider = "p", FetchEnabled = fetch, IsSubmitter = submitter, ContributeEnabled = share };
+        var state = new AdminProvidersState();
+        state = state with { MarkerTests = state.MarkerTests.Add("other", new() { Valid = false }) };
+        Assert.Equal((label, connected), state.MarkerStatus(provider, ready, false));
+        state = state with { MarkerTests = state.MarkerTests.Add("p", new() { Valid = false }) };
+        Assert.Equal(("Error", false), state.MarkerStatus(provider, ready, false));
+        Assert.Equal(("Editing", false), state.MarkerStatus(provider, ready, true));
+    }
+
     [Fact]
     public void ProviderTestResultsRemainScopedToTheTileThatRanThem()
     {
@@ -392,13 +413,67 @@ public sealed class AdminProvidersTests
         var state = new AdminProvidersState
         {
             SubtitleTestProvider = "subdl", SubtitleTest = subtitle,
-            MarkerTestProvider = "plugin:6:introdb", MarkerTest = marker,
+            MarkerTests = System.Collections.Immutable.ImmutableDictionary<string, AdminMarkerProviderValidation>.Empty.Add("plugin:6:introdb", marker),
         };
 
         Assert.Same(subtitle, state.SubtitleTestFor("subdl"));
         Assert.Null(state.SubtitleTestFor("subsource"));
         Assert.Same(marker, state.MarkerTestFor("plugin:6:introdb"));
         Assert.Null(state.MarkerTestFor("plugin:7:other"));
+    }
+
+    [Fact]
+    public async Task MarkerTestsSurviveOtherProvidersActionsUntilRemovalOrRetirement()
+    {
+        const string first = "plugin:6:introdb", second = "plugin:7:other";
+        using var h = new Harness();
+        using var list = JsonDocument.Parse(MarkerJson(10));
+        var a = list.RootElement.GetProperty("providers")[0].GetRawText();
+        var b = a.Replace(first, second).Replace("\"plugin_installation_id\":\"6\"", "\"plugin_installation_id\":\"7\"");
+        h.MarkerProvidersJson = $$"""{"providers":[{{a}},{{b}}]}""";
+        await h.Controller.OpenAsync();
+        h.Write = Ok("""{"valid":false,"error":"rejected"}""");
+        await h.Controller.TestMarkerAsync(first);
+        var failure = h.Controller.State.MarkerTestFor(first);
+        Assert.Equal("rejected", failure?.Error);
+        h.Write = Ok("""{"valid":true}""");
+        await h.Controller.TestMarkerAsync(second);
+        Assert.Same(failure, h.Controller.State.MarkerTestFor(first));
+        Assert.True(h.Controller.State.MarkerTestFor(second)?.Valid);
+        h.Write = Ok(b);
+        Assert.True(await h.Controller.SaveMarkerAsync(second, new Dictionary<string, object?> { ["fetch_priority"] = 10L }));
+        Assert.Null(h.Controller.State.MarkerTestFor(second));
+        Assert.Same(failure, h.Controller.State.MarkerTestFor(first));
+
+        h.Write = Ok("""{"valid":true}""");
+        await h.Controller.TestMarkerAsync(second);
+        h.MarkerProvidersJson = MarkerJson(10);
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.Null(h.Controller.State.MarkerTestFor(second));
+        Assert.Same(failure, h.Controller.State.MarkerTestFor(first));
+        h.Authority.Retire();
+        Assert.Empty(h.Controller.State.MarkerTests);
+    }
+
+    [Fact]
+    public async Task MarkerRetestDropsTheOldSuccessAndRecordsAnUnavailableTestOnce()
+    {
+        using var h = new Harness();
+        await h.Controller.OpenAsync();
+        var provider = Assert.Single(h.Controller.State.MarkerProviders);
+        h.Write = Ok("""{"valid":true}""");
+        await h.Controller.TestMarkerAsync(provider.Provider);
+        Assert.True(h.Controller.State.MarkerTestFor(provider.Provider)?.Valid);
+        var gate = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Write = _ => gate.Task;
+        var retest = h.Controller.TestMarkerAsync(provider.Provider);
+        Assert.Null(h.Controller.State.MarkerTestFor(provider.Provider));
+        gate.SetResult(AdminMonitorKit.Json("{}", HttpStatusCode.ServiceUnavailable));
+        await retest;
+        var state = h.Controller.State;
+        Assert.Equal(("Error", false), state.MarkerStatus(provider, true, false));
+        Assert.Contains("test outcome is unknown", state.MarkerTestFor(provider.Provider)?.Error);
+        Assert.Equal(2, h.Writes.Length);
     }
 
     public static TheoryData<string, AdminSubtitleSaveFailure> SubtitleFailureKinds => new()

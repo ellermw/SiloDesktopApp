@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Navigation;
 using SiloPlayer.Controls;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Services;
@@ -14,6 +15,7 @@ namespace SiloPlayer.Views;
 public sealed partial class RecommendationsPage : Page
 {
     public RecommendationsViewModel ViewModel { get; }
+    private readonly SiloApiClient _client;
     private bool _eventsAttached;
     private bool _rowsBuildQueued;
     private bool _pageActive = true;
@@ -21,6 +23,7 @@ public sealed partial class RecommendationsPage : Page
     public RecommendationsPage()
     {
         using var timing = LibraryPerformanceTrace.Measure("for-you-constructor");
+        _client = App.Services.GetRequiredService<SiloApiClient>();
         ViewModel = App.Services.GetRequiredService<RecommendationsViewModel>();
         using (LibraryPerformanceTrace.Measure("for-you-xaml"))
             this.InitializeComponent();
@@ -33,6 +36,7 @@ public sealed partial class RecommendationsPage : Page
         base.OnNavigatedTo(e);
         _pageActive = true;
         ViewModel.BeginVisit();
+        if (!ViewModel.OwnsPresentedRows) HideRetiredContent();
         if (IsLoaded)
         {
             SlicedContent.ResumePendingBuilds();
@@ -47,8 +51,31 @@ public sealed partial class RecommendationsPage : Page
         base.OnNavigatedFrom(e);
     }
 
+    private void HideRetiredContent()
+    {
+        RowsPanel.Visibility = HeaderSubtitleText.Visibility = RefreshNotice.Visibility =
+            TasteProfilePanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void ClientContextInvalidated() => DispatcherQueue.TryEnqueue(RefreshForCurrentContext);
+
+    internal void RefreshForCurrentContext()
+    {
+        if (!_pageActive || !IsLoaded || !ViewModel.RetireChangedOwner()) return;
+        HideRetiredContent();
+        _ = ViewModel.LoadCommand.ExecuteAsync(null);
+    }
+
+    private void Page_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) _client.ContextInvalidated -= ClientContextInvalidated;
+    }
+
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
+        _client.ContextInvalidated -= ClientContextInvalidated;
+        _client.ContextInvalidated += ClientContextInvalidated;
+        if (!ViewModel.OwnsPresentedRows) HideRetiredContent();
         var timing = LibraryPerformanceTrace.Measure("for-you-loaded-start");
         if (!_eventsAttached)
         {
@@ -58,6 +85,7 @@ public sealed partial class RecommendationsPage : Page
                 // Rows are replaced as a batch while IsLoading is true. The
                 // IsLoading transition below queues one rebuild after the batch
                 // instead of reconstructing every carousel twice.
+                if (ViewModel.Rows.Count == 0) RowsPanel.Visibility = Visibility.Collapsed;
                 if (!ViewModel.IsLoading)
                     QueueRowsBuild();
             };
@@ -66,6 +94,10 @@ public sealed partial class RecommendationsPage : Page
                 if (args.PropertyName == nameof(ViewModel.TasteProfile))
                 {
                     DispatcherQueue.TryEnqueue(BuildTasteProfile);
+                }
+                else if (args.PropertyName == nameof(ViewModel.RefreshError))
+                {
+                    if (_pageActive && IsLoaded) UpdatePageState();
                 }
                 else if (args.PropertyName is nameof(ViewModel.IsLoading) or nameof(ViewModel.ErrorMessage) or nameof(ViewModel.Rows))
                 {
@@ -85,6 +117,7 @@ public sealed partial class RecommendationsPage : Page
         }
 
         var load = ViewModel.LoadCommand.ExecuteAsync(null);
+        if (ViewModel.IsLoading) UpdatePageState();
         timing.Dispose();
         await load;
         using var completionTiming = LibraryPerformanceTrace.Measure("for-you-loaded-completion");
@@ -116,7 +149,7 @@ public sealed partial class RecommendationsPage : Page
     {
         if (!_pageActive || !IsLoaded) return;
         var profile = ViewModel.TasteProfile;
-        if (profile == null)
+        if (profile == null || !ViewModel.OwnsPresentedRows)
         {
             TasteProfilePanel.Visibility = Visibility.Collapsed;
             return;
@@ -282,13 +315,16 @@ public sealed partial class RecommendationsPage : Page
     {
         var loaded = !ViewModel.IsLoading;
         var hasError = loaded && !string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
-        var hasContent = loaded && !hasError && ViewModel.Rows.Any(row => row.Items.Count > 0);
+        var hasContent = loaded && !hasError && ViewModel.OwnsPresentedRows && ViewModel.Rows.Any(row => row.Items.Count > 0);
 
         LoadingState.Visibility = loaded ? Visibility.Collapsed : Visibility.Visible;
         SiloPlayer.Controls.MediaItemCardActions.BindText(HeaderSubtitleText, "Text", element => element.Text = ViewModel.Rows.Count == 0 ? ""
             : SiloPlayer.Core.Localization.AppStrings.Get(ViewModel.Rows.Any(row => row.Type is "cluster" or "similar_users_liked") ? "web.recommendations.subtitlePersonal" : "web.recommendations.subtitleDefault"));
         HeaderSubtitleText.Visibility = hasContent ? Visibility.Visible : Visibility.Collapsed;
 
+        RefreshNotice.Visibility = hasContent && !string.IsNullOrEmpty(ViewModel.RefreshError)
+            ? Visibility.Visible : Visibility.Collapsed;
+        AdminSettingsUi.UpdateLiveText(RefreshMessage, ViewModel.RefreshError ?? "");
         ErrorState.Visibility = hasError ? Visibility.Visible : Visibility.Collapsed;
         RowsPanel.Visibility = hasContent ? Visibility.Visible : Visibility.Collapsed;
         EmptyState.Visibility = loaded && !hasError && !hasContent
@@ -309,6 +345,10 @@ public sealed partial class RecommendationsPage : Page
         HeaderTitleText.FontSize = pageWidth < 640 ? 24 : 30;
 
         var stackHeader = pageWidth < 640;
+        RefreshNotice.Margin = new Thickness(gutter, 0, gutter, 16);
+        RefreshLayout.RowSpacing = stackHeader ? 12 : 0;
+        Grid.SetRow(RefreshRetry, stackHeader ? 1 : 0);
+        Grid.SetColumn(RefreshRetry, stackHeader ? 0 : 1);
         Grid.SetRow(TasteProfileLoadingPanel, stackHeader ? 1 : 0);
         Grid.SetColumn(TasteProfileLoadingPanel, stackHeader ? 0 : 1);
         Grid.SetRow(TasteProfilePanel, stackHeader ? 1 : 0);
