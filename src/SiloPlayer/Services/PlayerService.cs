@@ -10076,8 +10076,11 @@ public partial class PlayerService : IDisposable
                             match.Id ??= preferredSubtitleId;
                             downloaded.Add(match);
                         }
-                        // Absence from a replacement plan, unlike a newer stored list, is inconclusive.
-                        else uncertainPick = replaced || matches.Length != 0;
+                        // A newer list can retain a canonical row without assigning an ID
+                        // when another job published it. Replan rather than trust stale ordinals.
+                        else uncertainPick = replaced || matches.Length != 0 ||
+                            (response.Subtitles.Any(entry => entry.Id == preferredSubtitleId) &&
+                             session.SubtitleUrls.Any(IsCanonicalDownloadWithoutStoredIdentity));
                     }
                 }
                 else

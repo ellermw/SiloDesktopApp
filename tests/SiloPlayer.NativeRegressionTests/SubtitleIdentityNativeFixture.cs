@@ -2197,6 +2197,7 @@ internal static partial class SubtitleIdentityNativeFixture
                 await ConsecutiveAiJobsAsync(service, manager, mpv, wire, selected);
                 await ReverseAiInventoryResponsesAsync(service, manager, mpv, wire);
                 await LatestAiReadAcrossReplanAsync(service, manager, mpv, wire);
+                await LatestAiReadWithKeylessDownloadAsync(service, manager, mpv, wire);
             }
             finally
             {
@@ -2277,6 +2278,43 @@ internal static partial class SubtitleIdentityNativeFixture
             Require(ReferenceEquals(manager.CurrentSession?.SubtitleUrls, inventory) && granted.Id == 95 &&
                 ReferenceEquals(Get(service, "_executedSubtitleTrack"), granted) && service.ActiveSubtitleServerIndex == granted.Index &&
                 mpv.GetPropertyDouble("sid") > 0, "The latest job must select the replacement's stored track without publishing its stale list.");
+        }
+        finally { wire.BeforeAiInventory = null; release.TrySetResult(); }
+    }
+
+    private static async Task LatestAiReadWithKeylessDownloadAsync(PlayerService service, PlaybackManager manager, MpvPlayer mpv, Wire wire)
+    {
+        var session = manager.CurrentSession!;
+        var index = session.SubtitleUrls.Where(track => track.Source != "downloaded").Max(track => track.Index) + 3;
+        var keyless = new SubtitleTrackInfo { MediaFileId = 42, Index = index, TrackId = "plan-only-download", Delivery = "sidecar",
+            Source = "downloaded", Language = "nl", Codec = "srt", Url = $"/stream/{session.SessionId}/subtitles/{index}" };
+        session.SubtitleUrls.Add(keyless);
+        wire.DownloadedInventory = new() { Subtitles = [new() { Id = 95, Language = "pt", Format = "srt" },
+            new() { Id = 96, Language = "it", Format = "srt" }, new() { Id = 97, Language = "nl", Format = "srt" }] };
+        var first = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        var latest = Call(service, "CaptureSubtitleOperationOwner", session)!;
+        Require(Call(service, "AcceptSubtitleAiJob", 105L, first) is true && Call(service, "AcceptSubtitleAiJob", 106L, latest) is true,
+            "Both jobs must be accepted on the same plan.");
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.BeforeAiInventory = () => { held.TrySetResult(); return release.Task; };
+        var pending = (Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 97L, latest, null, null, 106L)!;
+        try
+        {
+            await held.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            wire.BeforeAiInventory = null;
+            await ((Task)Call(service, "RefreshSubtitlesAfterAiForOwnerAsync", 42, 96L, first, null, null, 105L)!).WaitAsync(TimeSpan.FromSeconds(4));
+            Require(ReferenceEquals(manager.CurrentSession, session) && session.SubtitleUrls.Contains(keyless) &&
+                session.SubtitleUrls.Any(track => track.Id == 96) && !session.SubtitleUrls.Any(track => track.Id == 97 || track.SyncKey == "stored-97"),
+                "The earlier job must retain the latest job's canonical row without assigning its stored identity.");
+            var replans = wire.Replans;
+            var reads = wire.AiInventoryReads;
+            release.TrySetResult();
+            await pending.WaitAsync(TimeSpan.FromSeconds(4));
+            var selected = manager.CurrentSession!.SubtitleUrls.Single(track => track.Id == 97);
+            Require(wire.Replans == replans + 1 && wire.AiInventoryReads == reads + 1 && keyless.Id == null &&
+                ReferenceEquals(Get(service, "_executedSubtitleTrack"), selected) && service.ActiveSubtitleServerIndex == selected.Index &&
+                mpv.GetPropertyDouble("sid") > 0, "The latest job must replan once and select from the fresh list, not the stale ordinal.");
         }
         finally { wire.BeforeAiInventory = null; release.TrySetResult(); }
     }
