@@ -30,6 +30,20 @@ public sealed class UntaggedSubtitleTests
     }
 
     [Fact]
+    public void PickerAndLegacyNumberingShareLanguageFlagAndTitleOrderWithoutLosingCatalogPositions()
+    {
+        VersionSubtitleTrack[] tracks = [
+            new() { Language = "unknown", Title = "   ", FileName = "Zulu.srt" },
+            new() { Language = "fr", Title = "Alpha" },
+            new() { Language = "en", Title = "Zulu" },
+            new() { Language = "en", Default = true },
+            new() { Language = "en", Forced = true },
+            new() { Language = "en", EmbeddedTitle = "Alpha" },
+            new() { Language = " UNKNOWN ", Codec = "ass" }];
+        Assert.Equal(new[] { 4, 3, 5, 2, 1, 6, 0 }, SubtitleAutoSelect.DisplayOrder(tracks).Select(row => row.Index));
+    }
+
+    [Fact]
     public void CatalogKeepsPositionsAcrossSourceSectionsAndReadsLegacyNumberedLabels()
     {
         VersionSubtitleTrack[] tracks = [

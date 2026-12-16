@@ -6076,7 +6076,7 @@ public sealed partial class ItemDetailPage : Page
 
     private static string? SubtitleTrackDescription(VersionSubtitleTrack sub)
     {
-        var description = sub.Title?.Trim() ?? sub.EmbeddedTitle?.Trim() ?? sub.FileName?.Trim();
+        var description = SubtitleAutoSelect.CatalogTitle(sub);
         if (string.IsNullOrWhiteSpace(description)) return null;
         var normalizedDescription = NormalizeSubtitleDisplayToken(description);
         if (normalizedDescription == NormalizeSubtitleDisplayToken(sub.Codec) ||

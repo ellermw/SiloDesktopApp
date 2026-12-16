@@ -35,9 +35,12 @@ public static class SubtitleAutoSelect
     public static string PreferenceLanguage(string? language) =>
         Normalize(language) == "unknown" ? "" : language?.Trim() ?? "";
 
+    public static string? CatalogTitle(VersionSubtitleTrack track) =>
+        new[] { track.Title, track.EmbeddedTitle, track.FileName }
+            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();
+
     public static string CatalogLabel(VersionSubtitleTrack track) =>
-        new[] { track.Title, track.EmbeddedTitle, track.FileName, PreferenceLanguage(track.Language) }
-            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim() ?? "";
+        CatalogTitle(track) ?? PreferenceLanguage(track.Language);
 
     private static string? NormalizeConcreteLanguage(string? value)
     {
@@ -273,7 +276,7 @@ public static class SubtitleAutoSelect
             .OrderBy(row => MediaLanguageCatalog.Label(PreferenceLanguage(row.Track.Language)), StringComparer.CurrentCultureIgnoreCase)
             .ThenByDescending(row => row.Track.Forced == true)
             .ThenByDescending(row => row.Track.Default == true)
-            .ThenBy(row => row.Track.Title ?? row.Track.EmbeddedTitle ?? row.Track.Codec ?? "", StringComparer.CurrentCultureIgnoreCase);
+            .ThenBy(row => CatalogTitle(row.Track) ?? row.Track.Codec?.Trim() ?? "", StringComparer.CurrentCultureIgnoreCase);
 
     public static List<SubtitleCandidate> BuildCandidates(IEnumerable<VersionSubtitleTrack>? tracks, bool catalogPositions = false)
     {
