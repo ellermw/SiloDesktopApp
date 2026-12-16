@@ -71,7 +71,10 @@ public static class PlaybackAudioLanguage
         return revision >= 9 ? Original : "original";
     }
 
-    // On the library preferences endpoint the empty tag clears the row. A
-    // stored null comes back as x-silo-original to preserve this distinction.
-    public static string LibraryValue(string? value) => IsOriginal(value) ? Original : value ?? "";
+    // GET omits inherited members, but returns an empty string for a stored null.
+    // In the editor the empty tag is reserved for Profile default instead.
+    public static string LibraryValue(string? value, int revision = OriginalByDefaultRevision) =>
+        value == "" ? revision >= OriginalByDefaultRevision ? Original : "none" : LibraryTag(value ?? "");
+
+    public static string LibraryTag(string tag) => IsOriginal(tag) ? Original : tag;
 }

@@ -99,9 +99,15 @@ public sealed partial class SettingsPage : Page
     // Option labels are read when a list is built, so a rebuilt list uses the current
     // interface language. Tags and hex values are the stored values and never change.
     private static readonly SiloPlayer.Converters.UrlToImageSourceConverter AvatarImages = new();
-    private static (string Tag, string Label)[] AudioLanguageOptions =>
-        [("", L("web.settings.library.profileDefault", "Profile default")), (PlaybackAudioLanguage.Original, PlaybackAudioLanguage.OriginalLabel),
-         .. MediaLanguageCatalog.All.Select(language => (language.Code, language.Label))];
+    private static (string Tag, string Label)[] AudioLanguageOptions(int revision)
+    {
+        var rows = new List<(string, string)> { ("", L("web.settings.library.profileDefault", "Profile default")) };
+        if (revision < PlaybackAudioLanguage.OriginalByDefaultRevision)
+            rows.Add(("none", PlaybackAudioLanguage.UnsetLabel(revision)));
+        rows.Add((PlaybackAudioLanguage.Original, PlaybackAudioLanguage.OriginalLabel));
+        rows.AddRange(MediaLanguageCatalog.All.Select(language => (language.Code, language.Label)));
+        return rows.ToArray();
+    }
 
     // Language options for subtitles (includes "None")
     private static (string Tag, string Label)[] SubtitleLanguageOptions =>
@@ -2807,7 +2813,7 @@ _webhookPlexAuthCts?.Cancel();
 
         // --- Spoken language dropdown ---
         expandPanel.Children.Add(BuildDropdownRow(
-            L("web.settings.library.spokenLanguage", "Spoken language"), AudioLanguageOptions, vm.AudioLanguage,
+            L("web.settings.library.spokenLanguage", "Spoken language"), AudioLanguageOptions(vm.AudioLanguageRevision), vm.AudioLanguage,
             (tag) => vm.AudioLanguage = tag, languages: true));
 
         // --- Subtitle language dropdown ---
@@ -2872,7 +2878,7 @@ _webhookPlexAuthCts?.Cancel();
 
         var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MaxWidth = 300 };
         if (languages) ConfigureLanguageCombo(combo,
-            options.Any(item => item.Tag == PlaybackAudioLanguage.Original) ? PlaybackAudioLanguage.LibraryValue : null);
+            options.Any(item => item.Tag == PlaybackAudioLanguage.Original) ? PlaybackAudioLanguage.LibraryTag : null);
         foreach (var (tag, lbl) in options)
         {
             combo.Items.Add(new ComboBoxItem { Content = lbl, Tag = tag });

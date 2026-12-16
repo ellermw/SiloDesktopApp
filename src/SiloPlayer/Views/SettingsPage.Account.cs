@@ -9,6 +9,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Services;
 using Windows.ApplicationModel.DataTransfer;
 using SiloPlayer.Core.Localization;
@@ -953,7 +954,9 @@ public sealed partial class SettingsPage
                 break;
             case "select":
                 var combo = new ComboBox { MinWidth = 180, MaxWidth = 280 };
-                var options = definition.Type == "language_tag" ? DeviceLanguageOptions(definition, current) : definition.Options;
+                var options = definition.Type == "language_tag" ? DeviceLanguageOptions(definition, current)
+                    : definition.Unit == "kbps" && definition.Type is ("integer" or "number")
+                        ? AdminDevicePresentation.Options(definition, current) : definition.Options;
                 foreach (var option in options) combo.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option.Value });
                 SelectComboBoxByTag(combo, current);
                 if (definition.Type == "language_tag") ConfigureLanguageCombo(combo, definition.PickerValue);

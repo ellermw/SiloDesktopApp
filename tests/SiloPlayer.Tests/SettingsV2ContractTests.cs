@@ -12,6 +12,7 @@ public sealed class SettingsV2ContractTests
 {
     [Theory]
     [InlineData(null, "", "")]
+    [InlineData("", "", "x-silo-original")]
     [InlineData("original", "", "x-silo-original")]
     [InlineData(" X-SiLo-OriGinal ", "", "x-silo-original")]
     [InlineData("sr-Latn", "sr-Latn", "sr-Latn")]
@@ -35,6 +36,38 @@ public sealed class SettingsV2ContractTests
         Assert.Equal("Original language", AdminDevicePresentation.FormatValue(admin.Key, "original", 34));
         Assert.Equal("x-silo-original", viewer.AtRevision(34).PickerValue("original"));
         Assert.Equal("original", DeviceSettingDisplay.ForRevision(35).Single(d => d.Key == "playback.subtitle_language").PickerValue("original"));
+    }
+
+    [Fact]
+    public async Task LibraryLanguagesDistinguishAbsentMembersFromStoredNullAndConcreteTags()
+    {
+        var (api, _) = Create("""
+            {"items":[{"library_id":"1"},{"library_id":"2","audio_language":"","subtitle_language":""},
+                      {"library_id":"3","audio_language":"x-silo-original","subtitle_language":"fr"},
+                      {"library_id":"4","audio_language":"en"}]}
+            """);
+        var rows = (await api.GetLibraryPlaybackPrefsAsync(api.CaptureIdentityContext())).Preferences;
+        Assert.Equal(new[] { "", "x-silo-original", "x-silo-original", "en" },
+            rows.Select(row => PlaybackAudioLanguage.LibraryValue(row.AudioLanguage, 35)));
+        Assert.Equal("none", PlaybackAudioLanguage.LibraryValue(rows[1].AudioLanguage, 34));
+        Assert.Null(rows[0].SubtitleLanguage);
+        Assert.Equal("", rows[1].SubtitleLanguage);
+        Assert.Equal("fr", rows[2].SubtitleLanguage);
+    }
+
+    [Theory]
+    [InlineData("subtitle_language")]
+    [InlineData("audio_language")]
+    public async Task LibraryNoneStoresNullWhileProfileDefaultClearsOnlyTheSelectedMember(string member)
+    {
+        var (api, handler) = Create("{}");
+        var owner = api.CaptureIdentityContext();
+        await api.SaveLibraryPlaybackMemberAsync(owner, 7, member, "none");
+        Assert.Equal($"PUT /api/v2/settings/values/playback.{member}?scope=profile_library&library_id=7", handler.Requests.Single());
+        Assert.Equal("""{"value":null}""", handler.Body);
+        await api.SaveLibraryPlaybackMemberAsync(owner, 7, member, null);
+        Assert.Equal("PATCH /api/v2/library-playback-prefs/7", handler.Requests.Last());
+        Assert.Equal($"{{\"{member}\":null}}", handler.Body);
     }
 
     [Fact]
