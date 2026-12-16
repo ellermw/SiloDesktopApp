@@ -490,6 +490,72 @@ internal static partial class PlaybackHudCompletionNativeFixture
             await Until(() => Lead() == 30, "Modern settings did not reload.");
             await TurnOff();
             Check(mpv.IsPaused && wire.Starts == starts, $"{mode}: ended Off did not leave paused video.");
+
+            // Reverse the ordering: claim the still-playing file before it reaches EOF.
+            service.SeekTo(5);
+            mpv.Play();
+            await Until(() => mpv.Position < 15 && !mpv.IsPaused, $"{mode}: could not leave EOF.");
+            if (mini)
+            {
+                wire.NextUpUnavailable = true;
+                Call(service, "RefreshNextUpAfterReconnect");
+                Check(Lead() == -1 && wire.AutoPlay, "Reconnect did not refresh confirmed Off with autoplay enabled.");
+                await Until(() => Lead() == -2, "Failed reconnect reads replaced Off.");
+                wire.NextUpUnavailable = false;
+            }
+            else
+            {
+                wire.NextUpEnabled = true;
+                wire.NextUpSeconds = 0;
+                Changed();
+                await Until(() => Lead() == 0, "At end did not load before the audio switch.");
+            }
+            var seek = (long)Field(service, "_episodeSeek")!;
+            wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            switching = mini ? (Task)Call(service, "SwitchQualityTierAsync", "720p", null, null)! : service.SwitchAudioTrackAsync(1);
+            await Until(() => wire.ReplanEntered, $"{mode}: switch did not claim the playing file.");
+            mpv.Seek(29.8);
+            await Until(() => mpv.GetPropertyFlag("eof-reached") == true && mpv.IsPaused, $"{mode}: no EOF during switch.");
+            Check(!service.IsPostRollActive && (long)Field(service, "_episodeSeek")! == seek, $"{mode}: EOF escaped the claim.");
+            wire.ReplanRelease.TrySetResult();
+            await switching;
+            wire.ReplanEntered = false;
+            wire.ReplanRelease = null;
+            if (mini)
+            {
+                await Until(() => (long)Field(service, "_episodeSeek")! > seek, "Rejected quality switch lost the Off boundary.");
+                Check(Restored() && !service.CanAdvanceAutomatically && !service.IsPostRollActive &&
+                    Field(window, "_playingNextTimer") == null && wire.Starts == starts, "Failed reconnect allowed Next Up at EOF.");
+            }
+            else
+            {
+                await Until(() => service.IsPostRollVideoEnded && overlay.Visibility == Visibility.Visible,
+                    "Rejected audio switch lost the ended card.");
+                // Use the remux seek path on the fixture's unchanged native file.
+                var transport = typeof(PlayerService).GetField("_activeTransportPlan", Flags)!;
+                var originalPlan = transport.GetValue(service);
+                wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                try
+                {
+                    transport.SetValue(service, PlaybackTransportPlanner.Plan("remux", "/video.y4m"));
+                    service.SeekTo(5);
+                    await Until(() => wire.ReplanEntered, "Remux seek did not start.");
+                    wire.NextUpEnabled = false;
+                    Changed();
+                    await Until(() => Lead() == -2 && Field(service, "_pendingEpisodeEnd") != null, "Off did not queue during seek.");
+                    wire.ReplanRelease.TrySetResult();
+                    await Until(() => Restored() && !service.IsPostRollActive && overlay.Visibility == Visibility.Collapsed &&
+                        Field(service, "_pendingEpisodeEnd") == null, "Refused seek stranded the ended card after live Off.");
+                    Check(mpv.IsPaused && wire.Starts == starts, "Refused seek with Off started playback.");
+                }
+                finally
+                {
+                    wire.ReplanRelease.TrySetResult();
+                    wire.ReplanRelease = null;
+                    wire.ReplanEntered = false;
+                    transport.SetValue(service, originalPlan);
+                }
+            }
             service.Expand();
             service.SeekTo(5);
             mpv.Play();

@@ -170,7 +170,8 @@ public partial class PlayerService
                     ApplyLiveCreditsAutoPlay(autoplay.GetBoolean());
                 if (promptRead != 0)
                     ResolveNextUpRead(promptRead, NextUpPromptTiming.Resolve(settings,
-                        NextUpPromptTiming.SupportsOff(_liveSettingsContract?.Capabilities), IsShufflePlayback));
+                        NextUpPromptTiming.SupportsOff(_liveSettingsContract?.Capabilities), IsShufflePlayback,
+                        NextUpFallback(identity)), identity);
                 if (_liveSettingsContract is { } contract && contract.Owner == identity &&
                     MarkerDetailsPreferences.Read(contract.Capabilities, settings) is { Supported: true } details)
                     ApplyLiveMarkerDetails(authority, context, details);

@@ -6436,6 +6436,7 @@ public partial class PlayerService : IDisposable
         if (manager.CurrentSession is { } survivingSession)
         {
             CloseNativeActionMenuForPlaybackSwitch();
+            var switchEnd = CaptureEpisodeEnd("audio replan refused");
             var busyOwner = BeginPlaybackBusy();
             var reconcileSubtitles = false;
             var ownsAudioTransport = true;
@@ -6494,7 +6495,7 @@ public partial class PlayerService : IDisposable
                     ShowNotice(title, detail, "error");
                     SendAudioTrackListToOsc();
                     reconcileSubtitles = true;
-                });
+                }, rejectedSwitch: ReferenceEquals(survivingSession, manager.CurrentSession) ? switchEnd : null);
             }
             finally
             {
@@ -8818,6 +8819,7 @@ public partial class PlayerService : IDisposable
         if (survivingSession is null) return;
         var reconcileSubtitles = false;
         CloseNativeActionMenuForPlaybackSwitch();
+        var switchEnd = CaptureEpisodeEnd("quality replan refused");
         var busyOwner = BeginPlaybackBusy(claimState: () => _qualitySwitchActive = true);
         if (!_sessionHasFramed && loadingOwner != null)
             App.MainWindowInstance?.ShowLoadingOverlay(loadingOwner);
@@ -8903,7 +8905,7 @@ public partial class PlayerService : IDisposable
                     SendQualityInfoToOsc();
                     reconcileSubtitles = true;
                 }
-            });
+            }, rejectedSwitch: ReferenceEquals(survivingSession, manager.CurrentSession) ? switchEnd : null);
             if (released != null && loadingOwner != null)
                 App.MainWindowInstance?.HideLoadingOverlay(loadingOwner,
                     collapse => RunIfBusyReleaseCurrent(released, collapse));

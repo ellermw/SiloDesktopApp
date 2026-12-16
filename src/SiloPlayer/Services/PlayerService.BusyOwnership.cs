@@ -150,7 +150,8 @@ public partial class PlayerService
         }
     }
 
-    private PlaybackBusyRelease? ReleasePlaybackBusy(PlaybackBusyOwner owner, Action? releaseState = null)
+    private PlaybackBusyRelease? ReleasePlaybackBusy(PlaybackBusyOwner owner, Action? releaseState = null,
+        EpisodeEnd? rejectedSwitch = null)
     {
         PlaybackBusyRelease release;
         lock (_playbackBusyLock)
@@ -165,7 +166,14 @@ public partial class PlayerService
             releaseState?.Invoke();
             release = new(owner, releasedRevision);
         }
-        ResumePendingEpisodeEnd();
+        // The outgoing file keeps playing during a replan. Its only EOF signal
+        // may have been suppressed by the claim, with no boundary queued yet.
+        if (!ResumePendingEpisodeEnd() && rejectedSwitch != null && !_postRollVideoEnded &&
+            IsCurrentPlaybackSeriesEpisode() && _nativeOutputOwner is { FileLoaded: true } output &&
+            OwnsNativeOutput(output) && owner.Mpv is { } mpv && mpv.IsCurrentInput(output.Url) &&
+            mpv.GetPropertyFlag("eof-reached") && IsAtMediaEnd(CurrentMediaPosition, CurrentMediaDuration) &&
+            Current(rejectedSwitch))
+            HandleMpvEndSignal(rejectedSwitch.Trigger);
         return release;
     }
 

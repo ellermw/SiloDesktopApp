@@ -17,6 +17,7 @@ public partial class PlayerService
     private long _liveNextUpRead;
     private long _nextUpReadPlay;
     private long _nextUpReadFile;
+    private (long Play, long File, SettingsIdentityContext Identity, int? Seconds)? _lastNextUpChoice;
     private long _episodeSeek;
     private sealed record EpisodeEnd(long Play, long Load, long Seek, string Trigger);
     private EpisodeEnd? _pendingEpisodeEnd;
@@ -42,8 +43,9 @@ public partial class PlayerService
         EpisodeEnd? end;
         lock (_nextUpPromptGate)
         {
-            end = _interruptedEpisodeEnd;
-            _interruptedEpisodeEnd = null;
+            // A live Off can queue the already-presented end during the replan.
+            end = _pendingEpisodeEnd ?? _interruptedEpisodeEnd;
+            _pendingEpisodeEnd = _interruptedEpisodeEnd = null;
         }
         if (end != null) HandleSeriesEnd(end);
     }
@@ -135,12 +137,21 @@ public partial class PlayerService
         return true;
     }
 
-    private void ResolveNextUpRead(long revision, int? seconds)
+    private int? NextUpFallback(SettingsIdentityContext identity)
+    {
+        lock (_nextUpPromptGate)
+            return _lastNextUpChoice is { } last && last.Play == _nextUpReadPlay &&
+                last.File == _nextUpReadFile && last.Identity == identity
+                ? last.Seconds : NextUpPromptTiming.DefaultSeconds;
+    }
+
+    private void ResolveNextUpRead(long revision, int? seconds, SettingsIdentityContext identity)
     {
         lock (_nextUpPromptGate)
         {
             if (revision != _nextUpPromptRevision || _closing) return;
             _liveNextUpRead = 0;
+            _lastNextUpChoice = (_nextUpReadPlay, _nextUpReadFile, identity, seconds);
             Volatile.Write(ref _nextUpPromptSeconds, seconds ?? NextUpDisabled);
         }
         if (_mpv is { } mpv) PublishCreditsAutoPlay(mpv);
@@ -198,8 +209,8 @@ public partial class PlayerService
     }
 
     /// <summary>
-    /// Read the effective choice for the playback owner. Exhausted retries use
-    /// the contract default, not the null result reserved for an explicit Off.
+    /// A refresh holds the boundary while reading, but a failure must not
+    /// replace this playback owner's last choice (including an explicit Off).
     /// </summary>
     private async Task RefreshNextUpPromptSecondsAsync(CancellationToken ct, bool reset, long? replacing = null)
     {
@@ -227,7 +238,7 @@ public partial class PlayerService
             playback == Volatile.Read(ref _playRequestGeneration) && file == Volatile.Read(ref _fileLoadGeneration);
         try
         {
-            int? seconds = NextUpPromptTiming.DefaultSeconds;
+            var seconds = NextUpFallback(identity);
             var attempts = string.IsNullOrWhiteSpace(identity.Identity.ProfileId) ? 0 : 3;
             for (var attempt = 0; attempt < attempts; attempt++)
             {
@@ -245,11 +256,14 @@ public partial class PlayerService
                     {
                         var effective = await authority.SettingsApi.GetContractEffectiveSettingsAsync(identity,
                             NextUpPromptTiming.Keys(supportsOff), ct: deadline.Token).ConfigureAwait(false);
-                        seconds = NextUpPromptTiming.Resolve(effective, supportsOff, IsShufflePlayback);
+                        seconds = NextUpPromptTiming.Resolve(effective, supportsOff, IsShufflePlayback, seconds);
                         break;
                     }
                     catch (ApiException ex) when (!supportsOff && ex.StatusCode is 404 or 405 or 422 or 501)
                     {
+                        // A confirmed legacy server without the setting uses its own default.
+                        if (seconds.HasValue && capability is { ApiVersion: 1, Revision: > 0 and < 33 })
+                            seconds = NextUpPromptTiming.DefaultSeconds;
                         break;
                     }
                 }
@@ -261,7 +275,7 @@ public partial class PlayerService
                 if (attempt + 1 < attempts) await Task.Delay(250 << attempt, read.Token).ConfigureAwait(false);
             }
             if (Current() && !read.IsCancellationRequested)
-                ResolveNextUpRead(revision, seconds);
+                ResolveNextUpRead(revision, seconds, identity);
         }
         catch (OperationCanceledException) when (read.IsCancellationRequested) { }
         finally

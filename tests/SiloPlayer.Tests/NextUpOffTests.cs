@@ -12,6 +12,21 @@ public sealed class NextUpOffTests
     private const string Enabled = NextUpPromptTiming.EnabledKey;
 
     [Fact]
+    public void IncompleteRefreshKeepsThePreviousChoiceUntilACompleteChoiceArrives()
+    {
+        ContractEffectiveSettingsResponse response = new() { Settings = [new() { Key = Seconds, Value = JsonSerializer.SerializeToElement(60) }] };
+        Assert.Null(NextUpPromptTiming.Resolve(response, true, false, fallback: null));
+        Assert.Null(NextUpPromptTiming.Resolve(response, false, false, fallback: null));
+        Assert.Equal(0, NextUpPromptTiming.Resolve(response, true, false, fallback: 0));
+        response.Settings.Add(new() { Key = Enabled, Value = JsonSerializer.SerializeToElement(true) });
+        Assert.Equal(60, NextUpPromptTiming.Resolve(response, true, false, fallback: null));
+        response.Settings.RemoveAt(0);
+        Assert.Null(NextUpPromptTiming.Resolve(response, true, false, fallback: null));
+        response.Settings[0].Value = JsonSerializer.SerializeToElement(false);
+        Assert.Null(NextUpPromptTiming.Resolve(response, true, false, fallback: 60));
+    }
+
+    [Fact]
     public void Revision33IntroducesOffAndOnlyAnExplicitFalseSuppressesTheCard()
     {
         var capability = new SettingsContractCapabilities { ApiVersion = 1, Revision = 32, SupportsBatchedEffective = true };

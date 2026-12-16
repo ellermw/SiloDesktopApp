@@ -35,16 +35,20 @@ public static class NextUpPromptTiming
         entry?.Scope == "profile_device" || entry?.Source == "profile_device";
 
     /// <summary>Only an explicit Off suppresses a regular episode's card.</summary>
-    public static int? Resolve(ContractEffectiveSettingsResponse? response, bool supportsOff, bool shuffled)
+    public static int? Resolve(ContractEffectiveSettingsResponse? response, bool supportsOff, bool shuffled,
+        int? fallback = DefaultSeconds)
     {
-        if (response == null) return DefaultSeconds;
-        if (shuffled) return Read(response);
-        return Enabled(response, supportsOff) switch
+        if (shuffled) fallback ??= DefaultSeconds;
+        if (response == null) return fallback;
+        if (!shuffled)
         {
-            false => null,
-            true => Read(response),
-            null => DefaultSeconds,
-        };
+            // A time-only response cannot undo an explicit Off, even if the
+            // capabilities lookup also failed during reconnect.
+            if (!supportsOff && fallback is null) return null;
+            var enabled = Enabled(response, supportsOff);
+            if (enabled != true) return enabled == false ? null : fallback;
+        }
+        return ReadSeconds(response) ?? fallback;
     }
 
     /// <summary>The contract default for an unset lead time.</summary>
@@ -81,17 +85,21 @@ public static class NextUpPromptTiming
         => IsInWindow(position, duration, promptSeconds) && !HoldsForLaterPart(partIndex, partCount);
 
     /// <summary>The setting from an effective read; a missing or unreadable value is the contract default.</summary>
-    public static int Read(ContractEffectiveSettingsResponse settings)
+    public static int Read(ContractEffectiveSettingsResponse settings) => ReadSeconds(settings) ?? DefaultSeconds;
+
+    private static int? ReadSeconds(ContractEffectiveSettingsResponse settings)
     {
         var entry = settings.Settings.FirstOrDefault(item => item.Key == SettingKey);
-        return entry is null ? DefaultSeconds : Parse(entry.Value);
+        return entry is null ? null : ParseSeconds(entry.Value);
     }
 
-    public static int Parse(JsonElement value)
+    public static int Parse(JsonElement value) => ParseSeconds(value) ?? DefaultSeconds;
+
+    private static int? ParseSeconds(JsonElement value)
     {
         if (value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) && double.IsFinite(number))
             return Math.Clamp((int)Math.Round(number), 0, MaximumSeconds);
-        return DefaultSeconds;
+        return null;
     }
 
     /// <summary>Catalog key and count for a choice, as official's picker names it.</summary>
