@@ -17,7 +17,7 @@ using SiloPlayer.Player;
 using SiloPlayer.Services;
 using Windows.Graphics;
 
-internal static class ActualTransportReloadNativeFixture
+internal static partial class ActualTransportReloadNativeFixture
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
@@ -188,6 +188,11 @@ internal static class ActualTransportReloadNativeFixture
         typeof(PlayerService).GetProperty("State")!.SetValue(service, PlayerState.Expanded);
         typeof(PlayerService).GetProperty("ContentId")!.SetValue(service, "synthetic-reload");
         typeof(PlayerService).GetProperty("Versions")!.SetValue(service, manager.WatchDetail!.Versions);
+        if (scenario.StartsWith("copy-", StringComparison.Ordinal))
+        {
+            await CheckCopyAsync(service, manager, version, mpv, wire, lifetime, scenario);
+            return;
+        }
         Call(service, "WireMpvEvents");
         await ExerciseAsync(service, manager, version, mpv, media, wire, api, scenario);
     }
@@ -466,6 +471,8 @@ internal static class ActualTransportReloadNativeFixture
                 // Recovery of the failed load is the second replan; hold it so the fixture can act during its round trip.
                 if (attempt == 2 && scenario.StartsWith("failed-load-", StringComparison.Ordinal)) { RecoveryStarted.TrySetResult(); await ReleaseRecovery.Task; }
             }
+            if (scenario.StartsWith("copy-", StringComparison.Ordinal))
+                return Json(CopyDecision(origin, scenario));
             var sessionId = "reload-session"; var fileId = 42; var audio = scenario == "audio-selection" && attempt > 0 ? 1 : 0;
             if (path.EndsWith("/start") && Interlocked.Increment(ref _starts) > 1)
             { sessionId = "replacement-session"; attempt = 3; fileId = 43; }
@@ -507,6 +514,11 @@ internal static class ActualTransportReloadNativeFixture
         {
             try
             {
+                if (context.Request.Url!.AbsolutePath == "/copy.m3u8" || context.Request.Url.AbsolutePath.EndsWith(".aac", StringComparison.Ordinal))
+                {
+                    await ServeCopyAsync(context);
+                    return;
+                }
                 var attempt = int.Parse(Path.GetFileNameWithoutExtension(context.Request.Url!.AbsolutePath), CultureInfo.InvariantCulture); _started.GetOrAdd(attempt, _ => Signal()).TrySetResult();
                 await _release.GetOrAdd(attempt, _ => Signal()).Task;
                 if (_failures.ContainsKey(attempt))

@@ -766,7 +766,10 @@ public partial class PlayerService : IDisposable
 
     public bool CanSeekRoomTargetLocally(double target)
     {
-        var native = PlaybackTimeline.ToPlayerTime(ToSessionPosition(target), _timelineOffsetSeconds);
+        var source = ToSessionPosition(target);
+        var native = PlaybackTimeline.ToPlayerTime(source, _timelineOffsetSeconds);
+        if (_activeTransportPlan is { TransportKind: PlaybackTransportKind.RemuxHls } copy && !_canSeekAnywhere)
+            return Volatile.Read(ref _seekRestartCts) == null && copy.ContainsPlannedCopyPosition(source);
         return native >= 0 && (_activeTransportPlan?.TransportKind == PlaybackTransportKind.DirectProgressive ||
             (_activeTransportPlan?.IsHls == true && _canSeekAnywhere) ||
             _mpv?.IsPositionCached(native) == true);
@@ -934,6 +937,7 @@ public partial class PlayerService : IDisposable
         var transportPosition = PlaybackTimeline.ToPlayerTime(localMediaPosition, _timelineOffsetSeconds);
         var targetPrecedesTransportWindow = transportPosition < 0;
         var canSeekLocally = plan.TransportKind == PlaybackTransportKind.DirectProgressive ||
+            (!seekRestartInProgress && plan.ContainsPlannedCopyPosition(localMediaPosition)) ||
             (plan.IsHls && _canSeekAnywhere && !targetPrecedesTransportWindow);
 
         if (canSeekLocally)
@@ -1860,12 +1864,13 @@ public partial class PlayerService : IDisposable
                 if (Math.Abs(current - position) > 2.5)
                 {
                     var plan = _activeTransportPlan;
+                    var sessionPosition = ToSessionPosition(position);
                     var canCorrectLocally =
                         plan?.TransportKind == PlaybackTransportKind.DirectProgressive ||
-                        (plan?.IsHls == true && _canSeekAnywhere);
+                        (plan?.IsHls == true && _canSeekAnywhere) ||
+                        (Volatile.Read(ref _seekRestartCts) == null && plan?.ContainsPlannedCopyPosition(sessionPosition) == true);
                     if (canCorrectLocally)
                     {
-                        var sessionPosition = ToSessionPosition(position);
                         var playerPosition = PlaybackTimeline.ToPlayerTime(
                             sessionPosition,
                             _timelineOffsetSeconds);
