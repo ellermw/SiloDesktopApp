@@ -388,9 +388,30 @@ internal static partial class AppUpdateNativeFixture
             if (client.IsCurrentIdentityContext(saveIdentity) || !player.PendingProgressSave.IsCompleted || heldSave.Task.IsCompleted)
                 throw new InvalidOperationException("The retired save must be excluded from the current viewer's navigation barrier while remaining outstanding.");
         }
+        var root = (Panel)window.Content;
+        var nav = (NavigationView)root.FindName("NavView");
+        var frame = (Frame)root.FindName("ContentFrame");
         try
         {
-            SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(window), 0x10, IntPtr.Zero, IntPtr.Zero);
+            if (scenario == "staged-drain-held")
+            {
+                // Exercise the loaded activation path without running saved-account startup.
+                typeof(MainWindow).GetField("_navigationHostLoaded", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, true);
+                var overlay = (UIElement)root.FindName("AudiobookNowListeningControl");
+                var scope = new NowListeningFocusScope();
+                scope.Open(root, overlay, null, () => true);
+                try
+                {
+                    if (frame.IsEnabled) throw new InvalidOperationException("Now Listening did not disable the covered frame.");
+                    SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(window), 0x10, IntPtr.Zero, IntPtr.Zero);
+                    await Until(() => frame.ReadLocalValue(Control.IsEnabledProperty) is false);
+                }
+                finally { scope.Close(overlay, returnFocus: false); }
+                window.ActivateFromArgument(client.BaseUrl.TrimEnd('/') + "/sign-in-link#fixture-link");
+                if (frame.Content is not HomePage || !nav.IsPaneVisible || frame.IsEnabled)
+                    throw new InvalidOperationException("A pending recovery activation changed the guarded Home shell.");
+            }
+            else SendMessage(WinRT.Interop.WindowNative.GetWindowHandle(window), 0x10, IntPtr.Zero, IntPtr.Zero);
             if (scenario == "staged-drain-complete")
             {
                 await closed.WaitAsync(TimeSpan.FromSeconds(9));
@@ -407,6 +428,12 @@ internal static partial class AppUpdateNativeFixture
                 var lifetime = (CancellationTokenSource)typeof(MainWindow).GetField("_appUpdateLifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
                 if (lifetime.IsCancellationRequested || (bool)typeof(MainWindow).GetField("_receiverShutdownStarted", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!)
                     throw new InvalidOperationException("A failed manual update left the still-open app's lifetime or close state stopped.");
+                if (scenario == "staged-drain-held")
+                {
+                    await Until(() => frame.Content is PasswordRecoveryPage { IsLoaded: true } && !nav.IsPaneVisible);
+                    if (!frame.IsEnabled || !Descendants<Button>(frame).Any(button => button.IsEnabled && button.Visibility == Visibility.Visible))
+                        throw new InvalidOperationException("Recovery controls stayed disabled after Now Listening and the failed handoff ended.");
+                }
             }
             Program.Log($"PASS: actual MainWindow {scenario} preserves the completed-stage playback-save gate: prepares={installer.Prepares}, arms={installer.Arms}, preparedCloses={installer.PreparedCloses}, cancels={installer.Cancels}; no helper/installer executed.");
         }

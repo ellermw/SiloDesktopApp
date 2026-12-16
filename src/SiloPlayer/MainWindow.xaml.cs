@@ -573,7 +573,7 @@ public sealed partial class MainWindow : Window
     {
         if (_receiverShutdownStarted) return;
         _receiverShutdownStarted = true;
-        var frameEnabled = ContentFrame.IsEnabled;
+        object? localFrameEnabled = null;
         // Activation and history navigation can bypass disabled controls.
         static void BlockRecoveryNavigation(object sender, Microsoft.UI.Xaml.Navigation.NavigatingCancelEventArgs e)
         {
@@ -592,6 +592,8 @@ public sealed partial class MainWindow : Window
                 }
                 return;
             }
+            // Now Listening can disable the parent until playback stops during handoff.
+            localFrameEnabled = ContentFrame.ReadLocalValue(Control.IsEnabledProperty);
             ContentFrame.IsEnabled = false;
             if (!await PrepareAppUpdateExitAsync()) return;
             await DrainPlaybackForCloseAsync();
@@ -609,9 +611,13 @@ public sealed partial class MainWindow : Window
             // A cancelled or failed leave/update guard must allow another close attempt.
             if (!_receiverShutdownComplete)
             {
-                _receiverShutdownStarted = false;
                 ContentFrame.Navigating -= BlockRecoveryNavigation;
-                ContentFrame.IsEnabled = frameEnabled;
+                if (localFrameEnabled == DependencyProperty.UnsetValue)
+                    ContentFrame.ClearValue(Control.IsEnabledProperty);
+                else if (localFrameEnabled is bool enabled)
+                    ContentFrame.IsEnabled = enabled;
+                _receiverShutdownStarted = false;
+                if (_navigationHostLoaded) TryConsumePendingActivation();
             }
         }
     }
@@ -1432,8 +1438,8 @@ public sealed partial class MainWindow : Window
     }
 
     private bool TryConsumePendingActivation() => _pendingActivations.DrainReady(
-        argument => !string.IsNullOrWhiteSpace(_apiClient.BaseUrl)
-            || !(IsResetActivationRoute(argument) || InviteDeepLink.IsServerLinkRoute(argument)),
+        argument => !_receiverShutdownStarted && (!string.IsNullOrWhiteSpace(_apiClient.BaseUrl)
+            || !(IsResetActivationRoute(argument) || InviteDeepLink.IsServerLinkRoute(argument))),
         HandleActivation);
 
     private bool HandleActivation(string argument)
