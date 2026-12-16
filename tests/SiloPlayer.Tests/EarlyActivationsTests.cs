@@ -64,6 +64,45 @@ public sealed class EarlyActivationsTests
     }
 
     [Fact]
+    public void TwoRecoveryLinksQueuedDuringCancelledDirtyAdminCloseWaitForTheDepartureDecision()
+    {
+        const string first = "https://silo.example.test/reset-password#first";
+        const string second = "https://silo.example.test/sign-in-link#second";
+        var pending = new PendingActivations();
+        var attempted = new List<string>();
+        var closing = true;
+        var adminNavigationPending = false;
+        bool Drain() => pending.DrainReady(_ => !closing && !adminNavigationPending, argument =>
+        {
+            attempted.Add(argument);
+            if (argument == first) adminNavigationPending = true;
+            return true;
+        });
+
+        pending.Enqueue(first);
+        pending.Enqueue(second);
+        Assert.False(Drain());
+        closing = false; // Cancelling close preserves the dirty draft.
+        Assert.True(Drain());
+        Assert.Equal([first], attempted);
+        Assert.True(pending.HasPending);
+        Assert.False(Drain());
+        adminNavigationPending = false;
+        Assert.True(Drain());
+        Assert.Equal([first, second], attempted);
+        Assert.False(pending.HasPending);
+
+        // The WinUI shell must check the guard per argument and resume even without a Navigated event.
+        var root = Path.Combine(TestRepository.Root, "src", "SiloPlayer");
+        var window = File.ReadAllText(Path.Combine(root, "MainWindow.xaml.cs"));
+        Assert.Contains("argument => !_receiverShutdownStarted && !_adminNavigationPending", window);
+        var admin = File.ReadAllText(Path.Combine(root, "MainWindow.AdminMonitor.cs"));
+        var release = admin.IndexOf("_adminNavigationPending = false;", StringComparison.Ordinal);
+        Assert.True(release >= 0);
+        Assert.Contains("TryConsumePendingActivation();", admin[release..admin.IndexOf("private void OnMaintenanceCatalogChanged", release, StringComparison.Ordinal)]);
+    }
+
+    [Fact]
     public void AfterTheHandOverNothingIsHeld()
     {
         var early = new EarlyActivations();

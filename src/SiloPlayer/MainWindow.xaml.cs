@@ -1438,7 +1438,7 @@ public sealed partial class MainWindow : Window
     }
 
     private bool TryConsumePendingActivation() => _pendingActivations.DrainReady(
-        argument => !_receiverShutdownStarted && (!string.IsNullOrWhiteSpace(_apiClient.BaseUrl)
+        argument => !_receiverShutdownStarted && !_adminNavigationPending && (!string.IsNullOrWhiteSpace(_apiClient.BaseUrl)
             || !(IsResetActivationRoute(argument) || InviteDeepLink.IsServerLinkRoute(argument))),
         HandleActivation);
 
