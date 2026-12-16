@@ -93,6 +93,12 @@ public class SubtitleTrackSignature
     [System.Text.Json.Serialization.JsonIgnore]
     public (int FileId, int StreamIndex)? ExplicitStream { get; set; }
 
+    // A sidecar ordinal is meaningful only in the inventory that supplied it.
+    internal sealed record ExternalRow(int? Index, string Language, string Codec, string Title,
+        string FileName, bool Forced, bool HearingImpaired, bool Default);
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal (int Ordinal, ExternalRow[] Order)? InferredExternal { get; set; }
+
     public string Source { get; set; } = ""; // "embedded" | "external" | "downloaded"
     public string? Language { get; set; }
     public string? Codec { get; set; }

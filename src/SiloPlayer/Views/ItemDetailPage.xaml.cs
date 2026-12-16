@@ -5692,7 +5692,6 @@ public sealed partial class ItemDetailPage : Page
                 foreach (var (sub, idx) in rows)
                 {
                     var signature = BuildSubtitleSignature(sub);
-                    var preferenceIndex = SubtitleAutoSelect.CatalogPreferenceIndex(subs, idx);
                     var badges = new List<string>();
                     var format = SubtitleFormatLabel(sub.Codec);
                     if (format.Length > 0) badges.Add(format);
@@ -5711,8 +5710,7 @@ public sealed partial class ItemDetailPage : Page
                     {
                         _prePlaySubtitleRollback ??= (_selectedSubtitleIndex, _selectedSubtitleSignature);
                         _selectedSubtitleIndex = idx;
-                        if (sub.External == true || sub.Index.HasValue)
-                            signature.ExplicitStream = (version.FileId, preferenceIndex);
+                        var preferenceIndex = SubtitleAutoSelect.BindExplicitStream(signature, version.FileId, subs, idx);
                         _selectedSubtitleSignature = signature;
                         UpdateSubtitlesPopoverSummary(subs);
                         SubtitlesPopoverFlyout.Hide();

@@ -29,7 +29,7 @@ public partial class PlaybackApi(SiloApiClient client)
                 var saved = await client.SendRequestAsync<SubtitlePreferenceRequest>(context, HttpMethod.Get,
                     $"/api/v2/subtitle-prefs/{Uri.EscapeDataString(preferenceId)}", null, ct);
                 if (saved.SubtitleTrackIndex >= 0 && saved.TrackSignature is { } track &&
-                    track.Source == signature.Source && track.Codec == signature.Codec &&
+                    track.Source == signature.Source && SubtitleAutoSelect.CanonicalCodec(track.Codec) == SubtitleAutoSelect.CanonicalCodec(signature.Codec) &&
                     track.Forced == signature.Forced && track.HearingImpaired == signature.HearingImpaired &&
                     SubtitleAutoSelect.PreferenceLanguage(track.Language) == "" && string.IsNullOrWhiteSpace(track.Label))
                     detail.SavedSubtitleTrackIndex = saved.SubtitleTrackIndex;
