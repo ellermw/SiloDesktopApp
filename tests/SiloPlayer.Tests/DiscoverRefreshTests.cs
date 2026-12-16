@@ -86,7 +86,116 @@ public sealed class DiscoverRefreshTests
         fixture.Wire.Status = 404;
         await vm.LoadCommand.ExecuteAsync(null);
         Assert.Equal(1, fixture.Wire.FallbackReads);
+        Assert.Empty(vm.Rows);
         Assert.Null(vm.ErrorMessage);
+        Assert.Null(vm.RefreshError);
+    }
+
+    [Fact]
+    public async Task LegacyDetailFailuresOfferRetryAndPartialRecoveryShowsTheAvailableCard()
+    {
+        using var fixture = new Fixture();
+        var vm = fixture.ViewModel;
+        var wire = fixture.Wire;
+        wire.Status = 405;
+        wire.LegacyRows = """{"items":[{"type":"cluster","title":"Drama","items":[{"content_id":"1"},{"content_id":"2"}]}]}""";
+        await vm.LoadCommand.ExecuteAsync(null);
+        Assert.Equal(2, wire.DetailReads);
+        Assert.Empty(vm.Rows);
+        Assert.NotNull(vm.ErrorMessage);
+        Assert.Null(vm.RefreshError);
+        Assert.True(vm.LoadCommand.CanExecute(null));
+
+        wire.FirstDetail = """{"content_id":"1","title":"First"}""";
+        await vm.LoadCommand.ExecuteAsync(null);
+        Assert.Equal(4, wire.DetailReads);
+        Assert.Equal("1", Assert.Single(Assert.Single(vm.Rows).Items).ContentId);
+        Assert.Null(vm.ErrorMessage);
+        Assert.Null(vm.RefreshError);
+    }
+
+    [Fact]
+    public async Task FilteredLegacyDetailsAreNotFailures()
+    {
+        using var fixture = new Fixture();
+        var vm = fixture.ViewModel;
+        fixture.Wire.Status = 501;
+        fixture.Wire.LegacyRows = """{"items":[{"type":"cluster","title":"Drama","items":[{"content_id":"1"}]}]}""";
+        fixture.Wire.FirstDetail = """{"content_id":"1","user_state":{"not_interested":true}}""";
+        await vm.LoadCommand.ExecuteAsync(null);
+        Assert.Equal(1, fixture.Wire.DetailReads);
+        Assert.Empty(vm.Rows);
+        Assert.Null(vm.ErrorMessage);
+        Assert.Null(vm.RefreshError);
+    }
+
+    [Theory]
+    [InlineData(403, "same")]
+    [InlineData(503, "changed")]
+    [InlineData(503, null)]
+    [InlineData(200, "changed")]
+    public async Task QueuedRefreshCannotReviveRowsRejectedByThePendingRead(int status, string? scope)
+    {
+        using var fixture = new Fixture();
+        var vm = fixture.ViewModel;
+        var wire = fixture.Wire;
+        await vm.LoadCommand.ExecuteAsync(null);
+        Assert.Single(vm.Rows);
+        wire.Status = status;
+        wire.Scope = scope;
+        var first = wire.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = fixture.RefreshAsync();
+        await wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        WeakReferenceMessenger.Default.Send(new RecommendationsInvalidated(fixture.Client.CaptureIdentityContext()));
+        wire.Status = 503;
+        wire.Scope = "same";
+        wire.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.SetResult();
+        await pending;
+        Assert.Equal(3, wire.DiscoverReads);
+        Assert.Empty(vm.Rows);
+        Assert.True(vm.IsLoading);
+        wire.Hold.SetResult();
+        await UntilAsync(() => !vm.IsLoading);
+        Assert.Empty(vm.Rows);
+        Assert.NotNull(vm.ErrorMessage);
+        Assert.Null(vm.RefreshError);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AccessChangeAtLoadAdmissionRetiresRowsAndProfileBeforeTheNewReadCompletes(bool afterCapture)
+    {
+        using var fixture = new Fixture();
+        var vm = fixture.ViewModel;
+        await vm.LoadCommand.ExecuteAsync(null);
+        vm.Suspend();
+        WeakReferenceMessenger.Default.Send(new RecommendationsInvalidated(fixture.Client.CaptureIdentityContext()));
+        vm.BeginVisit();
+        Assert.Single(vm.Rows);
+        Assert.NotNull(vm.TasteProfile);
+
+        // Advance access on either side of owner capture, before a page notification can run.
+        void ChangeAccess(object? sender, EventArgs args)
+        {
+            vm.LoadCommand.CanExecuteChanged -= ChangeAccess;
+            fixture.Client.InvalidateAccessContext();
+        }
+        if (afterCapture) vm.LoadCommand.CanExecuteChanged += ChangeAccess;
+        else fixture.Client.InvalidateAccessContext();
+        fixture.Wire.HoldProfile = true;
+        fixture.Wire.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = vm.LoadCommand.ExecuteAsync(null);
+        await fixture.Wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Empty(vm.Rows);
+        Assert.Null(vm.TasteProfile);
+        Assert.True(vm.IsLoading);
+        fixture.Wire.Hold.SetResult();
+        await pending;
+        await UntilAsync(() => !vm.IsLoading && vm.TasteProfile != null);
+        Assert.Single(vm.Rows);
+        Assert.Equal(2, fixture.Wire.DiscoverReads);
     }
 
     [Fact]
@@ -173,7 +282,10 @@ public sealed class DiscoverRefreshTests
     private sealed class ScopeWire : HttpMessageHandler
     {
         public int Status = 200;
-        public int FallbackReads, DiscoverReads;
+        public int FallbackReads, DiscoverReads, DetailReads;
+        public string LegacyRows = """{"items":[]}""";
+        public string? FirstDetail;
+        public bool HoldProfile;
         public string? Scope = "same";
         public TaskCompletionSource? Hold;
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -181,24 +293,37 @@ public sealed class DiscoverRefreshTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path.EndsWith("/taste-profile")) return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
+            if (path.EndsWith("/taste-profile"))
+            {
+                if (HoldProfile && Hold != null) await Hold.Task;
+                return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
+            }
             if (path.EndsWith("/for-you/rows"))
             {
                 ++FallbackReads;
-                return new(HttpStatusCode.OK) { Content = new StringContent("""{"items":[]}""") };
+                return new(HttpStatusCode.OK) { Content = new StringContent(LegacyRows) };
+            }
+            if (path.StartsWith("/api/v2/catalog/items/"))
+            {
+                Interlocked.Increment(ref DetailReads);
+                if (path.EndsWith("/1") && FirstDetail != null)
+                    return new(HttpStatusCode.OK) { Content = new StringContent(FirstDetail) };
+                return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
             }
             Assert.EndsWith("/recommendations/discover", path);
             ++DiscoverReads;
-            if (Hold != null) { Started.TrySetResult(); await Hold.Task; }
-            if (Status == 0) throw new HttpRequestException("Offline");
-            var result = new HttpResponseMessage((HttpStatusCode)Status)
+            var status = Status;
+            var scope = Scope;
+            if (Hold is { } hold) { Started.TrySetResult(); await hold.Task; }
+            if (status == 0) throw new HttpRequestException("Offline");
+            var result = new HttpResponseMessage((HttpStatusCode)status)
             {
-                Content = new StringContent(Status == 200
+                Content = new StringContent(status == 200
                     ? """{"items":[{"type":"genre","title":"Drama","items":[{"content_id":"1","title":"A movie"}]}]}"""
                     : """{"title":"Read failed","type":"temporarily_unavailable"}""")
             };
-            if (Scope != null) result.Headers.TryAddWithoutValidation("X-Silo-Discover-Scope", Scope);
-            if (Scope == "double") result.Headers.TryAddWithoutValidation("X-Silo-Discover-Scope", Scope);
+            if (scope != null) result.Headers.TryAddWithoutValidation("X-Silo-Discover-Scope", scope);
+            if (scope == "double") result.Headers.TryAddWithoutValidation("X-Silo-Discover-Scope", scope);
             return result;
         }
     }

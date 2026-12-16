@@ -90,10 +90,12 @@ public partial class RecommendationsViewModel : ObservableObject
         _currentRead?.Cancel();
     }
 
-    internal bool RetireChangedOwner()
+    internal bool RetireChangedOwner() =>
+        RetireChangedOwner(_catalogApi.CaptureContext(), _recommendationsApi.LanguageGeneration);
+
+    private bool RetireChangedOwner(ApiRequestContext context, long languageGeneration)
     {
-        if (_loadedContext is not { } context || (_catalogApi.IsCurrentContext(context)
-            && _languageGeneration == _recommendationsApi.LanguageGeneration)) return false;
+        if (!_loadedContext.HasValue || (_loadedContext == context && _languageGeneration == languageGeneration)) return false;
         ++_loadGeneration;
         _loadedContext = null;
         _supportsDiscover = false;
@@ -120,7 +122,8 @@ public partial class RecommendationsViewModel : ObservableObject
 
     // Rows displayed on the page (web: rows from /recommendations/discover)
     public ObservableCollection<RecommendationRowDisplay> Rows { get; } = [];
-    internal bool OwnsPresentedRows => _loadedContext is { } context && _catalogApi.IsCurrentContext(context);
+    internal bool OwnsPresentedRows => _loadedContext is { } context && _catalogApi.IsCurrentContext(context)
+        && _languageGeneration == _recommendationsApi.LanguageGeneration;
 
     // Taste profile shown in header (web: TasteProfileCard)
     [ObservableProperty]
@@ -144,12 +147,13 @@ public partial class RecommendationsViewModel : ObservableObject
     private async Task LoadAsync()
     {
         if (!_active) return;
-        RetireChangedOwner();
-        if (_loadInProgress) return;
         var context = _catalogApi.CaptureContext();
+        var languageGeneration = _recommendationsApi.LanguageGeneration;
+        RetireChangedOwner(context, languageGeneration);
+        if (_loadInProgress) return;
         if (_loadedContext == context && Rows.Count > 0 && DateTime.UtcNow - _lastLoadedAt < CacheDuration) return;
         _loadedContext = context;
-        _languageGeneration = _recommendationsApi.LanguageGeneration;
+        _languageGeneration = languageGeneration;
         using var read = new CancellationTokenSource();
         _currentRead = read;
         var generation = ++_loadGeneration;
@@ -172,8 +176,14 @@ public partial class RecommendationsViewModel : ObservableObject
             var profileTask = LoadAndPublishTasteProfileAsync(context, generation, read.Token);
             var rows = await GetDiscoverRowsAsync(context, scope => observed = scope, read.Token);
             _discoverPending = false;
-            if (!_catalogApi.IsCurrentContext(context) || generation != _loadGeneration ||
-                _languageGeneration != _recommendationsApi.LanguageGeneration) return;
+            if (read.IsCancellationRequested || !_catalogApi.IsCurrentContext(context) ||
+                languageGeneration != _recommendationsApi.LanguageGeneration) return;
+            if (generation != _loadGeneration)
+            {
+                // A queued content read supersedes the results, not the scope decision.
+                if (observed?.Matches(_scope) != true) ClearRows();
+                return;
+            }
             ReconcileRows(rows);
             _scope = observed;
             SetLocalizedMessage(nameof(RefreshError), () => null, value => RefreshError = value);
@@ -187,17 +197,19 @@ public partial class RecommendationsViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            if (!_catalogApi.IsCurrentContext(context) || generation != _loadGeneration ||
-                _languageGeneration != _recommendationsApi.LanguageGeneration) return;
+            if (read.IsCancellationRequested || !_catalogApi.IsCurrentContext(context) ||
+                languageGeneration != _recommendationsApi.LanguageGeneration) return;
+            var retain = Rows.Any(row => row.Items.Count > 0) && observed?.Confirms(_scope, ex) == true;
+            if (!retain) ClearRows();
+            if (generation != _loadGeneration) return;
             _lastLoadedAt = DateTime.MinValue;
-            if (Rows.Any(row => row.Items.Count > 0) && observed?.Confirms(_scope, ex) == true)
+            if (retain)
             {
                 SetLocalizedMessage(nameof(RefreshError), () => SiloPlayer.Core.Localization.AppStrings.Get(
                     "web.library.recommended.refreshFailed", fallback: "Couldn't refresh recommendations."), value => RefreshError = value);
             }
             else
             {
-                ClearRows();
                 SetLocalizedMessage(nameof(ErrorMessage), () => SiloPlayer.Core.Localization.AppStrings.Get(
                     "web.recommendations.loadFailed", fallback: "Failed to load recommendations."), value => ErrorMessage = value);
             }
@@ -314,6 +326,7 @@ public partial class RecommendationsViewModel : ObservableObject
         var owner = _catalogApi.CaptureIdentityContext();
         var response = await _recommendationsApi.GetForYouRowsAsync(context, ct);
         var rows = new List<RecommendationRowDisplay>();
+        Exception? detailFailure = null;
 
         foreach (var row in response.Rows)
         {
@@ -356,8 +369,14 @@ public partial class RecommendationsViewModel : ObservableObject
                             NotInterested = detail.UserState.NotInterested } : detail.UserData != null ? new UserState { Played = detail.UserData.Played } : null
                     };
                 }
-                catch
+                catch (ApiException ex) when (ex.StatusCode == 404)
                 {
+                    // The title may no longer be in the catalog.
+                    return null;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Interlocked.CompareExchange(ref detailFailure, ex, null);
                     return null;
                 }
             }).ToList();
@@ -373,6 +392,9 @@ public partial class RecommendationsViewModel : ObservableObject
                 rows.Add(displayRow);
         }
 
+        ct.ThrowIfCancellationRequested();
+        if (rows.Count == 0 && detailFailure != null)
+            throw new InvalidOperationException("Could not load recommended item details.", detailFailure);
         return rows;
     }
 }

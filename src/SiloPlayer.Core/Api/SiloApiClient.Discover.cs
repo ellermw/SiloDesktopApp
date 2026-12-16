@@ -20,9 +20,11 @@ public sealed class DiscoverScope
         return value.Length == 0 || value.Contains(',') || iterator.MoveNext() ? null : new(owner, value);
     }
 
+    public bool Matches(DiscoverScope? previous) =>
+        previous != null && previous._owner == _owner && previous._value == _value;
+
     public bool Confirms(DiscoverScope? previous, Exception failure) =>
-        failure is ApiException { StatusCode: 429 or >= 500 and <= 599 }
-        && previous != null && previous._owner == _owner && previous._value == _value;
+        failure is ApiException { StatusCode: 429 or >= 500 and <= 599 } && Matches(previous);
 }
 
 public partial class SiloApiClient
