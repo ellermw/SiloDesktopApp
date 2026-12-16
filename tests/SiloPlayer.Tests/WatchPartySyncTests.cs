@@ -529,6 +529,23 @@ public sealed class WatchPartySyncTests
     }
 
     [Fact]
+    public void ReloadLeadDoesNotMoveACorrectionIntoTheLocalCopyWindow()
+    {
+        var f = new Fixture();
+        f.Player.LocallySeekable = false;
+        f.Sync.QueueCommand(f.Command("play", 20), 0);
+        f.Sync.Tick(0);
+        f.Player.Position = 20;
+        f.Sync.Tick(3000); // Measure three seconds of reload lead.
+
+        f.Player.LocalWindow = (60, 117);
+        f.Player.Position = 80;
+        f.Sync.QueueCommand(f.Command("play", 58, "before-window"), 14000);
+        f.Sync.Tick(14000);
+        Assert.Equal(new[] { 20d, 58d }, f.Player.Seeks);
+    }
+
+    [Fact]
     public void CorrectionReloadHasStaleTimeoutAndMeasuredLead()
     {
         var f = new Fixture();
@@ -608,12 +625,14 @@ public sealed class WatchPartySyncTests
         public bool Busy { get; set; }
         public bool Loaded => true;
         public bool LocallySeekable { get; set; } = true;
+        public (double Start, double End)? LocalWindow { get; set; }
         public bool? Buffered { get; set; }
         public double Rate { get; set; } = 1;
         public string Quality => "original";
         public List<double> Seeks { get; } = [];
-        public bool CanSeekLocally(double target) => LocallySeekable;
-        public bool IsTargetBuffered(double target) => Buffered ?? LocallySeekable;
+        public bool CanSeekLocally(double target) => LocalWindow is { } window
+            ? target >= window.Start && target <= window.End : LocallySeekable;
+        public bool IsTargetBuffered(double target) => Buffered ?? CanSeekLocally(target);
         public void Seek(double target) => Seeks.Add(target);
         public void SetPaused(bool paused) => Paused = paused;
     }

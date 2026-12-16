@@ -440,8 +440,12 @@ public sealed class WatchPartySyncController(IWatchPartyPlayback player, Action<
                 var target = targetPosition;
                 if (reloadCorrection)
                 {
-                    if (Playing(command))
-                        target = Math.Min(target + _reloadLead, Math.Max(target, player.Duration));
+                    if (Playing(command) && _reloadLead > 0)
+                    {
+                        var withLead = Math.Min(target + _reloadLead, Math.Max(target, player.Duration));
+                        // A local seek would land immediately, with no reload delay to offset.
+                        if (!player.CanSeekLocally(withLead)) target = withLead;
+                    }
                     _reloadTarget = target;
                     _reloadStarted = now;
                     _reloadAttempts++;

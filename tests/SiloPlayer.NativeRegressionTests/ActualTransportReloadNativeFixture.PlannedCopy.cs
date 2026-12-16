@@ -12,7 +12,8 @@ internal static partial class ActualTransportReloadNativeFixture
 {
     internal static async Task PlannedCopiesAsync(Window owner)
     {
-        foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused", "copy-video" })
+        foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused",
+            "copy-dependency", "copy-ambiguous", "copy-video" })
         {
             await CheckAsync(owner, scenario);
             Program.Log("PASS: native seeks on " + scenario);
@@ -25,7 +26,7 @@ internal static partial class ActualTransportReloadNativeFixture
     private static string CopyDecision(string origin, string scenario, int attempt)
     {
         var video = scenario == "copy-video";
-        var start = scenario is "copy-resumed" or "copy-growing" or "copy-refused" or "copy-video" ? 60d : 0d;
+        var start = scenario is "copy-resumed" or "copy-growing" or "copy-refused" or "copy-dependency" or "copy-ambiguous" or "copy-video" ? 60d : 0d;
         var entire = scenario == "copy-entire";
         return JsonSerializer.Serialize(new
         {
@@ -151,18 +152,26 @@ internal static partial class ActualTransportReloadNativeFixture
             Require(wire.Positions.IsEmpty && mpv.IsPaused, "Video restoration replanned or lost pause intent.");
             return;
         }
-        if (scenario == "copy-refused")
+        if (scenario is "copy-refused" or "copy-dependency" or "copy-ambiguous")
         {
             await Until(() => service.IsRoomTargetBuffered(64), "The room target was not cached before the refusal.");
             wire.ReleaseFirst.TrySetResult();
             service.SeekTo(42);
             await wire.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
             await Until(() => Get(service, "_seekRestartCts") == null, "The refused reanchor did not retire.");
+            var deliveries = scenario == "copy-refused" ? 1 : 3;
+            Require(wire.Positions.SequenceEqual(Enumerable.Repeat(42d, deliveries)), "Unexpected reanchor deliveries.");
+            if (scenario == "copy-ambiguous")
+            {
+                Require(!service.IsRoomTargetBuffered(64) && !service.CanSeekRoomTargetLocally(80),
+                    "Dependency refusals revived a copy after a lost replan response.");
+                return;
+            }
             Require(service.IsRoomTargetBuffered(64) && service.CanSeekRoomTargetLocally(80),
-                "A single refusal invalidated the loaded copy.");
+                "A definitive refusal invalidated the loaded copy.");
             service.SeekTo(80);
             await Until(() => Math.Abs(mpv.Position - 20) < .6, "The seek after refusal missed its local target.");
-            Require(wire.Positions.SequenceEqual([42d]) && mpv.IsPaused, "A refused seek triggered another replan or lost pause.");
+            Require(wire.Positions.Count == deliveries && mpv.IsPaused, "A refused seek triggered another replan or lost pause.");
             return;
         }
         var growing = scenario == "copy-growing";

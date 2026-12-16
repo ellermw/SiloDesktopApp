@@ -473,6 +473,16 @@ internal static partial class ActualTransportReloadNativeFixture
             }
             if (scenario.StartsWith("copy-", StringComparison.Ordinal))
             {
+                if (attempt > 0 && scenario is ("copy-dependency" or "copy-ambiguous"))
+                {
+                    if (attempt == 1 && scenario == "copy-ambiguous") throw new HttpRequestException("Lost replan response.");
+                    return new(HttpStatusCode.ServiceUnavailable)
+                    {
+                        Headers = { RetryAfter = new(TimeSpan.FromSeconds(1)) },
+                        Content = new StringContent("""{"type":"https://siloserver.org/docs/api/v2/problems/dependency_unavailable","title":"Dependency unavailable","status":503,"detail":"Playback is temporarily unavailable.","instance":"urn:silo:request:fixture"}""",
+                            Encoding.UTF8, "application/problem+json"),
+                    };
+                }
                 if (attempt == 3 || (attempt == 1 && scenario == "copy-refused"))
                     return Json("""{"protocol_version":3,"outcome":"adaptation_unavailable","terminal":{"reason":"seek_reanchor_intent_mismatch","retryable":false}}""");
                 return attempt > 1

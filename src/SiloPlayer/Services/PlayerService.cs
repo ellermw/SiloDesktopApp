@@ -1041,7 +1041,8 @@ public partial class PlayerService : IDisposable
             {
                 session = await manager.ReplanSeekAsync(mediaPosition, ct).ConfigureAwait(false);
             }
-            catch (PlaybackPlanTerminalException refusal) when (invalidatingCopy && refusal.ReplanPreservedTransport)
+            catch (Exception refusal) when (invalidatingCopy && refusal is
+                PlaybackPlanTerminalException { ReplanPreservedTransport: true } or ApiException { ReplanPreservedTransport: true })
             {
                 if (!ct.IsCancellationRequested && generation == Volatile.Read(ref _seekRestartGeneration) &&
                     ReferenceEquals(ownerCts, Volatile.Read(ref _seekRestartCts)) &&
