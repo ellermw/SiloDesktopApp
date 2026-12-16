@@ -45,6 +45,8 @@ public sealed class NewProfileSubtitles
     {
         var next = _values.DeepClone().AsObject();
         next[key] = value;
+        // The picker shows a legacy empty string as None. Leave an omitted language omitted.
+        if (next[LanguageKey]?.GetValue<string>() == "") next[LanguageKey] = null;
         return next.ToJsonString();
     }
 

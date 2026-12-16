@@ -53,6 +53,20 @@ public sealed class NewProfileSubtitlesTests
     }
 
     [Fact]
+    public void ChangingForcedConvertsAnEmptyLegacyLanguageToExplicitNone()
+    {
+        const string saved = """{"playback.subtitle_language":"","playback.subtitle_mode":"off","playback.subtitle_appearance":{"fontSize":"small"}}""";
+        var draft = NewProfileSubtitles.Read(saved).WithForced(false);
+        Assert.Empty(AdminPlaybackSettingsRules.Validate(new Dictionary<string, string> { [Key] = draft }, [Key]));
+        using var document = JsonDocument.Parse(draft);
+        var root = document.RootElement;
+        Assert.Equal(JsonValueKind.Null, root.GetProperty(NewProfileSubtitles.LanguageKey).ValueKind);
+        Assert.Equal("off", root.GetProperty(NewProfileSubtitles.ModeKey).GetString());
+        Assert.Equal("small", root.GetProperty(NewProfileSubtitles.StyleKey).GetProperty("fontSize").GetString());
+        Assert.False(root.GetProperty(NewProfileSubtitles.ForcedKey).GetBoolean());
+    }
+
+    [Fact]
     public void ChangingForcedPreservesLegacyLanguageAndOtherDefaultsUntilLanguageIsCorrected()
     {
         const string saved = """{"playback.subtitle_language":"German","playback.subtitle_mode":"off","playback.subtitle_appearance":{"fontSize":"small"}}""";
