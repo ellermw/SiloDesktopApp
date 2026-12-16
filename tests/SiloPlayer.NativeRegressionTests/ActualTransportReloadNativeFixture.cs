@@ -472,9 +472,13 @@ internal static partial class ActualTransportReloadNativeFixture
                 if (attempt == 2 && scenario.StartsWith("failed-load-", StringComparison.Ordinal)) { RecoveryStarted.TrySetResult(); await ReleaseRecovery.Task; }
             }
             if (scenario.StartsWith("copy-", StringComparison.Ordinal))
+            {
+                if (attempt == 3 || (attempt == 1 && scenario == "copy-refused"))
+                    return Json("""{"protocol_version":3,"outcome":"adaptation_unavailable","terminal":{"reason":"seek_reanchor_intent_mismatch","retryable":false}}""");
                 return attempt > 1
                     ? new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") }
                     : Json(CopyDecision(origin, scenario, attempt));
+            }
             var sessionId = "reload-session"; var fileId = 42; var audio = scenario == "audio-selection" && attempt > 0 ? 1 : 0;
             if (path.EndsWith("/start") && Interlocked.Increment(ref _starts) > 1)
             { sessionId = "replacement-session"; attempt = 3; fileId = 43; }
@@ -516,7 +520,9 @@ internal static partial class ActualTransportReloadNativeFixture
         {
             try
             {
-                if (context.Request.Url!.AbsolutePath == "/copy.m3u8" || context.Request.Url.AbsolutePath.EndsWith(".aac", StringComparison.Ordinal))
+                if (context.Request.Url!.AbsolutePath is "/copy.m3u8" or "/video.m3u8" ||
+                    context.Request.Url.AbsolutePath.EndsWith(".aac", StringComparison.Ordinal) ||
+                    context.Request.Url.AbsolutePath.EndsWith(".ts", StringComparison.Ordinal))
                 {
                     if (int.TryParse(Path.GetFileNameWithoutExtension(context.Request.Url.AbsolutePath),
                             CultureInfo.InvariantCulture, out var segment))

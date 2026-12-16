@@ -1033,10 +1033,24 @@ public partial class PlayerService : IDisposable
             _ = ReportSeekProgressAsync(mediaPosition, seekPaused);
 
             // A superseded request can still replace the server's unmarked HLS transport.
-            // Only a new applied plan may authorize segment reads after this point.
-            if (loadedPlan.TransportKind == PlaybackTransportKind.RemuxHls)
-                _invalidatedCopyPlan = loadedPlan;
-            session = await manager.ReplanSeekAsync(mediaPosition, ct).ConfigureAwait(false);
+            // While holding the restart gate, only undo this request's own invalidation.
+            var invalidatingCopy = loadedPlan.TransportKind == PlaybackTransportKind.RemuxHls &&
+                !ReferenceEquals(_invalidatedCopyPlan, loadedPlan);
+            if (invalidatingCopy) _invalidatedCopyPlan = loadedPlan;
+            try
+            {
+                session = await manager.ReplanSeekAsync(mediaPosition, ct).ConfigureAwait(false);
+            }
+            catch (PlaybackPlanTerminalException refusal) when (invalidatingCopy && refusal.ReplanPreservedTransport)
+            {
+                if (!ct.IsCancellationRequested && generation == Volatile.Read(ref _seekRestartGeneration) &&
+                    ReferenceEquals(ownerCts, Volatile.Read(ref _seekRestartCts)) &&
+                    ReferenceEquals(manager, _playbackManager) && ReferenceEquals(session, manager.CurrentSession) &&
+                    !manager.CurrentSessionMissing && !manager.CurrentSessionEnded &&
+                    ReferenceEquals(loadedPlan, _activeTransportPlan))
+                    _invalidatedCopyPlan = null;
+                throw;
+            }
             version = Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)
                 ?? version;
             var streamUrl = manager.StreamUrl
@@ -1882,10 +1896,10 @@ public partial class PlayerService : IDisposable
                 {
                     var plan = _activeTransportPlan;
                     var sessionPosition = ToSessionPosition(position);
+                    var inCopyWindow = plan?.ContainsPlannedCopyPosition(sessionPosition) == true;
                     var canCorrectLocally = CanUseLoadedTransport(plan) &&
                         (plan?.TransportKind == PlaybackTransportKind.DirectProgressive ||
-                         (plan?.IsHls == true && _canSeekAnywhere) ||
-                         plan?.ContainsPlannedCopyPosition(sessionPosition) == true);
+                         (plan?.IsHls == true && _canSeekAnywhere) || inCopyWindow);
                     if (canCorrectLocally)
                     {
                         var playerPosition = PlaybackTimeline.ToPlayerTime(
@@ -1896,7 +1910,9 @@ public partial class PlayerService : IDisposable
                             QueueTransportRestartForSeek(position, forceResume: !wasPaused);
                             return;
                         }
-                        _mpv.SeekFast(playerPosition);
+                        // Restore the captured frame, not the preceding copy keyframe.
+                        if (inCopyWindow) _mpv.Seek(playerPosition);
+                        else _mpv.SeekFast(playerPosition);
                     }
                     else
                     {

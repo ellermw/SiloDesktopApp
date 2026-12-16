@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -11,7 +12,7 @@ internal static partial class ActualTransportReloadNativeFixture
 {
     internal static async Task PlannedCopiesAsync(Window owner)
     {
-        foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing" })
+        foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused", "copy-video" })
         {
             await CheckAsync(owner, scenario);
             Program.Log("PASS: native seeks on " + scenario);
@@ -23,7 +24,8 @@ internal static partial class ActualTransportReloadNativeFixture
 
     private static string CopyDecision(string origin, string scenario, int attempt)
     {
-        var start = scenario is "copy-resumed" or "copy-growing" ? 60d : 0d;
+        var video = scenario == "copy-video";
+        var start = scenario is "copy-resumed" or "copy-growing" or "copy-refused" or "copy-video" ? 60d : 0d;
         var entire = scenario == "copy-entire";
         return JsonSerializer.Serialize(new
         {
@@ -32,13 +34,13 @@ internal static partial class ActualTransportReloadNativeFixture
             {
                 plan_id = "copy-plan-" + attempt, plan_attempt_key = "synthetic-copy-" + attempt, session_id = "copy-session",
                 effective_media_file_id = 42, delivery = "server_remux_hls",
-                stream = new { protocol = "hls", url = origin + "/copy.m3u8" },
+                stream = new { protocol = "hls", url = origin + (video ? "/video.m3u8" : "/copy.m3u8") },
                 timeline = new
                 {
                     stream_origin_seconds = start, source_start_seconds = start, player_start_seconds = 0,
                     timeline_offset_seconds = start, can_seek_anywhere = entire,
                     seek_window_start_seconds = entire ? (double?)null : start,
-                    seek_window_end_seconds = scenario is "copy-growing" or "copy-entire" ? (double?)null : start + PlaylistSeconds,
+                    seek_window_end_seconds = scenario is "copy-growing" or "copy-entire" ? (double?)null : start + (video ? 50 : PlaylistSeconds),
                     seek_restoration = entire ? "player_position" : "source_position",
                 },
                 source = new { duration_seconds = entire ? PlaylistSeconds : 120 },
@@ -48,18 +50,71 @@ internal static partial class ActualTransportReloadNativeFixture
         }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
     }
 
+    // One ten-second MPEG-1 GOP per TS segment. A 16x16 gray I-frame followed by
+    // zero-motion P-frames keeps the fixture independent of an installed encoder.
+    private static byte[] VideoSegment(int segment)
+    {
+        const int frames = 250; // 25 fps
+        var bytes = new byte[(frames + 2) * 188];
+        Array.Fill(bytes, (byte)0xff);
+        void Table(int index, byte[] section)
+        {
+            var packet = bytes.AsSpan(index * 188, 188);
+            packet[0] = 0x47;
+            packet[1] = (byte)(index == 0 ? 0x40 : 0x50); // PAT, PMT on PID 0x1000
+            packet[2] = packet[4] = 0;
+            packet[3] = (byte)(0x10 | segment);
+            section.CopyTo(packet[5..]);
+            uint crc = uint.MaxValue;
+            foreach (byte b in section)
+            {
+                crc ^= (uint)b << 24;
+                for (int bit = 0; bit < 8; bit++)
+                    crc = (crc << 1) ^ ((crc & 0x80000000) != 0 ? 0x04c11db7u : 0u);
+            }
+            BinaryPrimitives.WriteUInt32BigEndian(packet[(5 + section.Length)..], crc);
+        }
+        Table(0, Convert.FromHexString("00B00D0001C100000001F000"));
+        Table(1, Convert.FromHexString("02B0120001C10000E100F00001E100F000"));
+        for (int i = 0; i < frames; i++)
+        {
+            var frame = segment * frames + i;
+            var pts = frame * 3600; // 90 kHz clock
+            var packet = bytes.AsSpan((i + 2) * 188, 188);
+            var picture = i == 0 ? Convert.FromHexString("000001B301001013FFFFE01800000100000FFFF8000001011394A52220")
+                : new byte[] { 0, 0, 1, 0, (byte)(i >> 2), (byte)((i << 6) | 0x17), 0xff, 0xf8, 0x80, 0, 0, 1, 1, 0x12, 0x70 };
+            // One PES per packet, with adaptation-field stuffing and PCR on video PID 0x100.
+            var payload = 188 - 14 - picture.Length;
+            packet[0] = 0x47; packet[1] = 0x41; packet[2] = 0; packet[3] = (byte)(0x30 | (frame & 15));
+            packet[4] = (byte)(payload - 5); packet[5] = (byte)(i == 0 ? 0x50 : 0x10);
+            BinaryPrimitives.WriteUInt32BigEndian(packet[6..], (uint)pts >> 1);
+            packet[10] = 0x7e; packet[11] = 0;
+            byte[] pes = [0, 0, 1, 0xe0, 0, (byte)(8 + picture.Length), 0x80, 0x80, 5,
+                0x21, (byte)(pts >> 22), (byte)((pts >> 14) | 1), (byte)(pts >> 7), (byte)((pts << 1) | 1)];
+            pes.CopyTo(packet[payload..]);
+            picture.CopyTo(packet[(payload + 14)..]);
+        }
+        return bytes;
+    }
+
     // 112 half-second segments of silent AAC-LC. All bytes are served on loopback.
     // The playlist is deliberately complete even in the legacy test. Only the
     // timeline in the server decision can authorize local copy seeks.
     private static async Task ServeCopyAsync(HttpListenerContext context)
     {
-        var playlist = context.Request.Url!.AbsolutePath.EndsWith(".m3u8", StringComparison.Ordinal);
-        var bytes = playlist ? Encoding.ASCII.GetBytes(
+        var path = context.Request.Url!.AbsolutePath;
+        var playlist = path.EndsWith(".m3u8", StringComparison.Ordinal);
+        var video = path.EndsWith(".ts", StringComparison.Ordinal);
+        var bytes = path == "/video.m3u8" ? Encoding.ASCII.GetBytes(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-PLAYLIST-TYPE:VOD\n" +
+            string.Concat(Enumerable.Range(0, 5).Select(i => $"#EXTINF:10.0,\n{i}.ts\n")) + "#EXT-X-ENDLIST\n")
+            : video ? VideoSegment(int.Parse(Path.GetFileNameWithoutExtension(path), System.Globalization.CultureInfo.InvariantCulture))
+            : playlist ? Encoding.ASCII.GetBytes(
             "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:0\n" +
             string.Concat(Enumerable.Range(0, SegmentCount).Select(i => $"#EXTINF:0.512,\n{i}.aac\n")) + "#EXT-X-ENDLIST\n")
             : Enumerable.Repeat(new byte[] { 0xff, 0xf1, 0x4c, 0x80, 0x01, 0xbf, 0xfc, 0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c }, 24)
                 .SelectMany(packet => packet).ToArray();
-        context.Response.ContentType = playlist ? "application/vnd.apple.mpegurl" : "audio/aac";
+        context.Response.ContentType = playlist ? "application/vnd.apple.mpegurl" : video ? "video/mp2t" : "audio/aac";
         context.Response.ContentLength64 = bytes.Length;
         if (context.Request.HttpMethod != "HEAD") await context.Response.OutputStream.WriteAsync(bytes);
         context.Response.Close();
@@ -83,6 +138,33 @@ internal static partial class ActualTransportReloadNativeFixture
         await loaded.Task.WaitAsync(TimeSpan.FromSeconds(10));
         mpv.Pause();
         await Until(() => mpv.IsPaused && mpv.Duration > 30, "The complete fixture playlist was not loaded.");
+        if (scenario == "copy-video")
+        {
+            // Simulate subtitle attachment displacing the paused frame back to the start.
+            await Until(() => mpv.GetPropertyDouble("width") == 16 && mpv.Position < 1, "The sparse-keyframe video did not open.");
+            var restored = Signal();
+            mpv.PlaybackRestarted += () => restored.TrySetResult();
+            Call(service, "RestorePlaybackStateAfterSubtitleChange", true, 65d, true);
+            await restored.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            await Until(() => !service.IsNativeSeeking && Math.Abs(start + mpv.Position - 65) < .1,
+                "Subtitle restoration landed on a keyframe instead of the captured source position.");
+            Require(wire.Positions.IsEmpty && mpv.IsPaused, "Video restoration replanned or lost pause intent.");
+            return;
+        }
+        if (scenario == "copy-refused")
+        {
+            await Until(() => service.IsRoomTargetBuffered(64), "The room target was not cached before the refusal.");
+            wire.ReleaseFirst.TrySetResult();
+            service.SeekTo(42);
+            await wire.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            await Until(() => Get(service, "_seekRestartCts") == null, "The refused reanchor did not retire.");
+            Require(service.IsRoomTargetBuffered(64) && service.CanSeekRoomTargetLocally(80),
+                "A single refusal invalidated the loaded copy.");
+            service.SeekTo(80);
+            await Until(() => Math.Abs(mpv.Position - 20) < .6, "The seek after refusal missed its local target.");
+            Require(wire.Positions.SequenceEqual([42d]) && mpv.IsPaused, "A refused seek triggered another replan or lost pause.");
+            return;
+        }
         var growing = scenario == "copy-growing";
         if (growing)
         {
@@ -140,6 +222,7 @@ internal static partial class ActualTransportReloadNativeFixture
                     "The stale playlist was used after overlapping replans.");
                 Require(wire.Positions.SequenceEqual([target, start + 6, start + 8]),
                     "Overlapping seek changed a source position.");
+                Require(!service.CanSeekRoomTargetLocally(start + 8), "A later refusal cleared an ambiguous invalidation.");
             }
         }
         finally
