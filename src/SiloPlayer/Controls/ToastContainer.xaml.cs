@@ -36,8 +36,10 @@ public sealed partial class ToastContainer : UserControl
     /// toast animates in, auto-dismisses after <paramref name="durationMs"/>,
     /// then fades out and is removed from the visual tree.
     /// </summary>
-    public void Show(string message, ToastKind kind, int durationMs = 4000, string? actionLabel = null, Func<Task>? action = null,
-        object? key = null, bool replaceOnly = false)
+    public void Show(string message, ToastKind kind, int durationMs = 4000, string? actionLabel = null, Func<Task>? action = null)
+        => ShowTimedToast(BuildToast(message, kind, actionLabel, action), durationMs);
+
+    internal void ShowPlaybackEnd(string message, object? key, bool replaceOnly)
     {
         if (replaceOnly)
         {
@@ -45,12 +47,17 @@ public sealed partial class ToastContainer : UserControl
             var existing = key == null ? null : ToastStack.Children.OfType<Border>()
                 .FirstOrDefault(item => ReferenceEquals(item.Tag, key));
             if (existing == null || _dismissing.Contains(existing)) return;
-            BuildToast(message, kind, actionLabel, action, existing);
+            BuildToast(message, ToastKind.Warning, null, null, existing);
             ToastsChanged?.Invoke();
             return;
         }
-        var toast = BuildToast(message, kind, actionLabel, action);
+        var toast = BuildToast(message, ToastKind.Warning, null, null);
         toast.Tag = key;
+        ShowTimedToast(toast, 4000);
+    }
+
+    private void ShowTimedToast(Border toast, int durationMs)
+    {
         ToastStack.Children.Insert(0, toast);
 
         // Slide-in from the right + fade-in.

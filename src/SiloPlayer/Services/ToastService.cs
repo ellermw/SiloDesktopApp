@@ -69,6 +69,19 @@ public class ToastService
     public void Warning(string message, string actionLabel, Func<Task> action)
         => Show(message, ToastContainer.ToastKind.Warning, actionLabel, action);
 
+    internal void PlaybackEnded(string message, object? key, bool replaceOnly = false)
+    {
+        var container = _container;
+        var dispatcher = _dispatcher;
+        if (container == null || dispatcher == null) return;
+        dispatcher.TryEnqueue(() =>
+        {
+            if (!ReferenceEquals(_container, container)) return;
+            try { container.ShowPlaybackEnd(message, key, replaceOnly); }
+            catch (Exception ex) { LocalLog.AppendException("errors.txt", ex, "ToastService.PlaybackEnded"); }
+        });
+    }
+
     /// <summary>A persistent toast whose completion replaces its contents in the same position.</summary>
     internal Action<string?, ToastContainer.ToastKind> StartProgress(string message, string detail, Func<bool> isCurrent)
     {
@@ -89,11 +102,7 @@ public class ToastService
         });
     }
 
-    internal void PlaybackEnded(string message, object? key, bool replaceOnly = false)
-        => Show(message, ToastContainer.ToastKind.Warning, key: key, replaceOnly: replaceOnly);
-
-    private void Show(string message, ToastContainer.ToastKind kind, string? actionLabel = null, Func<Task>? action = null,
-        object? key = null, bool replaceOnly = false)
+    private void Show(string message, ToastContainer.ToastKind kind, string? actionLabel = null, Func<Task>? action = null)
     {
         var container = _container;
         var dispatcher = _dispatcher;
@@ -104,7 +113,7 @@ public class ToastService
             // A queued callback must not dereference a service that was
             // unregistered or replaced after it was queued.
             if (!ReferenceEquals(_container, container)) return;
-            try { container.Show(message, kind, actionLabel: actionLabel, action: action, key: key, replaceOnly: replaceOnly); }
+            try { container.Show(message, kind, actionLabel: actionLabel, action: action); }
             catch (Exception ex) { LocalLog.AppendException("errors.txt", ex, "ToastService.Show", actionId); }
         });
     }
