@@ -725,7 +725,9 @@ public partial class ItemDetailViewModel : ObservableObject,
 
     private static bool SameUserData(SeasonUserData? left, SeasonUserData right) => left != null
         && (left.Played, left.WatchedCount, left.UnplayedCount, left.InProgressCount)
-        == (right.Played, right.WatchedCount, right.UnplayedCount, right.InProgressCount);
+        == (right.Played, right.WatchedCount, right.UnplayedCount, right.InProgressCount)
+        // Missing and explicit zero differ only when the poster could show a remaining count.
+        && (right.Played || right.UnplayedCount <= 0 || left.ReportedWatchedCount == right.ReportedWatchedCount);
 
     private static bool SameUserData(EpisodeUserData? left, EpisodeUserData right) => left != null
         && (left.Played, left.IsInProgress, left.PositionSeconds, left.DurationSeconds)

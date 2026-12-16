@@ -45,6 +45,13 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             { _bottomRightClearance = bottomRightClearance };
     }
 
+    internal void ReserveWatchStatus(double width, CardOverlayGeometry geometry, double reservedWidth)
+    {
+        var edge = geometry.EdgeInset;
+        topLeft.MaxWidth = Math.Max(0, width - 2 * edge - reservedWidth - geometry.StackGap);
+        topRight.Margin = new Thickness(edge, edge + geometry.WatchStatusSize + geometry.StackGap, edge, edge);
+    }
+
     // Badge corners are positions on the artwork, which never mirrors: top-left is the left
     // corner in every language, as in the WebUI (its overlay layer is dir="ltr"). The artwork
     // parent must also be LTR to place the hosts physically. Localized artwork text and
