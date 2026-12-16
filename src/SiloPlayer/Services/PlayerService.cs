@@ -716,6 +716,7 @@ public partial class PlayerService : IDisposable
     {
         internal volatile PlaybackStartResponse? Session;
         internal volatile bool FileLoaded;
+        internal volatile bool EpisodeEndConsumed;
     }
     private NativeOutputOwner? _nativeOutputOwner;
     private bool OwnsNativeOutput(NativeOutputOwner owner) => ReferenceEquals(owner, _nativeOutputOwner) &&
@@ -5668,11 +5669,18 @@ public partial class PlayerService : IDisposable
     private void HandleMpvEndSignal(string trigger)
     {
         LogToFile("state_trace.txt", $"{trigger} fired: _switchingContent={_switchingContent} _qualitySwitchActive={_qualitySwitchActive} _prematureEofRecoveryActive={_prematureEofRecoveryActive} _closing={_closing} nextEpisode={NextEpisodeContentId ?? "none"} State={State} thread={Environment.CurrentManagedThreadId}");
-        if (_switchingContent || _qualitySwitchActive || Volatile.Read(ref _pendingPlanInvalidations) != 0 ||
-            _prematureEofRecoveryActive || _playbackTerminalState != null)
+        lock (_playbackBusyLock)
         {
-            LogToFile("state_trace.txt", $"  -> Suppressed {trigger} (switching content or terminal failure)");
-            return;
+            if (_nativeOutputOwner?.EpisodeEndConsumed == true) return;
+            if (_switchingContent || _qualitySwitchActive || Volatile.Read(ref _pendingPlanInvalidations) != 0 ||
+                _prematureEofRecoveryActive || _playbackTerminalState != null)
+            {
+                if (_switchingContent && _nativeOutputOwner is { FileLoaded: true } &&
+                    Volatile.Read(ref _pendingPlanInvalidations) == 0 && !_prematureEofRecoveryActive && _playbackTerminalState == null)
+                    _suppressedEpisodeEnd = CaptureEpisodeEnd(trigger);
+                LogToFile("state_trace.txt", $"  -> Suppressed {trigger} (switching content or terminal failure)");
+                return;
+            }
         }
 
         if (_closing || State == PlayerState.Idle)
@@ -6082,6 +6090,8 @@ public partial class PlayerService : IDisposable
             // restart cannot frame a submitted load that has not loaded yet.
             if (output == null || !output.FileLoaded || !OwnsNativeOutput(output) ||
                 _mpv?.IsCurrentInput(output.Url) != true) return;
+            if (output.EpisodeEndConsumed && !player.GetPropertyFlag("eof-reached"))
+                output.EpisodeEndConsumed = false;
             var loadingOwner = Volatile.Read(ref _mpvLoadingOverlayOwner);
             _transportHasFirstOutput = true;
             SetPlaybackOutage(false);
@@ -6436,7 +6446,6 @@ public partial class PlayerService : IDisposable
         if (manager.CurrentSession is { } survivingSession)
         {
             CloseNativeActionMenuForPlaybackSwitch();
-            var switchEnd = CaptureEpisodeEnd("audio replan refused");
             var busyOwner = BeginPlaybackBusy();
             var reconcileSubtitles = false;
             var ownsAudioTransport = true;
@@ -6495,7 +6504,7 @@ public partial class PlayerService : IDisposable
                     ShowNotice(title, detail, "error");
                     SendAudioTrackListToOsc();
                     reconcileSubtitles = true;
-                }, rejectedSwitch: ReferenceEquals(survivingSession, manager.CurrentSession) ? switchEnd : null);
+                }, rejectedSwitch: ReferenceEquals(survivingSession, manager.CurrentSession));
             }
             finally
             {
@@ -8819,7 +8828,6 @@ public partial class PlayerService : IDisposable
         if (survivingSession is null) return;
         var reconcileSubtitles = false;
         CloseNativeActionMenuForPlaybackSwitch();
-        var switchEnd = CaptureEpisodeEnd("quality replan refused");
         var busyOwner = BeginPlaybackBusy(claimState: () => _qualitySwitchActive = true);
         if (!_sessionHasFramed && loadingOwner != null)
             App.MainWindowInstance?.ShowLoadingOverlay(loadingOwner);
@@ -8905,7 +8913,7 @@ public partial class PlayerService : IDisposable
                     SendQualityInfoToOsc();
                     reconcileSubtitles = true;
                 }
-            }, rejectedSwitch: ReferenceEquals(survivingSession, manager.CurrentSession) ? switchEnd : null);
+            }, rejectedSwitch: ReferenceEquals(survivingSession, manager.CurrentSession));
             if (released != null && loadingOwner != null)
                 App.MainWindowInstance?.HideLoadingOverlay(loadingOwner,
                     collapse => RunIfBusyReleaseCurrent(released, collapse));

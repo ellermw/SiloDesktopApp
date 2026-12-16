@@ -421,6 +421,17 @@ internal static partial class PlaybackHudCompletionNativeFixture
             JsonSerializer.SerializeToElement(new { key = "playback.next_up_enabled", profile_id = "fixture" }));
         int Lead() => (int)Field(service, "_nextUpPromptSeconds")!;
         await Until(() => Lead() == -2, "Off did not resolve for the initial file.");
+        var initialFile = (long)Field(service, "_playbackFileGeneration")!;
+        wire.AcceptReplan = wire.NextUpUnavailable = true;
+        wire.NextUpReadRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await service.SelectQualityAsync("480p");
+        await Until(() => (long)Field(service, "_playbackFileGeneration")! > initialFile && !service.IsLoading &&
+            wire.NextUpReadEntered && Lead() == -1, "Quality reload did not start a fresh settings read.");
+        wire.NextUpReadRelease.TrySetResult();
+        await Until(() => Lead() == -2 && (bool)Field(service, "_transportHasFirstOutput")!,
+            "Failed settings reads after a successful quality reload replaced Off.");
+        wire.NextUpReadRelease = null;
+        wire.AcceptReplan = wire.NextUpUnavailable = wire.NextUpReadEntered = false;
         service.SetNextEpisodeHint(service.ContentId!, "episode-2", "Next", "Synthetic Show", null, null, seasonNumber: 1, episodeNumber: 2);
         await service.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic);
         Check(service.ContentId == "episode-1" && wire.Starts == starts && !service.CanAdvanceAutomatically,
@@ -547,6 +558,26 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     await Until(() => Restored() && !service.IsPostRollActive && overlay.Visibility == Visibility.Collapsed &&
                         Field(service, "_pendingEpisodeEnd") == null, "Refused seek stranded the ended card after live Off.");
                     Check(mpv.IsPaused && wire.Starts == starts, "Refused seek with Off started playback.");
+
+                    // This time the remux seek starts before the outgoing stream ends.
+                    mpv.Seek(5);
+                    mpv.Play();
+                    await Until(() => mpv.Position < 15 && !mpv.IsPaused, "Could not resume before the remux seek.");
+                    wire.NextUpEnabled = true;
+                    Changed();
+                    await Until(() => Lead() == 0, "At end did not load before the remux seek.");
+                    wire.ReplanEntered = false;
+                    wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    service.SeekTo(10);
+                    await Until(() => wire.ReplanEntered, "Playing remux seek did not start.");
+                    mpv.Seek(29.8);
+                    await Until(() => mpv.GetPropertyFlag("eof-reached") && mpv.IsPaused &&
+                        Field(service, "_suppressedEpisodeEnd") != null, "No native EOF during the remux seek.");
+                    Check(!service.IsPostRollActive, "The ended card escaped the remux seek.");
+                    wire.ReplanRelease.TrySetResult();
+                    await Until(() => service.IsPostRollVideoEnded && overlay.Visibility == Visibility.Visible,
+                        "Refused remux seek lost EOF during the replan.");
+                    await TurnOff();
                 }
                 finally
                 {
@@ -557,6 +588,18 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 }
             }
             service.Expand();
+            var consumed = (long)Field(service, "_episodeSeek")!;
+            Check(mpv.GetPropertyFlag("eof-reached") && mpv.IsPaused, $"{mode}: expansion did not retain EOF.");
+            wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            switching = mini ? service.SelectQualityAsync("720p") : service.SwitchAudioTrackAsync(1);
+            await Until(() => wire.ReplanEntered, $"{mode}: expanded switch did not start.");
+            wire.ReplanRelease.TrySetResult();
+            await switching;
+            await Task.Yield(); // Let any queued EOF close run before seeking away.
+            Check(service.State == PlayerState.Expanded && mpv.IsPaused && !service.IsPostRollActive &&
+                (long)Field(service, "_episodeSeek")! == consumed, $"{mode}: rejected switch replayed a consumed EOF.");
+            wire.ReplanEntered = false;
+            wire.ReplanRelease = null;
             service.SeekTo(5);
             mpv.Play();
             await Until(() => mpv.Position < 15 && !mpv.IsPaused, "Could not resume the fixture after EOF.");
@@ -628,7 +671,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
         internal bool NextUpFixture, NextUpEnabled, NextUpReadEntered, LegacyNextUp, NextUpUnavailable;
         internal int NextUpFailures;
         internal TaskCompletionSource? NextUpReadRelease, ReplanRelease;
-        internal bool ReplanEntered;
+        internal bool ReplanEntered, AcceptReplan;
         internal int VideoSkipForward = 30, SubtitleOffsetMs;
         internal double PlaybackSpeed = 1;
         internal string BufferingMode = "always";
@@ -842,11 +885,12 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 Progress.Add(json.RootElement.GetProperty("position").GetDouble()); return Json(new { outcome = "applied" });
             }
             if (request.Method == HttpMethod.Delete) { Interlocked.Increment(ref Stops); return Json(new { outcome = "stopped" }); }
-            if (path.EndsWith("/start"))
+            if (path.EndsWith("/start") || (AcceptReplan && path.EndsWith("/replan")))
             {
-                ++Starts;
-                if(FailStart) return new(HttpStatusCode.Forbidden){Content=new StringContent("{\"code\":\"denied\"}")};
-                return Json(new { protocol_version = 3, outcome = "playable", session_id = "fixture-session", playback_plan = new { plan_id = "fixture-plan", plan_attempt_key = "fixture-key", session_id = "fixture-session", effective_media_file_id = 42, delivery = "original_http", active_quality = "original", stream = new { url = origin + "/video.y4m", protocol = "http_progressive" }, timeline = new { can_seek_anywhere = true }, source = new { bitrate_kbps = 1536, duration_seconds = 30 }, selected_tracks = new { audio = new { id = "file:42:audio:0", index = 0 } }, subtitle = new { mode = "off", inventory = Array.Empty<object>() } } });
+                var start = path.EndsWith("/start");
+                if (start) ++Starts;
+                if (start && FailStart) return new(HttpStatusCode.Forbidden){Content=new StringContent("{\"code\":\"denied\"}")};
+                return Json(new { protocol_version = 3, outcome = "playable", session_id = "fixture-session", playback_plan = new { plan_id = start ? "fixture-plan" : "reload-plan", plan_attempt_key = start ? "fixture-key" : "reload-key", session_id = "fixture-session", effective_media_file_id = 42, delivery = "original_http", active_quality = "original", stream = new { url = origin + "/video.y4m", protocol = "http_progressive" }, timeline = new { can_seek_anywhere = true }, source = new { bitrate_kbps = 1536, duration_seconds = 30 }, selected_tracks = new { audio = new { id = "file:42:audio:0", index = 0 } }, subtitle = new { mode = "off", inventory = Array.Empty<object>() } } });
             }
             return Json(new { items = Array.Empty<object>(), settings = Array.Empty<object>(), profiles = Array.Empty<object>(), sections = Array.Empty<object>() });
         }

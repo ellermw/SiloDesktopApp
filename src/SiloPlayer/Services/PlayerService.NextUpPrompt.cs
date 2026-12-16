@@ -17,7 +17,8 @@ public partial class PlayerService
     private long _liveNextUpRead;
     private long _nextUpReadPlay;
     private long _nextUpReadFile;
-    private (long Play, long File, SettingsIdentityContext Identity, int? Seconds)? _lastNextUpChoice;
+    // A transport reload invalidates in-flight reads, not the viewer's choice.
+    private (long Play, SettingsIdentityContext Identity, int? Seconds)? _lastNextUpChoice;
     private long _episodeSeek;
     private sealed record EpisodeEnd(long Play, long Load, long Seek, string Trigger);
     private EpisodeEnd? _pendingEpisodeEnd;
@@ -48,6 +49,7 @@ public partial class PlayerService
             _pendingEpisodeEnd = _interruptedEpisodeEnd = null;
         }
         if (end != null) HandleSeriesEnd(end);
+        else ResumeSuppressedEpisodeEnd();
     }
 
     private void ResumeInterruptedNextUpRead()
@@ -103,6 +105,8 @@ public partial class PlayerService
         {
             if (!Current(end)) return;
             if (_switchingContent || !NextUpOff) { HandleSeriesEnd(end); return; }
+            // keep-open leaves eof-reached set even after the compact player expands.
+            if (_nativeOutputOwner is { } output) output.EpisodeEndConsumed = true;
             var dismiss = _postRollActive;
             _postRollActive = _postRollVideoEnded = _playingNextShown = false;
             if (dismiss) InvokeSubscribersSafely(PostRollReturnRequested, nameof(PostRollReturnRequested));
@@ -140,8 +144,7 @@ public partial class PlayerService
     private int? NextUpFallback(SettingsIdentityContext identity)
     {
         lock (_nextUpPromptGate)
-            return _lastNextUpChoice is { } last && last.Play == _nextUpReadPlay &&
-                last.File == _nextUpReadFile && last.Identity == identity
+            return _lastNextUpChoice is { } last && last.Play == _nextUpReadPlay && last.Identity == identity
                 ? last.Seconds : NextUpPromptTiming.DefaultSeconds;
     }
 
@@ -149,9 +152,10 @@ public partial class PlayerService
     {
         lock (_nextUpPromptGate)
         {
-            if (revision != _nextUpPromptRevision || _closing) return;
+            if (revision != _nextUpPromptRevision || _closing || _nextUpReadPlay != Volatile.Read(ref _playRequestGeneration) ||
+                _nextUpReadFile != Volatile.Read(ref _fileLoadGeneration)) return;
             _liveNextUpRead = 0;
-            _lastNextUpChoice = (_nextUpReadPlay, _nextUpReadFile, identity, seconds);
+            _lastNextUpChoice = (_nextUpReadPlay, identity, seconds);
             Volatile.Write(ref _nextUpPromptSeconds, seconds ?? NextUpDisabled);
         }
         if (_mpv is { } mpv) PublishCreditsAutoPlay(mpv);

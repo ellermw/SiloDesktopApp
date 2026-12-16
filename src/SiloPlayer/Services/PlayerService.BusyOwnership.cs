@@ -7,6 +7,7 @@ namespace SiloPlayer.Services;
 public partial class PlayerService
 {
     private readonly object _playbackBusyLock = new();
+    private EpisodeEnd? _suppressedEpisodeEnd;
     private long _playbackBusyRevision;
     private long _mpvLoadBusyRevision;
     private long _mpvLoadParentBusyRevision;
@@ -59,6 +60,7 @@ public partial class PlayerService
     {
         lock (_playbackBusyLock)
         {
+            if (value && !_switchingContent) _suppressedEpisodeEnd = null;
             if (value) ++_playbackBusyRevision;
             _switchingContent = value;
             if (!value) _transportPauseIntent = null;
@@ -151,7 +153,7 @@ public partial class PlayerService
     }
 
     private PlaybackBusyRelease? ReleasePlaybackBusy(PlaybackBusyOwner owner, Action? releaseState = null,
-        EpisodeEnd? rejectedSwitch = null)
+        bool rejectedSwitch = false)
     {
         PlaybackBusyRelease release;
         lock (_playbackBusyLock)
@@ -166,15 +168,27 @@ public partial class PlayerService
             releaseState?.Invoke();
             release = new(owner, releasedRevision);
         }
-        // The outgoing file keeps playing during a replan. Its only EOF signal
-        // may have been suppressed by the claim, with no boundary queued yet.
-        if (!ResumePendingEpisodeEnd() && rejectedSwitch != null && !_postRollVideoEnded &&
-            IsCurrentPlaybackSeriesEpisode() && _nativeOutputOwner is { FileLoaded: true } output &&
-            OwnsNativeOutput(output) && owner.Mpv is { } mpv && mpv.IsCurrentInput(output.Url) &&
-            mpv.GetPropertyFlag("eof-reached") && IsAtMediaEnd(CurrentMediaPosition, CurrentMediaDuration) &&
-            Current(rejectedSwitch))
-            HandleMpvEndSignal(rejectedSwitch.Trigger);
+        if (!ResumePendingEpisodeEnd() && rejectedSwitch) ResumeSuppressedEpisodeEnd();
         return release;
+    }
+
+    // The outgoing file keeps playing during a replan. A persistent native EOF
+    // flag can confirm a suppressed signal, but is not itself a new signal.
+    private void ResumeSuppressedEpisodeEnd()
+    {
+        EpisodeEnd? end;
+        lock (_playbackBusyLock)
+        {
+            if (_switchingContent) return;
+            end = _suppressedEpisodeEnd;
+            _suppressedEpisodeEnd = null;
+        }
+        if (end != null && !_postRollVideoEnded && IsCurrentPlaybackSeriesEpisode() &&
+            _nativeOutputOwner is { FileLoaded: true, EpisodeEndConsumed: false } output &&
+            OwnsNativeOutput(output) && _mpv is { } mpv && mpv.IsCurrentInput(output.Url) &&
+            mpv.GetPropertyFlag("eof-reached") && IsAtMediaEnd(CurrentMediaPosition, CurrentMediaDuration) &&
+            Current(end))
+            HandleMpvEndSignal(end.Trigger);
     }
 
     private bool BusyPlaybackMatches(PlaybackBusyOwner owner) => !_closing &&
