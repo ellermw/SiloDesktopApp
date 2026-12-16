@@ -369,6 +369,25 @@ internal static class Oct24TrackChoicesNativeFixture
             Call(page, "BuildSubtitlesPopoverFlyout", version, false);
             Require(Checked(Choices()[3]) && Choices().Count(Checked) == 1 && summary.Text == selectedSummary,
                 "The returning unique stream did not recover its explicit choice.");
+            var embeddedPick = Get<SubtitleTrackSignature>(page, "_selectedSubtitleSignature")!;
+            var session = new PlaybackStartResponse { MediaFileId = version.FileId, SubtitleUrls = [
+                new() { Index = 0, StreamIndex = 27, Source = "embedded", Codec = "srt", NativeTitle = "Signs" }] };
+            version.SubtitleTracks[1].Title = "Signs";
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(Get<int?>(page, "_selectedSubtitleIndex") == 1 && Choices().Count(Checked) == 1 && summary.Text.Contains("Signs") &&
+                SubtitleAutoSelect.ResolveExplicit(version, session, 1, embeddedPick) == session.SubtitleUrls[0],
+                "Enriching an anonymous stream's title disagreed between picker and playback.");
+            version.SubtitleTracks[1].Codec = session.SubtitleUrls[0].Codec = "subrip";
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(Get<int?>(page, "_selectedSubtitleIndex") == 1 && Choices().Count(Checked) == 1 && summary.Text.Contains("SRT") &&
+                SubtitleAutoSelect.ResolveExplicit(version, session, 1, embeddedPick) == session.SubtitleUrls[0],
+                "The picker and playback did not both recognize the SubRip alias.");
+            version.SubtitleTracks[1].Language = "en";
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(Get<int?>(page, "_selectedSubtitleIndex") == null && !Choices().Any(Checked) &&
+                summary.Text == SiloPlayer.Core.Localization.AppStrings.Get("web.detail.page.notFoundTitle") &&
+                SubtitleAutoSelect.ResolveExplicit(version, session, 1, embeddedPick) == null,
+                "Incompatible refreshed metadata must retire the row even if playback still lists the old stream.");
             Call(page, "RetirePrePlayTrackChoices");
             var fresh = await playback.GetWatchDetailAsync("episode");
             var file = fresh.Versions.Single();
@@ -384,6 +403,41 @@ internal static class Oct24TrackChoicesNativeFixture
             await VerifyDelayedSubtitleWritesAsync(page, file, fresh, rows, wire);
             Set(page, "_watchDetail", detail);
             Set(page, "_selectedVersion", version);
+            version.SubtitleTracks = [new() { External = true, Codec = "srt" }, new() { External = true, Index = 1, Codec = "srt" }];
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            await Until(() => Choices().Length == 4 && Choices()[3].IsLoaded);
+            Invoke(Choices()[3]);
+            await Until(() => detail.SavedSubtitleTrackIndex == 1 && Checked(Choices()[3]));
+            var externalPick = Get<SubtitleTrackSignature>(page, "_selectedSubtitleSignature")!;
+            Require(externalPick.ExplicitStream == (version.FileId, 1) &&
+                !wire.Subtitles.Last().GetProperty("track_signature").TryGetProperty("explicit_stream", out _),
+                "The external click identity must be file-bound and local.");
+            session.SubtitleUrls = [new() { Index = 0, Source = "external", Codec = "srt" },
+                new() { Index = 1, Source = "external", Codec = "srt" }];
+            version.SubtitleTracks.Reverse();
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(Get<int?>(page, "_selectedSubtitleIndex") == 0 && Checked(Choices()[2]) && Choices().Count(Checked) == 1 &&
+                SubtitleAutoSelect.ResolveExplicit(version, session, 1, externalPick) == session.SubtitleUrls[1],
+                "A refreshed external position replaced the anonymous sidecar that was clicked.");
+            await Until(() => Choices()[1].IsLoaded);
+            wire.FailNext = true;
+            Invoke(Choices()[1]);
+            await Until(() => !wire.FailNext && Get<int?>(page, "_selectedSubtitleIndex") == 0 && Checked(Choices()[2]));
+            version.SubtitleTracks.RemoveAt(0);
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            Require(Get<int?>(page, "_selectedSubtitleIndex") == null && !Choices().Any(Checked) &&
+                summary.Text == SiloPlayer.Core.Localization.AppStrings.Get("web.detail.page.notFoundTitle") &&
+                SubtitleAutoSelect.ResolveExplicit(version, session, 0, externalPick) == null,
+                "A removed sidecar's replacement inherited the rolled-back external choice.");
+            version.SubtitleTracks.Insert(0, new() { Index = 16, Codec = "srt" });
+            Call(page, "BuildSubtitlesPopoverFlyout", version, false);
+            await Until(() => Choices()[3].IsLoaded);
+            Invoke(Choices()[3]);
+            await Until(() => detail.SavedSubtitleTrackIndex == 0 && Checked(Choices()[3]));
+            Require(wire.Subtitles.Last().GetProperty("subtitle_track_index").GetInt32() == 0 &&
+                Get<SubtitleTrackSignature>(page, "_selectedSubtitleSignature")?.ExplicitStream == (version.FileId, 0),
+                "The first sidecar saved its absolute catalog position instead of external index zero.");
+            Call(page, "RetirePrePlayTrackChoices");
             Call(page, "BuildSubtitlesPopoverFlyout", version, false);
             version.SubtitleTracks = [new() { Index = 0, Language = "en", Codec = "srt" }];
             var downloaded = new List<SubtitleEntry> { new() { Id = 12, Language = "en", Format = "srt", ReleaseName = "Downloaded captions" } };

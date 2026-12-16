@@ -131,12 +131,17 @@ public sealed class UntaggedSubtitleTests
         Assert.Equal(-1, SubtitleAutoSelect.PlaybackPreferenceIndex(picked, session, detail));
     }
 
-    [Fact]
-    public void ReorderedAnonymousExternalsRoundTripByOrdinalNotInventoryOrder()
+    [Theory]
+    [InlineData(0, null, 1)]
+    [InlineData(1, null, 1)]
+    [InlineData(1, 0, null)]
+    [InlineData(1, null, null)]
+    public void ReorderedAnonymousExternalsRoundTripByOrdinalNotInventoryOrder(int firstExternalPosition, int? firstIndex, int? secondIndex)
     {
         var version = new FileVersion { FileId = 42, SubtitleTracks = [
-            new() { External = true, Codec = "srt" }, new() { Index = 16, Codec = "srt" },
-            new() { External = true, Index = 1, Codec = "srt" }] };
+            new() { External = true, Index = firstIndex, Codec = "srt" }, new() { Index = 16, Codec = "srt" },
+            new() { External = true, Index = secondIndex, Codec = "srt" }] };
+        if (firstExternalPosition == 1) version.SubtitleTracks.Reverse(0, 2);
         var detail = new WatchDetailResponse { Versions = [version] };
         var session = new PlaybackStartResponse { MediaFileId = 42, SubtitleUrls = [
             new() { Index = 1, Source = "external", Codec = "srt" },
@@ -149,11 +154,38 @@ public sealed class UntaggedSubtitleTests
             Assert.Equal(picked.Index, saved);
             var options = new SubtitleAutoSelect.Options("always", catalog, "", null, null, false, signature, SavedTrackIndex: saved);
             var position = SubtitleAutoSelect.Resolve(options);
-            Assert.Equal(picked.Index == 0 ? 0 : 2, position);
+            Assert.Equal(picked.Index == 0 ? firstExternalPosition : 2, position);
+            Assert.Equal(saved, catalog[position!.Value].PreferenceIndex);
             Assert.Same(picked, SubtitleAutoSelect.ResolveExplicit(version, session, position, signature));
             var playback = SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls, version.SubtitleTracks);
+            Assert.Equal($"Subtitle {saved + 1}", playback.Single(t => t.OriginalIndex == saved).LegacyLabel);
             Assert.Equal(picked.Index, SubtitleAutoSelect.Resolve(options with { Tracks = playback }));
         }
+    }
+
+    [Fact]
+    public void ExternalClickSurvivesRefreshButNotMissingOrAmbiguousIdentities()
+    {
+        var version = new FileVersion { FileId = 42, SubtitleTracks = [
+            new() { Index = 1, Codec = "srt" }, new() { External = true, Codec = "srt" },
+            new() { External = true, Index = 1, Codec = "srt" }] };
+        var session = new PlaybackStartResponse { MediaFileId = 42, SubtitleUrls = [
+            new() { Index = 0, Source = "external", Codec = "srt" },
+            new() { Index = 1, Source = "external", Codec = "srt" }] };
+        var signature = new SubtitleTrackSignature { Source = "external", Codec = "srt", ExplicitStream = (42, 1) };
+        var intent = DetailPlaybackIntent.Create(version, null, null, false, null, 2, signature);
+        SubtitleTrackInfo? Resolve() => SubtitleAutoSelect.ResolveExplicit(version, session, intent.SubtitleIndex, intent.SubtitleSignature!);
+        version.SubtitleTracks.Reverse(1, 2);
+        Assert.Equal(1, SubtitleAutoSelect.ResolveExplicitPosition(version, signature));
+        Assert.Same(session.SubtitleUrls[1], Resolve());
+        Assert.Equal(0, SubtitleAutoSelect.CatalogPreferenceIndex(version.SubtitleTracks, 2));
+        version.SubtitleTracks[2].Index = 1;
+        Assert.Null(SubtitleAutoSelect.ResolveExplicitPosition(version, signature));
+        Assert.Null(Resolve());
+        version.SubtitleTracks[2].Index = 0;
+        version.SubtitleTracks.RemoveAt(1);
+        Assert.Null(SubtitleAutoSelect.ResolveExplicitPosition(version, signature));
+        Assert.Null(Resolve());
     }
 
     [Fact]

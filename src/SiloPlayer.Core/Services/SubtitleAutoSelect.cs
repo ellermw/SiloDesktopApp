@@ -42,6 +42,18 @@ public static class SubtitleAutoSelect
     public static string CatalogLabel(VersionSubtitleTrack track) =>
         CatalogTitle(track) ?? PreferenceLanguage(track.Language);
 
+    public static int CatalogPreferenceIndex(IReadOnlyList<VersionSubtitleTrack> catalog, int position)
+    {
+        var track = catalog[position];
+        if (track.Index is int index) return index;
+        if (track.External != true) return position;
+
+        // Watch omits zero, even if a refresh puts it after an indexed sidecar.
+        // Older catalogs with other missing indices need section ordinals instead.
+        if (catalog.Count(t => t.External == true && t.Index is null or 0) == 1) return 0;
+        return catalog.Take(position).Count(t => t.External == true);
+    }
+
     private static string? NormalizeConcreteLanguage(string? value)
     {
         var n = Normalize(value);
@@ -103,12 +115,24 @@ public static class SubtitleAutoSelect
             + SourcePriority.GetValueOrDefault(Normalize(track.Source));
     }
 
+    private static string ExplicitCodec(string? codec) => Normalize(codec) switch
+    {
+        "subrip" => "srt",
+        "webvtt" => "vtt",
+        "ssa" => "ass",
+        "hdmv_pgs_subtitle" => "pgs",
+        "dvd_subtitle" => "dvd",
+        "dvb_subtitle" => "dvb",
+        var other => other,
+    };
+
     private static bool MatchesSignature(SubtitleCandidate track, SubtitleTrackSignature signature, bool portable)
     {
         var label = Normalize(signature.Label);
         return ((portable && string.IsNullOrWhiteSpace(signature.Source)) || Normalize(track.Source) == Normalize(signature.Source)) &&
             Normalize(PreferenceLanguage(track.Language)) == Normalize(PreferenceLanguage(signature.Language)) &&
-            ((portable && string.IsNullOrWhiteSpace(signature.Codec)) || Normalize(track.Codec) == Normalize(signature.Codec)) &&
+            (portable ? string.IsNullOrWhiteSpace(signature.Codec) || ExplicitCodec(track.Codec) == ExplicitCodec(signature.Codec)
+                : Normalize(track.Codec) == Normalize(signature.Codec)) &&
             (label == "" || Normalize(track.Label) == label ||
                 (string.IsNullOrWhiteSpace(track.Label) && Normalize(track.LegacyLabel) == label)) &&
             track.Forced == signature.Forced &&
@@ -135,6 +159,24 @@ public static class SubtitleAutoSelect
         return unnamed ?? first;
     }
 
+    // Locate the original identity before comparing metadata: even one compatible
+    // row cannot disambiguate two claims to the same stream or sidecar.
+    public static int? ResolveExplicitPosition(FileVersion version, SubtitleTrackSignature signature)
+    {
+        if (signature.ExplicitStream is not { } picked || picked.FileId != version.FileId ||
+            version.SubtitleTracks is not { } catalog) return null;
+        var external = Normalize(signature.Source) == "external";
+        var matches = Enumerable.Range(0, catalog.Count).Where(i => (catalog[i].External == true) == external &&
+            (external ? CatalogPreferenceIndex(catalog, i) : catalog[i].Index) == picked.StreamIndex).Take(2).ToArray();
+        if (matches.Length != 1) return null;
+        var position = matches[0];
+        var track = catalog[position];
+        // Watch may omit codec metadata; the granted row still has to match the click.
+        var candidate = new SubtitleCandidate(position, track.Language, external ? "external" : "embedded",
+            track.Forced == true, track.Codec ?? signature.Codec, CatalogLabel(track), track.HearingImpaired == true);
+        return MatchesSignature(candidate, signature, portable: true) ? position : null;
+    }
+
     /// <summary>Translate a catalog position into a compatible row of this playback inventory.</summary>
     public static SubtitleTrackInfo? ResolveExplicit(FileVersion version, PlaybackStartResponse session,
         int? catalogPosition, SubtitleTrackSignature signature)
@@ -152,8 +194,13 @@ public static class SubtitleAutoSelect
         // A refreshed watch response may have removed or reused the clicked position.
         if (signature.ExplicitStream is { } original)
         {
-            if (original.FileId == session.MediaFileId) return MatchStream(original.StreamIndex);
-            catalogPosition = null;
+            if (original.FileId == session.MediaFileId)
+            {
+                catalogPosition = ResolveExplicitPosition(version, signature);
+                if (catalogPosition == null) return null;
+                if (Normalize(signature.Source) == "embedded") return MatchStream(original.StreamIndex);
+            }
+            else catalogPosition = null;
         }
         int? current = null;
         if (catalogPosition is >= 0 && version.FileId == session.MediaFileId &&
@@ -326,9 +373,10 @@ public static class SubtitleAutoSelect
         {
             var t = catalog[i];
             var external = t.External == true;
+            var preferenceIndex = CatalogPreferenceIndex(catalog, i);
             if (!external || CanServerDeliverCodec(t.Codec))
                 result.Add(new SubtitleCandidate(
-                    OriginalIndex: catalogPositions ? i : t.Index ?? i,
+                    OriginalIndex: catalogPositions ? i : preferenceIndex,
                     Language: t.Language,
                     Source: external ? "external" : "embedded",
                     Forced: t.Forced == true,
@@ -336,7 +384,7 @@ public static class SubtitleAutoSelect
                     Label: CatalogLabel(t),
                     HearingImpaired: t.HearingImpaired == true,
                     LegacyLabel: $"Subtitle {legacyNumbers[i]}",
-                    PreferenceIndex: t.Index ?? i));
+                    PreferenceIndex: preferenceIndex));
         }
         return result;
     }
@@ -350,8 +398,7 @@ public static class SubtitleAutoSelect
         return label.Trim();
     }
 
-    // Preferences use the picker index (catalog stream index, or catalog position
-    // when omitted), never an embedded track's combined playback index.
+    // Preferences use the picker identity, never an embedded track's combined playback index.
     public static int PlaybackPreferenceIndex(SubtitleTrackInfo track, PlaybackStartResponse? session, WatchDetailResponse? detail)
     {
         var source = Normalize(track.Source ?? "embedded");
@@ -364,7 +411,7 @@ public static class SubtitleAutoSelect
             if (ordinal >= 0)
             {
                 var position = MapCatalogPositions(source, rows, catalog)[ordinal];
-                if (position >= 0) return catalog[position].Index ?? position;
+                if (position >= 0) return CatalogPreferenceIndex(catalog, position);
             }
         }
         // Without a reliable mapping, retain only the signature (as for a
@@ -376,6 +423,7 @@ public static class SubtitleAutoSelect
     {
         var positions = Enumerable.Range(0, catalog.Count)
             .Where(i => (catalog[i].External == true ? "external" : "embedded") == source).ToArray();
+        var externalIndices = source == "external" ? positions.Select(p => CatalogPreferenceIndex(catalog, p)).ToArray() : [];
         var mapped = Enumerable.Repeat(-1, rows.Length).ToArray();
         for (var i = 0; i < rows.Length; i++)
         {
@@ -386,14 +434,13 @@ public static class SubtitleAutoSelect
                 var row = rows[i];
                 if (row.Index < 0 || row.Index >= positions.Length || rows.Count(t => t.Index == row.Index) != 1)
                     continue;
-                var matches = positions.Where((p, ordinal) => (catalog[p].Index ?? ordinal) == row.Index).Take(2).ToArray();
+                var matches = positions.Where((_, ordinal) => externalIndices[ordinal] == row.Index).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var externalPosition = matches[0];
                 var track = catalog[externalPosition];
                 var title = string.IsNullOrWhiteSpace(track.Title) ? track.EmbeddedTitle : track.Title;
-                if (positions.Count(j => (catalog[j].Index ?? j) == (track.Index ?? externalPosition)) != 1 ||
-                    Normalize(PreferenceLanguage(track.Language)) != Normalize(PreferenceLanguage(row.Language)) ||
-                    (!string.IsNullOrWhiteSpace(track.Codec) && !string.IsNullOrWhiteSpace(row.Codec) && Normalize(track.Codec) != Normalize(row.Codec)) ||
+                if (Normalize(PreferenceLanguage(track.Language)) != Normalize(PreferenceLanguage(row.Language)) ||
+                    (!string.IsNullOrWhiteSpace(track.Codec) && !string.IsNullOrWhiteSpace(row.Codec) && ExplicitCodec(track.Codec) != ExplicitCodec(row.Codec)) ||
                     (!string.IsNullOrWhiteSpace(title) && !string.IsNullOrWhiteSpace(row.NativeTitle) && Normalize(title) != Normalize(row.NativeTitle)) ||
                     (track.Forced == true) != row.Forced || (track.HearingImpaired == true) != row.HearingImpaired)
                     continue;
@@ -441,7 +488,7 @@ public static class SubtitleAutoSelect
                 var row = rows[i];
                 var position = positions[i];
                 if (position >= 0)
-                    identities[row] = (numbers[position], catalog[position].Index ?? position);
+                    identities[row] = (numbers[position], CatalogPreferenceIndex(catalog, position));
                 else
                     identities[row] = (fallback?[i], section.Key == "external" ? null : row.StreamIndex);
             }

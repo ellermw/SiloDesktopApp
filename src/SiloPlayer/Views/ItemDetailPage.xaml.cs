@@ -5604,15 +5604,11 @@ public sealed partial class ItemDetailPage : Page
             _selectedSubtitleIndex = null; // Reset only on an actual version change.
             _selectedSubtitleSignature = null; _prePlaySubtitleRollback = null;
         }
-        else if (_selectedSubtitleSignature?.ExplicitStream is { } picked)
+        else if (_selectedSubtitleSignature?.ExplicitStream != null)
         {
             // Same-file refreshes and save rollbacks can both leave a stale
-            // position. Keep the click identity even if its stream disappeared.
-            var matches = Enumerable.Range(0, subs.Count)
-                .Where(i => subs[i].External != true && subs[i].Index == picked.StreamIndex).Take(2).ToArray();
-            _selectedSubtitleIndex = picked.FileId == version.FileId && matches.Length == 1 &&
-                SubtitleSignaturesEqual(_selectedSubtitleSignature, BuildSubtitleSignature(subs[matches[0]]))
-                ? matches[0] : null;
+            // position. Keep the click identity even if its row disappeared.
+            _selectedSubtitleIndex = SubtitleAutoSelect.ResolveExplicitPosition(version, _selectedSubtitleSignature);
         }
 
         var downloaded = _downloadedSubtitles ?? [];
@@ -5696,6 +5692,7 @@ public sealed partial class ItemDetailPage : Page
                 foreach (var (sub, idx) in rows)
                 {
                     var signature = BuildSubtitleSignature(sub);
+                    var preferenceIndex = SubtitleAutoSelect.CatalogPreferenceIndex(subs, idx);
                     var badges = new List<string>();
                     var format = SubtitleFormatLabel(sub.Codec);
                     if (format.Length > 0) badges.Add(format);
@@ -5706,19 +5703,20 @@ public sealed partial class ItemDetailPage : Page
                         FormatSubtitleTrackSummary(sub),
                         SubtitleTrackDescription(sub),
                         badges,
-                        (_selectedSubtitleIndex == idx && SubtitleSignaturesEqual(_selectedSubtitleSignature, signature)) ||
+                        (_selectedSubtitleIndex == idx && (_selectedSubtitleSignature?.ExplicitStream != null ||
+                            SubtitleSignaturesEqual(_selectedSubtitleSignature, signature))) ||
                         (_selectedSubtitleIndex is null && _selectedSubtitleSignature is null &&
                          preferredSignature != null && downloadedSelection == null && ReferenceEquals(sub, autoCandidate)));
                     item.Click += async (_, _) =>
                     {
                         _prePlaySubtitleRollback ??= (_selectedSubtitleIndex, _selectedSubtitleSignature);
                         _selectedSubtitleIndex = idx;
-                        if (sub.External != true && sub.Index is int stream)
-                            signature.ExplicitStream = (version.FileId, stream);
+                        if (sub.External == true || sub.Index.HasValue)
+                            signature.ExplicitStream = (version.FileId, preferenceIndex);
                         _selectedSubtitleSignature = signature;
                         UpdateSubtitlesPopoverSummary(subs);
                         SubtitlesPopoverFlyout.Hide();
-                        if (await PersistPrePlaySubtitlePreferenceAsync(signature, sub.Index ?? idx, "always"))
+                        if (await PersistPrePlaySubtitlePreferenceAsync(signature, preferenceIndex, "always"))
                             BuildSubtitlesPopoverFlyout(_selectedVersion, false);
                     };
                     SubtitlesPopoverContent.Children.Add(item);
