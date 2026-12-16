@@ -148,6 +148,7 @@ public partial class PlayerService : IDisposable
     private DirectStreamProxy? _directStreamProxy;
     private readonly ConcurrentQueue<DirectStreamProxy> _retiredDirectStreamProxies = new();
     private PlaybackTransportPlan? _activeTransportPlan;
+    private volatile PlaybackTransportPlan? _invalidatedCopyPlan;
     private double _timelineOffsetSeconds;
     private double? _transportDurationSeconds;
     private double _audiobookPartOffsetSeconds;
@@ -764,19 +765,30 @@ public partial class PlayerService : IDisposable
         set => _mpv?.SetProperty("speed", value.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
     }
 
+    private bool CanUseLoadedTransport(PlaybackTransportPlan? plan) =>
+        plan?.TransportKind != PlaybackTransportKind.RemuxHls ||
+        (Volatile.Read(ref _seekRestartCts) == null && !ReferenceEquals(plan, _invalidatedCopyPlan));
+
     public bool CanSeekRoomTargetLocally(double target)
     {
         var source = ToSessionPosition(target);
         var native = PlaybackTimeline.ToPlayerTime(source, _timelineOffsetSeconds);
-        if (_activeTransportPlan is { TransportKind: PlaybackTransportKind.RemuxHls } copy && !_canSeekAnywhere)
-            return Volatile.Read(ref _seekRestartCts) == null && copy.ContainsPlannedCopyPosition(source);
-        return native >= 0 && (_activeTransportPlan?.TransportKind == PlaybackTransportKind.DirectProgressive ||
-            (_activeTransportPlan?.IsHls == true && _canSeekAnywhere) ||
-            _mpv?.IsPositionCached(native) == true);
+        var plan = _activeTransportPlan;
+        if (!double.IsFinite(native) || native < 0 || !CanUseLoadedTransport(plan)) return false;
+        if (plan?.HasPlannedCopyWindow == true) return plan.ContainsPlannedCopyPosition(source);
+        // On a growing playlist a guest can still correct a keyframe landing inside mpv's cache.
+        return plan?.TransportKind == PlaybackTransportKind.DirectProgressive ||
+            (plan?.IsHls == true && _canSeekAnywhere) || _mpv?.IsPositionCached(native) == true;
     }
 
-    public bool IsRoomTargetBuffered(double target) => _mpv?.IsPositionCached(
-        PlaybackTimeline.ToPlayerTime(ToSessionPosition(target), _timelineOffsetSeconds)) == true;
+    public bool IsRoomTargetBuffered(double target)
+    {
+        var plan = _activeTransportPlan;
+        var source = ToSessionPosition(target);
+        return CanUseLoadedTransport(plan) &&
+            (plan?.HasPlannedCopyWindow != true || plan.ContainsPlannedCopyPosition(source)) &&
+            _mpv?.IsPositionCached(PlaybackTimeline.ToPlayerTime(source, _timelineOffsetSeconds)) == true;
+    }
 
     public void SeekRoomTarget(double target)
     {
@@ -936,9 +948,10 @@ public partial class PlayerService : IDisposable
         var localMediaPosition = ToSessionPosition(mediaPosition);
         var transportPosition = PlaybackTimeline.ToPlayerTime(localMediaPosition, _timelineOffsetSeconds);
         var targetPrecedesTransportWindow = transportPosition < 0;
-        var canSeekLocally = plan.TransportKind == PlaybackTransportKind.DirectProgressive ||
-            (!seekRestartInProgress && plan.ContainsPlannedCopyPosition(localMediaPosition)) ||
-            (plan.IsHls && _canSeekAnywhere && !targetPrecedesTransportWindow);
+        var canSeekLocally = CanUseLoadedTransport(plan) &&
+            (plan.TransportKind == PlaybackTransportKind.DirectProgressive ||
+             plan.ContainsPlannedCopyPosition(localMediaPosition) ||
+             (plan.IsHls && _canSeekAnywhere && !targetPrecedesTransportWindow));
 
         if (canSeekLocally)
         {
@@ -996,7 +1009,7 @@ public partial class PlayerService : IDisposable
             survivingSession = session;
             var version = Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)
                 ?? throw new InvalidOperationException("The active media version is no longer available.");
-            _ = _activeTransportPlan
+            var loadedPlan = _activeTransportPlan
                 ?? throw new InvalidOperationException("The active playback transport is unknown.");
             var mpv = _mpv
                 ?? throw new InvalidOperationException("The player is no longer active.");
@@ -1019,6 +1032,10 @@ public partial class PlayerService : IDisposable
             // background while preparing the replacement transport now.
             _ = ReportSeekProgressAsync(mediaPosition, seekPaused);
 
+            // A superseded request can still replace the server's unmarked HLS transport.
+            // Only a new applied plan may authorize segment reads after this point.
+            if (loadedPlan.TransportKind == PlaybackTransportKind.RemuxHls)
+                _invalidatedCopyPlan = loadedPlan;
             session = await manager.ReplanSeekAsync(mediaPosition, ct).ConfigureAwait(false);
             version = Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)
                 ?? version;
@@ -1865,10 +1882,10 @@ public partial class PlayerService : IDisposable
                 {
                     var plan = _activeTransportPlan;
                     var sessionPosition = ToSessionPosition(position);
-                    var canCorrectLocally =
-                        plan?.TransportKind == PlaybackTransportKind.DirectProgressive ||
-                        (plan?.IsHls == true && _canSeekAnywhere) ||
-                        (Volatile.Read(ref _seekRestartCts) == null && plan?.ContainsPlannedCopyPosition(sessionPosition) == true);
+                    var canCorrectLocally = CanUseLoadedTransport(plan) &&
+                        (plan?.TransportKind == PlaybackTransportKind.DirectProgressive ||
+                         (plan?.IsHls == true && _canSeekAnywhere) ||
+                         plan?.ContainsPlannedCopyPosition(sessionPosition) == true);
                     if (canCorrectLocally)
                     {
                         var playerPosition = PlaybackTimeline.ToPlayerTime(

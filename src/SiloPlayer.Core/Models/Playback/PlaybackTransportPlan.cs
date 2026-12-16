@@ -32,6 +32,7 @@ public sealed record PlaybackTransportPlan(
     // This bound belongs to the loaded transport. A replan can replace the manager's
     // current session before libmpv has actually switched playlists.
     internal (double Start, double End)? PlannedCopyWindow { get; init; }
+    public bool HasPlannedCopyWindow => PlannedCopyWindow.HasValue;
     public bool ContainsPlannedCopyPosition(double sourceSeconds) =>
         PlannedCopyWindow is { } window && sourceSeconds >= window.Start && sourceSeconds <= window.End;
 
