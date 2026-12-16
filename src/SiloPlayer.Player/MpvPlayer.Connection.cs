@@ -5,31 +5,38 @@ namespace SiloPlayer.Player;
 
 public sealed partial class MpvPlayer
 {
-    // Read one consistent node under the caller's native lease. Indexed paths through
-    // seekable-ranges are not scalar properties on all bundled mpv builds.
-    private static IEnumerable<(double Start, double End)> ReadSeekableRanges(IntPtr handle)
+    // Keep the range endpoints in one coherent snapshot and free it before the
+    // player's lifetime lease ends, including on a successful early return.
+    private ref struct SeekableRangeSnapshot
     {
-        if (mpv_get_property_node(handle, "demuxer-cache-state", MPV_FORMAT_NODE, out var state) < 0)
-            yield break;
-        try
+        private MpvNode _state;
+
+        public SeekableRangeSnapshot(IntPtr handle)
         {
-            var ranges = CacheField(state, "seekable-ranges");
-            if (ranges.Format != MPV_FORMAT_NODE_ARRAY || ranges.Value == 0) yield break;
-            var list = Marshal.PtrToStructure<MpvNodeList>(new IntPtr(ranges.Value));
-            if (list.Values == IntPtr.Zero) yield break;
-            for (var i = 0; i < list.Count; i++)
-            {
-                var range = Marshal.PtrToStructure<MpvNode>(IntPtr.Add(list.Values, i * Marshal.SizeOf<MpvNode>()));
-                var first = CacheField(range, "start");
-                var last = CacheField(range, "end");
-                if (first.Format != MPV_FORMAT_DOUBLE || last.Format != MPV_FORMAT_DOUBLE) continue;
-                var start = BitConverter.Int64BitsToDouble(first.Value);
-                var end = BitConverter.Int64BitsToDouble(last.Value);
-                if (double.IsFinite(start) && double.IsFinite(end) && end >= start)
-                    yield return (start, end);
-            }
+            if (mpv_get_property_node(handle, "demuxer-cache-state", MPV_FORMAT_NODE, out _state) < 0)
+                _state = default;
         }
-        finally { mpv_free_node_contents(ref state); }
+
+        public readonly bool TryRead(int index, out double start, out double end)
+        {
+            start = end = 0;
+            var ranges = CacheField(_state, "seekable-ranges");
+            if (ranges.Format != MPV_FORMAT_NODE_ARRAY || ranges.Value == 0) return false;
+            var list = Marshal.PtrToStructure<MpvNodeList>(new IntPtr(ranges.Value));
+            if (index < 0 || index >= list.Count || list.Values == IntPtr.Zero) return false;
+            var range = Marshal.PtrToStructure<MpvNode>(IntPtr.Add(list.Values, index * Marshal.SizeOf<MpvNode>()));
+            var first = CacheField(range, "start");
+            var last = CacheField(range, "end");
+            if (first.Format != MPV_FORMAT_DOUBLE || last.Format != MPV_FORMAT_DOUBLE) return false;
+            start = BitConverter.Int64BitsToDouble(first.Value);
+            end = BitConverter.Int64BitsToDouble(last.Value);
+            return double.IsFinite(start) && double.IsFinite(end) && end >= start;
+        }
+
+        public void Dispose()
+        {
+            if (_state.Format != MPV_FORMAT_NONE) mpv_free_node_contents(ref _state);
+        }
     }
 
     private static MpvNode CacheField(MpvNode map, string key)
