@@ -78,7 +78,8 @@ public static class SubtitleAutoSelect
         string? Label = null,
         bool HearingImpaired = false,
         bool BurnIn = false,
-        string? LegacyLabel = null);
+        string? LegacyLabel = null,
+        int? PreferenceIndex = null);
 
     private static bool IsBitmapCodec(string? codec)
         => Normalize(codec) is "pgs" or "pgssub" or "hdmv_pgs_subtitle" or "sup" or "dvb_teletext"
@@ -114,6 +115,10 @@ public static class SubtitleAutoSelect
             track.HearingImpaired == signature.HearingImpaired;
     }
 
+    public static bool HasAmbiguousAnonymousMatch(FileVersion version, SubtitleTrackSignature signature) =>
+        version.SubtitleTracks is { Count: > 1 } tracks && BuildCandidates(tracks)
+            .Where(t => string.IsNullOrWhiteSpace(t.Label) && MatchesSignature(t, signature, false)).Skip(1).Any();
+
     public static int? FindSignatureMatch(IEnumerable<SubtitleCandidate> tracks, SubtitleTrackSignature signature,
         int? currentTrackIndex = null, bool portable = false)
     {
@@ -135,19 +140,19 @@ public static class SubtitleAutoSelect
         int? catalogPosition, SubtitleTrackSignature signature)
     {
         var inventory = session.SubtitleUrls;
-        var candidates = BuildCandidates(inventory);
+        var candidates = BuildCandidates(inventory, version.FileId == session.MediaFileId ? version.SubtitleTracks : null);
         int? current = null;
         if (catalogPosition is >= 0 && version.FileId == session.MediaFileId &&
             version.SubtitleTracks?.ElementAtOrDefault(catalogPosition.Value) is { } picked)
         {
             var source = picked.External == true ? "external" : "embedded";
             var group = inventory.Where(t => Normalize(t.Source) == source).ToArray();
-            var byStream = picked.External != true && picked.Index is int stream
-                ? group.Where(t => t.StreamIndex == stream).Take(2).ToArray() : [];
-            if (byStream.Length > 0)
+            if (picked.External != true && picked.Index is int stream && group.Any(t => t.StreamIndex.HasValue))
             {
+                var byStream = group.Where(t => t.StreamIndex == stream).Take(2).ToArray();
                 if (byStream.Length != 1 || byStream[0].Unplayable) return null;
-                current = byStream[0].Index;
+                return candidates.Any(t => t.OriginalIndex == byStream[0].Index && MatchesSignature(t, signature, true))
+                    ? byStream[0] : null;
             }
             else
             {
@@ -217,7 +222,8 @@ public static class SubtitleAutoSelect
         string? ProfileLanguage,
         bool ShowForcedSubtitles,
         SubtitleTrackSignature? PreferredTrackSignature = null,
-        int? CurrentTrackIndex = null);
+        int? CurrentTrackIndex = null,
+        int? SavedTrackIndex = null);
 
     private static int FindPreferredSubtitleIndexWithSignature(
         IReadOnlyList<SubtitleCandidate> tracks,
@@ -256,9 +262,13 @@ public static class SubtitleAutoSelect
 
         if (mode == "off") return ForcedForAudio();
 
-        if (options.PreferredTrackSignature is { } signature &&
-            FindSignatureMatch(options.Tracks, signature, options.CurrentTrackIndex) is int exact)
-            return exact;
+        if (options.PreferredTrackSignature is { } signature)
+        {
+            if (options.SavedTrackIndex is >= 0 && options.Tracks.FirstOrDefault(t =>
+                t.PreferenceIndex == options.SavedTrackIndex && string.IsNullOrWhiteSpace(t.Label) &&
+                MatchesSignature(t, signature, false)) is { } saved) return saved.OriginalIndex;
+            if (FindSignatureMatch(options.Tracks, signature, options.CurrentTrackIndex) is int exact) return exact;
+        }
 
         if (options.PreferredLanguage == "") return null;
         if (mode == "auto" && (preferredSubtitleLang == null ||
@@ -278,17 +288,23 @@ public static class SubtitleAutoSelect
             .ThenByDescending(row => row.Track.Default == true)
             .ThenBy(row => CatalogTitle(row.Track) ?? row.Track.Codec?.Trim() ?? "", StringComparer.CurrentCultureIgnoreCase);
 
-    public static List<SubtitleCandidate> BuildCandidates(IEnumerable<VersionSubtitleTrack>? tracks, bool catalogPositions = false)
+    private static int[] LegacyNumbers(VersionSubtitleTrack[] catalog)
     {
-        var result = new List<SubtitleCandidate>();
-        if (tracks == null) return result;
-        var catalog = tracks.ToArray();
         // Older pickers numbered anonymous tracks in the displayed order
         // within each section. Modern signatures use the catalog order.
         var legacyNumbers = new int[catalog.Length];
         int embeddedNumber = 0, externalNumber = 0;
         foreach (var row in DisplayOrder(catalog))
             legacyNumbers[row.Index] = row.Track.External == true ? ++externalNumber : ++embeddedNumber;
+        return legacyNumbers;
+    }
+
+    public static List<SubtitleCandidate> BuildCandidates(IEnumerable<VersionSubtitleTrack>? tracks, bool catalogPositions = false)
+    {
+        var result = new List<SubtitleCandidate>();
+        if (tracks == null) return result;
+        var catalog = tracks.ToArray();
+        var legacyNumbers = LegacyNumbers(catalog);
         for (var i = 0; i < catalog.Length; i++)
         {
             var t = catalog[i];
@@ -302,7 +318,8 @@ public static class SubtitleAutoSelect
                     Codec: t.Codec,
                     Label: CatalogLabel(t),
                     HearingImpaired: t.HearingImpaired == true,
-                    LegacyLabel: $"Subtitle {legacyNumbers[i]}"));
+                    LegacyLabel: $"Subtitle {legacyNumbers[i]}",
+                    PreferenceIndex: t.Index ?? i));
         }
         return result;
     }
@@ -316,10 +333,46 @@ public static class SubtitleAutoSelect
         return label.Trim();
     }
 
-    public static List<SubtitleCandidate> BuildCandidates(IEnumerable<SubtitleTrackInfo>? tracks)
+    public static List<SubtitleCandidate> BuildCandidates(IEnumerable<SubtitleTrackInfo>? tracks,
+        IEnumerable<VersionSubtitleTrack>? versionTracks = null, Func<SubtitleTrackInfo, bool>? hasRoute = null)
     {
         if (tracks == null) return [];
-        return tracks.Where(t => !t.Unplayable && (Normalize(t.Source) is "" or "embedded"
+        var inventory = tracks.ToArray();
+        var catalog = versionTracks?.ToArray() ?? [];
+        var numbers = LegacyNumbers(catalog);
+        var identities = new Dictionary<SubtitleTrackInfo, (int Number, int? PreferenceIndex)>();
+        // Number the full section before dropping unavailable rows. Only watch
+        // detail supplies default flags, so prefer its order when we can map it.
+        foreach (var section in inventory.GroupBy(t => Normalize(t.Source)))
+        {
+            var rows = section.ToArray();
+            var positions = Enumerable.Range(0, catalog.Length)
+                .Where(i => (catalog[i].External == true ? "external" : "embedded") == section.Key).ToArray();
+            int[]? fallback = null;
+            for (var i = 0; i < rows.Length; i++)
+            {
+                var row = rows[i];
+                var position = positions.Length == rows.Length ? positions[i] : -1;
+                if (section.Key == "embedded" && row.StreamIndex is int stream)
+                {
+                    // Watch detail omits zero indexes. Only use an ordinal for
+                    // an unindexed row, never in place of a conflicting stream.
+                    var match = positions.FirstOrDefault(p => catalog[p].Index == stream, -1);
+                    if (match >= 0 || (position >= 0 && catalog[position].Index.HasValue)) position = match;
+                }
+                if (position >= 0)
+                    identities[row] = (numbers[position], catalog[position].Index ?? position);
+                else
+                {
+                    fallback ??= LegacyNumbers(rows.Select(t => new VersionSubtitleTrack
+                    {
+                        Language = t.Language, Forced = t.Forced, Title = PlaybackLabel(t), Codec = t.Codec,
+                    }).ToArray());
+                    identities[row] = (fallback[i], row.StreamIndex);
+                }
+            }
+        }
+        return inventory.Where(t => !t.Unplayable && (hasRoute == null || hasRoute(t)) && (Normalize(t.Source) is "" or "embedded"
             || CanServerDeliverCodec(t.Codec) || !string.IsNullOrWhiteSpace(t.Url))).Select(t => new SubtitleCandidate(
             OriginalIndex: t.Index,
             Language: t.Language,
@@ -327,7 +380,8 @@ public static class SubtitleAutoSelect
             Forced: t.Forced,
             Codec: t.Codec,
             Label: PlaybackLabel(t),
-            LegacyLabel: $"Subtitle {t.Index + 1}",
+            LegacyLabel: $"Subtitle {identities[t].Number}",
+            PreferenceIndex: identities[t].PreferenceIndex,
             HearingImpaired: t.HearingImpaired,
             BurnIn: string.Equals(t.Delivery, "burn_in_only", StringComparison.OrdinalIgnoreCase))).ToList();
     }

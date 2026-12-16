@@ -3877,7 +3877,9 @@ public partial class PlayerService : IDisposable
                             var routes = CaptureSubtitleSelectionRoutes(session.SubtitleUrls);
                             var automaticIndex = SubtitleAutoSelect.Resolve(automatic with
                             {
-                                Tracks = SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls.Where(t => HasSubtitleSelectionRoute(t, routes))),
+                                Tracks = SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls,
+                                    subtitleManager.WatchDetail?.Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)?.SubtitleTracks,
+                                    t => HasSubtitleSelectionRoute(t, routes)),
                                 CurrentTrackIndex = SubtitleAutoSelect.GrantedIndex(session),
                             });
                             _pendingAutomaticSubtitleSelection = null;
@@ -4855,7 +4857,8 @@ public partial class PlayerService : IDisposable
                 var identities = requested.External != true && requested.Index is int streamIndex
                     ? sourceInventory.Where(track => track.StreamIndex == streamIndex).Take(2).ToArray()
                     : [];
-                if (identities.Length > 0)
+                if (identities.Length > 0 || (version.FileId == session.MediaFileId && requested.External != true &&
+                    requested.Index.HasValue && sourceInventory.Any(track => track.StreamIndex.HasValue)))
                 {
                     // An unavailable or ambiguous identity cannot be replaced
                     // with a different row that happens to share its metadata.
@@ -4904,13 +4907,14 @@ public partial class PlayerService : IDisposable
 
             var automatic = new SubtitleAutoSelect.Options(
                 Mode: SubtitleAutoSelect.NormalizeSubtitleMode(mode),
-                Tracks: SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls),
+                Tracks: SubtitleAutoSelect.BuildCandidates(session.SubtitleUrls, version.SubtitleTracks),
                 PreferredLanguage: preferredLanguage,
                 AudioLanguage: audioLanguage,
                 ProfileLanguage: _authService.SelectedProfile?.Language,
                 ShowForcedSubtitles: showForced ?? true,
                 PreferredTrackSignature: watchDetail.EffectiveSubtitleTrackSignature,
-                CurrentTrackIndex: SubtitleAutoSelect.GrantedIndex(session));
+                CurrentTrackIndex: SubtitleAutoSelect.GrantedIndex(session),
+                SavedTrackIndex: watchDetail.SavedSubtitleTrackIndex);
             _pendingAutomaticSubtitleSelection = automatic;
             var selectedIndex = SubtitleAutoSelect.Resolve(automatic);
             if (selectedIndex is int index)
