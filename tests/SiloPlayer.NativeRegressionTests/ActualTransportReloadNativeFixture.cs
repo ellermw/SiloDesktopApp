@@ -174,6 +174,8 @@ internal static partial class ActualTransportReloadNativeFixture
         using var media = new HeldMedia(); using var wire = new Wire(media.Origin, scenario); using var http = new HttpClient(wire);
         var api = new SiloApiClient(http); api.SetBaseUrl("https://reload.fixture.invalid"); api.SetProfile("synthetic");
         using var auth = new AuthService(api, new AuthApi(api)); var playback = new PlaybackApi(api); var catalog = new CatalogApi(api);
+        if (scenario is "copy-backoff" or "copy-ambiguous-backoff")
+            typeof(PlaybackApi).GetProperty("DependencyRetryClock", Private)!.SetValue(playback, new HeldRetryClock(wire.BackoffStarted));
         using var service = new PlayerService(playback, catalog, auth, api,
             new SettingsService(Path.Combine(Program.ResultDirectory, scenario, "settings")), new SettingsApi(api));
         using var manager = new PlaybackManager(playback, catalog, auth, api);
@@ -454,6 +456,7 @@ internal static partial class ActualTransportReloadNativeFixture
     private sealed class Wire(string origin, string scenario) : HttpMessageHandler
     {
         internal readonly TaskCompletionSource FirstStarted = Signal(); internal readonly TaskCompletionSource ReleaseFirst = Signal();
+        internal readonly TaskCompletionSource BackoffStarted = Signal();
         internal readonly TaskCompletionSource RecoveryStarted = Signal(); internal readonly TaskCompletionSource ReleaseRecovery = Signal();
         internal readonly ConcurrentQueue<double> Positions = new(); internal bool FailFirst; private int _replans; private int _starts;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -473,9 +476,17 @@ internal static partial class ActualTransportReloadNativeFixture
             }
             if (scenario.StartsWith("copy-", StringComparison.Ordinal))
             {
-                if (attempt > 0 && scenario is ("copy-dependency" or "copy-ambiguous"))
+                if (attempt == 1 && scenario is ("copy-ambiguous" or "copy-ambiguous-rate" or "copy-ambiguous-backoff"))
+                    throw new HttpRequestException("Lost replan response.");
+                if (attempt > 0 && scenario is ("copy-rate" or "copy-ambiguous-rate"))
+                    return new(HttpStatusCode.TooManyRequests)
+                    {
+                        Headers = { RetryAfter = new(TimeSpan.FromSeconds(1)) },
+                        Content = new StringContent("""{"type":"https://siloserver.org/docs/api/v2/problems/rate_limited","title":"Rate limited","status":429,"detail":"Too many requests; retry after the Retry-After delay.","instance":"urn:silo:request:fixture"}""",
+                            Encoding.UTF8, "application/problem+json"),
+                    };
+                if (attempt > 0 && position == 42 && scenario is ("copy-dependency" or "copy-ambiguous" or "copy-backoff" or "copy-ambiguous-backoff"))
                 {
-                    if (attempt == 1 && scenario == "copy-ambiguous") throw new HttpRequestException("Lost replan response.");
                     return new(HttpStatusCode.ServiceUnavailable)
                     {
                         Headers = { RetryAfter = new(TimeSpan.FromSeconds(1)) },

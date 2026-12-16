@@ -13,7 +13,7 @@ internal static partial class ActualTransportReloadNativeFixture
     internal static async Task PlannedCopiesAsync(Window owner)
     {
         foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused",
-            "copy-dependency", "copy-ambiguous", "copy-video" })
+            "copy-dependency", "copy-ambiguous", "copy-rate", "copy-ambiguous-rate", "copy-backoff", "copy-ambiguous-backoff", "copy-video" })
         {
             await CheckAsync(owner, scenario);
             Program.Log("PASS: native seeks on " + scenario);
@@ -23,10 +23,21 @@ internal static partial class ActualTransportReloadNativeFixture
     private const int SegmentCount = 112;
     private const double PlaylistSeconds = SegmentCount * .512;
 
+    private sealed class HeldRetryClock(TaskCompletionSource started) : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            // Signal only once the API has parsed the 503 and scheduled its retry.
+            var timer = base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, period);
+            started.TrySetResult();
+            return timer;
+        }
+    }
+
     private static string CopyDecision(string origin, string scenario, int attempt)
     {
         var video = scenario == "copy-video";
-        var start = scenario is "copy-resumed" or "copy-growing" or "copy-refused" or "copy-dependency" or "copy-ambiguous" or "copy-video" ? 60d : 0d;
+        var start = scenario is "copy-short" or "copy-entire" ? 0d : 60d;
         var entire = scenario == "copy-entire";
         return JsonSerializer.Serialize(new
         {
@@ -152,19 +163,36 @@ internal static partial class ActualTransportReloadNativeFixture
             Require(wire.Positions.IsEmpty && mpv.IsPaused, "Video restoration replanned or lost pause intent.");
             return;
         }
-        if (scenario is "copy-refused" or "copy-dependency" or "copy-ambiguous")
+        if (scenario is "copy-refused" or "copy-dependency" or "copy-ambiguous" or "copy-rate" or "copy-ambiguous-rate" or
+            "copy-backoff" or "copy-ambiguous-backoff")
         {
             await Until(() => service.IsRoomTargetBuffered(64), "The room target was not cached before the refusal.");
             wire.ReleaseFirst.TrySetResult();
             service.SeekTo(42);
             await wire.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            if (scenario is "copy-backoff" or "copy-ambiguous-backoff")
+            {
+                await wire.BackoffStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                service.SeekTo(80);
+                await Until(() => Get(service, "_seekRestartCts") == null && !service.IsLoading, "Superseding seek did not retire.");
+                if (scenario == "copy-ambiguous-backoff")
+                {
+                    Require(wire.Positions.SequenceEqual([42d, 42d, 80d]) && !service.CanSeekRoomTargetLocally(80),
+                        "Canceling backoff revived a copy after a lost delivery.");
+                    return;
+                }
+                await Until(() => Math.Abs(mpv.Position - 20) < .6, "The superseding seek missed its local target.");
+                Require(wire.Positions.SequenceEqual([42d]) && mpv.IsPaused && service.CanSeekRoomTargetLocally(80),
+                    "Canceling safe backoff lost the copy window or pause intent.");
+                return;
+            }
             await Until(() => Get(service, "_seekRestartCts") == null, "The refused reanchor did not retire.");
-            var deliveries = scenario == "copy-refused" ? 1 : 3;
+            var deliveries = scenario switch { "copy-refused" or "copy-rate" => 1, "copy-ambiguous-rate" => 2, _ => 3 };
             Require(wire.Positions.SequenceEqual(Enumerable.Repeat(42d, deliveries)), "Unexpected reanchor deliveries.");
-            if (scenario == "copy-ambiguous")
+            if (scenario is "copy-ambiguous" or "copy-ambiguous-rate")
             {
                 Require(!service.IsRoomTargetBuffered(64) && !service.CanSeekRoomTargetLocally(80),
-                    "Dependency refusals revived a copy after a lost replan response.");
+                    "HTTP refusals revived a copy after a lost replan response.");
                 return;
             }
             Require(service.IsRoomTargetBuffered(64) && service.CanSeekRoomTargetLocally(80),

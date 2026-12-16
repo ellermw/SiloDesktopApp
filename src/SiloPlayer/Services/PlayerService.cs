@@ -955,36 +955,44 @@ public partial class PlayerService : IDisposable
 
         if (canSeekLocally)
         {
-            if (fast)
-                mpv.SeekFast(transportPosition);
-            else
-                mpv.Seek(transportPosition);
-            if (forceResume)
-                mpv.Play();
-            UpdatePlaybackManagerPosition(mediaPosition, forceResume ? false : IsPaused);
-            _ = ReportSeekProgressAsync(mediaPosition, forceResume ? false : IsPaused);
+            SeekLoadedTransport(mpv, mediaPosition, transportPosition, fast, forceResume);
             return;
         }
 
-        QueueTransportRestartForSeek(mediaPosition, forceResume);
+        QueueTransportRestartForSeek(mediaPosition, forceResume, fast);
     }
 
-    private void QueueTransportRestartForSeek(double mediaPosition, bool forceResume)
+    private void SeekLoadedTransport(MpvPlayer mpv, double mediaPosition, double transportPosition, bool fast, bool forceResume)
+    {
+        if (fast)
+            mpv.SeekFast(transportPosition);
+        else
+            mpv.Seek(transportPosition);
+        if (forceResume)
+            mpv.Play();
+        UpdatePlaybackManagerPosition(mediaPosition, forceResume ? false : IsPaused);
+        _ = ReportSeekProgressAsync(mediaPosition, forceResume ? false : IsPaused);
+    }
+
+    private void QueueTransportRestartForSeek(double mediaPosition, bool forceResume, bool fast = false)
     {
         var playbackToken = _playbackCts?.Token ?? CancellationToken.None;
         var cts = CancellationTokenSource.CreateLinkedTokenSource(playbackToken);
+        var pendingCopy = _invalidatedCopyPlan;
         var previous = Interlocked.Exchange(ref _seekRestartCts, cts);
         previous?.Cancel();
         previous?.Dispose();
         var generation = Interlocked.Increment(ref _seekRestartGeneration);
-        _ = RestartTransportForSeekAsync(mediaPosition, forceResume, generation, cts);
+        _ = RestartTransportForSeekAsync(mediaPosition, forceResume, generation, cts, pendingCopy, fast);
     }
 
     private async Task RestartTransportForSeekAsync(
         double mediaPosition,
         bool forceResume,
         long generation,
-        CancellationTokenSource ownerCts)
+        CancellationTokenSource ownerCts,
+        PlaybackTransportPlan? pendingCopy,
+        bool fast)
     {
         var ct = ownerCts.Token;
         var loadingOwner = _playbackCts;
@@ -999,7 +1007,7 @@ public partial class PlayerService : IDisposable
             await _transportRestartGate.WaitAsync(ct).ConfigureAwait(false);
             gateEntered = true;
             ct.ThrowIfCancellationRequested();
-            if (generation != Volatile.Read(ref _seekRestartGeneration))
+            if (generation != Volatile.Read(ref _seekRestartGeneration) || !ReferenceEquals(ownerCts, Volatile.Read(ref _seekRestartCts)))
                 return;
 
             manager = _playbackManager
@@ -1013,6 +1021,18 @@ public partial class PlayerService : IDisposable
                 ?? throw new InvalidOperationException("The active playback transport is unknown.");
             var mpv = _mpv
                 ?? throw new InvalidOperationException("The player is no longer active.");
+            // The previous seek may have retired during a confirmed refusal's retry
+            // delay. Recheck its exact copy under the gate, before sending a new replan.
+            var source = ToSessionPosition(mediaPosition);
+            if (ReferenceEquals(pendingCopy, loadedPlan) && !ReferenceEquals(_invalidatedCopyPlan, loadedPlan) &&
+                loadedPlan.ContainsPlannedCopyPosition(source) && !manager.CurrentSessionMissing && !manager.CurrentSessionEnded)
+            {
+                SetSwitchingContent(false);
+                IsLoading = false;
+                if (loadingOwner != null) App.MainWindowInstance?.HideLoadingOverlay(loadingOwner);
+                SeekLoadedTransport(mpv, mediaPosition, PlaybackTimeline.ToPlayerTime(source, _timelineOffsetSeconds), fast, forceResume);
+                return;
+            }
             var wasPaused = CaptureUserPausedState();
 
             SetSwitchingContent(true);
@@ -1024,7 +1044,7 @@ public partial class PlayerService : IDisposable
             else if (loadingOwner != null)
                 App.MainWindowInstance?.ShowLoadingOverlay(loadingOwner);
             var seekPaused = forceResume ? false : wasPaused;
-            manager.UpdatePosition(ToSessionPosition(mediaPosition), seekPaused);
+            manager.UpdatePosition(source, seekPaused);
             // Progress persistence is not part of the transport dependency
             // chain. Waiting on this request before restarting a remux/HLS
             // stream adds network latency (and up to the full timeout) to
@@ -1042,10 +1062,17 @@ public partial class PlayerService : IDisposable
                 session = await manager.ReplanSeekAsync(mediaPosition, ct).ConfigureAwait(false);
             }
             catch (Exception refusal) when (invalidatingCopy && refusal is
-                PlaybackPlanTerminalException { ReplanPreservedTransport: true } or ApiException { ReplanPreservedTransport: true })
+                PlaybackPlanTerminalException { ReplanPreservedTransport: true } or ApiException { ReplanPreservedTransport: true } or
+                OperationCanceledException { InnerException: ApiException { ReplanPreservedTransport: true } })
             {
-                if (!ct.IsCancellationRequested && generation == Volatile.Read(ref _seekRestartGeneration) &&
-                    ReferenceEquals(ownerCts, Volatile.Read(ref _seekRestartCts)) &&
+                // A queued successor owns the same playback but cannot deliver until
+                // this gate is released. Teardown or a different session cannot inherit it.
+                var owner = Volatile.Read(ref _seekRestartCts);
+                var currentSeek = ReferenceEquals(owner, ownerCts) && !ct.IsCancellationRequested &&
+                    generation == Volatile.Read(ref _seekRestartGeneration);
+                var supersededInBackoff = refusal is OperationCanceledException && !ReferenceEquals(owner, ownerCts) &&
+                    owner is { IsCancellationRequested: false };
+                if ((currentSeek || supersededInBackoff) && ReferenceEquals(loadingOwner, _playbackCts) &&
                     ReferenceEquals(manager, _playbackManager) && ReferenceEquals(session, manager.CurrentSession) &&
                     !manager.CurrentSessionMissing && !manager.CurrentSessionEnded &&
                     ReferenceEquals(loadedPlan, _activeTransportPlan))
