@@ -264,8 +264,12 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("[\"video_bitrate\"] = videoTrack?.Bitrate", service, StringComparison.Ordinal);
         Assert.Contains("[\"video_range\"] = FormatVideoRangeForHud", service, StringComparison.Ordinal);
         Assert.Contains("[\"color_range\"] = videoTrack?.ColorRange", service, StringComparison.Ordinal);
-        Assert.Contains("[\"audio_bitrate\"] = audioTrack?.Bitrate", service, StringComparison.Ordinal);
-        Assert.Contains("[\"audio_sample_rate\"] = audioTrack?.SampleRate", service, StringComparison.Ordinal);
+        var source = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer.Core", "Services", "AudioTrackDisplayText.cs"));
+        var populate = service.IndexOf("AudioTrackDisplayText.AddPlaybackSourceInfo(info, version, session);", StringComparison.Ordinal);
+        Assert.True(populate >= 0);
+        Assert.True(service.IndexOf("JsonSerializer.Serialize(info);", populate, StringComparison.Ordinal) > populate);
+        Assert.Contains("info[\"audio_bitrate\"] = track?.Bitrate", source, StringComparison.Ordinal);
+        Assert.Contains("info[\"audio_sample_rate\"] = track?.SampleRate", source, StringComparison.Ordinal);
     }
 
     [Fact]
