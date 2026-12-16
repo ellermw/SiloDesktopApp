@@ -3532,7 +3532,7 @@ public sealed partial class MainWindow : Window
             }
             NavView.SelectedItem = HomeNavItem;
         }
-        finally { _adminNavigationApproved = false; _adminNavigationPending = false; }
+        finally { CompleteAdminNavigation(); }
     }
 
     public bool TryEnterAuthenticatedPage(Type pageType, object? parameter, out Exception? failure)

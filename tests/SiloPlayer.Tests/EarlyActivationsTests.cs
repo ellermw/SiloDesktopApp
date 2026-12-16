@@ -103,6 +103,50 @@ public sealed class EarlyActivationsTests
     }
 
     [Fact]
+    public void CancellingBackToAppResumesRecoveryWithoutAnotherNavigationOrActivation()
+    {
+        const string link = "https://silo.example.test/sign-in-link#synthetic";
+        var pending = new PendingActivations();
+        var attempted = new List<string>();
+        var adminNavigationPending = true;
+        bool Drain() => pending.DrainReady(_ => !adminNavigationPending, argument =>
+        {
+            attempted.Add(argument);
+            return true;
+        });
+
+        pending.Enqueue(link);
+        Assert.False(Drain());
+        Assert.True(pending.HasPending);
+        adminNavigationPending = false; // Back to App cancelled; no Navigated event.
+        Assert.True(Drain());
+        Assert.Equal([link], attempted);
+        Assert.False(pending.HasPending);
+
+        // Both WinUI departure paths must schedule that drain even on an early return.
+        var root = Path.Combine(TestRepository.Root, "src", "SiloPlayer");
+        var window = File.ReadAllText(Path.Combine(root, "MainWindow.xaml.cs"));
+        var admin = File.ReadAllText(Path.Combine(root, "MainWindow.AdminMonitor.cs"));
+        static string Method(string source, string name)
+        {
+            var start = source.IndexOf($"void {name}(", StringComparison.Ordinal);
+            Assert.True(start >= 0);
+            return source[start..source.IndexOf("\n    }", start, StringComparison.Ordinal)];
+        }
+        foreach (var body in new[] { Method(window, "NavigateToHome"), Method(admin, "OnAdminNavigating") })
+        {
+            Assert.Contains("_adminNavigationPending = true;", body);
+            Assert.Contains("await shell.CanLeaveAsync()", body);
+            Assert.Contains("finally { CompleteAdminNavigation(); }", body);
+        }
+        var complete = Method(admin, "CompleteAdminNavigation");
+        var release = complete.IndexOf("_adminNavigationPending = false;", StringComparison.Ordinal);
+        var dispatch = complete.IndexOf("DispatcherQueue.TryEnqueue(", StringComparison.Ordinal);
+        var retry = complete.IndexOf("TryConsumePendingActivation();", StringComparison.Ordinal);
+        Assert.True(release >= 0 && dispatch > release && retry > dispatch);
+    }
+
+    [Fact]
     public void AfterTheHandOverNothingIsHeld()
     {
         var early = new EarlyActivations();
