@@ -14,6 +14,8 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
     {
         const string key = NewProfileSubtitles.Key;
         const string prefix = "PlaybackNewProfileSubtitles_";
+        server.Values["playback.watched_threshold"] = "90";
+        server.Values["playback.min_resume_threshold"] = "5";
         server.Values[key] = """{"playback.subtitle_language":"pt-BR","playback.subtitle_appearance":{"fontSize":"medium"}}""";
         AdminShellPage.TryOpenHref("/admin/settings/playback");
         await Until(() => outer.Content is AdminShellPage, "Playback defaults enter the production shell");
@@ -69,15 +71,18 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             NewProfileSubtitles.Read(controller.State.Values[key]).Appearance.FontColor == "#facc15", "appearance edits stage in one unsaved group");
         Check(server.Writes == 0 && color.IsChecked == true && Shown(reset), "the live preview is local until Save");
         var preview = Find<Border>(group, prefix + "preview");
-        preview.StartBringIntoView();
+        preview.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .2 });
         await Task.Delay(400);
         await Capture(outer, "new-profile-subtitles-preview.png");
         await ResizeTo(window, outer, 800);
-        preview.StartBringIntoView();
+        preview.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .2 });
         await Task.Delay(400);
         Check(Math.Abs(preview.ActualHeight - preview.ActualWidth * 9 / 16) < 2 && opacity.ActualWidth > 0 &&
             ((StackPanel)preview.Child).VerticalAlignment == VerticalAlignment.Top, "narrow preview stays 16:9 with the edited top position");
         await Capture(outer, "new-profile-subtitles-800.png");
+        outlineColor.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .5 });
+        await Task.Delay(300);
+        await Capture(outer, "new-profile-subtitles-colors-800.png");
         await ResizeTo(window, outer, 1440);
         Invoke(Find<Button>(outer, "PlaybackSave"));
         await Until(() => server.Writes == 1 && controller.State.DirtyKeys.Count == 0, "one acknowledged settings save");
