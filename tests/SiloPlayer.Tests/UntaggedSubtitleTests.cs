@@ -43,6 +43,17 @@ public sealed class UntaggedSubtitleTests
     }
 
     [Fact]
+    public void SavedTitleAndCodecTakePrecedenceOverLegacyNumberedLabel()
+    {
+        VersionSubtitleTrack[] catalog = [
+            new() { Codec = "ass", Default = true },
+            new() { Title = "Subtitle 1", Codec = "ssa" }];
+        var candidates = SubtitleAutoSelect.BuildCandidates(catalog, catalogPositions: true);
+        var signature = new SubtitleTrackSignature { Source = "embedded", Label = "Subtitle 1", Codec = "ssa" };
+        Assert.Equal(1, SubtitleAutoSelect.Resolve(new("always", candidates, "", null, null, false, signature)));
+    }
+
+    [Fact]
     public void PickerAndLegacyNumberingShareLanguageFlagAndTitleOrderWithoutLosingCatalogPositions()
     {
         VersionSubtitleTrack[] tracks = [
