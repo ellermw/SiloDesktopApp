@@ -188,14 +188,20 @@ internal static class RequestsForYouStallNativeFixture
         var error = (StackPanel)page.FindName("ErrorState");
         await UntilAsync(() => rows.Visibility == Visibility.Visible && rows.Children.Count == ForYouRows &&
             !vm.LoadCommand.IsRunning, "scoped recommendations");
-        var mounted = rows.Children[0];
+        var mounted = (SlicedContent)rows.Children[0];
+        await UntilAsync(() => mounted.Children.FirstOrDefault() is SectionRow row &&
+            CardsReady((ItemsRepeater)row.FindName("CardsRepeater")), "the first recommendation posters were rendered before refresh");
+        var cards = (ItemsRepeater)((SectionRow)mounted.Children[0]).FindName("CardsRepeater");
+        var firstPoster = BuiltCard(cards, 0) as PosterCard;
+        Require(firstPoster?.MediaItem?.ContentId == "pick-1-1", "The starting recommendation was missing.");
 
         wire.DiscoverStatus = HttpStatusCode.ServiceUnavailable;
         WeakReferenceMessenger.Default.Send(new RecommendationsInvalidated(client.CaptureIdentityContext()));
         await UntilAsync(() => notice.Visibility == Visibility.Visible && retry.IsEnabled && retry.IsLoaded,
             "inline retry for the same viewer policy");
         Require(error.Visibility == Visibility.Collapsed && rows.Visibility == Visibility.Visible &&
-            ReferenceEquals(rows.Children[0], mounted), "Confirmed refresh replaced or hid the retained recommendations.");
+            ReferenceEquals(rows.Children[0], mounted) && ReferenceEquals(firstPoster, BuiltCard(cards, 0)) &&
+            firstPoster?.IsLoaded == true, "Confirmed refresh replaced or hid the retained recommendation poster.");
         await MediaParityNativeFixture.CaptureAsync(page, "for-you-refresh-desktop.png");
         frame.Width = 410;
         await UntilAsync(() => page.ActualWidth <= 410 && Grid.GetRow(retry) == 1, "narrow retry layout");
