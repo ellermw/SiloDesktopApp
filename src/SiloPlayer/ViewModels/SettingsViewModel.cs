@@ -38,6 +38,7 @@ public partial class LibraryCardViewModel : ObservableObject
 
     private static readonly Dictionary<(SettingsApi, ApiIdentityContext, int), PreferenceEdits> ActiveEdits = [];
     internal static long SettledVersion { get; private set; }
+    internal static long ReconciledVersion { get; private set; }
     private readonly PreferenceEdits _edits;
     private readonly Action<int, bool> _visibilityChanged;
     private readonly Action<string> _showStatus;
@@ -319,6 +320,7 @@ public partial class LibraryCardViewModel : ObservableObject
             var card = _edits.Current;
             _edits.Confirmed = ReadPreferences(response.Preferences.SingleOrDefault(p => p.LibraryId == LibraryId));
             _edits.Uncertain.Clear();
+            ReconciledVersion++;
             card.ShowConfirmed(_edits.Confirmed.Keys);
         }
         catch (Exception ex)
@@ -1015,17 +1017,22 @@ public partial class SettingsViewModel : ObservableObject
             }
 
             LibraryPlaybackPrefsResponse? prefsResponse;
-            long version;
+            long version, reconciledVersion;
             do
             {
                 // A save still pending at publication is joined by the replacement
                 // card. If it settled during the read, fetch its committed result.
                 version = LibraryCardViewModel.SettledVersion;
+                reconciledVersion = LibraryCardViewModel.ReconciledVersion;
                 try { prefsResponse = await _settingsApi.GetLibraryPlaybackPrefsAsync(owner, ct); }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch { prefsResponse = null; }
                 await playback.WaitAsync(ct);
-            } while (version != LibraryCardViewModel.SettledVersion && _settingsApi.IsCurrentContext(context));
+                // A successful list supersedes an earlier readback. A failed one must
+                // retry if that readback confirmed the edits and retired their queue.
+            } while ((version != LibraryCardViewModel.SettledVersion ||
+                (prefsResponse?.Preferences == null && reconciledVersion != LibraryCardViewModel.ReconciledVersion)) &&
+                _settingsApi.IsCurrentContext(context));
 
             ct.ThrowIfCancellationRequested();
             if (!_settingsApi.IsCurrentContext(context)) return;
