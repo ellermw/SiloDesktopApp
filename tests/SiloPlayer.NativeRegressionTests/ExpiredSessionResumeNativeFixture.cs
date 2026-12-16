@@ -88,7 +88,8 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.FinalEndAsync("direct-admin", hls: false, "playback_session_ended",
                 "An administrator ended this playback session.", "admin");
             await fixture.FinalEndAsync("hls-paused-timeout", hls: true, "playback_session_paused_timeout", "Playback stopped because it was paused for too long.");
-            await fixture.AdminStopRaceAsync();
+            await fixture.AdminStopRaceAsync(progressFirst: false);
+            await fixture.AdminStopRaceAsync(progressFirst: true);
             await fixture.ConcurrentAndLateKeepaliveAsync();
             await fixture.StaleReplanAnswerAsync();
             Program.Log("PASS: an expired session (404) is replaced once at the current position with the same file, audio and pause intent, " +
@@ -280,11 +281,14 @@ internal static class ExpiredSessionResumeNativeFixture
             await EndAsync(run);
         }
 
-        internal async Task AdminStopRaceAsync()
+        internal async Task AdminStopRaceAsync(bool progressFirst)
         {
-            var run = await BeginAsync("admin-stop-race", hls: false, proxyNode: false, cut: false);
             var toast = (FrameworkElement)root.FindName("ToastHost");
             const string message = "An administrator ended this playback session.";
+            await Until(() => !Descendants(toast).OfType<TextBlock>().Any(text =>
+                text.Text.StartsWith(message, StringComparison.Ordinal)), 8, "The previous admin toast did not expire.");
+            string name = progressFirst ? "admin-progress-first" : "admin-command-first";
+            var run = await BeginAsync(name, hls: false, proxyNode: false, cut: false);
             void Stop(string session) => Call(service, "HandleWebSocketCommand", new WebSocketCommand
             {
                 Name = "terminate", IssuedByKind = "admin", OriginSessionId = session, Reason = "Synthetic maintenance",
@@ -293,8 +297,14 @@ internal static class ExpiredSessionResumeNativeFixture
             await Task.Delay(200);
             Check(service.State != PlayerState.Idle && !Descendants(toast).OfType<TextBlock>()
                 .Any(text => text.Text.Contains("Synthetic maintenance")), "A retired control socket stopped its replacement.");
-            Stop(run.SessionId);
+            if (!progressFirst) Stop(run.SessionId);
             run.Manager.ReportServerEnd(run.SessionId, PlaybackSessionEndReason.Administrator);
+            if (progressFirst)
+            {
+                await Until(() => Descendants(toast).OfType<TextBlock>().Any(text => text.Text == message),
+                    3, "The initial administrator notice did not appear before the command.");
+                Stop(run.SessionId);
+            }
             await Until(() => service.State == PlayerState.Idle, 15, "The administrator stop did not leave the player.");
             await Until(() => Descendants(toast).OfType<TextBlock>().Any(text => text.Text == message + " Synthetic maintenance"),
                 3, "The administrator reason did not survive the command and progress race.");
@@ -302,7 +312,7 @@ internal static class ExpiredSessionResumeNativeFixture
             Check(Descendants(toast).OfType<TextBlock>().Count(text => text.Text.StartsWith(message, StringComparison.Ordinal)) == 1,
                 "The stop command and progress answer showed duplicate notices.");
             run.Manager.Dispose();
-            Program.Log("PASS: a retired socket cannot close its replacement and a racing admin stop retains one notice.");
+            Program.Log($"PASS: {name}: a retired socket cannot close its replacement and a racing admin stop retains one notice.");
         }
 
         private async Task<Case> BeginAsync(string name, bool hls, bool proxyNode, bool cut)

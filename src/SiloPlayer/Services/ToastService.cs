@@ -89,7 +89,11 @@ public class ToastService
         });
     }
 
-    private void Show(string message, ToastContainer.ToastKind kind, string? actionLabel = null, Func<Task>? action = null)
+    internal void PlaybackEnded(string message, object? key, bool replaceOnly = false)
+        => Show(message, ToastContainer.ToastKind.Warning, key: key, replaceOnly: replaceOnly);
+
+    private void Show(string message, ToastContainer.ToastKind kind, string? actionLabel = null, Func<Task>? action = null,
+        object? key = null, bool replaceOnly = false)
     {
         var container = _container;
         var dispatcher = _dispatcher;
@@ -100,7 +104,7 @@ public class ToastService
             // A queued callback must not dereference a service that was
             // unregistered or replaced after it was queued.
             if (!ReferenceEquals(_container, container)) return;
-            try { container.Show(message, kind, actionLabel: actionLabel, action: action); }
+            try { container.Show(message, kind, actionLabel: actionLabel, action: action, key: key, replaceOnly: replaceOnly); }
             catch (Exception ex) { LocalLog.AppendException("errors.txt", ex, "ToastService.Show", actionId); }
         });
     }

@@ -3437,6 +3437,7 @@ public partial class PlayerService : IDisposable
 
     // The session this player already left for a server end, so a second answer for it shows nothing more.
     private string? _serverEndedSessionLeft;
+    private object? _serverEndNoticeKey;
 
     /// <summary>
     /// Handles <see cref="PlaybackManager.SessionEnded"/>: the server ended this session for good (official #5180 and
@@ -3469,7 +3470,9 @@ public partial class PlayerService : IDisposable
         _serverEndedSessionLeft = sessionId;
         // The toast stays on the page the viewer lands on. Closing first keeps the pause below from reporting
         // to the ended session.
-        App.Services.GetRequiredService<ToastService>().Warning(PlaybackSessionEndRules.Notice(reason));
+        _serverEndNoticeKey = reason is PlaybackSessionEndReason.Administrator or PlaybackSessionEndReason.Ended
+            ? new object() : null;
+        App.Services.GetRequiredService<ToastService>().PlaybackEnded(PlaybackSessionEndRules.Notice(reason), _serverEndNoticeKey);
         _ = CloseAsync();
         _mpv?.Pause();
     }
@@ -10628,12 +10631,26 @@ public partial class PlayerService : IDisposable
                 App.MainWindowInstance?.DispatcherQueue?.TryEnqueue(() =>
                 {
                     var sessionId = cmd.OriginSessionId;
-                    if (_closing || sessionId.Length == 0 || _playbackManager?.SessionId != sessionId ||
-                        _serverEndedSessionLeft == sessionId) return;
+                    if (sessionId.Length == 0) return;
+                    var active = _playbackManager?.SessionId;
+                    if (active != null && active != sessionId) return;
+                    var endNotice = PlaybackControlRules.EndNotice(cmd.Name, cmd.GetString("title"),
+                        cmd.GetString("message"), cmd.Reason, cmd.IssuedByKind);
+                    if (_serverEndedSessionLeft == sessionId)
+                    {
+                        // The server revokes before it sends the control command. The 410 may have
+                        // already started closing the player when the actual admin reason arrives.
+                        if (_serverEndNoticeKey is { } key && cmd.IssuedByKind == "admin" && endNotice != null)
+                        {
+                            _serverEndNoticeKey = null;
+                            App.Services.GetRequiredService<ToastService>().PlaybackEnded(endNotice, key, replaceOnly: true);
+                        }
+                        return;
+                    }
+                    if (_closing || active != sessionId) return;
                     _serverEndedSessionLeft = sessionId;
-                    if (PlaybackControlRules.EndNotice(cmd.Name, cmd.GetString("title"), cmd.GetString("message"),
-                            cmd.Reason, cmd.IssuedByKind) is { } endNotice)
-                        App.Services.GetRequiredService<ToastService>().Warning(endNotice);
+                    _serverEndNoticeKey = null;
+                    if (endNotice != null) App.Services.GetRequiredService<ToastService>().Warning(endNotice);
                     _ = CloseAsync();
                 });
                 return Complete(new CommandResult());
