@@ -21,7 +21,7 @@ internal static class AccountLatestNativeFixture
 {
     // The reused account capture helper asserts this exact native client height.
     private const int ClientHeight = 740;
-    internal static async Task RunAsync(StackPanel parent)
+    internal static async Task RunAsync(StackPanel parent, bool deviceReturn = false)
     {
         var serviceField = typeof(App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
         var previous = serviceField.GetValue(null);
@@ -51,6 +51,27 @@ internal static class AccountLatestNativeFixture
             Check(frame.Navigate(typeof(SettingsPage), "Interface"), "Actual latest Settings navigation rejected");
             await Until(() => frame.Content is SettingsPage loaded && (bool)Read(loaded, "_pageInitialized")!);
             var page = (SettingsPage)frame.Content;
+            if (deviceReturn)
+            {
+                wire.AppKeyState = "available";
+                Click((Button)page.FindName("SessionsTab"));
+                var sessions = (StackPanel)page.FindName("SessionCardsContainer");
+                FrameworkElement? Warning() => All<FrameworkElement>(sessions)
+                    .FirstOrDefault(child => child.GetType().Name == "AppDeviceReturnNotice");
+                await Until(() => Warning()?.Visibility == Visibility.Visible);
+                Check(wire.SessionReads == 1 && All<TextBlock>(Warning()!).Any(block =>
+                    block.Text.Contains("sign back in by themselves") ||
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(block).Contains("sign back in by themselves")),
+                    "An active app key warrants the sessions warning with enrollment closed.");
+                await MediaParityNativeFixture.CaptureAsync(sessions, "signed-in-device-warning.png");
+                wire.AppKeyState = "disabled";
+                var reads = wire.AppKeyReads;
+                await Call(page, "LoadSessionsAsync", false);
+                await Until(() => wire.AppKeyReads > reads && Warning()?.Visibility == Visibility.Collapsed);
+                Check(wire.SessionReads == 2, "A warning refresh cannot duplicate the sessions read.");
+                Program.Log("PASS: viewer sessions warn for returning app keys and clear the note on disable.");
+                return;
+            }
             var selected = Environment.GetEnvironmentVariable("SILO_ACCOUNT_LATEST_CASE");
             if (string.IsNullOrWhiteSpace(selected)) selected = null;
             if (selected is not (null or "title-art" or "identities" or "oauth" or "queued-user-refresh" or "network-link" or "shadowed" or "ratings" or "current-settings" or "session-restrictions"))
@@ -601,6 +622,8 @@ internal static class AccountLatestNativeFixture
         internal int CredentialsWrites, Unlinks, RefreshRequests, IdentityReads, CompleteWrites, TicketWrites;
         internal bool Network; internal int NetworkWrites; internal JsonElement NetworkBody;
         internal bool SessionsAvailable = true;
+        internal string? AppKeyState;
+        internal int AppKeyReads;
         internal int SessionReads, SessionDeletes;
         private readonly HashSet<string> _signedOutSessions = [];
         internal TaskCompletionSource<HttpResponseMessage>? SessionDeletePending;
@@ -648,6 +671,15 @@ internal static class AccountLatestNativeFixture
                 if (response.IsSuccessStatusCode) DeviceCustomName = proposed;
                 return response;
             }
+            if (path == "/api/v2/auth/keys/capability")
+            {
+                AppKeyReads++;
+                return AppKeyState == null ? Reply(new { }, HttpStatusCode.NotFound)
+                    : Reply(new { state = AppKeyState, sign_in = AppKeyState == "available", app_codes = false });
+            }
+            if (path == "/api/v2/auth/keys/session") return Reply(new { list = true, manage = true, approve = true });
+            if (path == "/api/v2/auth/keys") return Reply(new { devices = Array.Empty<object>() });
+            if (path == "/api/v2/auth/device/preapprovals") return Reply(new { items = Array.Empty<object>() });
             if (path == "/api/v2/auth/sessions/capabilities")
                 return RevokeOtherSessions is { } allow
                     ? Reply(new { available = SessionsAvailable, revoke_other_sessions = allow })

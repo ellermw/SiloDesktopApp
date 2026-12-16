@@ -150,6 +150,19 @@ public sealed partial class SettingsPage
             SessionCardsContainer.Children.Add(more);
         }
         SessionCardsContainer.Children.Add(SecondaryText("Last seen records authenticated activity, updated at most once a minute. Older sessions may have no recorded activity yet. Signing out keeps the password and saved device settings."));
+        if (!_loginSessionLoading && _loginSessionCapabilitiesLoaded &&
+            App.Services.GetRequiredService<AuthService>().CurrentUser?.Impersonation?.Active != true)
+        {
+            var client = App.Services.GetRequiredService<SiloApiClient>();
+            var owner = _loginSessionContext;
+            var revision = _loginSessionRevision;
+            var devices = FindName("SessionAppDevicesHost") as FrameworkElement;
+            SessionCardsContainer.Children.Add(new Controls.AppDeviceReturnNotice(
+                ct => AppDeviceReturn.AvailableAsync(client, owner.BaseUrl, ct),
+                () => revision == _loginSessionRevision && SessionsPanel.Visibility == Visibility.Visible &&
+                    client.IsCurrentContext(owner),
+                devices == null ? null : () => devices.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0 })));
+        }
         var account = new Button { Content = "Manage your account's password" };
         account.Click += (_, _) => ShowSettingsDetail(AccountPasswordTab);
         SessionCardsContainer.Children.Add(account);

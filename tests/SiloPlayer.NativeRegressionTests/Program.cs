@@ -659,6 +659,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "app-device-return")
             {
                 await AppDeviceReturnNativeFixture.RunAsync(parent);
+                await AccountLatestNativeFixture.RunAsync(parent, deviceReturn: true);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "password-sessions")
