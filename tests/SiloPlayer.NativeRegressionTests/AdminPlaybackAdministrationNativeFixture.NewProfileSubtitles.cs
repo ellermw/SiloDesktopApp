@@ -35,7 +35,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         Check(AutomationProperties.GetName(group) == "Subtitles for new profiles" &&
             All(group).OfType<TextBlock>().Any(text => text.Text.Contains("Existing profiles keep their settings.")),
             "new-profile group has the official title and scope");
-        Check(Pick("language").SelectedItem is ComboBoxItem { Tag: "pt-BR" } &&
+        Check(Pick("language").IsEditable && Pick("language").SelectedItem is ComboBoxItem { Tag: "pt-BR" } &&
             Pick("mode").SelectedItem is ComboBoxItem { Tag: "auto" } && forced.IsOn && !disclosure.IsExpanded &&
             Shown(reset) && server.Writes == 0, "saved language and default behavior mount without a write");
         group.StartBringIntoView();
@@ -47,6 +47,19 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         disclosure.IsExpanded = true;
         await Until(() => All(group).OfType<Border>().Any(item => AutomationProperties.GetAutomationId(item) == prefix + "preview" &&
             item.ActualHeight > 0), "appearance preview mounted");
+        var outlineColor = Find<ToggleButton>(group, prefix + "textOutlineColor_yellow");
+        var boxColor = Find<ToggleButton>(group, prefix + "backgroundColor_black");
+        var boxOpacity = Find<Slider>(group, prefix + "backgroundOpacity");
+        Check(!outlineColor.IsEnabled && outlineColor.Opacity < .5 && boxOpacity.IsEnabled && boxColor.IsEnabled,
+            "only the default box color and opacity are available without a text outline");
+        Choose("backgroundStyle", "outline");
+        await Until(() => outlineColor.IsEnabled && !boxOpacity.IsEnabled && !boxColor.IsEnabled && boxColor.Opacity < .5,
+            "the outline style enables outline colors and dims the inactive box controls");
+        Choose("backgroundStyle", "box");
+        var outline = Find<ToggleSwitch>(group, prefix + "textOutline");
+        outline.IsOn = true;
+        await Until(() => outlineColor.IsEnabled && boxOpacity.IsEnabled && boxColor.IsEnabled,
+            "an independent text outline also enables outline colors");
         Choose("position", "top");
         var opacity = Find<Slider>(group, prefix + "textOpacity");
         opacity.Value = 65;
@@ -77,7 +90,8 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             root.GetProperty(NewProfileSubtitles.LanguageKey).ValueKind == JsonValueKind.Null &&
             root.GetProperty(NewProfileSubtitles.ModeKey).GetString() == "always" &&
             !root.GetProperty(NewProfileSubtitles.ForcedKey).GetBoolean() &&
-            style.EnumerateObject().Count() == 4 && style.GetProperty("fontSize").GetString() == "medium" &&
+            style.EnumerateObject().Count() == 6 && style.GetProperty("textOutline").GetBoolean() &&
+            style.GetProperty("backgroundStyle").GetString() == "box" && style.GetProperty("fontSize").GetString() == "medium" &&
             style.GetProperty("position").GetString() == "top" && style.GetProperty("textOpacity").GetInt32() == 65,
             "the conditional settings write preserves sparse fields and explicit None");
 

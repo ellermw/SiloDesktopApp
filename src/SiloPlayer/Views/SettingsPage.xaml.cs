@@ -506,7 +506,7 @@ public sealed partial class SettingsPage : Page
         {
             args.Handled = true;
             var tag = args.Text.Trim();
-            if (!System.Text.RegularExpressions.Regex.IsMatch(tag, "^(?:[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*|[xXiI](?:-[A-Za-z0-9]{1,8})+)$"))
+            if (!MediaLanguageCatalog.IsLanguageTag(tag))
             {
                 App.Services.GetRequiredService<ToastService>().Error("Enter a valid language tag, such as pt-BR or zh-Hant."); // desktop-only free-form tag input: no catalog key
                 if (combo.SelectedItem is ComboBoxItem selected) combo.Text = selected.Content?.ToString() ?? "";

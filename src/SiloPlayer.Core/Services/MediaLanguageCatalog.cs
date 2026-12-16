@@ -58,6 +58,9 @@ public static class MediaLanguageCatalog
         new("vi", "Vietnamese"),
     ];
 
+    public static bool IsLanguageTag(string value) =>
+        System.Text.RegularExpressions.Regex.IsMatch(value, "^(?:[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*|[xXiI](?:-[A-Za-z0-9]{1,8})+)$");
+
     public static string Label(string? code)
     {
         if (string.IsNullOrWhiteSpace(code))

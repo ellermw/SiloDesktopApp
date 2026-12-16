@@ -19,7 +19,7 @@ internal sealed partial class AdminPlaybackSettingsPanel
     private const string SubtitleGroup = "newProfileSubtitles";
     private const string SubtitleId = "PlaybackNewProfileSubtitles_";
     private readonly List<Action<Defaults, SubtitleAppearance>> _subtitleBindings = [];
-    private readonly List<Control> _subtitleInputs = [];
+    private readonly List<(Control Input, string Property)> _subtitleInputs = [];
     private Button? _subtitleReset;
     private AdminSettingsRow? _subtitleLanguage;
     private TextBlock? _subtitleError;
@@ -48,7 +48,19 @@ internal sealed partial class AdminPlaybackSettingsPanel
         }
         group.State(state.DirtyKeys.Contains(Defaults.Key), P("newProfileSubtitles.description"));
         var locked = raw.Length == 0 || state.Loading || state.Saving || _confirming || state.ManagedByEnv.Contains(Defaults.Key);
-        foreach (var input in _subtitleInputs) input.IsEnabled = !locked;
+        var data = Defaults.Read(raw);
+        var appearance = data.Appearance;
+        foreach (var (input, property) in _subtitleInputs)
+        {
+            var applicable = property switch
+            {
+                "textOutlineColor" => appearance.TextOutline || appearance.BackgroundStyle == "outline",
+                "backgroundOpacity" or "backgroundColor" => appearance.BackgroundStyle == "box",
+                _ => true,
+            };
+            input.IsEnabled = !locked && applicable;
+            if (input is ToggleButton) input.Opacity = input.IsEnabled ? 1 : 0.4;
+        }
         _subtitleReset!.IsEnabled = !locked;
         _subtitleReset.Visibility = raw.Length > 0 && raw != "{}" ? Visibility.Visible : Visibility.Collapsed;
         _subtitleLanguage!.SetEnvironmentNote(state.EnvManaged.Note(Defaults.Key));
@@ -56,8 +68,6 @@ internal sealed partial class AdminPlaybackSettingsPanel
         U.UpdateLiveText(_subtitleError!, state.Errors.GetValueOrDefault(Defaults.Key, ""));
         if (raw == _renderedSubtitles) return;
         _renderedSubtitles = raw;
-        var data = Defaults.Read(raw);
-        var appearance = data.Appearance;
         foreach (var bind in _subtitleBindings) bind(data, appearance);
     }
 
@@ -131,7 +141,24 @@ internal sealed partial class AdminPlaybackSettingsPanel
     {
         var combo = U.Select(label, SubtitleId + name, choices);
         combo.Width = 220;
-        _subtitleInputs.Add(combo);
+        _subtitleInputs.Add((combo, name));
+        if (name == "language")
+        {
+            combo.IsEditable = true;
+            combo.PlaceholderText = "Other language tag…";
+            combo.TextSubmitted += (_, args) =>
+            {
+                args.Handled = true;
+                var tag = args.Text.Trim();
+                if (MediaLanguageCatalog.IsLanguageTag(tag))
+                {
+                    EditSubtitles(data => change(data, tag));
+                    return;
+                }
+                combo.Text = (combo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "";
+                U.UpdateLiveText(_subtitleError!, "Enter a valid language tag, such as pt-BR or zh-Hant.");
+            };
+        }
         combo.SelectionChanged += (_, _) =>
         {
             if (!_syncing && combo.SelectedItem is ComboBoxItem { Tag: string tag })
@@ -146,7 +173,13 @@ internal sealed partial class AdminPlaybackSettingsPanel
             if (selected == null)
             {
                 // Keep an existing regional language tag that is absent from the standard choices.
-                selected = extra = new ComboBoxItem { Tag = current, Content = current };
+                var caption = current;
+                if (name == "language")
+                {
+                    try { caption = System.Globalization.CultureInfo.GetCultureInfo(current).DisplayName; }
+                    catch (System.Globalization.CultureNotFoundException) { }
+                }
+                selected = extra = new ComboBoxItem { Tag = current, Content = caption };
                 combo.Items.Add(extra);
             }
             combo.SelectedItem = selected;
@@ -160,7 +193,7 @@ internal sealed partial class AdminPlaybackSettingsPanel
         var toggle = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0 };
         AutomationProperties.SetAutomationId(toggle, SubtitleId + name);
         toggle.Toggled += (_, _) => EditSubtitles(data => change(data, toggle.IsOn));
-        _subtitleInputs.Add(toggle);
+        _subtitleInputs.Add((toggle, name));
         _subtitleBindings.Add((data, appearance) => toggle.IsOn = get(data, appearance));
         return new(label, help, toggle);
     }
@@ -179,7 +212,7 @@ internal sealed partial class AdminPlaybackSettingsPanel
         AutomationProperties.SetName(slider, SubtitleText(label));
         AutomationProperties.SetHelpText(slider, SubtitleText(label + "Description"));
         slider.ValueChanged += (_, args) => EditSubtitles(data => data.WithAppearance(property, (int)Math.Round(args.NewValue)));
-        _subtitleInputs.Add(slider);
+        _subtitleInputs.Add((slider, property));
         _subtitleBindings.Add((_, appearance) =>
         {
             slider.Value = get(appearance);
@@ -219,7 +252,7 @@ internal sealed partial class AdminPlaybackSettingsPanel
             {
                 if (!_syncing) EditSubtitles(data => data.WithAppearance(property, hex));
             };
-            _subtitleInputs.Add(button);
+            _subtitleInputs.Add((button, property));
             _subtitleBindings.Add((_, appearance) =>
             {
                 var selected = string.Equals(get(appearance), hex, StringComparison.OrdinalIgnoreCase);

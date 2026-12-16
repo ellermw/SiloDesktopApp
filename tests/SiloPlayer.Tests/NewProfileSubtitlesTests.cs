@@ -50,19 +50,48 @@ public sealed class NewProfileSubtitlesTests
         Assert.False(document.RootElement.TryGetProperty(NewProfileSubtitles.ModeKey, out _));
     }
 
+    [Fact]
+    public void FutureKeysAndEnumValuesSurviveAnEditOnAnOlderClient()
+    {
+        var value = NewProfileSubtitles.Read("""
+            {"playback.subtitle_language":"es-MX","playback.subtitle_mode":"smart","playback.subtitle_brightness":{"enabled":true},
+             "playback.subtitle_appearance":{"future":42,"position":"center","textOpacity":65}}
+            """);
+        var draft = NewProfileSubtitles.Read(value.WithForced(false)).WithAppearance("fontSize", "large");
+        Assert.True(NewProfileSubtitles.IsValid(draft));
+        using var document = JsonDocument.Parse(draft);
+        var root = document.RootElement;
+        Assert.True(root.GetProperty("playback.subtitle_brightness").GetProperty("enabled").GetBoolean());
+        Assert.Equal("smart", root.GetProperty(NewProfileSubtitles.ModeKey).GetString());
+        Assert.Equal("es-MX", root.GetProperty(NewProfileSubtitles.LanguageKey).GetString());
+        var style = root.GetProperty(NewProfileSubtitles.StyleKey);
+        Assert.Equal(42, style.GetProperty("future").GetInt32());
+        Assert.Equal("center", style.GetProperty("position").GetString());
+        Assert.Equal(65, style.GetProperty("textOpacity").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("ca", true)]
+    [InlineData("es-MX", true)]
+    [InlineData("zh-Hant", true)]
+    [InlineData("es--MX", false)]
+    [InlineData("invalid tag", false)]
+    [InlineData("", false)]
+    public void CustomSubtitleLanguageMatchesTheViewerPicker(string tag, bool allowed) =>
+        Assert.Equal(allowed, MediaLanguageCatalog.IsLanguageTag(tag));
+
     [Theory]
     [InlineData("not JSON")]
     [InlineData("[]")]
     [InlineData("null")]
     [InlineData("""{"playback.subtitle_language":42}""")]
-    [InlineData("""{"playback.subtitle_mode":"default"}""")]
+    [InlineData("""{"playback.subtitle_mode":42}""")]
     [InlineData("""{"playback.subtitle_mode":"always","playback.subtitle_mode":"off"}""")]
     [InlineData("""{"playback.show_forced_subtitles":"false"}""")]
     [InlineData("""{"playback.subtitle_appearance":{}}""")]
     [InlineData("""{"playback.subtitle_appearance":{"textOpacity":0}}""")]
     [InlineData("""{"playback.subtitle_appearance":{"fontColor":"red"}}""")]
     [InlineData("""{"playback.subtitle_appearance":{"position":"top","position":"bottom"}}""")]
-    [InlineData("""{"playback.subtitle_brightness":{}}""")]
     public void MalformedOldValuesKeepResetAvailableAndDoNotLeakIntoTheNextDraft(string raw)
     {
         var values = new Dictionary<string, string> { [Key] = raw };

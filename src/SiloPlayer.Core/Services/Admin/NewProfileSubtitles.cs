@@ -69,15 +69,16 @@ public sealed class NewProfileSubtitles
     {
         LanguageKey => value.ValueKind == JsonValueKind.Null || value.GetString() is { Length: > 0 } tag &&
             tag.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'),
-        ModeKey => value.GetString() is "auto" or "always" or "off",
+        ModeKey => value.GetString() is { Length: > 0 },
         ForcedKey => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
         StyleKey => ValidObject(value, ValidStyle) && value.EnumerateObject().Any(),
-        _ => false,
+        // Preserve settings added by newer servers. The server validates the complete draft.
+        _ => true,
     };
 
     private static bool ValidStyle(string name, JsonElement value) => name switch
     {
-        "fontSize" => value.GetString() is "small" or "medium" or "large" or "xlarge" or "xxlarge",
+        "fontSize" or "backgroundStyle" or "position" => value.GetString() is { Length: > 0 },
         // Other Silo clients can save a named system font. Keep it through unrelated edits.
         "fontFamily" => value.GetString() is { Length: > 0 } family && !family.StartsWith(' ') &&
             family.EnumerateRunes().Count() <= 64 && !family.Any(c => c < ' ' || "\"'(){};:,\\/".Contains(c)),
@@ -86,8 +87,7 @@ public sealed class NewProfileSubtitles
         "textOpacity" => value.TryGetInt32(out var text) && text is >= 1 and <= 100,
         "backgroundOpacity" => value.TryGetInt32(out var opacity) && opacity is >= 0 and <= 100,
         "textOutline" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
-        "backgroundStyle" => value.GetString() is "box" or "shadow" or "outline" or "none",
-        "position" => value.GetString() is "bottom" or "lower-third" or "top",
-        _ => false,
+        // Preserve settings added by newer servers. The server validates the complete draft.
+        _ => true,
     };
 }
