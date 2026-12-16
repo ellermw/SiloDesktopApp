@@ -74,11 +74,11 @@ public partial class LibraryCardViewModel : ObservableObject
             _forcedSubtitles = previous.ForcedSubtitles;
             if (preferencesKnown)
             {
-                var snapshot = ReadPreferences(pref);
-                var refreshed = snapshot.Keys.Where(key => !edits.Pending.ContainsKey(key)).ToArray();
-                foreach (var key in refreshed) edits.Confirmed[key] = snapshot[key];
-                edits.Uncertain.ExceptWith(refreshed);
-                ShowConfirmed(refreshed);
+                // Pending edits mask the display, not the rollback baseline. A write
+                // that succeeds will supersede this snapshot; a lost reply will re-read it.
+                edits.Confirmed = ReadPreferences(pref);
+                edits.Uncertain.Clear();
+                ShowConfirmed(edits.Confirmed.Keys.Where(key => !edits.Pending.ContainsKey(key)));
             }
             else UpdateSummary();
         }
@@ -265,9 +265,9 @@ public partial class LibraryCardViewModel : ObservableObject
         await _edits.Gate.WaitAsync();
         try
         {
-            if (_settingsApi.CaptureIdentityContext() != _owner) return;
             try
             {
+                if (_settingsApi.CaptureIdentityContext() != _owner) return;
                 object? payload = value.Length == 0 ? null : member == "show_forced_subtitles" ? value == "on" : value;
                 await _settingsApi.SaveLibraryPlaybackMemberAsync(_owner, LibraryId, member, payload);
                 if (_settingsApi.CaptureIdentityContext() != _owner) return;
@@ -287,6 +287,14 @@ public partial class LibraryCardViewModel : ObservableObject
                 _edits.Current._showError(refused ? $"Failed to save library prefs: {ex.DisplayMessage()}"
                     : $"Could not confirm the library change: {ex.DisplayMessage()}");
             }
+            finally
+            {
+                foreach (var key in changed)
+                    if (_edits.Pending[key] == revision) _edits.Pending.Remove(key);
+                // Retry list reads that straddled the write. A reload started during
+                // reconciliation can now confirm even the field whose reply was lost.
+                SettledVersion++;
+            }
 
             // A lost response can follow a commit. Only the last queued edit may
             // publish a readback; an edit during the GET will retry after its write.
@@ -294,10 +302,6 @@ public partial class LibraryCardViewModel : ObservableObject
         }
         finally
         {
-            foreach (var key in changed)
-                if (_edits.Pending[key] == revision) _edits.Pending.Remove(key);
-            // A list GET can straddle one completed member even while another is queued.
-            SettledVersion++;
             if (revision == _edits.Revision) ActiveEdits.Remove(identity);
             _edits.Gate.Release();
         }
@@ -305,10 +309,13 @@ public partial class LibraryCardViewModel : ObservableObject
 
     private async Task ReconcileAsync(long revision)
     {
+        // A newer edit invalidates this read; a successful reload already resolved it.
+        bool StillNeeded() => _settingsApi.CaptureIdentityContext() == _owner &&
+            revision == _edits.Revision && _edits.NeedsRead;
         try
         {
             var response = await _settingsApi.GetLibraryPlaybackPrefsAsync(_owner);
-            if (_settingsApi.CaptureIdentityContext() != _owner || revision != _edits.Revision) return;
+            if (!StillNeeded()) return;
             var card = _edits.Current;
             _edits.Confirmed = ReadPreferences(response.Preferences.SingleOrDefault(p => p.LibraryId == LibraryId));
             _edits.Uncertain.Clear();
@@ -316,7 +323,7 @@ public partial class LibraryCardViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            if (_settingsApi.CaptureIdentityContext() != _owner || revision != _edits.Revision) return;
+            if (!StillNeeded()) return;
             _edits.Current.UpdateSummary();
             _edits.Current._showError($"Could not verify library prefs: {ex.DisplayMessage()}");
         }

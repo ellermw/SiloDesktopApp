@@ -633,6 +633,63 @@ internal static class AccountParityNativeFixture
         if (reloaded.SubtitleMode != "auto" || reloaded.AudioLanguage != "de" || !reloaded.SummaryText.Contains("Could not verify"))
             throw new InvalidOperationException("Uncertain audio suppressed rollback of a definitively rejected subtitle edit.");
         Program.Log("PASS: device original override versus reset, library alias and rollback with a newer queued edit.");
+        await VerifyLibraryReloadOrderingAsync(api, wire);
+    }
+
+    private static async Task VerifyLibraryReloadOrderingAsync(SettingsApi api, Wire wire)
+    {
+        var saves = 0;
+        var errors = 0;
+        var writes = wire.LibraryWrites;
+        var card = new LibraryCardViewModel(new() { Id = 71 }, new() { AudioLanguage = "en", SubtitleMode = "always" },
+            api, true, (_, _) => { }, _ => saves++, _ => errors++);
+        var audio = wire.LibraryGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        card.AudioLanguage = "fr";
+        await UntilAsync(() => wire.LibraryWrites == writes + 1);
+        card.SubtitleMode = "off";
+        var replacement = new LibraryCardViewModel(new() { Id = 71 }, new() { AudioLanguage = "en", SubtitleMode = "auto" },
+            api, true, (_, _) => { }, _ => saves++, _ => errors++);
+        if (wire.LibraryWrites != writes + 1 || replacement.AudioLanguage != "fr" || replacement.SubtitleMode != "off")
+            throw new InvalidOperationException("Reload lost the optimistic edits or dispatched the queued subtitle change early.");
+        wire.LibraryGate = null;
+        wire.FailLibraryWrite = true;
+        audio.SetResult(new(HttpStatusCode.NoContent));
+        await UntilAsync(() => saves == 1 && errors == 1);
+        if (replacement.AudioLanguage != "fr" || replacement.SubtitleMode != "auto")
+            throw new InvalidOperationException("Rejected queued change did not roll back to the reloaded subtitle mode.");
+
+        // Hold the lost PATCH's readback while a newer list GET publishes first.
+        var reads = wire.LibraryReads;
+        audio = wire.LibraryGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readback = wire.LibraryReadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        replacement.AudioLanguage = "de";
+        await UntilAsync(() => wire.LibraryWrites == writes + 3);
+        wire.LibraryGate = null;
+        audio.SetException(new HttpRequestException("Lost audio response"));
+        await UntilAsync(() => wire.LibraryReads == reads + 1);
+        var reload = wire.LibraryReadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var list = api.GetLibraryPlaybackPrefsAsync(api.CaptureIdentityContext());
+        await UntilAsync(() => wire.LibraryReads == reads + 2);
+        wire.LibraryReadGate = null;
+        reload.SetResult(new(HttpStatusCode.OK) { Content = new StringContent(
+            """{"items":[{"library_id":"71","audio_language":"fr","subtitle_mode":"always"}]}""") });
+        var latest = new LibraryCardViewModel(new() { Id = 71 }, (await list).Preferences.Single(),
+            api, true, (_, _) => { }, _ => saves++, _ => errors++);
+        if (latest.SubtitleMode != "always") throw new InvalidOperationException("Reload ignored the newer subtitle mode.");
+        readback.SetResult(new(HttpStatusCode.OK) { Content = new StringContent(
+            """{"items":[{"library_id":"71","audio_language":"de","subtitle_mode":"auto"}]}""") });
+        // Wait for the queue to drain before editing again: an early edit would itself invalidate the readback.
+        var active = (System.Collections.IDictionary)typeof(LibraryCardViewModel)
+            .GetField("ActiveEdits", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        await UntilAsync(() => active.Count == 0);
+        if (latest.AudioLanguage != "fr" || latest.SubtitleMode != "always" || !latest.HasCustomOverrides)
+            throw new InvalidOperationException("Older readback overwrote the replacement card's preferences.");
+        wire.FailLibraryWrite = true;
+        latest.SubtitleMode = "off";
+        await UntilAsync(() => errors == 3);
+        if (latest.SubtitleMode != "always")
+            throw new InvalidOperationException("Older readback overwrote the replacement card's rollback baseline.");
+        Program.Log("PASS: library reload preserves queued edits and supersedes a delayed readback.");
     }
 
     private sealed class Wire : HttpMessageHandler
