@@ -40,10 +40,41 @@ public sealed partial class WatchTogetherRoomPage
     {
         if (!IsLoaded) return;
         ++_pickerSpoilerRenderRevision;
+        if (CandidateSpotlight.Visibility == Visibility.Visible && CandidatePlayBtn.Tag is MediaItem { Type: "episode" } candidate)
+            ApplyCandidatePresentation(candidate);
         foreach (var text in _pickerOverviews.Values.ToList()) ApplyPickerOverview(text);
         foreach (var border in _pickerStills.Values.ToList())
             if (border.Child is Image image && image.Tag is MediaItem item) { image.Source = null; _ = LoadPickerEpisodeStillAsync(image, item); }
     });
+    private async Task LoadCandidatePresentationAsync(MediaItem item, long revision)
+    {
+        if (item.Type == "episode" && (_pickerSpoilers ??= App.Services.GetService<EpisodeSpoilerPreferences>()) is { } preferences)
+        {
+            CandidateOverview.Text = "";
+            CandidatePoster.Source = CandidateBackdrop.Source = null;
+            var client = App.Services.GetRequiredService<SiloApiClient>();
+            var context = client.CaptureContext();
+            await preferences.EnsureLoadedAsync();
+            if (revision != _candidateDetailRevision || !client.IsCurrentContext(context) ||
+                !ReferenceEquals(CandidatePlayBtn.Tag, item) || CandidateSpotlight.Visibility != Visibility.Visible) return;
+        }
+        ApplyCandidatePresentation(item);
+    }
+
+    private void ApplyCandidatePresentation(MediaItem item)
+    {
+        var played = item.UserState?.Played;
+        var inProgress = item.UserState?.IsInProgress;
+        var protect = item.Type == "episode" && EpisodeSpoilerPolicy.IsUnwatched(played, inProgress, item.PositionSeconds);
+        CandidateOverview.Text = protect && _pickerSpoilers?.ShouldHideOverviews == true ? "" : item.Overview ?? "";
+        bool Hide(bool? still) => EpisodeSpoilerPolicy.HideImage(item.Type, still, played, inProgress, item.PositionSeconds,
+            _pickerSpoilers is { HideImages: true } or { IsLoadedForCurrentContext: false });
+        if (Hide(item.PosterIsEpisodeStill)) CandidatePoster.Source = null;
+        else SetImageSource(CandidatePoster, item.PosterUrl);
+        if (Hide(item.BackdropIsEpisodeStill)) CandidateBackdrop.Source = null;
+        else SetImageSource(CandidateBackdrop, item.BackdropUrl);
+    }
+
     private void ApplyPickerOverview(TextBlock text)
     {
         if (text.Tag is not MediaItem item) return;

@@ -374,6 +374,7 @@ public sealed partial class WatchTogetherJoinPage : Page
 /// </summary>
 public sealed class WatchTogetherRoomNavigationArgs
 {
+    public bool OpenPicker { get; init; }
     public string RoomId { get; set; } = "";
     public string RoomAccessToken { get; set; } = "";
 }

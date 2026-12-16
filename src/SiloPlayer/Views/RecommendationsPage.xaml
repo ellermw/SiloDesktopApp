@@ -10,7 +10,7 @@
     xmlns:controls="using:SiloPlayer.Controls"
     mc:Ignorable="d"
     Background="{StaticResource AppBackgroundBrush}"
-    Loaded="Page_Loaded">
+    Loaded="Page_Loaded" Unloaded="Page_Unloaded">
 
     <Page.Resources>
         <converters:BoolToVisibilityConverter x:Key="BoolToVis" />
@@ -199,6 +199,26 @@
                 </StackPanel>
             </Button>
         </StackPanel>
+
+        <Border x:Name="RefreshNotice" Background="{StaticResource SurfaceBrush}"
+                Visibility="Collapsed" CornerRadius="22" Padding="20,16" Margin="40,0,40,16">
+            <Grid x:Name="RefreshLayout" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock x:Name="RefreshMessage" AutomationProperties.LiveSetting="Assertive"
+                           TextWrapping="Wrap" FontSize="14" VerticalAlignment="Center"
+                           Foreground="{StaticResource SecondaryTextBrush}" />
+                <Button x:Name="RefreshRetry" Grid.Column="1" Style="{StaticResource OutlineButtonStyle}"
+                        Content="Try again" loc:Localized.Content="common.tryAgain"
+                        Padding="12,6" Command="{x:Bind ViewModel.LoadCommand}" />
+            </Grid>
+        </Border>
 
         <!-- All recommendation rows (web: rows.map(row => <MediaCarousel title={row.label}>)) -->
         <StackPanel x:Name="RowsPanel" Spacing="8" Visibility="Collapsed" />

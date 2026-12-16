@@ -325,6 +325,8 @@ public partial class CardOverlayService
     private readonly SemaphoreSlim _initLock = new(1, 1);
     private bool _initialized;
     private bool _enabled = true;
+    private CardOverlayPrefs? _serverDefaults;
+    private CardOverlayPrefs? _profileDocument;
     private CardOverlayPrefs _document = BuildDefaultDocument();
     private int _loadGeneration;
 
@@ -339,6 +341,14 @@ public partial class CardOverlayService
     public string QuickActionMode { get; private set; } = "both";
     public bool HasProfileOverride { get; private set; }
     public bool GeneralPreferencesAvailable { get; private set; }
+    internal const string UnstartedCountsKey = "ui.card_unstarted_episode_counts";
+    private (ApiIdentityContext Owner, bool Value)? _lastCounts;
+    public bool SupportsUnstartedCounts { get; private set; }
+    public bool CountsReadFailed { get; private set; }
+    public bool? UnstartedCounts => (SupportsUnstartedCounts || _manifestUnavailable) && _lastCounts is { } saved &&
+        _settingsApi.IsCurrentOverlayImageOwner(saved.Owner) ? saved.Value : null;
+    public bool ShowUnstartedCountsFor(MediaItem? item) =>
+        item?.Type is "series" or "season" && item.UserState?.WatchedCount == 0 && UnstartedCounts == true;
     public event Action? Changed;
     public bool IsLoaded => _initialized;
     public string Preset => _document.Preset;
@@ -477,9 +487,12 @@ public partial class CardOverlayService
         return values;
     }
 
-    public async Task EnsureLoadedAsync(CancellationToken ct = default)
+    public Task EnsureLoadedAsync(CancellationToken ct = default) => LoadAsync(ct, retryManifest: false);
+
+    // True only when this caller published a load, not when another caller got there first.
+    private async Task<bool> LoadAsync(CancellationToken ct, bool retryManifest)
     {
-        if (_initialized) return;
+        if (_initialized && !(retryManifest && _manifestUnavailable)) return false;
         var context = _settingsApi.CaptureContext();
         // Captured after the request context, so a context that is still current
         // at publication proves this identity never changed either.
@@ -488,69 +501,95 @@ public partial class CardOverlayService
         await _initLock.WaitAsync(ct);
         try
         {
-            if (_initialized) return;
+            if (retryManifest ? !_manifestUnavailable || _imageIdentity != owner : _initialized) return false;
 
-            var enabled = true;
+            // Invalidation resets these fallbacks; a same-owner retry keeps each successful read.
+            var enabled = _enabled;
             var manifestRevision = 0;
             var manifestUnavailable = false;
             var supportsImages = false;
+            var supportsCounts = false;
             IReadOnlyList<OverlayLibraryImage> images = [];
             try
             {
                 var capabilities = await _settingsApi.GetContractCapabilitiesAsync(context, ct);
                 manifestRevision = capabilities.Revision;
+                supportsCounts = capabilities.SupportsUnstartedEpisodeCounts;
                 supportsImages = manifestRevision >= 25 && capabilities.SupportsOverlayImages;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch { manifestUnavailable = true; }
-            var document = BuildDefaultDocument();
+            catch
+            {
+                // A failed retry adds no information. Keep the already loaded preferences.
+                if (_initialized) return false;
+                manifestUnavailable = true;
+            }
+            var serverDefaults = _serverDefaults;
             try
             {
                 var config = await _settingsApi.GetOverlayConfigAsync(ct);
                 enabled = config.Enabled;
                 if (supportsImages) images = (config.Images ?? []).Where(image => SiloApiClient.IsOverlayImageRef(image.Ref)
                     && image.Width is > 0 and <= 600 && image.Height is > 0 and <= 300).Take(256).ToArray();
-                if (!string.IsNullOrWhiteSpace(config.Defaults))
-                    document = ParsePrefs(config.Defaults!) ?? document;
+                serverDefaults = string.IsNullOrWhiteSpace(config.Defaults) ? null : ParsePrefs(config.Defaults!) ?? serverDefaults;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
 
+            // A stored null inherits defaults even though the profile row exists.
+            // Only a failed or malformed read can reuse a previous profile document.
+            CardOverlayPrefs? profileDocument = null;
+            bool? storedOverride = null;
             try
             {
-                var userSetting = await _settingsApi.GetSettingAsync("card_overlays", ct);
-                if (!string.IsNullOrWhiteSpace(userSetting?.Value))
-                {
-                    var parsed = ParsePrefs(userSetting!.Value);
-                    if (parsed != null) document = parsed;
-                }
+                var stored = await _settingsApi.GetContractStoredSettingAsync(context, "ui.card_overlays", "profile", ct: ct);
+                if (stored.Value.ValueKind == JsonValueKind.Object)
+                    profileDocument = ParsePrefs(stored.Value.GetRawText());
+                if (profileDocument != null || stored.Value.ValueKind == JsonValueKind.Null)
+                    storedOverride = true;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (ApiException ex) when (ex.StatusCode == 404) { storedOverride = false; }
             catch { }
+            if (storedOverride is null) profileDocument = _profileDocument;
 
             ct.ThrowIfCancellationRequested();
             if (generation != Volatile.Read(ref _loadGeneration))
-                return;
+                return false;
 
-            var profileEnabled = true;
-            var quickEnabled = true;
-            var quickMode = "both";
-            var hasOverride = false;
+            var profileEnabled = ProfileBadgesEnabled;
+            var quickEnabled = QuickActionsEnabled;
+            var quickMode = QuickActionMode;
+            var hasOverride = storedOverride ?? HasProfileOverride;
             var generalAvailable = false;
+            bool? counts = null;
             try
             {
                 var keys = manifestRevision >= 8 ? new[] { "ui.card_quick_actions_enabled", "ui.card_quick_actions", "ui.card_overlays_enabled", "ui.card_overlays" } : new[] { "ui.card_overlays" };
-                var effective = await _settingsApi.GetContractEffectiveSettingsAsync(keys, ct: ct);
+                // Reuse the profile read. A row of unstarted posters never needs a read per card.
+                if (supportsCounts) keys = [.. keys, UnstartedCountsKey];
+                var effective = await _settingsApi.GetContractEffectiveSettingsAsync(context, keys, ct: ct);
+                if (supportsCounts) counts = ReadCounts(effective);
                 profileEnabled = effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_overlays_enabled")?.Value.ValueKind != JsonValueKind.False;
                 quickEnabled = effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_quick_actions_enabled")?.Value.ValueKind != JsonValueKind.False;
                 quickMode = effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_quick_actions")?.Value.GetString() ?? "both";
-                hasOverride = effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_overlays")?.Scope == "profile";
+                if (effective.Settings.FirstOrDefault(entry => entry.Key == "ui.card_overlays") is { } overlays)
+                {
+                    hasOverride = overlays.Scope == "profile";
+                    if (storedOverride is null)
+                    {
+                        if (hasOverride && overlays.Value.ValueKind == JsonValueKind.Object)
+                            profileDocument = ParsePrefs(overlays.Value.GetRawText()) ?? profileDocument;
+                        else if (overlays.Value.ValueKind == JsonValueKind.Null || (!hasOverride && overlays.Source == "default"))
+                            profileDocument = null;
+                    }
+                }
                 generalAvailable = manifestRevision >= 8;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
             ct.ThrowIfCancellationRequested();
-            if (generation != Volatile.Read(ref _loadGeneration) || !_settingsApi.IsCurrentContext(context)) return;
+            if (generation != Volatile.Read(ref _loadGeneration) || !_settingsApi.IsCurrentContext(context)) return false;
             SupportsImages = supportsImages;
             Images = images;
             ManifestRevision = manifestRevision;
@@ -558,13 +597,17 @@ public partial class CardOverlayService
             _manifestContext = manifestUnavailable ? null : context;
             _imageIdentity = owner;
             _enabled = enabled;
-            _document = document;
+            _serverDefaults = serverDefaults;
+            _profileDocument = profileDocument;
+            _document = profileDocument ?? serverDefaults ?? BuildDefaultDocument();
             ProfileBadgesEnabled = profileEnabled;
             QuickActionsEnabled = quickEnabled;
             QuickActionMode = quickMode;
             HasProfileOverride = hasOverride;
             GeneralPreferencesAvailable = generalAvailable;
+            ApplyCounts(owner, supportsCounts, counts);
             _initialized = true;
+            return true;
         }
         finally
         {
@@ -588,11 +631,86 @@ public partial class CardOverlayService
         _imageIdentity = null;
         ManifestRevision = 0;
         _enabled = true;
+        _serverDefaults = null;
+        _profileDocument = null;
         _document = BuildDefaultDocument();
         ProfileBadgesEnabled = QuickActionsEnabled = true;
         QuickActionMode = "both";
         HasProfileOverride = false;
         GeneralPreferencesAvailable = false;
+        SupportsUnstartedCounts = CountsReadFailed = false;
+    }
+
+    private static bool? ReadCounts(ContractEffectiveSettingsResponse response) =>
+        response.Settings.FirstOrDefault(item => item.Key == UnstartedCountsKey)?.Value.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => null,
+        };
+
+    private void ApplyCounts(ApiIdentityContext owner, bool supported, bool? counts)
+    {
+        SupportsUnstartedCounts = supported;
+        CountsReadFailed = _manifestUnavailable || (supported && counts == null);
+        if (_lastCounts?.Owner != owner || (!supported && !_manifestUnavailable)) _lastCounts = null;
+        if (counts.HasValue) _lastCounts = (owner, counts.Value);
+    }
+
+    private async Task<bool?> ReadCountsAsync(ApiRequestContext context, CancellationToken ct = default)
+    {
+        try { return ReadCounts(await _settingsApi.GetContractEffectiveSettingsAsync(context, [UnstartedCountsKey], ct: ct)); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { return null; }
+    }
+
+    public async Task SaveUnstartedCountsAsync(ApiIdentityContext owner, bool value)
+    {
+        await _initLock.WaitAsync();
+        try
+        {
+            var context = _settingsApi.CaptureContext();
+            if (!SupportsUnstartedCounts || _imageIdentity != owner || !IsCurrentImageOwner(owner)) return;
+            await _settingsApi.SetContractSettingValueAsync(context, UnstartedCountsKey, "profile", value);
+            if (!IsCurrentImageOwner(owner)) return;
+            // An accepted profile write is the fallback if effective-value verification fails.
+            _lastCounts = (owner, value);
+        }
+        finally { _initLock.Release(); }
+        Changed?.Invoke();
+        await RefreshUnstartedCountsAsync();
+    }
+
+    // Refresh just this switch on a settings event, without disturbing the badge editor's draft.
+    private int _countsRead;
+    public async Task RefreshUnstartedCountsAsync()
+    {
+        var request = Interlocked.Increment(ref _countsRead);
+        var context = _settingsApi.CaptureContext();
+        // Only explicit retries (Settings, reconnect or realtime) repeat a failed discovery,
+        // not every poster mount. Reuse the batched load for the other manifest-gated keys.
+        if (_manifestUnavailable && _imageIdentity is { } previous && IsCurrentImageOwner(previous))
+        {
+            var loaded = await LoadAsync(default, retryManifest: true);
+            if (!_initialized || _manifestUnavailable || !IsCurrentImageOwner(previous)) return;
+            if (loaded) { Changed?.Invoke(); return; }
+            // Another caller recovered while we waited. Its read may predate this event;
+            // let the newest queued request read the switch again.
+        }
+        await _initLock.WaitAsync();
+        try
+        {
+            var generation = Volatile.Read(ref _loadGeneration);
+            if (request != Volatile.Read(ref _countsRead) || !SupportsUnstartedCounts ||
+                !_settingsApi.IsCurrentContext(context) || _imageIdentity is not { } owner ||
+                !_settingsApi.IsCurrentOverlayImageOwner(owner)) return;
+            var counts = await ReadCountsAsync(context);
+            if (request != Volatile.Read(ref _countsRead) || generation != Volatile.Read(ref _loadGeneration) ||
+                !_settingsApi.IsCurrentContext(context)) return;
+            ApplyCounts(owner, true, counts);
+        }
+        finally { _initLock.Release(); }
+        Changed?.Invoke();
     }
 
     public async Task SaveAsync(CardOverlayPrefs prefs, CancellationToken ct = default)
@@ -603,6 +721,7 @@ public partial class CardOverlayService
         // Finish any preference reload before replacing its document, so its
         // general preferences and manifest are not left at invalidation defaults.
         await EnsureLoadedAsync(ct);
+        var notify = false;
         await _initLock.WaitAsync(ct);
         try
         {
@@ -620,12 +739,16 @@ public partial class CardOverlayService
                 // Unknown or unavailable is not proof of an older contract.
                 var capabilities = await _settingsApi.GetContractCapabilitiesAsync(context, ct);
                 RequireCurrentLoad();
+                var counts = capabilities.SupportsUnstartedEpisodeCounts ? await ReadCountsAsync(context, ct) : null;
+                RequireCurrentLoad();
                 manifestRevision = capabilities.Revision;
                 ManifestRevision = manifestRevision;
                 _manifestUnavailable = false;
                 _manifestContext = context;
                 _imageIdentity = owner;
                 SupportsImages = manifestRevision >= 25 && capabilities.SupportsOverlayImages;
+                ApplyCounts(owner, capabilities.SupportsUnstartedEpisodeCounts, counts);
+                notify = true; // Discovery succeeded independently of the badge write.
             }
             var normalized = NormalizeDocument(prefs);
             foreach (var definition in OverlayRegistry.All)
@@ -657,14 +780,16 @@ public partial class CardOverlayService
             RequireCurrentLoad();
             Interlocked.Increment(ref _loadGeneration);
             _document = ParsePrefs(json)!;
+            _profileDocument = _document;
             _initialized = true;
             HasProfileOverride = true;
+            notify = true;
         }
         finally
         {
             _initLock.Release();
+            if (notify) Changed?.Invoke();
         }
-        Changed?.Invoke();
     }
 
     public async Task RefreshPreferencesAsync(CancellationToken ct = default)

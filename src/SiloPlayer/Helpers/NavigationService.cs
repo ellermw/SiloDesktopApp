@@ -156,6 +156,13 @@ public class NavigationService
             _ = boxSet.ViewModel.RefreshAsync();
             return true;
         }
+        if (pageType == typeof(SiloPlayer.Views.RecommendationsPage) && frame.Content is SiloPlayer.Views.RecommendationsPage recommendations)
+        {
+            // The context notification and shell refresh can arrive in either order.
+            // Whichever sees the new viewer or metadata language first owns the one fresh read.
+            recommendations.RefreshForCurrentContext();
+            return true;
+        }
         if (pageType == typeof(SiloPlayer.Views.RequestsPage) && frame.Content is SiloPlayer.Views.RequestsPage requests)
         {
             // Access changes and event-channel catch-up retire reads, not an open removal

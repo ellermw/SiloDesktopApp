@@ -622,6 +622,7 @@ public partial class PlayerService : IDisposable
     private bool _roomPreviousDefaultBindings;
     private string? _lastRoomSeekDisplay;
     private MpvPlayer? _roomSeekDisplayPlayer;
+    private bool _roomPartyUpgrades;
 
     public void SetWatchTogetherPlayback(bool active)
     {
@@ -694,12 +695,15 @@ public partial class PlayerService : IDisposable
 
     // Automatic marker skips share the transport-aware seek, but only a
     // viewer's own seek is evidence that someone is still watching.
-    private void RequestSeek(double seconds, bool forceResume, PlaybackStartTrigger trigger)
+    private void RequestSeek(double seconds, bool forceResume, PlaybackStartTrigger trigger, string? intent = null)
     {
         if (!double.IsFinite(seconds)) return;
         if (trigger == PlaybackStartTrigger.Viewer) _stillWatching.RecordViewerInteraction();
         if (IsWatchTogetherPlayback)
-            RoomTransportRequested?.Invoke("seek", seconds, IsPaused);
+        {
+            if (trigger == PlaybackStartTrigger.Viewer || !_roomPartyUpgrades)
+                RoomTransportRequested?.Invoke(intent ?? "seek", seconds, IsPaused);
+        }
         else SeekFastTo(seconds, forceResume);
     }
 
@@ -774,6 +778,10 @@ public partial class PlayerService : IDisposable
 
     public bool IsRoomTargetBuffered(double target) => _mpv?.IsPositionCached(
         PlaybackTimeline.ToPlayerTime(ToSessionPosition(target), _timelineOffsetSeconds)) == true;
+
+    public bool IsRoomRangeBuffered(double from, double to) => _mpv?.IsRangeCached(
+        PlaybackTimeline.ToPlayerTime(ToSessionPosition(from), _timelineOffsetSeconds),
+        PlaybackTimeline.ToPlayerTime(ToSessionPosition(to), _timelineOffsetSeconds)) == true;
 
     public void SeekRoomTarget(double target)
     {
@@ -921,8 +929,8 @@ public partial class PlayerService : IDisposable
             if (targetPart.HasValue && targetPart.Value.Version.FileId != activeFileId &&
                 !string.IsNullOrWhiteSpace(ContentId))
             {
-                _ = PlayAsync(
-                    ContentId,
+                _ = PlayWithOwnerAsync(
+                    ContentId, automaticContinuation: true,
                     fileId: targetPart.Value.Version.FileId,
                     startPositionOverride: mediaPosition,
                     libraryId: ActiveLibraryId, authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token);
@@ -1994,8 +2002,10 @@ public partial class PlayerService : IDisposable
 
     public void SetWatchTogetherOverlay(
         WatchTogetherRoomSnapshot? room,
-        string connectionState = "disconnected")
+        string connectionState = "disconnected",
+        bool partyUpgrades = false)
     {
+        _roomPartyUpgrades = room != null && partyUpgrades;
         if (_mpv == null)
             return;
         UpdateRoomInputBindings();
@@ -2017,7 +2027,10 @@ public partial class PlayerService : IDisposable
             playback_state = room.PlaybackState,
             guest_control_policy = room.GuestControlPolicy,
             is_host = room.SelfCanManageRoom,
-            can_control_transport = room.SelfCanControlTransport,
+            can_control_transport = connectionState == "connected" && room.UpNext == null && !room.PreparationPending && room.SelfCanControlTransport,
+            can_seek = connectionState == "connected" && room.CanSeek,
+            guests_can_seek = room.GuestsCanSeek,
+            party_upgrades = partyUpgrades,
             catching_up = room.SelfIgnoreWait || room.Members.Any(m => m.IsSelf && m.IsBuffering),
         };
         _mpv.SendScriptMessage("osc-set-watch-party", JsonSerializer.Serialize(payload));
@@ -2602,10 +2615,13 @@ public partial class PlayerService : IDisposable
         CancellationToken cancellationToken = default,
         bool? sourceVersionPinned = null,
         ApiRequestContext? expectedContext = null,
-        ApiIdentityContext? expectedIdentityContext = null)
+        ApiIdentityContext? expectedIdentityContext = null,
+        WatchPartyPreparation? watchPartyPreparation = null,
+        bool roomPlayback = false)
         => PlayWithOwnerAsync(contentId, fromStart, fileId, audioTrackIndex, subtitleSelection,
             startPositionOverride, prefetchedWatchDetail, subtitleTrackSignature, libraryId, shuffleId,
-            authority, cancellationToken, sourceVersionPinned, expectedContext, expectedIdentityContext);
+            authority, cancellationToken, sourceVersionPinned, expectedContext, expectedIdentityContext,
+            watchPartyPreparation: watchPartyPreparation, roomPlayback: roomPlayback);
 
     // Explicit primary actions need actionable feedback if their scoped intent
     // is retired; existing quick-play and ordinary restart policies stay intact.
@@ -2646,9 +2662,21 @@ public partial class PlayerService : IDisposable
         ApiRequestContext? expectedContext = null,
         ApiIdentityContext? expectedIdentityContext = null,
         ApiIdentityContext? ordinaryIdentity = null,
-        bool reportAbandonment = false)
+        bool reportAbandonment = false,
+        WatchPartyPreparation? watchPartyPreparation = null,
+        bool roomPlayback = false,
+        bool automaticContinuation = false)
     {
         var closeGeneration = Volatile.Read(ref _closeGeneration);
+        if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
+            (authority == null || ReferenceEquals(authority, _localAuthority)) &&
+            App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
+        {
+            var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
+            if (!await coordinator.ConfirmSoloPlaybackAsync(cancellationToken) ||
+                closeGeneration != Volatile.Read(ref _closeGeneration) || cancellationToken.IsCancellationRequested ||
+                !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt)) return;
+        }
         // Every start passes here: an announced automatic advance or continuation
         // keeps the still-watching count, and anything else is the viewer's choice.
         _stillWatching.ConsumeStart(contentId);
@@ -2741,7 +2769,7 @@ public partial class PlayerService : IDisposable
                 }
                 await PlayRequestAsync(contentId, fromStart, fileId, audioTrackIndex,
                     subtitleSelection, startPositionOverride, HasRemoteAuthority ? null : prefetchedWatchDetail,
-                    subtitleTrackSignature, libraryId, shuffleId, cancellationToken, sourceVersionPinned, expectedOwner);
+                    subtitleTrackSignature, libraryId, shuffleId, cancellationToken, sourceVersionPinned, expectedOwner, watchPartyPreparation);
             }
             finally { _authoritySwitchGate.Release(); }
         }
@@ -2804,7 +2832,7 @@ public partial class PlayerService : IDisposable
         int? audioTrackIndex, int? subtitleSelection, double? startPositionOverride,
         WatchDetailResponse? prefetchedWatchDetail, SubtitleTrackSignature? subtitleTrackSignature,
         int? libraryId, string? shuffleId, CancellationToken cancellationToken, bool? sourceVersionPinned,
-        ViewerPlayOwner? expectedOwner)
+        ViewerPlayOwner? expectedOwner, WatchPartyPreparation? watchPartyPreparation)
     {
         if (_closing)
         { ReportAbandonedPlayback(expectedOwner); return; }
@@ -2847,7 +2875,7 @@ public partial class PlayerService : IDisposable
                 libraryId,
                 shuffleId,
                 ownerToken,
-                sourceVersionPinned, expectedOwner);
+                sourceVersionPinned, expectedOwner, watchPartyPreparation);
         }
         catch (OperationCanceledException) when (ownerCts.IsCancellationRequested ||
             expectedOwner is { } owner && !IsCurrentViewerPlayOwner(_activeAuthority, owner))
@@ -2889,7 +2917,8 @@ public partial class PlayerService : IDisposable
         string? shuffleId,
         CancellationToken requestToken,
         bool? sourceVersionPinned,
-        ViewerPlayOwner? expectedOwner = null)
+        ViewerPlayOwner? expectedOwner = null,
+        WatchPartyPreparation? watchPartyPreparation = null)
     {
         var authority = _activeAuthority;
         var requestGeneration = Volatile.Read(ref _playRequestGeneration);
@@ -3010,7 +3039,7 @@ public partial class PlayerService : IDisposable
             // Switching straight to another item (next/previous episode, a new
             // title) retires this session without CloseCoreAsync; publish the
             // same invalidation so its prefetched detail/watch data is dropped.
-            if (!HasRemoteAuthority && !string.IsNullOrEmpty(retiringContentId) && finalPosition > 0)
+            if (!HasRemoteAuthority && !retiringManager.RoomPreparationPending && !string.IsNullOrEmpty(retiringContentId) && finalPosition > 0)
             {
                 // Only a replay of this same item waits for this stop; the
                 // next item's preparation proceeds immediately.
@@ -3192,6 +3221,8 @@ public partial class PlayerService : IDisposable
             EnsureCurrentOwner();
             var candidateVersion = SelectVersion(watchDetail, fileId, qualityPreferences.Quality)
                 ?? throw new InvalidOperationException("No playable version found.");
+            if (watchPartyPreparation != null && candidateVersion.FileId != fileId)
+                throw new InvalidOperationException("The room's selected file is unavailable.");
             Resolution = candidateVersion.Resolution;
             _requestedMediaFileId = candidateVersion.FileId;
             // paused_timeout_v1 only for a video watched here: official #5180 leaves it off Cast (a SiloCast receiver
@@ -3217,7 +3248,8 @@ public partial class PlayerService : IDisposable
                     disableProgressPersistence: IsAudiobook,
                     ct: requestToken,
                     preferences: qualityPreferences,
-                    expectedIdentityContext: progressIdentity);
+                    expectedIdentityContext: progressIdentity,
+                    watchPartyPreparation: watchPartyPreparation);
             }
             catch (Exception ex) when (
                 ((ex is ApiException api && api.StatusCode == 429 &&
@@ -3239,7 +3271,8 @@ public partial class PlayerService : IDisposable
                     disableProgressPersistence: IsAudiobook,
                     ct: requestToken,
                     preferences: qualityPreferences,
-                    expectedIdentityContext: progressIdentity);
+                    expectedIdentityContext: progressIdentity,
+                    watchPartyPreparation: watchPartyPreparation);
             }
             EnsureCurrentOwner();
             RecordLimitedPlaybackConnection();
@@ -3392,6 +3425,11 @@ public partial class PlayerService : IDisposable
             _playbackCts?.Dispose();
             _playbackCts = null;
             SetState(PlayerState.Idle);
+            if (watchPartyPreparation != null)
+            {
+                loadingWindow?.HideLoadingOverlay(loadingOwner);
+                throw;
+            }
             // A room member refused the room's file may be able to ask the room for another version.
             if (!TryBeginRoomSourceFallback(ex, roomPlayback, contentId, loadingOwner, errTitle, errDetail))
                 App.MainWindowInstance?.ShowPlaybackError(errTitle, errDetail);
@@ -4567,7 +4605,8 @@ public partial class PlayerService : IDisposable
         // get torn down before the new session can start).
         try
         {
-            await PlayAsync(nextId, libraryId: ActiveLibraryId, authority: authority, cancellationToken: ownerToken);
+            await PlayWithOwnerAsync(nextId, libraryId: ActiveLibraryId, authority: authority, cancellationToken: ownerToken,
+                automaticContinuation: trigger == PlaybackStartTrigger.Automatic);
             if (restoreFullscreen && !ownerToken.IsCancellationRequested && ReferenceEquals(authority, _activeAuthority))
                 RestoreFullscreenAfterPostRollContinue();
         }
@@ -5811,7 +5850,7 @@ public partial class PlayerService : IDisposable
         await ReportAudiobookProgressAsync(absoluteStart, force: true).ConfigureAwait(false);
         if (_closing || ownerToken.IsCancellationRequested || !ReferenceEquals(_activeAuthority, authority)) return;
         _stillWatching.ExpectAutomaticStart(contentId);
-        await PlayAsync(contentId, fileId: fileId, startPositionOverride: absoluteStart, libraryId: libraryId, authority: authority, cancellationToken: ownerToken).ConfigureAwait(false);
+        await PlayWithOwnerAsync(contentId, automaticContinuation: true, fileId: fileId, startPositionOverride: absoluteStart, libraryId: libraryId, authority: authority, cancellationToken: ownerToken).ConfigureAwait(false);
     }
 
     private static bool IsAtMediaEnd(double position, double duration)
@@ -8648,7 +8687,8 @@ public partial class PlayerService : IDisposable
                     var seekTrigger = args.Length > 3 && args[3] == "automatic"
                         ? PlaybackStartTrigger.Automatic
                         : PlaybackStartTrigger.Viewer;
-                    dispatch.TryEnqueue(() => RequestSeek(seekPosition, forceResume, seekTrigger));
+                    var intent = args.Length > 3 && args[3] is "skip_intro" or "skip_recap" ? args[3] : null;
+                    dispatch.TryEnqueue(() => RequestSeek(seekPosition, forceResume, seekTrigger, intent));
                 }
                 break;
             case "silo-seek-relative":
@@ -9301,6 +9341,7 @@ public partial class PlayerService : IDisposable
             ? ReportAudiobookProgressAsync(closedPosition, force: true)
             : Task.CompletedTask;
         var closingManager = _playbackManager;
+        var unpublishedRoomPreparation = closingManager?.RoomPreparationPending == true;
         var closingIdentity = ProgressIdentityFor(closingManager);
         var sessionStopTask = closingManager != null
             ? closingManager.StopSessionAsync(
@@ -9314,7 +9355,7 @@ public partial class PlayerService : IDisposable
         // ItemDetail view models reflect the new position without waiting
         // for a full refetch. "Completed" = watched past 90% of duration,
         // matching the webui `isCompleted` heuristic.
-        if (!HasRemoteAuthority && !string.IsNullOrEmpty(closedContentId) && closedPosition > 0)
+        if (!HasRemoteAuthority && !unpublishedRoomPreparation && !string.IsNullOrEmpty(closedContentId) && closedPosition > 0)
         {
             if (closingIdentity is not { } owner || _localAuthority.ApiClient.IsCurrentIdentityContext(owner))
                 _watchDetailFreshness.TrackFinalSave(closedContentId, closedFinalSave,

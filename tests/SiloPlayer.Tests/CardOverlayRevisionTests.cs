@@ -13,6 +13,270 @@ namespace SiloPlayer.Tests;
 public sealed class CardOverlayRevisionTests
 {
     [Theory]
+    [InlineData(33, 1, true, false)]
+    [InlineData(34, 1, false, false)]
+    [InlineData(34, 2, true, false)]
+    [InlineData(34, 1, true, true)]
+    [InlineData(35, 1, true, true)]
+    public void EpisodeCountsAreGatedByTheManifest(int revision, int api, bool batched, bool expected)
+    {
+        Assert.Equal(expected, new SettingsContractCapabilities
+        {
+            Revision = revision, ApiVersion = api, SupportsBatchedEffective = batched,
+        }.SupportsUnstartedEpisodeCounts);
+    }
+
+    [Fact]
+    public async Task FailedManifestRetriesWithoutProbingUnsupportedKeysOrLosingSameOwnerCounts()
+    {
+        const string key = "ui.card_unstarted_episode_counts";
+        using var wire = new OverlayWire(34, "{}") { FailCapabilities = true, EffectiveSettings = [new { key, value = true }] };
+        var service = await wire.LoadAsync();
+        Assert.True(service.CountsReadFailed);
+        Assert.False(service.SupportsUnstartedCounts);
+        Assert.DoesNotContain(key, wire.EffectiveQuery);
+
+        wire.FailCapabilities = false;
+        await service.RefreshUnstartedCountsAsync();
+        Assert.True(service.SupportsUnstartedCounts);
+        Assert.True(service.UnstartedCounts);
+        Assert.False(service.CountsReadFailed);
+
+        wire.FailCapabilities = true;
+        await service.RefreshPreferencesAsync();
+        Assert.True(service.CountsReadFailed);
+        Assert.True(service.UnstartedCounts);
+        Assert.DoesNotContain(key, wire.EffectiveQuery);
+
+        wire.FailCapabilities = false;
+        wire.Revision = 33;
+        await service.RefreshUnstartedCountsAsync();
+        Assert.False(service.CountsReadFailed);
+        Assert.False(service.SupportsUnstartedCounts);
+        Assert.Null(service.UnstartedCounts);
+        Assert.DoesNotContain(key, wire.EffectiveQuery);
+    }
+
+    [Fact]
+    public async Task SettingsEventsDuringManifestRecoveryGetOneTrailingCountRead()
+    {
+        const string key = "ui.card_unstarted_episode_counts";
+        using var wire = new OverlayWire(34, "{}") { FailCapabilities = true };
+        var service = await wire.LoadAsync();
+        wire.FailCapabilities = false;
+        wire.EffectiveSettings = [new { key, value = false }];
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        wire.BeforeEffectiveResponse = async ct =>
+        {
+            reads++;
+            entered.TrySetResult(true);
+            await release.Task.WaitAsync(ct);
+        };
+
+        var recovery = service.RefreshUnstartedCountsAsync();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        wire.EffectiveSettings = [new { key, value = true }];
+        var queued = service.RefreshUnstartedCountsAsync();
+        var latest = service.RefreshUnstartedCountsAsync();
+        release.TrySetResult(true);
+        await Task.WhenAll(recovery, queued, latest).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, reads);
+        Assert.Equal("?keys=" + key, wire.EffectiveQuery);
+        Assert.True(service.UnstartedCounts);
+        Assert.False(service.CountsReadFailed);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError, "plate")]
+    [InlineData(HttpStatusCode.NotFound, "band")]
+    public async Task CountRecoveryPreservesDisabledBadgesAndOnlyDropsAMissingOverride(HttpStatusCode error, string expected)
+    {
+        using var wire = new OverlayWire(34, """{"version":2,"preset":"plate","items":{}}""")
+        {
+            FailCapabilities = true, OverlayEnabled = false,
+            Defaults = """{"version":2,"preset":"band","items":{}}""",
+        };
+        var service = await wire.LoadAsync();
+        Assert.False(service.Enabled);
+        Assert.Equal("plate", service.Preset);
+
+        wire.FailCapabilities = false;
+        wire.FailConfig = true;
+        wire.DocumentError = error;
+        wire.EffectiveSettings = [new { key = "ui.card_unstarted_episode_counts", value = true }];
+        await service.RefreshUnstartedCountsAsync();
+
+        Assert.True(service.UnstartedCounts);
+        Assert.False(service.Enabled);
+        Assert.Null(service.GetPrefs());
+        Assert.Equal(expected, service.Preset);
+    }
+
+    [Fact]
+    public async Task CountRecoveryInheritsDefaultsWhenStoredProfileDocumentBecomesNull()
+    {
+        using var wire = new OverlayWire(34, """{"version":2,"preset":"plate","items":{}}""")
+        {
+            FailCapabilities = true,
+            Defaults = """{"version":2,"preset":"band","items":{}}""",
+        };
+        var service = await wire.LoadAsync();
+        Assert.Equal("plate", service.Preset);
+
+        wire.FailCapabilities = false;
+        wire.Document = "null";
+        wire.EffectiveSettings = [new { key = "ui.card_unstarted_episode_counts", value = true }];
+        await service.RefreshUnstartedCountsAsync();
+
+        Assert.True(service.UnstartedCounts);
+        Assert.Equal("band", service.Preset);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CountRecoveryUsesEffectiveProfileWhenStoredReadFails(bool hasCachedProfile)
+    {
+        using var wire = new OverlayWire(34, """{"version":2,"preset":"plate","items":{"resolution":{"enabled":true}}}""")
+        {
+            FailCapabilities = true, FailConfig = true,
+            DocumentError = hasCachedProfile ? null : HttpStatusCode.InternalServerError,
+        };
+        var service = await wire.LoadAsync();
+        Assert.Equal(hasCachedProfile ? "plate" : "classic", service.Preset);
+
+        wire.FailCapabilities = wire.FailConfig = false;
+        wire.Defaults = """{"version":2,"preset":"band","items":{"resolution":{"enabled":true}}}""";
+        wire.DocumentError = HttpStatusCode.InternalServerError;
+        wire.EffectiveSettings = [
+            new { key = "ui.card_overlays", scope = "profile", source = "profile",
+                value = new { version = 2, preset = "classic", items = new { resolution = new { enabled = false } } } },
+            new { key = "ui.card_unstarted_episode_counts", value = true },
+        ];
+        await service.RefreshUnstartedCountsAsync();
+
+        Assert.True(service.UnstartedCounts);
+        Assert.True(service.HasProfileOverride);
+        Assert.Equal("classic", service.Preset);
+        Assert.False(service.GetDocument().Items["resolution"].Enabled);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CountRecoveryUsesRecoveredDefaultsWhenProfileReadFailsAndBatchConfirmsInheritance(bool initiallyMissing)
+    {
+        using var wire = new OverlayWire(34, """{"version":2,"preset":"plate","items":{}}""")
+        {
+            FailCapabilities = true, FailConfig = true,
+            DocumentError = initiallyMissing ? HttpStatusCode.NotFound : null,
+        };
+        var service = await wire.LoadAsync();
+        Assert.Equal(initiallyMissing ? "classic" : "plate", service.Preset);
+
+        wire.FailCapabilities = wire.FailConfig = false;
+        wire.Defaults = """{"version":2,"preset":"band","items":{"resolution":{"enabled":false}}}""";
+        wire.DocumentError = HttpStatusCode.InternalServerError;
+        wire.EffectiveSettings = [
+            new { key = "ui.card_overlays", source = "default", value = (object?)null },
+            new { key = "ui.card_unstarted_episode_counts", value = true },
+        ];
+        await service.RefreshUnstartedCountsAsync();
+
+        Assert.True(service.UnstartedCounts);
+        Assert.False(service.HasProfileOverride);
+        Assert.Equal("band", service.Preset);
+        Assert.False(service.GetDocument().Items["resolution"].Enabled);
+    }
+
+    [Fact]
+    public async Task RejectedBadgeWriteStillNotifiesListenersOfRecoveredCounts()
+    {
+        using var wire = new OverlayWire(34, "{}") { FailCapabilities = true };
+        var service = await wire.LoadAsync();
+        var observed = new List<bool?>();
+        service.Changed += () => observed.Add(service.UnstartedCounts);
+        wire.FailCapabilities = false;
+        wire.EffectiveSettings = [new { key = "ui.card_unstarted_episode_counts", value = true }];
+        wire.RejectSave = true;
+        var draft = service.GetDocument() with { Preset = "plate" };
+        var error = await Assert.ThrowsAsync<ApiException>(() => service.SaveAsync(draft));
+
+        Assert.Equal(400, error.StatusCode);
+        Assert.True(Assert.Single(observed));
+        Assert.False(service.CountsReadFailed);
+        Assert.NotEqual(draft.Preset, service.Preset);
+        Assert.Null(wire.Saved);
+    }
+
+    [Fact]
+    public async Task OverlaySaveRecoversCountSupportAfterFailedDiscovery()
+    {
+        const string key = "ui.card_unstarted_episode_counts";
+        using var wire = new OverlayWire(34, "{}") { FailCapabilities = true, EffectiveSettings = [new { key, value = true }] };
+        var service = await wire.LoadAsync();
+        wire.FailCapabilities = false;
+        await service.SaveAsync(service.GetDocument());
+        Assert.True(service.SupportsUnstartedCounts);
+        Assert.True(service.UnstartedCounts);
+        Assert.False(service.CountsReadFailed);
+        Assert.Equal("?keys=" + key, wire.EffectiveQuery);
+    }
+
+    [Fact]
+    public async Task UnstartedCountsRequireExplicitZeroAndSurviveOnlySameProfileReadFailures()
+    {
+        const string key = "ui.card_unstarted_episode_counts";
+        var wire = new OverlayWire(33, "{}") { EffectiveSettings = [new { key, value = true }] };
+        var service = await wire.LoadAsync();
+        Assert.DoesNotContain(key, wire.EffectiveQuery);
+        Assert.False(service.SupportsUnstartedCounts);
+        Assert.Null(service.UnstartedCounts);
+        wire.Revision = 34;
+        wire.EffectiveSettings = [];
+        await service.RefreshPreferencesAsync();
+        Assert.True(service.SupportsUnstartedCounts && service.CountsReadFailed);
+        Assert.Contains(key, wire.EffectiveQuery);
+        Assert.Contains("ui.card_overlays_enabled", wire.EffectiveQuery);
+        Assert.Null(service.UnstartedCounts);
+        wire.EffectiveSettings = [new { key, value = true }];
+        await service.RefreshUnstartedCountsAsync();
+        Assert.Equal("?keys=" + key, wire.EffectiveQuery);
+        Assert.True(service.UnstartedCounts);
+        Assert.False(service.CountsReadFailed);
+        var item = new MediaItem { Type = "series", UserState = new() { UnplayedCount = 8 } };
+        Assert.False(service.ShowUnstartedCountsFor(item));
+        Assert.Null(CardWatchStatus.AccessibleName(item.UserState, true));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => MediaItemActionExecutor.ToggleWatchedAsync(item,
+            _ => throw new InvalidOperationException()));
+        Assert.Null(item.UserState.WatchedCount);
+        item.UserState.WatchedCount = 0;
+        Assert.Equal("8 episodes left", CardWatchStatus.AccessibleName(item.UserState, service.ShowUnstartedCountsFor(item)));
+        item.Type = "season";
+        Assert.True(service.ShowUnstartedCountsFor(item));
+        item.Type = "movie";
+        Assert.False(service.ShowUnstartedCountsFor(item));
+        item.UserState.Played = true;
+        Assert.Equal("Watched", CardWatchStatus.AccessibleName(item.UserState, true));
+        wire.EffectiveSettings = [new { key, value = "false" }];
+        await service.RefreshUnstartedCountsAsync();
+        Assert.True(service.CountsReadFailed);
+        Assert.True(service.UnstartedCounts);
+        wire.Client.SetProfile("another-profile");
+        Assert.Null(service.UnstartedCounts);
+        await service.RefreshPreferencesAsync();
+        Assert.True(service.CountsReadFailed);
+        Assert.Null(service.UnstartedCounts);
+        wire.EffectiveSettings = [new { key, value = false }];
+        await service.RefreshUnstartedCountsAsync();
+        Assert.False(service.UnstartedCounts);
+        Assert.False(service.CountsReadFailed);
+    }
+
+    [Theory]
     [InlineData("plate")]
     [InlineData("band")]
     [InlineData("future-preset")]
@@ -495,9 +759,15 @@ public sealed class CardOverlayRevisionTests
     {
         public string? Saved;
         public bool FailCapabilities;
+        public bool OverlayEnabled = true, FailConfig, RejectSave;
+        public string? Defaults;
+        public string Document = document;
+        public HttpStatusCode? DocumentError;
         public int Revision = revision;
         public Func<CancellationToken, Task>? BeforeCapabilities;
+        public Func<CancellationToken, Task>? BeforeEffectiveResponse;
         public object[] EffectiveSettings = [];
+        public string EffectiveQuery = "";
         public SiloApiClient Client { get; private set; } = null!;
         public async Task<CardOverlayService> LoadAsync()
         {
@@ -514,6 +784,7 @@ public sealed class CardOverlayRevisionTests
             var path = request.RequestUri!.AbsolutePath;
             if (request.Method == HttpMethod.Put)
             {
+                if (RejectSave) return new(HttpStatusCode.BadRequest) { Content = new StringContent("{}") };
                 using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Saved = payload.RootElement.GetProperty("value").GetRawText();
                 body = new { };
@@ -526,10 +797,22 @@ public sealed class CardOverlayRevisionTests
                     return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
                 body = new { api_version = 1, manifest_revision = capturedRevision, supports_batched_effective = true };
             }
-            else if (path.EndsWith("/overlay-config")) body = new { enabled = true };
+            else if (path.EndsWith("/overlay-config"))
+            {
+                if (FailConfig) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") };
+                body = new { enabled = OverlayEnabled, defaults = Defaults };
+            }
             else if (path.EndsWith("/values/ui.card_overlays"))
-                body = new { key = "ui.card_overlays", value = JsonSerializer.Deserialize<JsonElement>(document) };
-            else if (path.EndsWith("/values/effective")) body = new { items = EffectiveSettings };
+            {
+                if (DocumentError is { } error) return new(error) { Content = new StringContent("{}") };
+                body = new { key = "ui.card_overlays", value = JsonSerializer.Deserialize<JsonElement>(Document) };
+            }
+            else if (path.EndsWith("/values/effective"))
+            {
+                EffectiveQuery = request.RequestUri.Query;
+                body = new { items = EffectiveSettings };
+                if (BeforeEffectiveResponse is { } pause) await pause(ct);
+            }
             else throw new InvalidOperationException("Unexpected fixture route " + path);
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
         }

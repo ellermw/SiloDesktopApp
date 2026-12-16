@@ -503,8 +503,9 @@ public sealed partial class ProfileEditorDialog
         _presetHost.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
         if (supported)
         {
-            _avatarPicker = new FarmAvatarPicker(App.Services.GetRequiredService<SiloApiClient>().BaseUrl, _selectedAvatar);
+            _avatarPicker = new FarmAvatarPicker(App.Services.GetRequiredService<SiloApiClient>(), _selectedAvatar);
             _avatarPicker.Pressed += SelectAvatar;
+            _avatarPicker.CatalogChanged += UpdateAvatarPreview;
             _presetHost.Children.Add(_avatarPicker.Root);
         }
         UpdateAvatarPreview();
@@ -805,8 +806,8 @@ public sealed partial class ProfileEditorDialog
     {
         _avatarNamePreview.Text = string.IsNullOrWhiteSpace(_nameBox.Text) ? AppStrings.Get("web.profiles.editor.preview") : _nameBox.Text.Trim();
         var pending = _avatarFileBytes != null;
-        var chosen = FarmAvatars.Find(_selectedAvatar);
-        _avatarPicker?.Show(pending ? "" : _selectedAvatar, hint: !KeepsUpload && !pending);
+        var chosen = _avatarPicker?.Find(_selectedAvatar) ?? FarmAvatars.Find(_selectedAvatar);
+        _avatarPicker?.Show(_selectedAvatar, hint: !KeepsUpload && !pending, pendingUpload: pending);
         _removeAvatarButton.Visibility = pending || KeepsUpload ? Visibility.Visible : Visibility.Collapsed;
 
         ImageSource? picture = null;
@@ -821,10 +822,10 @@ public sealed partial class ProfileEditorDialog
             picture = RemoteImageConverter.Convert(chosen.Url(App.Services.GetRequiredService<SiloApiClient>().BaseUrl)!, typeof(ImageSource), 96d, "") as ImageSource;
             _avatarStatus.Text = chosen.Label;
         }
-        else if (KeepsUpload && !string.IsNullOrWhiteSpace(_profile?.AvatarUrl))
+        else if (!_avatarChanged && !string.IsNullOrWhiteSpace(_profile?.AvatarUrl))
         {
             picture = (ImageSource)RemoteImageConverter.Convert(_profile.AvatarUrl, typeof(ImageSource), null!, string.Empty);
-            _avatarStatus.Text = AppStrings.Get("web.profiles.editor.customUpload");
+            _avatarStatus.Text = AppStrings.Get(KeepsUpload ? "web.profiles.editor.customUpload" : "web.profiles.editor.avatarAlt");
         }
         else
         {

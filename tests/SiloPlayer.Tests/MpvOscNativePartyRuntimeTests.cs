@@ -16,6 +16,48 @@ public sealed partial class MpvOscRuntimeTests
         """;
 
     [Theory]
+    [InlineData(1920, 1080)]
+    [InlineData(640, 360)]
+    public void PartyCountdownRoutesEnabledControllerAndMouseActionsOnlyToTheCurrentTransition(int width, int height)
+    {
+        var result = CaptureStats(width, height, width, height, false, setup: """
+            local s=osc_test_state
+            s.osc_disabled=false; s.visible=true; s.current_alpha=1; s.target_alpha=1
+            s.watch_party={visible=true,is_host=true,party_upgrades=true}
+            s.intro_mode='always'
+            assert(s.ask_intro(), 'upgraded room must offer the intro as a manual prompt')
+            osc_test_layout()
+            local countdown=native_handlers['osc-set-party-countdown']
+            countdown('{"id":"first","heading":"Up next","title":"My show","status":"Starting in 5s","readiness":"1 of 2 ready","fraction":0.5,"play":"Play now","can_play":true,"cancel":"Cancel","change":"Change title"}')
+            assert(#s.party_countdown_actions==3, 'Host controls were not laid out')
+            for _,r in ipairs(s.party_countdown_actions) do
+                assert(r.x>=0 and r.y>=0 and r.x+r.w<=s.osd_width and r.y+r.h<=s.osd_height, 'Action outside cover')
+            end
+            native_handlers['osc-controller-nav']('right')
+            native_handlers['osc-controller-activate']()
+            countdown('{"id":"first","heading":"Up next","title":"My show","status":"Preparing","readiness":"1 of 2 ready","fraction":0.5,"play":"Play now","can_play":false,"cancel":"Cancel","change":"Change title"}')
+            assert(#s.party_countdown_actions==2, 'Play now remained reachable at zero')
+            native_handlers['osc-controller-activate']()
+            assert(#party_actions==1, 'Stale focus dispatched an action')
+            local r=s.party_countdown_actions[2]
+            native_handlers['osc-mouse-down'](tostring(r.x+r.w/2),tostring(r.y+r.h/2))
+            countdown('{"id":"second","heading":"Up next","title":"Another show","status":"Preparing","readiness":"1 of 2 ready","fraction":0.5,"back":"Go back"}')
+            assert(s.party_countdown_focus==nil and #s.party_countdown_actions==1, 'Guest inherited host actions')
+            native_handlers['osc-controller-nav']('right')
+            native_handlers['osc-controller-activate']()
+            countdown('null')
+            assert(not s.party_countdown and #s.party_countdown_actions==0, 'Dismissed cover can still accept input')
+            s.watch_party=nil
+            assert(not s.ask_intro() and s.intro_mode=='always', 'Leaving changed the solo preference')
+            local actions={}
+            for _,a in ipairs(party_actions) do table.insert(actions,a[3]) end
+            mp.set_property('user-data/party-result',table.concat(actions,','))
+            """, rawAss: true, resultProperty: "user-data/party-result", beforeScript: PartyProbe,
+            windowWidth: width, windowHeight: height);
+        Assert.Equal("countdown:play_now:first,countdown:change:first,countdown:back:second", result);
+    }
+
+    [Theory]
     [InlineData("buffering", "1:0")]
     [InlineData("failure", "0:0")]
     [InlineData("departed", "0:0")]

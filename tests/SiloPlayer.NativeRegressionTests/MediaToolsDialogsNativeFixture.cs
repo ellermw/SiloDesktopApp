@@ -80,6 +80,8 @@ internal static class MediaToolsDialogsNativeFixture
         {
             var status = (TextBlock)typeof(ItemScopedDialog).GetField("Status", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!;
             Check(status.Text.Length == 0 && status.Visibility == Visibility.Collapsed, "A ready marker dialog still reserves an empty status row");
+            Check(wire.MarkerHistoryPath == "/api/v2/admin/markers/files/9007199254740993/history" &&
+                Descendants<TextBlock>(dialog).Any(text => text.Text.Contains("9007199254740993")), "The displayed version and its history must preserve the exact file ID.");
             Check(Descendants<TextBlock>(dialog).Any(text => text.Text.Contains(", ") && text.Text.Contains("Oct") && !text.Text.Contains("2026")), "Marker history omits the current short-date/time presentation");
             var surface = Descendants<Border>(dialog).Single(border => border.Name == "BackgroundElement");
             var cancel = Descendants<Button>(dialog).Single(button => button.Name == "CloseButton");
@@ -89,6 +91,7 @@ internal static class MediaToolsDialogsNativeFixture
             Check(start.Text == "1:30", "Marker times are not initialized from start_seconds"); start.Text = "1:31";
             wire.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously); Invoke(Descendants<Button>(dialog).Single(button => button.Name == "PrimaryButton")); await Until(() => wire.Writes.Count == 1);
             Check(!start.IsEnabled && !Descendants<Button>(dialog).Single(button => button.Name == "CloseButton").IsEnabled, "Pending marker mutation leaves dismiss/edit controls enabled");
+            Check(wire.Writes.Single().Path == "/api/v2/markers/files/9007199254740993", "Title lookup must save the exact displayed file, including IDs beyond double precision.");
             var body = wire.Writes.Last().Body; Check(body.GetProperty("intro").GetProperty("start_seconds").GetDouble() == 91, "Edited marker did not use current contract"); Check(!body.TryGetProperty("credits", out _), "Unchanged absent marker is overwritten");
             wire.Gate.SetResult(); await Until(() => showing.Status != Windows.Foundation.AsyncStatus.Started); await showing; Check(dialog.HasSaved, "Saved marker response is not recorded");
             Check(wire.Notices.Count == 1 && wire.Notices[0].Kind == MediaSurfaceChangeKind.ItemMetadataRefreshed && wire.Notices[0].ContentId == "fixture", "Saved markers did not invalidate watch snapshots exactly once");
@@ -454,12 +457,16 @@ internal static class MediaToolsDialogsNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         public List<MediaSurfaceChanged> Notices = [];
+        public string? MarkerHistoryPath;
         public List<string> OrderReads = [];
         public List<Write> Writes = []; public TaskCompletionSource? Gate; public bool SeekOff, SeekSidecars; public int FileCount = 2, HistoryCount = 1, SeekFiles = 1, Candidates, Collections, PlayRows;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath; var isWrite = request.Method != HttpMethod.Get; JsonElement body = default;
             static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(value)) };
+            if (!isWrite && path is "/api/v2/markers/items/fixture" or "/api/v2/markers/files/9007199254740993")
+                return Json(new { file_id = "9007199254740993", intro = new { start_seconds = 90.4, end_seconds = 110.5 } });
+            if (path.EndsWith("/history") && path.Contains("/admin/markers/")) MarkerHistoryPath = path;
             if (path.EndsWith("/history") && HistoryCount > 1)
                 return Json(new { history = Enumerable.Range(0, HistoryCount).Select(index => new { created_at = "2026-10-09T16:04:00Z", username = "Fixture", segment = index % 2 == 0 ? "intro" : "credits", action = "set", before = (object?)null, after = new { start_seconds = 90 + index, end_seconds = 110 + index } }) });
             if (path.EndsWith("/trickplay") && SeekSidecars)

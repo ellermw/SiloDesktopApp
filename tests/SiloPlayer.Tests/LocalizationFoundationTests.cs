@@ -18,8 +18,8 @@ public sealed class LocalizationCatalogTests
     public void ManifestPinsTheAuthoritativeReleaseAndShipsOnlyImportedLanguages()
     {
         var manifest = MessageCatalog.Manifest;
-        Assert.Equal("2026.12.12-e3b599f", manifest.Release);
-        Assert.Equal("7fc2ead30310e6da9d7721e558b0ffe37088cf0c", manifest.SourceCommit);
+        Assert.Equal("2026.12.14-9db429a", manifest.Release);
+        Assert.Equal("067d7a251cfca68019c2a482062e2e14d3495d2f", manifest.SourceCommit);
         Assert.Equal(Shipped, MessageCatalog.ShippedLanguages.Select(language => language.Tag));
         Assert.Equal(["ar", "he"], MessageCatalog.ShippedLanguages.Where(language => language.IsRightToLeft).Select(language => language.Tag));
         Assert.Equal("العربية", MessageCatalog.ShippedLanguages.Single(language => language.Tag == "ar").Endonym);
@@ -27,7 +27,7 @@ public sealed class LocalizationCatalogTests
         {
             var catalog = MessageCatalog.Load(entry.Tag);
             Assert.Equal(entry.Messages, catalog.Count);
-            Assert.True(catalog.Count > 6000);
+            Assert.Equal(7723, catalog.Count);
             Assert.DoesNotContain(Keys(entry.Tag), key => key.StartsWith("web.admin.", StringComparison.Ordinal));
         }
     }
@@ -49,9 +49,9 @@ public sealed class LocalizationCatalogTests
     {
         var directory = Path.Combine(TestRepository.Root, "src", "SiloPlayer.Core", "Localization", "Generated");
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "catalog-manifest.json")));
-        Assert.Equal("8cb961beb264b7a68fe4950f1759575ac36999caa4d28881414a10fadd02be4b",
+        Assert.Equal("e38993bb8ac8cd504dc1d4abdd70fd8e88bbd3ef4c7eedf800cd469b3910491e",
             manifest.RootElement.GetProperty("catalog_release_tarball_sha256").GetString());
-        Assert.Equal("914016134da6b076e7762a8e4c2d40da66df61bd773098ed67bc517cf2ec38df",
+        Assert.Equal("e3f4ec8aa0c60684d2720d0abfe564268a3a5f8e00ed0efd719dceb1324159af",
             manifest.RootElement.GetProperty("source_keys_sha256").GetString());
         var listed = new HashSet<string>(StringComparer.Ordinal) { "catalog-manifest.json" };
         Assert.Equal("web.admin.", manifest.RootElement.GetProperty("excluded_key_prefixes")[0].GetString());
