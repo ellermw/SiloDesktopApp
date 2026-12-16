@@ -1395,6 +1395,73 @@ public sealed partial class MpvOscRuntimeTests
     }
 
     [Fact]
+    public void PlaybackInfoRendersOriginalTrackInsteadOfDefaultDubOrDeliveredCodec()
+    {
+        var info = new Dictionary<string, object?>();
+        Core.Services.AudioTrackDisplayText.AddPlaybackSourceInfo(info, new()
+        {
+            CodecAudio = "aac", AudioChannels = 2, AudioTracks =
+            [
+                new() { Default = true, Title = "Dub", Codec = "aac", Channels = 2, Bitrate = 128, SampleRate = 44100 },
+                new() { Codec = "truehd", Channels = 8, Bitrate = 960, SampleRate = 48000 },
+            ],
+        }, new() { ProtocolVersion = 3, ProtocolPlan = new() { SelectedTracks = new() { Audio = new() { Index = 1 } } } });
+        var setup = $$"""
+            mp.commandv('script-message', 'osc-set-media-info', '{{System.Text.Json.JsonSerializer.Serialize(info)}}')
+            mp.commandv('script-message', 'osc-set-stream-info', 'Transcode', 'HLS', 'https', 'H264', 'AAC', '6000')
+            """;
+        var text = CaptureStats(1920, 1080, 1920, 1080, false, setup);
+        var sections = text.Split("CURRENT SOURCE FILE");
+        Assert.Contains("Audio codecAAC", sections[0]);
+        Assert.Contains("Audio codecTrueHD", sections[1]);
+        Assert.Contains("Audio bitrate960 kbps", sections[1]);
+        Assert.Contains("Audio channels8", sections[1]);
+        Assert.Contains("Audio sample rate48,000 Hz", sections[1]);
+        Assert.DoesNotContain("Dub", sections[1]);
+    }
+
+    [Fact]
+    public async Task DirectAudioSwitchAfterSessionRetirementReplacesRenderedSourceRows()
+    {
+        using var scope = new PlaybackTrackIntentTests.Fixture();
+        var version = scope.Manager.WatchDetail!.Versions.Single(v => v.FileId == 42);
+        version.AudioTracks =
+        [
+            new() { Default = true, Title = "Dub", Codec = "aac", Channels = 2, Bitrate = 128, SampleRate = 44100 },
+            new() { Codec = "truehd", Channels = 8, Bitrate = 960, SampleRate = 48000 },
+        ];
+        await scope.Manager.StartSessionAsync(42);
+        var aid = 0;
+        Core.Services.DirectAudioSource Select(int index, Core.Models.Playback.FileVersion file) =>
+            Assert.IsType<Core.Services.DirectAudioSource>(Core.Services.NativeAudioSelection.Apply(
+                Core.Models.Playback.PlaybackTransportKind.DirectProgressive, index, [4, 9], id => aid = id, () => aid, file));
+        static string MediaInfo(Core.Services.DirectAudioSource source)
+        {
+            var info = new Dictionary<string, object?>();
+            Core.Services.AudioTrackDisplayText.AddPlaybackSourceInfo(info, source);
+            return System.Text.Json.JsonSerializer.Serialize(info);
+        }
+
+        var loaded = Select(scope.Manager.AudioSelectionForLoad, version);
+        Assert.Equal(4, aid);
+        await scope.Manager.StopSessionAsync();
+        Assert.Null(scope.Manager.CurrentSession);
+        var switched = Select(1, loaded.Version);
+        Assert.Equal(9, aid);
+        var setup = $$"""
+            mp.commandv('script-message', 'osc-set-media-info', '{{MediaInfo(loaded)}}')
+            mp.commandv('script-message', 'osc-set-media-info', '{{MediaInfo(switched)}}')
+            mp.commandv('script-message', 'osc-set-active-audio', '{{switched.Index}}')
+            """;
+        var source = CaptureStats(1920, 1080, 1920, 1080, false, setup).Split("CURRENT SOURCE FILE")[1];
+        Assert.Contains("Audio codecTrueHD", source);
+        Assert.Contains("Audio bitrate960 kbps", source);
+        Assert.Contains("Audio channels8", source);
+        Assert.Contains("Audio sample rate48,000 Hz", source);
+        Assert.DoesNotContain("Dub", source);
+    }
+
+    [Fact]
     public void MediaAndServerTrackTextCannotInjectAssOverrideTags()
     {
         // Track titles come from media-file metadata and tier labels from the

@@ -21,6 +21,40 @@ public static partial class AudioTrackDisplayText
     [GeneratedRegex(@"\A[0-9]{1,3}(?:-bit)?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex FormatNumber();
 
+    [GeneratedRegex(@"\batmos\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AtmosWord();
+
+    /// <summary>The source rows in Playback Info describe the selected track on the effective file.</summary>
+    public static void AddPlaybackSourceInfo(IDictionary<string, object?> info, FileVersion version, PlaybackStartResponse session)
+    {
+        // Before native activation, original_http uses the manager's adapted ordinal (zero
+        // for omitted audio). A packaged plan without an identity has no known source index.
+        int? index = session.ProtocolPlan is { } plan && plan.Delivery != "original_http"
+            ? plan.SelectedTracks.Audio?.Index : session.AudioTrackIndex;
+        AddSourceFields(info, version, index);
+    }
+
+    public static void AddPlaybackSourceInfo(IDictionary<string, object?> info, DirectAudioSource direct)
+        => AddSourceFields(info, direct.Version, direct.Index);
+
+    private static void AddSourceFields(IDictionary<string, object?> info, FileVersion version, int? index)
+    {
+        var tracks = version.AudioTracks;
+        var track = (index is >= 0 ? tracks?.ElementAtOrDefault(index.Value) : null)
+            ?? tracks?.FirstOrDefault(candidate => candidate.Default) ?? tracks?.FirstOrDefault();
+        var codec = string.IsNullOrWhiteSpace(track?.Codec) ? version.CodecAudio : track.Codec;
+        var title = (string.IsNullOrWhiteSpace(track?.Title) ? track?.EmbeddedTitle : track.Title)?.Trim();
+        if (track != null && !AtmosWord().IsMatch(title ?? "") &&
+            VersionRanking.AudioTrackLabel(track) is { } label && label.EndsWith("Atmos", StringComparison.Ordinal))
+            title = label;
+
+        info["codec_audio"] = codec ?? "";
+        info["audio_title"] = string.IsNullOrWhiteSpace(title) ? MediaCodecLabels.Format(codec) ?? "" : title;
+        info["audio_channels"] = track?.Channels ?? version.AudioChannels ?? 0;
+        info["audio_bitrate"] = track?.Bitrate ?? 0;
+        info["audio_sample_rate"] = track?.SampleRate ?? 0;
+    }
+
     public static string? MenuStreamTitle(AudioTrackInfo track)
     {
         var title = (string.IsNullOrWhiteSpace(track.Title) ? track.EmbeddedTitle : track.Title)?.Trim();

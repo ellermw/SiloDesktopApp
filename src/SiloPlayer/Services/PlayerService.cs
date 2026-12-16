@@ -728,9 +728,18 @@ public partial class PlayerService : IDisposable
     private sealed record NativeOutputOwner(Func<bool> SessionCurrent, long FileGeneration, string Url)
     {
         internal volatile PlaybackStartResponse? Session;
+        internal volatile DirectAudioSource? DirectAudio;
         internal volatile bool FileLoaded;
     }
     private NativeOutputOwner? _nativeOutputOwner;
+    // The loaded file can outlive its server session, but never a replacement load.
+    private DirectAudioSource? LoadedDirectAudio =>
+        _activeTransportPlan?.TransportKind == PlaybackTransportKind.DirectProgressive &&
+        _nativeOutputOwner is { DirectAudio: { } audio } owner &&
+        owner.FileGeneration == Volatile.Read(ref _playbackFileGeneration) &&
+        (_playbackManager?.CurrentSession is not { } session || session.MediaFileId == audio.Version.FileId)
+            ? audio : null;
+    private int ActiveAudioIndex => LoadedDirectAudio?.Index ?? _playbackManager?.CurrentSession?.AudioTrackIndex ?? -1;
     private bool OwnsNativeOutput(NativeOutputOwner owner) => ReferenceEquals(owner, _nativeOutputOwner) &&
         owner.FileGeneration == Volatile.Read(ref _playbackFileGeneration) && owner.SessionCurrent();
     // A continuing reload is busy from its server round trip, before any load
@@ -5981,18 +5990,20 @@ public partial class PlayerService : IDisposable
             var loadBusyRevision = Volatile.Read(ref _mpvLoadBusyRevision);
             var wasPrematureEofRecovery = _prematureEofRecoveryActive;
             var restorePaused = IsWatchTogetherPlayback ? _roomPlaybackPaused : _restorePausedAfterLoad == true;
-            // v3 original_http is byte-for-byte source media: the server's
-            // selected audio ordinal must be applied locally, before unpausing
-            // or publishing the selected language to the OSC.
+            // Apply the latest direct choice before unpausing or publishing it.
+            // Packaged streams already carry the server's choice.
             try
             {
                 if (_mpv is { } mpv && _playbackManager?.CurrentSession is { } session &&
                     _activeTransportPlan is { } plan)
                 {
                     var audioIds = mpv.GetAudioTrackIds();
-                    NativeAudioSelection.Apply(plan.TransportKind, _playbackManager?.AudioSelectionForLoad ?? session.AudioTrackIndex,
-                        audioIds, mpv.SetAudioTrack, () => (int)mpv.GetPropertyDouble("aid"));
-                    LogToFile("state_trace.txt", $"Audio selection verified: sourceIndex={session.AudioTrackIndex} " +
+                    var sourceIndex = plan.TransportKind == PlaybackTransportKind.DirectProgressive
+                        ? _playbackManager.AudioSelectionForLoad : session.AudioTrackIndex;
+                    var direct = NativeAudioSelection.Apply(plan.TransportKind, sourceIndex,
+                        audioIds, mpv.SetAudioTrack, () => (int)mpv.GetPropertyDouble("aid"), ActiveVersion);
+                    if (output != null) output.DirectAudio = direct;
+                    LogToFile("state_trace.txt", $"Audio selection verified: sourceIndex={sourceIndex} " +
                         $"mpvAid={mpv.GetPropertyDouble("aid")} transport={plan.TransportKind} audioTracks={audioIds.Count}");
                 }
             }
@@ -6512,12 +6523,29 @@ public partial class PlayerService : IDisposable
 
         if (_activeTransportPlan?.TransportKind == PlaybackTransportKind.DirectProgressive)
         {
-            // The session has ended, but a native direct stream already contains
-            // every audio track, so the switch needs no server.
-            _mpv.SetAudioTrack(trackIndex + 1);
-            await PersistAudioPreferenceAsync(audioPreference);
-            if (!CurrentSwitch()) return;
+            // The server session ended, but mpv still owns the original file.
+            var output = _nativeOutputOwner;
+            if (output == null || LoadedDirectAudio is not { } previous) return;
+            try
+            {
+                var selected = NativeAudioSelection.Apply(PlaybackTransportKind.DirectProgressive, trackIndex,
+                    selectionMpv.GetAudioTrackIds(), selectionMpv.SetAudioTrack,
+                    () => (int)selectionMpv.GetPropertyDouble("aid"), previous.Version);
+                if (!CurrentSwitch() || !ReferenceEquals(output, _nativeOutputOwner)) return;
+                if (selected == null) return;
+                output.DirectAudio = selected;
+            }
+            catch (InvalidOperationException ex)
+            {
+                if (!CurrentSwitch()) return;
+                LogToFile("player_audio_switch_error.txt", ex.ToString());
+                SendAudioTrackListToOsc();
+                ShowNotice("Audio unavailable", "Please try selecting the track again.", "error");
+                return;
+            }
+            SendMediaInfoToOsc();
             SendAudioTrackListToOsc();
+            await PersistAudioPreferenceAsync(audioPreference);
             return;
         }
 
@@ -7956,14 +7984,13 @@ public partial class PlayerService : IDisposable
 
     private void SendMediaInfoToOsc()
     {
-        if (_mpv == null || _playbackManager?.WatchDetail == null || _playbackManager.CurrentSession == null) return;
+        if (_mpv == null || _playbackManager == null) return;
 
-        var wd = _playbackManager.WatchDetail;
         var session = _playbackManager.CurrentSession;
-        var version = wd.Versions?.FirstOrDefault(v => v.FileId == session.MediaFileId);
+        var direct = LoadedDirectAudio;
+        var version = direct?.Version ?? _playbackManager.WatchDetail?.Versions?.FirstOrDefault(v => v.FileId == session?.MediaFileId);
         if (version == null) return;
 
-        var audioTrack = version.AudioTracks?.ElementAtOrDefault(session.AudioTrackIndex);
         var videoTrack = version.VideoTracks?.FirstOrDefault();
 
         var info = new Dictionary<string, object?>
@@ -7972,25 +7999,23 @@ public partial class PlayerService : IDisposable
             ["file_size"] = version.FileSize,
             ["bitrate"] = version.Bitrate,
             ["codec_video"] = version.CodecVideo ?? "",
-            ["codec_audio"] = version.CodecAudio ?? "",
             ["hdr"] = version.Hdr,
             ["resolution"] = version.Resolution ?? "",
-            ["audio_channels"] = audioTrack?.Channels ?? version.AudioChannels ?? 0,
-            ["audio_title"] = audioTrack?.Title ?? audioTrack?.EmbeddedTitle ?? "",
             ["video_profile"] = videoTrack?.Profile ?? "",
             ["video_bitrate"] = videoTrack?.Bitrate ?? 0,
             ["video_range"] = FormatVideoRangeForHud(version, videoTrack),
             ["color_range"] = videoTrack?.ColorRange ?? "",
-            ["audio_bitrate"] = audioTrack?.Bitrate ?? 0,
-            ["audio_sample_rate"] = audioTrack?.SampleRate ?? 0,
             ["requested_source"] = BuildRequestedSourceLabel(version),
             ["buffering_limit"] = BufferingQualityPlaybackInfo,
         };
 
+        if (direct != null) AudioTrackDisplayText.AddPlaybackSourceInfo(info, direct);
+        else if (session != null) AudioTrackDisplayText.AddPlaybackSourceInfo(info, version, session);
         var json = System.Text.Json.JsonSerializer.Serialize(info);
         _mpv.SendScriptMessage("osc-set-media-info", json);
 
-        // Send stream info
+        // A local switch after retirement changes the source rows, not the last stream grant.
+        if (session == null) return;
         var pi = session.PlaybackInfo;
         // Display text only; the raw method travels separately for OSC logic.
         var playMethodDisplay = session.PlayMethod switch
@@ -8154,13 +8179,12 @@ public partial class PlayerService : IDisposable
         PublishNativeMenuScopes();
         if (_mpv == null)
             return;
-        // ActiveVersion depends on CurrentSession. A sessionless direct
-        // stream still uses the last published source inventory locally.
-        if (_playbackManager is { CurrentSession: null } &&
+        var version = LoadedDirectAudio?.Version ?? ActiveVersion;
+        if (version == null && _playbackManager is { CurrentSession: null } &&
             _activeTransportPlan?.TransportKind == PlaybackTransportKind.DirectProgressive)
             return;
 
-        var tracks = ActiveVersion?.AudioTracks ?? [];
+        var tracks = version?.AudioTracks ?? [];
         var payload = tracks.Select((track, index) => new
         {
             index,
@@ -8180,8 +8204,7 @@ public partial class PlayerService : IDisposable
         _mpv.SendScriptMessage("osc-set-audio-tracks", JsonSerializer.Serialize(payload));
         _mpv.SendScriptMessage(
             "osc-set-active-audio",
-            (_playbackManager?.CurrentSession?.AudioTrackIndex ?? -1)
-                .ToString(System.Globalization.CultureInfo.InvariantCulture));
+            ActiveAudioIndex.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     private void SendChapterListToOsc()
