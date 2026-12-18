@@ -1779,7 +1779,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
         }
         private static HttpResponseMessage Json(object value, PreparationGate? decision = null)
         {
-            HttpResponseMessage response = decision == null ? new(HttpStatusCode.OK) : new HeldDecisionResponse(decision);
+            HttpResponseMessage response = decision == null ? new HttpResponseMessage(HttpStatusCode.OK) : new HeldDecisionResponse(decision);
             response.Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json");
             return response;
         }
