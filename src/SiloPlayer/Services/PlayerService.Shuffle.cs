@@ -55,7 +55,7 @@ public partial class PlayerService
             await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId,
                 shuffleId: shuffle.Id, authority: owner, cancellationToken: ct, preparedShuffle: (reservation, start));
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException error) when (error.InnerException is not TimeoutException) { }
         catch (ApiException error) when (error.StatusCode == 409) { if (Current()) ReportShuffleFailure(HudText("shuffle.nothingToPlay", "Nothing here can be played.")); }
         catch { if (Current()) ReportShuffleFailure(HudText("web.shuffle.startFailed", "Couldn't start shuffle.")); }
     }

@@ -689,7 +689,7 @@ internal static class PlaybackQualityMenuNativeFixture
                 await wire.ReplanStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 wire.HoldSuccessorReplan = true;
                 var successor = (Task)Call(service, "RestartTransportForSeekAsync", 2d, false,
-                    (long)Get(service, "_seekRestartGeneration")!, cancellation)!;
+                    (long)Get(service, "_seekRestartGeneration")!, cancellation, null, false)!;
                 await Until(() => ((SemaphoreSlim)Get(service, "_transportRestartGate")!).CurrentCount == 0,
                     "The real successor seek did not enter its transport gate.");
                 wire.ReleaseReplan.TrySetResult();
