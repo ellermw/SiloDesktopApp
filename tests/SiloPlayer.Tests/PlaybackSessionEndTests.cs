@@ -318,7 +318,14 @@ public sealed class PlaybackSessionEndTests
         leave = leave[..leave.IndexOf("\n    }\n", StringComparison.Ordinal)];
         Assert.Contains("!string.Equals(manager.SessionId, sessionId, StringComparison.Ordinal)", leave);
         Assert.Contains("PlaybackSessionEndRules.Notice(reason)", leave);
-        Assert.Contains("_ = CloseAsync();", leave);
+        Assert.Contains("_ = CloseEndedPlaybackAsync(sessionId);", leave);
+        Assert.Contains("_mpv?.Pause();", leave);
+        var close = player[player.IndexOf("private async Task CloseEndedPlaybackAsync(string sessionId)", StringComparison.Ordinal)..];
+        close = close[..close.IndexOf("\n    }\n", StringComparison.Ordinal)];
+        Assert.Contains("while (PendingReplacement() is { } replacement)", close);
+        var wait = close.IndexOf("await replacement;", StringComparison.Ordinal);
+        var recheck = close.IndexOf("if (_closing || _playbackManager?.SessionId != sessionId) return;", StringComparison.Ordinal);
+        Assert.True(wait >= 0 && recheck > wait && close.IndexOf("await CloseAsync();", StringComparison.Ordinal) > recheck);
         Assert.DoesNotContain("PlayerState.Minimized", leave);
         Assert.Contains("await manager.ConfirmSessionAsync(ct).ConfigureAwait(false);", player);
         var socket = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services", "PlaybackWebSocket.cs"));

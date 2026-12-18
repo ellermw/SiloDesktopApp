@@ -9,6 +9,7 @@ public partial class PlayerService
     private readonly object _playbackBusyLock = new();
     private long _playbackBusyRevision;
     private long? _subtitlePreemptionRevision;
+    private (long Claim, long Release) _releasedSubtitlePreemption;
     private long _mpvLoadBusyRevision;
     private long _mpvLoadParentBusyRevision;
     private volatile bool _isLoading;
@@ -163,6 +164,10 @@ public partial class PlayerService
             // operation's flags behind. A successor's flags are never ours.
             if (owner.Revision != _playbackBusyRevision || !BusyPlaybackMatches(owner)) return null;
             ++_playbackBusyRevision;
+            // Only this exact claim-to-release transition can carry an unloaded
+            // subtitle grant across a switch that never took the native file.
+            if (owner.Revision == _subtitlePreemptionRevision)
+                _releasedSubtitlePreemption = (owner.Revision, _playbackBusyRevision);
             SetSwitchingContent(false);
             IsLoading = false;
             var releasedRevision = _playbackBusyRevision;
