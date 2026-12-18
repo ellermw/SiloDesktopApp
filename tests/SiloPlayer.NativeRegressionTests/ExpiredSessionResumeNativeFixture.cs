@@ -130,6 +130,7 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true, decline: true, sleep: true);
             await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true, decline: true, sleepDuring: "start");
             await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true, decline: true, sleepDuring: "native");
+            await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true, decline: true, sleepDuring: "native", resumeThenPause: true);
             await fixture.PreparedRetirementAsync();
             await fixture.SoloAdmissionAsync();
             await fixture.PreparationEndAsync(progress: false, attach: true);
@@ -842,7 +843,7 @@ internal static class ExpiredSessionResumeNativeFixture
         }
 
         internal async Task DelayedAudiobookContinuationAsync(bool viewerFirst = false, bool decline = false,
-            bool overlap = false, bool sleep = false, bool acceptedBetween = false, string? sleepDuring = null)
+            bool overlap = false, bool sleep = false, bool acceptedBetween = false, string? sleepDuring = null, bool resumeThenPause = false)
         {
             var book = await BeginBookAsync();
             var starts = wire.Starts;
@@ -920,6 +921,16 @@ internal static class ExpiredSessionResumeNativeFixture
                                 5, "The second part did not submit its native load.");
                             service.SetAudiobookSleepTimer(TimeSpan.FromMilliseconds(100), null);
                             await Until(() => service.AudiobookSleepDeadline == null, 5, "Sleep did not expire during " + sleepDuring);
+                            if (resumeThenPause)
+                            {
+                                // Both listening surfaces use this toggle. Keep FILE_LOADED blocked for both taps.
+                                var mpv = service.Mpv!;
+                                await Until(() => mpv.IsPaused, 3, "Sleep did not pause the loading part.");
+                                service.ToggleAudiobookPlayback();
+                                await Until(() => !mpv.IsPaused, 3, "The listener could not resume the loading part.");
+                                service.ToggleAudiobookPlayback();
+                                await Until(() => mpv.IsPaused, 3, "The listener could not pause the loading part again.");
+                            }
                         }
                         finally { unblock.TrySetResult(); }
                         await Until(() => service.Manager?.SessionId == id && !service.IsLoading && service.ActiveMediaFileId == 42,

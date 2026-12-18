@@ -3,6 +3,31 @@ namespace SiloPlayer.Tests;
 public sealed class PlayerServiceSourceTests
 {
     [Fact]
+    public void SwitchesReadTheLatestSubtitleGrantPauseAfterClaimingBusy()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.cs"));
+        foreach (var name in new[] { "SwitchVersionCoreAsync", "SwitchAudioTrackCoreAsync", "SwitchQualityTierCoreAsync" })
+        {
+            var start = source.IndexOf("private async Task " + name + "(", StringComparison.Ordinal);
+            var claim = source.IndexOf("var busyOwner = BeginPlaybackBusy(", start, StringComparison.Ordinal);
+            var load = source.IndexOf("BeginOwnedMpvLoad(", claim, StringComparison.Ordinal);
+            Assert.Contains("lock (_playbackBusyLock) return inheritedGrant?.PauseIntent ?? wasPaused;", source[start..claim]);
+            Assert.StartsWith("BeginOwnedMpvLoad(prepared, restorePaused: PauseIntent(),", source[load..]);
+        }
+        Assert.Contains("RunStreamRecoveryAsync(currentPos, \"quality-switch-failed\", manager, PauseIntent(),", source);
+    }
+
+    [Fact]
+    public void PauseChangesReachGrantRepairEvenAfterTheQueuedSwitchFinishes()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.cs"));
+        var start = source.IndexOf("public void SetPaused(bool paused)", StringComparison.Ordinal);
+        var end = source.IndexOf("lock (_liveSubtitleLock)", start, StringComparison.Ordinal);
+        Assert.Contains("grant.PauseIntent = paused;", source[start..end]);
+        Assert.DoesNotContain("grant.Finished", source[start..end]);
+    }
+
+    [Fact]
     public void NextUpChecksTheTimeWindowBeforeLookingUpTheFilePart()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer",

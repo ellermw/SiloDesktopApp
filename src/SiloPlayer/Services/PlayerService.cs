@@ -847,15 +847,15 @@ public partial class PlayerService : IDisposable
         var manager = _playbackManager;
         var sessionId = manager?.SessionId;
         if (!paused && manager?.CurrentSessionEnded == true) return;
-        if (!paused)
-            lock (_playbackBusyLock) _audiobookSleepResumeRevision = _audiobookSleepRevision;
+        lock (_playbackBusyLock) _audiobookSleepResumeRevision = paused ? -1 : _audiobookSleepRevision;
         // During a continuing reload the OSC shows this choice, not the load freeze.
         _mpv?.SendScriptMessage("osc-set-transport-reload-pause", paused ? "true" : "false");
         // A subtitle replan's temporary native pause is not viewer intent.
         lock (_playbackBusyLock)
         {
             if (_subtitleReplanPauseIntent.HasValue) _subtitleReplanPauseIntent = paused;
-            if (_subtitlePreemption is { PauseIntent: not null } grant && !grant.Finished.Task.IsCompleted)
+            // A finished switch's grant can still be awaiting repair after a pending replacement.
+            if (_subtitlePreemption is { PauseIntent: not null } grant)
                 grant.PauseIntent = paused;
         }
         lock (_liveSubtitleLock)
@@ -2396,7 +2396,7 @@ public partial class PlayerService : IDisposable
         if (_mpv == null || _playbackManager?.CurrentSessionEnded == true) return;
         if (!_mpv.IsPaused)
         {
-            _mpv.Pause();
+            SetPaused(true);
             return;
         }
 
@@ -6502,6 +6502,7 @@ public partial class PlayerService : IDisposable
                 IsWatchTogetherPlayback || (acceptSelection != null && !Versions.Contains(version))) return;
             var inheritedGrant = acceptSelection != null ? PendingSubtitleGrant(null) : null;
             var wasPaused = inheritedGrant?.PauseIntent ?? CaptureUserPausedState();
+            bool PauseIntent() { lock (_playbackBusyLock) return inheritedGrant?.PauseIntent ?? wasPaused; }
             var currentPos = CurrentMediaPosition;
             var previousSession = manager.CurrentSession;
             var replacementAccepted = false;
@@ -6557,7 +6558,7 @@ public partial class PlayerService : IDisposable
                 PlayMethod = session.PlayMethod;
                 Resolution = version.Resolution;
                 ApplyPreparedTransport(prepared);
-                BeginOwnedMpvLoad(prepared, restorePaused: wasPaused,
+                BeginOwnedMpvLoad(prepared, restorePaused: PauseIntent(),
                     acceptLoad: generation =>
                     {
                         fileGeneration = generation;
@@ -6674,6 +6675,7 @@ public partial class PlayerService : IDisposable
             !CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
         var inheritedGrant = PendingSubtitleGrant(preemption);
         var wasPaused = inheritedGrant?.PauseIntent ?? CaptureUserPausedState();
+        bool PauseIntent() { lock (_playbackBusyLock) return inheritedGrant?.PauseIntent ?? wasPaused; }
         var currentPos = CurrentMediaPosition;
         if (manager.CurrentSession is { } survivingSession)
         {
@@ -6708,7 +6710,7 @@ public partial class PlayerService : IDisposable
                 ApplyPreparedTransport(prepared);
                 // The callback adopts only this attempt, including an owned
                 // load failure. Never borrow a later global generation.
-                BeginOwnedMpvLoad(prepared, restorePaused: wasPaused,
+                BeginOwnedMpvLoad(prepared, restorePaused: PauseIntent(),
                     acceptLoad: generation =>
                     {
                         selectionFileGeneration = generation;
@@ -9130,6 +9132,7 @@ public partial class PlayerService : IDisposable
         _mpv?.SendScriptMessage("osc-room-quality-offer", "");
         var inheritedGrant = bufferingReplan == null ? PendingSubtitleGrant(preemption) : null;
         var wasPaused = inheritedGrant?.PauseIntent ?? CaptureUserPausedState();
+        bool PauseIntent() { lock (_playbackBusyLock) return inheritedGrant?.PauseIntent ?? wasPaused; }
         var currentPos = CurrentMediaPosition;
         if (bufferingReplan == null)
         {
@@ -9175,7 +9178,7 @@ public partial class PlayerService : IDisposable
                 return;
             PlayMethod = session.PlayMethod;
             ApplyPreparedTransport(prepared);
-            BeginOwnedMpvLoad(prepared, restorePaused: wasPaused,
+            BeginOwnedMpvLoad(prepared, restorePaused: PauseIntent(),
                 acceptLoad: generation =>
                 {
                     selectionFileGeneration = generation;
@@ -9219,7 +9222,7 @@ public partial class PlayerService : IDisposable
                     IsLoading = true;
                     ShowNotice("Reconnecting playback",
                         "The quality switch was interrupted. Restoring playback from your current position…", "warning");
-                    _ = RunStreamRecoveryAsync(currentPos, "quality-switch-failed", manager, wasPaused,
+                    _ = RunStreamRecoveryAsync(currentPos, "quality-switch-failed", manager, PauseIntent(),
                         loadingOwner?.Token ?? CancellationToken.None);
                 }
                 else
