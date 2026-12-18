@@ -1212,9 +1212,14 @@ public partial class PlayerService : IDisposable
         }
     }
 
-    private async Task CancelAndDrainTransportRestartsAsync(CancellationToken ct = default)
+    private Task CancelAndDrainTransportRestartsAsync(CancellationToken ct = default)
     {
         CancelPendingTransportRestarts();
+        return DrainTransportRestartsAsync(ct);
+    }
+
+    private async Task DrainTransportRestartsAsync(CancellationToken ct)
+    {
         await _transportRestartGate.WaitAsync(ct).ConfigureAwait(false);
         _transportRestartGate.Release();
     }
@@ -6272,15 +6277,15 @@ public partial class PlayerService : IDisposable
     private void ReconcilePlaybackSurfaceStateAfterLoad(bool returnPreview)
     {
         var dispatcher = App.MainWindowInstance?.DispatcherQueue;
-        var output = _nativeOutputOwner;
+        var playback = _playbackCts;
         void Reconcile()
         {
             if (_closing || State == PlayerState.Idle)
                 return;
 
-            // The reload retires the preview even if a live Off callback was
-            // suppressed while busy. Return its surface on the UI thread.
-            if (returnPreview && !_postRollActive && ReferenceEquals(output, _nativeOutputOwner))
+            // A second reload can replace the output before this UI turn. The
+            // preview belongs to the playback, not to either native load.
+            if (returnPreview && !_postRollActive && ReferenceEquals(playback, _playbackCts))
             {
                 RestoreVideoAfterPostRoll();
                 InvokeSubscribersSafely(PostRollReturnRequested, nameof(PostRollReturnRequested));
@@ -6415,8 +6420,9 @@ public partial class PlayerService : IDisposable
                 ReferenceEquals(manager, _playbackManager) && ReferenceEquals(mpv, _mpv) && content == ContentId &&
                 (admitted || playGeneration == Volatile.Read(ref _playRequestGeneration)) &&
                 fileGeneration == Volatile.Read(ref _playbackFileGeneration);
-            await CancelAndDrainTransportRestartsAsync(ct);
-            if (!CurrentSwitch() || (acceptSelection != null && !acceptSelection()) ||
+            await using var drain = BeginPlaybackSwitchDrain(preemptSubtitleReplan: false);
+            await DrainTransportRestartsAsync(ct);
+            if (drain?.IsCurrent == false || !CurrentSwitch() || (acceptSelection != null && !acceptSelection()) ||
                 IsWatchTogetherPlayback || (acceptSelection != null && !Versions.Contains(version))) return;
             var wasPaused = CaptureUserPausedState();
             var currentPos = CurrentMediaPosition;
@@ -6590,8 +6596,9 @@ public partial class PlayerService : IDisposable
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(selectionMpv, _mpv) && selectionContent == ContentId &&
             (admitted || selectionPlayGeneration == Volatile.Read(ref _playRequestGeneration)) &&
             selectionFileGeneration == Volatile.Read(ref _playbackFileGeneration) && CurrentSelection();
-        if (!await DrainBeforePlaybackSwitchAsync(ct, preemptSubtitleReplan: true) ||
-            !CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
+        await using var drain = BeginPlaybackSwitchDrain(preemptSubtitleReplan: true);
+        await DrainTransportRestartsAsync(ct);
+        if (drain?.IsCurrent == false || !CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
         var wasPaused = CaptureUserPausedState();
         var currentPos = CurrentMediaPosition;
         if (manager.CurrentSession is { } survivingSession)
@@ -7252,8 +7259,9 @@ public partial class PlayerService : IDisposable
                 // Retain EOF before awaiting: a canceled play can retire this request mid-save.
                 if (restoreEpisodeEnd && CurrentFile() && ReferenceEquals(manager.CurrentSession, session))
                     RestoreRefusedEpisodeEnd();
-                if ((reconcileDeferredSelection && CurrentOwner()) ||
-                    (reconcileNewerChoice && CurrentFile() && ReferenceEquals(manager.CurrentSession, session)))
+                if (reconcileDeferredSelection && CurrentOwner())
+                    await ReconcileDeferredSubtitleSelectionAsync(manager, session);
+                else if (reconcileNewerChoice && CurrentFile() && ReferenceEquals(manager.CurrentSession, session))
                     await ReconcileDeferredSubtitleSelectionAsync(manager, session);
             }
             finally
@@ -9024,8 +9032,9 @@ public partial class PlayerService : IDisposable
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(selectionMpv, _mpv) && selectionContent == ContentId &&
             (admitted || selectionPlayGeneration == Volatile.Read(ref _playRequestGeneration)) &&
             selectionFileGeneration == Volatile.Read(ref _playbackFileGeneration);
-        if (!await DrainBeforePlaybackSwitchAsync(ct, preemptSubtitleReplan: !alreadyClaimed && bufferingReplan == null) ||
-            !CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
+        await using var drain = BeginPlaybackSwitchDrain(preemptSubtitleReplan: !alreadyClaimed && bufferingReplan == null);
+        await DrainTransportRestartsAsync(ct);
+        if (drain?.IsCurrent == false || !CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
         if (bufferingExpectedSession != null && !ReferenceEquals(bufferingExpectedSession, manager.CurrentSession)) return;
         _offeredRoomQuality = _offeredFromQuality = null;
         _mpv?.SendScriptMessage("osc-room-quality-offer", "");

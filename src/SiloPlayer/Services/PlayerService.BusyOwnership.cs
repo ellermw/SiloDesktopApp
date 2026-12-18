@@ -95,29 +95,46 @@ public partial class PlayerService
         }
     }
 
-    private async Task<bool> DrainBeforePlaybackSwitchAsync(CancellationToken ct, bool preemptSubtitleReplan)
+    // Keep the drain's claim through admission. A successful switch takes a new
+    // revision; an early return must finish the work the canceled owner left.
+    private sealed class PlaybackSwitchDrain(PlayerService service, PlaybackBusyOwner claim) : IAsyncDisposable
     {
-        PlaybackBusyOwner? claim = null;
+        public bool IsCurrent => service.OwnsPlaybackBusy(claim);
+        public ValueTask DisposeAsync() => new(service.ReleaseAbandonedSwitchAsync(claim));
+    }
+
+    private PlaybackSwitchDrain? BeginPlaybackSwitchDrain(bool preemptSubtitleReplan)
+    {
+        // Retire the seek generation before inspecting its revision. The seek
+        // rechecks that generation under this lock before it can claim busy.
+        CancelPendingTransportRestarts();
         lock (_playbackBusyLock)
         {
             // A viewer's switch must retire the subtitle claim before waiting
-            // for the restart gate. Legacy OSC selections already claim busy
-            // before dispatch, and automatic quality waits for the viewer.
-            if (preemptSubtitleReplan && _subtitleReplanPauseIntent.HasValue)
-                claim = BeginPlaybackBusy(loading: false) with { MatchSession = false };
+            // for the restart gate. Inherit a seek only while it still owns
+            // busy; legacy OSC already took its own revision before dispatch.
+            if ((preemptSubtitleReplan && _subtitleReplanPauseIntent.HasValue) ||
+                (_switchingContent && _seekRestartBusyRevision == _playbackBusyRevision))
+                return new(this, BeginPlaybackBusy(loading: false) with { MatchSession = false });
+            return null;
         }
-        try
-        {
-            await CancelAndDrainTransportRestartsAsync(ct);
-            return claim == null || OwnsPlaybackBusy(claim);
-        }
-        finally
-        {
-            if (claim != null)
-                ReleasePlaybackBusy(claim with { FollowFile = true }, rejectedSwitch:
-                    (ct.IsCancellationRequested || claim.PlayGeneration != Volatile.Read(ref _playRequestGeneration)) &&
-                    ReferenceEquals(claim.Session, _playbackManager?.CurrentSession));
-        }
+    }
+
+    private async Task ReleaseAbandonedSwitchAsync(PlaybackBusyOwner claim, Action? releaseState = null, bool recover = true)
+    {
+        if (claim.Revision != Volatile.Read(ref _playbackBusyRevision)) return;
+        // Release can deliver Off immediately. Protect the surviving input until
+        // its deferred selection has run, including the preference write.
+        using var hold = HoldEpisodeClose();
+        var surviving = recover && _playbackTerminalState == null && claim.Session != null &&
+            ReferenceEquals(claim.Session, _playbackManager?.CurrentSession);
+        var released = ReleasePlaybackBusy(claim with { FollowFile = true }, releaseState, rejectedSwitch: surviving);
+        if (released == null) return;
+        if (claim.LoadingToken != null)
+            App.MainWindowInstance?.HideLoadingOverlay(claim.LoadingToken,
+                collapse => RunIfBusyReleaseCurrent(released, collapse));
+        if (surviving && claim.Manager is { } manager && ReferenceEquals(claim.Session, manager.CurrentSession))
+            await ReconcileDeferredSubtitleSelectionAsync(manager, claim.Session);
     }
 
     private void CompleteMpvLoadBusy(long revision)
@@ -230,28 +247,40 @@ public partial class PlayerService
         bool Current() => ContextCurrent() && OwnsPlaybackBusy(claim);
         // Admission follows the reservation, but only a successor busy revision
         // or file can take responsibility for clearing these early flags.
-        void ReleaseDispatch() => ReleasePlaybackBusy(claim with { FollowFile = true },
-            () => _qualitySwitchActive = false, rejectedSwitch: ContextCurrent() &&
-                ReferenceEquals(claim.Session, _playbackManager?.CurrentSession));
-        async Task InvokeSelectionAsync()
+        Task ReleaseDispatchAsync(Exception? error = null)
         {
-            try { if (Current()) await selection(Current); }
-            catch (OperationCanceledException) { }
-            catch (Exception error)
+            lock (_playbackBusyLock)
             {
-                ReleasePlaybackBusy(claim, () =>
+                // Dispatch may have been retired before it even canceled the
+                // seek. Hand busy back without replaying that seek's EOF.
+                if (claim.Revision == _playbackBusyRevision && _switchingContent &&
+                    Volatile.Read(ref _seekRestartCts) is { IsCancellationRequested: false } &&
+                    BusyPlaybackMatches(claim with { FollowFile = true }))
                 {
                     _qualitySwitchActive = false;
-                    if (!ContextCurrent()) return;
-                    LogToFile("player_quality_switch_error.txt", error.ToString());
-                    var (title, detail) = DescribePlaybackError(error);
-                    ErrorMessage = detail;
-                    ShowNotice(title, detail, "error");
-                }, rejectedSwitch: ContextCurrent() && ReferenceEquals(claim.Session, _playbackManager?.CurrentSession));
+                    _seekRestartBusyRevision = ++_playbackBusyRevision;
+                    return Task.CompletedTask;
+                }
             }
-            finally { ReleaseDispatch(); }
+            return ReleaseAbandonedSwitchAsync(claim, () =>
+            {
+                _qualitySwitchActive = false;
+                if (error == null || !ContextCurrent() || claim.PlayGeneration != Volatile.Read(ref _playRequestGeneration)) return;
+                LogToFile("player_quality_switch_error.txt", error.ToString());
+                var (title, detail) = DescribePlaybackError(error);
+                ErrorMessage = detail;
+                ShowNotice(title, detail, "error");
+            }, recover: ContextCurrent());
+        }
+        async Task InvokeSelectionAsync()
+        {
+            Exception? failure = null;
+            try { if (Current()) await selection(Current); }
+            catch (OperationCanceledException) { }
+            catch (Exception error) { failure = error; }
+            finally { await ReleaseDispatchAsync(failure); }
         }
         if (!dispatcher.TryEnqueue(() => _ = InvokeSelectionAsync()))
-            ReleaseDispatch();
+            _ = ReleaseDispatchAsync();
     }
 }
