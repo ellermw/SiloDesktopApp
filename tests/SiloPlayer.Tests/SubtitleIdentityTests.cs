@@ -162,7 +162,8 @@ public sealed class SubtitleIdentityTests
         var cleanupStart = method.IndexOf("if (!loadStarted && !recoveryScheduled)", failure, StringComparison.Ordinal);
         Assert.True(cleanupStart > failure);
         var cleanup = method[cleanupStart..];
-        Assert.Contains("ReleasePlaybackBusy(busyOwner with { MatchSession = false }) != null &&", cleanup);
+        Assert.Contains("ReleasePlaybackBusy(busyOwner with { MatchSession = false }) != null)", cleanup);
+        Assert.Contains("if (pausedForReplan) _restorePausedAfterLoad = null;", cleanup);
         Assert.Contains("_restorePausedAfterLoad = null;", cleanup);
         Assert.Contains("if (pausedForReplan && !_closing", cleanup);
         Assert.Contains("fileGeneration == Volatile.Read(ref _playbackFileGeneration)", cleanup);

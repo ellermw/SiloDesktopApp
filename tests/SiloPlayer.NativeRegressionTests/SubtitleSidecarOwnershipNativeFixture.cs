@@ -2813,7 +2813,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                     var seekOwner = new CancellationTokenSource();
                     Set(service, "_seekRestartCts", seekOwner);
                     switching = (Task)Call(service, "RestartTransportForSeekAsync", 12d, false,
-                        Get(service, "_seekRestartGeneration"), seekOwner, null, false)!;
+                        Get(service, "_seekRestartGeneration"), seekOwner, seekOwner.Token, null, false)!;
                 }
                 else switching = scenario.StartsWith("failed-quality-", StringComparison.Ordinal)
                     ? (Task)Call(service, "SwitchQualityTierAsync", "720p", null, null)!
@@ -3246,7 +3246,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
     private static object? Get(object target, string field) => target.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(target);
     private static void Set(object target, string field, object? value) => target.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(target, value);
     private static void Property(object target, string name, object value) => target.GetType().GetProperty(name)!.SetValue(target, value);
-    private sealed class HeldSubtitleServer : IDisposable
+    internal sealed class HeldSubtitleServer : IDisposable
     {
         private readonly HttpListener listener = new();
         private readonly bool oversized;

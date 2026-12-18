@@ -5153,7 +5153,7 @@ check_skip_markers = function()
 
     -- Check credits range. If a next episode exists, that affordance wins;
     -- otherwise Skip Credits is available only for plausible tail markers.
-    if not state.skip_visible and not state.next_ep_available and credits_marker_is_plausible() then
+    if not state.skip_visible and (not state.next_ep_available or state.next_up_hidden) and credits_marker_is_plausible() then
         if pos >= state.credits_start and pos < state.credits_end then
             state.skip_visible = true
             state.skip_label = "Skip Credits"
@@ -5181,7 +5181,7 @@ check_next_episode_button = function()
     local was_visible = state.next_ep_visible
     state.next_ep_visible = false
 
-    if not state.next_ep_available then
+    if not state.next_ep_available or state.next_up_hidden then
         if state.next_ep_visible ~= was_visible then render_next_episode_button() end
         return
     end
@@ -7035,10 +7035,13 @@ local function observe_properties()
         request_tick()
     end)
 
-    mp.register_script_message("osc-set-auto-play-next", function(value, play_generation, load_generation)
+    mp.register_script_message("osc-set-auto-play-next", function(value, play_generation, load_generation, show_prompt)
         if play_generation and (tonumber(play_generation) ~= (tonumber(state.marker_play_generation) or 0) or
             tonumber(load_generation) ~= (tonumber(state.marker_load_generation) or 0)) then return end
         state.auto_play_next = nil
+        -- Off hides the floating offer. Manual navigation in the transport bar stays available.
+        state.next_up_hidden = show_prompt == "false"
+        if state.next_up_hidden and state.next_ep_visible then check_next_episode_button() end
         if value == "true" or value == "1" then state.auto_play_next = true
         elseif value == "false" or value == "0" then state.auto_play_next = false end
         render_next_episode_countdown()
@@ -7095,7 +7098,7 @@ local function observe_properties()
                 or state.marker_file_id ~= tonumber(data.file_id)
                 or state.marker_load_generation ~= tonumber(data.load_generation)
                 or state.marker_play_generation ~= tonumber(data.play_generation)
-            if owner_changed then state.auto_play_next = nil end
+            if owner_changed then state.auto_play_next = nil; state.next_up_hidden = false end
             local changed = content_changed or state.marker_file_id ~= tonumber(data.file_id)
             -- check_skip_markers projects the singular state ranges onto the
             -- active segment. Compare payloads, not that mutable projection.

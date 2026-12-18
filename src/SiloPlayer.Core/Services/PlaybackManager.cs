@@ -1099,6 +1099,9 @@ public partial class PlaybackManager : IDisposable
             }
             lock (_trackIntentGate)
             {
+                // A switch can retire a seek after the response arrives while
+                // this decision is waiting to publish its inventory.
+                if (operation == "seek_reanchor") ct.ThrowIfCancellationRequested();
                 if (replacement != null ? !OwnsReplacement() : currentOwner?.Invoke() == false)
                     throw new OperationCanceledException("Playback replan owner changed.", ct);
                 response = AdoptProtocolV3Decision(decision, playbackAttemptId, request.QualityPreference, request.BandwidthCapKbps);

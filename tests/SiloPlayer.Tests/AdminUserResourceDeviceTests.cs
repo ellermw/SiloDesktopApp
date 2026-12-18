@@ -61,7 +61,10 @@ public sealed class AdminUserResourceDeviceTests
     public void DefinitionsAreTheDeviceScopedManifestInOrderWithOnlyRetiredThemeWithheld()
     {
         var keys = AdminDevicePresentation.AllDefinitions.Select(x => x.Key).ToArray();
-        Assert.Equal(42, keys.Length); // revision 32 adds playback.subtitle_brightness (official #5994)
+        Assert.Equal(43, keys.Length);
+        Assert.Contains("playback.next_up_enabled", keys);
+        Assert.False(AdminDevicePresentation.Supported("playback.next_up_enabled", 32));
+        Assert.True(AdminDevicePresentation.Supported("playback.next_up_enabled", 33));
         Assert.Equal("playback.buffering_quality_mode", keys[0]);
         Assert.DoesNotContain("ui.theme", keys);
         Assert.Contains("ui.text_scale", keys); Assert.Contains("nav.primary_menu", keys); Assert.Contains("playback.auto_skip_intro", keys); // shown, unlike the profile's own device screen

@@ -203,8 +203,8 @@ public sealed partial class SettingsPage : Page
                 or nameof(SettingsViewModel.SupportsProfileSubtitleTiming)) DispatcherQueue.TryEnqueue(SyncSubtitlePreferenceStatus);
             if (args.PropertyName == nameof(SettingsViewModel.VisibleLibraryCount))
                 DispatcherQueue.TryEnqueue(() => App.MainWindowInstance?.UpdateLibraryNavItems());
-            if (args.PropertyName == nameof(SettingsViewModel.NextUpPromptSeconds))
-                DispatcherQueue.TryEnqueue(() => { if (IsLoaded) SyncNextUpPromptComboBox(); });
+            if (args.PropertyName == nameof(SettingsViewModel.NextUpPrompt))
+                DispatcherQueue.TryEnqueue(() => { if (IsLoaded) BuildNextUpPromptChoices(); });
             if (args.PropertyName is nameof(SettingsViewModel.NextUpMode) or nameof(SettingsViewModel.NextUpPreferenceLoaded))
                 DispatcherQueue.TryEnqueue(() =>
                 {

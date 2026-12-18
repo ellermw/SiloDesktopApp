@@ -726,14 +726,25 @@ public sealed partial class MainWindow : Window
         // owned this request so a queued callback from the outgoing episode
         // cannot reopen post-roll and disable the successor episode's OSC.
         var ownerContentId = _playerService.ContentId;
+        // Regular episode completion already checked the seek/load generation
+        // on this dispatcher. A second queue hop could discard a committed EOF.
+        if (videoEnded && DispatcherQueue.HasThreadAccess && !_playerService.IsShufflePlayback)
+        {
+            Present();
+            return;
+        }
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (_playerService.IsSwitchingContent ||
+            if (_playerService.IsSwitchingContent || _playerService.NextUpOff ||
                 !string.Equals(ownerContentId, _playerService.ContentId, StringComparison.Ordinal))
             {
                 return;
             }
+            Present();
+        });
 
+        void Present()
+        {
             var shouldFocusOverlay = _isWindowActive || _playerService.IsPlaybackSurfaceForeground;
 
             // The early post-roll surface can already be visible when true EOF
@@ -840,17 +851,20 @@ public sealed partial class MainWindow : Window
             // post-roll surface behind network latency. Early post-roll gives
             // this refresh up to 30 seconds to finish before true EOF.
             _ = RefreshPlayingNextAutoPlayAsync(presentationGeneration);
-        });
+        }
     }
 
     private void OnPostRollReturnRequested()
     {
-        DispatcherQueue.TryEnqueue(() =>
+        // Keep dismissal ordered with an ended presentation on the same turn.
+        if (DispatcherQueue.HasThreadAccess) Dismiss();
+        else DispatcherQueue.TryEnqueue(Dismiss);
+        void Dismiss()
         {
             Interlocked.Increment(ref _playingNextPresentationGeneration);
             StopPlayingNextCountdown();
             PlayingNextOverlay.Visibility = Visibility.Collapsed;
-        });
+        }
     }
 
     private void StartPlayingNextCountdown()
@@ -993,7 +1007,7 @@ public sealed partial class MainWindow : Window
         UpdatePlayingNextAutoPlayVisuals();
         if (_playerService.IsPostRollVideoEnded &&
             _playerService.HasNextEpisodeForCurrentPlayback &&
-            autoPlay && !_playerService.IsStillWatchingGated &&
+            PlayingNextCountdownAllowed &&
             _playingNextTimer == null)
         {
             _playingNextRemaining = PlayingNextCountdownSeconds;
@@ -1874,6 +1888,7 @@ public sealed partial class MainWindow : Window
         {
             if (_windowClosed || !_apiClient.IsCurrentContext(context) || !CanExposeAuthenticatedNavigation) return;
             using var stall = UiStallLog.Shared.Measure("catch-up", UiStallMonitor.LocationOf(ContentFrame.Content));
+            _playerService.RefreshNextUpAfterReconnect();
             RefreshAppLanguageForOwner(catchUp: true);
             _ = App.Services.GetRequiredService<CardOverlayService>().RefreshUnstartedCountsAsync();
             _catalogApi.InvalidateLibraryCache();

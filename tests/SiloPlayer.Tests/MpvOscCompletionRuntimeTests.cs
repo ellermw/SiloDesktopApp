@@ -24,6 +24,28 @@ public sealed partial class MpvOscRuntimeTests
         Assert.Equal("source-owned advance",result);
     }
     [Fact]
+    public void ShowNextUpOffHidesTheLastFivePercentPillButKeepsManualNavigation()
+    {
+        var result = CaptureStats(1920,1080,1920,1080,false,setup:"""
+            local s=osc_test_state
+            s.osc_disabled,s.current_alpha=false,1
+            handlers['osc-set-markers']('{"content_id":"episode","load_generation":42,"play_generation":7}')
+            s.duration,s.time_pos,s.next_ep_available=100,99,true
+            osc_test_layout(); osc_test_check_next()
+            assert(s.next_ep_visible)
+            handlers['osc-set-auto-play-next']('false', '7', '42', 'false')
+            handlers['osc-set-auto-play-next']('true', '6', '41', 'true')
+            osc_test_check_next()
+            assert(not s.next_ep_visible and s.next_ep_available and s.auto_play_next == false)
+            handlers['osc-set-auto-play-next']('false', '7', '42', 'true')
+            osc_test_check_next()
+            assert(s.next_ep_visible and s.auto_play_next == false)
+            mp.set_property('user-data/completion','prompt toggled')
+            """,rawAss:true,resultProperty:"user-data/completion",beforeScript:AutoplayHudProbe);
+        Assert.Equal("prompt toggled",result);
+    }
+
+    [Fact]
     public void CompletionSoloOutageLabelsOnlyTheActualReconnectWait()
     {
         var result = CaptureStats(1920,1080,1920,1080,false,setup:"""
