@@ -181,7 +181,9 @@ public partial class PlayerService : IDisposable
     private readonly SemaphoreSlim _playRequestGate = new(1, 1);
     private CancellationTokenSource? _playRequestCts;
     private CancellationTokenSource? _scopedViewerPlayCts;
-    private object? _viewerPlayReservation;
+    private readonly object _playReservationLock = new();
+    private long _nextPlayIntent;
+    private long _viewerPlayReservation;
     private string? _retiredPlayContentId;
     private long _playRequestGeneration;
     private CancellationTokenSource? _fileLoadTimeoutCts;
@@ -1132,7 +1134,7 @@ public partial class PlayerService : IDisposable
             if (invalidatingCopy) _invalidatedCopyPlan = loadedPlan;
             try
             {
-                session = await manager.ReplanSeekAsync(mediaPosition, ct).ConfigureAwait(false);
+                session = await manager.ReplanSeekAsync(source, ct).ConfigureAwait(false);
             }
             catch (Exception refusal) when (invalidatingCopy && refusal is
                 PlaybackPlanTerminalException { ReplanPreservedTransport: true } or ApiException { ReplanPreservedTransport: true } or
@@ -1160,7 +1162,7 @@ public partial class PlayerService : IDisposable
                 session,
                 version,
                 streamUrl,
-                mediaPosition,
+                source,
                 ct).ConfigureAwait(false);
             PlayMethod = session.PlayMethod;
 
@@ -1174,7 +1176,7 @@ public partial class PlayerService : IDisposable
             loadStarted = true;
             LogToFile("state_trace.txt", $"Seek restart: mediaPos={mediaPosition:F3} transport={prepared.Plan.TransportKind}");
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || generation != Volatile.Read(ref _seekRestartGeneration))
         {
             // Superseded by a newer seek or playback teardown.
         }
@@ -2801,6 +2803,8 @@ public partial class PlayerService : IDisposable
         bool roomPlayback = false,
         bool automaticContinuation = false)
     {
+        // Order requests before confirmation, but only an accepted request can supersede another.
+        var reservation = Interlocked.Increment(ref _nextPlayIntent);
         var closeGeneration = Volatile.Read(ref _closeGeneration);
         if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
             (authority == null || ReferenceEquals(authority, _localAuthority)) &&
@@ -2811,9 +2815,6 @@ public partial class PlayerService : IDisposable
                 closeGeneration != Volatile.Read(ref _closeGeneration) || cancellationToken.IsCancellationRequested ||
                 !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt)) return;
         }
-        // Every start passes here: an announced automatic advance or continuation
-        // keeps the still-watching count, and anything else is the viewer's choice.
-        _stillWatching.ConsumeStart(contentId);
         var nextAuthority = authority ?? _localAuthority;
         // Cards carry their original identity, not an access revision. Preserve
         // the strict entry check for callers supplying only a legacy read owner.
@@ -2830,24 +2831,28 @@ public partial class PlayerService : IDisposable
         // cancel current playback until that action still owns its request.
         if (expectedOwner.HasValue && !IsCurrentOwner())
         { ReportAbandonedPlayback(expectedOwner); return; }
-        CancellationTokenSource? scopedIntent = null;
-        if (supersedesPreparation)
-        {
-            scopedIntent = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cancellationToken = scopedIntent.Token;
-        }
         // Accept newer viewer intent immediately, even when the earlier start
         // is still holding the authority gate. Queued requests never cancel
         // established playback merely by reserving their place.
-        var reservation = new object();
-        Interlocked.Exchange(ref _viewerPlayReservation, reservation);
-        if (scopedIntent != null)
+        CancellationTokenSource? scopedIntent = null;
+        CancellationTokenSource? previousIntent = null;
+        lock (_playReservationLock)
         {
-            var previousIntent = Interlocked.Exchange(ref _scopedViewerPlayCts, scopedIntent);
-            try { previousIntent?.Cancel(); } catch (ObjectDisposedException) { }
+            if (reservation < _viewerPlayReservation)
+            { ReportAbandonedPlayback(expectedOwner); return; }
+            Volatile.Write(ref _viewerPlayReservation, reservation);
+            if (supersedesPreparation)
+            {
+                scopedIntent = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cancellationToken = scopedIntent.Token;
+                previousIntent = Interlocked.Exchange(ref _scopedViewerPlayCts, scopedIntent);
+            }
         }
         try
         {
+            try { previousIntent?.Cancel(); } catch (ObjectDisposedException) { }
+            // Only an accepted start can consume an announced automatic continuation.
+            _stillWatching.ConsumeStart(contentId);
             if (!supersedesPreparation)
             {
                 _ = FlushSubtitleOffsetAsync();
@@ -2919,12 +2924,12 @@ public partial class PlayerService : IDisposable
                 // Close owns cleanup after retiring the authority lifetime; a
                 // canceled queued request must not wait for that gate again.
                 if (!_authorityLifetimeCts.IsCancellationRequested &&
-                    ReferenceEquals(reservation, Volatile.Read(ref _viewerPlayReservation)))
+                    reservation == Volatile.Read(ref _viewerPlayReservation))
                 {
                     await _authoritySwitchGate.WaitAsync();
                     try
                     {
-                        if (ReferenceEquals(reservation, Volatile.Read(ref _viewerPlayReservation)))
+                        if (reservation == Volatile.Read(ref _viewerPlayReservation))
                             CompleteRetiredPlayHandoff();
                     }
                     finally { _authoritySwitchGate.Release(); }

@@ -13,7 +13,7 @@ internal static partial class ActualTransportReloadNativeFixture
 {
     internal static async Task PlannedCopiesAsync(Window owner)
     {
-        foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused",
+        foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused", "copy-timeout", "copy-audiobook",
             "copy-load-handoff", "copy-refused-handoff", "copy-dependency", "copy-ambiguous", "copy-rate", "copy-rate-handoff", "copy-ambiguous-rate",
             "copy-backoff", "copy-backoff-handoff", "copy-backoff-sidecar", "copy-ambiguous-backoff", "copy-video" })
         {
@@ -36,10 +36,11 @@ internal static partial class ActualTransportReloadNativeFixture
         }
     }
 
-    private static string CopyDecision(string origin, string scenario, int attempt)
+    private static string CopyDecision(string origin, string scenario, int attempt, double position)
     {
         var video = scenario == "copy-video";
         var start = scenario is "copy-short" or "copy-entire" || (scenario == "copy-load-handoff" && attempt == 0) ? 0d : 60d;
+        if (scenario == "copy-audiobook" && attempt > 0) start = position;
         var replacement = scenario == "copy-load-handoff" && attempt == 1;
         var entire = scenario == "copy-entire";
         return JsonSerializer.Serialize(new
@@ -146,7 +147,7 @@ internal static partial class ActualTransportReloadNativeFixture
         Call(service, "ApplyPreparedTransport", prepared);
         var local = (string)prepared.GetType().GetProperty("LocalUrl")!.GetValue(prepared)!;
         Require(new Uri(local).IsLoopback, "The copy did not use the local HLS proxy.");
-        var owned = scenario is "copy-rate-handoff" or "copy-refused-handoff" or "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar";
+        var owned = scenario is "copy-rate-handoff" or "copy-refused-handoff" or "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar" or "copy-audiobook";
         if (owned) Call(service, "WireMpvEvents");
         var loaded = Signal();
         mpv.FileLoaded += () => loaded.TrySetResult();
@@ -162,6 +163,29 @@ internal static partial class ActualTransportReloadNativeFixture
             "The owned copy did not finish initialization.");
         mpv.Pause();
         await Until(() => mpv.IsPaused && mpv.Duration > 30, "The complete fixture playlist was not loaded.");
+        if (scenario == "copy-timeout")
+        {
+            wire.ReleaseFirst.TrySetResult();
+            service.SeekTo(42);
+            await Until(() => wire.Positions.Count == 3 && Get(service, "_seekRestartCts") == null,
+                "The timed-out replan did not exhaust its retries.");
+            Require(!service.IsLoading && !service.IsSwitchingContent && !service.CanSeekRoomTargetLocally(80),
+                "The timeout stranded the player or revived an uncertain copy.");
+            service.SeekTo(80);
+            await Until(() => wire.Positions.SequenceEqual([42d, 42d, 42d, 80d]) && Get(service, "_seekRestartCts") == null,
+                "The next seek did not replan after the timeout.");
+            return;
+        }
+        if (scenario == "copy-audiobook")
+        {
+            wire.ReleaseFirst.TrySetResult();
+            service.SeekTo(650);
+            await wire.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            Require(wire.Positions.SequenceEqual([50d]), "Reanchor did not use the active part's file-local position.");
+            await Until(() => !service.IsLoading && !service.IsSwitchingContent && Math.Abs(service.Position - 650) < .6 && mpv.IsPaused,
+                "The reloaded part did not restore the absolute book position and pause state.");
+            return;
+        }
         if (scenario == "copy-video")
         {
             // Simulate subtitle attachment displacing the paused frame back to the start.

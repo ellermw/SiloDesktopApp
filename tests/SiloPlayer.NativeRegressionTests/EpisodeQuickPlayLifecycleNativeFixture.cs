@@ -33,6 +33,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("superseded starts retain player state", () => VerifySupersededStateAsync(scope)),
             ("watch cancellation and resize/navigation", () => VerifyCancellationAsync(scope)),
             ("profile ownership across preparation awaits", () => VerifyPreparationOwnerAsync(scope)),
+            ("out-of-order solo confirmation", () => VerifySoloConfirmationOrderAsync(scope)),
             ("newer viewer click", () => VerifyNewerIntentAsync(scope)),
             ("still click supersedes ordinary start", () => VerifyScopedSupersedesUnscopedAsync(scope)),
             ("ordinary start preserves accepted still click", () => VerifyUnscopedQueuesBehindScopedAsync(scope)),
@@ -439,6 +440,47 @@ internal static partial class EpisodeQuickPlayNativeFixture
         Check(scope.Wire.Starts.Count == 1 && scope.Player.ContentId == "new-scoped-episode" &&
             scope.Wire.Watches.Count == 2 && LibraryScoped(scope.Wire.Watches[1]),
             "The superseded ordinary request reached /start or replaced the newer scoped episode.");
+    }
+
+    // The recent-party entry type is internal to the published application.
+    private static Func<SiloApiClient, AuthService, Task<T?>> HoldFirstPartyRead<T>(Task release) where T : class
+    {
+        var reads = 0;
+        return async (_, _) =>
+        {
+            if (Interlocked.Increment(ref reads) == 1) await release;
+            return null;
+        };
+    }
+
+    private static async Task VerifySoloConfirmationOrderAsync(LifecycleScope scope)
+    {
+        scope.Wire.AcceptStart = true;
+        var coordinator = scope.Services.GetRequiredService<WatchTogetherCoordinator>();
+        var lookup = typeof(WatchTogetherCoordinator).GetProperty("ReadRecentPartyAsync", Private)!;
+        var original = lookup.GetValue(coordinator);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entry = lookup.PropertyType.GenericTypeArguments[^1].GenericTypeArguments.Single();
+        var held = typeof(EpisodeQuickPlayNativeFixture).GetMethod(nameof(HoldFirstPartyRead), BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(entry).Invoke(null, [release.Task]);
+        lookup.SetValue(coordinator, held);
+        try
+        {
+            var first = scope.Player.PlayAsync("slow-confirmation");
+            Check(!first.IsCompleted && scope.Wire.Watches.Count == 0, "The first request did not wait for recent parties.");
+            await scope.Player.PlayAsync("new-selection").WaitAsync(TimeSpan.FromSeconds(3));
+            var selected = scope.Player.Manager?.CurrentSession;
+            release.TrySetResult();
+            await first.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(selected != null && ReferenceEquals(selected, scope.Player.Manager?.CurrentSession) &&
+                scope.Player.ContentId == "new-selection" && scope.Wire.Starts.Count == 1 && scope.Wire.Stops == 0,
+                "A delayed solo confirmation replaced the newer selection.");
+        }
+        finally
+        {
+            lookup.SetValue(coordinator, original);
+            release.TrySetResult();
+        }
     }
 
     private static async Task VerifyUnscopedQueuesBehindScopedAsync(LifecycleScope scope)

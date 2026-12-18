@@ -181,7 +181,15 @@ internal static partial class ActualTransportReloadNativeFixture
         using var manager = new PlaybackManager(playback, catalog, auth, api);
         var version = new FileVersion { FileId = 42, Duration = 120, Chapters = [new() { Index = 0, Title = "Opening", StartSeconds = 0, EndSeconds = 30 }], AudioTracks = [
             new() { Language = "en", Codec = "aac", Channels = 2, Default = true }, new() { Language = "ja", Codec = "aac", Channels = 2 }] };
-        manager.UseWatchDetail(new() { ContentId = "synthetic-reload", Type = "movie", Versions = [version, new() { FileId = 43, Duration = 120, AudioTracks = version.AudioTracks }] });
+        if (scenario == "copy-audiobook")
+        {
+            manager.UseWatchDetail(new() { ContentId = "synthetic-reload", Type = "audiobook", Versions = [new() { FileId = 41, Duration = 600 }, version] });
+            typeof(PlayerService).GetProperty("IsAudiobook")!.SetValue(service, true);
+            Set(service, "_audiobookPartOffsetSeconds", 600d);
+            Set(service, "_audiobookTotalDurationSeconds", 720d);
+        }
+        else
+            manager.UseWatchDetail(new() { ContentId = "synthetic-reload", Type = "movie", Versions = [version, new() { FileId = 43, Duration = 120, AudioTracks = version.AudioTracks }] });
         await manager.StartSessionAsync(42, audioTrackIndex: 0);
         using var lifetime = new CancellationTokenSource(); using var video = new MpvVideoWindow(); using var mpv = new MpvPlayer();
         video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner)); video.Show();
@@ -480,6 +488,8 @@ internal static partial class ActualTransportReloadNativeFixture
             }
             if (scenario.StartsWith("copy-", StringComparison.Ordinal))
             {
+                if (scenario == "copy-timeout" && position == 42)
+                    throw new TaskCanceledException("Replan delivery timed out.", new TimeoutException());
                 if (attempt == 1 && scenario is ("copy-ambiguous" or "copy-ambiguous-rate" or "copy-ambiguous-backoff"))
                     throw new HttpRequestException("Lost replan response.");
                 if (attempt > 0 && scenario is ("copy-rate" or "copy-rate-handoff" or "copy-ambiguous-rate"))
@@ -503,7 +513,7 @@ internal static partial class ActualTransportReloadNativeFixture
                     return Json("""{"protocol_version":3,"outcome":"adaptation_unavailable","terminal":{"reason":"seek_reanchor_intent_mismatch","retryable":false}}""");
                 return attempt > 1
                     ? new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") }
-                    : Json(CopyDecision(origin, scenario, attempt));
+                    : Json(CopyDecision(origin, scenario, attempt, position));
             }
             var sessionId = "reload-session"; var fileId = 42; var audio = scenario == "audio-selection" && attempt > 0 ? 1 : 0;
             if (path.EndsWith("/start") && Interlocked.Increment(ref _starts) > 1)
