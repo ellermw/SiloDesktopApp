@@ -736,6 +736,9 @@ internal static class ExpiredSessionResumeNativeFixture
                 var starts = wire.Starts;
                 var identity = api.CaptureIdentityContext();
                 var older = service.PlayAsync("fixture-older", expectedIdentityContext: identity);
+                await service.PlayAsync("canceled", cancellationToken: new CancellationToken(true));
+                await service.StartShuffleAsync(new("library", "7"), new CancellationToken(true));
+                Check(reads == 1 && ownsFirst?.Invoke() == true, "A pre-canceled start retired the pending confirmation.");
                 var newer = service.PlayAsync("fixture-episode", expectedIdentityContext: identity);
                 Check(reads == 2 && ownsFirst?.Invoke() == false, "The older confirmation still had leave authority.");
                 second.SetResult(true);

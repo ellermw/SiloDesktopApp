@@ -1462,10 +1462,30 @@ public partial class PlaybackManager : IDisposable
         ThrowIfSessionEnded(sessionId);
         if (string.Equals(Volatile.Read(ref _missingSessionId), sessionId, StringComparison.Ordinal))
             throw new PlaybackSessionMissingException(sessionId);
-        if (RoomPreparationPending)
-            return await RecoverByReplanAsync(positionSeconds ?? _lastReportedPosition, null, ct).ConfigureAwait(false);
         using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct);
         bounded.CancelAfter(TimeSpan.FromSeconds(5));
+        if (RoomPreparationPending)
+        {
+            // Do not post progress for an unpublished room. A transient failure
+            // proves neither expiry nor replacement of this direct attempt.
+            var attempt = CurrentSession;
+            try
+            {
+                return await RecoverByReplanAsync(positionSeconds ?? _lastReportedPosition, null, bounded.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ReferenceEquals(attempt, CurrentSession) &&
+                (ex is HttpRequestException or IOException or TimeoutException or
+                    ApiException { StatusCode: 408 or 429 or >= 500 } ||
+                    ex is OperationCanceledException && bounded.IsCancellationRequested))
+            {
+                ct.ThrowIfCancellationRequested();
+                ThrowIfSessionEnded(sessionId);
+                if (CurrentSessionMissing) throw new PlaybackSessionMissingException(sessionId);
+                if (!ReferenceEquals(attempt, CurrentSession) || SessionRetirementPending)
+                    throw new OperationCanceledException("Prepared session changed.", ct);
+                return null;
+            }
+        }
         try { await ReportProgressNowAsync(_lastReportedPosition, _isPaused, bounded.Token).ConfigureAwait(false); }
         catch (PlaybackSessionEndedException) { throw; }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }

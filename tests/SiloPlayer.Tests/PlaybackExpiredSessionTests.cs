@@ -124,6 +124,25 @@ public sealed class PlaybackExpiredSessionTests
         Assert.Empty(wire.ProgressStatuses(session.SessionId));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreparedDirectCheckBoundsTransientFailuresWithoutRetiringPlayback(bool stall)
+    {
+        var wire = new ExpiryWire();
+        using var manager = Manager(wire);
+        var session = await manager.StartSessionAsync(42, 12, forceStartPosition: true,
+            watchPartyPreparation: new("room", "transition"));
+        Assert.Same(session, await manager.RecoverPlaybackFailureAsync(12, "playback_interrupted", "end-file"));
+        if (stall) wire.HoldReplan(session.SessionId);
+        else wire.QueueReplanAnswers(session.SessionId, 503, 503, 503);
+        Assert.Null(await manager.ConfirmSessionAsync().WaitAsync(TimeSpan.FromSeconds(9)));
+        Assert.Same(session, manager.CurrentSession);
+        Assert.True(manager.RoomPreparationPending);
+        Assert.Empty(wire.ProgressStatuses(session.SessionId));
+        Assert.NotEmpty(wire.ReplanBodies(session.SessionId));
+    }
+
     [Fact]
     public async Task DirectMediaFirstExpiryFindsTheAttemptGoneBeforeAReopenAndStartsOneReplacement()
     {

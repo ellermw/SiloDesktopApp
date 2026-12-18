@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using System.Globalization;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Home;
@@ -44,28 +45,39 @@ public partial class PlayerService
         }
     }
 
+    private sealed record ShuffleStart(ShufflePlaybackController Controller, Func<bool> Current);
+
     public async Task StartShuffleAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
     {
-        if (IsWatchTogetherPlayback || _closing) return;
+        if (IsWatchTogetherPlayback || _closing || ct.IsCancellationRequested) return;
         var intent = BeginPlayIntent();
-        if (!await ConfirmSoloStartAsync(intent, Volatile.Read(ref _closeGeneration), ct)) return;
-        if (HasRemoteAuthority) await CloseAsync();
-        ct.ThrowIfCancellationRequested();
         var owner = _localAuthority;
-        var generation = Volatile.Read(ref _playRequestGeneration);
         var authority = owner.ApiClient.CaptureContext();
-        bool Current() => ReferenceEquals(intent, Volatile.Read(ref _latestPlayIntent)) && ReferenceEquals(owner, _activeAuthority) &&
-            generation == Volatile.Read(ref _playRequestGeneration) && !_closing && owner.ApiClient.IsCurrentContext(authority) && !ct.IsCancellationRequested;
+        var coordinator = App.Services.GetService<WatchTogetherCoordinator>();
+        var room = coordinator?.ActiveRoom;
+        var close = Volatile.Read(ref _closeGeneration);
+        bool Current() => ReferenceEquals(intent, Volatile.Read(ref _latestPlayIntent)) &&
+            close == Volatile.Read(ref _closeGeneration) && !_closing && !ct.IsCancellationRequested &&
+            owner.ApiClient.IsCurrentContext(authority) &&
+            (coordinator?.ActiveRoom is not { Room: not null, ClosedReason: null } live ||
+                (ReferenceEquals(live, room) && !live.Capabilities.PartyUpgrades));
         try
         {
-            if (!Current()) return;
+            if (!await ConfirmSoloStartAsync(intent, close, ct) || !Current()) return;
+            if (HasRemoteAuthority)
+            {
+                await CloseAsync();
+                close = Volatile.Read(ref _closeGeneration);
+            }
+            if (!Current() || !ReferenceEquals(owner, _activeAuthority)) return;
+            // A rejected start cannot invalidate a skip on the surviving shuffle.
+            // Publish the candidate only when PlayCore commits the new content.
             var controller = new ShufflePlaybackController(new ShufflesApi(owner.ApiClient), owner.ApiClient);
             var shuffle = await controller.StartAsync(scope, ct);
             if (!Current()) return;
-            _shuffleController = controller;
             int? libraryId = scope.Kind == "library" && int.TryParse(scope.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var library) ? library : null;
             await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
-                authority: owner, cancellationToken: ct, confirmedIntent: intent);
+                authority: owner, cancellationToken: ct, confirmedIntent: intent, shuffleStart: new(controller, Current));
         }
         catch (OperationCanceledException) { }
         catch (ApiException error) when (error.StatusCode == 409) { if (Current()) ReportShuffleFailure(HudText("shuffle.nothingToPlay", "Nothing here can be played.")); }
@@ -115,7 +127,8 @@ public partial class PlayerService
         var generation = Volatile.Read(ref _playRequestGeneration);
         var authority = owner.ApiClient.CaptureContext();
         var libraryId = ActiveLibraryId;
-        bool Current() => ContentId == contentId && generation == Volatile.Read(ref _playRequestGeneration)
+        var preceding = Volatile.Read(ref _latestPlayIntent);
+        bool Current() => ReferenceEquals(preceding, Volatile.Read(ref _latestPlayIntent)) && ContentId == contentId && generation == Volatile.Read(ref _playRequestGeneration)
             && ActiveShuffleId == shuffleId && !_closing && !ownerToken.IsCancellationRequested && ReferenceEquals(owner, _activeAuthority) && owner.ApiClient.IsCurrentContext(authority);
         var restoreFullscreen = _restoreFullscreenAfterPostRollContinue || State == PlayerState.Fullscreen || _videoWindow?.IsFullscreen == true;
         try
@@ -125,7 +138,7 @@ public partial class PlayerService
             if (trigger == PlaybackStartTrigger.Automatic) _stillWatching.ExpectAutomaticStart(shuffle.Current.ContentId);
             started = true;
             await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
-                authority: owner, cancellationToken: ownerToken, automaticContinuation: trigger == PlaybackStartTrigger.Automatic);
+                authority: owner, cancellationToken: ownerToken, automaticContinuation: trigger == PlaybackStartTrigger.Automatic, precedingIntent: preceding);
             if (restoreFullscreen && !ownerToken.IsCancellationRequested && ReferenceEquals(owner, _activeAuthority)) RestoreFullscreenAfterPostRollContinue();
         }
         catch (OperationCanceledException) { }

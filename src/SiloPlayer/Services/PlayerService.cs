@@ -183,7 +183,7 @@ public partial class PlayerService : IDisposable
     private CancellationTokenSource? _playRequestCts;
     private CancellationTokenSource? _scopedViewerPlayCts;
     private readonly object _playIntentGate = new();
-    private object? _latestPlayIntent;
+    private object _latestPlayIntent = new();
     private object? _viewerPlayReservation;
     private string? _retiredPlayContentId;
     private long _playRequestGeneration;
@@ -2729,9 +2729,17 @@ public partial class PlayerService : IDisposable
         WatchPartyPreparation? watchPartyPreparation = null,
         bool roomPlayback = false,
         bool automaticContinuation = false,
-        object? confirmedIntent = null)
+        object? confirmedIntent = null,
+        ShuffleStart? shuffleStart = null,
+        object? precedingIntent = null)
     {
-        var intent = confirmedIntent ?? BeginPlayIntent();
+        if (cancellationToken.IsCancellationRequested) return;
+        object intent;
+        lock (_playIntentGate)
+        {
+            if (precedingIntent != null && !ReferenceEquals(precedingIntent, _latestPlayIntent)) return;
+            intent = confirmedIntent ?? BeginPlayIntent();
+        }
         var closeGeneration = Volatile.Read(ref _closeGeneration);
         if (confirmedIntent == null && !roomPlayback && !automaticContinuation &&
             (authority == null || ReferenceEquals(authority, _localAuthority)) &&
@@ -2760,7 +2768,7 @@ public partial class PlayerService : IDisposable
         CancellationTokenSource? previousIntent = null;
         lock (_playIntentGate)
         {
-            if (!ReferenceEquals(intent, _latestPlayIntent)) return;
+            if (!ReferenceEquals(intent, _latestPlayIntent) || shuffleStart?.Current() == false) return;
             _stillWatching.ConsumeStart(contentId);
             Interlocked.Exchange(ref _viewerPlayReservation, reservation);
             if (supersedesPreparation)
@@ -2828,7 +2836,7 @@ public partial class PlayerService : IDisposable
                 }
                 await PlayRequestAsync(contentId, fromStart, fileId, audioTrackIndex,
                     subtitleSelection, startPositionOverride, HasRemoteAuthority ? null : prefetchedWatchDetail,
-                    subtitleTrackSignature, libraryId, shuffleId, cancellationToken, sourceVersionPinned, expectedOwner, watchPartyPreparation);
+                    subtitleTrackSignature, libraryId, shuffleId, cancellationToken, sourceVersionPinned, expectedOwner, watchPartyPreparation, shuffleStart);
             }
             finally { _authoritySwitchGate.Release(); }
         }
@@ -2891,7 +2899,7 @@ public partial class PlayerService : IDisposable
         int? audioTrackIndex, int? subtitleSelection, double? startPositionOverride,
         WatchDetailResponse? prefetchedWatchDetail, SubtitleTrackSignature? subtitleTrackSignature,
         int? libraryId, string? shuffleId, CancellationToken cancellationToken, bool? sourceVersionPinned,
-        ViewerPlayOwner? expectedOwner, WatchPartyPreparation? watchPartyPreparation)
+        ViewerPlayOwner? expectedOwner, WatchPartyPreparation? watchPartyPreparation, ShuffleStart? shuffleStart)
     {
         if (_closing)
         { ReportAbandonedPlayback(expectedOwner); return; }
@@ -2934,9 +2942,9 @@ public partial class PlayerService : IDisposable
                 libraryId,
                 shuffleId,
                 ownerToken,
-                sourceVersionPinned, expectedOwner, watchPartyPreparation);
+                sourceVersionPinned, expectedOwner, watchPartyPreparation, shuffleStart);
         }
-        catch (OperationCanceledException) when (ownerCts.IsCancellationRequested ||
+        catch (OperationCanceledException) when (ownerCts.IsCancellationRequested || shuffleStart?.Current() == false ||
             expectedOwner is { } owner && !IsCurrentViewerPlayOwner(_activeAuthority, owner))
         {
             LogToFile("state_trace.txt", $"Play request superseded: contentId={contentId}");
@@ -2977,7 +2985,8 @@ public partial class PlayerService : IDisposable
         CancellationToken requestToken,
         bool? sourceVersionPinned,
         ViewerPlayOwner? expectedOwner = null,
-        WatchPartyPreparation? watchPartyPreparation = null)
+        WatchPartyPreparation? watchPartyPreparation = null,
+        ShuffleStart? shuffleStart = null)
     {
         var authority = _activeAuthority;
         var requestGeneration = Volatile.Read(ref _playRequestGeneration);
@@ -3027,6 +3036,7 @@ public partial class PlayerService : IDisposable
         {
             await CancelAndDrainTransportRestartsAsync(requestToken);
             EnsureCurrentOwner();
+            if (shuffleStart?.Current() == false) throw new OperationCanceledException(requestToken);
             SetSwitchingContent(true);
         }
         catch
@@ -3136,6 +3146,7 @@ public partial class PlayerService : IDisposable
         ContentId = contentId;
         ActiveLibraryId = libraryId;
         if (string.IsNullOrWhiteSpace(shuffleId)) _shuffleController?.Leave();
+        else if (shuffleStart != null) _shuffleController = shuffleStart.Controller;
         else ShuffleController.Attach(shuffleId);
         _resumePosition = 0;
         _transportStartPosition = null;
