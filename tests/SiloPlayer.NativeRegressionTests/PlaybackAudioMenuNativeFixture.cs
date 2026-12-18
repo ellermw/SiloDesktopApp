@@ -471,6 +471,7 @@ internal static class PlaybackCommonMenuNativeFixture
                 if (retirementCase!.Contains("successor", StringComparison.Ordinal))
                 {
                     wire.HoldSuccessorReplan = true;
+                    if (retirementCase.EndsWith("seek", StringComparison.Ordinal)) Set(service, "_seekRestartCts", cancellation);
                     successor = retirementCase.EndsWith("seek", StringComparison.Ordinal)
                         ? (Task)Call(service, "RestartTransportForSeekAsync", 2d, false,
                             (long)Get(service, "_seekRestartGeneration")!, cancellation, null, false)!
@@ -1877,6 +1878,7 @@ internal static partial class PlaybackAudioMenuNativeFixture
                 if (retirementCase!.Contains("successor", StringComparison.Ordinal))
                 {
                     wire.HoldSuccessorReplan = true;
+                    if (retirementCase.EndsWith("seek", StringComparison.Ordinal)) Set(service, "_seekRestartCts", cancellation);
                     successor = retirementCase.EndsWith("seek", StringComparison.Ordinal)
                         ? (Task)Call(service, "RestartTransportForSeekAsync", 2d, false,
                             (long)Get(service, "_seekRestartGeneration")!, cancellation, null, false)!

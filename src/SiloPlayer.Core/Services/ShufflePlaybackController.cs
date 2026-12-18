@@ -41,7 +41,16 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
         var context = client.CaptureContext();
         long revision;
         lock (_gate) revision = ++_startRevision;
-        var result = await api.CreateAsync(scope, context, ct);
+        bool Retired()
+        {
+            lock (_gate) return revision != _startRevision || !client.IsCurrentContext(context);
+        }
+        Shuffle result;
+        try { result = await api.CreateAsync(scope, context, ct); }
+        catch (Exception) when (Retired())
+        {
+            throw new OperationCanceledException("Shuffle start retired.");
+        }
         var completed = false;
         void EnsurePending()
         {
