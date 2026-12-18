@@ -15,6 +15,12 @@ internal static class RoomNavigationOwnershipNativeFixture
     internal static async Task RunAsync()
     {
         var mode = Environment.GetEnvironmentVariable("SILO_NATIVE_ROOM_LIFECYCLE") ?? "superseded";
+        await RunNavigationAsync(mode, upgraded: false);
+        if (mode == "leave-only") await RunNavigationAsync(mode, upgraded: true);
+    }
+
+    private static async Task RunNavigationAsync(string mode, bool upgraded)
+    {
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var previous = (IServiceProvider)field.GetValue(null)!;
         using var wire = new Wire(mode); using var http = new HttpClient(wire);
@@ -50,14 +56,14 @@ internal static class RoomNavigationOwnershipNativeFixture
                 frame.Navigate(typeof(Page));
                 if (mode == "leave-only")
                 {
-                    // PartyUpgrades is client state in this scenario, not a field in
-                    // the official capabilities response. Set it before adoption.
-                    oldPage.ViewModel.PropertyChanged += (_, e) =>
-                    {
-                        if (e.PropertyName == nameof(WatchTogetherRoomViewModel.Room))
-                            oldPage.ViewModel.Capabilities.PartyUpgrades = true;
-                    };
-                    await CheckShuffleHandoffAsync(player, client, coordinator, wire);
+                    // Exercise the official response unchanged as well as the upgraded client path.
+                    if (upgraded)
+                        oldPage.ViewModel.PropertyChanged += (_, e) =>
+                        {
+                            if (e.PropertyName == nameof(WatchTogetherRoomViewModel.Room))
+                                oldPage.ViewModel.Capabilities.PartyUpgrades = true;
+                        };
+                    await CheckShuffleHandoffAsync(player, client, coordinator, wire, upgraded);
                 }
                 if (mode == "clear") coordinator.ClearActiveRoom();
                 if (mode == "authority") auth.ConfigureServer("https://room-other.invalid");
@@ -110,7 +116,7 @@ internal static class RoomNavigationOwnershipNativeFixture
         protected override Func<CancellationToken, Task<bool>> SoloPlaybackConfirmation => _ => { Prompts++; return Answer; };
     }
 
-    private static async Task CheckShuffleHandoffAsync(PromptPlayer player, SiloApiClient client, WatchTogetherCoordinator coordinator, Wire wire)
+    private static async Task CheckShuffleHandoffAsync(PromptPlayer player, SiloApiClient client, WatchTogetherCoordinator coordinator, Wire wire, bool upgraded)
     {
         var failures = 0;
         player.ShuffleFailed += _ => failures++;
@@ -127,8 +133,11 @@ internal static class RoomNavigationOwnershipNativeFixture
         object? Field(string name) => typeof(PlayerService).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(player);
         var gate = (SemaphoreSlim)Field("_authoritySwitchGate")!;
         player.Answer = Task.FromResult(true);
-        foreach (var scenario in new[] { "accepted", "newer-play", "late-lobby" })
+        foreach (var scenario in new[] { "newer-play", "accepted", "replacement", "late-lobby" })
         {
+            var original = player.ActiveShuffle;
+            if (scenario == "replacement" && (original == null || player.ShuffleNext?.ContentId != "next"))
+                throw new InvalidOperationException("Expected an established shuffle before replacing it.");
             var reservation = Field("_viewerPlayReservation");
             var expectedPrompts = player.Prompts + 1;
             var creates = wire.Creates;
@@ -141,7 +150,7 @@ internal static class RoomNavigationOwnershipNativeFixture
             {
                 await Until(() => wire.Creates == creates + 1);
                 if (player.Prompts != expectedPrompts) throw new InvalidOperationException("Shuffle was created without exactly one confirmation.");
-                if (scenario == "newer-play")
+                if (scenario is "newer-play" or "replacement")
                 {
                     play = player.PlayAsync("newer", expectedIdentityContext: client.CaptureIdentityContext(), cancellationToken: stop.Token);
                     if (ReferenceEquals(reservation, Field("_viewerPlayReservation")) || play.IsCompleted)
@@ -152,7 +161,8 @@ internal static class RoomNavigationOwnershipNativeFixture
                 if (scenario == "late-lobby")
                 {
                     wire.Release.TrySetResult();
-                    await Until(() => coordinator.ActiveRoom is { Capabilities.PartyUpgrades: true, Room.Phase: "lobby" });
+                    await Until(() => coordinator.ActiveRoom is { Capabilities.StagedSelection: true, Room.Phase: "lobby" } room &&
+                        room.Capabilities.PartyUpgrades == upgraded);
                 }
                 var acceptedOrder = (long)Field("_latestAcceptedSoloConfirmation")!;
                 wire.ReleaseShuffle.TrySetResult();
@@ -164,8 +174,9 @@ internal static class RoomNavigationOwnershipNativeFixture
                 else
                 {
                     await shuffle.WaitAsync(TimeSpan.FromSeconds(3));
-                    if (player.IsShufflePlayback || !ReferenceEquals(reservation, Field("_viewerPlayReservation")) ||
-                        scenario == "newer-play" && play.IsCompleted || scenario == "late-lobby" && coordinator.ActiveRoom?.RoomId != "a")
+                    if (player.ActiveShuffleId != original?.Id || !ReferenceEquals(player.ActiveShuffle, original) ||
+                        !ReferenceEquals(reservation, Field("_viewerPlayReservation")) ||
+                        (scenario is "newer-play" or "replacement") && play.IsCompleted || scenario == "late-lobby" && coordinator.ActiveRoom?.RoomId != "a")
                         throw new InvalidOperationException($"Late shuffle displaced {scenario}.");
                 }
                 if (player.Prompts != expectedPrompts || failures != 1 ||
@@ -177,6 +188,12 @@ internal static class RoomNavigationOwnershipNativeFixture
                 stop.Cancel();
                 gate.Release();
                 await Task.WhenAll(shuffle, play);
+            }
+            if (scenario == "replacement")
+            {
+                if (player.ActiveShuffleId != original!.Id || !ReferenceEquals(player.ShuffleNext, original.Next))
+                    throw new InvalidOperationException("Canceling the queued Play lost the original shuffle or next pick.");
+                await player.StopShuffleAsync();
             }
         }
     }
@@ -219,6 +236,8 @@ internal static class RoomNavigationOwnershipNativeFixture
             {
                 if (Interlocked.Increment(ref _capabilities) == 1 && mode is not ("held-join" or "end-join"))
                 { Started.TrySetResult(); await Release.Task.WaitAsync(ct); }
+                if (mode == "leave-only")
+                    return Json("""{"revision":"fixture","state":"available","allowed":true,"staged_selection":true,"lobby_ready":true}""");
                 return Json("{}");
             }
             if (path.EndsWith("/rooms/a", StringComparison.Ordinal) || path.EndsWith("/rooms/b", StringComparison.Ordinal))

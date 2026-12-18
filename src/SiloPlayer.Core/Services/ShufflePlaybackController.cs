@@ -20,7 +20,10 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
         get { lock (_gate) return Id != null && _context is { } context && client.IsCurrentContext(context); }
     }
 
-    public async Task<Shuffle> StartAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
+    public Task<Shuffle> StartAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
+        => StartAsync(scope, static () => true, ct);
+
+    public async Task<Shuffle> StartAsync(ShuffleScopeRequest scope, Func<bool> canCommit, CancellationToken ct)
     {
         var context = client.CaptureContext();
         long revision;
@@ -31,6 +34,8 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
             lock (_gate)
             {
                 EnsureCurrent(revision, context, ct);
+                // A superseded creation must not replace the running shuffle or its next pick.
+                if (!canCommit()) throw new OperationCanceledException("Shuffle start was superseded.", ct);
                 _context = context; Id = result.Id; Snapshot = result; Exhausted = false;
                 return result;
             }

@@ -38,7 +38,10 @@ public partial class PlayerService
     {
         if (IsWatchTogetherPlayback || _closing || ct.IsCancellationRequested) return;
         long order = 0;
-        if (SoloPlaybackConfirmation is { } confirm)
+        var confirm = SoloPlaybackConfirmation;
+        var coordinator = confirm == null ? null : App.Services.GetService<WatchTogetherCoordinator>();
+        var roomAtPrompt = coordinator?.ActiveRoom is { Room: not null, ClosedReason: null } room ? room : null;
+        if (confirm != null)
         {
             order = Interlocked.Increment(ref _soloConfirmationOrder);
             var closeGeneration = Volatile.Read(ref _closeGeneration);
@@ -62,23 +65,19 @@ public partial class PlayerService
         var owner = _localAuthority;
         var generation = Volatile.Read(ref _playRequestGeneration);
         var authority = owner.ApiClient.CaptureContext();
-        // A pending join can adopt a lobby without starting playback. A successful
-        // confirmation clears any live upgraded room, so it cannot cover this one.
+        // An existing legacy room needs no leave prompt. A different lobby adopted
+        // during confirmation or creation is never covered by this solo request.
         bool ConfirmationCurrent() => order == 0 ||
             (order == Volatile.Read(ref _latestAcceptedSoloConfirmation) &&
-             App.Services.GetService<WatchTogetherCoordinator>()?.ActiveRoom is not
-                 { Capabilities.PartyUpgrades: true, Room: not null, ClosedReason: null });
+             (coordinator?.ActiveRoom is not { Room: not null, ClosedReason: null } live ||
+              (ReferenceEquals(live, roomAtPrompt) && !live.Capabilities.PartyUpgrades)));
         bool Current() => ReferenceEquals(owner, _activeAuthority) && generation == Volatile.Read(ref _playRequestGeneration) &&
             !_closing && owner.ApiClient.IsCurrentContext(authority) && !ct.IsCancellationRequested && ConfirmationCurrent();
         try
         {
             var controller = ShuffleController;
-            var shuffle = await controller.StartAsync(scope, ct);
-            if (!Current())
-            {
-                if (ReferenceEquals(controller.Snapshot, shuffle)) controller.Leave();
-                return;
-            }
+            var shuffle = await controller.StartAsync(scope, Current, ct);
+            if (!Current() || !ReferenceEquals(controller.Snapshot, shuffle)) return;
             int? libraryId = scope.Kind == "library" && int.TryParse(scope.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var library) ? library : null;
             await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
                 authority: owner, cancellationToken: ct, soloConfirmed: true);
