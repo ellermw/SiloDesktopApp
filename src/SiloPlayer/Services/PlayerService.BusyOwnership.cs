@@ -8,6 +8,7 @@ public partial class PlayerService
 {
     private readonly object _playbackBusyLock = new();
     private long _playbackBusyRevision;
+    private long? _subtitlePreemptionRevision;
     private long _mpvLoadBusyRevision;
     private long _mpvLoadParentBusyRevision;
     private volatile bool _isLoading;
@@ -102,7 +103,10 @@ public partial class PlayerService
             // for the restart gate. Legacy OSC selections already claim busy
             // before dispatch, and automatic quality waits for the viewer.
             if (preemptSubtitleReplan && _subtitleReplanPauseIntent.HasValue)
+            {
                 claim = BeginPlaybackBusy(loading: false) with { MatchSession = false };
+                _subtitlePreemptionRevision = claim.Revision;
+            }
         }
         try
         {
@@ -111,7 +115,9 @@ public partial class PlayerService
         }
         finally
         {
-            if (claim != null) ReleasePlaybackBusy(claim);
+            // A new request retires the switch, but may abandon its drain without
+            // ever claiming the native file. Release only this preemption revision.
+            if (claim != null) ReleasePlaybackBusy(claim with { MatchPlayRequest = false });
         }
     }
 

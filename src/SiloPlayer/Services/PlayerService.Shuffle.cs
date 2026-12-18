@@ -50,7 +50,7 @@ public partial class PlayerService
     public async Task StartShuffleAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
     {
         if (IsWatchTogetherPlayback || _closing || ct.IsCancellationRequested) return;
-        var intent = BeginPlayIntent();
+        using var intent = BeginPlayIntent();
         var owner = _localAuthority;
         var authority = owner.ApiClient.CaptureContext();
         var coordinator = App.Services.GetService<WatchTogetherCoordinator>();

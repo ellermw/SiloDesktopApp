@@ -982,7 +982,8 @@ public partial class PlaybackManager : IDisposable
             // A final 410 must not fall through to a fresh start: the session is over.
             catch (Exception ex) when (PlaybackSessionEndRules.Classify(ex) != null)
             {
-                if (currentOwner?.Invoke() == false) throw new OperationCanceledException("Subtitle owner retired.", ex, ct);
+                // Choice ownership gates adoption, not a final answer for the attempt.
+                // EndSession checks the captured ID and ignores a replaced session.
                 throw EndSession(sessionId, ex);
             }
             catch (Exception ex) when (retryRecovery && PlaybackSessionEndRules.IsSessionMissing(ex))

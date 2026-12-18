@@ -2690,10 +2690,20 @@ public partial class PlayerService : IDisposable
             throw new InvalidOperationException("Playback was interrupted by another action. Wait for the player to finish closing or open the current Watch Party, then try again.");
     }
 
-    // Order history reads and dialogs by invocation, without reserving playback or canceling a load.
-    private object BeginPlayIntent()
+    // A pending viewer start takes precedence over EOF even before it reserves
+    // playback. A declined or canceled start must not block later continuations.
+    private sealed class PlayIntent : IDisposable
     {
-        lock (_playIntentGate) return _latestPlayIntent = new object();
+        public volatile bool Pending = true;
+        public void Dispose() => Pending = false;
+    }
+
+    // Order history reads and dialogs by invocation, without reserving playback or canceling a load.
+    private PlayIntent BeginPlayIntent()
+    {
+        var intent = new PlayIntent();
+        lock (_playIntentGate) _latestPlayIntent = intent;
+        return intent;
     }
 
     internal Func<CancellationToken, Func<bool>, Task<bool>> ConfirmSoloPlayback { get; init; } = static (ct, current) =>
@@ -2730,17 +2740,19 @@ public partial class PlayerService : IDisposable
         WatchPartyPreparation? watchPartyPreparation = null,
         bool roomPlayback = false,
         bool automaticContinuation = false,
-        object? confirmedIntent = null,
+        PlayIntent? confirmedIntent = null,
         ShuffleStart? shuffleStart = null,
         object? precedingIntent = null)
     {
         if (cancellationToken.IsCancellationRequested) return;
-        object intent;
+        PlayIntent intent;
         lock (_playIntentGate)
         {
             if (precedingIntent != null && !ReferenceEquals(precedingIntent, _latestPlayIntent)) return;
             intent = confirmedIntent ?? BeginPlayIntent();
         }
+        // A preconfirmed shuffle owns its intent across the whole handoff.
+        using var admission = confirmedIntent == null ? intent : null;
         var closeGeneration = Volatile.Read(ref _closeGeneration);
         if (confirmedIntent == null && !roomPlayback && !automaticContinuation &&
             (authority == null || ReferenceEquals(authority, _localAuthority)) &&
@@ -3599,12 +3611,16 @@ public partial class PlayerService : IDisposable
         // Before the first load there is no transition back to Idle to detach
         // the room. A newer room start can already have reserved its turn.
         if (State == PlayerState.Idle && IsWatchTogetherPlayback &&
-            _roomPreparationOwner.Generation == Volatile.Read(ref _roomPlaybackGeneration) &&
             ReferenceEquals(_roomPreparationOwner.Reservation, Volatile.Read(ref _viewerPlayReservation)))
         {
-            if (App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
-                coordinator.NotifyPlaybackEnded();
-            else SetWatchTogetherPlayback(false);
+            var coordinator = App.Services.GetService<WatchTogetherCoordinator>();
+            // Joining a matching room can attach this very session during a solo start.
+            if (_roomPreparationOwner.Generation == Volatile.Read(ref _roomPlaybackGeneration) ||
+                coordinator?.IsAttachedTo(sessionId) == true)
+            {
+                if (coordinator != null) coordinator.NotifyPlaybackEnded();
+                else SetWatchTogetherPlayback(false);
+            }
         }
         // The toast stays on the page the viewer lands on. Closing first keeps the pause below from reporting
         // to the ended session.
@@ -5930,13 +5946,14 @@ public partial class PlayerService : IDisposable
     private async Task ContinueAudiobookPartAsync(string contentId, int fileId, double absoluteStart)
     {
         var preceding = Volatile.Read(ref _latestPlayIntent);
+        var admissionPending = preceding is PlayIntent { Pending: true };
         var claim = BeginPlaybackBusy(loading: false);
         var libraryId = ActiveLibraryId;
         var ownerToken = _authorityLifetimeCts.Token;
         try
         {
             await ReportAudiobookProgressAsync(absoluteStart, force: true).ConfigureAwait(false);
-            if (!OwnsPlaybackBusy(claim) || claim.Manager?.CurrentSessionEnded == true || ownerToken.IsCancellationRequested ||
+            if (admissionPending || !OwnsPlaybackBusy(claim) || claim.Manager?.CurrentSessionEnded == true || ownerToken.IsCancellationRequested ||
                 ContentId != contentId || !ReferenceEquals(preceding, Volatile.Read(ref _latestPlayIntent))) return;
             _stillWatching.ExpectAutomaticStart(contentId);
             await PlayWithOwnerAsync(contentId, automaticContinuation: true, fileId: fileId, startPositionOverride: absoluteStart,
@@ -6799,12 +6816,12 @@ public partial class PlayerService : IDisposable
         var ct = loadingOwner?.Token ?? CancellationToken.None;
         using var replanCts = CancellationTokenSource.CreateLinkedTokenSource(ct, authorityToken);
         var replanToken = replanCts.Token;
-        bool CurrentPlayback(bool matchFileGeneration = true) => !_closing && !replanToken.IsCancellationRequested &&
+        bool CurrentPlayback(bool matchFileGeneration = true, bool matchPlayRequest = true) => !_closing && !replanToken.IsCancellationRequested &&
             !manager.CurrentSessionEnded &&
             ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity) &&
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(mpv, _mpv) && ReferenceEquals(video, _videoWindow) &&
             ReferenceEquals(loadingOwner, _playbackCts) &&
-            content == ContentId && playGeneration == Volatile.Read(ref _playRequestGeneration) &&
+            content == ContentId && (!matchPlayRequest || playGeneration == Volatile.Read(ref _playRequestGeneration)) &&
             (!matchFileGeneration || fileGeneration == Volatile.Read(ref _playbackFileGeneration)) &&
             roomGeneration == Volatile.Read(ref _roomPlaybackGeneration) && _playbackTerminalState == null;
         bool CurrentOwner(bool matchFileGeneration = true) => CurrentPlayback(matchFileGeneration) &&
@@ -7138,6 +7155,14 @@ public partial class PlayerService : IDisposable
                 {
                     var retireTentativeChoice = false;
                     var priorLoadPending = PriorOwnerSubmittedLoad() && Volatile.Read(ref _fileLoadTimeoutCts) != null;
+                    var sameRequest = playGeneration == Volatile.Read(ref _playRequestGeneration);
+                    var ownsPause = OwnsReplanRevision() || _subtitlePreemptionRevision == _playbackBusyRevision;
+                    // A play waiting on this gate can retire the choice without replacing
+                    // the file. Once we published a grant, the old input is unsafe to thaw.
+                    if (!loadStarted && !recoveryScheduled && !sameRequest && (subtitlePlanAdopted || transportPreparationAttempted) &&
+                        ownsPause && CurrentPlayback(matchPlayRequest: false) &&
+                        ReferenceEquals(manager.CurrentSession, replanSession))
+                        RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);
                     if (!loadStarted && !recoveryScheduled)
                     {
                         retireTentativeChoice = transportMutationAttempted && !OwnsReplanRevision() &&
@@ -7146,19 +7171,19 @@ public partial class PlayerService : IDisposable
                             manager.CurrentSession?.MediaFileId == session.MediaFileId;
                         // A pending play can retire this choice but abandon its drain.
                         // Only release our own revision on the same live native file.
-                        var released = busyOwner != null && ReleasePlaybackBusy(busyOwner with
-                            { MatchSession = false, MatchPlayRequest = false }) != null;
-                        if (released && pausedForReplan)
+                        if (busyOwner != null) busyOwner = busyOwner with { MatchPlayRequest = false };
+                        if (busyOwner != null && ReleasePlaybackBusy(busyOwner with { MatchSession = false }) != null &&
+                            pausedForReplan)
                             _restorePausedAfterLoad = null;
                         // A queued switch can take the busy flags before it
                         // enters the restart gate. This worker still owns its
                         // native pause until a different file/load replaces it.
-                        var sameRequest = playGeneration == Volatile.Read(ref _playRequestGeneration);
                         if (pausedForReplan && !_closing && !manager.CurrentSessionEnded && _playbackTerminalState == null &&
                             ReferenceEquals(authority, _activeAuthority) && ReferenceEquals(manager, _playbackManager) &&
                             ReferenceEquals(mpv, _mpv) && ReferenceEquals(video, _videoWindow) &&
                             ReferenceEquals(loadingOwner, _playbackCts) && content == ContentId &&
-                            !ct.IsCancellationRequested && (released || sameRequest) &&
+                            !ct.IsCancellationRequested && (sameRequest || ownsPause &&
+                                ReferenceEquals(manager.CurrentSession, session)) &&
                             fileGeneration == Volatile.Read(ref _playbackFileGeneration) &&
                             roomGeneration == Volatile.Read(ref _roomPlaybackGeneration))
                         {
