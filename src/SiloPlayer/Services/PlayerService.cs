@@ -7080,10 +7080,11 @@ public partial class PlayerService : IDisposable
                 }
             }
             finally { _transportRestartGate.Release(); }
-            if (reconcileDeferredSelection && CurrentOwner())
-                await ReconcileDeferredSubtitleSelectionAsync(manager, session);
+            // Hand EOF back to the surviving file before a deferred preference save can outlive this request.
             if (restoreEpisodeEnd && CurrentOwner() && ReferenceEquals(manager.CurrentSession, session))
                 RestoreRefusedEpisodeEnd();
+            if (reconcileDeferredSelection && CurrentOwner())
+                await ReconcileDeferredSubtitleSelectionAsync(manager, session);
         }
         return SubtitleTransportResult.Failed;
     }

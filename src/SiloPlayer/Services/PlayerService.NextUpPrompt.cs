@@ -34,10 +34,11 @@ public partial class PlayerService
         lock (_nextUpPromptGate)
         {
             // Another scrub can supersede a replan after the outgoing file ended.
-            // Only a still-current signal can follow that file into the new seek.
-            var suppressed = seeking && _suppressedEpisodeEnd is { } held && Current(held) ? held : null;
+            // A canceled play reservation changes the request, not the file or seek.
+            var suppressed = seeking && _suppressedEpisodeEnd is { } held && CurrentEpisodeBoundary(held) ? held : null;
             var seek = ++_episodeSeek;
-            _suppressedEpisodeEnd = suppressed == null ? null : suppressed with { Seek = seek };
+            _suppressedEpisodeEnd = suppressed == null ? null : suppressed with
+                { Play = Volatile.Read(ref _playRequestGeneration), Seek = seek };
             var pending = _pendingEpisodeEnd ?? _interruptedEpisodeEnd;
             _pendingEpisodeEnd = null;
             // A remux seek may be refused while the old stream stays at EOF.
@@ -98,8 +99,10 @@ public partial class PlayerService
         _ = RefreshNextUpPromptSecondsAsync(_authorityLifetimeCts.Token, reset: true, replacing: revision);
     }
 
-    private bool Current(EpisodeEnd end) => !_closing && State != PlayerState.Idle &&
-        !IsWatchTogetherPlayback && !IsShufflePlayback && end.Play == Volatile.Read(ref _playRequestGeneration) &&
+    private bool Current(EpisodeEnd end) => end.Play == Volatile.Read(ref _playRequestGeneration) && CurrentEpisodeBoundary(end);
+
+    private bool CurrentEpisodeBoundary(EpisodeEnd end) => !_closing && State != PlayerState.Idle &&
+        !IsWatchTogetherPlayback && !IsShufflePlayback &&
         end.Load == Volatile.Read(ref _fileLoadGeneration) && end.Seek == Volatile.Read(ref _episodeSeek);
 
     private EpisodeEnd CaptureEpisodeEnd(string trigger) => new(Volatile.Read(ref _playRequestGeneration),
