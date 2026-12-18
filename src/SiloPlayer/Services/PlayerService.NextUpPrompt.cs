@@ -69,32 +69,24 @@ public partial class PlayerService
         else ResumeSuppressedEpisodeEnd();
     }
 
+    // A live revision survives lane cancellation. Only a still-running request
+    // for this play and file can be relied on to resolve an unloaded choice.
+    private bool HasNextUpReader(long play, long load) => _nextUpReadPlay == play && _nextUpReadFile == load &&
+        (_liveNextUpRead != 0 ? _livePlaybackSettings.HasPendingRequest : _nextUpPromptRead is { IsCancellationRequested: false });
+
     private void ResumeInterruptedNextUpRead()
     {
-        if (_closing || _switchingContent || State == PlayerState.Idle || IsWatchTogetherPlayback ||
-            !IsCurrentPlaybackSeriesEpisode() || _playbackManager?.CurrentSession == null) return;
-        EpisodeEnd? rebound = null;
+        if (_closing || IsSwitchingContent || _playbackTerminalState != null || State == PlayerState.Idle || IsWatchTogetherPlayback ||
+            !IsCurrentPlaybackSeriesEpisode() || _playbackManager?.CurrentSession == null ||
+            _nativeOutputOwner is { } output && !OwnsNativeOutput(output)) return;
+        if (NextUpOff && _postRollActive && !_postRollVideoEnded) DismissDisabledPreview();
         long revision;
         lock (_nextUpPromptGate)
         {
             var play = Volatile.Read(ref _playRequestGeneration);
             var load = Volatile.Read(ref _fileLoadGeneration);
-            // An abandoned reservation invalidates queued delivery, not the surviving file's EOF.
-            if (_interruptedEpisodeEnd is { } end && end.Play != play && end.Load == load &&
-                end.Seek == _episodeSeek && Volatile.Read(ref _seekRestartCts) == null)
-                _interruptedEpisodeEnd = rebound = end with { Play = play };
-            else
-            {
-                if (_nextUpPromptSeconds != NextUpPromptUnloaded || _nextUpReadFile != load || _nextUpReadPlay == play) return;
-                if (_pendingEpisodeEnd is { } held && held.Load == _nextUpReadFile)
-                    _pendingEpisodeEnd = held with { Play = play };
-            }
+            if (_nextUpPromptSeconds != NextUpPromptUnloaded || _nextUpReadFile != load || HasNextUpReader(play, load)) return;
             revision = _nextUpPromptRevision;
-        }
-        if (rebound != null)
-        {
-            HandleSeriesEnd(rebound);
-            return;
         }
         _ = RefreshNextUpPromptSecondsAsync(_authorityLifetimeCts.Token, reset: true, replacing: revision);
     }
@@ -114,13 +106,11 @@ public partial class PlayerService
         lock (_nextUpPromptGate)
         {
             if (!Current(end)) return;
-            if (_switchingContent || _nextUpPromptSeconds == NextUpPromptUnloaded)
+            if (IsSwitchingContent || _nextUpPromptSeconds == NextUpPromptUnloaded)
             {
                 _interruptedEpisodeEnd = null;
                 _pendingEpisodeEnd = end;
-                if (_switchingContent) return;
-                if (_nextUpReadPlay == end.Play && _nextUpReadFile == end.Load &&
-                    (_liveNextUpRead != 0 || _nextUpPromptRead != null)) return;
+                if (IsSwitchingContent || HasNextUpReader(end.Play, end.Load)) return;
                 restart = _nextUpPromptRevision;
             }
             // Keep the boundary inheritable until the UI accepts the card or Off.
@@ -139,7 +129,7 @@ public partial class PlayerService
             lock (_nextUpPromptGate)
             {
                 if (!Current(end)) return;
-                retry = _switchingContent || _nextUpPromptSeconds == NextUpPromptUnloaded;
+                retry = IsSwitchingContent || _nextUpPromptSeconds == NextUpPromptUnloaded;
                 show = NextUpAllowed;
                 dismiss = _postRollActive;
                 if (!retry && show)
@@ -218,7 +208,7 @@ public partial class PlayerService
         {
             pending = _pendingEpisodeEnd;
             if (pending == null) return false;
-            if (_switchingContent || _nextUpPromptSeconds == NextUpPromptUnloaded) return true;
+            if (IsSwitchingContent || _nextUpPromptSeconds == NextUpPromptUnloaded) return true;
             _interruptedEpisodeEnd = pending;
             _pendingEpisodeEnd = null;
         }
@@ -248,15 +238,20 @@ public partial class PlayerService
         if (ResumePendingEpisodeEnd()) return;
         if (NextUpOff && _postRollActive && !IsWatchTogetherPlayback)
         {
-            var end = CaptureEpisodeEnd("Show Next Up turned off");
-            if (_postRollVideoEnded) HandleSeriesEnd(end);
-            else App.MainWindowInstance?.DispatcherQueue.TryEnqueue(() =>
-            {
-                if (!Current(end) || _switchingContent || !NextUpOff || !_postRollActive || _postRollVideoEnded) return;
-                ReturnFromPostRollPreview();
-                _playingNextShown = false;
-            });
+            if (_postRollVideoEnded) HandleSeriesEnd(CaptureEpisodeEnd("Show Next Up turned off"));
+            else DismissDisabledPreview();
         }
+    }
+
+    private void DismissDisabledPreview()
+    {
+        var owner = CaptureEpisodeEnd("Show Next Up turned off");
+        App.MainWindowInstance?.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!Current(owner) || IsSwitchingContent || !NextUpOff || !_postRollActive || _postRollVideoEnded) return;
+            ReturnFromPostRollPreview();
+            _playingNextShown = false;
+        });
     }
 
     private long BeginLiveNextUpRead(string key)

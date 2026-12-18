@@ -170,6 +170,7 @@ public partial class PlayerService
         // A rejected switch must rebind even a pending live Off before delivery.
         if (rejectedSwitch) RestoreRefusedEpisodeEnd();
         else ResumePendingEpisodeEnd();
+        ResumeInterruptedNextUpRead();
         return release;
     }
 
@@ -180,7 +181,7 @@ public partial class PlayerService
         EpisodeEnd? end;
         lock (_playbackBusyLock)
         {
-            if (_switchingContent) return;
+            if (IsSwitchingContent || _playbackTerminalState != null) return;
             // Leave the signal on the file while checking mpv. A successor can
             // claim it before we return to the busy lock for delivery.
             end = _suppressedEpisodeEnd;

@@ -3246,7 +3246,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
     private static object? Get(object target, string field) => target.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(target);
     private static void Set(object target, string field, object? value) => target.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(target, value);
     private static void Property(object target, string name, object value) => target.GetType().GetProperty(name)!.SetValue(target, value);
-    private sealed class HeldSubtitleServer : IDisposable
+    internal sealed class HeldSubtitleServer : IDisposable
     {
         private readonly HttpListener listener = new();
         private readonly bool oversized;

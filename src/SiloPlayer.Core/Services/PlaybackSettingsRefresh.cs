@@ -7,6 +7,8 @@ public sealed class PlaybackSettingsRefresh
 {
     private readonly object _gate = new();
     private CancellationTokenSource? _pending;
+    // Readers may hold a dependent settings lock; do not invert the registration lock order.
+    public bool HasPendingRequest => Volatile.Read(ref _pending) is { IsCancellationRequested: false };
 
     public Task RequestAsync(string? changedProfile, SettingsIdentityContext owner, CancellationToken lifetime,
         Func<bool> isCurrent, Func<CancellationToken, Task<ContractEffectiveSettingsResponse>> read,
