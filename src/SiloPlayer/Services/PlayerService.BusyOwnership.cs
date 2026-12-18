@@ -198,8 +198,21 @@ public partial class PlayerService
         // An in-flight switch can adopt a session before this selection finishes
         // draining. This early claim owns dispatch, not that session snapshot;
         // the switch core takes a session-bound claim once the drain completes.
-        var claim = BeginPlaybackBusy(loading: false, claimState: () => _qualitySwitchActive = quality)
-            with { MatchSession = false };
+        var claim = BeginPlaybackBusy(loading: false, claimState: () =>
+        {
+            _qualitySwitchActive = quality;
+            if (_subtitleReplanPauseIntent.HasValue) _subtitlePreemptionRevision = _playbackBusyRevision;
+        }) with { MatchSession = false };
+        void ReleaseDispatch()
+        {
+            ReleasePlaybackBusy(claim with { MatchPlayRequest = false }, () =>
+            {
+                _qualitySwitchActive = false;
+                // Dispatch can retire before it even queues at the restart gate.
+                if (_subtitlePreemptionRevision == claim.Revision && _subtitleReplanPauseIntent.HasValue)
+                    _subtitlePreemptionRevision = _playbackBusyRevision;
+            });
+        }
         bool ContextCurrent() => _playbackTerminalState == null && ReferenceEquals(authority, _activeAuthority) &&
             authority.ApiClient.IsCurrentIdentityContext(context);
         bool Current() => ContextCurrent() && OwnsPlaybackBusy(claim);
@@ -219,9 +232,8 @@ public partial class PlayerService
                     ShowNotice(title, detail, "error");
                 });
             }
-            finally { ReleasePlaybackBusy(claim, () => _qualitySwitchActive = false); }
+            finally { ReleaseDispatch(); }
         }
-        if (!dispatcher.TryEnqueue(() => _ = InvokeSelectionAsync()))
-            ReleasePlaybackBusy(claim, () => _qualitySwitchActive = false);
+        if (!dispatcher.TryEnqueue(() => _ = InvokeSelectionAsync())) ReleaseDispatch();
     }
 }

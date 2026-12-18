@@ -153,6 +153,7 @@ public partial class PlayerService : IDisposable
     private double? _transportDurationSeconds;
     private double _audiobookPartOffsetSeconds;
     private double _audiobookTotalDurationSeconds;
+    private long _audiobookSeekRevision;
     private long _lastAudiobookProgressReportTicks;
     private DateTimeOffset? _audiobookPausedAt;
     private Timer? _audiobookSleepTimer;
@@ -947,6 +948,8 @@ public partial class PlayerService : IDisposable
             : positionSeconds);
         if (IsAudiobook)
         {
+            // Even a local seek moves away from a deferred part boundary.
+            Interlocked.Increment(ref _audiobookSeekRevision);
             var targetPart = FindAudiobookPart(mediaPosition);
             var activeFileId = _playbackManager?.CurrentSession?.MediaFileId;
             if (targetPart.HasValue && targetPart.Value.Version.FileId != activeFileId &&
@@ -2694,9 +2697,16 @@ public partial class PlayerService : IDisposable
     // playback. A declined or canceled start must not block later continuations.
     private sealed class PlayIntent : IDisposable
     {
-        public volatile bool Pending = true;
-        public void Dispose() => Pending = false;
+        private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Completion => _completion.Task;
+        public void Dispose() => _completion.TrySetResult();
     }
+
+    // Only an accepted successor can take the outgoing file. Do not wait on
+    // the current session's own preparation (it may need Close to cancel it).
+    private Task? PendingReplacement() => Volatile.Read(ref _viewerPlayReservation) is PlayIntent reservation &&
+        !ReferenceEquals(reservation, _roomPreparationOwner.Reservation) && !reservation.Completion.IsCompleted
+            ? reservation.Completion : null;
 
     // Order history reads and dialogs by invocation, without reserving playback or canceling a load.
     private PlayIntent BeginPlayIntent()
@@ -3634,8 +3644,20 @@ public partial class PlayerService : IDisposable
             _webSocket = null;
             _ = DrainTerminalCommandAsync(socket, notice.Task);
         }
-        _ = CloseAsync();
+        _ = CloseEndedPlaybackAsync(sessionId);
         _mpv?.Pause();
+    }
+
+    private async Task CloseEndedPlaybackAsync(string sessionId)
+    {
+        // Close cancels the entire request lane. Let an accepted play retire
+        // the ended manager itself, or close it here if the play is abandoned.
+        while (PendingReplacement() is { } replacement)
+        {
+            await replacement;
+            if (_closing || _playbackManager?.SessionId != sessionId) return;
+        }
+        await CloseAsync();
     }
 
     private async Task DrainTerminalCommandAsync(PlaybackWebSocket socket, Task noticeDismissed)
@@ -5945,19 +5967,29 @@ public partial class PlayerService : IDisposable
 
     private async Task ContinueAudiobookPartAsync(string contentId, int fileId, double absoluteStart)
     {
-        var preceding = Volatile.Read(ref _latestPlayIntent);
-        var admissionPending = preceding is PlayIntent { Pending: true };
-        var claim = BeginPlaybackBusy(loading: false);
+        var claim = BeginPlaybackBusy(loading: false) with { MatchPlayRequest = false };
+        var identity = claim.Authority.ApiClient.CaptureIdentityContext();
+        var seek = Volatile.Read(ref _audiobookSeekRevision);
         var libraryId = ActiveLibraryId;
         var ownerToken = _authorityLifetimeCts.Token;
-        try
+        async Task AdvanceAsync(object preceding)
         {
-            await ReportAudiobookProgressAsync(absoluteStart, force: true).ConfigureAwait(false);
-            if (admissionPending || !OwnsPlaybackBusy(claim) || claim.Manager?.CurrentSessionEnded == true || ownerToken.IsCancellationRequested ||
+            if (preceding is PlayIntent intent) await intent.Completion.ConfigureAwait(false);
+            if (!OwnsPlaybackBusy(claim) || claim.Manager?.CurrentSessionEnded == true || ownerToken.IsCancellationRequested ||
+                !claim.Authority.ApiClient.IsCurrentIdentityContext(identity) || seek != Volatile.Read(ref _audiobookSeekRevision) ||
                 ContentId != contentId || !ReferenceEquals(preceding, Volatile.Read(ref _latestPlayIntent))) return;
             _stillWatching.ExpectAutomaticStart(contentId);
             await PlayWithOwnerAsync(contentId, automaticContinuation: true, fileId: fileId, startPositionOverride: absoluteStart,
                 libraryId: libraryId, authority: claim.Authority, cancellationToken: ownerToken, precedingIntent: preceding).ConfigureAwait(false);
+        }
+        try
+        {
+            await ReportAudiobookProgressAsync(absoluteStart, force: true).ConfigureAwait(false);
+            var preceding = Volatile.Read(ref _latestPlayIntent);
+            // Do not keep the player busy during a confirmation. The revision
+            // still identifies this boundary until a newer claim replaces it.
+            if (preceding is PlayIntent { Completion.IsCompleted: false }) _ = AdvanceAsync(preceding);
+            else await AdvanceAsync(preceding).ConfigureAwait(false);
         }
         finally
         {
@@ -7149,6 +7181,7 @@ public partial class PlayerService : IDisposable
         }
         finally
         {
+            long? interruptedRevision = null;
             try
             {
                 lock (_playbackBusyLock)
@@ -7162,8 +7195,16 @@ public partial class PlayerService : IDisposable
                     if (!loadStarted && !recoveryScheduled && !sameRequest && (subtitlePlanAdopted || transportPreparationAttempted) &&
                         ownsPause && CurrentPlayback(matchPlayRequest: false) &&
                         ReferenceEquals(manager.CurrentSession, replanSession))
-                        RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);
-                    if (!loadStarted && !recoveryScheduled)
+                    {
+                        if (PendingReplacement() == null)
+                            RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);
+                        else
+                        {
+                            wasPaused = PauseIntent();
+                            interruptedRevision = _playbackBusyRevision;
+                        }
+                    }
+                    if (!loadStarted && !recoveryScheduled && interruptedRevision == null)
                     {
                         retireTentativeChoice = transportMutationAttempted && !OwnsReplanRevision() &&
                             CurrentOwner(matchFileGeneration: false) &&
@@ -7198,6 +7239,27 @@ public partial class PlayerService : IDisposable
                 }
             }
             finally { _transportRestartGate.Release(); }
+            if (interruptedRevision != null)
+            {
+                // The replacement needs this gate to commit. Only repair a
+                // grant left behind after the last accepted play retires.
+                while (true)
+                {
+                    Task? replacement;
+                    lock (_playbackBusyLock)
+                    {
+                        if (interruptedRevision != _playbackBusyRevision || !CurrentPlayback(matchPlayRequest: false) ||
+                            !ReferenceEquals(manager.CurrentSession, replanSession)) break;
+                        replacement = PendingReplacement();
+                        if (replacement == null)
+                        {
+                            RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);
+                            break;
+                        }
+                    }
+                    await replacement.ConfigureAwait(false);
+                }
+            }
             if (reconcileDeferredSelection && CurrentOwner())
                 await ReconcileDeferredSubtitleSelectionAsync(manager, session);
         }
@@ -10929,7 +10991,8 @@ public partial class PlayerService : IDisposable
                     _serverEndedSessionLeft = sessionId;
                     _serverEndNoticeKey = null;
                     if (endNotice != null) App.Services.GetRequiredService<ToastService>().Warning(endNotice);
-                    _ = CloseAsync();
+                    _ = CloseEndedPlaybackAsync(sessionId);
+                    _mpv?.Pause();
                 });
                 return Complete(new CommandResult());
 
@@ -11065,6 +11128,8 @@ public partial class PlayerService : IDisposable
         }
     }
 
+    internal event Action<string>? PlaybackNoticeShown;
+
     private void ShowNotice(string title, string message, string tone)
     {
         var json = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string>
@@ -11074,6 +11139,7 @@ public partial class PlayerService : IDisposable
             ["tone"] = tone
         });
         _mpv?.SendScriptMessage("osc-show-notice", json);
+        InvokeSubscribersSafely(PlaybackNoticeShown, title, nameof(PlaybackNoticeShown));
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────

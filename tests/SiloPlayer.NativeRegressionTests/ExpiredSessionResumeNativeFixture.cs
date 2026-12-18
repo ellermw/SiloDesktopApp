@@ -88,8 +88,12 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.CancelDuringInitialSubmissionAsync();
             await fixture.CanceledPlayDuringSubtitleAsync("audio");
             await fixture.CanceledPlayDuringSubtitleAsync("quality");
+            await fixture.CanceledPlayDuringSubtitleAsync("legacy-quality");
+            await fixture.CanceledPlayDuringSubtitleAsync("legacy-version");
             await fixture.CanceledPlayDuringSubtitleAsync("adopted");
             await fixture.CanceledPlayDuringSubtitleAsync("ended");
+            await fixture.CanceledPlayDuringSubtitleAsync("adopted", replace: true);
+            await fixture.CanceledPlayDuringSubtitleAsync("ended", replace: true);
             await fixture.MediaFirstAsync("direct-origin-404", hls: false, proxyNode: false, MediaServer.Refusal.NotFound);
             await fixture.MediaFirstAsync("direct-proxy-410-then-control-404", hls: false, proxyNode: true, MediaServer.Refusal.Gone);
             await fixture.MediaFirstAsync("hls-origin-404", hls: true, proxyNode: false, MediaServer.Refusal.NotFound);
@@ -116,6 +120,7 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.AudiobookRecoveryEndAsync();
             await fixture.DelayedAudiobookContinuationAsync();
             await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true);
+            await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true, decline: true);
             await fixture.PreparedRetirementAsync();
             await fixture.SoloAdmissionAsync();
             await fixture.PreparationEndAsync(progress: false, attach: true);
@@ -203,7 +208,7 @@ internal static class ExpiredSessionResumeNativeFixture
             finally { gate.Release(); }
         }
 
-        internal async Task CanceledPlayDuringSubtitleAsync(string scenario)
+        internal async Task CanceledPlayDuringSubtitleAsync(string scenario, bool replace = false)
         {
             var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
             var detail = await freshness.ReadAsync("fixture-episode", _ => Task.FromResult(WatchDetail()), CancellationToken.None);
@@ -218,6 +223,10 @@ internal static class ExpiredSessionResumeNativeFixture
             var starts = wire.Starts;
             var load = Field(service, "_mpvLoadBusyRevision");
             var hold = wire.HoldReplan(session.SessionId);
+            var notices = new ConcurrentQueue<string>();
+            var notice = typeof(PlayerService).GetEvent("PlaybackNoticeShown", Flags)!;
+            Action<string> record = notices.Enqueue;
+            notice.GetAddMethod(true)!.Invoke(service, [record]);
             // The adoption barrier below holds the UI thread, so the HTTP response
             // must be able to publish without posting back to its dispatcher.
             var off = Task.Run(() => service.SetSubtitleTrackAndPersistAsync(0, null, null));
@@ -235,8 +244,22 @@ internal static class ExpiredSessionResumeNativeFixture
                 if (scenario is "audio" or "quality")
                     Check(!queued.IsCompleted && !Equals(revision, Field(service, "_playbackBusyRevision")),
                         "The switch did not preempt Off before waiting for the gate.");
+                if (scenario is "legacy-quality" or "legacy-version")
+                {
+                    var drain = Field(service, "_seekRestartGeneration");
+                    var message = scenario == "legacy-quality" ? new[] { "silo-quality-select", "720p" }
+                        : new[] { "silo-version-select", session.MediaFileId.ToString() };
+                    Call(service, "OnScriptMessage", (object)message);
+                    await Until(() => !Equals(drain, Field(service, "_seekRestartGeneration")) &&
+                        !Equals(revision, Field(service, "_playbackBusyRevision")), 3, "The legacy switch did not enter its drain.");
+                }
                 if (scenario == "ended") wire.QueueReplan(session.SessionId, "playback_session_ended");
                 using var stop = new CancellationTokenSource();
+                var file = (long)Field(service, "_playbackFileGeneration")!;
+                var gate = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
+                // Queue ahead of the replacement so its commit cannot hide an
+                // outgoing recovery or outrun the queued session-end handler.
+                var barrier = replace ? gate.WaitAsync(TimeSpan.FromSeconds(8)) : null;
                 Task play;
                 // Publication uses the manager lock; native submission needs the player lock.
                 lock (Field(service, "_playbackBusyLock")!)
@@ -252,7 +275,31 @@ internal static class ExpiredSessionResumeNativeFixture
                     }
                     play = service.PlayAsync("fixture-replacement", cancellationToken: stop.Token);
                     Check((bool)Field(service, "_playDrainPending")!, "The replacement did not enter the drain.");
-                    stop.Cancel();
+                    if (!replace) stop.Cancel();
+                }
+                if (barrier != null)
+                {
+                    hold.TrySetResult();
+                    Check(await barrier, "The subtitle worker did not release the replacement drain.");
+                    try
+                    {
+                        if (scenario == "ended")
+                            await Until(() => Equals(Field(service, "_serverEndedSessionLeft"), session.SessionId),
+                                3, "The final answer did not reach the player during the drain.");
+                        Check(!play.IsCompleted && !(bool)Field(service, "_closing")! &&
+                            !(bool)Field(service, "_prematureEofRecoveryActive")! && Equals(load, Field(service, "_mpvLoadBusyRevision")),
+                            "The outgoing session closed the player or announced Reconnecting playback during replacement.");
+                    }
+                    finally { gate.Release(); }
+                    await Task.WhenAll(off, play).WaitAsync(TimeSpan.FromSeconds(10));
+                    await Until(() => service.ContentId == "fixture-replacement" && !service.IsLoading &&
+                        (bool)Field(service, "_transportHasFirstOutput")!, 10, "The replacement did not play.");
+                    Check(!notices.Contains("Reconnecting playback"), "The player announced recovery of the outgoing title.");
+                    Check(wire.Starts == starts + 1 && !ReferenceEquals(service.Manager, manager) &&
+                        (long)Field(service, "_playbackFileGeneration")! == file + 1 &&
+                        (scenario != "ended" || wire.ReplanStatuses(session.SessionId).SequenceEqual([410])),
+                        "The retiring session issued an extra load or start, or lost its final answer.");
+                    return;
                 }
                 await play.WaitAsync(TimeSpan.FromSeconds(5));
                 hold.TrySetResult();
@@ -267,7 +314,7 @@ internal static class ExpiredSessionResumeNativeFixture
                         Equals(load, Field(service, "_mpvLoadBusyRevision")), "The ended subtitle request restarted playback.");
                     return;
                 }
-                await Until(() => !service.IsLoading && !service.IsSwitchingContent && !service.IsPaused && !mpv.IsPaused &&
+                await Until(() => !service.IsLoading && !service.IsSwitchingContent && !service.IsQualitySwitchActive && !service.IsPaused && !mpv.IsPaused &&
                     Field(service, "_pendingSubtitlePreferenceOwner") == null, 10, scenario + ": abandoned switch retained busy or pause.");
                 Check(ReferenceEquals(manager, service.Manager) && wire.Starts == starts &&
                     (scenario == "adopted" ? !Equals(load, Field(service, "_mpvLoadBusyRevision")) :
@@ -276,6 +323,7 @@ internal static class ExpiredSessionResumeNativeFixture
             }
             finally
             {
+                notice.GetRemoveMethod(true)!.Invoke(service, [record]);
                 hold.TrySetResult();
                 if (service.State != PlayerState.Idle || (bool)Field(service, "_closing")!) await service.CloseAsync();
             }
@@ -680,7 +728,7 @@ internal static class ExpiredSessionResumeNativeFixture
                 "The final recovery save did not add the audiobook part offset exactly once.");
         }
 
-        internal async Task DelayedAudiobookContinuationAsync(bool viewerFirst = false)
+        internal async Task DelayedAudiobookContinuationAsync(bool viewerFirst = false, bool decline = false)
         {
             var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
             var book = await freshness.ReadAsync("fixture-book", _ => Task.FromResult(new WatchDetailResponse
@@ -709,8 +757,16 @@ internal static class ExpiredSessionResumeNativeFixture
                     await ((Task)Call(service, "ContinueAudiobookPartAsync", book.ContentId, 42, 300d)!).WaitAsync(TimeSpan.FromSeconds(5));
                     Check(wire.SyncBodies.Count > saves && current?.Invoke() == true && wire.Starts == starts && !service.IsSwitchingContent,
                         "Audiobook EOF retired the pending confirmation or skipped the progress save.");
-                    answer.SetResult(true);
+                    answer.SetResult(!decline);
                     await pending.WaitAsync(TimeSpan.FromSeconds(10));
+                    if (decline)
+                    {
+                        await Until(() => !service.IsLoading && service.ActiveMediaFileId == 42 &&
+                            (bool)Field(service, "_transportHasFirstOutput")!, 10, "Declining the viewer start lost the part boundary.");
+                        Check(service.IsAudiobook && service.ContentId == book.ContentId && wire.Starts == starts + 1 && StartPosition() == 0,
+                            "Declining the viewer start did not continue the book exactly once at the next part.");
+                        return;
+                    }
                     await Until(() => !service.IsLoading && service.ContentId == "fixture-episode", 10, "The confirmed title did not load.");
                     Check(wire.Starts == starts + 1 && !service.IsAudiobook, "An automatic part displaced the confirmed title.");
                 }
@@ -1257,6 +1313,9 @@ internal static class ExpiredSessionResumeNativeFixture
         {
             Check(request.RequestUri!.Host == Host, "Unexpected fixture origin.");
             var path = request.RequestUri.AbsolutePath;
+            if (request.Method == HttpMethod.Get && path == "/api/v2/watch/fixture-book")
+                return Json(new { content_id = "fixture-book", type = "audiobook", versions = new[] {
+                    new { file_id = 41, duration = 300, codec_audio = "aac" }, new { file_id = 42, duration = 1200, codec_audio = "aac" } } });
             if (request.Method == HttpMethod.Get && path.StartsWith("/api/v2/watch/fixture-"))
                 return Json(new { content_id = path.Split('/').Last(), type = "episode", series_id = "series",
                     versions = new[] { 42, 43 }.Select(file => new { file_id = file, duration = 1200, bitrate = 1536,
