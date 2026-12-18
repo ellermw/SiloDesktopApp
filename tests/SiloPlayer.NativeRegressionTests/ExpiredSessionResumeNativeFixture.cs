@@ -158,9 +158,18 @@ internal static class ExpiredSessionResumeNativeFixture
 
         private async Task CancelPlayAsync(Case run)
         {
-            var canceled = new CancellationToken(canceled: true);
-            try { await service.PlayAsync("another-episode", cancellationToken: canceled); }
-            catch (OperationCanceledException ex) when (ex.CancellationToken == canceled) { }
+            var gate = (SemaphoreSlim)Field(service, "_playRequestGate")!;
+            using var stop = new CancellationTokenSource();
+            await gate.WaitAsync();
+            try
+            {
+                var generation = Field(service, "_playRequestGeneration");
+                var pending = service.PlayAsync("another-episode", cancellationToken: stop.Token);
+                await Until(() => !Equals(generation, Field(service, "_playRequestGeneration")), 5, "Play did not reserve its turn.");
+                stop.Cancel();
+                try { await pending; } catch (OperationCanceledException) { }
+            }
+            finally { gate.Release(); }
             Check(ReferenceEquals(service.Manager, run.Manager), "The canceled play replaced the active manager.");
         }
 

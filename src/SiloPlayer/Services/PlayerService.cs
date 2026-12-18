@@ -2998,6 +2998,7 @@ public partial class PlayerService : IDisposable
         void EnsureCurrentOwner()
         {
             requestToken.ThrowIfCancellationRequested();
+            if (_playDrainPending && shuffleStart?.Current() == false) throw new OperationCanceledException(requestToken);
             if (!IsCurrentOwner()) throw new OperationCanceledException("Playback request owner departed.", requestToken);
             // Progress starts at adoption, before the first transport or even a visible player.
             if (requestManager?.CurrentSessionEnded == true)
@@ -3036,7 +3037,6 @@ public partial class PlayerService : IDisposable
         {
             await CancelAndDrainTransportRestartsAsync(requestToken);
             EnsureCurrentOwner();
-            if (shuffleStart?.Current() == false) throw new OperationCanceledException(requestToken);
             SetSwitchingContent(true);
         }
         catch
@@ -5762,16 +5762,16 @@ public partial class PlayerService : IDisposable
     private void HandleMpvEndSignal(string trigger)
     {
         LogToFile("state_trace.txt", $"{trigger} fired: _switchingContent={_switchingContent} _qualitySwitchActive={_qualitySwitchActive} _prematureEofRecoveryActive={_prematureEofRecoveryActive} _closing={_closing} nextEpisode={NextEpisodeContentId ?? "none"} State={State} thread={Environment.CurrentManagedThreadId}");
-        if (IsSwitchingContent || _qualitySwitchActive || Volatile.Read(ref _pendingPlanInvalidations) != 0 ||
+        if (_switchingContent || _qualitySwitchActive || Volatile.Read(ref _pendingPlanInvalidations) != 0 ||
             _prematureEofRecoveryActive || _playbackTerminalState != null)
         {
             LogToFile("state_trace.txt", $"  -> Suppressed {trigger} (switching content or terminal failure)");
             return;
         }
 
-        if (_closing || State == PlayerState.Idle)
+        if (_playDrainPending || _closing || State == PlayerState.Idle)
         {
-            LogToFile("state_trace.txt", $"  -> Suppressed {trigger} (closing or idle)");
+            LogToFile("state_trace.txt", $"  -> Suppressed {trigger} (draining, closing or idle)");
             return;
         }
 
