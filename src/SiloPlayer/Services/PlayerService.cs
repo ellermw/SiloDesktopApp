@@ -3766,8 +3766,13 @@ public partial class PlayerService : IDisposable
         var loadingOwner = _playbackCts;
         PrepareAppliedSubtitleFileForReload();
         RetireForeignSubtitleSelections();
-        var pendingViewerPause = TakeTransportPauseIntent();
-        var loadBusyOwner = BeginMpvLoadBusy();
+        bool? pendingViewerPause;
+        PlaybackBusyOwner loadBusyOwner;
+        lock (_playbackBusyLock)
+        {
+            pendingViewerPause = TakeTransportPauseIntent();
+            loadBusyOwner = BeginMpvLoadBusy();
+        }
         var busyTransferred = false;
         CancellationTokenSource ownerCts;
         long generation;
@@ -3787,7 +3792,9 @@ public partial class PlayerService : IDisposable
             lock (_liveSubtitleLock)
                 TryRetainLiveSubtitleTranslationLocked(_liveSubtitleJobId);
             _fileLoadTimeoutCts = ownerCts;
-            _restorePausedAfterLoad = IsWatchTogetherPlayback ? _roomPlaybackPaused : (pendingViewerPause ?? restorePaused);
+            // A viewer choice made during cancellation belongs to the new load revision.
+            lock (_playbackBusyLock)
+                _restorePausedAfterLoad = IsWatchTogetherPlayback ? _roomPlaybackPaused : (TakeTransportPauseIntent() ?? pendingViewerPause ?? restorePaused);
             _transportHasFirstOutput = false;
             _transportStartPosition = Math.Max(0, PlaybackTimeline.ToMediaTime(
                 prepared.ResumeAfterLoadSeconds > 0 ? prepared.ResumeAfterLoadSeconds : prepared.MpvLoadStartSeconds,
@@ -6590,7 +6597,7 @@ public partial class PlayerService : IDisposable
                     {
                         // Retirement is the point of no return: the old transport may
                         // no longer run, even when the replacement was never accepted.
-                        EnterPlaybackTerminalState(ex, currentPos, "version-switch-failed", wasPaused, previousSession);
+                        EnterPlaybackTerminalState(ex, currentPos, "version-switch-failed", PauseIntent(), previousSession);
                     }
                     else if ((replacementAccepted || !ReferenceEquals(manager.CurrentSession, survivingSession)) &&
                         !_closing && ReferenceEquals(_playbackManager, manager))

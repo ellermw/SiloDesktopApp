@@ -1692,7 +1692,7 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("var survivingSession = manager.CurrentSession;", method);
         var retired = method.IndexOf("manager.CurrentSession == null || manager.SessionRetirementPending", StringComparison.Ordinal);
         Assert.True(retired >= 0);
-        var terminal = method.IndexOf("EnterPlaybackTerminalState(ex, currentPos, \"version-switch-failed\", wasPaused, previousSession)", retired, StringComparison.Ordinal);
+        var terminal = method.IndexOf("EnterPlaybackTerminalState(ex, currentPos, \"version-switch-failed\", PauseIntent(), previousSession)", retired, StringComparison.Ordinal);
         Assert.True(terminal > retired);
         var accepted = method.IndexOf("else if ((replacementAccepted || !ReferenceEquals(manager.CurrentSession, survivingSession)) &&", terminal, StringComparison.Ordinal);
         Assert.True(accepted > terminal);
