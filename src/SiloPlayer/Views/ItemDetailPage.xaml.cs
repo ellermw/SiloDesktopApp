@@ -130,6 +130,8 @@ public sealed partial class ItemDetailPage : Page
     /// </summary>
     private int? _selectedSubtitleIndex;
     private SubtitleTrackSignature? _selectedSubtitleSignature;
+    private readonly SemaphoreSlim _prePlaySubtitleWrites = new(1, 1);
+    private long _prePlaySubtitleGeneration;
     private long _prePlaySubtitleWriteRevision;
     // The Subs choice to go back to when a save fails: the last saved one (official #4538). Null while nothing is unsaved.
     private (int? Index, SubtitleTrackSignature? Signature)? _prePlaySubtitleRollback;
@@ -1194,6 +1196,7 @@ public sealed partial class ItemDetailPage : Page
         ViewModel.CancelPendingLoads();
         EndServerMetadataWatch();
         _uiCustomizationService.Changed -= UICustomization_Changed;
+        App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>().Changed -= OnSeasonOverlaySettingsChanged;
         _navigationCts?.Cancel();
         _navigationCts?.Dispose();
         _navigationCts = null;
@@ -1261,6 +1264,7 @@ public sealed partial class ItemDetailPage : Page
         ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
         _uiCustomizationService.Changed += UICustomization_Changed;
+        App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>().Changed += OnSeasonOverlaySettingsChanged;
         _navigationCts?.Cancel();
         _navigationCts?.Dispose();
         _navigationCts = new CancellationTokenSource();
@@ -3020,7 +3024,31 @@ public sealed partial class ItemDetailPage : Page
             UpdateUI();
     }
 
-    private async Task SendDetailToRoomAsync(SiloPlayer.ViewModels.WatchTogetherRoomViewModel room)
+    private Episode? PartyRow(string id)
+    {
+        var episodes = ViewModel.Episodes.ToArray();
+        var index = EpisodeRange.IndexOfRow(episodes, id);
+        if (index >= 0) return episodes[index];
+        return _episodeRangeRow is { } row && EpisodeRange.IndexOfRow([row], id) >= 0 ? row : null;
+    }
+
+    private async Task<string?> PartySuggestionSubtitleAsync(MediaItemDetail selected, string contentId)
+    {
+        var row = PartyRow(contentId);
+        if (row == null && selected.SeriesId is { } seriesId && selected.SeasonNumber is { } number)
+        {
+            // Shared history may point outside the season mounted on this page.
+            var seasonRows = (await App.Services.GetRequiredService<CatalogApi>().GetEpisodesAsync(seriesId, number)).Episodes;
+            var index = EpisodeRange.IndexOfRow(seasonRows, contentId);
+            if (index >= 0) row = seasonRows[index];
+        }
+        var label = PartyEpisodeSubtitle(selected, row);
+        if (label == null && selected.SeasonNumber is { } season && selected.EpisodeNumber is { } episode)
+            label = EpisodeLabels.PartySubtitle(selected.EpisodeLabels, selected.AirDate, season, episode);
+        return label == null ? null : $"{selected.SeriesTitle} · {label}";
+    }
+
+    private async Task SendDetailToRoomAsync(SiloPlayer.ViewModels.WatchTogetherRoomViewModel room, bool? suggest = null)
     {
         if (ViewModel.Item == null || room.RoomId == null || room.RoomToken == null) return;
         var item = ViewModel.Item;
@@ -3030,14 +3058,34 @@ public sealed partial class ItemDetailPage : Page
         if (contentId == null || !client.IsCurrentContext(authority) || ViewModel.Item != item) return;
         try
         {
+            if (suggest.HasValue)
+            {
+                var coordinator = App.Services.GetRequiredService<WatchTogetherCoordinator>();
+                var library = ViewModel.LibraryId;
+                bool Current() => client.IsCurrentContext(authority) && ReferenceEquals(ViewModel.Item, item) &&
+                    ViewModel.LibraryId == library && IsCurrentDetail(item.ContentId);
+                if (item.Type == "series" && room.RoomId is { } id && room.RoomToken is { } proof)
+                {
+                    var picker = await App.Services.GetRequiredService<PlaybackApi>().GetWatchTogetherPickerAsync(id, proof);
+                    contentId = picker.SharedHistory?.FirstOrDefault(entry => entry.Item.SeriesId == item.ContentId)?.Item.ContentId ?? contentId;
+                }
+                var selected = contentId == item.ContentId ? item : await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(contentId, library);
+                if (!Current() || selected.Type is not ("movie" or "episode") ||
+                    item.Type == "series" && selected.SeriesId is { } series && series != item.ContentId) return;
+                var subtitle = suggest.Value && selected.Type == "episode"
+                    ? await PartySuggestionSubtitleAsync(selected, contentId) : null;
+                if (!Current()) return;
+                await coordinator.SendTitleToPartyAsync(room, contentId, selected.Type, selected.Title, subtitle,
+                    item.PosterUrl, library, item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null,
+                    suggest.Value, XamlRoot, Current);
+                return;
+            }
             var api = App.Services.GetRequiredService<PlaybackApi>();
             if (room.IsHost && !room.IsVoteMode && room.Room?.Phase == "lobby")
                 room.Room = (await api.StageWatchTogetherRoomItemAsync(room.RoomId, contentId, _selectedVersion?.FileId)).Room;
             else
             {
-                var episodes = ViewModel.Episodes.ToArray();
-                var index = EpisodeRange.IndexOfRow(episodes, contentId);
-                var episode = index >= 0 ? episodes[index] : _episodeRangeRow;
+                var episode = PartyRow(contentId);
                 var subtitle = PartyEpisodeSubtitle(item, episode);
                 await api.CreateWatchTogetherSuggestionAsync(room.RoomId, room.RoomToken, contentId,
                     item.Type == "movie" ? "movie" : "episode",
@@ -3175,9 +3223,17 @@ public sealed partial class ItemDetailPage : Page
             var pause = new ToggleSwitch { Header = "Guests can pause", IsOn = savedPolicy == "guest_play_pause" };
             SiloPlayer.Controls.MediaItemCardActions.Localize(pause, header: "web.watchTogether.startSheet.allowPause");
             pause.Toggled += (_, _) => { if (!reflectingPolicy) pauseChoice = pause.IsOn; };
+            var controls = MediaItemCardActions.Localize(new ComboBox { Header = "Playback controls", HorizontalAlignment = HorizontalAlignment.Stretch }, header: "watchParty.next.controls");
+            controls.Items.Add(MediaItemCardActions.Localize(new ComboBoxItem { Content = "Use profile setting" }, content: "web.settings.library.profileDefault"));
+            controls.Items.Add(MediaItemCardActions.Localize(new ComboBoxItem { Content = "Host only" }, content: "watchParty.next.hostOnly"));
+            controls.Items.Add(MediaItemCardActions.Localize(new ComboBoxItem { Content = "Shared playback controls" }, content: "watchParty.next.sharedControls"));
+            controls.SelectedIndex = 0;
             var policyNotice = new TextBlock { Text = savedPolicy == null ? "Saved guest controls could not be read. The room will use its saved policy unless you change this switch." : "", TextWrapping = TextWrapping.Wrap };
             var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Application.Current.Resources["ErrorBrush"], Visibility = Visibility.Collapsed };
-            panel.Children.Add(mode); panel.Children.Add(pause); panel.Children.Add(policyNotice); panel.Children.Add(error);
+            panel.Children.Add(mode);
+            panel.Children.Add(capabilities.PartyUpgrades ? controls : pause);
+            if (!capabilities.PartyUpgrades) panel.Children.Add(policyNotice);
+            panel.Children.Add(error);
             var dialog = SiloPlayer.Controls.MediaItemCardActions.Localize(new ContentDialog { XamlRoot = XamlRoot, Title = "Start a party with this", Content = panel, PrimaryButtonText = "Create room", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary }, title: "web.watchTogether.startSheet.title", primaryButton: "web.watchTogether.hub.create", closeButton: "common.cancel");
             SiloPlayer.Controls.MediaItemCardActions.BindText(dialog, "Controls", _ =>
             {
@@ -3189,7 +3245,7 @@ public sealed partial class ItemDetailPage : Page
             dialog.PrimaryButtonClick += async (_, args) =>
             {
                 args.Cancel = true; var deferral = args.GetDeferral(); dialog.IsPrimaryButtonEnabled = false;
-                pause.IsEnabled = false;
+                pause.IsEnabled = controls.IsEnabled = false;
                 mode.IsEnabled = targetChoice.IsEnabled = false;
                 try
                 {
@@ -3205,16 +3261,19 @@ public sealed partial class ItemDetailPage : Page
                         ? defaultTarget : pickedEpisode?.ContentId ?? defaultTarget;
                     var response = await api.CreateWatchTogetherRoomAsync(mode.SelectedIndex == 1 ? "vote" : "host_pick");
                     if (!client.IsCurrentContext(authority) || response.RoomAccessToken == null) return;
-                    var policy = pause.IsOn ? "guest_play_pause" : "host_only";
-                    if (pauseChoice.HasValue &&
-                        (response.Room.GuestControlPolicy != policy || savedPolicy != policy))
+                    var share = capabilities.PartyUpgrades && controls.SelectedIndex == 2;
+                    var policy = (capabilities.PartyUpgrades ? share : pause.IsOn) ? "guest_play_pause" : "host_only";
+                    var applyPolicy = capabilities.PartyUpgrades ? controls.SelectedIndex > 0
+                        : pauseChoice.HasValue && (response.Room.GuestControlPolicy != policy || savedPolicy != policy);
+                    if (applyPolicy)
                     {
                         try
                         {
-                            var updated = await api.UpdateWatchTogetherRoomPolicyAsync(authority, response.Room.RoomId, policy);
+                            var updated = await api.UpdateWatchTogetherRoomPolicyAsync(authority, response.Room.RoomId, policy,
+                                guestsCanSeek: capabilities.PartyUpgrades ? share : null);
                             if (!client.IsCurrentContext(authority)) return;
                             response.Room = updated.Room;
-                            if (response.Room.GuestControlPolicy != policy)
+                            if (response.Room.GuestControlPolicy != policy || capabilities.PartyUpgrades && response.Room.GuestsCanSeek != share)
                                 App.Services.GetRequiredService<ToastService>().Error("Room created. Guest controls could not be changed; the room shows its actual policy.");
                         }
                         catch
@@ -3226,7 +3285,7 @@ public sealed partial class ItemDetailPage : Page
                     if (!client.IsCurrentContext(authority)) return;
                     // Reflect the server's actual result without turning this
                     // programmatic update into another explicit preference.
-                    if (savedPolicy == null && !pauseChoice.HasValue)
+                    if (!capabilities.PartyUpgrades && savedPolicy == null && !pauseChoice.HasValue)
                         App.Services.GetRequiredService<ToastService>().Info(response.Room.GuestControlPolicy == "guest_play_pause" ? "Room created. Guests can pause." : "Room created. Only the host can pause.");
                     reflectingPolicy = true;
                     try { pause.IsOn = response.Room.GuestControlPolicy == "guest_play_pause"; }
@@ -3234,7 +3293,13 @@ public sealed partial class ItemDetailPage : Page
                     try
                     {
                         if (target != null)
-                            if (mode.SelectedIndex == 0) await api.StageWatchTogetherRoomItemAsync(response.Room.RoomId, target, item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null);
+                            if (mode.SelectedIndex == 0)
+                            {
+                                var staged = await api.StageWatchTogetherRoomItemAsync(response.Room.RoomId, target,
+                                    item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null, libraryId);
+                                response.Room = staged.Room;
+                                response.RoomAccessToken = staged.RoomAccessToken ?? response.RoomAccessToken;
+                            }
                             else
                             {
                                 var partyEpisode = pickedEpisode ?? detailRange;
@@ -3248,11 +3313,13 @@ public sealed partial class ItemDetailPage : Page
                     catch { App.Services.GetRequiredService<ToastService>().Error("Room created. This title could not be queued; choose it from the room."); }
                     if (!client.IsCurrentContext(authority)) return;
                     await RecentPartyStore.RememberAsync(client, App.Services.GetRequiredService<AuthService>(), response);
+                    if (capabilities.PartyUpgrades && client.IsCurrentContext(authority))
+                        WatchTogetherCoordinator.CopyInvite(response.Room);
                     args.Cancel = false;
                     DispatcherQueue.TryEnqueue(() => App.Services.GetRequiredService<NavigationService>().Navigate<WatchTogetherRoomPage>(new WatchTogetherRoomNavigationArgs { RoomId = response.Room.RoomId, RoomAccessToken = response.RoomAccessToken }));
                 }
                 catch (Exception ex) { SiloPlayer.Controls.MediaItemCardActions.BindText(error, "Text", element => element.Text = SiloPlayer.Controls.MediaItemCardActions.Problem(ex)); error.Visibility = Visibility.Visible; }
-                finally { dialog.IsPrimaryButtonEnabled = true; pause.IsEnabled = mode.IsEnabled = targetChoice.IsEnabled = true; deferral.Complete(); }
+                finally { dialog.IsPrimaryButtonEnabled = true; controls.IsEnabled = pause.IsEnabled = mode.IsEnabled = targetChoice.IsEnabled = true; deferral.Complete(); }
             };
             await dialog.ShowAsync();
         }
@@ -3372,8 +3439,16 @@ public sealed partial class ItemDetailPage : Page
                 var go = new MenuFlyoutItem { Text = "Go to live room" };
                 go.Click += (_, _) => App.Services.GetRequiredService<NavigationService>().Navigate<WatchTogetherRoomPage>(new WatchTogetherRoomNavigationArgs { RoomId = active.RoomId, RoomAccessToken = active.RoomToken });
                 MoreFlyout.Items.Add(go);
-                var suggest = new MenuFlyoutItem { Text = active.IsHost ? "Stage this in live room" : "Suggest this to live room" };
-                suggest.Click += async (_, _) => await SendDetailToRoomAsync(active);
+                if (active.Capabilities.PartyUpgrades && active.IsHost && !active.IsVoteMode)
+                {
+                    var pick = new MenuFlyoutItem { Text = active.IsPlaying
+                        ? AppStrings.Get("web.detail.actions.playInRoom", new Dictionary<string, object?> { ["code"] = active.DisplayCode }, $"Play in {active.DisplayCode}")
+                        : AppStrings.Get("web.watchTogether.candidate.stageForRoom", fallback: "Stage it for the room") };
+                    pick.Click += async (_, _) => await SendDetailToRoomAsync(active, suggest: false);
+                    MoreFlyout.Items.Add(pick);
+                }
+                var suggest = new MenuFlyoutItem { Text = active.Capabilities.PartyUpgrades || !active.IsHost ? "Suggest this to live room" : "Stage this in live room" };
+                suggest.Click += async (_, _) => await SendDetailToRoomAsync(active, active.Capabilities.PartyUpgrades ? true : null);
                 MoreFlyout.Items.Add(suggest);
             }
         }
@@ -5602,6 +5677,12 @@ public sealed partial class ItemDetailPage : Page
             _selectedSubtitleIndex = null; // Reset only on an actual version change.
             _selectedSubtitleSignature = null; _prePlaySubtitleRollback = null;
         }
+        else if (_selectedSubtitleSignature?.ExplicitStream != null)
+        {
+            // Same-file refreshes and save rollbacks can both leave a stale
+            // position. Keep the click identity even if its row disappeared.
+            _selectedSubtitleIndex = SubtitleAutoSelect.ResolveExplicitPosition(version, _selectedSubtitleSignature);
+        }
 
         var downloaded = _downloadedSubtitles ?? [];
         var hasSubtitleInventory = subs.Count > 0 || downloaded.Count > 0;
@@ -5616,7 +5697,7 @@ public sealed partial class ItemDetailPage : Page
             UpdateSubtitlesPopoverSummary(subs);
         });
 
-        if (hasSubtitleInventory)
+        if (hasSubtitleInventory || _selectedSubtitleSignature?.ExplicitStream != null)
             UpdateSubtitlesPopoverSummary(subs);
         else
             SiloPlayer.Controls.MediaItemCardActions.BindText(SubtitlesSummary, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.tracks.autoSummary", new Dictionary<string, object?> { ["summary"] = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.subtitles.off") }));
@@ -5632,6 +5713,8 @@ public sealed partial class ItemDetailPage : Page
         var preferredSignature = _selectedSubtitleIndex is null && _selectedSubtitleSignature is null
             ? _watchDetail?.EffectiveSubtitleTrackSignature
             : null;
+        var downloadedSelection = string.Equals(preferredSignature?.Source, "downloaded", StringComparison.OrdinalIgnoreCase)
+            ? FindDownloadedSubtitle(preferredSignature!) : null;
         var autoItem = CreateTrackSelectionRow(
             SiloPlayer.Core.Localization.AppStrings.Get("web.detail.tracks.auto"),
             preferredSignature is null
@@ -5646,8 +5729,7 @@ public sealed partial class ItemDetailPage : Page
             _selectedSubtitleSignature = null;
             UpdateSubtitlesPopoverSummary(subs);
             SubtitlesPopoverFlyout.Hide();
-            if (await ResetPrePlaySubtitlePreferenceAsync()) UpdateSubtitlesPopoverSummary(subs);
-            RenderSubtitlesPopoverFlyout(version, subs, downloaded);
+            if (await ResetPrePlaySubtitlePreferenceAsync()) BuildSubtitlesPopoverFlyout(_selectedVersion, false);
         };
         SubtitlesPopoverContent.Children.Add(autoItem);
 
@@ -5659,8 +5741,7 @@ public sealed partial class ItemDetailPage : Page
             _selectedSubtitleSignature = null;
             UpdateSubtitlesPopoverSummary(subs);
             SubtitlesPopoverFlyout.Hide();
-            if (await PersistPrePlaySubtitlePreferenceAsync(null, -1, "off")) UpdateSubtitlesPopoverSummary(subs);
-            RenderSubtitlesPopoverFlyout(version, subs, downloaded);
+            if (await PersistPrePlaySubtitlePreferenceAsync(null, -1, "off")) BuildSubtitlesPopoverFlyout(_selectedVersion, false);
         };
         SubtitlesPopoverContent.Children.Add(offItem);
 
@@ -5694,32 +5775,26 @@ public sealed partial class ItemDetailPage : Page
                         FormatSubtitleTrackSummary(sub),
                         SubtitleTrackDescription(sub),
                         badges,
-                        (_selectedSubtitleIndex == idx && SubtitleSignaturesEqual(_selectedSubtitleSignature, signature)) ||
+                        (_selectedSubtitleIndex == idx && (_selectedSubtitleSignature?.ExplicitStream != null ||
+                            SubtitleSignaturesEqual(_selectedSubtitleSignature, signature))) ||
                         (_selectedSubtitleIndex is null && _selectedSubtitleSignature is null &&
-                         SubtitleSignaturesEqual(preferredSignature, signature)));
+                         preferredSignature != null && downloadedSelection == null && ReferenceEquals(sub, autoCandidate)));
                     item.Click += async (_, _) =>
                     {
                         _prePlaySubtitleRollback ??= (_selectedSubtitleIndex, _selectedSubtitleSignature);
                         _selectedSubtitleIndex = idx;
+                        var preferenceIndex = SubtitleAutoSelect.BindExplicitStream(signature, version.FileId, subs, idx);
                         _selectedSubtitleSignature = signature;
                         UpdateSubtitlesPopoverSummary(subs);
                         SubtitlesPopoverFlyout.Hide();
-                        if (await PersistPrePlaySubtitlePreferenceAsync(signature, sub.Index ?? idx, "always")) UpdateSubtitlesPopoverSummary(subs);
-                        RenderSubtitlesPopoverFlyout(version, subs, downloaded);
+                        if (await PersistPrePlaySubtitlePreferenceAsync(signature, preferenceIndex, "always"))
+                            BuildSubtitlesPopoverFlyout(_selectedVersion, false);
                     };
                     SubtitlesPopoverContent.Children.Add(item);
                 }
             }
 
-            var indexedTracks = subs
-                .Select((track, index) => (Track: track, Index: index))
-                .OrderBy(row => MediaLanguageCatalog.Label(row.Track.Language),
-                    StringComparer.CurrentCultureIgnoreCase)
-                .ThenByDescending(row => row.Track.Forced == true)
-                .ThenByDescending(row => row.Track.Default == true)
-                .ThenBy(
-                    row => row.Track.Title ?? row.Track.EmbeddedTitle ?? row.Track.Codec ?? "",
-                    StringComparer.CurrentCultureIgnoreCase);
+            var indexedTracks = SubtitleAutoSelect.DisplayOrder(subs);
             AddTrackGroup(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.embedded"), indexedTracks.Where(row => row.Track.External != true));
             AddTrackGroup(SiloPlayer.Core.Localization.AppStrings.Get("web.detail.mediaInfo.external"), indexedTracks.Where(row => row.Track.External == true));
 
@@ -5761,7 +5836,7 @@ public sealed partial class ItemDetailPage : Page
                         badges,
                         SubtitleSignaturesEqual(_selectedSubtitleSignature, signature) ||
                         (_selectedSubtitleIndex is null && _selectedSubtitleSignature is null &&
-                         SubtitleSignaturesEqual(preferredSignature, signature)));
+                         ReferenceEquals(downloadedSelection, downloadedSubtitle)));
                     item.Click += async (_, _) =>
                     {
                         _prePlaySubtitleRollback ??= (_selectedSubtitleIndex, _selectedSubtitleSignature);
@@ -5769,8 +5844,8 @@ public sealed partial class ItemDetailPage : Page
                         _selectedSubtitleSignature = signature;
                         SubtitlesSummary.Text = FormatDownloadedSubtitleSummary(downloadedSubtitle);
                         SubtitlesPopoverFlyout.Hide();
-                        if (await PersistPrePlaySubtitlePreferenceAsync(signature, -1, "always")) UpdateSubtitlesPopoverSummary(subs);
-                        RenderSubtitlesPopoverFlyout(version, subs, downloaded);
+                        if (await PersistPrePlaySubtitlePreferenceAsync(signature, -1, "always"))
+                            BuildSubtitlesPopoverFlyout(_selectedVersion, false);
                     };
                     SubtitlesPopoverContent.Children.Add(item);
                 }
@@ -5889,6 +5964,11 @@ public sealed partial class ItemDetailPage : Page
         }
         if (_selectedSubtitleIndex == null)
         {
+            if (_selectedSubtitleSignature?.ExplicitStream != null)
+            {
+                SubtitlesSummary.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.page.notFoundTitle");
+                return;
+            }
             // Resolve what "Auto" picks using profile prefs + effective audio language
             // so the user can see what will actually turn on. The WebUI uses
             // "Auto: Off" when the policy does not resolve a candidate. A
@@ -5961,7 +6041,9 @@ public sealed partial class ItemDetailPage : Page
                 audioLang = _selectedVersion.EffectiveAudioLanguage;
         }
 
-        var candidates = SubtitleAutoSelect.BuildCandidates(subs);
+        // A track index can occur in both embedded and external sections.
+        // Resolve against catalog positions, independent of display order.
+        var candidates = SubtitleAutoSelect.BuildCandidates(subs, catalogPositions: true);
         var idx = SubtitleAutoSelect.Resolve(new SubtitleAutoSelect.Options(
             Mode: SubtitleAutoSelect.NormalizeSubtitleMode(mode),
             Tracks: candidates,
@@ -5970,21 +6052,17 @@ public sealed partial class ItemDetailPage : Page
             ProfileLanguage: App.Services.GetRequiredService<Core.Services.AuthService>()
                 .SelectedProfile?.Language,
             ShowForcedSubtitles: showForced ?? true,
-            PreferredTrackSignature: _watchDetail.EffectiveSubtitleTrackSignature));
+            PreferredTrackSignature: _watchDetail.EffectiveSubtitleTrackSignature,
+            SavedTrackIndex: _watchDetail.SavedSubtitleTrackIndex));
 
-        if (idx == null) return null;
-        // Resolve back to a VersionSubtitleTrack. OriginalIndex was set to track.Index ?? fallback.
-        var track = subs.FirstOrDefault(s => (s.Index ?? -1) == idx.Value);
-        if (track != null) return track;
-        // Fallback: position-based lookup if tracks lack Index.
-        return idx.Value >= 0 && idx.Value < subs.Count ? subs[idx.Value] : null;
+        return idx is >= 0 && idx.Value < subs.Count ? subs[idx.Value] : null;
     }
 
     /// <summary>Current WebUI pill label: "English · SRT", "Japanese (Forced) · ASS", etc.</summary>
     private static string FormatSubtitleTrackSummary(VersionSubtitleTrack sub)
     {
-        var name = !string.IsNullOrWhiteSpace(sub.Language)
-            ? MediaLanguageCatalog.Label(sub.Language)
+        var name = SubtitleAutoSelect.PreferenceLanguage(sub.Language) is { Length: > 0 } language
+            ? MediaLanguageCatalog.Label(language)
             : !string.IsNullOrWhiteSpace(sub.Title)
                 ? sub.Title!
                 : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.subtitles.unknown");
@@ -6085,7 +6163,7 @@ public sealed partial class ItemDetailPage : Page
 
     private static string? SubtitleTrackDescription(VersionSubtitleTrack sub)
     {
-        var description = sub.Title?.Trim() ?? sub.EmbeddedTitle?.Trim() ?? sub.FileName?.Trim();
+        var description = SubtitleAutoSelect.CatalogTitle(sub);
         if (string.IsNullOrWhiteSpace(description)) return null;
         var normalizedDescription = NormalizeSubtitleDisplayToken(description);
         if (normalizedDescription == NormalizeSubtitleDisplayToken(sub.Codec) ||
@@ -6098,7 +6176,8 @@ public sealed partial class ItemDetailPage : Page
     private static bool SubtitleSignaturesEqual(SubtitleTrackSignature? left, SubtitleTrackSignature? right)
         => left is not null && right is not null &&
            string.Equals(left.Source, right.Source, StringComparison.OrdinalIgnoreCase) &&
-           string.Equals(MediaLanguageCatalog.Normalize(left.Language), MediaLanguageCatalog.Normalize(right.Language), StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(MediaLanguageCatalog.Normalize(SubtitleAutoSelect.PreferenceLanguage(left.Language)),
+               MediaLanguageCatalog.Normalize(SubtitleAutoSelect.PreferenceLanguage(right.Language)), StringComparison.OrdinalIgnoreCase) &&
            string.Equals(SubtitleFormatLabel(left.Codec), SubtitleFormatLabel(right.Codec), StringComparison.OrdinalIgnoreCase) &&
            string.Equals(left.Label?.Trim(), right.Label?.Trim(), StringComparison.OrdinalIgnoreCase) &&
            left.Forced == right.Forced &&
@@ -6109,92 +6188,67 @@ public sealed partial class ItemDetailPage : Page
             ? _watchDetail.SeriesId
             : _watchDetail?.ContentId;
 
-    /// <summary>Saves the picked Subs choice. True when the save failed and the menu went back to the last saved choice.</summary>
+    private Task<bool> ResetPrePlaySubtitlePreferenceAsync()
+        => PersistPrePlaySubtitlePreferenceAsync(null, null, "auto");
+
+    // Serialize acknowledgements as well as requests. Every successful PUT or
+    // DELETE advances rollback, but only the latest choice may request a repaint.
     private async Task<bool> PersistPrePlaySubtitlePreferenceAsync(
         SubtitleTrackSignature? signature,
-        int trackIndex,
+        int? trackIndex,
         string mode)
     {
         var preferenceId = PrePlaySubtitlePreferenceId();
-        if (string.IsNullOrWhiteSpace(preferenceId)) { _prePlaySubtitleRollback = null; return false; }
+        if (string.IsNullOrWhiteSpace(preferenceId)) { _prePlaySubtitleRollback = null; return true; }
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var owner = client.CaptureContext();
-        var detail = _watchDetail;
+        var contentId = _watchDetail?.ContentId;
+        var fileId = _selectedVersion?.FileId;
+        var generation = _prePlaySubtitleGeneration;
         var revision = ++_prePlaySubtitleWriteRevision;
+        var choice = (_selectedSubtitleIndex, signature);
         var token = _navigationCts?.Token ?? CancellationToken.None;
+        bool Current() => !token.IsCancellationRequested && client.IsCurrentContext(owner) &&
+            generation == _prePlaySubtitleGeneration && _selectedVersion?.FileId == fileId &&
+            _watchDetail?.ContentId == contentId && PrePlaySubtitlePreferenceId() == preferenceId;
+
+        await _prePlaySubtitleWrites.WaitAsync();
         try
         {
-            await App.Services.GetRequiredService<PlaybackApi>().SaveSubtitlePrefsAsync(
-                owner,
-                preferenceId,
-                new SubtitlePreferenceRequest
+            var api = App.Services.GetRequiredService<PlaybackApi>();
+            if (trackIndex is int index)
+                await api.SaveSubtitlePrefsAsync(owner, preferenceId, new SubtitlePreferenceRequest
                 {
                     SubtitleLanguage = signature?.Language ?? "",
-                    SubtitleTrackIndex = trackIndex,
+                    SubtitleTrackIndex = index,
                     SubtitleMode = mode,
                     TrackSignature = signature,
                 }, token);
-            if (detail is not null && ReferenceEquals(detail, _watchDetail) &&
-                client.IsCurrentContext(owner) && revision == _prePlaySubtitleWriteRevision && !token.IsCancellationRequested)
-            {
-                _watchDetail.EffectiveSubtitleLanguage = signature?.Language;
-                _watchDetail.EffectiveSubtitleMode = mode;
-                _watchDetail.EffectiveSubtitleTrackSignature = signature;
-                _prePlaySubtitleRollback = null;
-            }
+            else
+                await api.DeleteSubtitlePrefsAsync(owner, preferenceId, token);
+
+            if (!Current() || _watchDetail is not { } detail) return false;
+            detail.EffectiveSubtitleLanguage = signature?.Language;
+            detail.EffectiveSubtitleMode = mode;
+            detail.EffectiveSubtitleTrackSignature = signature;
+            detail.SavedSubtitleTrackIndex = trackIndex is >= 0 ? trackIndex : null;
+            _prePlaySubtitleRollback = revision == _prePlaySubtitleWriteRevision ? null : choice;
+            return revision == _prePlaySubtitleWriteRevision;
         }
-        // A timeout is also an OperationCanceledException: only a cancelled page or a changed owner is silent (official #4537).
-        catch (OperationCanceledException) when (token.IsCancellationRequested || !client.IsCurrentContext(owner)) { }
         catch (Exception ex)
         {
+            // Timeouts are failures too; only a retired page or choice is silent.
+            if (!Current() || revision != _prePlaySubtitleWriteRevision) return false;
             App.Services.GetRequiredService<ToastService>().Error(ex, SiloPlayer.Core.Localization.ReadableErrorText.Get(ex,
-                SiloPlayer.Core.Localization.AppStrings.Get("web.common.toast.subtitles.savePreferenceFailed", fallback: "Failed to save subtitle preference")));
-            return RollBackPrePlaySubtitleChoice(detail, client, owner, revision);
+                trackIndex.HasValue
+                    ? SiloPlayer.Core.Localization.AppStrings.Get("web.common.toast.subtitles.savePreferenceFailed", fallback: "Failed to save subtitle preference")
+                    : SiloPlayer.Core.Localization.AppStrings.Get("web.common.toast.subtitles.resetPreferenceFailed", fallback: "Failed to reset subtitle preference")));
+            if (_prePlaySubtitleRollback is not { } saved) return false;
+            (_selectedSubtitleIndex, _selectedSubtitleSignature) = saved;
+            _prePlaySubtitleRollback = null;
+            return true;
         }
-        return false;
-    }
-
-    // Only the newest write decides: an older failure must not undo a newer pick, and a page that moved on keeps its own state.
-    private bool RollBackPrePlaySubtitleChoice(object? detail, SiloApiClient client, ApiRequestContext owner, long revision)
-    {
-        if (detail is null || !ReferenceEquals(detail, _watchDetail) || !client.IsCurrentContext(owner) ||
-            revision != _prePlaySubtitleWriteRevision || _prePlaySubtitleRollback is not { } saved) return false;
-        _selectedSubtitleIndex = saved.Index;
-        _selectedSubtitleSignature = saved.Signature;
-        _prePlaySubtitleRollback = null;
-        return true;
-    }
-
-    /// <summary>Clears the saved Subs choice. True when that failed and the menu went back to the last saved choice.</summary>
-    private async Task<bool> ResetPrePlaySubtitlePreferenceAsync()
-    {
-        var preferenceId = PrePlaySubtitlePreferenceId();
-        if (string.IsNullOrWhiteSpace(preferenceId)) { _prePlaySubtitleRollback = null; return false; }
-        var client = App.Services.GetRequiredService<SiloApiClient>();
-        var owner = client.CaptureContext();
-        var detail = _watchDetail;
-        var revision = ++_prePlaySubtitleWriteRevision;
-        var token = _navigationCts?.Token ?? CancellationToken.None;
-        try
-        {
-            await App.Services.GetRequiredService<PlaybackApi>().DeleteSubtitlePrefsAsync(owner, preferenceId, token);
-            if (detail is not null && ReferenceEquals(detail, _watchDetail) &&
-                client.IsCurrentContext(owner) && revision == _prePlaySubtitleWriteRevision && !token.IsCancellationRequested)
-            {
-                _watchDetail.EffectiveSubtitleLanguage = null;
-                _watchDetail.EffectiveSubtitleMode = "auto";
-                _watchDetail.EffectiveSubtitleTrackSignature = null;
-                _prePlaySubtitleRollback = null;
-            }
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested || !client.IsCurrentContext(owner)) { }
-        catch (Exception ex)
-        {
-            App.Services.GetRequiredService<ToastService>().Error(ex, SiloPlayer.Core.Localization.ReadableErrorText.Get(ex,
-                SiloPlayer.Core.Localization.AppStrings.Get("web.common.toast.subtitles.resetPreferenceFailed", fallback: "Failed to reset subtitle preference")));
-            return RollBackPrePlaySubtitleChoice(detail, client, owner, revision);
-        }
-        return false;
+        finally { _prePlaySubtitleWrites.Release(); }
     }
 
     private static string FormatAudioChannels(int channels) => channels switch
@@ -6265,15 +6319,9 @@ public sealed partial class ItemDetailPage : Page
         => new()
         {
             Source = sub.External == true ? "external" : "embedded",
-            Language = sub.Language,
+            Language = SubtitleAutoSelect.PreferenceLanguage(sub.Language),
             Codec = sub.Codec,
-            Label = !string.IsNullOrWhiteSpace(sub.Title)
-                ? sub.Title
-                : !string.IsNullOrWhiteSpace(sub.EmbeddedTitle)
-                    ? sub.EmbeddedTitle
-                    : !string.IsNullOrWhiteSpace(sub.FileName)
-                        ? sub.FileName
-                        : sub.Language,
+            Label = SubtitleAutoSelect.CatalogLabel(sub),
             Forced = sub.Forced == true,
             HearingImpaired = sub.HearingImpaired == true,
         };
@@ -7804,12 +7852,15 @@ public sealed partial class ItemDetailPage : Page
         return cardButton;
     }
 
+    private void OnSeasonOverlaySettingsChanged() =>
+        DispatcherQueue.TryEnqueue(() => { if (IsLoaded && ViewModel.Seasons.Count > 0) BuildSeasonCards(); });
+
     private void UpdateSeasonPosterState(Grid posterHost, Season season)
     {
         var overlays = App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>();
         // The availability badge depends on the season's counts and on the profile's badge settings.
-        var overlayState = (overlays.IsLoaded, overlays.Preset, overlays.ManifestRevision, overlays.GetPrefs()?.GetValueOrDefault("availability"));
-        var state = (season.EpisodeCount, season.UserData?.Played, season.UserData?.WatchedCount, season.UserData?.InProgressCount,
+        var overlayState = (overlays.IsLoaded, overlays.Preset, overlays.ManifestRevision, overlays.UnstartedCounts, overlays.GetPrefs()?.GetValueOrDefault("availability"));
+        var state = (season.EpisodeCount, season.UserData?.Played, season.UserData?.ReportedWatchedCount, season.UserData?.InProgressCount,
             season.UserData?.UnplayedCount, season.Availability?.Have, season.Availability?.Total, overlayState);
         if (Equals(posterHost.Tag, state)) return;
         posterHost.Tag = state;
@@ -7856,23 +7907,16 @@ public sealed partial class ItemDetailPage : Page
         }
 
         AddSeasonAvailabilityBadge(posterHost, season, cardWidth, progressVisible, overlays);
-        // Keep the check or remaining count above the availability band's full-width scrim.
-        AddSeasonWatchStatus(posterHost, season, CardOverlayGeometry.ForPoster(cardWidth, overlays.Preset));
     }
 
-    private static void AddSeasonWatchStatus(Grid posterHost, Season season, CardOverlayGeometry geometry)
+    private static CardWatchStatusIndicator? CreateSeasonWatchStatus(Season season, CardOverlayGeometry geometry, bool showUnstarted)
     {
-        if (season.UserData is not { } rollup) return;
-        var state = new UserState { Played = rollup.Played, WatchedCount = rollup.WatchedCount, UnplayedCount = rollup.UnplayedCount };
-        if (CardWatchStatus.AccessibleName(state) is null) return;
+        if (season.UserData is not { } rollup) return null;
+        var state = new UserState { Played = rollup.Played, WatchedCount = rollup.ReportedWatchedCount, UnplayedCount = rollup.UnplayedCount };
+        if (CardWatchStatus.AccessibleName(state, showUnstarted) is null) return null;
         var indicator = new CardWatchStatusIndicator();
-        indicator.Update(state, geometry, borderInset: 0);
-        // The season's name stays localized, as its completed badge's was (official #5123).
-        posterHost.Children.Add(MediaItemCardActions.BindText(indicator, "Name", element => AutomationProperties.SetName(element,
-            CardWatchStatus.RemainingEpisodes(state) is { } left
-                ? SiloPlayer.Core.Localization.AppStrings.Get("web.common.overlays.episodesLeft",
-                    new Dictionary<string, object?> { ["count"] = left, ["count_text"] = left.ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture) })
-                : SiloPlayer.Core.Localization.AppStrings.Get("web.common.overlays.watched"))));
+        indicator.Update(state, geometry, borderInset: 0, showUnstarted: showUnstarted);
+        return indicator;
     }
 
     /// <summary>
@@ -7882,15 +7926,24 @@ public sealed partial class ItemDetailPage : Page
     private void AddSeasonAvailabilityBadge(Grid posterHost, Season season, double cardWidth, bool progressVisible,
         global::SiloPlayer.Services.CardOverlayService overlays)
     {
+        var geometry = CardOverlayGeometry.ForPoster(cardWidth, overlays.Preset);
+        var indicator = CreateSeasonWatchStatus(season, geometry, overlays.UnstartedCounts == true);
         if (!overlays.IsLoaded)
         {
             _ = RebuildSeasonCardsAfterOverlaysLoadAsync(overlays);
-            return;
         }
-        var geometry = CardOverlayGeometry.ForPoster(cardWidth, overlays.Preset);
-        var badges = CardBadgeHosts.ForData(global::SiloPlayer.Services.OverlayData.FromSeason(season), overlays, geometry.Scale);
-        if (badges.Count == 0) return;
-        CardBadgeHosts.Create(posterHost, geometry, CardOverlayGeometry.ProgressClearance(progressVisible)).Show(badges);
+        else
+        {
+            var badges = CardBadgeHosts.ForData(global::SiloPlayer.Services.OverlayData.FromSeason(season), overlays, geometry.Scale);
+            if (badges.Count > 0)
+            {
+                var hosts = CardBadgeHosts.Create(posterHost, geometry, CardOverlayGeometry.ProgressClearance(progressVisible));
+                if (indicator != null) hosts.ReserveWatchStatus(cardWidth, geometry, indicator.ReservedWidth);
+                hosts.Show(badges);
+            }
+        }
+        // Keep the check or remaining count above the availability band's full-width scrim.
+        if (indicator != null) posterHost.Children.Add(indicator);
     }
 
     private async Task RebuildSeasonCardsAfterOverlaysLoadAsync(global::SiloPlayer.Services.CardOverlayService overlays)

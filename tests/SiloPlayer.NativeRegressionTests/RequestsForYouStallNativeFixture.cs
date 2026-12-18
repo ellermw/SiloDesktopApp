@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using CommunityToolkit.Mvvm.Messaging;
+using SiloPlayer.Messaging;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -33,7 +35,7 @@ internal static class RequestsForYouStallNativeFixture
     private const double GapLimitMs = 180;
     private static readonly TimeSpan RailWindowTimeout = TimeSpan.FromSeconds(2);
 
-    internal static async Task RunAsync(StackPanel parent)
+    internal static async Task RunAsync(StackPanel parent, bool verifyRefresh = false)
     {
         using var wire = new Wire();
         using var http = new HttpClient(wire);
@@ -59,6 +61,13 @@ internal static class RequestsForYouStallNativeFixture
         RequestsPage? requests = null;
         try
         {
+            if (verifyRefresh)
+            {
+                auth.SelectProfile("discovery-viewer");
+                await VerifyRefreshAsync(navigation, frame, client, wire);
+                return;
+            }
+
             navigation.Navigate<HomePage>();
             var home = (HomePage)frame.Content;
             await UntilAsync(() => home.IsLoaded && !home.ViewModel.LoadCommand.IsRunning, "Home");
@@ -152,6 +161,7 @@ internal static class RequestsForYouStallNativeFixture
         }
         finally
         {
+            wire.HoldDiscover?.TrySetResult();
             wire.ReleaseRequests.TrySetResult();
             await RequestFixtureLifecycle.DetachAsync(frame, () =>
             {
@@ -164,6 +174,68 @@ internal static class RequestsForYouStallNativeFixture
             await Task.Delay(150);
             field.SetValue(null, outer);
         }
+    }
+
+    private static async Task VerifyRefreshAsync(NavigationService navigation, Frame frame, SiloApiClient client, Wire wire)
+    {
+        wire.DiscoverScope = "same";
+        navigation.Navigate<RecommendationsPage>();
+        var page = (RecommendationsPage)frame.Content;
+        var vm = page.ViewModel;
+        var rows = (StackPanel)page.FindName("RowsPanel");
+        var retry = (Button)page.FindName("RefreshRetry");
+        var notice = (Border)page.FindName("RefreshNotice");
+        var error = (StackPanel)page.FindName("ErrorState");
+        await UntilAsync(() => rows.Visibility == Visibility.Visible && rows.Children.Count == ForYouRows &&
+            !vm.LoadCommand.IsRunning, "scoped recommendations");
+        var mounted = (SlicedContent)rows.Children[0];
+        await UntilAsync(() => mounted.Children.FirstOrDefault() is SectionRow row &&
+            CardsReady((ItemsRepeater)row.FindName("CardsRepeater")), "the first recommendation posters were rendered before refresh");
+        var cards = (ItemsRepeater)((SectionRow)mounted.Children[0]).FindName("CardsRepeater");
+        var firstPoster = BuiltCard(cards, 0) as PosterCard;
+        Require(firstPoster?.MediaItem?.ContentId == "pick-1-1", "The starting recommendation was missing.");
+
+        wire.DiscoverStatus = HttpStatusCode.ServiceUnavailable;
+        WeakReferenceMessenger.Default.Send(new RecommendationsInvalidated(client.CaptureIdentityContext()));
+        await UntilAsync(() => notice.Visibility == Visibility.Visible && retry.IsEnabled && retry.IsLoaded,
+            "inline retry for the same viewer policy");
+        Require(error.Visibility == Visibility.Collapsed && rows.Visibility == Visibility.Visible &&
+            ReferenceEquals(rows.Children[0], mounted) && ReferenceEquals(firstPoster, BuiltCard(cards, 0)) &&
+            firstPoster?.IsLoaded == true, "Confirmed refresh replaced or hid the retained recommendation poster.");
+        await MediaParityNativeFixture.CaptureAsync(page, "for-you-refresh-desktop.png");
+        frame.Width = 410;
+        await UntilAsync(() => page.ActualWidth <= 410 && Grid.GetRow(retry) == 1, "narrow retry layout");
+        await MediaParityNativeFixture.CaptureAsync(page, "for-you-refresh-narrow.png");
+        Program.Log("PASS: matching refresh scope retains the mounted rows and shows a responsive inline retry.");
+
+        wire.DiscoverStatus = HttpStatusCode.OK;
+        wire.HoldDiscover = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Invoke(retry);
+        await UntilAsync(() => wire.RetryStarted.Task.IsCompleted && !retry.IsEnabled, "disabled retry while pending");
+        wire.HoldDiscover.SetResult();
+        await UntilAsync(() => notice.Visibility == Visibility.Collapsed && !vm.LoadCommand.IsRunning, "retry recovery");
+        Require(rows.Visibility == Visibility.Visible && ReferenceEquals(rows.Children[0], mounted),
+            "Retry did not reconcile the confirmed rows in place.");
+        wire.DiscoverScope = "changed";
+        wire.DiscoverStatus = HttpStatusCode.TooManyRequests;
+        WeakReferenceMessenger.Default.Send(new RecommendationsInvalidated(client.CaptureIdentityContext()));
+        await UntilAsync(() => rows.Visibility == Visibility.Collapsed && rows.Children.Count == 0 &&
+            error.Visibility == Visibility.Visible, "changed policy clearing rows");
+        Require(notice.Visibility == Visibility.Collapsed, "Inline retry remained after losing the viewer policy.");
+        await MediaParityNativeFixture.CaptureAsync(page, "for-you-refresh-unconfirmed.png");
+        Program.Log("PASS: retry recovers in place and a changed scope removes all cards.");
+
+        wire.DiscoverStatus = HttpStatusCode.OK;
+        Invoke(error.Children.OfType<Button>().Single());
+        await UntilAsync(() => rows.Visibility == Visibility.Visible && !vm.LoadCommand.IsRunning, "full retry recovery");
+        wire.DiscoverStatus = HttpStatusCode.ServiceUnavailable;
+        var reads = wire.DiscoverReads;
+        client.InvalidateAccessContext();
+        Require(navigation.RefreshCurrentEntry() && ReferenceEquals(page, frame.Content), "The shell remounted For You.");
+        await UntilAsync(() => error.Visibility == Visibility.Visible && rows.Children.Count == 0, "access invalidation");
+        Require(wire.DiscoverReads == reads + 1, "The shell refresh and access notification sent duplicate reads.");
+        Require(vm.Rows.Count == 0 && vm.RefreshError == null, "The previous viewer policy survived an access change.");
+        Program.Log("PASS: an access change retires displayed rows before new ownership is confirmed.");
     }
 
     private static async Task VerifyPartialRailsAsync(Frame frame, NavigationService navigation, RequestsPage requests,
@@ -537,6 +609,11 @@ internal static class RequestsForYouStallNativeFixture
 
         private string _discovery = MakeDiscovery();
         internal void UseReplacementDiscovery() => _discovery = MakeDiscovery("Replacement", trimmed: true);
+        internal int DiscoverReads;
+        internal string? DiscoverScope;
+        internal HttpStatusCode DiscoverStatus = HttpStatusCode.OK;
+        internal TaskCompletionSource? HoldDiscover;
+        internal TaskCompletionSource RetryStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly string _recommendations = JsonSerializer.Serialize(new
         {
             items = Enumerable.Range(1, ForYouRows).Select(row => new
@@ -566,11 +643,21 @@ internal static class RequestsForYouStallNativeFixture
                     body = _discovery;
                     break;
                 case "/api/v2/recommendations/discover":
-                    body = _recommendations;
+                    Interlocked.Increment(ref DiscoverReads);
+                    if (HoldDiscover != null)
+                    {
+                        RetryStarted.TrySetResult();
+                        await HoldDiscover.Task.WaitAsync(ct);
+                    }
+                    body = DiscoverStatus == HttpStatusCode.OK ? _recommendations : """{"title":"Try again later"}""";
                     break;
             }
             using var timing = LibraryPerformanceTrace.Measure(path == "/api/v2/recommendations/discover" ? "fixture-for-you-response" : null);
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+            var discover = path == "/api/v2/recommendations/discover";
+            var result = new HttpResponseMessage(discover ? DiscoverStatus : HttpStatusCode.OK)
+                { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+            if (discover && DiscoverScope != null) result.Headers.TryAddWithoutValidation("X-Silo-Discover-Scope", DiscoverScope);
+            return result;
         }
 
         private static string MakeDiscovery(string title = "Discovery", bool trimmed = false)

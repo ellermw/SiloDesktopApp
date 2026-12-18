@@ -7,6 +7,29 @@ namespace SiloPlayer.Tests;
 
 public sealed class MediaMarkerParityTests
 {
+    [Theory]
+    [InlineData("""{"file_id":"9007199254740993"}""", null, 9007199254740993L)]
+    [InlineData("""{"file_id":52}""", 52, 52L)]
+    [InlineData("""{"file_id":"51"}""", 52, null)]
+    [InlineData("""{"file_id":"0"}""", null, null)]
+    [InlineData("""{"file_id":"-1"}""", null, null)]
+    [InlineData("""{"file_id":"3/4"}""", null, null)]
+    [InlineData("""{"file_id":"9223372036854775808"}""", null, null)]
+    [InlineData("{}", null, null)]
+    public void OnlyTheDisplayedMarkerFileCanBeSaved(string response, int? selected, long? expected)
+        => Assert.Equal(expected, MarkerEditPlan.DisplayedFileId(JsonSerializer.Deserialize<JsonElement>(response), selected));
+
+    [Fact]
+    public async Task ADisappearingPrimaryDoesNotRedirectOrRetryTheSave()
+    {
+        using var handler = new Wire(HttpStatusCode.NotFound);
+        using var http = new HttpClient(handler);
+        var client = Client(http);
+        await Assert.ThrowsAsync<ApiException>(() => new MediaMarkerApi(client).SetFileMarkersAsync(
+            client.CaptureContext(), 9007199254740993L, new() { ["intro"] = null }));
+        Assert.Equal(["PUT /api/v2/markers/files/9007199254740993"], handler.Requests);
+    }
+
     [Fact]
     public void AbsentServerMarkersRemainAbsentWithoutAnEdit()
     {

@@ -43,6 +43,15 @@ public sealed partial class AdminUsersPage
         if (!_workspace.IsCurrent(generation) || XamlRoot == null) return null;
         var body = new StackPanel { Spacing = 16 };
         body.Children.Add(Text(text.Description, 14, true));
+        AppDeviceReturnNotice? deviceNote = null;
+        if (review.User.Flag("enabled") && AdminUsersRules.Feature(review.Capabilities, "app_keys") &&
+            (write.Operation == AdminUsersOperation.RevokeSessions ||
+             write.Operation == AdminUsersOperation.RevokeSession && Rows("login-sessions").Any(row =>
+                 row.Text("id") == write.ResourceId && !row.Flag("current") && row.Text("device_key_id").Length > 0)))
+        {
+            deviceNote = DeviceReturnNotice(generation);
+            body.Children.Add(deviceNote);
+        }
         if (text.Hint != null) body.Children.Add(Notice("info", text.Hint, AdminMonitorUi.ToneColor(ActivityTone.Info)));
         if (text.Bullets is { Count: > 0 })
         {
@@ -62,6 +71,7 @@ public sealed partial class AdminUsersPage
             Title = text.Title, Body = body, Review = review, MaxWidth = 512, AutomationId = "ConfirmDialog", Destructive = text.Destructive,
             Primary = text.Confirm, Saving = text.Confirm, FailureText = T("admin.native.users.confirmFailed"),
             Footnote = () => text.Irreversible ? AppStrings.Get("web.shell.confirmDialog.irreversible", fallback: "This can't be undone.") : "",
+            PendingChanged = busy => deviceNote?.SetBusy(busy),
             CanSave = typed == null ? null : () => typed.Text == text.TypeToConfirm,
             OnChanged = typed == null ? null : callback => typed.TextChanged += (_, _) => callback(),
             Build = _ => write,

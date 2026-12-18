@@ -46,6 +46,7 @@ public sealed partial class AdminUsersPage
         internal Func<bool>? CanSave { get; init; }
         /// <summary>Called with a callback to run whenever the form changes.</summary>
         internal Action<Action>? OnChanged { get; init; }
+        internal Action<bool>? PendingChanged { get; init; }
         /// <summary>The line under the form ("2 unsaved changes · Role, Can sign in"); empty hides it.</summary>
         internal Func<string>? Footnote { get; init; }
         /// <summary>After "Reload and review": reads the account (and any record the write checks) again; the form keeps what the admin changed.</summary>
@@ -119,6 +120,7 @@ public sealed partial class AdminUsersPage
         void SyncSave()
         {
             if (!IsActive() || resultShown) return;
+            spec.PendingChanged?.Invoke(busy || blocked);
             dialog.IsPrimaryButtonEnabled = !busy && !blocked && (spec.CanSave?.Invoke() ?? true);
             dialog.IsSecondaryButtonEnabled = !busy && !blocked;
             if (!busy) dialog.PrimaryButtonText = spec.PrimaryLabel?.Invoke() ?? spec.Primary;

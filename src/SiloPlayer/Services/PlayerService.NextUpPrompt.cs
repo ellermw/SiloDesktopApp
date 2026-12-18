@@ -18,7 +18,7 @@ public partial class PlayerService
     private long _nextUpReadPlay;
     private long _nextUpReadFile;
     // A transport reload invalidates in-flight reads, not the viewer's choice.
-    private (long Play, SettingsIdentityContext Identity, int? Seconds)? _lastNextUpChoice;
+    private (PlaybackManager? Manager, SettingsIdentityContext Identity, int? Seconds)? _lastNextUpChoice;
     private long _episodeSeek;
     private sealed record EpisodeEnd(long Play, long Load, long Seek, string Trigger);
     private EpisodeEnd? _pendingEpisodeEnd;
@@ -179,6 +179,23 @@ public partial class PlayerService
         else CompleteIfCurrent();
     }
 
+    // Take this hold before releasing transport busy or queuing an applied save.
+    // A real replacement owns a different output and never waits on this one.
+    private IDisposable? HoldEpisodeClose()
+    {
+        lock (_playbackBusyLock)
+        {
+            if (_nativeOutputOwner is not { } output) return null;
+            ++output.SubtitleReconciliations;
+            return new EpisodeCloseHold(this, output);
+        }
+    }
+
+    private sealed class EpisodeCloseHold(PlayerService service, NativeOutputOwner output) : IDisposable
+    {
+        public void Dispose() => service.FinishSubtitleReconciliation(output);
+    }
+
     private void FinishSubtitleReconciliation(NativeOutputOwner output)
     {
         EpisodeEnd? end;
@@ -188,7 +205,7 @@ public partial class PlayerService
             end = output.DeferredClose;
             output.DeferredClose = null;
         }
-        if (end != null && ReferenceEquals(output, _nativeOutputOwner) && output.FileCurrent())
+        if (end != null && ReferenceEquals(output, _nativeOutputOwner) && output.SessionCurrent())
             HandleSeriesEnd(end);
     }
 
@@ -212,7 +229,7 @@ public partial class PlayerService
     private int? NextUpFallback(SettingsIdentityContext identity)
     {
         lock (_nextUpPromptGate)
-            return _lastNextUpChoice is { } last && last.Play == _nextUpReadPlay && last.Identity == identity
+            return _lastNextUpChoice is { } last && ReferenceEquals(last.Manager, _playbackManager) && last.Identity == identity
                 ? last.Seconds : NextUpPromptTiming.DefaultSeconds;
     }
 
@@ -223,7 +240,7 @@ public partial class PlayerService
             if (revision != _nextUpPromptRevision || _closing || _nextUpReadPlay != Volatile.Read(ref _playRequestGeneration) ||
                 _nextUpReadFile != Volatile.Read(ref _fileLoadGeneration)) return;
             _liveNextUpRead = 0;
-            _lastNextUpChoice = (_nextUpReadPlay, identity, seconds);
+            _lastNextUpChoice = (_playbackManager, identity, seconds);
             Volatile.Write(ref _nextUpPromptSeconds, seconds ?? NextUpDisabled);
         }
         if (_mpv is { } mpv) PublishCreditsAutoPlay(mpv);

@@ -267,7 +267,15 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         {
             if (MediaItem is { } item) UpdateQuickActionState(item);
         });
-        Loaded += (_, _) => { RestartArtwork(); App.Services.GetRequiredService<CardOverlayService>().Changed -= OverlayPreferences_Changed; App.Services.GetRequiredService<CardOverlayService>().Changed += OverlayPreferences_Changed; };
+        Loaded += (_, _) =>
+        {
+            RestartArtwork();
+            var overlays = App.Services.GetRequiredService<CardOverlayService>();
+            overlays.Changed -= OverlayPreferences_Changed;
+            overlays.Changed += OverlayPreferences_Changed;
+            // A cached library can reuse its bound cards after a trip to Settings.
+            RefreshOverlayPreferences();
+        };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
@@ -277,7 +285,14 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         };
     }
 
-    private void OverlayPreferences_Changed() => DispatcherQueue.TryEnqueue(() => { if (MediaItem is {} item) { UpdateQuickActionState(item); UpdateOverlays(item); } });
+    private void OverlayPreferences_Changed() => DispatcherQueue.TryEnqueue(RefreshOverlayPreferences);
+
+    private void RefreshOverlayPreferences()
+    {
+        if (!IsLoaded || MediaItem is not { } item) return;
+        UpdateQuickActionState(item);
+        UpdateOverlays(item);
+    }
 
     public void Bind(MediaItem item, string? sortKey)
     {
@@ -838,10 +853,12 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         _overlayLeftEdge.Margin = _overlayRightEdge.Margin = new Thickness(edge);
         // Shown rail badges keep the inset their hosts chose; quick actions reset geometry after the bind.
         _badges?.UpdateRailInset();
-        _watchStatus.Update(MediaItem?.Type == "manga" ? null : MediaItem?.UserState, _overlayGeometry, borderInset: 0);
+        var overlays = App.Services.GetRequiredService<CardOverlayService>();
+        _watchStatus.Update(MediaItem?.Type == "manga" ? null : MediaItem?.UserState, _overlayGeometry, borderInset: 0,
+            showUnstarted: overlays.ShowUnstartedCountsFor(MediaItem));
         if (_watchStatus.Visibility == Visibility.Visible)
             _overlayTopLeft.MaxWidth = Math.Max(0, Width - 2 - 2 * edge - _watchStatus.ReservedWidth - _overlayGeometry.StackGap);
-        if (App.Services.GetRequiredService<CardOverlayService>().ManifestRevision < 25 && _watchStatus.Visibility == Visibility.Visible)
+        if (overlays.ManifestRevision < 25 && _watchStatus.Visibility == Visibility.Visible)
             _overlayTopRight.Margin = new Thickness(edge, edge + _overlayGeometry.WatchStatusSize + _overlayGeometry.StackGap, edge, edge);
     }
 

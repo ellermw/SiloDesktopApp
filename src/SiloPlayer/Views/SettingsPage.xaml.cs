@@ -99,9 +99,15 @@ public sealed partial class SettingsPage : Page
     // Option labels are read when a list is built, so a rebuilt list uses the current
     // interface language. Tags and hex values are the stored values and never change.
     private static readonly SiloPlayer.Converters.UrlToImageSourceConverter AvatarImages = new();
-    private static (string Tag, string Label)[] AudioLanguageOptions =>
-        [("", L("web.settings.library.profileDefault", "Profile default")), ("original", L("web.settings.metadataLanguage.originalLanguage", "Original Language")),
-         .. MediaLanguageCatalog.All.Select(language => (language.Code, language.Label))];
+    private static (string Tag, string Label)[] AudioLanguageOptions(int revision)
+    {
+        var rows = new List<(string, string)> { ("", L("web.settings.library.profileDefault", "Profile default")) };
+        if (revision < PlaybackAudioLanguage.OriginalByDefaultRevision)
+            rows.Add(("none", PlaybackAudioLanguage.UnsetLabel(revision)));
+        rows.Add((PlaybackAudioLanguage.Original, PlaybackAudioLanguage.OriginalLabel));
+        rows.AddRange(MediaLanguageCatalog.All.Select(language => (language.Code, language.Label)));
+        return rows.ToArray();
+    }
 
     // Language options for subtitles (includes "None")
     private static (string Tag, string Label)[] SubtitleLanguageOptions =>
@@ -216,6 +222,7 @@ public sealed partial class SettingsPage : Page
             ViewModel.CloseNewEpisodesPreference();
             StopHouseholdSessionsPolling();
             DeactivateDevices();
+            DeactivateSiloSync();
         };
         BuildSubtitleColorSwatches();
         InitializeNotInterested();
@@ -470,7 +477,8 @@ public sealed partial class SettingsPage : Page
 
     private void PopulateProfileLanguageChoices()
     {
-        PopulateLanguageCombo(SpokenLanguageComboBox, L("settingsManifest.playback.audio_language.unsetLabel", "No preference"));
+        PopulateLanguageCombo(SpokenLanguageComboBox, PlaybackAudioLanguage.UnsetLabel(ViewModel.AudioLanguageRevision),
+            tag => PlaybackAudioLanguage.PickerValue(tag, ViewModel.AudioLanguageRevision));
         PopulateMetadataLanguageCombo();
         PopulateLanguageCombo(SubtitleLanguageComboBox, L("settingsManifest.playback.subtitle_language.unsetLabel", "None"));
     }
@@ -486,18 +494,18 @@ public sealed partial class SettingsPage : Page
         ConfigureLanguageCombo(MetadataLanguageComboBox);
     }
 
-    private static void PopulateLanguageCombo(ComboBox combo, string emptyLabel)
+    private static void PopulateLanguageCombo(ComboBox combo, string emptyLabel, Func<string, string>? pickerValue = null)
     {
         combo.Items.Clear();
         combo.Items.Add(new ComboBoxItem { Content = emptyLabel, Tag = "" });
         foreach (var language in MediaLanguageCatalog.All)
             combo.Items.Add(new ComboBoxItem { Content = language.Label, Tag = language.Code });
         combo.SelectedIndex = 0;
-        ConfigureLanguageCombo(combo);
+        ConfigureLanguageCombo(combo, pickerValue);
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ComboBox, object> ConfiguredLanguageCombos = new();
-    private static void ConfigureLanguageCombo(ComboBox combo)
+    private static void ConfigureLanguageCombo(ComboBox combo, Func<string, string>? pickerValue = null)
     {
         if (!ConfiguredLanguageCombos.TryAdd(combo, new object())) return;
         combo.IsEditable = true;
@@ -506,13 +514,13 @@ public sealed partial class SettingsPage : Page
         {
             args.Handled = true;
             var tag = args.Text.Trim();
-            if (!System.Text.RegularExpressions.Regex.IsMatch(tag, "^(?:[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*|[xXiI](?:-[A-Za-z0-9]{1,8})+)$"))
+            if (!MediaLanguageCatalog.IsLanguageTag(tag))
             {
                 App.Services.GetRequiredService<ToastService>().Error("Enter a valid language tag, such as pt-BR or zh-Hant."); // desktop-only free-form tag input: no catalog key
                 if (combo.SelectedItem is ComboBoxItem selected) combo.Text = selected.Content?.ToString() ?? "";
                 return;
             }
-            SelectComboBoxByTag(combo, tag);
+            SelectComboBoxByTag(combo, pickerValue?.Invoke(tag) ?? tag);
         };
     }
 
@@ -628,6 +636,7 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
         DeactivateDevices();
         DeactivateApiKeys();
         DeactivateLoginSessions();
+        DeactivateSiloSync();
         DeactivateLayoutTransfer();
         ViewModel.CloseNewEpisodesPreference();
         ViewModel.DeactivateTitleArt();
@@ -663,7 +672,18 @@ _webhookPlexAuthCts?.Cancel();
         SelectComboBoxByTag(NextUpModeComboBox, ViewModel.NextUpMode);
         BuildNextUpPromptChoices();
 
-        SelectComboBoxByTag(SpokenLanguageComboBox, ViewModel.AudioLanguage);
+        var revision = ViewModel.AudioLanguageRevision;
+        if (SpokenLanguageComboBox.Items.FirstOrDefault() is ComboBoxItem { Tag: "" } empty)
+            empty.Content = PlaybackAudioLanguage.UnsetLabel(revision);
+        // A revision change can turn a previously separate explicit option into the unset row.
+        foreach (var previous in SpokenLanguageComboBox.Items.OfType<ComboBoxItem>()
+            .Where(item => PlaybackAudioLanguage.IsOriginal(item.Tag as string)).ToArray())
+            SpokenLanguageComboBox.Items.Remove(previous);
+        if (revision is >= 9 and < PlaybackAudioLanguage.OriginalByDefaultRevision ||
+            PlaybackAudioLanguage.IsOriginal(ViewModel.AudioLanguage))
+            SpokenLanguageComboBox.Items.Insert(1, new ComboBoxItem { Content = PlaybackAudioLanguage.OriginalLabel,
+                Tag = PlaybackAudioLanguage.PickerValue(PlaybackAudioLanguage.Original, revision) });
+        SelectComboBoxByTag(SpokenLanguageComboBox, PlaybackAudioLanguage.PickerValue(ViewModel.AudioLanguage, revision));
         SelectComboBoxByTag(MetadataLanguageComboBox, ViewModel.PreferredMetadataLanguage);
         BuildMetadataLanguageExceptions();
 
@@ -1248,6 +1268,7 @@ _webhookPlexAuthCts?.Cancel();
         RetireWebhookOwnership();
         DeactivateDevices();
         DeactivateLoginSessions();
+        DeactivateSiloSync();
         DeactivateApiKeys();
         DeactivateConnectApps();
         DeactivateYourData();
@@ -1400,6 +1421,7 @@ _webhookPlexAuthCts?.Cancel();
 
         if (tag == "CardOverlays") { SelectSettingsSection("Interface"); return; }
         var tabs = new[] { InterfaceTab, PlaybackTab, LibrariesTab, SubtitlesTab, HomeScreenTab, TitlePagesTab, CardOverlaysTab, PersonalizeTab, RequestsTab, ImportTab, WebhookSyncTab, WatchProvidersTab, DevicesTab, NotificationsSettingsTab, ConnectAppsTab, ApiKeysTab, ProfilesTab, AccountPasswordTab, AccessibilityTab, PluginsTab, YourDataTab, SessionsTab };
+        DeactivateSiloSync();
         foreach (var tab in tabs)
         {
             tab.Style = (Style)Resources["InactiveTabStyle"];
@@ -1408,7 +1430,7 @@ _webhookPlexAuthCts?.Cancel();
         clickedButton.Style = (Style)Resources["ActiveTabStyle"];
 
         AccountPasswordPanel.Visibility = tag == "Account" ? Visibility.Visible : Visibility.Collapsed;
-        if (tag == "Account") { _ = _accountPassword.LoadAsync(); _ = LoadAccountSignInAsync(); }
+        if (tag == "Account") { _ = _accountPassword.LoadAsync(); _ = LoadAccountSignInAsync(); _ = LoadSiloSyncAsync(false); }
         else { _accountPassword.Deactivate(); DeactivateAccountSignIn(); }
         if (tag != "Interface") ++_overlayLoadGeneration;
         InterfacePanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
@@ -1471,6 +1493,7 @@ _webhookPlexAuthCts?.Cancel();
         else if (tag == "Sessions")
         {
             _ = LoadSessionsAsync();
+            _ = LoadSiloSyncAsync(true);
         }
         else if (tag == "ApiKeys")
         {
@@ -2077,7 +2100,10 @@ _webhookPlexAuthCts?.Cancel();
         var draftOwner = client.CaptureIdentityContext();
         try
         {
+            var retryCounts = _cardOverlayService.CountsReadFailed;
             await _cardOverlayService.EnsureLoadedAsync();
+            if (retryCounts && _cardOverlayService.CountsReadFailed && client.IsCurrentContext(context))
+                await _cardOverlayService.RefreshUnstartedCountsAsync();
             var catalog = App.Services.GetRequiredService<CatalogApi>();
             IReadOnlySet<string> shown;
             try { shown = await catalog.GetShownRatingSourcesAsync(); }
@@ -2130,6 +2156,7 @@ _webhookPlexAuthCts?.Cancel();
         actions.Children.Add(mode); actions.Children.Add(enabled); body.Children.Add(actionRow);
         var badgeRow = SettingsRow("Card overlay badges", "Show overlay badges on media cards for this profile.", out var badgeControl);
         badgeControl.Children.Add(badges); body.Children.Add(badgeRow);
+        var afterBadges = body.Children.Count;
         if (_cardOverlayService.HasProfileOverride)
         {
             var restore = new Button { Content = "Restore default server settings", HorizontalAlignment = HorizontalAlignment.Left };
@@ -2147,7 +2174,81 @@ _webhookPlexAuthCts?.Cancel();
             body.Children.Add(SecondaryText("These controls need a compatible server and successfully loaded profile settings. Reopen this page to retry."));
             SetSettingsEnabled(general, false);
         }
+        // The watch-status corner is available even when the server or profile turns badges off.
+        if (_cardOverlayService.SupportsUnstartedCounts || _cardOverlayService.CountsReadFailed)
+            body.Children.Insert(afterBadges, BuildUnstartedCountsRow(api));
         CardOverlaysGeneralHost.Children.Add(general);
+    }
+
+    private ApiIdentityContext? _savingUnstartedCounts;
+    private event Action? UnstartedSaveFinished;
+
+    private Grid BuildUnstartedCountsRow(SettingsApi api)
+    {
+        var owner = api.CaptureIdentityContext();
+        var generation = _overlayLoadGeneration;
+        var label = L("settingsManifest.ui.card_unstarted_episode_counts.label", "Episode counts on unstarted shows");
+        var description = L("settingsManifest.ui.card_unstarted_episode_counts.description",
+            "Show how many episodes a series or season has on its poster before you start watching it.");
+        var row = SettingsRow(label, description, out var controls);
+        var detail = (TextBlock)((StackPanel)row.Children[0]).Children[1];
+        var toggle = new ToggleSwitch { OnContent = "", OffContent = "" };
+        AutomationProperties.SetName(toggle, label);
+        AutomationProperties.SetAutomationId(toggle, "CardUnstartedEpisodeCounts");
+        var binding = false;
+        bool Current() => generation == _overlayLoadGeneration && IsCurrentCardOverlayDraft() &&
+            _cardOverlayService.IsCurrentImageOwner(owner);
+        void Render()
+        {
+            var value = _cardOverlayService.UnstartedCounts;
+            row.Visibility = Current() && _cardOverlayService.SupportsUnstartedCounts ? Visibility.Visible : Visibility.Collapsed;
+            detail.Text = _cardOverlayService.CountsReadFailed
+                ? L("web.settings.cardOverlay.unstartedCountsLoadFailed", "Couldn't load this setting. Refresh the page to try again.")
+                : description;
+            if (value is not bool known) { controls.Children.Clear(); return; }
+            binding = true;
+            toggle.IsOn = known;
+            toggle.IsEnabled = _savingUnstartedCounts != owner;
+            if (controls.Children.Count == 0) controls.Children.Add(toggle);
+            binding = false;
+        }
+        void Refresh() => row.DispatcherQueue.TryEnqueue(() => { if (row.IsLoaded) Render(); });
+        row.Loaded += (_, _) =>
+        {
+            _cardOverlayService.Changed -= Refresh;
+            _cardOverlayService.Changed += Refresh;
+            UnstartedSaveFinished -= Refresh;
+            UnstartedSaveFinished += Refresh;
+            Render();
+        };
+        row.Unloaded += (_, _) =>
+        {
+            if (row.IsLoaded) return;
+            _cardOverlayService.Changed -= Refresh;
+            UnstartedSaveFinished -= Refresh;
+        };
+        toggle.Toggled += async (_, _) =>
+        {
+            if (binding || !row.IsLoaded || !Current() || _savingUnstartedCounts == owner ||
+                _cardOverlayService.UnstartedCounts is not bool known || known == toggle.IsOn) return;
+            _savingUnstartedCounts = owner;
+            toggle.IsEnabled = false;
+            try
+            {
+                await _cardOverlayService.SaveUnstartedCountsAsync(owner, toggle.IsOn);
+            }
+            catch (Exception ex)
+            {
+                if (Current() && row.IsLoaded) ViewModel.ErrorMessage = ex.DisplayMessage();
+            }
+            finally
+            {
+                if (_savingUnstartedCounts == owner) _savingUnstartedCounts = null;
+                UnstartedSaveFinished?.Invoke();
+            }
+        };
+        Render();
+        return row;
     }
 
     private static readonly (string Title, string Description, string[] Ids)[] OverlayGroups =
@@ -2794,9 +2895,11 @@ _webhookPlexAuthCts?.Cancel();
         outerStack.Children.Add(editButton);
 
         // --- Spoken language dropdown ---
-        expandPanel.Children.Add(BuildDropdownRow(
-            L("web.settings.library.spokenLanguage", "Spoken language"), AudioLanguageOptions, vm.AudioLanguage,
-            (tag) => vm.AudioLanguage = tag, languages: true));
+        StackPanel SpokenLanguageRow() => BuildDropdownRow(
+            L("web.settings.library.spokenLanguage", "Spoken language"), AudioLanguageOptions(vm.AudioLanguageRevision), vm.AudioLanguage,
+            (tag) => vm.AudioLanguage = tag, languages: true);
+        var spokenLanguageIndex = expandPanel.Children.Count;
+        expandPanel.Children.Add(SpokenLanguageRow());
 
         // --- Subtitle language dropdown ---
         expandPanel.Children.Add(BuildDropdownRow(
@@ -2826,7 +2929,9 @@ _webhookPlexAuthCts?.Cancel();
 
         vm.PropertyChanged += (s, e) =>
         {
-            if (e.PropertyName is nameof(LibraryCardViewModel.AudioLanguage)
+            if (e.PropertyName == nameof(LibraryCardViewModel.AudioLanguageRevision))
+                expandPanel.Children[spokenLanguageIndex] = SpokenLanguageRow();
+            else if (e.PropertyName is nameof(LibraryCardViewModel.AudioLanguage)
                 or nameof(LibraryCardViewModel.SubtitleLanguage)
                 or nameof(LibraryCardViewModel.SubtitleMode)
                 or nameof(LibraryCardViewModel.ForcedSubtitles))
@@ -2859,7 +2964,8 @@ _webhookPlexAuthCts?.Cancel();
         });
 
         var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MaxWidth = 300 };
-        if (languages) ConfigureLanguageCombo(combo);
+        if (languages) ConfigureLanguageCombo(combo,
+            options.Any(item => item.Tag == PlaybackAudioLanguage.Original) ? PlaybackAudioLanguage.LibraryTag : null);
         foreach (var (tag, lbl) in options)
         {
             combo.Items.Add(new ComboBoxItem { Content = lbl, Tag = tag });

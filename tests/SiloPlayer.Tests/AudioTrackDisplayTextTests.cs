@@ -10,6 +10,58 @@ namespace SiloPlayer.Tests;
 public sealed class AudioTrackDisplayTextTests
 {
     [Theory]
+    [InlineData(0, "Opus", 2, 96, 44100)]
+    [InlineData(1, "TrueHD Atmos", 8, 3600, 48000)]
+    [InlineData(2, "Description", 6, 448, 48000)]
+    [InlineData(-1, "TrueHD Atmos", 8, 3600, 48000)]
+    [InlineData(4, "TrueHD Atmos", 8, 3600, 48000)]
+    [InlineData(null, "TrueHD Atmos", 8, 3600, 48000)]
+    public void PackagedPlaybackInfoUsesTheGrantThenTheDefaultOnThatFile(int? selected, string expected, int channels, int bitrate, int sampleRate)
+    {
+        var version = new FileVersion
+        {
+            CodecAudio = "aac", AudioChannels = 2,
+            AudioTracks =
+            [
+                new() { Codec = "opus", Channels = 2, Bitrate = 96, SampleRate = 44100 },
+                new() { Codec = "truehd", Default = true, Title = "Dolby TrueHD", Profile = "Dolby Atmos",
+                    Channels = 8, Bitrate = 3600, SampleRate = 48000 },
+                new() { Codec = "ac3", Title = "", EmbeddedTitle = "Description", Channels = 6, Bitrate = 448, SampleRate = 48000 },
+            ],
+        };
+        var aid = 0;
+        var direct = NativeAudioSelection.Apply(PlaybackTransportKind.TranscodeHls, selected ?? 0,
+            [7], id => aid = id, () => aid, version);
+        Assert.Equal(7, aid);
+        Assert.Null(direct);
+        var info = new Dictionary<string, object?>();
+        AudioTrackDisplayText.AddPlaybackSourceInfo(info, version, new()
+        {
+            ProtocolVersion = 3,
+            ProtocolPlan = new() { Delivery = "server_transcode_hls", SelectedTracks = new() { Audio = selected.HasValue ? new() { Index = selected.Value } : null } },
+        });
+        Assert.Equal(expected, info["audio_title"]);
+        Assert.Equal(channels, info["audio_channels"]);
+        Assert.Equal(bitrate, info["audio_bitrate"]);
+        Assert.Equal(sampleRate, info["audio_sample_rate"]);
+    }
+
+    [Fact]
+    public void SourceInfoKeepsExplicitTitlesAndFallsBackToFileMetadataWithoutTracks()
+    {
+        var info = new Dictionary<string, object?>();
+        var version = new FileVersion { CodecAudio = "dtshd", AudioChannels = 6,
+            AudioTracks = [new() { Codec = "eac3", Title = "Spanish Atmos mix", Profile = "Atmos" }] };
+        AudioTrackDisplayText.AddPlaybackSourceInfo(info, version, new() { AudioTrackIndex = 9 });
+        Assert.Equal("Spanish Atmos mix", info["audio_title"]);
+        version.AudioTracks = [];
+        AudioTrackDisplayText.AddPlaybackSourceInfo(info, version, new());
+        Assert.Equal("DTS-HD", info["audio_title"]);
+        Assert.Equal(6, info["audio_channels"]);
+        Assert.Equal(0, info["audio_sample_rate"]);
+    }
+
+    [Theory]
     [InlineData("ATSC A/52B (AC-3, E-AC-3)", true)]
     [InlineData("AAC (Advanced Audio Coding)", true)]
     [InlineData("MP2 (MPEG audio layer 2)", true)]

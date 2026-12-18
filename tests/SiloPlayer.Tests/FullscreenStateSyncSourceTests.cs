@@ -44,6 +44,18 @@ public sealed class FullscreenStateSyncSourceTests
     }
 
     [Fact]
+    public void FailedPartyPreparationReleasesItsOwnCoverWithoutWaitingForAnotherStart()
+    {
+        var service = ReadRepoFile("src", "SiloPlayer", "Services", "PlayerService.cs");
+        var core = service.IndexOf("private async Task PlayCoreAsync(", StringComparison.Ordinal);
+        var cover = service.IndexOf("loadingWindow?.ShowLoadingOverlay(loadingOwner);", core, StringComparison.Ordinal);
+        var failure = service.IndexOf("var (errTitle, errDetail) = DescribePlaybackError(ex);", cover, StringComparison.Ordinal);
+        var preparation = service.IndexOf("if (watchPartyPreparation != null)", failure, StringComparison.Ordinal);
+        var rethrow = service.IndexOf("throw;", preparation, StringComparison.Ordinal);
+        Assert.Contains("loadingWindow?.HideLoadingOverlay(loadingOwner);", service[preparation..rethrow]);
+    }
+
+    [Fact]
     public void AutoplayOwnsTheContentSwitchBeforeRetiringOldEpisodeState()
     {
         var service = ReadRepoFile("src", "SiloPlayer", "Services", "PlayerService.cs")
@@ -61,7 +73,8 @@ public sealed class FullscreenStateSyncSourceTests
         var previousStart = service.IndexOf("public Task PlayPreviousEpisodeAsync()", continueStart, StringComparison.Ordinal);
         var continueMethod = service[continueStart..previousStart];
         Assert.DoesNotContain("ClearNextEpisodeHint();", continueMethod);
-        Assert.Contains("await PlayAsync(nextId, libraryId: ActiveLibraryId, authority: authority, cancellationToken: ownerToken);", continueMethod);
+        Assert.Contains("await PlayWithOwnerAsync(nextId, libraryId: ActiveLibraryId, authority: authority, cancellationToken: ownerToken,", continueMethod);
+        Assert.Contains("automaticContinuation: trigger == PlaybackStartTrigger.Automatic", continueMethod);
         Assert.Contains("await ContinueShuffleAsync(trigger);", continueMethod);
     }
 

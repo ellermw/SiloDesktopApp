@@ -410,19 +410,7 @@ public static class AdminActivityPresentation
         return value == "" ? null : value;
     }
 
-    private static readonly IReadOnlyDictionary<string, string> CodecLabels = new Dictionary<string, string>
-    {
-        ["aac"] = "AAC", ["ac3"] = "AC3", ["av1"] = "AV1", ["dts"] = "DTS", ["dtshd"] = "DTS-HD", ["eac3"] = "EAC3",
-        ["flac"] = "FLAC", ["h264"] = "H.264", ["hevc"] = "HEVC", ["mp3"] = "MP3", ["opus"] = "Opus", ["truehd"] = "TrueHD",
-    };
-
-    /// <summary>WebUI <c>formatCodecLabel</c>: exact-match label, unknown codecs uppercased.</summary>
-    public static string? FormatCodec(string? codec)
-    {
-        var trimmed = codec?.Trim();
-        if (string.IsNullOrEmpty(trimmed)) return null;
-        return CodecLabels.TryGetValue(trimmed.ToLowerInvariant(), out var label) ? label : trimmed.ToUpperInvariant();
-    }
+    public static string? FormatCodec(string? codec) => MediaCodecLabels.Format(codec);
 
     private static string? FormatContainer(string? container)
     {

@@ -9,6 +9,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Services;
 using Windows.ApplicationModel.DataTransfer;
 using SiloPlayer.Core.Localization;
@@ -939,8 +940,9 @@ public sealed partial class SettingsPage
             try
             {
                 SetSettingsEnabled(row, false);
-                if (value == null) await api.DeleteContractSettingValueAsync(context, definition.Key, "profile_device", device.DeviceId, device.ProfileId);
-                else await api.SetContractSettingValueAsync(context, definition.Key, "profile_device", value, device.DeviceId, device.ProfileId);
+                // A nullable selection is an explicit override. Only the
+                // separate Use your setting button removes the device row.
+                await api.SetContractSettingValueAsync(context, definition.Key, "profile_device", value, device.DeviceId, device.ProfileId);
                 if (generation == _deviceDetailGeneration && api.IsCurrentContext(context) && definition.Key == "ui.title_art") ViewModel.PublishTitleArtPreferenceChanged();
             }
             catch (Exception ex) { Toast($"Could not save {definition.Label}: {ex.DisplayMessage()}", error: true); }
@@ -953,7 +955,7 @@ public sealed partial class SettingsPage
                 else SetSettingsEnabled(row, mainWritable);
             }
         }
-        var current = DeviceSettingDefinition.Scalar(entry.Value);
+        var current = definition.PickerValue(DeviceSettingDefinition.Scalar(entry.Value));
         switch (definition.Control)
         {
             case "switch":
@@ -963,10 +965,12 @@ public sealed partial class SettingsPage
                 break;
             case "select":
                 var combo = new ComboBox { MinWidth = 180, MaxWidth = 280 };
-                var options = definition.Type == "language_tag" ? DeviceLanguageOptions(definition.Key.Contains("subtitle") ? L("settingsManifest.playback.subtitle_language.unsetLabel", "None") : L("settingsManifest.playback.audio_language.unsetLabel", "No preference")) : definition.Options;
+                var options = definition.Type == "language_tag" ? DeviceLanguageOptions(definition, current)
+                    : definition.Unit == "kbps" && definition.Type is ("integer" or "number")
+                        ? AdminDevicePresentation.Options(definition, current) : definition.Options;
                 foreach (var option in options) combo.Items.Add(new ComboBoxItem { Content = option.Label, Tag = option.Value });
                 SelectComboBoxByTag(combo, current);
-                if (definition.Type == "language_tag") ConfigureLanguageCombo(combo);
+                if (definition.Type == "language_tag") ConfigureLanguageCombo(combo, definition.PickerValue);
                 combo.SelectionChanged += async (_, _) =>
                 {
                     if (combo.SelectedItem is not ComboBoxItem { Tag: string value } || value == "__other") return;
@@ -1094,8 +1098,18 @@ public sealed partial class SettingsPage
         else controls.Children.Add(reset);
     }
 
-    private static (string Value, string Label)[] DeviceLanguageOptions(string emptyLabel)
-        => [("", emptyLabel), .. MediaLanguageCatalog.All.Select(language => (language.Code, language.Label))];
+    private static (string Value, string Label)[] DeviceLanguageOptions(DeviceSettingDefinition definition, string current)
+    {
+        var audio = definition.Key == PlaybackAudioLanguage.Key;
+        var first = audio ? PlaybackAudioLanguage.UnsetLabel(definition.ManifestRevision)
+            : L("settingsManifest.playback.subtitle_language.unsetLabel", "None");
+        var rows = new List<(string, string)> { ("", first) };
+        if (audio && (definition.ManifestRevision is >= 9 and < PlaybackAudioLanguage.OriginalByDefaultRevision ||
+            PlaybackAudioLanguage.IsOriginal(current)))
+            rows.Add((definition.PickerValue(PlaybackAudioLanguage.Original), PlaybackAudioLanguage.OriginalLabel));
+        rows.AddRange(MediaLanguageCatalog.All.Select(language => (language.Code, language.Label)));
+        return rows.ToArray();
+    }
 
     private static Grid SettingsRow(string label, string description, out StackPanel controls)
     {

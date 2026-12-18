@@ -19,7 +19,10 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
     private readonly AdminUserResourceHost _host;
     FrameworkElement IAdminGutterScrollPage.ScrollContent => _host.Body;
     private AdminRouteRequest _route = new(AdminRoute.HistoryImport);
-    private IReadOnlyList<JsonElement> _sources = [], _mappings = [], _accounts = [];
+    private IReadOnlyList<JsonElement> _sources = [], _accounts = [];
+    private IReadOnlyList<AdminResourceDocument> _mappings = [];
+    private bool GuardedRuns => _capabilities.Flag("guarded_runs");
+    private bool ProfileEdits => GuardedRuns && _capabilities.Flag("guarded_profile_edits");
     private readonly List<JsonElement> _runs = [];
     private AdminResourceDocument? _source;
     private JsonElement _capabilities;
@@ -53,7 +56,7 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
         _sourceDataVersion++; _loadingSourceData = false; _expanded = null; _pollIndex = 0;
         _poll?.Stop(); if (_poll != null) _poll.Tick -= PollTick; _poll = null;
         foreach (var secret in _secrets) secret.Password = ""; _secrets.Clear();
-        _sources = _mappings = _accounts = []; _runs.Clear(); _runCursors.Clear(); _source = null; _capabilities = _bulk = default; _nextRun = null;
+        _sources = _accounts = []; _mappings = []; _runs.Clear(); _runCursors.Clear(); _source = null; _capabilities = _bulk = default; _nextRun = null;
         _mappingPanel.Children.Clear(); _runPanel.Children.Clear(); _writes.Clear(); _mappingsReady = _mappingsFailed = _runsFailed = false;
     }
     private static string H(string key, params (string Name, object? Value)[] args) => T("web.admin.historyImport." + key, args);
@@ -139,10 +142,9 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
         {
             if (source.Value.Flag("has_admin_token") && !source.Value.Flag("needs_reconfiguration"))
             {
-                _mappingsFailed = false;
-                var mappings = await Session.ReadAsync("mappings", owner => _api.ConfigurationAsync(owner, cursor => _api.ListImportMappingsAsync(owner, id, cursor)));
+                await RefreshMappingsAsync(source, pageOwner, revision);
                 if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
-                _mappingsReady = mappings != null; _mappingsFailed = mappings == null; if (mappings != null) _mappings = mappings;
+                // Historical runs can outlive a mapping. Their account may be absent from every current row.
                 if (_mappingsReady) await LoadAccountNamesAsync(pageOwner, revision);
                 if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
             }
@@ -151,10 +153,35 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
             _runsFailed = page == null;
             if (page != null) { _runs.Clear(); _runs.AddRange(page.Items); _nextRun = page.NextCursor; _runCursors.Clear(); }
             if (_source != source || Session.Owner is not { IsCurrent: true }) return;
-            RenderMappings(); RenderRuns();
+            if (!GuardedRuns) RenderMappings();
+            RenderRuns();
         }
         finally { if (revision == _sourceDataVersion) _loadingSourceData = false; }
     }
+    private async Task RefreshMappingsAsync(AdminResourceDocument source, MonitorAuthorityLease? pageOwner, long revision)
+    {
+        var mappings = await Session.ReadAsync("mappings", owner => _api.LoadImportMappingsAsync(owner, source.Value.Text("id"), GuardedRuns));
+        if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion || !ReferenceEquals(source, _source)) return;
+        if (mappings != null && _mappingsReady && mappings.Count == _mappings.Count &&
+            mappings.Zip(_mappings).All(pair => pair.First.ETag == pair.Second.ETag &&
+                pair.First.Value.GetRawText() == pair.Second.Value.GetRawText())) return;
+        var replacing = _mappingsReady;
+        _mappingsReady = mappings != null;
+        _mappingsFailed = mappings == null;
+        _mappings = mappings ?? [];
+        // Swap visible controls with their snapshot, without waiting for account or run reads.
+        if (GuardedRuns || replacing || _mappingsFailed) RenderMappings();
+    }
+
+    private string DestinationAccount(JsonElement mapping)
+    {
+        var name = mapping.Text("silo_username");
+        if (!string.IsNullOrWhiteSpace(name)) return name;
+        var id = mapping.Text("silo_user_id");
+        // The account cache is not part of the reviewed mapping version.
+        return GuardedRuns ? H("userFallback", ("id", id)) : AccountName(id);
+    }
+
     /// <summary>Account names for the mapping and run rows. They are display only: a failed read leaves "User #id" and raises no error.</summary>
     private async Task LoadAccountNamesAsync(MonitorAuthorityLease? pageOwner, long revision)
     {
@@ -163,7 +190,12 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
         if (!Session.IsCurrent(pageOwner) || revision != _sourceDataVersion) return;
         if (accounts != null) _accounts = accounts;
     }
-    private string AccountName(string id) => _accounts.FirstOrDefault(x => x.Text("id") == id).Text("username") is { Length: > 0 } name ? name : H("userFallback", ("id", id));
+    private string AccountName(string id)
+    {
+        var currentName = _mappings.FirstOrDefault(x => x.Value.Text("silo_user_id") == id)?.Value.Text("silo_username");
+        if (!string.IsNullOrEmpty(currentName)) return currentName;
+        return _accounts.FirstOrDefault(x => x.Text("id") == id).Text("username") is { Length: > 0 } name ? name : H("userFallback", ("id", id));
+    }
 
     private PasswordBox Secret(string label)
     {
@@ -294,7 +326,7 @@ public sealed partial class AdminHistoryImportPage : Page, IAdminPageSuspension,
     private Button WriteButton(string label, string id, Action command, bool accent = false, Func<bool>? enabled = null)
     {
         var owner = Session.Owner;
-        var button = Button(label, id, () => { if (Session.IsCurrent(owner) && !Session.Busy && !Session.NeedsReview) command(); }, accent);
+        var button = Button(label, id, () => { if (Session.IsCurrent(owner) && !Session.Busy && !Session.NeedsReview && (enabled?.Invoke() ?? true)) command(); }, accent);
         button.Tag = enabled; _writes.Add(button); return button;
     }
     private void UpdateActions()

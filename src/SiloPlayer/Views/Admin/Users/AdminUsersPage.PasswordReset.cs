@@ -89,6 +89,9 @@ public sealed partial class AdminUsersPage
         var content = new StackPanel { Spacing = 12, MinWidth = 280 };
         var description = Text(Words("web.admin.users.passwordResetDialog.description", "Pick how they get back in. Every option signs them out on all devices."), 14, true);
         content.Children.Add(description);
+        var deviceNote = enabled && AdminUsersRules.Feature(opened.Capabilities, "app_keys")
+            ? DeviceReturnNotice(generation) : null;
+        if (deviceNote != null) content.Children.Add(deviceNote);
         content.Children.Add(error); content.Children.Add(status); content.Children.Add(warning); content.Children.Add(linkBox); content.Children.Add(options);
         AutomationProperties.SetAutomationId(content, "PasswordResetForm");
 
@@ -178,6 +181,7 @@ public sealed partial class AdminUsersPage
             dialog.PrimaryButtonText = PrimaryLabel();
             dialog.CloseButtonText = done ? "" : AppStrings.Get("common.cancel", fallback: "Cancel");
             dialog.IsPrimaryButtonEnabled = done || !busy && CanUse(method) && (method != "password" || NewPassword.Problem(password.Password, policy) is null);
+            deviceNote?.SetBusy(busy || done);
             options.Visibility = done ? Visibility.Collapsed : Visibility.Visible;
             if (done) description.Visibility = Visibility.Collapsed;
         }

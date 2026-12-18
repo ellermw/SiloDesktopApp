@@ -769,12 +769,12 @@ end
 
 -- `automatic` marks marker skips the viewer did not ask for: only a viewer's
 -- own seek is evidence that someone is still watching.
-local function seek_and_resume(target, flags, automatic)
+local function seek_and_resume(target, flags, automatic, intent)
     local was_paused = mp.get_property_bool("pause")
     if automatic then
         mp.commandv("script-message", "silo-seek-absolute", tostring(target), tostring(not was_paused), "automatic")
     else
-        mp.commandv("script-message", "silo-seek-absolute", tostring(target), tostring(not was_paused))
+        mp.commandv("script-message", "silo-seek-absolute", tostring(target), tostring(not was_paused), intent or "viewer")
     end
 end
 
@@ -2175,6 +2175,9 @@ end
 -- stale pointer coordinates beneath them must not light up another control.
 local function hud_control_enabled(name)
     name = tostring(name or ""):gsub("^overflow_", "")
+    local party = state.watch_party
+    if party and name == "btn_play" and party.can_control_transport == false then return false end
+    if party and (name == "btn_skip_back" or name == "btn_skip_fwd") and party.can_seek == false then return false end
     if name == "btn_audio" then return #state.audio_tracks > 1 end
     if name == "btn_chapters" then return #state.chapters > 0 end
     if name == "btn_report" then return state.report_available == true end
@@ -2259,6 +2262,48 @@ local function draw_scrim(ass, x1, y1, x2, y2, stops, master_alpha, steps_per_st
 end
 
 local function render_osc()
+    local countdown = state.party_countdown
+    if countdown then
+        local ass = assdraw.ass_new()
+        local w, h = state.osd_width, state.osd_height
+        if w < 1 or h < 1 then return end
+        local scale = math.min(ui_scale(), w / 490, h / 250)
+        local x, y = w * .08, h * .35
+        local width = math.min(w * .84, 550 * scale)
+        draw_rect(ass, 0, 0, w, h, "15160D", "00", 1)
+        local function line(text, offset, size, color)
+            draw_text(ass, x, y + offset * scale,
+                ass_escape_text(truncate_display_text(text, w - x * 2, size * scale)),
+                math.floor(size * scale), color, "00", 1, 4)
+        end
+        line(countdown.heading, 0, 14, "BCCFC7")
+        line(countdown.title, 39, 32, "FFFFFF")
+        line(countdown.status .. "  ·  " .. countdown.readiness, 82, 16, "DDE9E3")
+        draw_rect(ass, x, y + 103 * scale, x + width, y + 107 * scale, "505957", "00", 1)
+        draw_rect(ass, x, y + 103 * scale, x + width * countdown.fraction, y + 107 * scale, "A4E5A8", "00", 1)
+        state.party_countdown_actions = {}
+        for _, item in ipairs({{"play_now", countdown.play, countdown.can_play}, {"cancel", countdown.cancel, true},
+            {"change", countdown.change, true}, {"back", countdown.back, true}}) do
+            if type(item[2]) == "string" then
+                local rect = {x = x, y = y + 124 * scale, w = width / 3 - 5 * scale, h = 44 * scale}
+                local hover = point_in_rect(state.mouse_x, state.mouse_y, rect)
+                    or state.party_countdown_focus == item[1]
+                draw_rounded_rect(ass, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, 6 * scale,
+                    hover and item[3] and "626D65" or "354038", "00", 1)
+                draw_text(ass, rect.x + rect.w / 2, rect.y + rect.h / 2,
+                    ass_escape_text(truncate_display_text(item[2], rect.w - 8 * scale, 15 * scale)),
+                    math.floor(15 * scale), "FFFFFF", item[3] and "00" or "77", 1, 5)
+                if item[3] then
+                    rect.id = item[1]
+                    rect.action = "countdown:" .. item[1] .. ":" .. countdown.id
+                    table.insert(state.party_countdown_actions, rect)
+                end
+                x = x + rect.w + 5 * scale
+            end
+        end
+        set_osc_overlay(ass.text, w, h)
+        return
+    end
     if state.current_alpha <= 0.01 then
         remove_chapter_thumbnail_overlay()
         remove_chapter_thumbnail_menu_overlays()
@@ -2883,7 +2928,7 @@ local function render_osc()
             ass_escape_text(truncate_display_text(TN("web.player.watchTogether.viewerCount", viewers), panel_w - math.floor(100 * sc), math.floor(11 * sc))),
             math.floor(11 * sc), config.text_color, "80", ma, 4, nil, false, bolder_weight.secondary)
 
-        local policy_label = T(party.is_host
+        local policy_label = party.guests_can_seek and "Shared playback controls" or T(party.is_host
             and (party.guest_control_policy == "guest_play_pause"
                 and "web.player.watchTogether.policy.guestsCanPause" or "web.player.watchTogether.policy.hostOnly")
             or (party.can_control_transport
@@ -4564,6 +4609,13 @@ end
 -- Skip Intro/Credits Button
 --------------------------------------------------------------------------------
 
+-- Upgraded rooms offer manual skips to permitted members. Keep the
+-- viewer's saved solo mode intact when entering and leaving the room.
+function state.ask_intro()
+    return state.intro_mode == "ask" or (state.intro_mode == "always" and
+        state.watch_party ~= nil and state.watch_party.party_upgrades == true)
+end
+
 local function update_skip_button_rect()
     if not state.skip_visible then
         state.skip_rect = nil
@@ -4944,6 +4996,13 @@ render_skip_button = function()
 end
 
 check_skip_markers = function()
+    if state.party_countdown or state.watch_party and state.watch_party.can_seek == false then
+        if state.skip_visible then
+            state.skip_visible = false
+            render_skip_button()
+        end
+        return
+    end
     local pos = state.time_pos
     if pos < 0 then return end
 
@@ -5003,9 +5062,9 @@ check_skip_markers = function()
         end
     end
     local in_intro = pos >= state.intro_start and pos < state.intro_end and state.intro_end > state.intro_start
-    if not in_intro or state.intro_mode ~= "ask" then state.intro_expired_key = nil end
-    if not in_intro or state.intro_mode ~= "ask" or not state.visible then state.intro_dismissed_key = nil end
-    if state.intro_mode == "ask" and in_intro and not state.intro_was_inside and not state.intro_resolved_keys[key] then
+    if not in_intro or not state.ask_intro() then state.intro_expired_key = nil end
+    if not in_intro or not state.ask_intro() or not state.visible then state.intro_dismissed_key = nil end
+    if state.ask_intro() and in_intro and not state.intro_was_inside and not state.intro_resolved_keys[key] then
         state.intro_prompt_remaining = 5
         state.intro_prompt_resolved = false
     end
@@ -5017,7 +5076,7 @@ check_skip_markers = function()
     state.intro_prompt_tick = now
     if state.intro_prompt_remaining == 0 then
         state.intro_prompt_resolved = true
-        if state.intro_mode == "ask" and in_intro and not state.intro_resolved_keys[key] then
+        if state.ask_intro() and in_intro and not state.intro_resolved_keys[key] then
             state.intro_expired_key = key
         end
         if state.intro_undo_origin then state.intro_resolved_keys[state.intro_prompt_key] = true end
@@ -5027,7 +5086,8 @@ check_skip_markers = function()
     -- click. That keeps direct, remux, and HLS semantics identical and also
     -- preserves the current paused state. Watch-together guests never issue
     -- an independent seek; the room host remains authoritative.
-    local can_manage_timeline = state.watch_party == nil or state.watch_party.is_host == true
+    local can_manage_timeline = state.watch_party == nil or
+        (state.watch_party.is_host == true and state.watch_party.party_upgrades ~= true)
     if can_manage_timeline then
         if state.intro_mode == "always" and not state.intro_prompt_resolved and not state.intro_auto_skipped
             and state.intro_end > state.intro_start
@@ -5064,7 +5124,7 @@ check_skip_markers = function()
     -- end > start to mean "marker present with duration"; earlier code
     -- also required start > 0, which wrongly hid Skip Intro whenever
     -- the intro began at position 0 (common on streaming-first shows).
-    local untimed_intro = state.intro_mode == "ask" and state.visible and state.intro_expired_key == key
+    local untimed_intro = state.ask_intro() and state.visible and state.intro_expired_key == key
         and state.intro_dismissed_key ~= key and not state.intro_resolved_keys[key] and not state.intro_pending
     if state.intro_mode ~= "never" and (not state.intro_prompt_resolved or untimed_intro) and state.intro_end > state.intro_start then
         if pos >= state.intro_start and pos < state.intro_end then
@@ -5369,7 +5429,7 @@ local function draw_ring_arc(ass, cx, cy, radius, thickness, start_angle, sweep,
 end
 
 render_playback_wait = function()
-    if state.osc_disabled or (not state.playback_loading and not state.playback_buffering and not state.transport_reloading) then
+    if state.party_countdown or state.osc_disabled or (not state.playback_loading and not state.playback_buffering and not state.transport_reloading) then
         remove_loading_cover()
         if state.playback_wait_overlay then
             state.playback_wait_overlay.data = ""
@@ -5986,6 +6046,20 @@ end
 
 local function move_controller_focus(direction)
     if native_menu_input(direction) then return true end
+    if state.party_countdown then
+        local actions = state.party_countdown_actions or {}
+        if #actions == 0 then return true end
+        local index = 0
+        for i, item in ipairs(actions) do
+            if item.id == state.party_countdown_focus then index = i; break end
+        end
+        if index == 0 then index = 1
+        elseif direction == "left" or direction == "up" then index = index > 1 and index - 1 or #actions
+        else index = index < #actions and index + 1 or 1 end
+        state.party_countdown_focus = actions[index].id
+        render_osc()
+        return true
+    end
     if state.playback_failure_visible then
         return move_playback_failure_focus()
     end
@@ -6136,6 +6210,15 @@ end
 
 local function activate_controller_focus()
     if native_menu_input("activate") then return true end
+    if state.party_countdown then
+        for _, item in ipairs(state.party_countdown_actions or {}) do
+            if item.id == state.party_countdown_focus then
+                mp.commandv("script-message", "silo-watch-party-action", item.action)
+                return true
+            end
+        end
+        return move_controller_focus("next")
+    end
     -- A focused Party opener expresses that intent. It must never run a
     -- buffering/failure action merely because that unrelated surface appeared.
     if state.controller_focus_name == 'btn_party' then return open_native_menu('party', true) end
@@ -6173,6 +6256,17 @@ local function handle_mouse_down()
         end
         -- The scrim owns every click, including clicks outside the card, so
         -- the hidden seek bar and video surface can never receive input.
+        return
+    end
+
+    if state.party_countdown then
+        consume_video_click()
+        for _, item in ipairs(state.party_countdown_actions or {}) do
+            if point_in_rect(mx, my, item) then
+                mp.commandv("script-message", "silo-watch-party-action", item.action)
+                break
+            end
+        end
         return
     end
 
@@ -6281,7 +6375,8 @@ local function handle_mouse_down()
         elseif state.skip_label == "Watch Intro" then
             state.intro_undo_origin = nil
         end
-        seek_and_resume(state.skip_target, "absolute+keyframes")
+        local intent = state.skip_label == "Skip Intro" and "skip_intro" or state.skip_label == "Skip Recap" and "skip_recap" or nil
+        seek_and_resume(state.skip_target, "absolute+keyframes", false, intent)
         state.skip_visible = false
         render_skip_button()
         return
@@ -6499,6 +6594,7 @@ local function handle_mouse_down()
 
     local sb = L.seek_bar
     if sb and point_in_rect(mx, my, sb) then
+        if state.watch_party and state.watch_party.can_seek == false then return end
         state.dragging_seek = true
         state.seek_drag_pos = clamp((mx - sb.x1) / (sb.x2 - sb.x1), 0, 1)
         return
@@ -7382,6 +7478,19 @@ local function observe_properties()
         request_tick()
     end)
 
+    mp.register_script_message("osc-set-party-countdown", function(json_str)
+        local ok, data = pcall(require("mp.utils").parse_json, json_str or "null")
+        local countdown = ok and type(data) == "table" and data or nil
+        if not countdown or not state.party_countdown or state.party_countdown.id ~= countdown.id then
+            state.party_countdown_focus = nil
+        end
+        state.party_countdown = countdown
+        state.party_countdown_actions = {}
+        render_osc()
+        render_playback_wait()
+        request_tick()
+    end)
+
     mp.register_script_message("osc-set-media-info", function(json_str)
         local ok, data = pcall(require("mp.utils").parse_json, json_str)
         if ok and data then
@@ -7860,7 +7969,7 @@ local function setup_key_bindings()
                 -- marker or suppressing an Always seek that has not succeeded.
                 -- The untimed offer after expiry is dismissed the same way, so
                 -- Escape on a visible offer never falls through to leaving playback.
-                if state.intro_mode == "ask" then
+                if state.ask_intro() then
                     state.intro_prompt_remaining = 0
                     state.intro_prompt_resolved = true
                     state.intro_expired_key = state.intro_prompt_key

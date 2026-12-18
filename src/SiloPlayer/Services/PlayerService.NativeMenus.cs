@@ -75,8 +75,7 @@ public partial class PlayerService
                 _nativeMenu?.Close(PlaybackMenuCloseReason.OwnerRetired);
                 _nativeMenuOwner = owner; _nativeMenuGate.ResetOwner(owner.Token);
             }
-            // Sessionless direct playback keeps its inventory only in Lua.
-            // Keep compact Audio and Chapters on that same legacy path.
+            // Sessionless direct playback uses the legacy Lua menus for Audio and Chapters.
             mpv.SendScriptMessage("osc-native-scopes",
                 session != null ? owner.Token : "",
                 legacyAudio ? "legacy" : version?.AudioTracks?.Count > 1 ? owner.Token : "",
@@ -195,7 +194,7 @@ public partial class PlayerService
         if (tracks.Length <= 1) return null;
         // An accepted selection must survive the busy state it claims itself.
         bool InventoryCurrent() => owner.IsCurrent() && ActiveVersion?.AudioTracks is { } current && current.SequenceEqual(tracks);
-        var current = _playbackManager?.CurrentSession?.AudioTrackIndex ?? -1;
+        var current = ActiveAudioIndex;
         bool TransportIdle() => !IsLoading && !_switchingContent;
         // Rows opened during a continuing reload say why they cannot be chosen;
         // the presentation retires on the busy/idle transition, like Quality.
@@ -205,7 +204,7 @@ public partial class PlayerService
                 IsEnabled = openedIdle, DisabledReason = openedIdle ? "" : "A playback change is already in progress."
             }).ToArray();
         var menu = new PlaybackAudioMenu(owner.Video, request.Anchor, Rows(),
-            () => InventoryCurrent() && (_playbackManager?.CurrentSession?.AudioTrackIndex ?? -1) == current &&
+            () => InventoryCurrent() && ActiveAudioIndex == current &&
                 (openedIdle || _sessionHasFramed) && openedIdle == TransportIdle() && _nativeMenuGate.IsCurrent(request),
             index =>
             {

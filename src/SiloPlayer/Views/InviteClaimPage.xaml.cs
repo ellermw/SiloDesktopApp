@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Navigation;
 using SiloPlayer.Core.Models;
 using SiloPlayer.Helpers;
 using SiloPlayer.ViewModels;
+using SiloPlayer.Views.Dialogs;
 
 namespace SiloPlayer.Views;
 
@@ -13,6 +14,8 @@ public sealed partial class InviteClaimPage : Page
 {
     private InviteClaimNavigation? _navigation;
     private SiloPlayer.Core.Models.Auth.InvitationLookupResponse? _displayedInvitation;
+    private CancellationTokenSource? _appCodeVisit;
+    private bool? _joinWithApp;
     public InviteClaimViewModel ViewModel { get; }
 
     public InviteClaimPage()
@@ -36,15 +39,20 @@ public sealed partial class InviteClaimPage : Page
         }
 
         _navigation = navigation;
+        _appCodeVisit = new CancellationTokenSource();
+        _joinWithApp = null;
         ServerOriginText.Text = ServerOriginDisplay.Format(navigation.ServerUrl);
         await ViewModel.LoadAsync(navigation);
         UpdateState();
-        if (ViewModel.Invitation != null) PasswordBox.Focus(FocusState.Programmatic);
+        if (ClaimFormFields.Visibility == Visibility.Visible) PasswordBox.Focus(FocusState.Programmatic);
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         ViewModel.Cancel();
+        _appCodeVisit?.Cancel();
+        _appCodeVisit?.Dispose();
+        _appCodeVisit = null;
         base.OnNavigatedFrom(e);
     }
 
@@ -85,9 +93,30 @@ public sealed partial class InviteClaimPage : Page
         ConnectionErrorText.Text = ViewModel.ErrorMessage ?? "The invitation could not be loaded.";
         CreateAccountButton.Content = ViewModel.IsSubmitting ? AppStrings.Get("web.auth.passwordRules.creatingAccount") : AppStrings.Get("web.auth.createAccount");
         // Blocked outcomes stay blocked until the invitation is reloaded; an uncertain acceptance is never retried blindly.
-        CreateAccountButton.IsEnabled = !ViewModel.IsSubmitting && !ViewModel.RequiresReload && !ViewModel.LocalLoginDisabled && !ViewModel.AccountCreated;
+        var offersPassword = ViewModel.Invitation?.OffersPassword == true && !ViewModel.LocalLoginDisabled;
+        var offersApp = ViewModel.Invitation?.OffersAppCode == true && !ViewModel.AppEnrollmentRefused && !ViewModel.LocalLoginDisabled;
+        var choose = offersApp && offersPassword;
+        var appSelected = offersApp && (!offersPassword || _joinWithApp == true);
+        var passwordSelected = offersPassword && (!offersApp || _joinWithApp == false);
+        var active = !ViewModel.AccountCreated && !ViewModel.RequiresReload;
+        if (offersApp && !passwordSelected)
+            DescriptionText.Text = AppStrings.Get("web.auth.invite.descriptionWithApp", fallback: "Join with the Silo app to set up your account.");
+        InviteJoinChoices.Visibility = active && choose ? Visibility.Visible : Visibility.Collapsed;
+        JoinWithAppButton.IsEnabled = !ViewModel.IsSubmitting;
+        JoinWithPasswordButton.IsEnabled = !ViewModel.IsSubmitting;
+        InviteAppFields.Visibility = active && appSelected ? Visibility.Visible : Visibility.Collapsed;
+        InviteAppUsername.Visibility = InviteAppEmail.Visibility = ViewModel.EmailRequired ? Visibility.Visible : Visibility.Collapsed;
+        CreateInviteAppCodeButton.IsEnabled = !ViewModel.IsSubmitting;
+        InviteJoinUnavailable.Visibility = active && !offersPassword && !offersApp && ViewModel.Invitation != null &&
+            string.IsNullOrEmpty(ViewModel.ErrorMessage) ? Visibility.Visible : Visibility.Collapsed;
+        InviteJoinUnavailable.Text = ViewModel.Invitation?.AcceptanceAvailable == false && ViewModel.Invitation.PasswordJoin != false
+            ? AppStrings.Get("web.auth.invite.profileUnavailable", fallback: "This server cannot create the profile required by this invitation.")
+            : AppStrings.Get("web.auth.invite.localLoginDisabledNoInviter", fallback: "Ask the person who invited you about the sign-in options on this server.");
+        CreateAccountButton.IsEnabled = active && passwordSelected && !ViewModel.IsSubmitting;
+        RetryInviteLookup.Visibility = ViewModel.RequiresReload && !passwordSelected ? Visibility.Visible : Visibility.Collapsed;
         ReloadInvitationButton.Visibility = ViewModel.RequiresReload ? Visibility.Visible : Visibility.Collapsed;
-        ClaimFormFields.Visibility = ViewModel.AccountCreated ? Visibility.Collapsed : Visibility.Visible;
+        ClaimFormFields.Visibility = !ViewModel.AccountCreated && (passwordSelected || ViewModel.RequiresReload && ViewModel.Invitation?.OffersPassword == true)
+            ? Visibility.Visible : Visibility.Collapsed;
         if (ViewModel.AccountCreated)
         {
             PasswordBox.Password = "";
@@ -126,6 +155,23 @@ public sealed partial class InviteClaimPage : Page
     {
         if (_navigation != null) await ViewModel.LoadAsync(_navigation);
         UpdateState();
+    }
+
+    private void JoinWithApp_Click(object sender, RoutedEventArgs e) { _joinWithApp = true; UpdateState(); }
+    private void JoinWithPassword_Click(object sender, RoutedEventArgs e) { _joinWithApp = false; UpdateState(); }
+
+    private async void CreateInviteAppCode_Click(object sender, RoutedEventArgs e)
+    {
+        var ct = _appCodeVisit?.Token ?? new CancellationToken(true);
+        try
+        {
+            var code = await ViewModel.CreateAppCodeAsync(InviteAppUsername.Text, InviteAppEmail.Text, ct);
+            if (ct.IsCancellationRequested) return;
+            if (code != null) await AppSetupCodeDialog.ShowAsync(XamlRoot, code, ct);
+            else if (ViewModel.AppCodeErrorField is { } field)
+                (field == "email" ? InviteAppEmail : InviteAppUsername).Focus(FocusState.Programmatic);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     private void SignIn_Click(object sender, RoutedEventArgs e)

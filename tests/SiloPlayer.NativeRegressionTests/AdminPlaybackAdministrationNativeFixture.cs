@@ -136,11 +136,14 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             response.Headers.ETag = new("\"node-1\""); return response;
         }
     }
-    internal static async Task RunAsync(Window window)
+    internal static async Task RunAsync(Window window, bool subtitleDefaultsOnly = false)
     {
         // The Nodes refresh steps (official 8ae4f4f5a) live in their own file with their own server, so they merge independently of the Playback settings steps.
-        await NodesMacAsync(window); // Add a Mac and path mappings (official 6fe738191, #6077/#6078), with their own server.
-        await NodesRefreshAsync(window);
+        if (!subtitleDefaultsOnly)
+        {
+            await NodesMacAsync(window); // Add a Mac and path mappings (official 6fe738191, #6077/#6078), with their own server.
+            await NodesRefreshAsync(window);
+        }
         using var server = new Server(); using var http = new HttpClient(server); var client = new SiloApiClient(http); client.SetBaseUrl("https://fixture.invalid");
         using var auth = new AuthService(client, new AuthApi(client)); auth.SetTokens("synthetic-access", "synthetic-refresh", 86400);
         auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "admin" });
@@ -153,6 +156,11 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
         try
         {
             field.SetValue(null, services); window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); window.Content = outer; navigation.Frame = outer;
+            if (subtitleDefaultsOnly)
+            {
+                await NewProfileSubtitleDefaultsAsync(window, outer, server);
+                return;
+            }
             AdminShellPage.TryOpenHref("/admin/nodes"); await Until(() => outer.Content is AdminShellPage, "Nodes enters production shell");
             var shell = (AdminShellPage)outer.Content; var inner = (Frame)typeof(AdminShellPage).GetField("_frame", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(shell)!;
             await Until(() => inner.Content?.GetType().Name == "AdminNodesPage" && All(inner).OfType<TextBlock>().Any(t => t.Text == "Synthetic GPU"), "Nodes activates and renders synthetic node");

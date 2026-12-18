@@ -422,8 +422,17 @@ internal static partial class PlaybackHudCompletionNativeFixture
         async Task CancelPlayAsync()
         {
             var priorPlay = (long)Field(service, "_playRequestGeneration")!;
-            try { await service.PlayAsync("episode-2", cancellationToken: new CancellationToken(canceled: true)); }
-            catch (OperationCanceledException) { }
+            var gate = (SemaphoreSlim)Field(service, "_playRequestGate")!;
+            using var stop = new CancellationTokenSource();
+            await gate.WaitAsync();
+            try
+            {
+                var pending = service.PlayAsync("episode-2", cancellationToken: stop.Token);
+                await Until(() => (long)Field(service, "_playRequestGeneration")! > priorPlay, "Play did not reserve its turn.");
+                stop.Cancel();
+                try { await pending; } catch (OperationCanceledException) { }
+            }
+            finally { gate.Release(); }
             Check((long)Field(service, "_playRequestGeneration")! > priorPlay && wire.Starts == starts,
                 "Canceled play did not retire just the play reservation.");
         }
@@ -821,8 +830,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
 
         var output = Field(service, "_nativeOutputOwner")!;
         var play = (long)Field(service, "_playRequestGeneration")!;
-        try { await service.PlayAsync("episode-2", cancellationToken: new CancellationToken(canceled: true)); }
-        catch (OperationCanceledException) { }
+        await CancelPlayAsync();
         Check((long)Field(service, "_playRequestGeneration")! > play && ReferenceEquals(output, Field(service, "_nativeOutputOwner")) &&
             Field(output, "EpisodeEndConsumed") is true && mpv.IsPaused && wire.Starts == starts,
             "Canceled reservation did not leave the same file at EOF.");
@@ -894,8 +902,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
         play = (long)Field(service, "_playRequestGeneration")!;
         Check(Call(service, "ReleasePlaybackBusy", claim, null, true) != null && Field(service, "_interruptedEpisodeEnd") != null &&
             !service.IsPostRollActive, "The ended card was not queued before cancellation.");
-        try { await service.PlayAsync("episode-2", cancellationToken: new CancellationToken(canceled: true)); }
-        catch (OperationCanceledException) { }
+        await CancelPlayAsync();
         await Until(() => service.IsPostRollVideoEnded && overlay.Visibility == Visibility.Visible && Field(window, "_playingNextTimer") != null,
             "Canceled replacement discarded the queued ended card.");
         await Task.Yield();

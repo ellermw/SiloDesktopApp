@@ -521,6 +521,8 @@ public static class AdminPlaybackAdministrationText
         ["web.admin.settings.playback.transcoding.softwareToneMapHint"] = "Allows the CPU to convert HDR video to SDR when transcoding. This can be very CPU-intensive.",
         ["web.admin.settings.playback.transcoding.throttle"] = "Throttle transcoding",
         ["web.admin.settings.playback.transcoding.throttleDescription"] = "Pause encoding once the client is far enough ahead.",
+        ["web.admin.settings.playback.newProfileSubtitles.heading"] = "Subtitles for new profiles",
+        ["web.admin.settings.playback.newProfileSubtitles.description"] = "Choose how subtitles look and when they appear. Existing profiles keep their settings.",
         ["web.admin.settings.playback.pausedPlayback.group"] = "Paused playback",
         ["web.admin.settings.playback.pausedPlayback.timeout"] = "End paused playback after",
         ["web.admin.settings.playback.pausedPlayback.timeoutDescription"] = "Ends paused video sessions in Silo apps to free streams and transcodes; playback resumes from the same spot. Doesn’t affect Watch Together, casting, or audiobooks. 0–1440 (0 turns this off).",

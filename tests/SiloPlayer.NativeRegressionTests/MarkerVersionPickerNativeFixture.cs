@@ -144,7 +144,37 @@ internal static class MarkerVersionPickerNativeFixture
             }
             finally { dialog.Hide(); await showing; wire.MissingFileId = null; }
 
+            wire.MissingFileId = alternate.FileId;
+            before = wire.Requests.Count;
+            dialog = New([first, part1, alternate], null, alternate.FileId); showing = dialog.ShowAsync();
+            try
+            {
+                await Until(() => TitleFallback(dialog)?.Visibility == Visibility.Visible);
+                Invoke(TitleFallback(dialog)!);
+                await Until(() => dialog.IsPrimaryButtonEnabled && HasText(dialog, "History 11"));
+                Check(Descendants<TextBlock>(dialog).Any(text => text.Text.Contains("11") && text.Text.Contains(first.FileName!)) &&
+                    !HasText(dialog, "You’re editing the title’s marker settings, not the selected version’s.") &&
+                    !HasText(dialog, "History 12") && !wire.Requests.Skip(before).Any(request => request.Contains("/admin/markers/items/")),
+                    "With two surviving versions the editor names the resolved file and shows only its history.");
+                Start(dialog).Text = "1:34";
+                var save = Descendants<Button>(dialog).Single(button => button.Name == "PrimaryButton");
+                wire.MissingFileId = first.FileId;
+                Invoke(save);
+                await Until(() => wire.Requests.Skip(before).Contains("GET /api/v2/markers/files/11") && dialog.IsPrimaryButtonEnabled);
+                Check(!wire.Requests.Skip(before).Any(request => request.StartsWith("PUT ")) &&
+                    wire.Requests.Skip(before).Count(request => request == "GET /api/v2/markers/items/fixture") == 1,
+                    "A structured missing-file response never redirects the save to the item.");
+                wire.MissingFileId = alternate.FileId;
+                Invoke(save);
+                await Until(() => showing.Status != Windows.Foundation.AsyncStatus.Started);
+                Check(dialog.HasSaved && wire.Starts[11] == 94 && wire.Starts[12] == 84 &&
+                    wire.Requests.Skip(before).Where(request => request.StartsWith("PUT ")).SequenceEqual(["PUT /api/v2/markers/files/11"]),
+                    "A missing selection does not turn the resolved file save into an item write.");
+            }
+            finally { dialog.Hide(); await showing; wire.MissingFileId = null; }
+
             wire.LegacyItemRoutesOnly = true;
+            wire.ItemFileId = 0;
             before = wire.Requests.Count;
             dialog = New(versions, variants, alternate.FileId); showing = dialog.ShowAsync();
             try
@@ -169,6 +199,76 @@ internal static class MarkerVersionPickerNativeFixture
                     "Saving after opting into title scope edits only the title through the original item route.");
             }
             finally { dialog.Hide(); await showing; }
+
+            foreach (var itemFileId in new int?[] { 0, null })
+            {
+                wire.ItemFileId = itemFileId;
+                before = wire.Requests.Count;
+                dialog = New([], null, null); showing = dialog.ShowAsync();
+                try
+                {
+                    await Until(() => TitleFallback(dialog)?.Visibility == Visibility.Visible);
+                    Check(Picker(dialog) == null && !Start(dialog).IsEnabled && !dialog.IsPrimaryButtonEnabled &&
+                        wire.Requests.Skip(before).SequenceEqual(["GET /api/v2/markers/items/fixture"]),
+                        "Without a chooser, a zero or missing file ID requires consent before editing or saving.");
+                    Invoke(TitleFallback(dialog)!);
+                    await Until(() => dialog.IsPrimaryButtonEnabled && HasText(dialog, "History 0"));
+                    Check(Start(dialog).IsEnabled && HasText(dialog, "You’re editing the title’s marker settings, not the selected version’s.") &&
+                        !wire.Requests.Skip(before).Any(request => request.StartsWith("PUT ")),
+                        "Title opt-in loads the item markers and history without writing.");
+                    Start(dialog).Text = itemFileId == 0 ? "1:38" : "1:39";
+                    Invoke(Descendants<Button>(dialog).Single(button => button.Name == "PrimaryButton"));
+                    await Until(() => showing.Status != Windows.Foundation.AsyncStatus.Started);
+                    Check(dialog.HasSaved && wire.Starts[0] == (itemFileId == 0 ? 98 : 99) &&
+                        wire.Requests.Skip(before).Where(request => request.StartsWith("PUT ")).SequenceEqual(["PUT /api/v2/markers/items/fixture"]),
+                        "A no-picker title edit saves exactly once after consent.");
+                }
+                finally { dialog.Hide(); await showing; }
+            }
+
+            wire.ItemFileId = 11;
+            foreach (var withPicker in new[] { true, false })
+            {
+                before = wire.Requests.Count;
+                dialog = withPicker ? New(versions, variants, alternate.FileId) : New([], null, null);
+                showing = dialog.ShowAsync();
+                try
+                {
+                    if (withPicker)
+                    {
+                        await Until(() => TitleFallback(dialog)?.Visibility == Visibility.Visible);
+                        Invoke(TitleFallback(dialog)!);
+                    }
+                    await Until(() => dialog.IsPrimaryButtonEnabled);
+                    Check(Descendants<TextBlock>(dialog).Any(text => text.Text.Contains("11")) &&
+                        !wire.Requests.Skip(before).Any(request => request.Contains("/admin/markers/items/")),
+                        "Even a title-only server can identify the displayed file without mixing version histories.");
+                    Start(dialog).Text = withPicker ? "1:36" : "1:37";
+                    var save = Descendants<Button>(dialog).Single(button => button.Name == "PrimaryButton");
+                    Invoke(save);
+                    await Until(() => dialog.IsPrimaryButtonEnabled && Descendants<CheckBox>(dialog).Any(box => box.Visibility == Visibility.Visible));
+                    var consent = Descendants<CheckBox>(dialog).Single(box => box.Visibility == Visibility.Visible);
+                    Check(consent.IsChecked == false && wire.Requests.Skip(before).Count(request => request == "GET /api/v2/markers/items/fixture") == 2 &&
+                        !wire.Requests.Skip(before).Any(request => request.StartsWith("PUT ")),
+                        "A matching verification read does not authorize an unpinned title write, even after a picker fallback.");
+                    // Rescan after the matching verification response, before any PUT can be processed.
+                    if (!withPicker) wire.ItemFileId = 12;
+                    consent.IsChecked = true;
+                    if (!withPicker)
+                    {
+                        Invoke(save);
+                        await Until(() => wire.Requests.Skip(before).Count(request => request == "GET /api/v2/markers/items/fixture") == 3 && dialog.IsPrimaryButtonEnabled);
+                        Check(!wire.Requests.Skip(before).Any(request => request.StartsWith("PUT ")), "A changed primary blocks the legacy save.");
+                        wire.ItemFileId = 11;
+                    }
+                    Invoke(save);
+                    await Until(() => showing.Status != Windows.Foundation.AsyncStatus.Started);
+                    Check(dialog.HasSaved && wire.Starts[0] == (withPicker ? 96 : 97) &&
+                        wire.Requests.Skip(before).Where(request => request.StartsWith("PUT ")).SequenceEqual(["PUT /api/v2/markers/items/fixture"]),
+                        "Legacy saves with a positive file ID use exactly one item PUT, with or without a chooser.");
+                }
+                finally { dialog.Hide(); await showing; }
+            }
         }
         finally { servicesSlot.SetValue(null, parentServices); }
 
@@ -241,6 +341,7 @@ internal static class MarkerVersionPickerNativeFixture
         internal TaskCompletionSource? SaveGate;
         internal bool HoldFirst;
         internal bool LegacyItemRoutesOnly;
+        internal int? ItemFileId = 11;
         internal int? MissingFileId;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -269,9 +370,11 @@ internal static class MarkerVersionPickerNativeFixture
             }
             var position = Starts[id];
             var range = new { start_seconds = position, end_seconds = 120 };
-            return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(history
-                ? (object)new { history = new[] { new { created_at = "2026-10-09T16:04:00Z", username = $"History {id}", segment = "intro", action = "set", before = (object?)null, after = range } } }
-                : new { file_id = id.ToString(), intro = range })) };
+            object response = history
+                ? new { history = new[] { new { created_at = "2026-10-09T16:04:00Z", username = $"History {id}", segment = "intro", action = "set", before = (object?)null, after = range } } }
+                : id == 0 && ItemFileId == null ? new { intro = range }
+                : new { file_id = (id == 0 ? ItemFileId : id).ToString(), intro = range };
+            return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(response)) };
         }
     }
 }

@@ -28,6 +28,8 @@ public sealed class PasswordRecovery
     private string? _verifiedToken;
     private bool _busy;
     private bool _legacyTransport;
+    private bool _signInLinkAttempted;
+    private string? _setPasswordToken;
     public bool NeedsReload { get; private set; }
 
     public PasswordRecovery(AuthService auth, SiloApiClient client)
@@ -57,7 +59,11 @@ public sealed class PasswordRecovery
             || uri.Scheme is not ("http" or "https") || string.IsNullOrWhiteSpace(selectedServer)) return false;
         try
         {
-            _ = ParseToken(candidate!, selectedServer);
+            if (AccountLinkToken.LooksLikeLink(candidate, AccountLinkToken.SignInPage))
+            {
+                if (!TryParseSignInLink(candidate, selectedServer, out _)) return false;
+            }
+            else _ = ParseToken(candidate!, selectedServer);
             link = candidate!;
             return true;
         }
@@ -70,7 +76,97 @@ public sealed class PasswordRecovery
     /// Whether an activation argument is an http(s) reset link (fragment or old path form, any server), so the shell can
     /// hold it until a server is selected. This says nothing about whether the link is acceptable.
     /// </summary>
-    public static bool IsResetLinkRoute(string? argument) => AccountLinkToken.LooksLikeLink(argument, AccountLinkToken.ResetPage);
+    public static bool IsResetLinkRoute(string? argument) => AccountLinkToken.LooksLikeLink(argument, AccountLinkToken.ResetPage) ||
+        AccountLinkToken.LooksLikeLink(argument, AccountLinkToken.SignInPage);
+
+    public static bool TryParseSignInLink(string? link, string server, out string token)
+    {
+        token = "";
+        return Uri.TryCreate(link?.Trim().Trim('"'), UriKind.Absolute, out var address) &&
+            address.Query.Length == 0 && address.Fragment.Length > 1 &&
+            address.AbsolutePath.TrimEnd('/').EndsWith("/" + AccountLinkToken.SignInPage, StringComparison.Ordinal) &&
+            AccountLinkToken.TryParse(link, AccountLinkToken.SignInPage, server, out token, out _);
+    }
+
+    private sealed class RedeemedSignInLink
+    {
+        public string? SetPasswordToken { get; set; }
+        public string? Code { get; set; }
+        public string? ServerAddress { get; set; }
+        public int ExpiresIn { get; set; }
+    }
+
+    public async Task<(bool CanSetPassword, AppSetupCode? AppCode)> RedeemSignInLinkAsync(string link, CancellationToken ct = default)
+    {
+        Check(ct);
+        if (_signInLinkAttempted || _busy || !TryParseSignInLink(link, _context.BaseUrl, out var token))
+            throw new InvalidOperationException("Open an unused sign-in link from the selected server.");
+        _signInLinkAttempted = true;
+        RedeemedSignInLink result;
+        try
+        {
+            result = await _client.PostUnauthenticatedAsync<RedeemedSignInLink>(_context.BaseUrl,
+                "/api/v2/auth/sign-in-links/redeem", new { token }, ct);
+        }
+        catch (ApiException ex) when (ex.StatusCode == 404) { throw; }
+        catch
+        {
+            // Never replay a one-use POST automatically. Other refusals can
+            // leave the link valid, so a new press of Continue may try again.
+            _signInLinkAttempted = false;
+            throw;
+        }
+        Check(ct);
+        var passwordToken = result.SetPasswordToken;
+        if (!string.IsNullOrEmpty(passwordToken) && passwordToken.Length <= AccountLinkToken.MaxLength &&
+            passwordToken.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) _setPasswordToken = passwordToken;
+
+        AppSetupCode? code = null;
+        if (result.Code is { } raw && result.ServerAddress is { } server)
+        {
+            var candidate = new AppSetupCode { Code = raw, ServerAddress = server, ExpiresIn = result.ExpiresIn };
+            var expires = DateTimeOffset.UtcNow.AddSeconds(result.ExpiresIn);
+            try
+            {
+                candidate.EnsureValid();
+                var capability = await new SiloSyncApi(_client).GetCapabilityAsync(_context.BaseUrl, ct);
+                candidate.ExpiresIn = (int)(expires - DateTimeOffset.UtcNow).TotalSeconds;
+                if (capability.CanIssueAppCodes && candidate.ExpiresIn > 0) code = candidate;
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                // A failed enrollment check never prevents the password route from working.
+            }
+        }
+        Check(ct);
+        if (_setPasswordToken == null && code == null)
+            throw new InvalidDataException("The sign-in link offered no available recovery option.");
+        return (_setPasswordToken != null, code);
+    }
+
+    public async Task SetSignInLinkPasswordAsync(string password, string confirmation, CancellationToken ct = default)
+    {
+        Check(ct);
+        if (_busy || _setPasswordToken is not { } token) throw new InvalidOperationException("Open a new sign-in link to set a password.");
+        if (NewPassword.Problem(password, confirmation, Policy) is { } problem) throw new ArgumentException(problem);
+        _busy = true;
+        try
+        {
+            await _client.PostUnauthenticatedNoContentAsync(_context.BaseUrl, "/api/v2/auth/sign-in-links/set-password",
+                new { token, new_password = password }, ct);
+            _setPasswordToken = null;
+            Check(ct);
+        }
+        catch (ApiException ex) when (ex.StatusCode == 404)
+        {
+            _setPasswordToken = null;
+            throw;
+        }
+        finally { _busy = false; }
+    }
+
+    public bool HasSignInPasswordChoice => _setPasswordToken != null;
+    public void ForgetSignInLink() => _setPasswordToken = null;
 
     /// <summary>
     /// Accepts a current fragment link (<c>/reset-password#token</c>) or a legacy path link

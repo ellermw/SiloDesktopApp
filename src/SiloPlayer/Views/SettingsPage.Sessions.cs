@@ -116,7 +116,7 @@ public sealed partial class SettingsPage
     {
         SessionCardsContainer.Children.Clear();
         var refresh = new Button { Content = L("web.settings.sessions.refresh", "Refresh"), IsEnabled = !_loginSessionLoading, HorizontalAlignment = HorizontalAlignment.Left };
-        refresh.Click += async (_, _) => await LoadSessionsAsync();
+        refresh.Click += async (_, _) => await Task.WhenAll(LoadSessionsAsync(), LoadSiloSyncAsync(true));
         AutomationProperties.SetName(refresh, L("web.settings.sessions.refreshLabel", "Refresh sessions"));
         SessionCardsContainer.Children.Add(refresh);
         if (_loginSessionLoading) SessionCardsContainer.Children.Add(SecondaryText(L("web.settings.sessions.loading", "Loading sessions…")));
@@ -150,6 +150,19 @@ public sealed partial class SettingsPage
             SessionCardsContainer.Children.Add(more);
         }
         SessionCardsContainer.Children.Add(SecondaryText("Last seen records authenticated activity, updated at most once a minute. Older sessions may have no recorded activity yet. Signing out keeps the password and saved device settings."));
+        if (!_loginSessionLoading && _loginSessionCapabilitiesLoaded &&
+            App.Services.GetRequiredService<AuthService>().CurrentUser?.Impersonation?.Active != true)
+        {
+            var client = App.Services.GetRequiredService<SiloApiClient>();
+            var owner = _loginSessionContext;
+            var revision = _loginSessionRevision;
+            var devices = FindName("SessionAppDevicesHost") as FrameworkElement;
+            SessionCardsContainer.Children.Add(new Controls.AppDeviceReturnNotice(
+                ct => AppDeviceReturn.AvailableAsync(client, owner.BaseUrl, ct),
+                () => revision == _loginSessionRevision && SessionsPanel.Visibility == Visibility.Visible &&
+                    client.IsCurrentContext(owner),
+                devices == null ? null : () => devices.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0 })));
+        }
         var account = new Button { Content = "Manage your account's password" };
         account.Click += (_, _) => ShowSettingsDetail(AccountPasswordTab);
         SessionCardsContainer.Children.Add(account);
@@ -170,6 +183,17 @@ public sealed partial class SettingsPage
             var signedIn = SessionDate(session.CreatedAt);
             stack.Children.Add(SecondaryText(L("web.settings.sessions.row.summary", $"{lastSeen} · Signed in {signedIn}",
                 Args(("last_seen", lastSeen), ("signed_in", signedIn)))));
+            if (!string.IsNullOrWhiteSpace(session.DeviceKeyId) && _siloSyncCapability?.CanSignBackIn == true)
+            {
+                var label = L("web.settings.sessions.row.signsBackIn", "Signs back in with its app key");
+                if (_siloSyncAccess?.List == true)
+                {
+                    var link = new HyperlinkButton { Content = label };
+                    link.Click += (_, _) => OpenSiloAppDevices(session.DeviceKeyId);
+                    stack.Children.Add(link);
+                }
+                else stack.Children.Add(SecondaryText(label));
+            }
         }
         if (CanRevokeLoginSession(session))
         {
@@ -260,6 +284,8 @@ public sealed partial class SettingsPage
             SecondaryText(current ? L("web.settings.sessions.confirm.thisBrowserDescription", "You'll return to the sign-in screen. You can sign in again with the same password or sign-in provider.")
                 : L("web.settings.sessions.confirm.clientDescription", "This client will lose access on its next authenticated request. Its other sessions and password stay unchanged.")),
             SecondaryText(L("web.settings.sessions.confirm.note", "A video already playing may continue until its next request. Saved device settings are kept.")), error } };
+        if (!current && session.DeviceKeyId != null && _siloSyncCapability?.CanSignBackIn == true)
+            content.Children.Insert(2, SecondaryText("This device can sign back in until you remove its app key in Silo app devices."));
         var dialog = new ContentDialog { Title = current ? "Sign out this app?" : L("web.settings.sessions.confirm.deviceTitle", $"Sign out {LoginSessionDisplay.Name(session)}?", Args(("device", LoginSessionDisplay.Name(session)))),
             Content = content, PrimaryButtonText = L("common.signOut", "Sign out"), CloseButtonText = L("common.cancel", "Cancel"), DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot };
         var completed = false;

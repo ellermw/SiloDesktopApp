@@ -23,16 +23,58 @@ namespace SiloPlayer.ViewModels;
 public partial class LibraryCardViewModel : ObservableObject
 {
     private readonly SettingsApi _settingsApi;
+    private readonly ApiIdentityContext _owner;
+    // UI-thread only. Keep a queue alive across navigation only while it has work.
+    private sealed class PreferenceEdits(LibraryCardViewModel card)
+    {
+        public LibraryCardViewModel Current = card;
+        public readonly SemaphoreSlim Gate = new(1, 1);
+        public readonly Dictionary<string, long> Pending = [];
+        public Dictionary<string, string?> Confirmed = [];
+        public readonly HashSet<string> Uncertain = [];
+        public long Revision;
+        public long LastReconciledVersion;
+        public bool NeedsRead => Uncertain.Count != 0;
+    }
+
+    private static readonly Dictionary<(SettingsApi, ApiIdentityContext, int), PreferenceEdits> ActiveEdits = [];
+    internal static long SettledVersion { get; private set; }
+    internal static long ReconciledVersion { get; private set; }
+    private readonly PreferenceEdits _edits;
     private readonly Action<int, bool> _visibilityChanged;
     private readonly Action<string> _showStatus;
     private readonly Action<string> _showError;
     private bool _suppressSave;
 
+    internal static Dictionary<int, LibraryCardViewModel> CaptureReloadCards(SettingsApi api, ApiIdentityContext owner,
+        IEnumerable<LibraryCardViewModel> cards)
+    {
+        // A queue from the previous page may retire before this load publishes.
+        var previous = cards.Where(card => card._settingsApi == api && card._owner == owner)
+            .ToDictionary(card => card.LibraryId);
+        foreach (var edits in ActiveEdits.Values)
+            if (edits.Current._settingsApi == api && edits.Current._owner == owner)
+                previous[edits.Current.LibraryId] = edits.Current;
+        return previous;
+    }
+
+    internal void RestoreReconciledPreferences(LibraryCardViewModel previous, long since)
+    {
+        var source = previous._edits;
+        if (source.LastReconciledVersion <= since || source.NeedsRead ||
+            ActiveEdits.ContainsKey((_settingsApi, _owner, LibraryId))) return;
+        _edits.Confirmed = new(source.Confirmed);
+        _edits.Uncertain.Clear();
+        ShowConfirmed(_edits.Confirmed.Keys);
+    }
+
     /// <summary>Fired when the user toggles library visibility so the sidebar can update.</summary>
     public LibraryCardViewModel(Library library, LibraryPlaybackPreference? pref, SettingsApi settingsApi,
-        bool enabled, Action<int, bool> visibilityChanged, Action<string> showStatus, Action<string> showError)
+        bool enabled, Action<int, bool> visibilityChanged, Action<string> showStatus, Action<string> showError,
+        int audioLanguageRevision = PlaybackAudioLanguage.OriginalByDefaultRevision, bool preferencesKnown = true)
     {
         _settingsApi = settingsApi;
+        _owner = settingsApi.CaptureIdentityContext();
         _visibilityChanged = visibilityChanged;
         _showStatus = showStatus;
         _showError = showError;
@@ -40,25 +82,76 @@ public partial class LibraryCardViewModel : ObservableObject
         LibraryId = library.Id;
         LibraryName = library.Name;
         LibraryType = library.Type;
+        AudioLanguageRevision = audioLanguageRevision;
 
         _isEnabled = enabled;
 
-        _suppressSave = true;
-        if (pref != null)
+        if (ActiveEdits.TryGetValue((_settingsApi, _owner, LibraryId), out var edits))
         {
-            AudioLanguage = pref.AudioLanguage ?? "";
-            SubtitleLanguage = pref.SubtitleLanguage ?? "";
-            SubtitleMode = pref.SubtitleMode ?? "";
-            ForcedSubtitles = pref.ShowForcedSubtitles == true ? "on" : pref.ShowForcedSubtitles == false ? "off" : "";
+            // The list response can predate an in-flight Reset or any queued field edit.
+            _edits = edits;
+            var previous = edits.Current;
+            edits.Current = this;
+            _audioOverride = previous._audioOverride;
+            _subtitleLanguage = previous.SubtitleLanguage;
+            _subtitleMode = previous.SubtitleMode;
+            _forcedSubtitles = previous.ForcedSubtitles;
+            if (preferencesKnown)
+            {
+                // Pending edits mask the display, not the rollback baseline. A write
+                // that succeeds will supersede this snapshot; a lost reply will re-read it.
+                edits.Confirmed = ReadPreferences(pref);
+                edits.Uncertain.Clear();
+                ShowConfirmed(edits.Confirmed.Keys.Where(key => !edits.Pending.ContainsKey(key)));
+            }
+            else UpdateSummary();
         }
         else
         {
-            AudioLanguage = "";
-            SubtitleLanguage = "";
-            SubtitleMode = "";
-            ForcedSubtitles = "";
+            _edits = new(this) { Confirmed = ReadPreferences(pref) };
+            if (!preferencesKnown) _edits.Uncertain.UnionWith(_edits.Confirmed.Keys);
+            ShowConfirmed(_edits.Confirmed.Keys);
         }
-        _suppressSave = false;
+    }
+
+    private static Dictionary<string, string?> ReadPreferences(LibraryPlaybackPreference? pref) => new()
+    {
+        ["audio_language"] = pref?.AudioLanguage,
+        ["subtitle_language"] = pref?.SubtitleLanguage switch { null => "", "" => "none", var tag => tag },
+        ["subtitle_mode"] = pref?.SubtitleMode ?? "",
+        ["show_forced_subtitles"] = pref?.ShowForcedSubtitles switch { true => "on", false => "off", null => "" },
+    };
+
+    private void ShowConfirmed(IEnumerable<string> keys)
+    {
+        _suppressSave = true;
+        try
+        {
+            foreach (var key in keys)
+            {
+                var value = _edits.Confirmed[key];
+                switch (key)
+                {
+                    case "audio_language": SetProperty(ref _audioOverride, value, nameof(AudioLanguage)); break;
+                    case "subtitle_language": SubtitleLanguage = value ?? ""; break;
+                    case "subtitle_mode": SubtitleMode = value ?? ""; break;
+                    case "show_forced_subtitles": ForcedSubtitles = value ?? ""; break;
+                }
+            }
+        }
+        finally { _suppressSave = false; }
+        UpdateSummary();
+    }
+
+    public int AudioLanguageRevision { get; private set; }
+
+    internal void UpdateAudioLanguageRevision(ApiIdentityContext owner, int revision)
+    {
+        if (_owner != owner || AudioLanguageRevision == revision) return;
+        var previous = AudioLanguage;
+        AudioLanguageRevision = revision;
+        OnPropertyChanged(nameof(AudioLanguageRevision));
+        if (previous != AudioLanguage) OnPropertyChanged(nameof(AudioLanguage));
         UpdateSummary();
     }
 
@@ -81,8 +174,20 @@ public partial class LibraryCardViewModel : ObservableObject
         _suppressSave = false;
     }
 
-    [ObservableProperty]
-    private string _audioLanguage = "";
+    // Keep the list representation even for optimistic edits: null inherits,
+    // while an empty string is a stored null whose label depends on the manifest.
+    private string? _audioOverride;
+    private static string? AudioOverride(string tag) => tag switch { "" => null, "none" => "", _ => tag };
+    public string AudioLanguage
+    {
+        get => PlaybackAudioLanguage.LibraryValue(_audioOverride, AudioLanguageRevision);
+        set
+        {
+            if (value == AudioLanguage) return;
+            var tag = PlaybackAudioLanguage.LibraryTag(value);
+            if (SetProperty(ref _audioOverride, AudioOverride(tag))) OnPrefChanged("audio_language", tag);
+        }
+    }
 
     [ObservableProperty]
     private string _subtitleLanguage = "";
@@ -113,6 +218,12 @@ public partial class LibraryCardViewModel : ObservableObject
 
     private void UpdateSummary()
     {
+        if (_edits.NeedsRead)
+        {
+            HasCustomOverrides = false;
+            SummaryText = "Could not verify playback overrides. Reload settings to retry.";
+            return;
+        }
         HasCustomOverrides = !IsAllDefaults;
 
         if (IsAllDefaults)
@@ -123,7 +234,10 @@ public partial class LibraryCardViewModel : ObservableObject
 
         var parts = new List<string>();
         if (!string.IsNullOrEmpty(AudioLanguage))
-            parts.Add(AppStrings.Get("web.settings.library.summary.audio", new Dictionary<string, object?> { ["language"] = GetLanguageName(AudioLanguage) }, $"Audio: {GetLanguageName(AudioLanguage)}"));
+        {
+            var language = AudioLanguage == "none" ? PlaybackAudioLanguage.UnsetLabel(AudioLanguageRevision) : GetLanguageName(AudioLanguage);
+            parts.Add(AppStrings.Get("web.settings.library.summary.audio", new Dictionary<string, object?> { ["language"] = language }, $"Audio: {language}"));
+        }
         if (!string.IsNullOrEmpty(SubtitleLanguage))
             parts.Add(AppStrings.Get("web.settings.library.summary.subtitles", new Dictionary<string, object?> { ["language"] = GetLanguageName(SubtitleLanguage) }, $"Subtitles: {GetLanguageName(SubtitleLanguage)}"));
         if (!string.IsNullOrEmpty(SubtitleMode))
@@ -147,51 +261,96 @@ public partial class LibraryCardViewModel : ObservableObject
         return code.Trim().ToLowerInvariant() switch
         {
             "" => AppStrings.Get("web.settings.library.profileDefault"),
-            "original" => AppStrings.Get("web.settings.metadataLanguage.originalLanguage"),
+            "original" or PlaybackAudioLanguage.Original => PlaybackAudioLanguage.OriginalLabel,
             "none" => AppStrings.Get("settingsManifest.playback.subtitle_language.unsetLabel"),
             _ => MediaLanguageCatalog.Label(code),
         };
     }
 
-    partial void OnAudioLanguageChanged(string value) => OnPrefChanged();
-    partial void OnSubtitleLanguageChanged(string value) => OnPrefChanged();
-    partial void OnSubtitleModeChanged(string value) => OnPrefChanged();
-    partial void OnForcedSubtitlesChanged(string value) => OnPrefChanged();
+    partial void OnSubtitleLanguageChanged(string value) => OnPrefChanged("subtitle_language", value);
+    partial void OnSubtitleModeChanged(string value) => OnPrefChanged("subtitle_mode", value);
+    partial void OnForcedSubtitlesChanged(string value) => OnPrefChanged("show_forced_subtitles", value);
 
-    private void OnPrefChanged()
+    private void OnPrefChanged(string member, string value)
     {
         UpdateSummary();
         if (!_suppressSave)
-            _ = SaveAsync();
+            _ = SaveAsync(member, value);
     }
 
-    private async Task SaveAsync()
+    private async Task SaveAsync(string? member = null, string value = "")
     {
+        if (_edits.Current != this || _settingsApi.CaptureIdentityContext() != _owner) return;
+        var identity = (_settingsApi, _owner, LibraryId);
+        ActiveEdits[identity] = _edits;
+        var revision = ++_edits.Revision;
+        string[] changed = member == null ? [.. _edits.Confirmed.Keys] : [member];
+        foreach (var key in changed) _edits.Pending[key] = revision;
+        await _edits.Gate.WaitAsync();
         try
         {
-            if (IsAllDefaults)
+            try
             {
-                await _settingsApi.DeleteLibraryPlaybackPrefsAsync(LibraryId);
-                _showStatus(AppStrings.Get("web.settings.library.resetToProfileDefaults"));
+                if (_settingsApi.CaptureIdentityContext() != _owner) return;
+                object? payload = value.Length == 0 ? null : member == "show_forced_subtitles" ? value == "on" : value;
+                await _settingsApi.SaveLibraryPlaybackMemberAsync(_owner, LibraryId, member, payload);
+                if (_settingsApi.CaptureIdentityContext() != _owner) return;
+                foreach (var key in changed)
+                    _edits.Confirmed[key] = key == "audio_language" ? AudioOverride(value) : value;
+                _edits.Uncertain.ExceptWith(changed);
+                _edits.Current.UpdateSummary();
+                _edits.Current._showStatus(member == null ? AppStrings.Get("web.settings.library.resetToProfileDefaults") : "Saved");
             }
-            else
+            catch (Exception ex)
             {
-                var prefs = new Dictionary<string, object?>();
-                prefs["audio_language"] = string.IsNullOrEmpty(AudioLanguage) ? null : AudioLanguage;
-                prefs["subtitle_language"] = string.IsNullOrEmpty(SubtitleLanguage) ? null : SubtitleLanguage;
-                prefs["subtitle_mode"] = string.IsNullOrEmpty(SubtitleMode) ? null : SubtitleMode;
-                if (!string.IsNullOrEmpty(ForcedSubtitles))
-                    prefs["show_forced_subtitles"] = ForcedSubtitles == "on";
-                else
-                    prefs["show_forced_subtitles"] = null;
+                if (_settingsApi.CaptureIdentityContext() != _owner) return;
+                var refused = SettingSaveReconciler.IsDefinitiveRejection(ex);
+                if (!refused) _edits.Uncertain.UnionWith(changed);
+                else _edits.Current.ShowConfirmed(changed.Where(key =>
+                    _edits.Pending[key] == revision && !_edits.Uncertain.Contains(key)));
+                _edits.Current._showError(refused ? $"Failed to save library prefs: {ex.DisplayMessage()}"
+                    : $"Could not confirm the library change: {ex.DisplayMessage()}");
+            }
+            finally
+            {
+                foreach (var key in changed)
+                    if (_edits.Pending[key] == revision) _edits.Pending.Remove(key);
+                // Retry list reads that straddled the write. A reload started during
+                // reconciliation can now confirm even the field whose reply was lost.
+                SettledVersion++;
+            }
 
-                await _settingsApi.SetLibraryPlaybackPrefsAsync(LibraryId, prefs);
-                _showStatus("Saved");
-            }
+            // A lost response can follow a commit. Only the last queued edit may
+            // publish a readback; an edit during the GET will retry after its write.
+            if (_edits.NeedsRead && revision == _edits.Revision) await ReconcileAsync(revision);
+        }
+        finally
+        {
+            if (revision == _edits.Revision) ActiveEdits.Remove(identity);
+            _edits.Gate.Release();
+        }
+    }
+
+    private async Task ReconcileAsync(long revision)
+    {
+        // A newer edit invalidates this read; a successful reload already resolved it.
+        bool StillNeeded() => _settingsApi.CaptureIdentityContext() == _owner &&
+            revision == _edits.Revision && _edits.NeedsRead;
+        try
+        {
+            var response = await _settingsApi.GetLibraryPlaybackPrefsAsync(_owner);
+            if (!StillNeeded()) return;
+            var card = _edits.Current;
+            _edits.Confirmed = ReadPreferences(response.Preferences.SingleOrDefault(p => p.LibraryId == LibraryId));
+            _edits.Uncertain.Clear();
+            _edits.LastReconciledVersion = ++ReconciledVersion;
+            card.ShowConfirmed(_edits.Confirmed.Keys);
         }
         catch (Exception ex)
         {
-            _showError($"Failed to save library prefs: {ex.DisplayMessage()}");
+            if (!StillNeeded()) return;
+            _edits.Current.UpdateSummary();
+            _edits.Current._showError($"Could not verify library prefs: {ex.DisplayMessage()}");
         }
     }
 
@@ -305,7 +464,10 @@ public partial class SettingsViewModel : ObservableObject
             int.TryParse(MeteredBitrate, out var value) ? value : (int?)null);
     }
 
-    private const string PlaybackAudioLanguageSettingKey = "playback.audio_language";
+    private (ApiIdentityContext Owner, int Revision)? _audioLanguageManifest;
+    public int AudioLanguageRevision => _audioLanguageManifest is { } manifest &&
+        manifest.Owner == _settingsApi.CaptureIdentityContext() ? manifest.Revision : 0;
+    private const string PlaybackAudioLanguageSettingKey = PlaybackAudioLanguage.Key;
     private static readonly string[] ContractPlaybackSettingKeys =
     [
         "playback.preferred_quality",
@@ -596,6 +758,7 @@ public partial class SettingsViewModel : ObservableObject
     private string _sectionOverrides = "";
 
     private CancellationTokenSource? _libraryCardRead;
+    private (ApiIdentityContext Owner, long Version, Dictionary<int, LibraryCardViewModel> Cards)? _pendingLibraryReload;
 
     public void CancelLibraryCardRead() => _libraryCardRead?.Cancel();
 
@@ -615,6 +778,11 @@ public partial class SettingsViewModel : ObservableObject
         {
             _suppressSave = true;
 
+            // A lost write can be reconciled and its queue retired during the profile request.
+            var owner = _settingsApi.CaptureIdentityContext();
+            var reloadStart = LibraryCardViewModel.ReconciledVersion;
+            var reloadCards = LibraryCardViewModel.CaptureReloadCards(_settingsApi, owner, LibraryCards);
+
             // Load profile settings
             var profileId = _authService.SelectedProfileId;
             if (!string.IsNullOrEmpty(profileId))
@@ -629,7 +797,7 @@ public partial class SettingsViewModel : ObservableObject
                     AutoSkipCredits = _profile.AutoSkipCredits;
                     AutoSkipRecap = _profile.AutoSkipRecap;
                     MaxPlaybackQuality = _profile.MaxPlaybackQuality;
-                    AudioLanguage = _profile.Language;
+                    AudioLanguage = PlaybackAudioLanguage.PickerValue(_profile.Language, AudioLanguageRevision);
                     PreferredMetadataLanguage = _profile.PreferredMetadataLanguage ?? "";
                     LibraryRestrictionsEnabled = _profile.LibraryRestrictionsEnabled;
                     AllowedLibraryIdsText = _profile.AllowedLibraryIds != null
@@ -690,14 +858,16 @@ public partial class SettingsViewModel : ObservableObject
                 catch { SectionOverrides = ""; }
             }
 
+            var playback = LoadContractPlaybackAsync();
+            _pendingLibraryReload = (owner, reloadStart, reloadCards);
             await Task.WhenAll(
-                LoadLibraryCardsAsync(libraryRead.Token),
+                LoadLibraryCardsAsync(libraryRead.Token, playback),
                 _themeService.SyncFromServerAsync(),
                 LoadDateAsync(),
                 LoadTimeAsync(),
                 LoadAccessibilityAsync(),
                 LoadAutoPlayAsync(),
-                LoadContractPlaybackAsync(),
+                playback,
                 LoadSubtitleAppearanceAsync(),
                 LoadSectionOverridesAsync());
 
@@ -740,8 +910,9 @@ public partial class SettingsViewModel : ObservableObject
 
     private async Task LoadContractPlaybackAsync(bool playbackOnly = false, CancellationToken ct = default)
     {
-        var owner = _settingsApi.CaptureSettingsContext();
-        var context = owner.Request;
+        var promptOwner = _settingsApi.CaptureSettingsContext();
+        var context = promptOwner.Request;
+        var owner = _settingsApi.CaptureIdentityContext();
         var promptRead = ++_promptRead;
         NextUpPrompt = null;
         NextUpPreferenceLoaded = false;
@@ -752,6 +923,10 @@ public partial class SettingsViewModel : ObservableObject
             var capability = await _settingsApi.GetContractCapabilitiesAsync(context, ct);
             ct.ThrowIfCancellationRequested();
             if (!_settingsApi.IsCurrentContext(context)) return;
+            _audioLanguageManifest = (owner, capability.ApiVersion == 1 ? capability.Revision : 0);
+            foreach (var card in LibraryCards) card.UpdateAudioLanguageRevision(owner, AudioLanguageRevision);
+            AudioLanguage = PlaybackAudioLanguage.PickerValue(
+                !playbackOnly && _profile != null ? _profile.Language : AudioLanguage, AudioLanguageRevision);
             var supported = capability.ApiVersion == 1 && capability.Revision >= 9 && capability.SupportsBatchedEffective && capability.SupportsIdempotentWrites;
             var keys = ContractPlaybackSettingKeys.Where(key =>
                 (supported || !SeekPreferences.Keys.Contains(key)) &&
@@ -782,7 +957,7 @@ public partial class SettingsViewModel : ObservableObject
             MeteredQuality = PlaybackQualityPreferences.Normalize(ReadString(values, "playback.cellular_preferred_quality", PlaybackQualityPreferences.DefaultMeteredQuality));
             MeteredBitrate = values.ContainsKey("playback.cellular_max_bitrate_kbps")
                 ? ReadNullableNumber(values, "playback.cellular_max_bitrate_kbps") : "10000";
-            AudioLanguage = ReadNullableString(values, PlaybackAudioLanguageSettingKey);
+            AudioLanguage = PlaybackAudioLanguage.PickerValue(ReadNullableString(values, PlaybackAudioLanguageSettingKey), AudioLanguageRevision);
             SubtitleLanguage = ReadNullableString(values, "playback.subtitle_language");
             SubtitleMode = ReadString(values, "playback.subtitle_mode", "auto");
             ShowForcedSubtitles = ReadBool(values, "playback.show_forced_subtitles", true);
@@ -806,7 +981,7 @@ public partial class SettingsViewModel : ObservableObject
             AutoSkipCredits = ReadBool(values, "playback.auto_skip_credits", AutoSkipCredits);
             AutoSkipRecap = ReadBool(values, "playback.auto_skip_recap", AutoSkipRecap);
             if (capability is { ApiVersion: 1, SupportsBatchedEffective: true, Revision: >= 1 })
-                ApplyNextUpPrompt(promptRead, owner, supportsOff, response);
+                ApplyNextUpPrompt(promptRead, promptOwner, supportsOff, response);
             AutoPlayNext = ReadBool(values, "playback.auto_play_next", AutoPlayNext);
             _nextUpDeviceOverride = values.TryGetValue("ui.next_up_mode", out var nextUpEntry) && nextUpEntry.Source == "profile_device";
             NextUpMode = ReadString(values, "ui.next_up_mode",
@@ -833,7 +1008,7 @@ public partial class SettingsViewModel : ObservableObject
                     AutoSkipRecap = profile.AutoSkipRecap;
                     AutoSkipIntro = profile.AutoSkipIntro;
                     IntroSkipMode = profile.AutoSkipIntro ? "always" : "ask";
-                    AudioLanguage = profile.Language;
+                    AudioLanguage = PlaybackAudioLanguage.PickerValue(profile.Language, AudioLanguageRevision);
                     PreferredMetadataLanguage = profile.PreferredMetadataLanguage ?? "";
                     SubtitleLanguage = profile.SubtitleLanguage;
                     SubtitleMode = profile.SubtitleMode;
@@ -847,11 +1022,22 @@ public partial class SettingsViewModel : ObservableObject
         }
     }
 
-    private async Task LoadLibraryCardsAsync(CancellationToken ct)
+    private async Task LoadLibraryCardsAsync(CancellationToken ct, Task playback)
     {
+        var snapshot = _pendingLibraryReload;
+        _pendingLibraryReload = null;
         var context = _settingsApi.CaptureContext();
+        var owner = _settingsApi.CaptureIdentityContext();
         try
         {
+            var reloadStart = LibraryCardViewModel.ReconciledVersion;
+            var previous = LibraryCardViewModel.CaptureReloadCards(_settingsApi, owner, LibraryCards);
+            if (snapshot is { } early && early.Owner == owner)
+            {
+                reloadStart = early.Version;
+                // Keep newer cards and queues, filling in any that retired during the profile read.
+                foreach (var (id, card) in early.Cards) previous.TryAdd(id, card);
+            }
             var libraries = await _catalogApi.GetLibrariesAsync(ct, includeHidden: true);
             var disabledTask = ReadIdsAsync("disabled_library_ids");
             var orderTask = ReadIdsAsync("library_order");
@@ -872,13 +1058,23 @@ public partial class SettingsViewModel : ObservableObject
                 libraries = libraries.OrderBy(lib => positions.TryGetValue(lib.Id, out var index) ? index : int.MaxValue).ToList();
             }
 
-            LibraryPlaybackPrefsResponse? prefsResponse = null;
-            try
+            LibraryPlaybackPrefsResponse? prefsResponse;
+            long version, reconciledVersion;
+            do
             {
-                prefsResponse = await _settingsApi.GetLibraryPlaybackPrefsAsync(ct);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch { /* Server may not support this endpoint yet */ }
+                // A save still pending at publication is joined by the replacement
+                // card. If it settled during the read, fetch its committed result.
+                version = LibraryCardViewModel.SettledVersion;
+                reconciledVersion = LibraryCardViewModel.ReconciledVersion;
+                try { prefsResponse = await _settingsApi.GetLibraryPlaybackPrefsAsync(owner, ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch { prefsResponse = null; }
+                await playback.WaitAsync(ct);
+                // A successful list supersedes an earlier readback. A failed one must
+                // retry if that readback confirmed the edits and retired their queue.
+            } while ((version != LibraryCardViewModel.SettledVersion ||
+                (prefsResponse?.Preferences == null && reconciledVersion != LibraryCardViewModel.ReconciledVersion)) &&
+                _settingsApi.IsCurrentContext(context));
 
             ct.ThrowIfCancellationRequested();
             if (!_settingsApi.IsCurrentContext(context)) return;
@@ -894,8 +1090,12 @@ public partial class SettingsViewModel : ObservableObject
             foreach (var lib in libraries)
             {
                 prefsMap.TryGetValue(lib.Id, out var pref);
-                LibraryCards.Add(new LibraryCardViewModel(lib, pref, _settingsApi,
-                    !_disabledLibraryIds.Contains(lib.Id), OnLibraryVisibilityChanged, ShowStatus, ShowError));
+                var card = new LibraryCardViewModel(lib, pref, _settingsApi,
+                    !_disabledLibraryIds.Contains(lib.Id), OnLibraryVisibilityChanged, ShowStatus, ShowError,
+                    AudioLanguageRevision, preferencesKnown: prefsResponse?.Preferences != null);
+                if (prefsResponse?.Preferences == null && previous.TryGetValue(lib.Id, out var prior))
+                    card.RestoreReconciledPreferences(prior, reloadStart);
+                LibraryCards.Add(card);
             }
             UpdateLibraryCounts();
             OnPropertyChanged(nameof(TotalLibraryCount));
@@ -1192,7 +1392,7 @@ public partial class SettingsViewModel : ObservableObject
     {
         if (_suppressSave) return;
         await SaveContractProfileSettingAsync(PlaybackAudioLanguageSettingKey,
-            string.IsNullOrWhiteSpace(AudioLanguage) ? null : AudioLanguage);
+            PlaybackAudioLanguage.PickerValue(AudioLanguage, AudioLanguageRevision) is { Length: > 0 } value ? value : null);
     }
 
     [RelayCommand]

@@ -32,6 +32,8 @@ public class WatchDetailResponse
     public string? EffectiveSubtitleMode { get; set; }
     public bool? EffectiveShowForcedSubtitles { get; set; }
     public SubtitleTrackSignature? EffectiveSubtitleTrackSignature { get; set; }
+    // Only the separate subtitle-prefs response carries the saved track index.
+    [JsonIgnore] public int? SavedSubtitleTrackIndex { get; set; }
     public string? EffectiveVersionResolution { get; set; }
     public bool? EffectiveVersionHdr { get; set; }
     public string? EffectiveVersionCodecVideo { get; set; }
@@ -243,11 +245,28 @@ public class WatchTogetherRoomSnapshot
     public string SelfRole { get; set; } = ""; // "host" | "guest"
     public bool SelfCanControlTransport { get; set; }
     public bool SelfCanManageRoom { get; set; }
+    public bool? SelfCanSeek { get; set; }
+    public bool GuestsCanSeek { get; set; }
+    public bool AutoAdvance { get; set; } = true;
+    public double? ResumePositionSeconds { get; set; }
+    public WatchTogetherTransition? UpNext { get; set; }
+    public bool PreparationPending { get; set; }
+    [JsonIgnore]
+    public bool CanSeek => Phase == "playing" && UpNext == null && !PreparationPending &&
+        (SelfCanSeek ?? (SelfCanManageRoom || SelfRole == "host"));
     public bool SelfIgnoreWait { get; set; }
     public string? AttachedSessionId { get; set; }
     public string? InvitePath { get; set; }
     public List<WatchTogetherRoomMember> Members { get; set; } = [];
 }
+
+public sealed record WatchTogetherTransition(string TransitionId, DateTimeOffset StartsAt, int ReadyCount, int ParticipantCount);
+
+public sealed record WatchPartyPreparation(
+    [property: JsonPropertyName("room_id")] string RoomId,
+    [property: JsonPropertyName("transition_id")] string TransitionId);
+
+public sealed record WatchTogetherActivity(string EventId, string ActorName, string Action, double? PositionSeconds);
 
 public class WatchTogetherRoomMember
 {
@@ -356,11 +375,16 @@ public class WatchTogetherCapabilities
     public bool SelectionModeSwitch { get; set; }
     public bool Picker { get; set; }
     public bool MemberState { get; set; }
+    public bool PartyUpgrades { get; set; }
 }
 public class WatchTogetherPickerResponse
 {
     public List<WatchTogetherRoomMember> Members { get; set; } = [];
     public List<WatchTogetherPickerEntry> ContinueTogether { get; set; } = [];
+    public List<WatchTogetherPickerEntry>? SharedHistory { get; set; }
+    public List<string> HiddenPersonal { get; set; } = [];
+    [JsonIgnore]
+    public IReadOnlyList<WatchTogetherPickerEntry> SharedPicks => SharedHistory ?? ContinueTogether;
     public List<WatchTogetherPickerEntry> WatchlistUnion { get; set; } = [];
 }
 public class WatchTogetherPickerEntry
@@ -368,6 +392,7 @@ public class WatchTogetherPickerEntry
     public SiloPlayer.Core.Models.Home.MediaItem Item { get; set; } = new();
     public List<WatchTogetherRoomMember> Members { get; set; } = [];
     public WatchTogetherPickerNextUp? NextUp { get; set; }
+    public double? ResumePositionSeconds { get; set; }
 }
 public class WatchTogetherPickerNextUp
 {

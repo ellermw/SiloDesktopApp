@@ -52,7 +52,7 @@ internal static class AdminProvidersNativeFixture
         internal bool SubtitleReadLost;
         /// <summary>While set, every provider editor read waits for it.</summary>
         internal TaskCompletionSource? SubtitleReadGate;
-        internal bool OddProvider;
+        internal bool OddProvider, SecondMarker;
         /// <summary>The environment holds the MDBList key, named by <see cref="ManagedName"/> (synthetic, as long as a name can be).</summary>
         internal bool ManagedMdblist;
         internal static readonly string ManagedName = "SILO_FIXTURE_VALUE_" + string.Concat(Enumerable.Repeat("LONG_NAME_", 10)) + "END";
@@ -104,7 +104,7 @@ internal static class AdminProvidersNativeFixture
                         return Json(new { providers = EmptySubtitles ? Array.Empty<object>() : _subtitles.Select(item => Subtitle(item.Key)).ToArray() });
                     case "/api/v2/admin/markers/providers":
                         if (FailMarkers) return Status(503);
-                        return Json(new { providers = EmptyMarkers ? Array.Empty<object>() : new[] { MarkerProvider() } });
+                        return Json(new { providers = EmptyMarkers ? Array.Empty<object>() : SecondMarker ? new[] { MarkerProvider(), MarkerProvider("other") } : new[] { MarkerProvider() } });
                     case "/api/v2/admin/plugins/installations":
                         if (FailPlugins) return Status(503);
                         return Json(new { items = EmptyPlugins ? Array.Empty<object>() : Plugins(), page = new { has_more = false } });
@@ -174,9 +174,9 @@ internal static class AdminProvidersNativeFixture
 
         internal Server WithOddProvider() { _subtitles[OddName] = (true, true, false); OddProvider = true; return this; }
         private object Subtitle(string name) { var item = _subtitles[name]; return new { provider_name = name, enabled = item.Enabled, has_api_key = item.HasKey, has_credentials = item.HasCredentials, updated_at = "2026-11-17T00:00:00Z" }; }
-        private object MarkerProvider() => new
+        private object MarkerProvider(string name = "introdb") => new
         {
-            provider = "plugin:6:introdb", display_name = "TheIntroDB", source_type = "plugin", plugin_id = "silo.introdb",
+            provider = "plugin:6:" + name, display_name = name == "introdb" ? "TheIntroDB" : "Other", source_type = "plugin", plugin_id = "silo.introdb",
             plugin_installation_id = "6", capability_id = "markers", is_submitter = true, fetch_enabled = MarkerFetchEnabled, fetch_priority = MarkerPriority,
             fetch_min_confidence = MarkerFetchConfidence, contribute_enabled = true, contribute_auto_local = true, contribute_min_confidence = .95,
             default_contribute_enabled = true,
@@ -228,6 +228,31 @@ internal static class AdminProvidersNativeFixture
         await Scenario(window, "subtitle reload failure", new Server(), SubtitleReloadFailureAsync);
         await Scenario(window, "subtitle page reload failure", new Server(), SubtitlePageReloadFailureAsync);
         await Scenario(window, "subtitle dialog text", Server.Odd(), SubtitleDialogTextAsync);
+        await Scenario(window, "markers sharing only", new Server { MarkerFetchEnabled = false }, async env =>
+        {
+            var page = env.Page;
+            var open = Find<Button>(page, Marker + "Open_" + MarkerId);
+            var tile = (StackPanel)open.Parent;
+            Check(HasText(tile, "Sharing only") && open.Content?.ToString() == "Manage", "A configured submitter with lookup off still shares markers.");
+            await CaptureAsync(tile, "markers-sharing-only.png");
+            await Click(page, Marker + "Open_" + MarkerId);
+            Check(HasText(page, "Editing") && !HasText(page, "Sharing only"), "The editor takes precedence over the saved state.");
+        });
+        await Scenario(window, "marker validation by provider", new Server { SecondMarker = true, MarkerValid = false }, async env =>
+        {
+            var page = env.Page;
+            await Click(page, Marker + "Open_" + MarkerId);
+            await Click(page, Marker + "Test_" + MarkerId);
+            await Until(() => HasText(page, "provider rejected the account"), "first provider rejected");
+            env.Server.MarkerValid = true;
+            await Click(page, Marker + "Open_plugin_6_other");
+            await Click(page, Marker + "Test_plugin_6_other");
+            await Until(() => HasText(page, "Total submissions 12"), "second provider validated");
+            var open = Find<Button>(page, Marker + "Open_" + MarkerId);
+            var tile = (StackPanel)open.Parent;
+            Check(open.Content?.ToString() == "Fix" && HasText(tile, "Error") && HasText(tile, "provider rejected the account"),
+                "Another provider's successful test leaves the failed tile in Error.");
+        });
         await Scenario(window, "markers", new Server(), MarkersAsync);
         if (Failures.Count > 0) throw new InvalidOperationException("Providers fixture failures: " + string.Join("; ", Failures));
     }
@@ -974,10 +999,19 @@ internal static class AdminProvidersNativeFixture
         server.MarkerValid = false;
         await Click(page, Id("Test"));
         await Until(() => HasText(page, "provider rejected the account"), "failed marker validation");
+        server.MarkerValid = true;
+        await Click(page, Id("Test"));
+        await Until(() => HasText(page, "Total submissions 12"), "successful marker retest");
         server.MarkerValidateStatus = 503;
         await Click(page, Id("Test"));
         await Until(() => (env.Controller.State.ProviderFeedback ?? "").Contains("test outcome is unknown", StringComparison.Ordinal), "unknown test outcome");
-        Check(server.Count("POST /api/v2/admin/markers") == 3, "each marker test was sent once and the unknown one was not repeated");
+        await Click(page, Id("Close"));
+        var open = Find<Button>(page, Id("Open"));
+        var tile = (StackPanel)open.Parent;
+        Check(HasText(tile, "Error") && HasText(tile, "test outcome is unknown") && open.Content?.ToString() == "Fix", "A 503 replaces Connected with an unknown test outcome.");
+        await Click(page, Id("Open"));
+        Check(HasText(page, "test outcome is unknown") && !HasText(page, "Connection successful.") && !HasText(page, "Total submissions 12"), "Reopening does not show stale success or statistics.");
+        Check(server.Count("POST /api/v2/admin/markers") == 4, "each marker test was sent once and the unknown one was not repeated");
     }
 
     // ---- helpers -----------------------------------------------------------------------------------------------------

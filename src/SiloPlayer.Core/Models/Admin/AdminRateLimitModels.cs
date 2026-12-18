@@ -13,7 +13,7 @@ public sealed record AdminRateLimitField(string Path, AdminRateLimitFieldKind Ki
 }
 
 /// <summary>
-/// Values the Security page edits. OAuth start is present only on servers that report it.
+/// Values the Security page edits. Optional endpoints are present only on servers that report them.
 /// Hidden endpoints are retained by the server's PATCH merge.
 /// </summary>
 public static class AdminRateLimitFields
@@ -25,9 +25,11 @@ public static class AdminRateLimitFields
     public const string IpPerSecond = "ip_requests_per_second", IpPerMinute = "ip_requests_per_minute", IpBurst = "ip_burst";
     public const string QuotaMode = "session_quota.mode", QuotaPerHour = "session_quota.requests_per_hour", QuotaBurst = "session_quota.burst";
     public const string OAuthStart = "oauth_start";
+    public static IReadOnlyList<string> OptionalEndpoints { get; } = Array.AsReadOnly(new[] { OAuthStart, "key_challenge", "key_sign_in", "profile_set" });
     public static IReadOnlyList<string> Tiers { get; } = Array.AsReadOnly(new[] { "standard", "elevated" });
     public static IReadOnlyList<string> Endpoints { get; } = Array.AsReadOnly(new[]
-        { "login", "signup", "setup", "password_change", "device_start", "device_lookup", "device_poll", OAuthStart, "autoscan_webhook" });
+        { "login", "signup", "setup", "password_change", "device_start", "device_lookup", "device_poll", OAuthStart,
+            "key_challenge", "key_sign_in", "profile_set", "autoscan_webhook" });
     public static IReadOnlyList<string> Backends { get; } = Array.AsReadOnly(new[] { "memory", "redis" });
     public static IReadOnlyList<string> QuotaModes { get; } = Array.AsReadOnly(new[] { "off", "log", "enforce" });
     public static string Tier(string tier, string member) => $"tiers.{tier}.{member}";
@@ -73,15 +75,16 @@ public static class AdminRateLimitFields
 public sealed class AdminRateLimitValues : IEquatable<AdminRateLimitValues>
 {
     private readonly IReadOnlyDictionary<string, object> _values;
-    public bool HasOAuthStart { get; }
+    private readonly IReadOnlySet<string> _supportedOptionalEndpoints;
+    public bool HasOAuthStart => _supportedOptionalEndpoints.Contains(AdminRateLimitFields.OAuthStart);
 
-    internal AdminRateLimitValues(IDictionary<string, object> values, bool hasOAuthStart = true)
+    internal AdminRateLimitValues(IDictionary<string, object> values, IReadOnlySet<string>? supportedOptionalEndpoints = null)
     {
         if (values.Count != AdminRateLimitFields.All.Count || AdminRateLimitFields.All.Any(field => !values.ContainsKey(field.Path)))
             throw new ArgumentException("Every rate-limit field needs a value.", nameof(values));
         foreach (var field in AdminRateLimitFields.All) RequireType(field, values[field.Path]);
         _values = new ReadOnlyDictionary<string, object>(new Dictionary<string, object>(values, StringComparer.Ordinal));
-        HasOAuthStart = hasOAuthStart;
+        _supportedOptionalEndpoints = supportedOptionalEndpoints ?? AdminRateLimitFields.OptionalEndpoints.ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>The official WebUI <c>DEFAULT_CONFIG</c>, used only to fill members a successful read omits.</summary>
@@ -91,8 +94,8 @@ public sealed class AdminRateLimitValues : IEquatable<AdminRateLimitValues>
     public bool Bool(string path) => (bool)this[path];
     public string Text(string path) => (string)this[path];
     public double Number(string path) => (double)this[path];
-    private static bool OAuthStartPath(string path) => path.StartsWith("auth_endpoints.oauth_start.", StringComparison.Ordinal);
-    public bool HasField(string path) => AdminRateLimitFields.Contains(path) && (HasOAuthStart || !OAuthStartPath(path));
+    public bool HasField(string path) => AdminRateLimitFields.Contains(path) && !AdminRateLimitFields.OptionalEndpoints.Any(endpoint =>
+        !_supportedOptionalEndpoints.Contains(endpoint) && path.StartsWith($"auth_endpoints.{endpoint}.", StringComparison.Ordinal));
     public IEnumerable<string> Paths => AdminRateLimitFields.All.Select(entry => entry.Path).Where(HasField);
 
     public AdminRateLimitValues With(string path, object value)
@@ -100,7 +103,7 @@ public sealed class AdminRateLimitValues : IEquatable<AdminRateLimitValues>
         var field = AdminRateLimitFields.Get(path);
         RequireType(field, value);
         var copy = new Dictionary<string, object>(_values, StringComparer.Ordinal) { [field.Path] = value };
-        return new(copy, HasOAuthStart);
+        return new(copy, _supportedOptionalEndpoints);
     }
 
     /// <summary>Paths whose values differ from <paramref name="other"/>, in field order.</summary>
@@ -127,7 +130,7 @@ public sealed class AdminRateLimitValues : IEquatable<AdminRateLimitValues>
             ["ip_requests_per_second"] = Value(AdminRateLimitFields.IpPerSecond),
             ["ip_requests_per_minute"] = Value(AdminRateLimitFields.IpPerMinute),
             ["ip_burst"] = Value(AdminRateLimitFields.IpBurst),
-            ["auth_endpoints"] = AdminRateLimitFields.Endpoints.Where(endpoint => HasOAuthStart || endpoint != AdminRateLimitFields.OAuthStart).ToDictionary(endpoint => endpoint,
+            ["auth_endpoints"] = AdminRateLimitFields.Endpoints.Where(endpoint => HasField(AdminRateLimitFields.Endpoint(endpoint, "burst"))).ToDictionary(endpoint => endpoint,
                 endpoint => (object)Group($"auth_endpoints.{endpoint}.", "requests_per_minute", "burst"), StringComparer.Ordinal),
             ["session_quota"] = Group("session_quota.", "mode", "requests_per_hour", "burst"),
         };
@@ -158,7 +161,7 @@ public sealed class AdminRateLimitValues : IEquatable<AdminRateLimitValues>
                     foreach (var member in new[] { "requests_per_second", "requests_per_minute", "burst" })
                         map[AdminRateLimitFields.Tier(tier, member)] = Member(Required(value, member), AdminRateLimitFields.Tier(tier, member));
         }
-        var hasOAuthStart = false;
+        var supportedOptionalEndpoints = new HashSet<string>(StringComparer.Ordinal);
         if (root.TryGetProperty("auth_endpoints", out var endpoints) && endpoints.ValueKind != JsonValueKind.Null)
         {
             if (endpoints.ValueKind != JsonValueKind.Object) throw Invalid();
@@ -167,7 +170,7 @@ public sealed class AdminRateLimitValues : IEquatable<AdminRateLimitValues>
                 {
                     foreach (var member in new[] { "requests_per_minute", "burst" })
                         map[AdminRateLimitFields.Endpoint(endpoint, member)] = Member(Required(value, member), AdminRateLimitFields.Endpoint(endpoint, member));
-                    if (endpoint == AdminRateLimitFields.OAuthStart) hasOAuthStart = true;
+                    if (AdminRateLimitFields.OptionalEndpoints.Contains(endpoint)) supportedOptionalEndpoints.Add(endpoint);
                 }
         }
         if (root.TryGetProperty("session_quota", out var quota) && quota.ValueKind != JsonValueKind.Null)
@@ -177,7 +180,7 @@ public sealed class AdminRateLimitValues : IEquatable<AdminRateLimitValues>
             map[AdminRateLimitFields.QuotaPerHour] = Rate(Required(quota, "requests_per_hour"));
             map[AdminRateLimitFields.QuotaBurst] = Burst(Required(quota, "burst"));
         }
-        return new(map, hasOAuthStart);
+        return new(map, supportedOptionalEndpoints);
     }
 
     private static void ReadOptional(JsonElement root, string name, Dictionary<string, object> map, string path)
@@ -232,6 +235,7 @@ public sealed class AdminRateLimitValues : IEquatable<AdminRateLimitValues>
         Endpoint("login", 20, 10); Endpoint("signup", 10, 6); Endpoint("setup", 10, 6); Endpoint("password_change", 10, 5);
         Endpoint("device_start", 20, 10); Endpoint("device_lookup", 60, 20); Endpoint("device_poll", 120, 30); Endpoint("autoscan_webhook", 60, 30);
         Endpoint(AdminRateLimitFields.OAuthStart, 40, 20);
+        Endpoint("key_challenge", 60, 20); Endpoint("key_sign_in", 60, 20); Endpoint("profile_set", 20, 10);
         return map;
     }
 

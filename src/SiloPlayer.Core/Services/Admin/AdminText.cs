@@ -19,6 +19,21 @@ public static class AdminText
 {
     private static readonly IReadOnlyDictionary<string, string> English = new Dictionary<string, string>(StringComparer.Ordinal)
     {
+        [AdminSubtitleJobsPresentation.TitleKey] = AdminSubtitleJobsPresentation.TitleEnglish,
+        ["web.admin.settings.signIn.appKeys.group"] = "Silo app",
+        ["web.admin.settings.signIn.appKeys.label"] = "Allow Silo app sign-in",
+        ["web.admin.settings.signIn.appKeys.description"] = "Allow Silo app devices and connected apps to sign in with their keys.",
+        ["web.admin.settings.signIn.appKeys.onDialog.title"] = "Turn on Silo app sign-in?",
+        ["web.admin.settings.signIn.appKeys.onDialog.description"] = "Devices and connected apps with active keys can sign in again.",
+        ["web.admin.settings.signIn.appKeys.onDialog.confirm"] = "Turn on",
+        ["web.admin.settings.signIn.passwordsOff.blockedHeading"] = "Accounts that would lose password access ({count})",
+        ["web.admin.settings.signIn.passwordsOff.blockedExplain"] = "Connect these accounts to {provider} before turning off password sign-in.",
+        ["web.admin.settings.signIn.passwordsOff.linkProvider"] = "Connect a sign-in provider",
+        ["web.admin.settings.signIn.passwordsOff.reason.keysOnly"] = "Can sign in only through Silo app keys",
+        ["web.admin.settings.signIn.passwordsOff.reason.noWayIn"] = "Would have no way to sign in",
+        ["web.admin.settings.security.endpoint.keyChallenge"] = "Silo app key challenge",
+        ["web.admin.settings.security.endpoint.keySignIn"] = "Silo app key sign-in",
+        ["web.admin.settings.security.endpoint.profileSet"] = "Profile sharing",
         ["web.admin.shell.nav.group.pluginApps"] = "Plugin Apps",
         ["web.admin.shell.sidebar.pluginApps"] = "Plugin Apps",
         ["web.admin.shell.nav.pluginApp.description"] = "{plugin} plugin app.",

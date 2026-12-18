@@ -1,10 +1,14 @@
 ﻿using System.Text.Json;
+using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Api;
 
 /// <summary>Monitor-only administration endpoints. Pages remain subject to acting-admin authority.</summary>
 public sealed partial class AdminMonitorApi(SiloApiClient client)
 {
+    internal Task<bool> AppDevicesSignBackInAsync(MonitorAuthorityLease lease, CancellationToken ct)
+        => AppDeviceReturn.AvailableAsync(client, lease, ct);
+
     private static Dictionary<string, string> ProjectEffectiveSettings(Dictionary<string, JsonElement> values,
         Func<string, bool> includeKey)
     {

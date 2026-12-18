@@ -59,6 +59,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
     private readonly Dictionary<AdminInsightsPanelKind, AdminInsightsPanelRegistration> _panelFactories;
     private readonly LogsDetailSheet _detailSheet;
     private IAdminInsightsTabContent? _tab;
+    private AdminInsightsSubtitleJobs? _subtitleJobs;
     private AdminInsightsTab? _mountedTab;
     private AdminInsightsPanelKind? _mountedPanel;
     private IAdminInsightsPanelContent? _panel;
@@ -201,6 +202,12 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
                 var activity = new AdminActivityPage();
                 _content.Content = activity;
                 activity.HostInInsights(_root, _scroll, RefreshAsync);
+                if (App.Services.GetService<ServerActivityStore>() is { } store)
+                {
+                    _subtitleJobs = new AdminInsightsSubtitleJobs(store, expanded =>
+                        ReplaceLocation(Location.WithQuery("view", expanded ? AdminSubtitleJobsPresentation.View : null)));
+                    _body.Children.Insert(_body.Children.IndexOf(_content), _subtitleJobs.View);
+                }
             }
             else if (_tabFactories.TryGetValue(filters.Tab, out var factory))
             {
@@ -209,6 +216,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
             }
             else _content.Content = A.Text(AdminInsightsText.T("web.admin.insights.detail.noPlays"), 14, A.Muted, trim: false);
         }
+        _subtitleJobs?.SetExpanded(Location.Get("view") == AdminSubtitleJobsPresentation.View);
         _tab?.ApplyFilters(filters);
         RenderDetail();
     }
@@ -240,6 +248,12 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
     /// <summary>Retires the controls; the authority-scoped readers last for the visit.</summary>
     private void DisposeTab()
     {
+        if (_subtitleJobs is { } subtitleJobs)
+        {
+            subtitleJobs.Dispose();
+            _body.Children.Remove(subtitleJobs.View);
+            _subtitleJobs = null;
+        }
         (_tab as IDisposable)?.Dispose();
         _tab = null;
         _mountedTab = null;
@@ -261,7 +275,8 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         try
         {
             // A capabilities read that failed is tried again; one that answered holds for the visit.
-            if (Activity is { } activity) await Task.WhenAll(activity.RefreshAsync(), ReadCapabilitiesAsync(retryFailed: true));
+            if (Activity is { } activity) await Task.WhenAll(activity.RefreshAsync(), ReadCapabilitiesAsync(retryFailed: true),
+                _subtitleJobs?.RefreshAsync() ?? Task.CompletedTask);
             else
             {
                 _refreshGate?.Mark();

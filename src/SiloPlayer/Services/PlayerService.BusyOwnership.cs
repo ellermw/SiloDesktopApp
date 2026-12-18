@@ -8,7 +8,6 @@ public partial class PlayerService
 {
     private readonly object _playbackBusyLock = new();
     private EpisodeEnd? _suppressedEpisodeEnd;
-    private PlaybackBusyOwner? _refusedAudioBusy;
     private long _playbackBusyRevision;
     private long _mpvLoadBusyRevision;
     private long _mpvLoadParentBusyRevision;
@@ -62,7 +61,6 @@ public partial class PlayerService
         lock (_playbackBusyLock)
         {
             if (value) ++_playbackBusyRevision;
-            _refusedAudioBusy = null;
             _switchingContent = value;
             if (!value) _transportPauseIntent = null;
         }
@@ -71,7 +69,7 @@ public partial class PlayerService
     private sealed record PlaybackBusyOwner(long Revision, PlaybackAuthorityScope Authority,
         PlaybackManager? Manager, PlaybackStartResponse? Session, MpvPlayer? Mpv,
         MpvVideoWindow? Video, CancellationTokenSource? LoadingToken, long PlayGeneration, long FileGeneration,
-        bool MatchSession = true);
+        bool MatchSession = true, bool FollowFile = false);
 
     private PlaybackBusyOwner BeginPlaybackBusy(bool loading = true, Action? claimState = null)
     {
@@ -134,31 +132,6 @@ public partial class PlayerService
 
     private sealed record PlaybackBusyRelease(PlaybackBusyOwner Owner, long Revision);
 
-    // A rejected audio request and the latest play reservation can finish in
-    // either order. Only release the old claim after the reservation settles;
-    // a real successor takes a new busy revision before replacing the file.
-    private void RepairRefusedAudioBusy(PlaybackBusyOwner? refused = null)
-    {
-        PlaybackBusyOwner owner;
-        lock (_playbackBusyLock)
-        {
-            if (refused != null)
-            {
-                if (refused.Revision != _playbackBusyRevision) return;
-                _refusedAudioBusy = refused;
-            }
-            var play = Volatile.Read(ref _playRequestGeneration);
-            if (_refusedAudioBusy == null || Volatile.Read(ref _viewerPlayReservation) != null) return;
-            // Keep the claim until release or replacement changes switching state:
-            // another reservation can race the generation check at release.
-            owner = _refusedAudioBusy with { PlayGeneration = play };
-            if (!OwnsPlaybackBusy(owner) || owner.Manager is not { CurrentSessionEnded: false, SessionRetirementPending: false } ||
-                _nativeOutputOwner is not { FileLoaded: true } output || output.FileGeneration != owner.FileGeneration ||
-                !output.FileCurrent()) return;
-        }
-        ReleasePlaybackBusy(owner, rejectedSwitch: true);
-    }
-
     private bool OwnsPlaybackBusy(PlaybackBusyOwner owner)
     {
         lock (_playbackBusyLock)
@@ -214,7 +187,7 @@ public partial class PlayerService
         }
         if (end != null && !_postRollVideoEnded && IsCurrentPlaybackSeriesEpisode() &&
             _nativeOutputOwner is { FileLoaded: true, EpisodeEndConsumed: false } output &&
-            _mpv is { } mpv && output.FileCurrent() && ReferenceEquals(output, _nativeOutputOwner) &&
+            _mpv is { } mpv && output.SessionCurrent() && ReferenceEquals(output, _nativeOutputOwner) &&
             output.FileGeneration == Volatile.Read(ref _playbackFileGeneration) && mpv.IsCurrentInput(output.Url) &&
             mpv.GetPropertyFlag("eof-reached") && IsAtMediaEnd(CurrentMediaPosition, CurrentMediaDuration))
             ProcessMpvEndSignal(end.Trigger, end);
@@ -224,7 +197,7 @@ public partial class PlayerService
         ReferenceEquals(owner.Authority, _activeAuthority) && ReferenceEquals(owner.Manager, _playbackManager) &&
         (!owner.MatchSession || ReferenceEquals(owner.Session, _playbackManager?.CurrentSession)) && ReferenceEquals(owner.Mpv, _mpv) &&
         ReferenceEquals(owner.Video, _videoWindow) && ReferenceEquals(owner.LoadingToken, _playbackCts) &&
-        owner.PlayGeneration == Volatile.Read(ref _playRequestGeneration) &&
+        (owner.FollowFile || owner.PlayGeneration == Volatile.Read(ref _playRequestGeneration)) &&
         owner.FileGeneration == Volatile.Read(ref _playbackFileGeneration);
 
     private void RunIfBusyReleaseCurrent(PlaybackBusyRelease release, Action action)

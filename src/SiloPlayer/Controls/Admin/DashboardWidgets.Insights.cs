@@ -525,6 +525,8 @@ internal sealed class ApiClientsWidget(DashboardWidgetContext c) : DashboardWidg
     {
         if (!Store.IsCurrent || C.Root() is not { } root) return;
         var error = new TextBlock { FontSize = 13, Foreground = B(Destructive), TextWrapping = TextWrapping.WrapWholeWords, Visibility = Visibility.Collapsed };
+        var pending = false;
+        var note = new AppDeviceReturnNotice(Store.AppDevicesSignBackInAsync, () => Store.IsCurrent, openDevices: null);
         var dialog = new ContentDialog
         {
             XamlRoot = root,
@@ -537,7 +539,7 @@ internal sealed class ApiClientsWidget(DashboardWidgetContext c) : DashboardWidg
                     TextWrapping = TextWrapping.WrapWholeWords,
                     Foreground = B(MutedForeground),
                 },
-                error),
+                note, error),
             PrimaryButtonText = T("web.admin.dashboard.widgets.apiClients.confirmLabel"),
             CloseButtonText = T("common.cancel"),
             DefaultButton = ContentDialogButton.Close,
@@ -545,7 +547,6 @@ internal sealed class ApiClientsWidget(DashboardWidgetContext c) : DashboardWidg
         dialog.Resources["AccentButtonBackground"] = B(DestructiveFill);
         dialog.Resources["AccentButtonBackgroundPointerOver"] = B(DestructiveFill, 0.9);
         dialog.Resources["AccentButtonForeground"] = B(Microsoft.UI.Colors.White);
-        var pending = false;
         dialog.PrimaryButtonClick += async (sender, args) =>
         {
             var deferral = args.GetDeferral();
@@ -553,8 +554,10 @@ internal sealed class ApiClientsWidget(DashboardWidgetContext c) : DashboardWidg
             if (pending) { deferral.Complete(); return; }
             pending = true;
             sender.IsPrimaryButtonEnabled = false;
+            note.SetBusy(true);
             var ok = await Store.RevokeLoginSessionAsync(client.UserId, client.SessionId);
             pending = false;
+            note.SetBusy(false);
             sender.IsPrimaryButtonEnabled = true;
             if (!Store.IsCurrent) { deferral.Complete(); sender.Hide(); return; }
             if (ok) { deferral.Complete(); sender.Hide(); return; }
