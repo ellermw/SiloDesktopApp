@@ -113,7 +113,10 @@ public partial class PlayerService
         }
         finally
         {
-            if (claim != null) ReleasePlaybackBusy(claim);
+            if (claim != null)
+                ReleasePlaybackBusy(claim with { FollowFile = true }, rejectedSwitch:
+                    (ct.IsCancellationRequested || claim.PlayGeneration != Volatile.Read(ref _playRequestGeneration)) &&
+                    ReferenceEquals(claim.Session, _playbackManager?.CurrentSession));
         }
     }
 
@@ -225,6 +228,11 @@ public partial class PlayerService
         bool ContextCurrent() => _playbackTerminalState == null && ReferenceEquals(authority, _activeAuthority) &&
             authority.ApiClient.IsCurrentIdentityContext(context);
         bool Current() => ContextCurrent() && OwnsPlaybackBusy(claim);
+        // Admission follows the reservation, but only a successor busy revision
+        // or file can take responsibility for clearing these early flags.
+        void ReleaseDispatch() => ReleasePlaybackBusy(claim with { FollowFile = true },
+            () => _qualitySwitchActive = false, rejectedSwitch: ContextCurrent() &&
+                ReferenceEquals(claim.Session, _playbackManager?.CurrentSession));
         async Task InvokeSelectionAsync()
         {
             try { if (Current()) await selection(Current); }
@@ -239,11 +247,11 @@ public partial class PlayerService
                     var (title, detail) = DescribePlaybackError(error);
                     ErrorMessage = detail;
                     ShowNotice(title, detail, "error");
-                });
+                }, rejectedSwitch: ContextCurrent() && ReferenceEquals(claim.Session, _playbackManager?.CurrentSession));
             }
-            finally { ReleasePlaybackBusy(claim, () => _qualitySwitchActive = false); }
+            finally { ReleaseDispatch(); }
         }
         if (!dispatcher.TryEnqueue(() => _ = InvokeSelectionAsync()))
-            ReleasePlaybackBusy(claim, () => _qualitySwitchActive = false);
+            ReleaseDispatch();
     }
 }

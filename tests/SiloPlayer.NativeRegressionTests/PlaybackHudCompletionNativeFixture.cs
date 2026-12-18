@@ -436,13 +436,19 @@ internal static partial class PlaybackHudCompletionNativeFixture
             Check((long)Field(service, "_playRequestGeneration")! > priorPlay && wire.Starts == starts,
                 "Canceled play did not retire just the play reservation.");
         }
-        async Task SwitchBitmapSubtitleAsync()
+        void QueueLegacyQuality()
+        {
+            Call(service, "OnScriptMessage", (object)new[] { "silo-quality-select", "720p" });
+            Check(service.IsSwitchingContent && Field(service, "_qualitySwitchActive") is true,
+                "Legacy OSC did not claim quality before dispatch.");
+        }
+        async Task SwitchBitmapSubtitleAsync(int index = 0)
         {
             var manager = (PlaybackManager)Field(service, "_playbackManager")!;
             var session = manager.CurrentSession!;
             var bitmap = new SiloPlayer.Core.Models.Playback.SubtitleTrackInfo
             {
-                MediaFileId = session.MediaFileId, Index = 0, TrackId = "fixture-bitmap",
+                MediaFileId = session.MediaFileId, Index = index, TrackId = "fixture-bitmap",
                 Source = "embedded", Codec = "dvdsub", Language = "en"
             };
             lock (manager.SubtitleInventorySyncRoot) session.SubtitleUrls.Add(bitmap);
@@ -549,6 +555,12 @@ internal static partial class PlaybackHudCompletionNativeFixture
         Check(service.State == PlayerState.Expanded && Field(service, "_closing") is false && !service.IsPostRollActive,
             "A sampled EOF closed playback after a local seek.");
 
+        // Reserve the replacement on the same UI turn, before the OSC callback.
+        QueueLegacyQuality();
+        await CancelPlayAsync();
+        await Until(() => !service.IsSwitchingContent && !service.IsLoading && Field(service, "_qualitySwitchActive") is false,
+            "Canceled play stranded the queued OSC quality claim.");
+
         var video = (MpvVideoWindow)Field(service, "_videoWindow")!;
         foreach (var mode in new[] { PlayerState.Minimized, PlayerState.PictureInPicture })
         {
@@ -572,37 +584,45 @@ internal static partial class PlaybackHudCompletionNativeFixture
             }
             await OpenEarly();
             await TurnOff();
-            await OpenEarly();
             var planField = typeof(PlayerService).GetField("_activeTransportPlan", Flags)!;
             var direct = planField.GetValue(service);
-            wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            try
+            async Task VerifyPreviewReloadAsync(bool accept)
             {
-                Task? change = null;
-                if (mini)
+                await OpenEarly();
+                var file = (long)Field(service, "_playbackFileGeneration")!;
+                wire.AcceptReplan = accept;
+                wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                try
                 {
-                    planField.SetValue(service, PlaybackTransportPlanner.Plan("remux", "/video.y4m"));
-                    service.SeekTo(5);
+                    Task? change = null;
+                    if (mini)
+                    {
+                        planField.SetValue(service, PlaybackTransportPlanner.Plan("remux", "/video.y4m"));
+                        service.SeekTo(5);
+                    }
+                    else change = (Task)Call(service, "SwitchQualityTierAsync", accept ? "480p" : "720p", null, null)!;
+                    await Until(() => wire.ReplanEntered, $"{mode}: preview replan did not start.");
+                    wire.NextUpEnabled = false;
+                    Changed();
+                    await Until(() => Lead() == -2, $"{mode}: Off did not resolve during preview replan.");
+                    await Task.Yield();
+                    wire.ReplanRelease.TrySetResult();
+                    if (change != null) await change;
+                    await Until(() => !service.IsSwitchingContent && !service.IsLoading && Lead() == -2 && Restored() &&
+                        !service.IsPostRollActive && overlay.Visibility == Visibility.Collapsed && Field(service, "_playingNextShown") is false,
+                        $"{mode}: preview replan (accepted={accept}) stranded Off.");
+                    Check(((long)Field(service, "_playbackFileGeneration")! > file) == accept, "Unexpected preview reload outcome.");
                 }
-                else change = (Task)Call(service, "SwitchQualityTierAsync", "720p", null, null)!;
-                await Until(() => wire.ReplanEntered, $"{mode}: preview replan did not start.");
-                wire.NextUpEnabled = false;
-                Changed();
-                await Until(() => Lead() == -2, $"{mode}: Off did not resolve during preview replan.");
-                await Task.Yield();
-                wire.ReplanRelease.TrySetResult();
-                if (change != null) await change;
-                await Until(() => !service.IsSwitchingContent && !service.IsLoading && Restored() &&
-                    !service.IsPostRollActive && overlay.Visibility == Visibility.Collapsed && Field(service, "_playingNextShown") is false,
-                    $"{mode}: refused preview replan stranded Off.");
+                finally
+                {
+                    wire.ReplanRelease.TrySetResult();
+                    wire.ReplanRelease = null;
+                    wire.ReplanEntered = wire.AcceptReplan = false;
+                    planField.SetValue(service, direct);
+                }
             }
-            finally
-            {
-                wire.ReplanRelease.TrySetResult();
-                wire.ReplanRelease = null;
-                wire.ReplanEntered = false;
-                planField.SetValue(service, direct);
-            }
+            await VerifyPreviewReloadAsync(accept: false);
+            await VerifyPreviewReloadAsync(accept: true);
             await OpenEarly();
             Call(service, "ReturnFromPostRollPreview");
             await Until(() => overlay.Visibility == Visibility.Collapsed && Restored(), $"{mode}: preview return failed.");
@@ -720,11 +740,11 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     await VerifyQueuedOffAsync(supersedeWithAudio: false);
 
                     // This time the remux seek starts before the outgoing stream ends.
-                    foreach (var timing in new[] { "single", "before claim", "after claim", "after claim then audio",
+                    foreach (var timing in new[] { "single", "before claim", "after claim", "ordinary claim", "OSC drain", "after claim then audio",
                         "after claim then subtitle", "subtitle then Off", "queued card", "queued card then canceled play",
                         "single then canceled play", "single then canceled play then seek", "canceled play then audio",
                         "canceled play then subtitle", "queued Off then canceled play then audio", "queued Off then audio then canceled play",
-                        "deferred subtitle Off save", "during play drain", "during bitmap", "held live Off" })
+                        "deferred subtitle Off save", "during play drain", "during bitmap", "bitmap preempt", "held live Off" })
                     {
                         var queuedCard = timing is "queued card" or "queued card then canceled play";
                         var queuedOff = timing is "queued Off then canceled play then audio" or "queued Off then audio then canceled play";
@@ -736,9 +756,17 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         await Until(() => Lead() == 0, "At end did not load before the remux seek.");
                         wire.ReplanEntered = false;
                         wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                        wire.HoldCanceledReplan = timing == "during play drain";
+                        wire.HoldCanceledReplan = timing is "during play drain" or "OSC drain";
                         service.SeekTo(10);
                         await Until(() => wire.ReplanEntered, "Playing remux seek did not start.");
+                        if (timing == "OSC drain")
+                        {
+                            var seekToken = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
+                            QueueLegacyQuality();
+                            await Until(() => seekToken.IsCancellationRequested, "OSC did not drain the seek.");
+                            await CancelPlayAsync();
+                            wire.HoldCanceledReplan = false;
+                        }
                         mpv.Seek(29.8);
                         await Until(() => mpv.GetPropertyFlag("eof-reached") && mpv.IsPaused &&
                             Field(service, "_suppressedEpisodeEnd") != null, "No native EOF during the remux seek.");
@@ -755,7 +783,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                             Check(!service.IsSwitchingContent && !service.IsLoading && wire.Starts == starts,
                                 "Abandoned play left the seek busy or replaced its input.");
                         }
-                        else if (!queuedOff && timing is not ("single" or "single then canceled play" or "deferred subtitle Off save" or "held live Off"))
+                        else if (!queuedOff && timing is not ("single" or "OSC drain" or "single then canceled play" or "deferred subtitle Off save" or "held live Off"))
                         {
                             var first = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
                             object? claimed = null;
@@ -764,6 +792,12 @@ internal static partial class PlaybackHudCompletionNativeFixture
                                 await CancelPlayAsync();
                                 Check(!first.IsCancellationRequested && Field(service, "_suppressedEpisodeEnd") != null,
                                     "Canceled play lost the first seek's unclaimed EOF.");
+                            }
+                            else if (timing == "ordinary claim")
+                            {
+                                Call(service, "SetSwitchingContent", false);
+                                claimed = Call(service, "TryClaimMpvEndSignal", "eof-reached", null);
+                                Check(claimed != null, "Could not claim ordinary EOF before the racing seek.");
                             }
                             else if (timing != "before claim")
                             {
@@ -782,7 +816,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
                             service.SeekTo(15);
                             await Until(() => first.IsCancellationRequested && wire.ReplanEntered,
                                 "The second remux seek did not cancel and replace the first.");
-                            if (queuedCard) await Task.Yield();
+                            if (timing == "ordinary claim") Call(service, "ProcessClaimedMpvEnd", claimed, 30d, 30d);
+                            else if (queuedCard) await Task.Yield();
                             else if (claimed != null) Call(service, "HandleSeriesEnd", claimed);
                             else Check(Field(service, "_suppressedEpisodeEnd") != null,
                                 $"{timing}: the second seek lost the unclaimed EOF.");
@@ -798,7 +833,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         }
                         Task? successor = null;
                         var switchAudio = timing is "after claim then audio" or "canceled play then audio";
-                        if (switchAudio || timing is "after claim then subtitle" or "canceled play then subtitle" or "subtitle then Off" or "during bitmap")
+                        if (switchAudio || timing is "after claim then subtitle" or "canceled play then subtitle" or "subtitle then Off" or "during bitmap" or "bitmap preempt")
                         {
                             var second = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
                             wire.ReplanEntered = false;
@@ -807,6 +842,15 @@ internal static partial class PlaybackHudCompletionNativeFixture
                             await Until(() => second.IsCancellationRequested && wire.ReplanEntered,
                                 $"{timing}: the switch did not cancel the second seek.");
                             if (timing == "during bitmap") await CancelPlayAsync();
+                            if (timing == "bitmap preempt")
+                            {
+                                var revision = (long)Field(service, "_playbackBusyRevision")!;
+                                var preempt = (Task)Call(service, "SwitchQualityTierAsync", "720p", null, null)!;
+                                Check(!preempt.IsCompleted && (long)Field(service, "_playbackBusyRevision")! > revision,
+                                    "Quality did not claim busy while draining the bitmap replan.");
+                                await CancelPlayAsync();
+                                successor = Task.WhenAll(successor, preempt);
+                            }
                             if (timing == "subtitle then Off")
                             {
                                 await service.SetSubtitleTrackAndPersistAsync(0, null, null);
@@ -824,7 +868,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                             $"{timing}: refused replan lost EOF.");
                         Check(!service.IsSwitchingContent && !service.IsLoading && mpv.IsPaused,
                             $"{timing}: recovery left the surviving input busy or unpaused.");
-                        if (timing == "during bitmap")
+                        if (timing is "during bitmap" or "bitmap preempt")
                             Check(Field(service, "_pendingSubtitlePreferenceIndex") == null, "Rejected bitmap choice remained pending.");
                         if (queuedCard)
                         {
@@ -1121,12 +1165,13 @@ internal static partial class PlaybackHudCompletionNativeFixture
             wire.ReplanRelease = null;
         }
 
-        foreach (var seekChange in new[] { true, false })
+        foreach (var scenario in new[] { "seek", "quality", "canceled drain", "canceled during bitmap" })
         {
             await service.PlayAsync("episode-1", fromStart: true);
             await Until(() => service.State == PlayerState.Expanded && !service.IsLoading && Lead() == -2 &&
                 Field(service, "_loadedMediaInitCts") == null && Field(service, "_transportHasFirstOutput") is true,
                 "Could not start the deferred sidecar case.");
+            starts = wire.Starts;
             using var text = new SubtitleSidecarOwnershipNativeFixture.HeldSubtitleServer(oversized: false);
             var manager = (PlaybackManager)Field(service, "_playbackManager")!;
             var session = manager.CurrentSession!;
@@ -1142,10 +1187,12 @@ internal static partial class PlaybackHudCompletionNativeFixture
             wire.SubtitleSave = save;
             wire.ReplanEntered = false;
             wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.HoldCanceledReplan = scenario == "canceled drain";
+            using var stop = new CancellationTokenSource();
             try
             {
                 Task? switching = null;
-                if (seekChange)
+                if (scenario != "quality")
                 {
                     typeof(PlayerService).GetField("_activeTransportPlan", Flags)!.SetValue(service,
                         PlaybackTransportPlanner.Plan("remux", "/video.y4m"));
@@ -1153,14 +1200,35 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 }
                 else switching = service.SelectQualityAsync("720p");
                 await Until(() => wire.ReplanEntered, "Sidecar case did not start its replan.");
-                await service.SetSubtitleTrackAndPersistAsync(1, track.Language, track);
-                Check(!text.Entered.Task.IsCompleted && Field(service, "_pendingSubtitlePreferenceIndex") is 0,
-                    "Busy replan did not defer the text choice.");
+                async Task DeferTextAsync()
+                {
+                    await service.SetSubtitleTrackAndPersistAsync(1, track.Language, track);
+                    Check(!text.Entered.Task.IsCompleted && Field(service, "_pendingSubtitlePreferenceIndex") is 0,
+                        "Busy replan did not defer the text choice.");
+                }
+                if (scenario != "canceled during bitmap") await DeferTextAsync();
                 var player = service.Mpv!;
                 player.SetProperty("loop-file", "no");
                 player.Seek(29.8);
                 await Until(() => player.GetPropertyFlag("eof-reached") && Field(service, "_suppressedEpisodeEnd") != null,
                     "Sidecar case did not hold native EOF.");
+                if (scenario == "canceled drain")
+                {
+                    var seekToken = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
+                    switching = service.PlayAsync("episode-2", cancellationToken: stop.Token);
+                    await Until(() => seekToken.IsCancellationRequested && Field(service, "_playDrainPending") is true,
+                        "Replacement did not drain the deferred sidecar's seek.");
+                    stop.Cancel();
+                    await Until(() => !service.IsSwitchingContent, "Canceled play did not abandon the drain.");
+                }
+                else if (scenario == "canceled during bitmap")
+                {
+                    wire.ReplanEntered = false;
+                    switching = SwitchBitmapSubtitleAsync(index: 1);
+                    await Until(() => wire.ReplanEntered, "Bitmap did not take over the seek.");
+                    await DeferTextAsync();
+                    await CancelPlayAsync();
+                }
                 wire.ReplanRelease.TrySetResult();
                 await text.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 await Task.Yield();
@@ -1171,12 +1239,17 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 Check(player.GetPropertyDouble("sid") > 0 && Field(service, "_closing") is false,
                     "Off closed the input before the text preference was saved.");
                 save.Release.TrySetResult();
-                if (switching != null) await switching;
-                await Until(() => service.State == PlayerState.Idle && wire.CompletedSubtitleSaves == previousSaves + 1,
-                    "Off did not close after exactly one text preference write.");
+                if (switching != null)
+                {
+                    try { await switching; }
+                    catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+                }
+                await Until(() => service.State == PlayerState.Idle && wire.CompletedSubtitleSaves == previousSaves + 1 && wire.Starts == starts,
+                    $"{scenario}: Off did not close after exactly one text preference write.");
             }
             finally
             {
+                wire.HoldCanceledReplan = false;
                 wire.ReplanRelease.TrySetResult();
                 wire.ReplanRelease = null;
                 save.Release.TrySetResult();
