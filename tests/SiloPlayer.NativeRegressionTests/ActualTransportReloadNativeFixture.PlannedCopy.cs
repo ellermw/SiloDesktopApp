@@ -181,6 +181,15 @@ internal static partial class ActualTransportReloadNativeFixture
             // the initiating seek releases the gate. Keep its manifest unopened.
             Call(service, "WireMpvEvents");
             service.SessionStarted += _ => service.SeekTo(80);
+            var late = false;
+            service.PositionChanged += position =>
+            {
+                if (!late && service.IsLoading && Math.Abs(position - 80) < .01)
+                {
+                    late = true;
+                    service.SeekTo(82);
+                }
+            };
             wire.ReleaseFirst.TrySetResult();
             service.SeekTo(60);
             try
@@ -191,8 +200,8 @@ internal static partial class ActualTransportReloadNativeFixture
                     !service.CanSeekRoomTargetLocally(80), "The successor released an unopened copy's busy state.");
             }
             finally { media.ReleaseReplacement.TrySetResult(); }
-            await Until(() => !service.IsLoading && mpv.IsPaused && Math.Abs(mpv.Position - 20) < .6,
-                "FILE_LOADED did not apply the successor's source position.");
+            await Until(() => late && !service.IsLoading && mpv.IsPaused && Math.Abs(mpv.Position - 22) < .6,
+                "FILE_LOADED overwrote a newer seek during position restoration.");
             Require(wire.Positions.SequenceEqual([60d]), "The successor unnecessarily replaced the opening copy.");
             return;
         }

@@ -1,5 +1,4 @@
 using System.Globalization;
-using Microsoft.Extensions.DependencyInjection;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Models.Playback;
@@ -30,57 +29,28 @@ public partial class PlayerService
     private Task ContinueVideoPartAsync(string contentId, int fileId)
     {
         _stillWatching.ExpectAutomaticStart(contentId);
-        return PlayWithOwnerAsync(contentId, fromStart: true, fileId: fileId, libraryId: ActiveLibraryId, shuffleId: ActiveShuffleId,
-            authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token, automaticContinuation: true);
+        return PlayAsync(contentId, fromStart: true, fileId: fileId, libraryId: ActiveLibraryId, shuffleId: ActiveShuffleId, authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token);
     }
 
     public async Task StartShuffleAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
     {
-        if (IsWatchTogetherPlayback || _closing || ct.IsCancellationRequested) return;
-        long order = 0;
-        var confirm = SoloPlaybackConfirmation;
-        var coordinator = confirm == null ? null : App.Services.GetService<WatchTogetherCoordinator>();
-        var roomAtPrompt = coordinator?.ActiveRoom is { Room: not null, ClosedReason: null } room ? room : null;
-        if (confirm != null)
-        {
-            order = Interlocked.Increment(ref _soloConfirmationOrder);
-            var closeGeneration = Volatile.Read(ref _closeGeneration);
-            var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
-            try
-            {
-                if (!await confirm(ct) || ct.IsCancellationRequested || _closing ||
-                    closeGeneration != Volatile.Read(ref _closeGeneration) ||
-                    !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt) || !TryAcceptSoloConfirmation(order)) return;
-            }
-            catch (OperationCanceledException) { return; }
-            catch
-            {
-                if (!ct.IsCancellationRequested && !_closing)
-                    ReportShuffleFailure(HudText("web.shuffle.startFailed", "Couldn't start shuffle."));
-                return;
-            }
-        }
+        if (IsWatchTogetherPlayback || _closing) return;
         if (HasRemoteAuthority) await CloseAsync();
         ct.ThrowIfCancellationRequested();
         var owner = _localAuthority;
         var generation = Volatile.Read(ref _playRequestGeneration);
         var authority = owner.ApiClient.CaptureContext();
-        // An existing legacy room needs no leave prompt. A different lobby adopted
-        // during confirmation or creation is never covered by this solo request.
-        bool ConfirmationCurrent() => order == 0 ||
-            (order == Volatile.Read(ref _latestAcceptedSoloConfirmation) &&
-             (coordinator?.ActiveRoom is not { Room: not null, ClosedReason: null } live ||
-              (ReferenceEquals(live, roomAtPrompt) && !live.Capabilities.PartyUpgrades)));
-        bool Current() => ReferenceEquals(owner, _activeAuthority) && generation == Volatile.Read(ref _playRequestGeneration) &&
-            !_closing && owner.ApiClient.IsCurrentContext(authority) && !ct.IsCancellationRequested && ConfirmationCurrent();
+        bool Current() => ReferenceEquals(owner, _activeAuthority) && generation == Volatile.Read(ref _playRequestGeneration) && !_closing && owner.ApiClient.IsCurrentContext(authority) && !ct.IsCancellationRequested;
         try
         {
-            var controller = ShuffleController;
-            var shuffle = await controller.StartAsync(scope, Current, ct);
-            if (!Current() || !ReferenceEquals(controller.Snapshot, shuffle)) return;
+            var shuffle = await ShuffleController.StartAsync(scope, ct);
+            if (!Current())
+            {
+                if (_shuffleController?.Id == shuffle.Id) _shuffleController.Leave();
+                return;
+            }
             int? libraryId = scope.Kind == "library" && int.TryParse(scope.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var library) ? library : null;
-            await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
-                authority: owner, cancellationToken: ct, soloConfirmed: true);
+            await PlayAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id, authority: owner, cancellationToken: ct);
         }
         catch (OperationCanceledException) { }
         catch (ApiException error) when (error.StatusCode == 409) { if (Current()) ReportShuffleFailure(HudText("shuffle.nothingToPlay", "Nothing here can be played.")); }

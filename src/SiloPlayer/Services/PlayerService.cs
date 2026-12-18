@@ -180,8 +180,6 @@ public partial class PlayerService : IDisposable
     private long _seekRestartGeneration;
     private readonly SemaphoreSlim _playRequestGate = new(1, 1);
     private CancellationTokenSource? _playRequestCts;
-    private long _soloConfirmationOrder;
-    private long _latestAcceptedSoloConfirmation;
     private CancellationTokenSource? _scopedViewerPlayCts;
     private object? _viewerPlayReservation;
     private string? _retiredPlayContentId;
@@ -731,8 +729,9 @@ public partial class PlayerService : IDisposable
     private sealed record NativeOutputOwner(Func<bool> SessionCurrent, long FileGeneration, string Url)
     {
         internal volatile PlaybackStartResponse? Session;
-        internal PlaybackTransportPlan? Plan { get; init; }
-        internal (double MediaPosition, double Position, bool Fast)? PendingCopySeek;
+        internal PlaybackTransportPlan? Plan;
+        internal bool InitializingCopy;
+        internal (double MediaPosition, double Position, bool Fast, bool Resume)? PendingCopySeek;
         internal volatile DirectAudioSource? DirectAudio;
         internal volatile bool FileLoaded;
     }
@@ -1073,9 +1072,9 @@ public partial class PlayerService : IDisposable
                 // to this exact load without retiring its busy claim or watchdog.
                 lock (output)
                 {
-                    if (!output.FileLoaded && Volatile.Read(ref _fileLoadTimeoutCts) != null)
+                    if (output.InitializingCopy || (!output.FileLoaded && Volatile.Read(ref _fileLoadTimeoutCts) != null))
                     {
-                        output.PendingCopySeek = (mediaPosition, position, fast);
+                        output.PendingCopySeek = (mediaPosition, position, fast, forceResume);
                         _transportStartPosition = mediaPosition;
                         if (forceResume) _restorePausedAfterLoad = false;
                         return;
@@ -2765,22 +2764,6 @@ public partial class PlayerService : IDisposable
             throw new InvalidOperationException("Playback was interrupted by another action. Wait for the player to finish closing or open the current Watch Party, then try again.");
     }
 
-    protected virtual Func<CancellationToken, Task<bool>>? SoloPlaybackConfirmation =>
-        App.MainWindowInstance != null && App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator
-            ? coordinator.ConfirmSoloPlaybackAsync : null;
-
-    // History reads can finish out of order. A refused click must not retire an open prompt.
-    private bool TryAcceptSoloConfirmation(long order)
-    {
-        long accepted;
-        do
-        {
-            accepted = Volatile.Read(ref _latestAcceptedSoloConfirmation);
-            if (order <= accepted) return false;
-        } while (Interlocked.CompareExchange(ref _latestAcceptedSoloConfirmation, order, accepted) != accepted);
-        return true;
-    }
-
     private async Task PlayWithOwnerAsync(
         string contentId,
         bool fromStart = false,
@@ -2801,19 +2784,17 @@ public partial class PlayerService : IDisposable
         bool reportAbandonment = false,
         WatchPartyPreparation? watchPartyPreparation = null,
         bool roomPlayback = false,
-        bool automaticContinuation = false,
-        bool soloConfirmed = false)
+        bool automaticContinuation = false)
     {
         var closeGeneration = Volatile.Read(ref _closeGeneration);
-        if (!roomPlayback && !automaticContinuation && !soloConfirmed &&
+        if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
             (authority == null || ReferenceEquals(authority, _localAuthority)) &&
-            SoloPlaybackConfirmation is { } confirm)
+            App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
         {
-            var order = Interlocked.Increment(ref _soloConfirmationOrder);
             var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
-            if (!await confirm(cancellationToken) ||
+            if (!await coordinator.ConfirmSoloPlaybackAsync(cancellationToken) ||
                 closeGeneration != Volatile.Read(ref _closeGeneration) || cancellationToken.IsCancellationRequested ||
-                !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt) || !TryAcceptSoloConfirmation(order)) return;
+                !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt)) return;
         }
         // Every start passes here: an announced automatic advance or continuation
         // keeps the still-watching count, and anything else is the viewer's choice.
@@ -3787,7 +3768,8 @@ public partial class PlayerService : IDisposable
                 ReferenceEquals(manager, _playbackManager) && manager.SessionId == sessionId &&
                 ReferenceEquals(loadingOwner, _playbackCts) && play == Volatile.Read(ref _playRequestGeneration) &&
                 ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity);
-            var output = new NativeOutputOwner(SessionCurrent, fileOwner, prepared.LocalUrl) { Session = manager.CurrentSession, Plan = prepared.Plan };
+            var output = new NativeOutputOwner(SessionCurrent, fileOwner, prepared.LocalUrl) { Session = manager.CurrentSession };
+            output.Plan = prepared.Plan;
             _nativeOutputOwner = output;
             try { mpv.LoadFile(prepared.LocalUrl, null, prepared.MpvLoadStartSeconds, fileGeneration: fileOwner); }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -6101,12 +6083,13 @@ public partial class PlayerService : IDisposable
         _mpvFileLoadedHandler = () =>
         {
             var output = _nativeOutputOwner;
-            (double MediaPosition, double Position, bool Fast)? copySeek = null;
+            (double MediaPosition, double Position, bool Fast, bool Resume)? copySeek = null;
             if (output != null)
             {
                 if (!OwnsNativeOutput(output) || _mpv?.IsCurrentInput(output.Url) != true) return;
                 lock (output)
                 {
+                    output.InitializingCopy = output.Plan?.HasPlannedCopyWindow == true;
                     output.FileLoaded = true;
                     copySeek = output.PendingCopySeek;
                     output.PendingCopySeek = null;
@@ -6135,6 +6118,7 @@ public partial class PlayerService : IDisposable
             }
             catch (Exception ex)
             {
+                if (output != null) lock (output) output.InitializingCopy = false;
                 ReportNativePlanFailure(PlaybackRouteFailure.MediaLoad, output);
                 EnterPlaybackTerminalState(ex, CurrentMediaPosition, "audio-selection-failed", restorePaused);
                 return;
@@ -6195,6 +6179,22 @@ public partial class PlayerService : IDisposable
             if (copySeek.HasValue) _ = ReportSeekProgressAsync(mediaPosition, restorePaused);
             InvokeSubscribersSafely(PositionChanged, mediaPosition, nameof(PositionChanged));
             InvokeSubscribersSafely(DurationChanged, mediaDuration, nameof(DurationChanged));
+
+            // A seek queued while this callback was restoring the old position wins.
+            // Keep the handoff open through position callbacks, even after the watchdog retires.
+            if (output?.InitializingCopy == true)
+            {
+                lock (output)
+                {
+                    if (!OwnsNativeOutput(output) || !player.IsCurrentInput(output.Url)) return;
+                    if (output.PendingCopySeek is { } latest)
+                    {
+                        output.PendingCopySeek = null;
+                        SeekLoadedTransport(player, latest.MediaPosition, latest.Position, latest.Fast, latest.Resume);
+                    }
+                    output.InitializingCopy = false;
+                }
+            }
 
             // Publish readiness only after pause and position settle: the UI
             // room timer must not release play ahead of this load callback.
