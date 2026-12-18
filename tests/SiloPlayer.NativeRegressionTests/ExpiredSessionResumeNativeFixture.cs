@@ -82,6 +82,7 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.CanceledPlayDuringRecoveryAsync();
             await fixture.CanceledPlayDuringRecoveryAsync(pauseDuringStart: true);
             await fixture.CanceledPlayDuringNativeLoadAsync();
+            await fixture.CancelDuringInitialSubmissionAsync();
             await fixture.MediaFirstAsync("direct-origin-404", hls: false, proxyNode: false, MediaServer.Refusal.NotFound);
             await fixture.MediaFirstAsync("direct-proxy-410-then-control-404", hls: false, proxyNode: true, MediaServer.Refusal.Gone);
             await fixture.MediaFirstAsync("hls-origin-404", hls: true, proxyNode: false, MediaServer.Refusal.NotFound);
@@ -158,6 +159,26 @@ internal static class ExpiredSessionResumeNativeFixture
             Check(ReferenceEquals(service.Manager, run.Manager), "The canceled play replaced the active manager.");
         }
 
+        private async Task CancelPlayInDrainAsync(Case run)
+        {
+            var gate = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
+            var revision = Field(service, "_playbackBusyRevision");
+            using var request = new CancellationTokenSource();
+            Check(await gate.WaitAsync(TimeSpan.FromSeconds(5)), "Could not hold the transport gate.");
+            try
+            {
+                var generation = Field(service, "_seekRestartGeneration");
+                var play = service.PlayAsync("another-episode", cancellationToken: request.Token);
+                await Until(() => !Equals(generation, Field(service, "_seekRestartGeneration")), 3, "The live play did not enter the drain.");
+                Check(!play.IsCompleted, "The play did not wait for the held transport gate.");
+                request.Cancel();
+                await play.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(ReferenceEquals(service.Manager, run.Manager) && Equals(revision, Field(service, "_playbackBusyRevision")),
+                    "The canceled drain retired the recovery's busy claim.");
+            }
+            finally { gate.Release(); }
+        }
+
         internal async Task CanceledPlayDuringRecoveryAsync(bool pauseDuringStart = false)
         {
             var run = await BeginAsync("canceled-play-during-recovery", hls: false, proxyNode: false, cut: false);
@@ -171,6 +192,7 @@ internal static class ExpiredSessionResumeNativeFixture
                 Check(service.IsLoading, "Recovery was not loading while the replacement start was held.");
                 if (pauseDuringStart) service.SetPaused(true);
                 await CancelPlayAsync(run);
+                await CancelPlayInDrainAsync(run);
             }
             finally { hold.TrySetResult(); }
 
@@ -212,6 +234,7 @@ internal static class ExpiredSessionResumeNativeFixture
                 await Until(() => cover.Visibility == Visibility.Visible && Field(service, "_fileLoadTimeoutCts") != null,
                     5, "The submitted replacement did not show its cover before FILE_LOADED.");
                 await CancelPlayAsync(run);
+                await CancelPlayInDrainAsync(run);
                 release.TrySetResult();
                 await afterLoad.Task.Unwrap().WaitAsync(TimeSpan.FromSeconds(10));
             }
@@ -222,6 +245,40 @@ internal static class ExpiredSessionResumeNativeFixture
             await Until(() => !service.IsLoading && !service.IsSwitchingContent && Field(service, "_fileLoadTimeoutCts") == null &&
                 cover.Visibility == Visibility.Collapsed, 5, "The recovered load retained its busy state or cover.");
             AssertOneReplacement(run, expected: Math.Max(0, position - 2), tolerance: 0.6);
+            await EndAsync(run);
+        }
+
+        internal async Task CancelDuringInitialSubmissionAsync()
+        {
+            var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
+            var detail = await freshness.ReadAsync("fixture-episode", _ => Task.FromResult(WatchDetail()), CancellationToken.None);
+            var starts = wire.Starts;
+            var id = "fixture-session-" + (starts + 1);
+            wire.NextPlan = new(Direct, origin);
+            using var request = new CancellationTokenSource();
+            // BeginOwnedMpvLoad retires the previous initializer synchronously after
+            // claiming the native load, before creating its watchdog and freezing mpv.
+            using var previousInit = new CancellationTokenSource();
+            using var registration = previousInit.Token.Register(request.Cancel);
+            Check(Field(service, "_loadedMediaInitCts") == null, "Previous initialization was still active.");
+            Set(service, "_loadedMediaInitCts", previousInit);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            origin.HoldResponse(id, release.Task);
+            try
+            {
+                await service.PlayAsync(detail.ContentId, fromStart: true, prefetchedWatchDetail: detail, cancellationToken: request.Token);
+                Check(request.IsCancellationRequested && service.Manager?.SessionId == id &&
+                    Field(service, "_fileLoadTimeoutCts") is CancellationTokenSource { IsCancellationRequested: false },
+                    "Cancellation during submission retired the accepted load or its watchdog.");
+            }
+            finally { release.TrySetResult(); }
+
+            var run = new Case("initial-submission-cancellation", service.Manager!, id, origin, (MpvPlayer)Field(service, "_mpv")!, wire.Starts);
+            await PlayingAsync(run);
+            var cover = (FrameworkElement)root.FindName("LoadingOverlay");
+            await Until(() => !service.IsLoading && !service.IsSwitchingContent && Field(service, "_fileLoadTimeoutCts") == null &&
+                cover.Visibility == Visibility.Collapsed, 5, "The accepted initial load retained its busy state or cover.");
+            Check(wire.Starts == starts + 1 && service.Manager?.SessionId == id, "The initial load required a replacement.");
             await EndAsync(run);
         }
 

@@ -82,6 +82,7 @@ public partial class PlayerService : IDisposable
     private MpvVideoWindow? _videoWindow;
     private PlaybackManager? _playbackManager;
     private volatile bool _switchingContent;
+    private volatile bool _playDrainPending;
     /// <summary>
     /// Pre-play subtitle selection captured from PlayAsync and applied to mpv
     /// before LoadFile. null = auto, -1 = off, 0+ = 0-based track index.
@@ -2088,7 +2089,7 @@ public partial class PlayerService : IDisposable
 
     public bool IsPostRollActive => _postRollActive;
     public bool IsPostRollVideoEnded => _postRollVideoEnded;
-    public bool IsSwitchingContent => _switchingContent;
+    public bool IsSwitchingContent => _playDrainPending || _switchingContent;
 
     // ── Next-episode metadata (set by ItemDetailPage before playback) ────
 
@@ -2930,24 +2931,23 @@ public partial class PlayerService : IDisposable
             }
         }
         EnsureCurrentOwner();
-        // Suppress outgoing EOF throughout the drain, but leave navigation,
-        // subtitles and the session intact until the owner is revalidated.
-        var wasSwitchingContent = _switchingContent;
+        // Suppress outgoing EOF without taking the current load's busy revision
+        // or pause intent. FILE_LOADED may still complete during this drain.
         var wasSubtitleMenuPending = _subtitleMenuPending;
         _subtitleMenuPending = true;
-        SetSwitchingContent(true);
+        _playDrainPending = true;
         try
         {
             await CancelAndDrainTransportRestartsAsync(requestToken);
-            SetSwitchingContent(true);
             EnsureCurrentOwner();
+            SetSwitchingContent(true);
         }
         catch
         {
-            SetSwitchingContent(wasSwitchingContent);
             _subtitleMenuPending = wasSubtitleMenuPending;
             throw;
         }
+        finally { _playDrainPending = false; }
         _retiredPlayContentId = null;
         StopSubtitleSync();
         ClearLiveSubtitleTranslation(restorePreviousSubtitle: false);
@@ -3069,7 +3069,7 @@ public partial class PlayerService : IDisposable
         RetireSeekPreviews();
         _playbackCts?.Cancel();
         _playbackCts?.Dispose();
-        var playbackCts = CancellationTokenSource.CreateLinkedTokenSource(requestToken);
+        var playbackCts = new CancellationTokenSource();
         _playbackCts = playbackCts;
         // Retire detached preview surfaces without exposing the desktop during fullscreen replacement.
         if (State is PlayerState.Idle or PlayerState.Minimized or PlayerState.PictureInPicture)
@@ -3083,6 +3083,7 @@ public partial class PlayerService : IDisposable
 
         try
         {
+            using var cancelPreparation = requestToken.Register(playbackCts.Cancel);
             var passthrough = _settingsService.Load().AudioBitstreamPassthrough
                 ? new AudioPassthroughCapabilities
                 {
@@ -3325,6 +3326,9 @@ public partial class PlayerService : IDisposable
             // -1 = "no" (off), 0+ = 1-based mpv sid. null = don't touch, let mpv default.
             ApplyPendingSubtitleSelection();
 
+            // Disconnect before checking: cancellation that already won takes the
+            // cleanup path; later caller cancellation cannot retire mpv or its watchdog.
+            cancelPreparation.Unregister();
             EnsureCurrentOwner();
             if (_closing || !ReferenceEquals(_playbackManager?.CurrentSession, session))
             { ReportAbandonedPlayback(expectedOwner); return; }
@@ -4143,9 +4147,10 @@ public partial class PlayerService : IDisposable
         var recoveryLifetime = _playbackCts;
         // A queued play request can be canceled without replacing established playback.
         bool SamePlayback() => ReferenceEquals(recoveryManager, _playbackManager) && ReferenceEquals(recoveryLifetime, _playbackCts);
-        // Close clears the manager's ended session before a pending recovery can resume.
+        // A manager missing from the outset is a terminal setup failure. Close or
+        // replacement of a captured manager instead retires this recovery.
         bool OwnsPlayback() => !_closing && State != PlayerState.Idle && SamePlayback() &&
-            recoveryManager is { CurrentSessionEnded: false } && recoveryLifetime?.IsCancellationRequested != true;
+            recoveryManager?.CurrentSessionEnded != true && recoveryLifetime?.IsCancellationRequested != true;
         try
         {
             if (restartSession != null && (_closing || waitToken.IsCancellationRequested || State == PlayerState.Idle ||
@@ -5668,7 +5673,7 @@ public partial class PlayerService : IDisposable
     private void HandleMpvEndSignal(string trigger)
     {
         LogToFile("state_trace.txt", $"{trigger} fired: _switchingContent={_switchingContent} _qualitySwitchActive={_qualitySwitchActive} _prematureEofRecoveryActive={_prematureEofRecoveryActive} _closing={_closing} nextEpisode={NextEpisodeContentId ?? "none"} State={State} thread={Environment.CurrentManagedThreadId}");
-        if (_switchingContent || _qualitySwitchActive || Volatile.Read(ref _pendingPlanInvalidations) != 0 ||
+        if (IsSwitchingContent || _qualitySwitchActive || Volatile.Read(ref _pendingPlanInvalidations) != 0 ||
             _prematureEofRecoveryActive || _playbackTerminalState != null)
         {
             LogToFile("state_trace.txt", $"  -> Suppressed {trigger} (switching content or terminal failure)");
@@ -5870,7 +5875,7 @@ public partial class PlayerService : IDisposable
 
         _mpvPositionHandler = (pos) =>
         {
-            if (_switchingContent)
+            if (IsSwitchingContent)
                 return;
 
             var mediaPosition = PlaybackTimeline.ToMediaTime(pos, _timelineOffsetSeconds) +
@@ -5886,7 +5891,7 @@ public partial class PlayerService : IDisposable
             if (!_playingNextShown &&
                 !IsWatchTogetherPlayback &&
                 !_closing &&
-                !_switchingContent &&
+                !IsSwitchingContent &&
                 Volatile.Read(ref _pendingPlanInvalidations) == 0 &&
                 !IsAudiobook &&
                 (!string.IsNullOrWhiteSpace(WatchDetail?.SeriesId) || IsShufflePlayback) &&
