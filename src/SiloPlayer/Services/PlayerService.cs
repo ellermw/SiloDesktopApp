@@ -154,6 +154,7 @@ public partial class PlayerService : IDisposable
     private double _audiobookPartOffsetSeconds;
     private double _audiobookTotalDurationSeconds;
     private long _audiobookSeekRevision;
+    private long _audiobookSleepRevision;
     private long _lastAudiobookProgressReportTicks;
     private DateTimeOffset? _audiobookPausedAt;
     private Timer? _audiobookSleepTimer;
@@ -842,7 +843,9 @@ public partial class PlayerService : IDisposable
     /// <summary>Pause / resume the local mpv player.</summary>
     public void SetPaused(bool paused)
     {
-        if (!paused && _playbackManager?.CurrentSessionEnded == true) return;
+        var manager = _playbackManager;
+        var sessionId = manager?.SessionId;
+        if (!paused && manager?.CurrentSessionEnded == true) return;
         // During a continuing reload the OSC shows this choice, not the load freeze.
         _mpv?.SendScriptMessage("osc-set-transport-reload-pause", paused ? "true" : "false");
         // A subtitle replan's temporary native pause is not viewer intent.
@@ -894,7 +897,17 @@ public partial class PlayerService : IDisposable
         }
         else ClearTransportPauseIntent();
         if (paused) _mpv.Pause();
-        else _mpv.Play();
+        else
+        {
+            // Serialize the native write with an administrator stop, even if
+            // the command arrived while we were processing the pause intent.
+            lock (_playbackBusyLock)
+            {
+                if (!ReferenceEquals(manager, _playbackManager) || manager?.SessionId != sessionId ||
+                    manager?.CurrentSessionEnded == true) return;
+                _mpv?.Play();
+            }
+        }
         SynchronizeConnectionMediaActivity(paused);
     }
 
@@ -2372,7 +2385,7 @@ public partial class PlayerService : IDisposable
 
     public void ToggleAudiobookPlayback()
     {
-        if (_mpv == null) return;
+        if (_mpv == null || _playbackManager?.CurrentSessionEnded == true) return;
         if (!_mpv.IsPaused)
         {
             _mpv.Pause();
@@ -2395,7 +2408,7 @@ public partial class PlayerService : IDisposable
                 SeekTo(Math.Max(0, Position - rewind));
         }
         _audiobookPausedAt = null;
-        _mpv.Play();
+        SetPaused(false);
     }
 
     public DateTimeOffset? AudiobookSleepDeadline { get; private set; }
@@ -2440,9 +2453,17 @@ public partial class PlayerService : IDisposable
                 var elapsed = AudiobookSleepDeadline.HasValue && DateTimeOffset.UtcNow >= AudiobookSleepDeadline.Value;
                 var reached = AudiobookSleepAtPosition.HasValue && CurrentMediaPosition >= AudiobookSleepAtPosition.Value;
                 if (!elapsed && !reached) return;
-                // Like a seek, an actual sleep stop retires a pending part boundary.
-                Interlocked.Increment(ref _audiobookSeekRevision);
-                try { _mpv?.Pause(); }
+                try
+                {
+                    lock (_playbackBusyLock)
+                    {
+                        // Retire a deferred boundary and hold an already admitted
+                        // part paused, even if its native load has not begun yet.
+                        Interlocked.Increment(ref _audiobookSeekRevision);
+                        ++_audiobookSleepRevision;
+                        _mpv?.Pause();
+                    }
+                }
                 finally { ClearAudiobookSleepTimer(); }
             }
             catch (Exception ex) { LogToFile("state_trace.txt", $"Audiobook sleep timer failed: {ex.GetType().Name}"); }
@@ -2702,6 +2723,7 @@ public partial class PlayerService : IDisposable
     {
         private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task Completion => _completion.Task;
+        public long? AudiobookSleepRevision { get; set; }
         public void Dispose() => _completion.TrySetResult();
     }
 
@@ -5982,21 +6004,29 @@ public partial class PlayerService : IDisposable
             while (true)
             {
                 if (preceding is PlayIntent intent) await intent.Completion.ConfigureAwait(false);
-                if (!OwnsPlaybackBusy(claim) || claim.Manager?.CurrentSessionEnded == true || ownerToken.IsCancellationRequested ||
-                    !claim.Authority.ApiClient.IsCurrentIdentityContext(identity) || seek != Volatile.Read(ref _audiobookSeekRevision) ||
-                    ContentId != contentId) return;
+                Task? replacement;
+                lock (_playbackBusyLock)
                 lock (_playIntentGate)
                 {
-                    // A newer prompt can also decline. Follow it rather than losing
-                    // the boundary, and claim our turn only against the last answer.
+                    if (!OwnsPlaybackBusy(claim) || claim.Manager?.CurrentSessionEnded == true || ownerToken.IsCancellationRequested ||
+                        !claim.Authority.ApiClient.IsCurrentIdentityContext(identity) || seek != Volatile.Read(ref _audiobookSeekRevision) ||
+                        ContentId != contentId) return;
                     if (!ReferenceEquals(preceding, _latestPlayIntent))
                     {
                         preceding = _latestPlayIntent;
                         continue;
                     }
-                    continuation = BeginPlayIntent();
-                    break;
+                    // A later declined prompt does not release an earlier accepted
+                    // start. Wait for its commit or cancellation before claiming EOF.
+                    replacement = PendingReplacement();
+                    if (replacement == null)
+                    {
+                        continuation = BeginPlayIntent();
+                        continuation.AudiobookSleepRevision = _audiobookSleepRevision;
+                        break;
+                    }
                 }
+                await replacement.ConfigureAwait(false);
             }
             using (continuation)
             {
@@ -6011,7 +6041,7 @@ public partial class PlayerService : IDisposable
             var preceding = Volatile.Read(ref _latestPlayIntent);
             // Do not keep the player busy during a confirmation. The revision
             // still identifies this boundary until a newer claim replaces it.
-            if (preceding is PlayIntent { Completion.IsCompleted: false }) _ = AdvanceAsync(preceding);
+            if (preceding is PlayIntent { Completion.IsCompleted: false } || PendingReplacement() != null) _ = AdvanceAsync(preceding);
             else await AdvanceAsync(preceding).ConfigureAwait(false);
         }
         finally
@@ -6218,6 +6248,13 @@ public partial class PlayerService : IDisposable
             {
                 if (_playbackManager?.CurrentSessionEnded == true || output != null && !OwnsNativeOutput(output)) return;
                 restorePaused = _idleRemuxResume.Complete() ?? restorePaused;
+                // PlayCore captured this load's reservation, not a later viewer
+                // request. Only the automatic part's first load inherits expiry.
+                if (_roomPreparationOwner.Reservation is PlayIntent { AudiobookSleepRevision: long sleep } part)
+                {
+                    part.AudiobookSleepRevision = null;
+                    if (sleep != _audiobookSleepRevision) restorePaused = true;
+                }
                 if (restorePaused)
                     _mpv?.Pause();
                 else
@@ -6454,7 +6491,8 @@ public partial class PlayerService : IDisposable
             await CancelAndDrainTransportRestartsAsync(ct);
             if (!CurrentSwitch() || (acceptSelection != null && !acceptSelection()) ||
                 IsWatchTogetherPlayback || (acceptSelection != null && !Versions.Contains(version))) return;
-            var wasPaused = CaptureUserPausedState();
+            var inheritedGrant = acceptSelection != null ? PendingSubtitleGrant(null) : null;
+            var wasPaused = inheritedGrant?.PauseIntent ?? CaptureUserPausedState();
             var currentPos = CurrentMediaPosition;
             var previousSession = manager.CurrentSession;
             var replacementAccepted = false;
@@ -6465,7 +6503,7 @@ public partial class PlayerService : IDisposable
             {
                 _qualitySwitchActive = false;
                 _subtitleVersionSwitchActive = true;
-            });
+            }, inheritedGrant: inheritedGrant);
             CancelPendingLoadedMediaInitialization();
             // Don't call _mpv.Stop() — let current stream keep playing while we set up the new one
 
@@ -6620,14 +6658,16 @@ public partial class PlayerService : IDisposable
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(selectionMpv, _mpv) && selectionContent == ContentId &&
             selectionPlayGeneration == Volatile.Read(ref _playRequestGeneration) &&
             selectionFileGeneration == Volatile.Read(ref _playbackFileGeneration) && CurrentSelection();
-        if (!await DrainBeforePlaybackSwitchAsync(ct, preemptSubtitleReplan: true) ||
+        using var preemption = new SubtitlePreemption();
+        if (!await DrainBeforePlaybackSwitchAsync(ct, preemption) ||
             !CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
-        var wasPaused = CaptureUserPausedState();
+        var inheritedGrant = PendingSubtitleGrant(preemption);
+        var wasPaused = inheritedGrant?.PauseIntent ?? CaptureUserPausedState();
         var currentPos = CurrentMediaPosition;
         if (manager.CurrentSession is { } survivingSession)
         {
             CloseNativeActionMenuForPlaybackSwitch();
-            var busyOwner = BeginPlaybackBusy();
+            var busyOwner = BeginPlaybackBusy(inheritedGrant: inheritedGrant);
             var reconcileSubtitles = false;
             var ownsAudioTransport = true;
             Interlocked.Increment(ref _audioSwitchOperations);
@@ -7209,6 +7249,8 @@ public partial class PlayerService : IDisposable
         finally
         {
             long? interruptedRevision = null;
+            SubtitlePreemption? queuedSwitch = null;
+            var handOff = false;
             try
             {
                 lock (_playbackBusyLock)
@@ -7216,21 +7258,24 @@ public partial class PlayerService : IDisposable
                     var retireTentativeChoice = false;
                     var priorLoadPending = PriorOwnerSubmittedLoad() && Volatile.Read(ref _fileLoadTimeoutCts) != null;
                     var sameRequest = playGeneration == Volatile.Read(ref _playRequestGeneration);
-                    var ownsPause = OwnsReplanRevision() || _subtitlePreemptionRevision == _playbackBusyRevision;
+                    var ownsReplan = OwnsReplanRevision();
+                    var preempted = !ownsReplan && _subtitlePreemption?.Revision == _playbackBusyRevision;
+                    var ownsPause = ownsReplan || preempted;
                     if (!loadStarted && !recoveryScheduled)
                     {
                         // A play waiting on this gate can retire the choice without replacing
                         // the file. Once we published a grant, the old input is unsafe to thaw.
-                        if (!sameRequest && (subtitlePlanAdopted || transportPreparationAttempted) &&
+                        if ((!sameRequest || preempted) && (subtitlePlanAdopted || transportPreparationAttempted) &&
                             ownsPause && CurrentPlayback(matchPlayRequest: false) &&
                             ReferenceEquals(manager.CurrentSession, replanSession))
                         {
-                            if (PendingReplacement() == null)
-                                RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);
-                            else
+                            wasPaused = PauseIntent();
+                            interruptedRevision = _playbackBusyRevision;
+                            if (preempted)
                             {
-                                wasPaused = PauseIntent();
-                                interruptedRevision = _playbackBusyRevision;
+                                queuedSwitch = _subtitlePreemption!;
+                                queuedSwitch.PauseIntent = wasPaused;
+                                handOff = sameRequest;
                             }
                         }
                         else
@@ -7271,15 +7316,22 @@ public partial class PlayerService : IDisposable
             finally { _transportRestartGate.Release(); }
             if (interruptedRevision is long interrupted)
             {
-                // The replacement needs this gate to commit. Only repair a
-                // grant left behind after the last accepted play retires.
+                // A queued switch owns the freeze even if no replacement has
+                // arrived yet. Let the subtitle caller finish in that case.
+                var repair = RepairUnsubmittedGrantAsync(interrupted);
+                if (!handOff) await repair.ConfigureAwait(false);
+            }
+            async Task RepairUnsubmittedGrantAsync(long interruptedAt)
+            {
+                if (queuedSwitch != null) await queuedSwitch.Finished.Task.ConfigureAwait(false);
                 while (true)
                 {
                     Task? replacement;
                     lock (_playbackBusyLock)
                     {
-                        if ((interrupted != _playbackBusyRevision && _releasedSubtitlePreemption != (interrupted, _playbackBusyRevision)) ||
-                            !CurrentPlayback(matchPlayRequest: false) ||
+                        if (((queuedSwitch?.Revision ?? interruptedAt) != _playbackBusyRevision &&
+                                queuedSwitch?.ReleasedRevision != _playbackBusyRevision) ||
+                            ct.IsCancellationRequested || authorityToken.IsCancellationRequested || !CurrentPlayback(matchPlayRequest: false) ||
                             !ReferenceEquals(manager.CurrentSession, replanSession)) break;
                         replacement = PendingReplacement();
                         if (replacement == null)
@@ -9054,12 +9106,14 @@ public partial class PlayerService : IDisposable
             ReferenceEquals(manager, _playbackManager) && ReferenceEquals(selectionMpv, _mpv) && selectionContent == ContentId &&
             selectionPlayGeneration == Volatile.Read(ref _playRequestGeneration) &&
             selectionFileGeneration == Volatile.Read(ref _playbackFileGeneration);
-        if (!await DrainBeforePlaybackSwitchAsync(ct, preemptSubtitleReplan: !alreadyClaimed && bufferingReplan == null) ||
+        using var preemption = !alreadyClaimed && bufferingReplan == null ? new SubtitlePreemption() : null;
+        if (!await DrainBeforePlaybackSwitchAsync(ct, preemption) ||
             !CurrentSwitch() || (acceptSelection != null && !acceptSelection())) return;
         if (bufferingExpectedSession != null && !ReferenceEquals(bufferingExpectedSession, manager.CurrentSession)) return;
         _offeredRoomQuality = _offeredFromQuality = null;
         _mpv?.SendScriptMessage("osc-room-quality-offer", "");
-        var wasPaused = CaptureUserPausedState();
+        var inheritedGrant = bufferingReplan == null ? PendingSubtitleGrant(preemption) : null;
+        var wasPaused = inheritedGrant?.PauseIntent ?? CaptureUserPausedState();
         var currentPos = CurrentMediaPosition;
         if (bufferingReplan == null)
         {
@@ -9072,7 +9126,7 @@ public partial class PlayerService : IDisposable
         if (survivingSession is null) return;
         var reconcileSubtitles = false;
         CloseNativeActionMenuForPlaybackSwitch();
-        var busyOwner = BeginPlaybackBusy(claimState: () => _qualitySwitchActive = true);
+        var busyOwner = BeginPlaybackBusy(claimState: () => _qualitySwitchActive = true, inheritedGrant: inheritedGrant);
         if (!_sessionHasFramed && loadingOwner != null)
             App.MainWindowInstance?.ShowLoadingOverlay(loadingOwner);
         try
@@ -10182,7 +10236,8 @@ public partial class PlayerService : IDisposable
             _liveSubtitleResumeCts = null;
             var current = _liveSubtitleActivation?.Invoke() != false;
             if (current) SendTranslationBufferingState(false, null);
-            if (_resumeAfterLiveSubtitleBuffer && current && _playbackManager?.CurrentSessionEnded != true && (!IsWatchTogetherPlayback || !_roomPlaybackPaused))
+            if (_playbackManager?.CurrentSessionEnded == true) _resumeAfterLiveSubtitleBuffer = false;
+            if (_resumeAfterLiveSubtitleBuffer && current && (!IsWatchTogetherPlayback || !_roomPlaybackPaused))
             {
                 // A same-file reload may have captured the temporary buffer
                 // pause. Its eventual FILE_LOADED must not reinstate it.

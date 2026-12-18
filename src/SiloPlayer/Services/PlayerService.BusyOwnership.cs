@@ -8,8 +8,29 @@ public partial class PlayerService
 {
     private readonly object _playbackBusyLock = new();
     private long _playbackBusyRevision;
-    private long? _subtitlePreemptionRevision;
-    private (long Claim, long Release) _releasedSubtitlePreemption;
+    // A queued switch can inherit an adopted subtitle grant before it has
+    // entered the restart gate. Its lifetime extends through the switch core.
+    private sealed class SubtitlePreemption : IDisposable
+    {
+        public long Revision;
+        public long? ReleasedRevision;
+        public bool? PauseIntent;
+        public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void Dispose() => Finished.TrySetResult();
+    }
+    private SubtitlePreemption? _subtitlePreemption;
+
+    // Legacy selections already own a dispatch revision. Other switches must
+    // present the exact preemption they took before entering the drain.
+    private SubtitlePreemption? PendingSubtitleGrant(SubtitlePreemption? owner)
+    {
+        lock (_playbackBusyLock)
+            return _subtitlePreemption is { PauseIntent: not null } pending && !pending.Finished.Task.IsCompleted &&
+                (owner == null ? pending.Revision == _playbackBusyRevision :
+                    ReferenceEquals(pending, owner) && pending.ReleasedRevision == _playbackBusyRevision)
+                ? pending : null;
+    }
+
     private long _mpvLoadBusyRevision;
     private long _mpvLoadParentBusyRevision;
     private volatile bool _isLoading;
@@ -71,12 +92,13 @@ public partial class PlayerService
         MpvVideoWindow? Video, CancellationTokenSource? LoadingToken, long PlayGeneration, long FileGeneration,
         bool MatchSession = true, bool MatchPlayRequest = true);
 
-    private PlaybackBusyOwner BeginPlaybackBusy(bool loading = true, Action? claimState = null)
+    private PlaybackBusyOwner BeginPlaybackBusy(bool loading = true, Action? claimState = null, SubtitlePreemption? inheritedGrant = null)
     {
         lock (_playbackBusyLock)
         {
             SetSwitchingContent(true);
             if (loading) IsLoading = true;
+            if (inheritedGrant != null) inheritedGrant.Revision = _playbackBusyRevision;
             claimState?.Invoke();
             return new(_playbackBusyRevision, _activeAuthority, _playbackManager, _playbackManager?.CurrentSession,
                 _mpv, _videoWindow, _playbackCts, Volatile.Read(ref _playRequestGeneration),
@@ -95,7 +117,7 @@ public partial class PlayerService
         }
     }
 
-    private async Task<bool> DrainBeforePlaybackSwitchAsync(CancellationToken ct, bool preemptSubtitleReplan)
+    private async Task<bool> DrainBeforePlaybackSwitchAsync(CancellationToken ct, SubtitlePreemption? preemption)
     {
         PlaybackBusyOwner? claim = null;
         lock (_playbackBusyLock)
@@ -103,10 +125,11 @@ public partial class PlayerService
             // A viewer's switch must retire the subtitle claim before waiting
             // for the restart gate. Legacy OSC selections already claim busy
             // before dispatch, and automatic quality waits for the viewer.
-            if (preemptSubtitleReplan && _subtitleReplanPauseIntent.HasValue)
+            if (preemption != null && _subtitleReplanPauseIntent.HasValue)
             {
                 claim = BeginPlaybackBusy(loading: false) with { MatchSession = false };
-                _subtitlePreemptionRevision = claim.Revision;
+                preemption.Revision = claim.Revision;
+                _subtitlePreemption = preemption;
             }
         }
         try
@@ -166,8 +189,8 @@ public partial class PlayerService
             ++_playbackBusyRevision;
             // Only this exact claim-to-release transition can carry an unloaded
             // subtitle grant across a switch that never took the native file.
-            if (owner.Revision == _subtitlePreemptionRevision)
-                _releasedSubtitlePreemption = (owner.Revision, _playbackBusyRevision);
+            if (_subtitlePreemption is { } preemption && owner.Revision == preemption.Revision)
+                preemption.ReleasedRevision = _playbackBusyRevision;
             SetSwitchingContent(false);
             IsLoading = false;
             var releasedRevision = _playbackBusyRevision;
@@ -203,10 +226,15 @@ public partial class PlayerService
         // An in-flight switch can adopt a session before this selection finishes
         // draining. This early claim owns dispatch, not that session snapshot;
         // the switch core takes a session-bound claim once the drain completes.
+        var preemption = new SubtitlePreemption();
         var claim = BeginPlaybackBusy(loading: false, claimState: () =>
         {
             _qualitySwitchActive = quality;
-            if (_subtitleReplanPauseIntent.HasValue) _subtitlePreemptionRevision = _playbackBusyRevision;
+            if (_subtitleReplanPauseIntent.HasValue)
+            {
+                preemption.Revision = _playbackBusyRevision;
+                _subtitlePreemption = preemption;
+            }
         }) with { MatchSession = false };
         void ReleaseDispatch()
         {
@@ -214,9 +242,10 @@ public partial class PlayerService
             {
                 _qualitySwitchActive = false;
                 // Dispatch can retire before it even queues at the restart gate.
-                if (_subtitlePreemptionRevision == claim.Revision && _subtitleReplanPauseIntent.HasValue)
-                    _subtitlePreemptionRevision = _playbackBusyRevision;
+                if (preemption.Revision == claim.Revision && _subtitleReplanPauseIntent.HasValue)
+                    preemption.Revision = _playbackBusyRevision;
             });
+            preemption.Dispose();
         }
         bool ContextCurrent() => _playbackTerminalState == null && ReferenceEquals(authority, _activeAuthority) &&
             authority.ApiClient.IsCurrentIdentityContext(context);
