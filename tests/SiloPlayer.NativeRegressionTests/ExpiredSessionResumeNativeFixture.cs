@@ -106,9 +106,11 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.ReplacementRefinementEndAsync(closeFirst: false);
             await fixture.PreparationEndAsync(progress: true);
             await fixture.PreparationEndAsync(progress: false);
+            await fixture.PreparationEndAsync(progress: false, room: true);
             await fixture.ReplacementRefinementEndAsync(closeFirst: true);
             await fixture.AudiobookPreparationEndAsync();
             await fixture.AudiobookRecoveryEndAsync();
+            await fixture.DelayedAudiobookContinuationAsync();
             await fixture.PreparedRetirementAsync();
             await fixture.SoloAdmissionAsync();
             Program.Log("PASS: an expired session (404) is replaced once at the current position with the same file, audio and pause intent, " +
@@ -594,10 +596,57 @@ internal static class ExpiredSessionResumeNativeFixture
                 "The final recovery save did not add the audiobook part offset exactly once.");
         }
 
-        internal async Task PreparationEndAsync(bool progress)
+        internal async Task DelayedAudiobookContinuationAsync()
+        {
+            var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
+            var book = await freshness.ReadAsync("fixture-book", _ => Task.FromResult(new WatchDetailResponse
+            {
+                ContentId = "fixture-book", Type = "audiobook",
+                Versions = [new() { FileId = 41, Duration = 300, CodecAudio = "aac" },
+                    new() { FileId = 42, Duration = 1200, CodecAudio = "aac" }],
+            }), CancellationToken.None);
+            wire.NextPlan = new(Direct, origin, FileId: 41);
+            await service.PlayAsync(book.ContentId, fromStart: true, prefetchedWatchDetail: book);
+            await Until(() => !service.IsLoading && service.ActiveMediaFileId == 41 && (bool)Field(service, "_transportHasFirstOutput")!,
+                10, "The first audiobook part did not load.");
+            var starts = wire.Starts;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeSync = ct => { held.TrySetResult(); return release.Task.WaitAsync(ct); };
+            var continuation = (Task)Call(service, "ContinueAudiobookPartAsync", book.ContentId, 42, 300d)!;
+            // Reserve a same-authority viewer start without changing the active manager yet.
+            var gate = (SemaphoreSlim)Field(service, "_authoritySwitchGate")!;
+            await gate.WaitAsync();
+            Task viewer;
+            try
+            {
+                await held.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var previous = Field(service, "_viewerPlayReservation");
+                viewer = service.PlayAsync("fixture-episode", fromStart: true, expectedIdentityContext: api.CaptureIdentityContext());
+                await Until(() => !ReferenceEquals(previous, Field(service, "_viewerPlayReservation")), 5, "Viewer did not reserve playback.");
+                var reservation = Field(service, "_viewerPlayReservation");
+                release.SetResult();
+                await continuation.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(!viewer.IsCompleted && ReferenceEquals(reservation, Field(service, "_viewerPlayReservation")) &&
+                    wire.Starts == starts && !service.IsSwitchingContent, "The delayed part displaced the viewer's reservation or retained busy.");
+            }
+            finally { wire.BeforeSync = null; release.TrySetResult(); gate.Release(); }
+            await viewer.WaitAsync(TimeSpan.FromSeconds(10));
+            await Until(() => !service.IsLoading && service.ContentId == "fixture-episode", 10, "The viewer's title did not load.");
+            Check(wire.Starts == starts + 1 && !service.IsAudiobook, "An extra audiobook part started.");
+            await service.CloseAsync();
+        }
+
+        internal async Task PreparationEndAsync(bool progress, bool room = false)
         {
             var toast = (FrameworkElement)root.FindName("ToastHost");
-            var message = progress ? "Playback ended" : "Playback stopped because it was paused for too long.";
+            var message = progress || room ? "Playback ended" : "Playback stopped because it was paused for too long.";
+            if (room)
+            {
+                await Until(() => !Descendants(toast).OfType<TextBlock>().Any(text => text.Text == message), 8, "Previous end notice did not expire.");
+                Check(service.State == PlayerState.Idle, "Room preparation must begin from Idle.");
+                service.SetWatchTogetherPlayback(true);
+            }
             var starts = wire.Starts;
             var stops = wire.Stops;
             var load = Field(service, "_mpvLoadBusyRevision");
@@ -609,9 +658,11 @@ internal static class ExpiredSessionResumeNativeFixture
                 var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
                 var detail = await freshness.ReadAsync("fixture-episode", _ => Task.FromResult(WatchDetail()), CancellationToken.None);
                 // Off requires a track_change before the burned-in start can load.
-                var play = service.PlayAsync(detail.ContentId, fromStart: true, subtitleSelection: -1, prefetchedWatchDetail: detail);
+                var play = service.PlayAsync(detail.ContentId, fromStart: true, subtitleSelection: -1, prefetchedWatchDetail: detail,
+                    roomPlayback: room);
                 await wire.ReplanHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                Check(service.State == PlayerState.Idle && service.IsLoading, "The held replan was not part of initial preparation.");
+                Check(service.State == PlayerState.Idle && service.IsLoading && service.IsWatchTogetherPlayback == room,
+                    "The held replan was not part of the expected initial preparation.");
                 if (progress)
                 {
                     wire.End(id, "playback_session_ended");
@@ -619,7 +670,7 @@ internal static class ExpiredSessionResumeNativeFixture
                 }
                 else
                 {
-                    wire.QueueReplan(id, "playback_session_paused_timeout");
+                    wire.QueueReplan(id, room ? "playback_session_ended" : "playback_session_paused_timeout");
                     hold.SetResult();
                 }
                 await play.WaitAsync(TimeSpan.FromSeconds(10));
@@ -629,6 +680,15 @@ internal static class ExpiredSessionResumeNativeFixture
                 Check((progress ? wire.ProgressStatuses(id) : wire.ReplanStatuses(id)).Contains(410), "No final preparation response.");
                 Check(service.State == PlayerState.Idle && Equals(load, Field(service, "_mpvLoadBusyRevision")) &&
                     wire.Starts == starts + 1 && wire.Stops == stops, "An ended preparation loaded, restarted or stopped media.");
+                if (room)
+                {
+                    var routed = false;
+                    void OnTransport(string action, double position, bool paused) => routed = true;
+                    service.RoomTransportRequested += OnTransport;
+                    try { service.RequestUserPauseToggle(); }
+                    finally { service.RoomTransportRequested -= OnTransport; }
+                    Check(!service.IsWatchTogetherPlayback && !routed, "An ended preparation retained room transport ownership.");
+                }
             }
             finally { hold.TrySetResult(); }
         }
@@ -1035,6 +1095,7 @@ internal static class ExpiredSessionResumeNativeFixture
         internal int Stops => Volatile.Read(ref _stops);
         internal ConcurrentQueue<string> StartBodies { get; } = new();
         internal ConcurrentQueue<string> SyncBodies { get; } = new();
+        internal Func<CancellationToken, Task>? BeforeSync;
         internal TaskCompletionSource StartHeld { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReplanHeld { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1083,6 +1144,7 @@ internal static class ExpiredSessionResumeNativeFixture
             if (request.Method == HttpMethod.Post && path.EndsWith("/sync/progress"))
             {
                 SyncBodies.Enqueue(await request.Content!.ReadAsStringAsync(ct));
+                if (BeforeSync is { } beforeSync) await beforeSync(ct);
                 return Json(new { items = new[] { new { index = 0, media_item_id = "fixture-book", status = "success" } },
                     summary = new { total = 1, succeeded = 1, failed = 0 } });
             }

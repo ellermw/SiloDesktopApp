@@ -67,7 +67,7 @@ public partial class PlayerService
     private sealed record PlaybackBusyOwner(long Revision, PlaybackAuthorityScope Authority,
         PlaybackManager? Manager, PlaybackStartResponse? Session, MpvPlayer? Mpv,
         MpvVideoWindow? Video, CancellationTokenSource? LoadingToken, long PlayGeneration, long FileGeneration,
-        bool MatchSession = true);
+        bool MatchSession = true, bool MatchPlayRequest = true);
 
     private PlaybackBusyOwner BeginPlaybackBusy(bool loading = true, Action? claimState = null)
     {
@@ -169,7 +169,8 @@ public partial class PlayerService
         ReferenceEquals(owner.Authority, _activeAuthority) && ReferenceEquals(owner.Manager, _playbackManager) &&
         (!owner.MatchSession || ReferenceEquals(owner.Session, _playbackManager?.CurrentSession)) && ReferenceEquals(owner.Mpv, _mpv) &&
         ReferenceEquals(owner.Video, _videoWindow) && ReferenceEquals(owner.LoadingToken, _playbackCts) &&
-        owner.PlayGeneration == Volatile.Read(ref _playRequestGeneration) &&
+        owner.LoadingToken?.IsCancellationRequested != true &&
+        (!owner.MatchPlayRequest || owner.PlayGeneration == Volatile.Read(ref _playRequestGeneration)) &&
         owner.FileGeneration == Volatile.Read(ref _playbackFileGeneration);
 
     private void RunIfBusyReleaseCurrent(PlaybackBusyRelease release, Action action)
