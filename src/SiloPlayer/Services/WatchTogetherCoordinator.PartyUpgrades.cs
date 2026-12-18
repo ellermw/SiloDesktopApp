@@ -16,20 +16,21 @@ public sealed partial class WatchTogetherCoordinator
     private string? _rememberedPhase;
     private long _lastPartyPresence;
 
-    public async Task<bool> ConfirmSoloPlaybackAsync(CancellationToken cancellationToken)
+    public async Task<bool> ConfirmSoloPlaybackAsync(CancellationToken cancellationToken, Func<bool>? ownsIntent = null)
     {
         var room = ActiveRoom;
         if (room is { Capabilities.PartyUpgrades: false }) return true;
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var identity = client.CaptureIdentityContext();
+        bool Current() => !cancellationToken.IsCancellationRequested && ownsIntent?.Invoke() != false &&
+            client.IsCurrentIdentityContext(identity) && ReferenceEquals(room, ActiveRoom);
         var recent = room == null ? (await RecentPartyStore.ReadAsync(client, _auth)).FirstOrDefault() : null;
+        if (!Current()) return false;
         if (room == null && (recent is not { Phase: "lobby" or "playing", Left: false } ||
             DateTimeOffset.UtcNow - recent.VisitedAt > TimeSpan.FromMinutes(30))) return true;
         var snapshot = room?.Room;
         if (room != null && (snapshot == null || room.ClosedReason != null)) return true;
-        if (_confirmingSoloPlayback || cancellationToken.IsCancellationRequested ||
-            App.MainWindowInstance?.Content.XamlRoot is not { } root) return false;
-        if (!client.IsCurrentIdentityContext(identity) || !ReferenceEquals(room, ActiveRoom)) return false;
+        if (_confirmingSoloPlayback || App.MainWindowInstance?.Content.XamlRoot is not { } root) return false;
         var dialog = new ContentDialog
         {
             XamlRoot = root,
@@ -44,31 +45,32 @@ public sealed partial class WatchTogetherCoordinator
         _confirmingSoloPlayback = true;
         try
         {
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary || cancellationToken.IsCancellationRequested ||
-                !client.IsCurrentIdentityContext(identity) || !ReferenceEquals(room, ActiveRoom)) return false;
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary || !Current()) return false;
             if (room != null)
             {
-                if (room.RoomId != snapshot?.RoomId) return false;
-                await RememberPartyPresenceAsync(room, left: true);
-                if (!ReferenceEquals(room, ActiveRoom)) return false;
+                bool OwnsRoom() => Current() && room.RoomId == snapshot?.RoomId;
+                if (!OwnsRoom()) return false;
+                await RememberPartyPresenceAsync(room, left: true, canCommit: OwnsRoom);
+                if (!OwnsRoom()) return false;
                 ClearActiveRoom();
             }
             else if (recent != null)
             {
                 var latest = (await RecentPartyStore.ReadAsync(client, _auth)).FirstOrDefault();
-                if (!client.IsCurrentIdentityContext(identity) || ActiveRoom != null || latest?.RoomId != recent.RoomId ||
+                if (!Current() || latest?.RoomId != recent.RoomId ||
                     latest.Token != recent.Token) return false;
-                await RecentPartyStore.MarkPresenceAsync(client, _auth, recent.RoomId, recent.Token, left: true);
+                await RecentPartyStore.MarkPresenceAsync(client, _auth, recent.RoomId, recent.Token, left: true, canCommit: Current);
+                if (!Current()) return false;
             }
-            if (cancellationToken.IsCancellationRequested || !client.IsCurrentIdentityContext(identity)) return false;
+            if (cancellationToken.IsCancellationRequested || ownsIntent?.Invoke() == false || !client.IsCurrentIdentityContext(identity)) return false;
             return true;
         }
         finally { _confirmingSoloPlayback = false; }
     }
 
-    private Task RememberPartyPresenceAsync(WatchTogetherRoomViewModel room, string? phase = null, bool? left = null)
+    private Task RememberPartyPresenceAsync(WatchTogetherRoomViewModel room, string? phase = null, bool? left = null, Func<bool>? canCommit = null)
         => room.Capabilities.PartyUpgrades && room.RoomId is { } id && room.RoomToken is { } proof
-            ? RecentPartyStore.MarkPresenceAsync(App.Services.GetRequiredService<SiloApiClient>(), _auth, id, proof, phase, left)
+            ? RecentPartyStore.MarkPresenceAsync(App.Services.GetRequiredService<SiloApiClient>(), _auth, id, proof, phase, left, canCommit)
             : Task.CompletedTask;
 
     public async Task LeavePartyAsync(WatchTogetherRoomViewModel room)

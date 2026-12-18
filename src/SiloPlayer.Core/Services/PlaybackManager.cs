@@ -750,7 +750,7 @@ public partial class PlaybackManager : IDisposable
     /// starts a replacement), a 5xx is retried for the same attempt a bounded number of times, and a final 410 still
     /// ends the session.
     /// </summary>
-    private async Task<PlaybackStartResponse> RecoverByReplanAsync(double positionSeconds, PlaybackFailureV3 failure,
+    private async Task<PlaybackStartResponse> RecoverByReplanAsync(double positionSeconds, PlaybackFailureV3? failure,
         CancellationToken ct)
     {
         var failedSession = CurrentSession;
@@ -764,8 +764,12 @@ public partial class PlaybackManager : IDisposable
         try
         {
             EnsureBufferingReplanOwner();
-            return await ReplanCoreForOwnerAsync("failure_recovery", positionSeconds, _qualityPreferenceV3,
+            // Reanchor a prepared stream without declaring its direct route failed or publishing progress.
+            var response = await ReplanCoreForOwnerAsync(failure == null ? "seek_reanchor" : "failure_recovery", positionSeconds, _qualityPreferenceV3,
                 selectedTracks => { }, failure, ct, IsCurrentOwner, tryAdopt: null, retryRecovery: true).ConfigureAwait(false);
+            if (failure == null && ReferenceEquals(_directRecoverySession, failedSession) && response.SessionId == failedSession?.SessionId)
+                _directRecoverySession = response; // Keep the same attempt's direct retry limit.
+            return response;
         }
         finally
         {
@@ -1442,21 +1446,24 @@ public partial class PlaybackManager : IDisposable
     }
 
     /// <summary>
-    /// One progress post before a recovery that would reopen the same stream or start a fresh attempt without asking the
+    /// One session check before a recovery that would reopen the same stream or start a fresh attempt without asking the
     /// server first (official protocol v3 §6.3: a media request answers 410 playback_session_ended even when the paused
     /// timeout ended the session, so only a session request learns why). Throws <see cref="PlaybackSessionEndedException"/>
     /// when the server ended the session, and <see cref="PlaybackSessionMissingException"/> when it answered 404: the
     /// attempt is gone, so the caller starts a replacement instead of reopening its URL (official #5512). An attempt
     /// a replay replacement tried to retire also cannot be reopened. A failed progress post other than those typed ends
-    /// answers nothing, and recovery keeps the same attempt as before.
+    /// answers nothing, and recovery keeps the same attempt as before. During room preparation a replan replaces
+    /// the progress post; the caller must load the returned plan rather than the outgoing URL.
     /// </summary>
-    public async Task ConfirmSessionAsync(CancellationToken ct = default)
+    public async Task<PlaybackStartResponse?> ConfirmSessionAsync(CancellationToken ct = default, double? positionSeconds = null)
     {
         var sessionId = _sessionId;
-        if (sessionId == null || SessionRetirementPending) return;
+        if (sessionId == null || SessionRetirementPending) return null;
         ThrowIfSessionEnded(sessionId);
         if (string.Equals(Volatile.Read(ref _missingSessionId), sessionId, StringComparison.Ordinal))
             throw new PlaybackSessionMissingException(sessionId);
+        if (RoomPreparationPending)
+            return await RecoverByReplanAsync(positionSeconds ?? _lastReportedPosition, null, ct).ConfigureAwait(false);
         using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct);
         bounded.CancelAfter(TimeSpan.FromSeconds(5));
         try { await ReportProgressNowAsync(_lastReportedPosition, _isPaused, bounded.Token).ConfigureAwait(false); }
@@ -1467,6 +1474,7 @@ public partial class PlaybackManager : IDisposable
         ThrowIfSessionEnded(sessionId);
         if (string.Equals(Volatile.Read(ref _missingSessionId), sessionId, StringComparison.Ordinal))
             throw new PlaybackSessionMissingException(sessionId);
+        return null;
     }
 
     /// <summary>Check a captured session for a recorded server end without sending another request.</summary>

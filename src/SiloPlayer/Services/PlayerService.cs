@@ -182,6 +182,8 @@ public partial class PlayerService : IDisposable
     private readonly SemaphoreSlim _playRequestGate = new(1, 1);
     private CancellationTokenSource? _playRequestCts;
     private CancellationTokenSource? _scopedViewerPlayCts;
+    private readonly object _playIntentGate = new();
+    private object? _latestPlayIntent;
     private object? _viewerPlayReservation;
     private string? _retiredPlayContentId;
     private long _playRequestGeneration;
@@ -2687,6 +2689,25 @@ public partial class PlayerService : IDisposable
             throw new InvalidOperationException("Playback was interrupted by another action. Wait for the player to finish closing or open the current Watch Party, then try again.");
     }
 
+    // Order history reads and dialogs by invocation, without reserving playback or canceling a load.
+    private object BeginPlayIntent()
+    {
+        lock (_playIntentGate) return _latestPlayIntent = new object();
+    }
+
+    internal Func<CancellationToken, Func<bool>, Task<bool>> ConfirmSoloPlayback { get; init; } = static (ct, current) =>
+        App.MainWindowInstance != null && App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator
+            ? coordinator.ConfirmSoloPlaybackAsync(ct, current) : Task.FromResult(true);
+
+    private async Task<bool> ConfirmSoloStartAsync(object intent, long closeGeneration, CancellationToken ct)
+    {
+        var client = _localAuthority.ApiClient;
+        var identity = client.CaptureIdentityContext();
+        bool Current() => ReferenceEquals(intent, Volatile.Read(ref _latestPlayIntent)) && !ct.IsCancellationRequested &&
+            closeGeneration == Volatile.Read(ref _closeGeneration) && client.IsCurrentIdentityContext(identity);
+        return Current() && await ConfirmSoloPlayback(ct, Current) && Current();
+    }
+
     private async Task PlayWithOwnerAsync(
         string contentId,
         bool fromStart = false,
@@ -2707,21 +2728,14 @@ public partial class PlayerService : IDisposable
         bool reportAbandonment = false,
         WatchPartyPreparation? watchPartyPreparation = null,
         bool roomPlayback = false,
-        bool automaticContinuation = false)
+        bool automaticContinuation = false,
+        object? confirmedIntent = null)
     {
+        var intent = confirmedIntent ?? BeginPlayIntent();
         var closeGeneration = Volatile.Read(ref _closeGeneration);
-        if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
+        if (confirmedIntent == null && !roomPlayback && !automaticContinuation &&
             (authority == null || ReferenceEquals(authority, _localAuthority)) &&
-            App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
-        {
-            var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
-            if (!await coordinator.ConfirmSoloPlaybackAsync(cancellationToken) ||
-                closeGeneration != Volatile.Read(ref _closeGeneration) || cancellationToken.IsCancellationRequested ||
-                !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt)) return;
-        }
-        // Every start passes here: an announced automatic advance or continuation
-        // keeps the still-watching count, and anything else is the viewer's choice.
-        _stillWatching.ConsumeStart(contentId);
+            !await ConfirmSoloStartAsync(intent, closeGeneration, cancellationToken)) return;
         var nextAuthority = authority ?? _localAuthority;
         // Cards carry their original identity, not an access revision. Preserve
         // the strict entry check for callers supplying only a legacy read owner.
@@ -2739,21 +2753,24 @@ public partial class PlayerService : IDisposable
         if (expectedOwner.HasValue && !IsCurrentOwner())
         { ReportAbandonedPlayback(expectedOwner); return; }
         CancellationTokenSource? scopedIntent = null;
-        if (supersedesPreparation)
-        {
-            scopedIntent = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cancellationToken = scopedIntent.Token;
-        }
         // Accept newer viewer intent immediately, even when the earlier start
         // is still holding the authority gate. Queued requests never cancel
         // established playback merely by reserving their place.
-        var reservation = new object();
-        Interlocked.Exchange(ref _viewerPlayReservation, reservation);
-        if (scopedIntent != null)
+        var reservation = intent;
+        CancellationTokenSource? previousIntent = null;
+        lock (_playIntentGate)
         {
-            var previousIntent = Interlocked.Exchange(ref _scopedViewerPlayCts, scopedIntent);
-            try { previousIntent?.Cancel(); } catch (ObjectDisposedException) { }
+            if (!ReferenceEquals(intent, _latestPlayIntent)) return;
+            _stillWatching.ConsumeStart(contentId);
+            Interlocked.Exchange(ref _viewerPlayReservation, reservation);
+            if (supersedesPreparation)
+            {
+                scopedIntent = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cancellationToken = scopedIntent.Token;
+                previousIntent = Interlocked.Exchange(ref _scopedViewerPlayCts, scopedIntent);
+            }
         }
+        try { previousIntent?.Cancel(); } catch (ObjectDisposedException) { }
         try
         {
             if (!supersedesPreparation)
@@ -3072,6 +3089,7 @@ public partial class PlayerService : IDisposable
         {
             lock (_bufferingGate) FlushBufferingSummaryCore();
             var retiringManager = _playbackManager;
+            var unpublishedRoomPreparation = retiringManager.RoomPreparationPending;
             var retiringIdentity = ProgressIdentityFor(retiringManager);
             var finalPosition = CurrentMediaPosition;
             var retiringContentId = ContentId;
@@ -3085,7 +3103,7 @@ public partial class PlayerService : IDisposable
             // Switching straight to another item (next/previous episode, a new
             // title) retires this session without CloseCoreAsync; publish the
             // same invalidation so its prefetched detail/watch data is dropped.
-            if (!HasRemoteAuthority && !retiringManager.RoomPreparationPending && !string.IsNullOrEmpty(retiringContentId) && finalPosition > 0)
+            if (!HasRemoteAuthority && !unpublishedRoomPreparation && !string.IsNullOrEmpty(retiringContentId) && finalPosition > 0)
             {
                 // Only a replay of this same item waits for this stop; the
                 // next item's preparation proceeds immediately.
@@ -4365,7 +4383,7 @@ public partial class PlayerService : IDisposable
                         ct).ConfigureAwait(false);
                     // Reopening the same direct stream asks the server nothing; ask once first (official protocol v3 §6.3).
                     if (ReferenceEquals(session, replannedSession))
-                        await manager.ConfirmSessionAsync(ct).ConfigureAwait(false);
+                        replannedSession = await manager.ConfirmSessionAsync(ct, sessionPosition).ConfigureAwait(false) ?? session;
                 }
                 catch (PlaybackSessionMissingException missing)
                 {
@@ -4377,8 +4395,20 @@ public partial class PlayerService : IDisposable
                     return;
                 }
             }
+            else if (!string.Equals(reason, "progress-reporting-failed", StringComparison.Ordinal))
+            {
+                // A keepalive failure already asked three times. Other restarts must check first;
+                // a prepared session can return a fresh grant instead of posting progress.
+                try { replannedSession = await manager.ConfirmSessionAsync(ct).ConfigureAwait(false); }
+                catch (PlaybackSessionMissingException missing)
+                {
+                    if (!AcceptMissingSession(manager, missing)) return;
+                }
+                catch (OperationCanceledException) when (!ReferenceEquals(manager.CurrentSession, session)) { return; }
+            }
             if (replannedSession != null && !sessionMissing)
             {
+                if (!ownsPlayback() || !ReferenceEquals(manager.CurrentSession, replannedSession)) return;
                 var replannedVersion = Versions.FirstOrDefault(v => v.FileId == replannedSession.MediaFileId)
                     ?? throw new InvalidOperationException("The replanned media version is unavailable.");
                 var replannedStreamUrl = manager.StreamUrl
@@ -4402,18 +4432,6 @@ public partial class PlayerService : IDisposable
                     $"Stream recovery ({reason}) {(ReferenceEquals(session, replannedSession) ? "reopened existing direct" : "adopted replacement")} protocol-v3 plan {replannedSession.PlanId} " +
                     $"at mediaPos={resumePosition:F1}");
                 return;
-            }
-
-            // The paths below reopen the stream or start a fresh attempt without asking the server, and a media 410 does
-            // not say why a session ended: ask once first and leave on a 410 (official protocol v3 §6.3). A keepalive
-            // failure already asked three times, none of them answered 410.
-            if (!sessionMissing && !string.Equals(reason, "progress-reporting-failed", StringComparison.Ordinal))
-            {
-                try { await manager.ConfirmSessionAsync(ct).ConfigureAwait(false); }
-                catch (PlaybackSessionMissingException missing)
-                {
-                    if (!AcceptMissingSession(manager, missing)) return;
-                }
             }
 
             if (!sessionMissing && manager.CurrentSession != null && !manager.SessionRetirementPending &&
@@ -5844,7 +5862,6 @@ public partial class PlayerService : IDisposable
         }
         if (ContentId != null && PlaybackPartSequence.NextFileId(WatchDetail, ActiveMediaFileId) is int nextPartFileId)
         {
-            SetSwitchingContent(true);
             _ = ContinueVideoPartAsync(ContentId, nextPartFileId);
             return;
         }

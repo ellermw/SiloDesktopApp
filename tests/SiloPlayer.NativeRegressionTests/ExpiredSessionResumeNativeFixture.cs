@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -14,6 +15,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
+using SiloPlayer.Messaging;
 using SiloPlayer.Player;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
@@ -107,6 +109,8 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.ReplacementRefinementEndAsync(closeFirst: true);
             await fixture.AudiobookPreparationEndAsync();
             await fixture.AudiobookRecoveryEndAsync();
+            await fixture.PreparedRetirementAsync();
+            await fixture.SoloAdmissionAsync();
             Program.Log("PASS: an expired session (404) is replaced once at the current position with the same file, audio and pause intent, " +
                 "from progress first, from direct and HLS media first, after a proxy's generic 410 and after a 503; a typed final 410 leaves " +
                 "without a new start; concurrent and late answers start nothing more; the old URL is never reopened after a confirmed expiry.");
@@ -689,6 +693,93 @@ internal static class ExpiredSessionResumeNativeFixture
             Program.Log($"PASS: {name}: a retired socket cannot close its replacement and a racing admin stop retains one notice.");
         }
 
+        internal async Task PreparedRetirementAsync()
+        {
+            var run = await BeginAsync("prepared-retirement", hls: false, proxyNode: false, cut: false, preparedRoom: true);
+            Set(service, "_timelineOffsetSeconds", 12d);
+            var updates = new List<PlaybackProgressUpdated>();
+            WeakReferenceMessenger.Default.Register<PlaybackProgressUpdated>(updates, (_, update) => updates.Add(update));
+            try
+            {
+                // Switch on the UI thread before the queued session-end handler gets a turn.
+                var position = typeof(PlayerService).GetProperty("CurrentMediaPosition", Flags | BindingFlags.Public)!;
+                Check(run.Manager.RoomPreparationPending && (double)position.GetValue(service)! > 0,
+                    "The outgoing room session did not have an unpublished positive anchor.");
+                run.Manager.ReportServerEnd(run.SessionId, PlaybackSessionEndReason.Ended);
+                var play = service.PlayAsync("fixture-successor", fromStart: true);
+                Check(run.Manager.SessionId == null, "The ended preparation did not retire synchronously.");
+                await play;
+                Check(service.ContentId == "fixture-successor" && wire.Starts == run.Starts + 1 &&
+                    updates.Count == 0 && wire.ProgressStatuses(run.SessionId).Length == 0,
+                    "Switching away from an ended preparation published its unwatched anchor.");
+            }
+            finally { WeakReferenceMessenger.Default.UnregisterAll(updates); await EndAsync(run); }
+        }
+
+        internal async Task SoloAdmissionAsync()
+        {
+            var confirm = typeof(PlayerService).GetProperty("ConfirmSoloPlayback", Flags)!;
+            var original = confirm.GetValue(service);
+            var first = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var second = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reads = 0;
+            Func<bool>? ownsFirst = null;
+            Task<bool> ReadHistory(CancellationToken ct, Func<bool> current)
+            {
+                if (++reads == 1) { ownsFirst = current; return first.Task; }
+                if (reads == 2) return second.Task;
+                return Task.FromResult(false); // A qualifying recent party; the viewer declines.
+            }
+            confirm.SetValue(service, (Func<CancellationToken, Func<bool>, Task<bool>>)ReadHistory);
+            try
+            {
+                var starts = wire.Starts;
+                var identity = api.CaptureIdentityContext();
+                var older = service.PlayAsync("fixture-older", expectedIdentityContext: identity);
+                var newer = service.PlayAsync("fixture-episode", expectedIdentityContext: identity);
+                Check(reads == 2 && ownsFirst?.Invoke() == false, "The older confirmation still had leave authority.");
+                second.SetResult(true);
+                await newer;
+                first.SetResult(true);
+                await older;
+                await Until(() => !service.IsLoading && service.ContentId == "fixture-episode", 10, "The latest play did not load.");
+                Check(wire.Starts == starts + 1, "A late history read submitted the older selection.");
+
+                var manager = service.Manager!;
+                service.SetNextEpisodeHint("fixture-episode", "fixture-next", "Next", null, null, null);
+                await service.StartShuffleAsync(new("library", "7"));
+                Check(reads == 3 && !service.IsShufflePlayback && service.NextEpisodeContentId == "fixture-next" &&
+                    ReferenceEquals(manager, service.Manager), "Declining shuffle changed the playing title or its next episode.");
+                var controller = (ShufflePlaybackController)typeof(PlayerService).GetProperty("ShuffleController", Flags)!.GetValue(service)!;
+                controller.Attach("original-shuffle");
+                await service.StartShuffleAsync(new("library", "8"));
+                Check(reads == 4 && wire.ShuffleCreates == 0 && service.ActiveShuffleId == "original-shuffle",
+                    "A declined shuffle replaced the existing navigation state.");
+
+                var detail = manager.WatchDetail!;
+                detail.PlaybackVariants = [new() { Parts = [new() { PartIndex = 1, Versions = detail.Versions },
+                    new() { PartIndex = 2, DefaultFileId = 43 }] }];
+                var next = PlaybackPartSequence.NextFileId(detail, service.ActiveMediaFileId);
+                Check(next == 43, "The fixture has no next video part.");
+                wire.NextPlan = new(Direct, origin, FileId: 43);
+                await (Task)Call(service, "ContinueVideoPartAsync", detail.ContentId, next.GetValueOrDefault())!;
+                await Until(() => !service.IsSwitchingContent && service.ActiveMediaFileId == 43, 10, "The part boundary stranded playback.");
+                Check(reads == 4 && service.ActiveShuffleId == "original-shuffle" && wire.Starts == starts + 2,
+                    "Automatic continuation prompted for solo playback or lost its shuffle.");
+
+                ((CancellationTokenSource)Field(service, "_authorityLifetimeCts")!).Cancel();
+                try { await (Task)Call(service, "ContinueVideoPartAsync", detail.ContentId, 44)!; }
+                catch (OperationCanceledException) { }
+                Check(!service.IsSwitchingContent && wire.Starts == starts + 2, "An abandoned part retained its switching claim.");
+            }
+            finally
+            {
+                first.TrySetResult(false); second.TrySetResult(false);
+                confirm.SetValue(service, original);
+                await service.CloseAsync();
+            }
+        }
+
         private static WatchDetailResponse WatchDetail() => new()
         {
             ContentId = "fixture-episode", Type = "episode",
@@ -696,7 +787,7 @@ internal static class ExpiredSessionResumeNativeFixture
                 AudioTracks = [new() { Language = "eng", Default = true }] }],
         };
 
-        private async Task<Case> BeginAsync(string name, bool hls, bool proxyNode, bool cut)
+        private async Task<Case> BeginAsync(string name, bool hls, bool proxyNode, bool cut, bool preparedRoom = false)
         {
             var media = proxyNode ? proxy : origin;
             wire.NextPlan = new(hls ? Hls : Direct, media);
@@ -710,7 +801,8 @@ internal static class ExpiredSessionResumeNativeFixture
                 typeof(PlayerService).GetMethod("OnProgressReportingFailed", Flags)!);
             var starts = wire.Starts;
             // The WAV has one audio stream; the player verifies its selection on load. Non-default indices: unit tests.
-            var session = await manager.StartSessionAsync(42, 0, forceStartPosition: true, audioTrackIndex: 0);
+            var session = await manager.StartSessionAsync(42, 0, forceStartPosition: true, audioTrackIndex: 0,
+                watchPartyPreparation: preparedRoom ? new("fixture-room", "transition") : null);
             var sessionId = manager.SessionId!;
             if (cut) media.Cut(sessionId, CutSeconds);
             Call(service, "EnsureMpvInitialized");
@@ -733,7 +825,7 @@ internal static class ExpiredSessionResumeNativeFixture
                 await preparing;
                 prepared = preparing.GetType().GetProperty("Result")!.GetValue(preparing)!;
             }
-            Call(service, "ApplyPreparedTransport", prepared); Call(service, "BeginMpvLoad", prepared, false);
+            Call(service, "ApplyPreparedTransport", prepared); Call(service, "BeginMpvLoad", prepared, preparedRoom);
             if (hls) Set(service, "_activeTransportPlan", PlaybackTransportPlanner.Plan(session));
             await Until(() => (bool)Field(service, "_transportHasFirstOutput")!, 10, name + ": the native media never produced output.");
             Check(wire.Starts == starts + 1, name + ": the fixture start was not the only start.");
@@ -915,7 +1007,8 @@ internal static class ExpiredSessionResumeNativeFixture
     /// </summary>
     private sealed class Wire(MediaServer origin, MediaServer proxy) : HttpMessageHandler
     {
-        internal sealed record Plan(string Delivery, MediaServer Media, bool BurnIn = false, double SourceStart = 0);
+        internal sealed record Plan(string Delivery, MediaServer Media, bool BurnIn = false, double SourceStart = 0, int FileId = 42);
+        internal int ShuffleCreates;
         internal Plan? NextPlan;
         private readonly ConcurrentDictionary<string, Plan> _plans = new();
         internal readonly ConcurrentDictionary<string, string> EndReasons = new();
@@ -954,6 +1047,12 @@ internal static class ExpiredSessionResumeNativeFixture
         {
             Check(request.RequestUri!.Host == Host, "Unexpected fixture origin.");
             var path = request.RequestUri.AbsolutePath;
+            if (request.Method == HttpMethod.Get && path.StartsWith("/api/v2/watch/fixture-"))
+                return Json(new { content_id = path.Split('/').Last(), type = "episode", series_id = "series",
+                    versions = new[] { 42, 43 }.Select(file => new { file_id = file, duration = 1200, bitrate = 1536,
+                        container = "mkv", codec_video = "h264", codec_audio = "aac", audio_tracks = new[] { new { language = "eng", @default = true } } }) });
+            if (request.Method == HttpMethod.Post && path == "/api/v2/shuffles")
+                Interlocked.Increment(ref ShuffleCreates);
             if (path.EndsWith("/capabilities") && path.Contains("/playback/"))
                 return Json(new { allowed = true, state = "available", installation_id = "fixture-install", protocol_versions = new[] { 3 }, features = new[] { "fixed_media_file_v1", "paused_timeout_v1" } });
             var parts = path.Split('/');
@@ -1031,7 +1130,7 @@ internal static class ExpiredSessionResumeNativeFixture
                 playback_plan = new
                 {
                     plan_id = "fixture-plan-" + number, plan_attempt_key = "fixture-key-" + number, session_id = session,
-                    effective_media_file_id = 42, delivery = plan.Delivery, active_quality = "original",
+                    effective_media_file_id = plan.FileId, delivery = plan.Delivery, active_quality = "original",
                     stream = new
                     {
                         url = hls ? plan.Media.Origin + "/stream/transcode/" + session + "/master.m3u8" : plan.Media.Url(session),
@@ -1039,7 +1138,7 @@ internal static class ExpiredSessionResumeNativeFixture
                     },
                     timeline = new { can_seek_anywhere = true, source_start_seconds = plan.SourceStart },
                     source = new { bitrate_kbps = 1536, duration_seconds = 1200 },
-                    selected_tracks = new { audio = new { id = "file:42:audio:" + audio, index = audio } },
+                    selected_tracks = new { audio = new { id = $"file:{plan.FileId}:audio:{audio}", index = audio } },
                     subtitle = plan.BurnIn ? (object)new
                     {
                         mode = "burn_in", track_id = "file:42:subtitle:0",

@@ -26,31 +26,46 @@ public partial class PlayerService
     }
 
     // The next part of the same title is a continuation, not a viewer start.
-    private Task ContinueVideoPartAsync(string contentId, int fileId)
+    private async Task ContinueVideoPartAsync(string contentId, int fileId)
     {
-        _stillWatching.ExpectAutomaticStart(contentId);
-        return PlayAsync(contentId, fromStart: true, fileId: fileId, libraryId: ActiveLibraryId, shuffleId: ActiveShuffleId, authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token);
+        var claim = BeginPlaybackBusy(loading: false);
+        try
+        {
+            _stillWatching.ExpectAutomaticStart(contentId);
+            await PlayWithOwnerAsync(contentId, fromStart: true, fileId: fileId, libraryId: ActiveLibraryId,
+                shuffleId: ActiveShuffleId, authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token,
+                automaticContinuation: true);
+        }
+        finally
+        {
+            // PlayCore or a successor takes a new revision. An abandoned handoff takes none.
+            lock (_playbackBusyLock)
+                if (claim.Revision == _playbackBusyRevision) SetSwitchingContent(false);
+        }
     }
 
     public async Task StartShuffleAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
     {
         if (IsWatchTogetherPlayback || _closing) return;
+        var intent = BeginPlayIntent();
+        if (!await ConfirmSoloStartAsync(intent, Volatile.Read(ref _closeGeneration), ct)) return;
         if (HasRemoteAuthority) await CloseAsync();
         ct.ThrowIfCancellationRequested();
         var owner = _localAuthority;
         var generation = Volatile.Read(ref _playRequestGeneration);
         var authority = owner.ApiClient.CaptureContext();
-        bool Current() => ReferenceEquals(owner, _activeAuthority) && generation == Volatile.Read(ref _playRequestGeneration) && !_closing && owner.ApiClient.IsCurrentContext(authority) && !ct.IsCancellationRequested;
+        bool Current() => ReferenceEquals(intent, Volatile.Read(ref _latestPlayIntent)) && ReferenceEquals(owner, _activeAuthority) &&
+            generation == Volatile.Read(ref _playRequestGeneration) && !_closing && owner.ApiClient.IsCurrentContext(authority) && !ct.IsCancellationRequested;
         try
         {
-            var shuffle = await ShuffleController.StartAsync(scope, ct);
-            if (!Current())
-            {
-                if (_shuffleController?.Id == shuffle.Id) _shuffleController.Leave();
-                return;
-            }
+            if (!Current()) return;
+            var controller = new ShufflePlaybackController(new ShufflesApi(owner.ApiClient), owner.ApiClient);
+            var shuffle = await controller.StartAsync(scope, ct);
+            if (!Current()) return;
+            _shuffleController = controller;
             int? libraryId = scope.Kind == "library" && int.TryParse(scope.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var library) ? library : null;
-            await PlayAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id, authority: owner, cancellationToken: ct);
+            await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
+                authority: owner, cancellationToken: ct, confirmedIntent: intent);
         }
         catch (OperationCanceledException) { }
         catch (ApiException error) when (error.StatusCode == 409) { if (Current()) ReportShuffleFailure(HudText("shuffle.nothingToPlay", "Nothing here can be played.")); }
