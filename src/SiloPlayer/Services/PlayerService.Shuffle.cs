@@ -37,14 +37,15 @@ public partial class PlayerService
     public async Task StartShuffleAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
     {
         if (IsWatchTogetherPlayback || _closing || ct.IsCancellationRequested) return;
-        if (App.MainWindowInstance != null && App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
+        long order = 0;
+        if (SoloPlaybackConfirmation is { } confirm)
         {
-            var order = Interlocked.Increment(ref _soloConfirmationOrder);
+            order = Interlocked.Increment(ref _soloConfirmationOrder);
             var closeGeneration = Volatile.Read(ref _closeGeneration);
             var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
             try
             {
-                if (!await coordinator.ConfirmSoloPlaybackAsync(ct) || ct.IsCancellationRequested || _closing ||
+                if (!await confirm(ct) || ct.IsCancellationRequested || _closing ||
                     closeGeneration != Volatile.Read(ref _closeGeneration) ||
                     !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt) || !TryAcceptSoloConfirmation(order)) return;
             }
@@ -61,13 +62,21 @@ public partial class PlayerService
         var owner = _localAuthority;
         var generation = Volatile.Read(ref _playRequestGeneration);
         var authority = owner.ApiClient.CaptureContext();
-        bool Current() => ReferenceEquals(owner, _activeAuthority) && generation == Volatile.Read(ref _playRequestGeneration) && !_closing && owner.ApiClient.IsCurrentContext(authority) && !ct.IsCancellationRequested;
+        // A pending join can adopt a lobby without starting playback. A successful
+        // confirmation clears any live upgraded room, so it cannot cover this one.
+        bool ConfirmationCurrent() => order == 0 ||
+            (order == Volatile.Read(ref _latestAcceptedSoloConfirmation) &&
+             App.Services.GetService<WatchTogetherCoordinator>()?.ActiveRoom is not
+                 { Capabilities.PartyUpgrades: true, Room: not null, ClosedReason: null });
+        bool Current() => ReferenceEquals(owner, _activeAuthority) && generation == Volatile.Read(ref _playRequestGeneration) &&
+            !_closing && owner.ApiClient.IsCurrentContext(authority) && !ct.IsCancellationRequested && ConfirmationCurrent();
         try
         {
-            var shuffle = await ShuffleController.StartAsync(scope, ct);
+            var controller = ShuffleController;
+            var shuffle = await controller.StartAsync(scope, ct);
             if (!Current())
             {
-                if (_shuffleController?.Id == shuffle.Id) _shuffleController.Leave();
+                if (ReferenceEquals(controller.Snapshot, shuffle)) controller.Leave();
                 return;
             }
             int? libraryId = scope.Kind == "library" && int.TryParse(scope.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var library) ? library : null;

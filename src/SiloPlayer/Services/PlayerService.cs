@@ -2765,6 +2765,10 @@ public partial class PlayerService : IDisposable
             throw new InvalidOperationException("Playback was interrupted by another action. Wait for the player to finish closing or open the current Watch Party, then try again.");
     }
 
+    protected virtual Func<CancellationToken, Task<bool>>? SoloPlaybackConfirmation =>
+        App.MainWindowInstance != null && App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator
+            ? coordinator.ConfirmSoloPlaybackAsync : null;
+
     // History reads can finish out of order. A refused click must not retire an open prompt.
     private bool TryAcceptSoloConfirmation(long order)
     {
@@ -2801,13 +2805,13 @@ public partial class PlayerService : IDisposable
         bool soloConfirmed = false)
     {
         var closeGeneration = Volatile.Read(ref _closeGeneration);
-        if (!roomPlayback && !automaticContinuation && !soloConfirmed && App.MainWindowInstance != null &&
+        if (!roomPlayback && !automaticContinuation && !soloConfirmed &&
             (authority == null || ReferenceEquals(authority, _localAuthority)) &&
-            App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
+            SoloPlaybackConfirmation is { } confirm)
         {
             var order = Interlocked.Increment(ref _soloConfirmationOrder);
             var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
-            if (!await coordinator.ConfirmSoloPlaybackAsync(cancellationToken) ||
+            if (!await confirm(cancellationToken) ||
                 closeGeneration != Volatile.Read(ref _closeGeneration) || cancellationToken.IsCancellationRequested ||
                 !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt) || !TryAcceptSoloConfirmation(order)) return;
         }
