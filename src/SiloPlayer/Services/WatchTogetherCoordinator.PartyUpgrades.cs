@@ -26,13 +26,13 @@ public sealed partial class WatchTogetherCoordinator
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var identity = client.CaptureIdentityContext();
         var recent = room == null ? await ReadRecentPartyAsync(client, _auth) : null;
+        if (!client.IsCurrentIdentityContext(identity) || !ReferenceEquals(room, ActiveRoom)) return false;
         if (room == null && (recent is not { Phase: "lobby" or "playing", Left: false } ||
             DateTimeOffset.UtcNow - recent.VisitedAt > TimeSpan.FromMinutes(30))) return true;
         var snapshot = room?.Room;
         if (room != null && (snapshot == null || room.ClosedReason != null)) return true;
         if (_confirmingSoloPlayback || cancellationToken.IsCancellationRequested ||
             App.MainWindowInstance?.Content.XamlRoot is not { } root) return false;
-        if (!client.IsCurrentIdentityContext(identity) || !ReferenceEquals(room, ActiveRoom)) return false;
         var dialog = new ContentDialog
         {
             XamlRoot = root,
@@ -63,8 +63,7 @@ public sealed partial class WatchTogetherCoordinator
                     latest.Token != recent.Token) return false;
                 await RecentPartyStore.MarkPresenceAsync(client, _auth, recent.RoomId, recent.Token, left: true);
             }
-            if (cancellationToken.IsCancellationRequested || !client.IsCurrentIdentityContext(identity)) return false;
-            return true;
+            return !cancellationToken.IsCancellationRequested && client.IsCurrentIdentityContext(identity) && ActiveRoom == null;
         }
         finally { _confirmingSoloPlayback = false; }
     }

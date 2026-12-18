@@ -29,7 +29,9 @@ public partial class PlayerService
     private Task ContinueVideoPartAsync(string contentId, int fileId)
     {
         _stillWatching.ExpectAutomaticStart(contentId);
-        return PlayAsync(contentId, fromStart: true, fileId: fileId, libraryId: ActiveLibraryId, shuffleId: ActiveShuffleId, authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token);
+        return PlayWithOwnerAsync(contentId, fromStart: true, fileId: fileId, libraryId: ActiveLibraryId,
+            shuffleId: ActiveShuffleId, authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token,
+            automaticContinuation: true);
     }
 
     public async Task StartShuffleAsync(ShuffleScopeRequest scope, CancellationToken ct = default)

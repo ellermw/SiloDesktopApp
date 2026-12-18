@@ -2808,12 +2808,15 @@ public partial class PlayerService : IDisposable
         // handoff cleanup without superseding a selection still awaiting consent.
         var reservation = Interlocked.Increment(ref _nextPlayIntent);
         var closeGeneration = Volatile.Read(ref _closeGeneration);
+        WatchTogetherCoordinator? soloCoordinator = null;
         if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
             (authority == null || ReferenceEquals(authority, _localAuthority)) &&
             App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
         {
             var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
-            if (!await coordinator.ConfirmSoloPlaybackAsync(cancellationToken) ||
+            // A room adopted during the lookup or the authority wait owns playback.
+            if (coordinator.ActiveRoom == null) soloCoordinator = coordinator;
+            if (!await coordinator.ConfirmSoloPlaybackAsync(cancellationToken) || soloCoordinator?.ActiveRoom != null ||
                 closeGeneration != Volatile.Read(ref _closeGeneration) || cancellationToken.IsCancellationRequested ||
                 !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt)) return;
         }
@@ -2878,7 +2881,8 @@ public partial class PlayerService : IDisposable
                 // Close retires queued still actions even after _closing resets.
                 // Check before canceling playback or preparing the replacement;
                 // an intentional authority-switch close below is not a queued wait.
-                if (expectedOwner.HasValue && (!IsCurrentOwner() || (supersedesPreparation && closeGeneration != Volatile.Read(ref _closeGeneration))))
+                if (soloCoordinator?.ActiveRoom != null ||
+                    expectedOwner.HasValue && (!IsCurrentOwner() || (supersedesPreparation && closeGeneration != Volatile.Read(ref _closeGeneration))))
                 { ReportAbandonedPlayback(expectedOwner); return; }
                 if (supersedesPreparation)
                 {

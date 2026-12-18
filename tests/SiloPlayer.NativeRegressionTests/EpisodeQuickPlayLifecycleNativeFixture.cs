@@ -34,7 +34,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("watch cancellation and resize/navigation", () => VerifyCancellationAsync(scope)),
             ("profile ownership across preparation awaits", () => VerifyPreparationOwnerAsync(scope)),
             ("out-of-order solo confirmation", () => VerifySoloConfirmationOrderAsync(scope)),
-            ("solo confirmation during autoplay", () => VerifySoloConfirmationOrderAsync(scope, autoplay: true)),
+            ("solo confirmation during autoplay", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.Autoplay)),
+            ("solo confirmation during multipart EOF", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.VideoPart)),
+            ("solo confirmation during room adoption", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.Room)),
             ("newer viewer click", () => VerifyNewerIntentAsync(scope)),
             ("still click supersedes ordinary start", () => VerifyScopedSupersedesUnscopedAsync(scope)),
             ("ordinary start preserves accepted still click", () => VerifyUnscopedQueuesBehindScopedAsync(scope)),
@@ -454,14 +456,26 @@ internal static partial class EpisodeQuickPlayNativeFixture
         };
     }
 
-    private static async Task VerifySoloConfirmationOrderAsync(LifecycleScope scope, bool autoplay = false)
+    private enum SoloRace { Viewer, Autoplay, VideoPart, Room }
+
+    private static async Task VerifySoloConfirmationOrderAsync(LifecycleScope scope, SoloRace race = SoloRace.Viewer)
     {
         scope.Wire.AcceptStart = true;
-        if (autoplay)
+        if (race == SoloRace.Autoplay)
         {
             await scope.Player.PlayAsync("current-episode").WaitAsync(TimeSpan.FromSeconds(3));
-            var navigation = (EpisodeNavigationState)GetField(scope.Player, "_episodeNavigation")!;
-            navigation.SetHint("current-episode", new("next-episode", null, null, null, null, null, 1200));
+            scope.Player.WatchDetail!.SeriesId = "fixture-series";
+            scope.Player.SetNextEpisodeHint("current-episode", "next-episode", null, null, null, null, runtimeSeconds: 1200);
+            Check(scope.Player.HasNextEpisodeForCurrentPlayback, "The current episode has no autoplay target.");
+        }
+        else if (race == SoloRace.VideoPart)
+        {
+            await scope.Player.PlayAsync("multipart-video", fileId: 42, libraryId: 73).WaitAsync(TimeSpan.FromSeconds(3));
+            Check(scope.Player.ActiveMediaFileId == 42 && PlaybackPartSequence.NextFileId(scope.Player.WatchDetail, 42) == 43,
+                "The first video part has no continuation.");
+            // The synthetic mpv input never opens. Complete its busy claim and put the source clock at EOF.
+            typeof(PlayerService).GetMethod("CompleteMpvLoadBusy", Private)!.Invoke(scope.Player, [GetField(scope.Player, "_mpvLoadBusyRevision")]);
+            SetField(scope.Player, "_timelineOffsetSeconds", 1200d);
         }
         var coordinator = scope.Services.GetRequiredService<WatchTogetherCoordinator>();
         var lookup = typeof(WatchTogetherCoordinator).GetProperty("ReadRecentPartyAsync", Private)!;
@@ -474,18 +488,51 @@ internal static partial class EpisodeQuickPlayNativeFixture
         try
         {
             var first = scope.Player.PlayAsync("slow-confirmation");
-            if (autoplay)
+            Check(!first.IsCompleted, "The first request did not wait for recent parties.");
+            if (race is SoloRace.Autoplay or SoloRace.VideoPart)
             {
-                await scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic).WaitAsync(TimeSpan.FromSeconds(3));
-                Check(!first.IsCompleted && scope.Player.ContentId == "next-episode" && scope.Player.Manager?.CurrentSession != null,
-                    "Autoplay did not advance while the viewer selection awaited confirmation.");
+                if (race == SoloRace.VideoPart)
+                {
+                    typeof(PlayerService).GetMethod("HandleMpvEndSignal", Private)!.Invoke(scope.Player, ["end-file"]);
+                    await Until(() => scope.Player.ActiveMediaFileId == 43 && GetField(scope.Player, "_playRequestCts") == null);
+                    Check(!first.IsCompleted && scope.Player.ContentId == "multipart-video" && scope.Player.ActiveLibraryId == 73 &&
+                        scope.Wire.Starts[1].GetProperty("file_id").GetString() == "43" && LibraryScoped(scope.Wire.Watches[1]),
+                        "EOF did not advance to the next file in the same library while confirmation was pending.");
+                }
+                else
+                {
+                    await scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic).WaitAsync(TimeSpan.FromSeconds(3));
+                    Check(!first.IsCompleted && scope.Player.ContentId == "next-episode" && scope.Player.Manager?.CurrentSession != null,
+                        "Autoplay did not advance while the viewer selection awaited confirmation.");
+                }
                 release.TrySetResult();
                 await first.WaitAsync(TimeSpan.FromSeconds(3));
                 Check(scope.Player.ContentId == "slow-confirmation" && scope.Player.Manager?.CurrentSession != null && scope.Wire.Starts.Count == 3,
-                    "Autoplay discarded the confirmed viewer selection.");
+                    "Automatic continuation discarded the confirmed viewer selection.");
                 return;
             }
-            Check(!first.IsCompleted && scope.Wire.Watches.Count == 0, "The first request did not wait for recent parties.");
+            Check(scope.Wire.Watches.Count == 0, "The pending selection started a watch read before confirmation.");
+            if (race == SoloRace.Room)
+            {
+                var room = new WatchTogetherRoomViewModel(scope.Playback, scope.Client)
+                {
+                    RoomId = "fixture-room", RoomToken = "synthetic-room", ConnectionState = "connected",
+                    Room = new() { RoomId = "fixture-room", Phase = "playing", PlaybackState = "paused",
+                        SelectedContentId = "room-a", SelectionRevision = 4 },
+                };
+                coordinator.SetActiveRoom(room);
+                await Until(() => room.AttachedSessionId != null && GetField(scope.Player, "_playRequestCts") == null);
+                var session = scope.Player.Manager?.CurrentSession;
+                Check(!first.IsCompleted && session != null && room.AttachedSessionId == session.SessionId,
+                    "The room did not attach while solo confirmation was pending.");
+                release.TrySetResult();
+                await first.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(ReferenceEquals(coordinator.ActiveRoom, room) && scope.Player.IsWatchTogetherPlayback &&
+                    ReferenceEquals(session, scope.Player.Manager?.CurrentSession) && scope.Player.ContentId == "room-a" &&
+                    scope.Wire.Watches.Count == 1 && scope.Wire.Starts.Count == 1 && scope.Wire.Stops == 0,
+                    "A stale solo confirmation replaced the newly adopted room session.");
+                return;
+            }
             await scope.Player.PlayAsync("new-selection").WaitAsync(TimeSpan.FromSeconds(3));
             var selected = scope.Player.Manager?.CurrentSession;
             release.TrySetResult();

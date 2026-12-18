@@ -360,6 +360,11 @@ internal static partial class EpisodeQuickPlayNativeFixture
                     --WatchFailuresRemaining;
                     return new(HttpStatusCode.BadRequest) { Content = new StringContent("{\"error\":\"session-retiring\"}", Encoding.UTF8, "application/json") };
                 }
+                if (path.EndsWith("/multipart-video")) return Json("""
+                    {"content_id":"multipart-video","type":"movie","title":"Fixture movie",
+                     "versions":[{"file_id":42,"duration_seconds":1200,"codec_video":"h264"},{"file_id":43,"duration_seconds":1200,"codec_video":"h264"}],
+                     "playback_variants":[{"part_count":2,"parts":[{"part_index":1,"versions":[{"file_id":42}]},{"part_index":2,"versions":[{"file_id":43}]}]}]}
+                    """);
                 return Json("""{"content_id":"CONTENT","type":"episode","title":"Fixture episode","versions":[{"file_id":42,"duration":1200,"resolution":"1080p","container":"mkv","codec_video":"h264","codec_audio":"aac"}],"user_data":{"position_seconds":POSITION,"duration_seconds":1200,"is_in_progress":true}}""".Replace("\"type\":\"episode\"", path.EndsWith("/boxset-film") ? "\"type\":\"movie\"" : "\"type\":\"episode\"").Replace("CONTENT", path.Split('/')[^1]).Replace("POSITION", ResumePosition.ToString(System.Globalization.CultureInfo.InvariantCulture)));
             }
             if (path.EndsWith("/start"))
@@ -367,7 +372,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Starts.Add(json.RootElement.Clone());
                 if (HoldStart) { BoundaryStarted.TrySetResult(); await ReleaseBoundary.Task.WaitAsync(ct); }
-                if (AcceptStart) return Json("""{"protocol_version":3,"outcome":"playable","session_id":"fixture-session","playback_plan":{"plan_id":"fixture-plan","plan_attempt_key":"fixture-key","session_id":"fixture-session","effective_media_file_id":42,"delivery":"original_http","active_quality":"original","stream":{"url":"https://quickplay.fixture.invalid/stream/direct/fixture","protocol":"http_progressive"},"timeline":{"can_seek_anywhere":true},"source":{"bitrate_kbps":1536,"duration_seconds":1200},"selected_tracks":{"audio":{"id":"file:42:audio:0","index":0}},"subtitle":{"mode":"off","inventory":[]}}}""");
+                if (AcceptStart) return Json("""{"protocol_version":3,"outcome":"playable","session_id":"fixture-session","playback_plan":{"plan_id":"fixture-plan","plan_attempt_key":"fixture-key","session_id":"fixture-session","effective_media_file_id":FILE_ID,"delivery":"original_http","active_quality":"original","stream":{"url":"https://quickplay.fixture.invalid/stream/direct/fixture","protocol":"http_progressive"},"timeline":{"can_seek_anywhere":true},"source":{"bitrate_kbps":1536,"duration_seconds":1200},"selected_tracks":{"audio":{"id":"file:FILE_ID:audio:0","index":0}},"subtitle":{"mode":"off","inventory":[]}}}"""
+                    .Replace("FILE_ID", json.RootElement.GetProperty("file_id").GetString()));
                 // Record the real authorized request, then end before any media load.
                 return new(HttpStatusCode.Forbidden) { Content = new StringContent("{\"error\":\"fixture-denied\"}", Encoding.UTF8, "application/json") };
             }
