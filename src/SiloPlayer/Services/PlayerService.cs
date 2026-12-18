@@ -956,6 +956,22 @@ public partial class PlayerService : IDisposable
         // the new transport. Continue accepting seeks during that one kind of
         // switch so the cancellation generation below can make the latest
         // scrub position win. Real content/version/audio switches stay gated.
+        // A position subscriber can scrub synchronously inside FILE_LOADED,
+        // after the restart retired but before the load releases its busy claim.
+        if (!_closing && plan?.HasPlannedCopyWindow == true && mpv != null &&
+            _nativeOutputOwner is { } opening && ReferenceEquals(opening.Plan, plan) &&
+            Volatile.Read(ref _playbackBusyRevision) == Volatile.Read(ref _mpvLoadBusyRevision))
+        {
+            lock (opening)
+            {
+                var source = ToSessionPosition(positionSeconds);
+                if (opening.InitializingCopy && OwnsNativeOutput(opening) && plan.ContainsPlannedCopyPosition(source))
+                {
+                    opening.PendingCopySeek = (positionSeconds, PlaybackTimeline.ToPlayerTime(source, _timelineOffsetSeconds), fast, forceResume);
+                    return;
+                }
+            }
+        }
         var seekRestartInProgress = Volatile.Read(ref _seekRestartCts) != null;
         if (mpv == null || plan == null ||
             (_switchingContent && !seekRestartInProgress) ||
