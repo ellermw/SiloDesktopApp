@@ -990,20 +990,30 @@ public partial class PlayerService : IDisposable
     {
         var playbackToken = _playbackCts?.Token ?? CancellationToken.None;
         var cts = CancellationTokenSource.CreateLinkedTokenSource(playbackToken);
-        var previous = Interlocked.Exchange(ref _seekRestartCts, cts);
+        var ct = cts.Token;
+        CancellationTokenSource? previous;
+        long generation;
+        lock (_playbackBusyLock)
+        {
+            previous = Interlocked.Exchange(ref _seekRestartCts, cts);
+            generation = Interlocked.Increment(ref _seekRestartGeneration);
+            // The successor inherits the live seek's revision while it waits for
+            // the gate, even if an OSC dispatch temporarily owns the flags.
+            if (_seekRestartBusyRevision.HasValue && _seekRestartBusyGeneration == generation - 1)
+                _seekRestartBusyGeneration = generation;
+        }
         previous?.Cancel();
         previous?.Dispose();
-        var generation = Interlocked.Increment(ref _seekRestartGeneration);
-        _ = RestartTransportForSeekAsync(mediaPosition, forceResume, generation, cts);
+        _ = RestartTransportForSeekAsync(mediaPosition, forceResume, generation, cts, ct);
     }
 
     private async Task RestartTransportForSeekAsync(
         double mediaPosition,
         bool forceResume,
         long generation,
-        CancellationTokenSource ownerCts)
+        CancellationTokenSource ownerCts,
+        CancellationToken ct)
     {
-        var ct = ownerCts.Token;
         var loadingOwner = _playbackCts;
         var gateEntered = false;
         var loadStarted = false;
@@ -1040,6 +1050,7 @@ public partial class PlayerService : IDisposable
                 // A canceled play may already have abandoned its drain before we claim busy.
                 if (generation != Volatile.Read(ref _seekRestartGeneration)) return;
                 SetSwitchingContent(true);
+                _qualitySwitchActive = false;
                 IsLoading = true;
                 _seekRestartBusyRevision = _playbackBusyRevision;
                 _seekRestartBusyGeneration = generation;
@@ -1184,13 +1195,15 @@ public partial class PlayerService : IDisposable
     private void CancelPendingTransportRestarts()
     {
         _idleRemuxResume.Reset();
-        Interlocked.Increment(ref _seekRestartGeneration);
+        CancellationTokenSource? cts;
+        lock (_playbackBusyLock)
+        {
+            Interlocked.Increment(ref _seekRestartGeneration);
+            cts = Interlocked.Exchange(ref _seekRestartCts, null);
+        }
+        if (cts == null) return;
         // A retired seek restart submits no load; its spinner retires with it.
-        if (Volatile.Read(ref _seekRestartCts) != null)
-            _mpv?.SendScriptMessage("osc-set-transport-reloading", "false");
-        var cts = Interlocked.Exchange(ref _seekRestartCts, null);
-        if (cts == null)
-            return;
+        _mpv?.SendScriptMessage("osc-set-transport-reloading", "false");
         try { cts.Cancel(); }
         catch (ObjectDisposedException) { }
         cts.Dispose();
@@ -7283,7 +7296,9 @@ public partial class PlayerService : IDisposable
     {
         SubtitlePreferenceOwner? owner;
         SubtitleSelectionOperation? choice;
+        SubtitleTrackInfo? requestedTrack;
         int requested;
+        long initialization;
         var file = Volatile.Read(ref _playbackFileGeneration);
         using var hold = HoldEpisodeClose();
         lock (_subtitleTrackStateLock)
@@ -7310,6 +7325,8 @@ public partial class PlayerService : IDisposable
             }
             // No FILE_LOADED will consume this slot after a rejected/no-op replan.
             choice = _subtitleSelectionOperation;
+            requestedTrack = survivingSession.SubtitleUrls.FirstOrDefault(track => track.Index == requested);
+            initialization = Volatile.Read(ref _loadedMediaInitGeneration);
             owner.NeedsDeferredExecution = false;
             owner.DeferredExecutionStarted = true;
             _pendingInitialServerSubtitleIndex = null;
@@ -7332,9 +7349,13 @@ public partial class PlayerService : IDisposable
             if (_closing || _playbackTerminalState != null || file != Volatile.Read(ref _playbackFileGeneration) ||
                 !ReferenceEquals(choice, _subtitleSelectionOperation) || choice?.Token.IsCancellationRequested == true ||
                 !ReferenceEquals(manager, _playbackManager) || !ReferenceEquals(owner, _pendingSubtitlePreferenceOwner) ||
-                _pendingSubtitlePreferenceIndex != requested || owner.Token.IsCancellationRequested ||
-                !ReferenceEquals(owner.Authority, _activeAuthority) || !owner.Authority.ApiClient.IsCurrentContext(owner.Context)) return;
-            if (interrupted || _switchingContent || IsLoading)
+                _pendingSubtitlePreferenceIndex != (requestedTrack?.Index ?? requested) ||
+                requestedTrack != null && !survivingSession.SubtitleUrls.Contains(requestedTrack) ||
+                owner.Token.IsCancellationRequested || !ReferenceEquals(owner.Authority, _activeAuthority) ||
+                !owner.Authority.ApiClient.IsCurrentContext(owner.Context)) return;
+            // A refused version switch can cancel the read and finish before its
+            // continuation observes busy. A retained row may also have moved.
+            if (interrupted || _switchingContent || IsLoading || initialization != Volatile.Read(ref _loadedMediaInitGeneration))
             {
                 // Re-arm before the successor can release busy and check this
                 // slot. A submitting load still owns its own initialization.

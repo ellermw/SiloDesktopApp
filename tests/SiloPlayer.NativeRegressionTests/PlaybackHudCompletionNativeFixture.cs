@@ -765,7 +765,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
 
                     // This time the remux seek starts before the outgoing stream ends.
                     foreach (var timing in new[] { "single", "before claim", "after claim", "ordinary claim", "OSC drain", "after claim then audio",
-                        "OSC after refusal", "OSC after submission",
+                        "OSC after refusal", "OSC after submission", "OSC during queued seek", "seek overtakes OSC",
                         "after claim then subtitle", "subtitle then Off", "queued card", "queued card then canceled play",
                         "single then canceled play", "single then canceled play then seek", "canceled play then audio",
                         "canceled play then subtitle", "queued Off then canceled play then audio", "queued Off then audio then canceled play",
@@ -781,8 +781,11 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         await Until(() => Lead() == 0, "At end did not load before the remux seek.");
                         wire.ReplanEntered = false;
                         wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                        wire.HoldCanceledReplan = timing is "during play drain" or "OSC drain";
-                        service.SeekTo(10);
+                        var queuedSeek = timing is "OSC during queued seek" or "seek overtakes OSC";
+                        wire.HoldCanceledReplan = queuedSeek || timing is "during play drain" or "OSC drain";
+                        // The overtaking case holds the dispatcher until the second request starts.
+                        if (timing == "seek overtakes OSC") await Task.Run(() => service.SeekTo(10));
+                        else service.SeekTo(10);
                         await Until(() => wire.ReplanEntered, "Playing remux seek did not start.");
                         if (timing == "OSC drain")
                         {
@@ -795,7 +798,38 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         mpv.Seek(29.8);
                         await Until(() => mpv.GetPropertyFlag("eof-reached") && mpv.IsPaused &&
                             Field(service, "_suppressedEpisodeEnd") != null, "No native EOF during the remux seek.");
-                        if (timing == "during play drain")
+                        if (queuedSeek)
+                        {
+                            var first = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
+                            var delayed = wire.ReplanRelease!;
+                            wire.ReplanEntered = wire.HoldCanceledReplan = false;
+                            wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                            try
+                            {
+                                service.SeekTo(15);
+                                Check(first.IsCancellationRequested && !wire.ReplanEntered, "Second seek did not wait for the gate.");
+                                QueueLegacyQuality();
+                                if (timing == "OSC during queued seek")
+                                {
+                                    await CancelPlayAsync();
+                                    await Until(() => !service.IsQualitySwitchActive, "Canceled OSC dispatch did not retire.");
+                                    Check(service.IsSwitchingContent && service.IsLoading && Field(service, "_suppressedEpisodeEnd") != null,
+                                        "OSC released the waiting seek's busy flags or EOF.");
+                                }
+                                else
+                                {
+                                    delayed.TrySetResult();
+                                    Check(SpinWait.SpinUntil(() => Volatile.Read(ref wire.ReplanEntered), TimeSpan.FromSeconds(5)) &&
+                                        !service.IsQualitySwitchActive, "Second seek did not retire the queued quality claim.");
+                                }
+                            }
+                            finally { delayed.TrySetResult(); }
+                            await Until(() => wire.ReplanEntered, "The queued seek never reached replan.");
+                            await Task.Yield();
+                            Check(service.IsSwitchingContent && service.IsLoading && !service.IsQualitySwitchActive,
+                                "Stale OSC dispatch displaced the second seek.");
+                        }
+                        else if (timing == "during play drain")
                         {
                             var token = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
                             using var cancel = new CancellationTokenSource();
@@ -1248,7 +1282,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
         }
 
         foreach (var scenario in new[] { "seek", "quality", "canceled drain", "canceled during bitmap", "bitmap preempt",
-            "OSC drain", "quality drain", "audio drain", "bitmap OSC audio", "second refusal", "seek publication" })
+            "OSC drain", "quality drain", "audio drain", "bitmap OSC audio", "second refusal", "reindexed refusal",
+            "fast version refusal", "seek publication" })
         {
             await service.PlayAsync("episode-1", fromStart: true);
             await Until(() => service.State == PlayerState.Expanded && !service.IsLoading && Lead() == -2 &&
@@ -1263,6 +1298,12 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 MediaFileId = session.MediaFileId, Index = 0, TrackId = "fixture-text", Source = "external",
                 Codec = "srt", Language = "eng", Url = text.Origin + "/eng.srt"
             };
+            if (scenario == "reindexed refusal")
+            {
+                track.Source = "downloaded";
+                track.Id = 17;
+                track.SyncKey = "stored-17";
+            }
             lock (manager.SubtitleInventorySyncRoot) session.SubtitleUrls.Add(track);
             var save = new PreparationGate();
             var previousSaves = wire.CompletedSubtitleSaves;
@@ -1270,7 +1311,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
             wire.SubtitleSave = save;
             wire.ReplanEntered = false;
             wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            var switchDrain = scenario is "OSC drain" or "quality drain" or "audio drain" or "second refusal";
+            var repeatRefusal = scenario is "second refusal" or "reindexed refusal" or "fast version refusal";
+            var switchDrain = repeatRefusal || scenario is "OSC drain" or "quality drain" or "audio drain";
             var bitmap = scenario is "canceled during bitmap" or "bitmap preempt" or "bitmap OSC audio";
             wire.HoldCanceledReplan = scenario == "canceled drain" || switchDrain;
             exitCount = savesAtExit = 0;
@@ -1334,7 +1376,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 {
                     var seekToken = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
                     if (scenario == "OSC drain") QueueLegacyQuality();
-                    else switching = scenario is "audio drain" or "second refusal" ? service.SwitchAudioTrackAsync(1) : service.SelectQualityAsync("720p");
+                    else switching = repeatRefusal || scenario == "audio drain" ? service.SwitchAudioTrackAsync(1) : service.SelectQualityAsync("720p");
                     await Until(() => seekToken.IsCancellationRequested, $"{scenario}: switch did not cancel the held seek.");
                     await CancelPlayAsync();
                 }
@@ -1371,15 +1413,53 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 Check(!service.IsSwitchingContent && !service.IsLoading && Field(service, "_qualitySwitchActive") is false &&
                     service.State == PlayerState.Expanded && Field(service, "_closing") is false &&
                     !save.Entered.Task.IsCompleted, "Off closed the input before the deferred sidecar could execute.");
-                if (scenario == "second refusal")
+                if (scenario == "fast version refusal")
                 {
+                    // Deliver cancellation only once the version refusal has already
+                    // checked the in-flight slot, independent of HTTP scheduling.
+                    var read = typeof(PlayerService).GetField("_subtitleReadOperation", Flags)!;
+                    var held = read.GetValue(service);
+                    Check(held != null, "No rescued read to interrupt.");
+                    read.SetValue(service, null);
+                    wire.FailStart = true;
+                    try
+                    {
+                        await service.SwitchVersionAsync(new() { FileId = 43 });
+                        ++starts;
+                        Check(wire.Starts == starts && !service.IsSwitchingContent && ReferenceEquals(session, manager.CurrentSession) &&
+                            !save.Entered.Task.IsCompleted && exitCount == 0, "Version refusal did not leave the rescue in flight.");
+                    }
+                    finally
+                    {
+                        wire.FailStart = false;
+                        read.SetValue(service, held);
+                        Call(service, "CancelSubtitleSelectionRead");
+                    }
+                    await Until(() => text.EnglishRequests >= 2, "The surviving file did not retry the interrupted read.");
+                    text.Release.TrySetResult();
+                }
+                else if (repeatRefusal)
+                {
+                    if (scenario == "reindexed refusal")
+                    {
+                        // Model a stored-list refresh retaining the same row and preference.
+                        lock (Field(service, "_subtitleTrackStateLock")!)
+                        lock (manager.SubtitleInventorySyncRoot)
+                        {
+                            track.Index = 1;
+                            typeof(PlayerService).GetField("_activeSubtitleServerIndex", Flags)!.SetValue(service, track.Index);
+                            typeof(PlayerService).GetField("_pendingSubtitlePreferenceIndex", Flags)!.SetValue(service, track.Index);
+                            wire.ExpectedSubtitleIndex = SubtitleAutoSelect.PlaybackPreferenceIndex(track, session, manager.WatchDetail);
+                        }
+                    }
                     wire.ReplanEntered = wire.HoldCanceledReplan = false;
                     wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
                     var second = service.SelectQualityAsync("720p");
                     await Until(() => wire.ReplanEntered && service.IsSwitchingContent, "Second switch did not interrupt the read.");
                     text.Release.TrySetResult();
                     await switching!.WaitAsync(TimeSpan.FromSeconds(5));
-                    Check(!save.Entered.Task.IsCompleted && exitCount == 0 && Field(service, "_pendingSubtitlePreferenceIndex") is 0,
+                    Check(!save.Entered.Task.IsCompleted && exitCount == 0 && Field(service, "_pendingSubtitlePreferenceIndex") is int pending &&
+                        pending == (scenario == "reindexed refusal" ? 1 : 0),
                         "The interrupted sidecar was saved, dropped or closed before the second refusal.");
                     switching = second;
                     wire.ReplanRelease.TrySetResult();
@@ -1388,6 +1468,9 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 await save.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Check(player.GetPropertyDouble("sid") > 0 && Field(service, "_closing") is false,
                     "Off closed the input before the text preference was saved.");
+                if (repeatRefusal)
+                    Check(ReferenceEquals(Field(service, "_executedSubtitleTrack"), track) && service.ActiveSubtitleServerIndex == track.Index,
+                        "The retry did not execute the retained subtitle choice.");
                 save.Release.TrySetResult();
                 if (switching != null)
                 {
