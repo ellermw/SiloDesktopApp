@@ -178,6 +178,7 @@ public partial class PlayerService : IDisposable
     private int _pendingPlanInvalidations;
     private CancellationTokenSource? _seekRestartCts;
     private long _seekRestartGeneration;
+    private long? _seekRestartBusyRevision;
     private readonly SemaphoreSlim _playRequestGate = new(1, 1);
     private CancellationTokenSource? _playRequestCts;
     private CancellationTokenSource? _scopedViewerPlayCts;
@@ -999,8 +1000,14 @@ public partial class PlayerService : IDisposable
                 ?? throw new InvalidOperationException("The player is no longer active.");
             var wasPaused = CaptureUserPausedState();
 
-            SetSwitchingContent(true);
-            IsLoading = true;
+            lock (_playbackBusyLock)
+            {
+                // A canceled play may already have abandoned its drain before we claim busy.
+                if (generation != Volatile.Read(ref _seekRestartGeneration)) return;
+                SetSwitchingContent(true);
+                IsLoading = true;
+                _seekRestartBusyRevision = _playbackBusyRevision;
+            }
             // The replan round trip precedes the load; a framed session shows
             // its transparent spinner for the whole reload, not only the load.
             if (ShowTransportReloading(mpv))
@@ -1147,6 +1154,21 @@ public partial class PlayerService : IDisposable
         try { cts.Cancel(); }
         catch (ObjectDisposedException) { }
         cts.Dispose();
+    }
+
+    private void ReleaseAbandonedSeekBusy()
+    {
+        lock (_playbackBusyLock)
+        {
+            // A submitted native load or another busy claim owns its own completion.
+            if (_closing || _seekRestartBusyRevision != _playbackBusyRevision ||
+                Volatile.Read(ref _seekRestartCts) != null) return;
+            SetSwitchingContent(false);
+            IsLoading = false;
+            _seekRestartBusyRevision = null;
+            if (_playbackCts is { } loadingOwner)
+                App.MainWindowInstance?.HideLoadingOverlay(loadingOwner);
+        }
     }
 
     private async Task CancelAndDrainTransportRestartsAsync(CancellationToken ct = default)
@@ -2945,6 +2967,7 @@ public partial class PlayerService : IDisposable
         catch
         {
             _subtitleMenuPending = wasSubtitleMenuPending;
+            ReleaseAbandonedSeekBusy();
             throw;
         }
         finally { _playDrainPending = false; }

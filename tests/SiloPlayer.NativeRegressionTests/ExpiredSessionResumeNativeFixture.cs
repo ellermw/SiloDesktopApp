@@ -82,6 +82,7 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.CanceledPlayDuringRecoveryAsync();
             await fixture.CanceledPlayDuringRecoveryAsync(pauseDuringStart: true);
             await fixture.CanceledPlayDuringNativeLoadAsync();
+            await fixture.CanceledPlayDuringSeekAsync();
             await fixture.CancelDuringInitialSubmissionAsync();
             await fixture.MediaFirstAsync("direct-origin-404", hls: false, proxyNode: false, MediaServer.Refusal.NotFound);
             await fixture.MediaFirstAsync("direct-proxy-410-then-control-404", hls: false, proxyNode: true, MediaServer.Refusal.Gone);
@@ -164,19 +165,43 @@ internal static class ExpiredSessionResumeNativeFixture
             var gate = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
             var revision = Field(service, "_playbackBusyRevision");
             using var request = new CancellationTokenSource();
-            Check(await gate.WaitAsync(TimeSpan.FromSeconds(5)), "Could not hold the transport gate.");
+            // Queue ahead of the play so we take the gate as soon as its drain cancels a held seek.
+            var holdGate = gate.WaitAsync(TimeSpan.FromSeconds(5));
+            var generation = Field(service, "_seekRestartGeneration");
+            var play = service.PlayAsync("another-episode", cancellationToken: request.Token);
+            Check(await holdGate, "Could not hold the transport gate.");
             try
             {
-                var generation = Field(service, "_seekRestartGeneration");
-                var play = service.PlayAsync("another-episode", cancellationToken: request.Token);
                 await Until(() => !Equals(generation, Field(service, "_seekRestartGeneration")), 3, "The live play did not enter the drain.");
                 Check(!play.IsCompleted, "The play did not wait for the held transport gate.");
                 request.Cancel();
                 await play.WaitAsync(TimeSpan.FromSeconds(5));
                 Check(ReferenceEquals(service.Manager, run.Manager) && Equals(revision, Field(service, "_playbackBusyRevision")),
-                    "The canceled drain retired the recovery's busy claim.");
+                    "The canceled drain replaced the manager or changed the busy revision.");
             }
             finally { gate.Release(); }
+        }
+
+        internal async Task CanceledPlayDuringSeekAsync()
+        {
+            var run = await BeginAsync("canceled-play-during-seek", hls: true, proxyNode: false, cut: false);
+            Set(service, "_timelineOffsetSeconds", 5d);
+            var hold = wire.HoldReplan(run.SessionId);
+            try
+            {
+                service.SeekTo(1); // Before the exposed HLS window.
+                await wire.ReplanHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(service.IsLoading && service.IsSwitchingContent, "The held seek did not claim busy.");
+                await CancelPlayInDrainAsync(run);
+            }
+            finally { hold.TrySetResult(); }
+
+            Check(!service.IsLoading && !service.IsSwitchingContent && wire.Starts == run.Starts && run.Manager.SessionId == run.SessionId,
+                "The canceled drain stranded or replaced the original session.");
+            await PlayingAsync(run);
+            service.SeekTo(15); // In the surviving window, native second 10.
+            await Until(() => run.Mpv.Position >= 9.5, 3, "The surviving player rejected a subsequent seek.");
+            await EndAsync(run);
         }
 
         internal async Task CanceledPlayDuringRecoveryAsync(bool pauseDuringStart = false)
