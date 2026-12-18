@@ -40,18 +40,21 @@ public partial class PlayerService
         if (HasRemoteAuthority) await CloseAsync();
         ct.ThrowIfCancellationRequested();
         var owner = _localAuthority;
-        var generation = Volatile.Read(ref _playRequestGeneration);
+        var reservation = Interlocked.Increment(ref _nextPlayIntent);
+        var closeGeneration = Volatile.Read(ref _closeGeneration);
         var authority = owner.ApiClient.CaptureContext();
-        bool Current() => ReferenceEquals(owner, _activeAuthority) && generation == Volatile.Read(ref _playRequestGeneration) && !_closing && owner.ApiClient.IsCurrentContext(authority) && !ct.IsCancellationRequested;
+        bool Current() => ReferenceEquals(owner, _activeAuthority) && closeGeneration == Volatile.Read(ref _closeGeneration) &&
+            reservation >= Volatile.Read(ref _viewerPlayReservation) && !_closing && !IsWatchTogetherPlayback &&
+            owner.ApiClient.IsCurrentContext(authority) && !ct.IsCancellationRequested;
         try
         {
-            var (shuffle, activate) = await ShuffleController.PrepareStartAsync(scope, ct);
+            await using var start = await ShuffleController.PrepareStartAsync(scope, ct);
             if (!Current()) return;
+            var shuffle = start.Shuffle;
             int? libraryId = scope.Kind == "library" && int.TryParse(scope.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var library) ? library : null;
             await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId,
-                shuffleId: shuffle.Id, authority: owner, cancellationToken: ct, activateShuffle: activate);
+                shuffleId: shuffle.Id, authority: owner, cancellationToken: ct, preparedShuffle: (reservation, start));
         }
-        catch (OperationCanceledException) { }
         catch (ApiException error) when (error.StatusCode == 409) { if (Current()) ReportShuffleFailure(HudText("shuffle.nothingToPlay", "Nothing here can be played.")); }
         catch { if (Current()) ReportShuffleFailure(HudText("web.shuffle.startFailed", "Couldn't start shuffle.")); }
     }

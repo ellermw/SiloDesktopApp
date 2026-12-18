@@ -293,6 +293,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         internal TaskCompletionSource BoundaryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseBoundary = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal List<(string Path, string? Profile)> Requests = [];
+        internal List<(string Path, string? Profile)> DeletedShuffles = [];
         internal bool AcceptStart, BoxSetsEnabled, HoldBoxSet;
         internal int Stops, Suggestions, BoxSetReads, MembershipReads;
         internal bool HoldStop, BoxSetPlayed, HoldMembership;
@@ -313,7 +314,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
             }
             if (SubtitleAiEnabled && path == "/api/v2/subtitles/providers/status")
                 return Json("""{"enabled":false}""");
-            lock (Requests) Requests.Add((path, request.Headers.TryGetValues("X-Profile-Id", out var profiles) ? profiles.Single() : null));
+            var profileId = request.Headers.TryGetValues("X-Profile-Id", out var profiles) ? profiles.Single() : null;
+            lock (Requests) Requests.Add((path, profileId));
             if (path == "/still") return new(HttpStatusCode.OK) { Content = new ByteArrayContent(File.ReadAllBytes(Path.Combine(Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_READER_FIXTURES")!, "audiobook-cover.png"))) };
             if (path == "/api/v2/catalog/search/capabilities") return Json("""{"box_sets":true}""");
             if (path == "/api/v2/user/libraries") return Json("""{"items":[{"id":73,"box_sets_enabled":true}]}""");
@@ -361,6 +363,17 @@ internal static partial class EpisodeQuickPlayNativeFixture
                     current = new { content_id = "pick-" + library, type = "episode", title = "First pick" },
                     next = new { content_id = "next-" + library, type = "episode", title = "Next pick" },
                 }));
+            }
+            if (path == "/api/v2/shuffles/shuffle-73/advance" && request.Method == HttpMethod.Post)
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                Check(body.RootElement.GetProperty("from_content_id").GetString() == "pick-73", "Advanced the wrong shuffle item.");
+                return Json("""{"id":"shuffle-73","scope":{"kind":"library","id":"73","title":"Fixture library"},"current":{"content_id":"next-73","type":"episode"},"next":{"content_id":"later-73","type":"episode"}}""");
+            }
+            if (path.StartsWith("/api/v2/shuffles/") && request.Method == HttpMethod.Delete)
+            {
+                DeletedShuffles.Add((path, profileId));
+                return new(HttpStatusCode.NoContent);
             }
             if (path.StartsWith("/api/v2/watch/"))
             {
