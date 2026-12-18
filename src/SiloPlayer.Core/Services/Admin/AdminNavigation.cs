@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Admin;
 
 namespace SiloPlayer.Core.Services.Admin;
@@ -304,7 +305,8 @@ public static class AdminNavigation
 
     private static string SearchText(string groupLabel, AdminNavLeaf leaf) => string.Join(' ',
         new[] { groupLabel, SidebarLabel(leaf.Route), AdminText.T(leaf.DescriptionKey) }
-            .Concat(leaf.Keywords).Concat(leaf.KeywordKeys.Select(key => AdminText.T(key))).Concat(leaf.SettingKeys.Select(key => AdminText.T(key))));
+            .Concat(leaf.Keywords).Concat(leaf.KeywordKeys.Select(key => AdminText.T(key)))
+            .Concat(leaf.SettingKeys.Select(key => AppStrings.Get(key, fallback: AdminText.T(key)))));
 
     private static string[] SearchTokens(string query)
     {

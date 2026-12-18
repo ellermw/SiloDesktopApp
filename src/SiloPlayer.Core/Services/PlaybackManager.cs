@@ -179,6 +179,22 @@ public partial class PlaybackManager : IDisposable
             preferredEditionKey);
     }
 
+    private volatile WatchPartyPreparation? _roomPreparation;
+    private volatile WatchPartyPreparation? _releasedPreparation;
+    public bool RoomPreparationPending => _roomPreparation != null;
+
+    // Release changes how a replacement is opened. The original session
+    // still has no publishable progress until the player actually advances.
+    public void MarkRoomPreparationReleased(WatchPartyPreparation preparation)
+    {
+        if (_roomPreparation == preparation) _releasedPreparation = preparation;
+    }
+
+    public void MarkRoomPlaybackStarted(string sessionId)
+    {
+        if (_sessionId == sessionId) _roomPreparation = null;
+    }
+
     public async Task<PlaybackStartResponse> StartSessionAsync(
         int fileId,
         double startPosition = 0,
@@ -191,7 +207,8 @@ public partial class PlaybackManager : IDisposable
         PlaybackQualityPreferences? preferences = null,
         int? subtitleTrackIndex = null,
         bool preserveTrackIntent = false,
-        ApiIdentityContext? expectedIdentityContext = null)
+        ApiIdentityContext? expectedIdentityContext = null,
+        WatchPartyPreparation? watchPartyPreparation = null)
     {
         var owner = expectedIdentityContext ?? _apiClient.CaptureIdentityContext();
         if (!_apiClient.IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Playback owner changed.", ct);
@@ -218,6 +235,7 @@ public partial class PlaybackManager : IDisposable
             ProtocolVersion = 3,
             ClientFeatures = ["playback_plan_v3", "plan_invalidated_v1", "subrip_sidecar_v1"],
             FileId = fileId,
+            WatchPartyPreparation = watchPartyPreparation,
             ProfileId = _authService.SelectedProfileId ?? "",
             PlaybackAttemptId = Guid.NewGuid().ToString(),
             QualityPreference = NormalizeQualityPreference(
@@ -252,7 +270,7 @@ public partial class PlaybackManager : IDisposable
         if (SupportsConnectionRecovery && SupportsPlanSummary && CurrentSession is { } current)
             FlushPlanSummaryBeforeStart?.Invoke(current);
         var decision = await _playbackApi.StartPlaybackV3Async(request, ct, owner, summaryWaitToken ?? ct).ConfigureAwait(false);
-        if (!RequiresReplayReplacement(decision) || canReplace?.Invoke() == false) return decision;
+        if (!RequiresReplayReplacement(decision) || request.WatchPartyPreparation != null || canReplace?.Invoke() == false) return decision;
 
         ct.ThrowIfCancellationRequested();
         request.PlaybackAttemptId = Guid.NewGuid().ToString();
@@ -294,6 +312,7 @@ public partial class PlaybackManager : IDisposable
         _qualityPreferenceV3 = request.QualityPreference;
         _bandwidthCapKbpsV3 = request.BandwidthCapKbps;
         _sessionId = response.SessionId;
+        _roomPreparation = request.WatchPartyPreparation;
         CurrentSession = response;
         SessionRetirementPending = false;
         AcknowledgeGrantedSubtitleIntent(subtitleRevision);
@@ -1216,6 +1235,9 @@ public partial class PlaybackManager : IDisposable
         Action<PlaybackStartResponse>? onSessionAdopted,
         CancellationToken ct)
     {
+        var previousPreparation = _roomPreparation;
+        if (previousPreparation != null && CurrentSession?.MediaFileId != fileId)
+            throw new InvalidOperationException("A room preparation cannot change the selected file.");
         var owner = _apiClient.CaptureIdentityContext();
         var previousSessionId = _sessionId;
         var previousSession = CurrentSession;
@@ -1223,17 +1245,24 @@ public partial class PlaybackManager : IDisposable
         CaptureReplacementSubtitleIntent();
         audioTrackIndex ??= ReplacementAudioIndex(fileId);
         var clientProgress = _progressPersistenceV3 == "client";
-        Task<PlaybackStartResponse> StartReplacementAsync() => StartSessionAsync(
-            fileId,
-            startPosition,
-            forceStartPosition,
-            audioTrackIndex,
-            forceDirectAudioSelection,
-            disableProgressPersistence: clientProgress,
-            qualityPreference: qualityPreference,
-            ct: ct,
-            preserveTrackIntent: true,
-            expectedIdentityContext: owner);
+        async Task<PlaybackStartResponse> StartReplacementAsync()
+        {
+            Task<PlaybackStartResponse> Open(WatchPartyPreparation? preparation) => StartSessionAsync(
+                fileId, startPosition, forceStartPosition, audioTrackIndex, forceDirectAudioSelection,
+                disableProgressPersistence: clientProgress,
+                qualityPreference: qualityPreference, ct: ct, preserveTrackIntent: true,
+                expectedIdentityContext: owner, watchPartyPreparation: preparation);
+
+            var preparing = previousPreparation == _releasedPreparation ? null : previousPreparation;
+            try { return await Open(preparing).ConfigureAwait(false); }
+            catch (ApiException ex) when (ex.StatusCode == 409 && preparing != null &&
+                preparing == _releasedPreparation && !ct.IsCancellationRequested &&
+                _apiClient.IsCurrentIdentityContext(owner) && _sessionId == previousSessionId)
+            {
+                // The server released this transition while its replacement was in flight.
+                return await Open(null).ConfigureAwait(false);
+            }
+        }
 
         PlaybackStartResponse response;
         try
@@ -1273,7 +1302,7 @@ public partial class PlaybackManager : IDisposable
         {
             _ = RetireSupersededSessionAsync(
                 previousSessionId,
-                Math.Max(0, previousFinalPosition ?? startPosition));
+                previousPreparation != null ? double.NaN : Math.Max(0, previousFinalPosition ?? startPosition));
         }
 
         // Start omission means Auto, not Off. Reconcile any different grant
@@ -1371,6 +1400,7 @@ public partial class PlaybackManager : IDisposable
     {
         ct.ThrowIfCancellationRequested();
         UpdatePosition(position, isPaused);
+        if (RoomPreparationPending) return;
         // Scrubbing and repeated skips queue one report per seek, and each
         // queued report sends the latest position anyway. The next eligible
         // waiter sends the latest state. A canceled waiter must not
@@ -1383,7 +1413,7 @@ public partial class PlaybackManager : IDisposable
             if (Interlocked.Exchange(ref _immediateProgressPending, 0) == 0)
                 return;
             sessionId = _sessionId;
-            if (sessionId == null || SessionRetirementPending || CurrentSessionMissing)
+            if (sessionId == null || RoomPreparationPending || SessionRetirementPending || CurrentSessionMissing)
                 return;
             await _playbackApi.ReportProgressAsync(
                 sessionId,
@@ -1556,7 +1586,7 @@ public partial class PlaybackManager : IDisposable
                 return true;
             }
 
-            if (double.IsFinite(position))
+            if (double.IsFinite(position) && !RoomPreparationPending)
             {
                 try
                 {
@@ -1609,6 +1639,7 @@ public partial class PlaybackManager : IDisposable
                 string.Equals(_sessionId, sessionId, StringComparison.Ordinal))
             {
                 _sessionId = null;
+                _roomPreparation = null;
                 CurrentSession = null;
                 StreamUrl = null;
                 SessionRetirementPending = false;
@@ -1674,11 +1705,10 @@ public partial class PlaybackManager : IDisposable
         _progressStopCts = new CancellationTokenSource();
         var stopToken = _progressStopCts.Token;
         _consecutiveProgressFailures = 0;
+        var sessionId = _sessionId;
         _progressTimer = ProgressTimerClock.CreateTimer(async _ =>
         {
-            var sessionId = _sessionId; // Capture to avoid race with StopSessionAsync
-            if (sessionId == null) return;
-            if (stopToken.IsCancellationRequested) return;
+            if (sessionId == null || RoomPreparationPending || sessionId != _sessionId || stopToken.IsCancellationRequested) return;
 
             if (!_progressGuard.Wait(0)) return; // skip if previous report still in-flight
             try

@@ -27,6 +27,7 @@ public sealed partial class MainWindow
 {
     private AdminMonitorAuthority? _adminAuthority;
     private AdminMaintenanceApi? _maintenanceApi;
+    private ServerActivityStore? _serverActivity;
     private bool _criticalContentLoaded;
     private HomeViewModel? _criticalContentSource;
     private bool _criticalContentSawLoading;
@@ -43,8 +44,10 @@ public sealed partial class MainWindow
         if (_maintenanceApi != null) _maintenanceApi.CatalogChanged += OnMaintenanceCatalogChanged;
         // The shared store is app-lifetime: resolving it here starts the admin channel
         // lease for an acting admin even before any indicator is shown.
-        try { _ = App.Services.GetService<ServerActivityStore>(); }
+        try { _serverActivity = App.Services.GetService<ServerActivityStore>(); }
         catch (InvalidOperationException) { }
+        _serverActivity?.SetSubtitleJobsVisible(Visible);
+        VisibilityChanged += OnAdminMonitorWindowVisibilityChanged;
         MainServerActivityButton.HideWhenEmpty = true;
         MobileServerActivityButton.HideWhenEmpty = true;
         MobileServerActivityButton.ButtonSize = 36;
@@ -83,6 +86,7 @@ public sealed partial class MainWindow
 
     private void DisposeAdminMonitor()
     {
+        VisibilityChanged -= OnAdminMonitorWindowVisibilityChanged;
         if (_adminAuthority != null) _adminAuthority.AvailabilityChanged -= OnAdminAvailabilityChanged;
         if (_maintenanceApi != null) _maintenanceApi.CatalogChanged -= OnMaintenanceCatalogChanged;
         _navigationService.Navigated -= OnNavigated_AdminMonitor;
@@ -90,6 +94,9 @@ public sealed partial class MainWindow
         _navigationService.CurrentPageHoldsUnsavedEdits = null;
         DetachCriticalContentSource();
     }
+
+    private void OnAdminMonitorWindowVisibilityChanged(object sender, WindowVisibilityChangedEventArgs args) =>
+        _serverActivity?.SetSubtitleJobsVisible(args.Visible);
 
     private bool _adminNavigationApproved;
     private bool _adminNavigationPending;
@@ -118,7 +125,16 @@ public sealed partial class MainWindow
             else if (mode == Microsoft.UI.Xaml.Navigation.NavigationMode.Forward && ContentFrame.CanGoForward) _navigationService.GoForwardImmediately();
             else _navigationService.NavigateImmediately(type, parameter);
         }
-        finally { _adminNavigationApproved = false; _adminNavigationPending = false; }
+        finally { CompleteAdminNavigation(); }
+    }
+
+    private void CompleteAdminNavigation()
+    {
+        _adminNavigationApproved = false;
+        _adminNavigationPending = false;
+        // A cancelled departure has no Navigated event. Resume outside the frame callback either way.
+        if (_navigationHostLoaded && _pendingActivations.HasPending)
+            DispatcherQueue.TryEnqueue(() => { if (!_windowClosed) TryConsumePendingActivation(); });
     }
 
     private void OnMaintenanceCatalogChanged(ApiRequestContext context, long epoch) => DispatcherQueue.TryEnqueue(() =>

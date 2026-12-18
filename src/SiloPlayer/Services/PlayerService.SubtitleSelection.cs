@@ -190,8 +190,8 @@ public partial class PlayerService
             requested.Language, null, null, true, new SubtitleTrackSignature
             {
                 Source = requested.Source ?? "embedded", Language = requested.Language, Codec = requested.Codec,
-                Label = requested.Label, Forced = requested.Forced, HearingImpaired = requested.HearingImpaired,
-            }));
+                Label = SubtitleAutoSelect.PlaybackLabel(requested), Forced = requested.Forced, HearingImpaired = requested.HearingImpaired,
+            }, SubtitleAutoSelect.GrantedIndex(session)));
         return tracks.FirstOrDefault(t => t.Index == index);
     }
 

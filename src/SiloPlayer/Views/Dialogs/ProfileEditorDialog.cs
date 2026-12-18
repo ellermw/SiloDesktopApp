@@ -108,6 +108,7 @@ public sealed partial class ProfileEditorDialog
     private bool _avatarChanged;
     private bool _saving;
     private bool _clearPin;
+    private readonly bool _canEditPin;
     private bool _applyingKidsPreset;
     private bool _contentRatingTouched;
     private bool _libraryAccessTouched;
@@ -121,6 +122,8 @@ public sealed partial class ProfileEditorDialog
         AuthApi authApi, bool ageSupported, bool requireAgeSupported, bool createsPrimary = false)
     {
         _profile = profile;
+        _canEditPin = string.IsNullOrEmpty(profile?.SyncId) ||
+            App.Services.GetRequiredService<AuthService>().CurrentUser?.Impersonation?.Active != true;
         _isPrimary = profile?.IsPrimary ?? createsPrimary;
         _libraries = libraries.OrderBy(library => library.SortOrder).ToList();
         _avatarUploadEnabled = avatarUploadEnabled;
@@ -139,9 +142,9 @@ public sealed partial class ProfileEditorDialog
         _dialog.CornerRadius = new CornerRadius(12); _dialog.Resources["OverlayCornerRadius"] = new CornerRadius(12);
         var heading = new StackPanel { Spacing = 8 };
         heading.Children.Add(new TextBlock { Text = profile == null ? "New profile" : "Edit profile", FontSize = 18, LineHeight = 18, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = FontWeights.SemiBold });
-        heading.Children.Add(new TextBlock { Text = "Set the avatar, name, PIN, and access rules for this profile.", FontSize = 14, LineHeight = 20, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = FontWeights.Normal, Foreground = Brush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap });
+        heading.Children.Add(new TextBlock { Text = _canEditPin ? "Set the avatar, name, PIN, and access rules for this profile." : "The account holder manages the PIN for this shared profile.", FontSize = 14, LineHeight = 20, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, FontWeight = FontWeights.Normal, Foreground = Brush("SecondaryTextBrush"), TextWrapping = TextWrapping.Wrap });
         ((TextBlock)heading.Children[0]).Keyed(profile == null ? "web.profiles.editor.titleNew" : "web.profiles.editor.titleEdit");
-        ((TextBlock)heading.Children[1]).Keyed("web.profiles.editor.description");
+        ((TextBlock)heading.Children[1]).Keyed(_canEditPin ? "web.profiles.editor.description" : "web.profiles.editor.sharedPinDescription");
         _dialog.Title = heading;
         void Reflow()
         {
@@ -340,7 +343,7 @@ public sealed partial class ProfileEditorDialog
         pinField.Children.Add(_pinLabel);
         pinField.Children.Add(_pinBox);
         pinField.Children.Add(_clearPinButton);
-        fields.Children.Add(pinField);
+        if (_canEditPin) fields.Children.Add(pinField);
         Grid.SetColumn(fields, 1);
         basic.Children.Add(fields);
         basic.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -500,8 +503,9 @@ public sealed partial class ProfileEditorDialog
         _presetHost.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
         if (supported)
         {
-            _avatarPicker = new FarmAvatarPicker(App.Services.GetRequiredService<SiloApiClient>().BaseUrl, _selectedAvatar);
+            _avatarPicker = new FarmAvatarPicker(App.Services.GetRequiredService<SiloApiClient>(), _selectedAvatar);
             _avatarPicker.Pressed += SelectAvatar;
+            _avatarPicker.CatalogChanged += UpdateAvatarPreview;
             _presetHost.Children.Add(_avatarPicker.Root);
         }
         UpdateAvatarPreview();
@@ -666,7 +670,7 @@ public sealed partial class ProfileEditorDialog
                 // leaves a stored one in place when a chosen file replaces it by the upload that follows.
                 Avatar = _profile == null ? preset
                     : avatar != null || deleteUpload || !_avatarChanged ? null : preset ?? "",
-                Pin = _clearPin ? "" : string.IsNullOrWhiteSpace(_pinBox.Password) ? null : _pinBox.Password,
+                Pin = !_canEditPin ? null : _clearPin ? "" : string.IsNullOrWhiteSpace(_pinBox.Password) ? null : _pinBox.Password,
                 IsChild = _kidsToggle.IsOn,
                 MaxContentRating = _ratingValues[Math.Max(0, _ratingBox.SelectedIndex)],
                 MaxAdvisoryAgeSupported = _ageSupported, RequireAdvisoryAgeSupported = _requireAgeSupported,
@@ -802,8 +806,8 @@ public sealed partial class ProfileEditorDialog
     {
         _avatarNamePreview.Text = string.IsNullOrWhiteSpace(_nameBox.Text) ? AppStrings.Get("web.profiles.editor.preview") : _nameBox.Text.Trim();
         var pending = _avatarFileBytes != null;
-        var chosen = FarmAvatars.Find(_selectedAvatar);
-        _avatarPicker?.Show(pending ? "" : _selectedAvatar, hint: !KeepsUpload && !pending);
+        var chosen = _avatarPicker?.Find(_selectedAvatar) ?? FarmAvatars.Find(_selectedAvatar);
+        _avatarPicker?.Show(_selectedAvatar, hint: !KeepsUpload && !pending, pendingUpload: pending);
         _removeAvatarButton.Visibility = pending || KeepsUpload ? Visibility.Visible : Visibility.Collapsed;
 
         ImageSource? picture = null;
@@ -818,10 +822,10 @@ public sealed partial class ProfileEditorDialog
             picture = RemoteImageConverter.Convert(chosen.Url(App.Services.GetRequiredService<SiloApiClient>().BaseUrl)!, typeof(ImageSource), 96d, "") as ImageSource;
             _avatarStatus.Text = chosen.Label;
         }
-        else if (KeepsUpload && !string.IsNullOrWhiteSpace(_profile?.AvatarUrl))
+        else if (!_avatarChanged && !string.IsNullOrWhiteSpace(_profile?.AvatarUrl))
         {
             picture = (ImageSource)RemoteImageConverter.Convert(_profile.AvatarUrl, typeof(ImageSource), null!, string.Empty);
-            _avatarStatus.Text = AppStrings.Get("web.profiles.editor.customUpload");
+            _avatarStatus.Text = AppStrings.Get(KeepsUpload ? "web.profiles.editor.customUpload" : "web.profiles.editor.avatarAlt");
         }
         else
         {

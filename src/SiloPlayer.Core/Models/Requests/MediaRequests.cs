@@ -290,6 +290,7 @@ public class MediaRequest
     public string? Source { get; set; }
     public int? RequestedByUserId { get; set; }
     public string RequestedByProfileId { get; set; } = "";
+    public string? RequestedByApp { get; set; }
     public bool? IsAnime { get; set; }
     public List<RequestTarget>? Targets { get; set; }
     public string IntegrationKind { get; set; } = "";

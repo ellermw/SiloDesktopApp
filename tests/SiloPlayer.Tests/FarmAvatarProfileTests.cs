@@ -38,14 +38,63 @@ public sealed class FarmAvatarProfileTests
     [Theory]
     [InlineData("preset:farm-cow", "farm-cow")]
     [InlineData("farm-arun", "farm-arun")]
-    [InlineData("preset:farm-unicorn", "")]
+    [InlineData("preset:farm-unicorn", "farm-unicorn")]
+    [InlineData("preset:farm-laughing-cow", "farm-laughing-cow")]
+    [InlineData("preset:farm-cow/image", "")]
+    [InlineData("preset:farm-cow--hen", "")]
+    [InlineData("preset:farm-Cow", "")]
     [InlineData("preset:avatar-3", "")]
     [InlineData("preset:dicebear:identicon:pepper-pebble", "")]
     [InlineData("upload:profile-avatars/1/p/original.webp", "")]
     [InlineData("Preset:farm-cow", "")]
     [InlineData("", "")]
     [InlineData(null, "")]
-    public void OnlyAKnownFarmReferenceSelectsAnIcon(string? reference, string expected) => Assert.Equal(expected, FarmAvatars.ParseId(reference));
+    public void AWellFormedReferenceCanIdentifyAnIconOutsideTheLegacyCatalog(string? reference, string expected)
+        => Assert.Equal(expected, FarmAvatars.ParseId(reference));
+
+    private const string Catalog = """
+        {"categories":[{"id":"animals","label":"Tiere","presets":[
+          {"id":"farm-laughing-cow","label":"Lachende Kuh","url":"/profile-avatars/farm-laughing-cow.png"}]},
+          {"id":"machines","label":"Maschinen","presets":[
+          {"id":"farm-red-tractor","label":"Roter Traktor","url":"/profile-avatars/farm-red-tractor.png"}]}]}
+        """;
+
+    [Fact]
+    public async Task BeforeProfileSelectionTheCatalogIsLocalizedAndCachedOnlyForThisViewerAndLanguage()
+    {
+        using var wire = new Wire(Catalog);
+        using var http = new HttpClient(wire);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://silo.invalid");
+        client.SetAccessToken("fixture");
+        var owner = client.CaptureIdentityContext();
+        var catalog = await client.GetAvatarCatalogAsync(owner, "de-DE");
+        Assert.Equal(["Tiere", "Maschinen"], catalog.Select(group => group.Label));
+        Assert.Equal("Lachende Kuh", catalog[0].Avatars.Single().Label);
+        Assert.Equal("preset:farm-red-tractor", catalog[1].Avatars.Single().Reference);
+        Assert.Same(catalog, await client.GetAvatarCatalogAsync(owner, "de-DE"));
+        await client.GetAvatarCatalogAsync(owner, "fr");
+        client.SetProfile("another");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetAvatarCatalogAsync(owner, "fr"));
+        await client.GetAvatarCatalogAsync(client.CaptureIdentityContext(), "fr");
+        Assert.Equal(["/api/v2/profiles/avatar-catalog?locale=de-DE", "/api/v2/profiles/avatar-catalog?locale=fr",
+            "/api/v2/profiles/avatar-catalog?locale=fr"], wire.Paths);
+    }
+
+    [Theory]
+    [InlineData("machines", "animals")]
+    [InlineData("farm-red-tractor", "farm-laughing-cow")]
+    [InlineData("Roter Traktor", " ")]
+    [InlineData("farm-red-tractor", "farm-../foo")]
+    [InlineData("/profile-avatars/", "https://outside.invalid/profile-avatars/")]
+    [InlineData("farm-red-tractor.png", "farm-cow.png")]
+    [InlineData("categories", "missing")]
+    public void BadCatalogsLeaveTheWholeLegacyPickerIntact(string old, string replacement)
+    {
+        var response = JsonSerializer.Deserialize<JsonElement>(Catalog.Replace(old, replacement));
+        Assert.Same(FarmAvatars.Categories, FarmAvatars.FromCatalog(response));
+        Assert.Null(FarmAvatars.Find("farm-unicorn"));
+    }
 
     [Theory]
     [InlineData("https://silo.invalid")]
@@ -139,9 +188,11 @@ public sealed class FarmAvatarProfileTests
     private sealed class Wire(string reply) : HttpMessageHandler
     {
         internal List<JsonElement> Bodies { get; } = [];
+        internal List<string> Paths { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
+            Paths.Add(request.RequestUri!.PathAndQuery);
             if (request.Content != null) Bodies.Add(JsonDocument.Parse(await request.Content.ReadAsStringAsync(token)).RootElement.Clone());
             return new(HttpStatusCode.OK) { Content = new StringContent(reply, Encoding.UTF8, "application/json") };
         }

@@ -445,6 +445,53 @@ public sealed class AdminUsersNestedGuardTests
     }
 
     [Fact]
+    public async Task ProfileSharingClearsOnlyTheReviewedOverrideWithItsOwnValidator()
+    {
+        using var fixture = new Fixture();
+        fixture.Reads["/api/v2/admin/users/capabilities"]["profile_set_edits"] = true;
+        var baseline = fixture.Snapshot("/api/v2/admin/users/2/profile-set/edits",
+            """{"edits":[{"kind":"override","profile_id":"p2","field":"name","etag":"\"shared-v1\"","value":"Here","set_value":"From app","clear_applies":true}]}""");
+        var write = new AdminUsersWrite(AdminUsersOperation.ClearProfileSetOverride, ResourceId: "p2", SettingKey: "name", Readbacks: [baseline]);
+        fixture.Reads[baseline.Path]["edits"]![0]!["etag"] = "\"shared-v2\"";
+        await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => fixture.Send(write));
+        Assert.Equal(0, fixture.Writes);
+        fixture.Reads[baseline.Path]["edits"]![0]!["etag"] = "\"shared-v1\"";
+        var respond = fixture.Kit.Http.Respond;
+        fixture.Kit.Http.Respond = (request, ct) =>
+        {
+            if (request.Method == HttpMethod.Patch) Assert.Equal("\"shared-v1\"", request.Headers.IfMatch.Single().ToString());
+            return respond(request, ct);
+        };
+        await fixture.Send(write);
+        Assert.Equal("PATCH /api/v2/admin/users/2/profiles/p2/overrides/name", fixture.Kit.Http.Requests.Last());
+        Assert.Equal("{\"state\":\"cleared\"}", fixture.Kit.Http.Bodies.Last());
+    }
+
+    [Fact]
+    public async Task AdminSignInLinkChecksPasswordPolicyAndSeparateEmailCapability()
+    {
+        using var fixture = new Fixture();
+        var target = fixture.Reads["/api/v2/admin/users/2"];
+        var caps = fixture.Reads["/api/v2/admin/users/capabilities"];
+        caps["sign_in_links"] = true;
+        target["email"] = "fixture@example.test";
+        target["local_password_allowed"] = false;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Send(new(AdminUsersOperation.CreateSignInLink)));
+        target["local_password_allowed"] = true;
+        var email = new AdminUsersWrite(AdminUsersOperation.CreateSignInLink, new() { ["send_email"] = true });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Send(email));
+        Assert.Equal(0, fixture.Writes);
+        caps["sign_in_link_email"] = true;
+        var respond = fixture.Kit.Http.Respond;
+        fixture.Kit.Http.Respond = (request, ct) => request.Method == HttpMethod.Post
+            ? Task.FromResult(AdminMonitorKit.Json("""{"url":"https://fixture.invalid/sign-in-link#synthetic-link","delivery_status":"failed_or_unknown"}"""))
+            : respond(request, ct);
+        await fixture.Send(email);
+        Assert.Equal("POST /api/v2/admin/users/2/sign-in-links", fixture.Kit.Http.Requests.Last());
+        Assert.Equal("{\"send_email\":true}", fixture.Kit.Http.Bodies.Last());
+    }
+
+    [Fact]
     public async Task QuotaUsesItsIndependentStrongValidator()
     {
         using var fixture = new Fixture();

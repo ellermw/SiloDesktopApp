@@ -8,4 +8,5 @@ public sealed class AccountPasswordCapability
     public int MinimumPasswordLength { get; set; }
     public int MaximumPasswordBytes { get; set; }
     public bool SignOutOtherSessions { get; set; }
+    public bool AddPassword { get; set; }
 }

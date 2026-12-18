@@ -199,6 +199,8 @@ public sealed partial class AdminRequestsPage
         if (user.Length > 0) panel.Children.Add(Button(AccountName(user), "AdminRequestUser-" + id, async () => { _user = user; ReplaceLocation("user", user); await RefreshQueueAsync(); }));
         if (J.Text(request, "created_at").Length > 0) panel.Children.Add(U.Text(J.Text(request, "created_at"), 12, true));
         if (J.Text(request, "source") == "watchlist") panel.Children.Add(U.Text(S("web.admin.requests.viaWatchlist"), 12, true));
+        if (SiloPlayer.Controls.RequestAppAttribution.Build(J.Text(request, "requested_by_app")) is { } attribution)
+            panel.Children.Add(attribution);
         var stateInfo = Stack(U.Text(StateText(request), 13));
         var problem = J.Text(request, "last_error"); if (problem.Length == 0) problem = J.Text(request, "outcome_reason");
         if (problem.Length > 0) stateInfo.Children.Add(U.Text(SafeDisplay(problem), 12, true));
@@ -300,6 +302,8 @@ public sealed partial class AdminRequestsPage
         try { events = await _api.GetEventsAsync(lease, J.Text(request, "id")); } catch (Exception error) { historyError = AdminRequestRules.Error(error); }
         lease.ThrowIfRetired();
         var fields = Stack(U.Text(StateText(request)), U.Text(S("web.admin.requests.detail.requestedBy") + ": " + AccountName(J.Text(request, "requested_by_user_id"))), U.Text("TMDB ID: " + J.Number(request, "tmdb_id")), U.Text(SeasonsText(request), 13, true));
+        if (SiloPlayer.Controls.RequestAppAttribution.Build(J.Text(request, "requested_by_app")) is { } attribution)
+            fields.Children.Insert(2, attribution);
         foreach (var (key, label) in new[] { ("created_at", "requested"), ("approved_at", "approved"), ("completed_at", "completed") })
             if (J.Text(request, key).Length > 0) fields.Children.Add(U.Text(S("web.admin.requests.detail." + label) + ": " + J.Text(request, key), 13, true));
         foreach (var season in J.Items(request, "season_progress"))

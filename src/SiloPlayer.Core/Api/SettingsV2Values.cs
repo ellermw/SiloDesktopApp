@@ -69,6 +69,7 @@ internal static class SettingsV2Values
         ["search.media_scope"] = "enum",
         ["ui.card_overlays"] = "object",
         ["ui.card_overlays_enabled"] = "boolean",
+        ["ui.card_unstarted_episode_counts"] = "boolean",
         ["ui.card_quick_actions"] = "enum",
         ["ui.card_quick_actions_enabled"] = "boolean",
         ["ui.next_up_mode"] = "enum",

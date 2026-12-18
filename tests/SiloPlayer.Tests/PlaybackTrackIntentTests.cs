@@ -1921,7 +1921,50 @@ public sealed class PlaybackTrackIntentTests
         }
     }
 
-    private sealed class Fixture : IDisposable
+    [Fact]
+    public async Task DirectSourceFollowsVerifiedAudioOnOmittedIdentityAndNewerPickDuringReload()
+    {
+        using var scope = new Fixture();
+        var version = scope.Manager.WatchDetail!.Versions.Single(v => v.FileId == 42);
+        version.AudioTracks =
+        [
+            new() { Codec = "opus", Channels = 2, Bitrate = 96 },
+            new() { Codec = "truehd", Default = true, Channels = 8, Bitrate = 3600 },
+        ];
+        var aid = 9;
+        var info = new Dictionary<string, object?>();
+        void Load(int index, int expectedAid, string title, int channels, int bitrate)
+        {
+            var direct = NativeAudioSelection.Apply(PlaybackTransportKind.DirectProgressive,
+                scope.Manager.AudioSelectionForLoad, [4, 9], id => aid = id, () => aid, version);
+            Assert.NotNull(direct);
+            Assert.Equal(expectedAid, aid);
+            Assert.Equal(index, direct.Index);
+            AudioTrackDisplayText.AddPlaybackSourceInfo(info, direct);
+            Assert.Equal(title, info["audio_title"]);
+            Assert.Equal(channels, info["audio_channels"]);
+            Assert.Equal(bitrate, info["audio_bitrate"]);
+        }
+
+        scope.Wire.OmitAudio = true;
+        var initial = await scope.Manager.StartSessionAsync(42);
+        Assert.Null(initial.ProtocolPlan!.SelectedTracks.Audio);
+        AudioTrackDisplayText.AddPlaybackSourceInfo(info, version, initial);
+        Assert.Equal("Opus", info["audio_title"]);
+        Load(0, 4, "Opus", 2, 96);
+
+        scope.Wire.OmitAudio = false;
+        scope.Wire.BlockNext = true;
+        var pending = scope.Manager.ReplanQualityAsync("720p", 12);
+        await scope.Wire.Entered.Task;
+        scope.Manager.RecordLocalAudioSelection(1);
+        scope.Wire.Release.SetResult();
+        var reload = await pending;
+        Assert.Equal(0, reload.ProtocolPlan!.SelectedTracks.Audio!.Index);
+        Load(1, 9, "TrueHD", 8, 3600);
+    }
+
+    internal sealed class Fixture : IDisposable
     {
         public readonly Wire Wire = new();
         public readonly SiloApiClient Api;
@@ -1951,7 +1994,7 @@ public sealed class PlaybackTrackIntentTests
         return new() { FileId = id, AudioTracks = audio, SubtitleTracks = subs };
     }
 
-    private sealed class Wire : HttpMessageHandler
+    internal sealed class Wire : HttpMessageHandler
     {
         public List<JsonElement> Starts = [], Replans = [];
         public List<string> Paths = [];
@@ -1961,6 +2004,7 @@ public sealed class PlaybackTrackIntentTests
         public string? NextReplanFailure;
         public bool BurnInSubtitles;
         public bool OmitTrackIds;
+        public bool OmitAudio;
         public bool PositionalSubtitleIds;
         public bool DownloadedSubtitles;
         public bool IncludeStoredIds;
@@ -2048,7 +2092,8 @@ public sealed class PlaybackTrackIntentTests
                 {
                     protocol_version = 3, plan_id = $"plan-{Starts.Count}-{Replans.Count}", plan_attempt_key = "key", session_id = "session", effective_media_file_id = _file,
                     delivery = "original_http", stream = new { url = "/stream" }, timeline = new { can_seek_anywhere = true },
-                    selected_tracks = new { audio = new { id = $"file:{_file}:audio:{_audio}", index = _audio }, subtitle = GrantOnlyInSubtitle ? null : subtitleIdentity },
+                    selected_tracks = OmitAudio ? (object)new { subtitle = subtitleIdentity } :
+                        new { audio = new { id = $"file:{_file}:audio:{_audio}", index = _audio }, subtitle = GrantOnlyInSubtitle ? null : subtitleIdentity },
                     subtitle = new { mode = _selected < 0 ? "off" : BurnInSubtitles ? "burn_in" : "native", track_id = OmitTrackIds ? "" : _selected < 0 ? null : SubtitleTrackId(_selected), inventory },
                 },
             }));

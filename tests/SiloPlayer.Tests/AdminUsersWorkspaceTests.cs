@@ -386,6 +386,44 @@ public sealed class AdminUsersWorkspaceTests
     }
 
     [Fact]
+    public async Task LostSignInLinkBlocksOnlyThatAccountUntilTheAdminVerifiesTheOutcome()
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        using var workspace = new AdminUsersWorkspace(authority);
+        var api = new AdminUsersApi(kit.Client);
+        var attempts = 0;
+        kit.Http.Respond = (request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (request.Method != HttpMethod.Get)
+            {
+                Assert.Equal("/api/v2/admin/users/2/sign-in-links", path);
+                attempts++;
+                throw new TaskCanceledException("Lost sign-in link response");
+            }
+            return Task.FromResult(AdminMonitorKit.Json(path switch
+            {
+                "/api/v2/admin/users/1" => """{"id":"1","role":"admin","is_owner":true,"enabled":true}""",
+                "/api/v2/admin/users/2" => """{"id":"2","role":"user","enabled":true,"password_login":true,"local_password_allowed":true}""",
+                _ => """{"available":true,"allowed":true,"state":"available","sign_in_links":true}""",
+            }));
+        };
+        var generation = workspace.Activate();
+        var review = await workspace.ReadAsync(generation, (lease, token) => api.ReviewAsync(lease, "2", token));
+        var create = new AdminUsersWrite(AdminUsersOperation.CreateSignInLink, new JsonObject { ["send_email"] = false });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => workspace.WriteAsync(generation, api, review, create));
+        var pending = Assert.IsType<AdminUsersReconciliation>(workspace.ReceiptReview("2", create.Operation));
+        Assert.False(pending.CanReadBack);
+        Assert.Null(workspace.ReceiptReview("3", create.Operation));
+        Assert.Null(workspace.ReceiptReview("2", AdminUsersOperation.ResetLink));
+        await Assert.ThrowsAsync<AdminUsersReviewRequiredException>(() => workspace.WriteAsync(generation, api, review, create));
+        workspace.AcceptVerifiedOutcome(generation, pending);
+        Assert.Null(workspace.ReceiptReview("2", create.Operation));
+        Assert.Equal(1, attempts);
+    }
+
+    [Fact]
     public async Task LostResetDuringUnloadGuardsBothDeliveryMethodsInTheReplacementWorkspace()
     {
         using var kit = AdminMonitorKit.Create();

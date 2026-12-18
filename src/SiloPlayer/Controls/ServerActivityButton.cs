@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Helpers;
+using SiloPlayer.Services;
 using SiloPlayer.Views.Admin;
 using Windows.UI;
 using A = SiloPlayer.Controls.AdminMonitorUi;
@@ -120,6 +121,7 @@ public sealed class ServerActivityButton : UserControl
         _flyout.Opening += (_, _) => { _open = true; RenderPopover(); };
         _flyout.Closed += (_, _) => { _open = false; ApplyVisibility(); };
         _trigger.Flyout = _flyout;
+        AppLocalization.Register(this, () => { if (_open) RenderPopover(); });
 
         Content = new Grid { Children = { _trigger, _badge, _problemDot } };
         Visibility = Visibility.Collapsed;
@@ -292,6 +294,16 @@ public sealed class ServerActivityButton : UserControl
         else
         {
             var lastIsScans = view.Preparations == null;
+            if (view.SubtitleJobCount > 0 && _store != null && _snapshot.SubtitleJobs.FirstPage is { } jobs)
+            {
+                var rows = new StackPanel();
+                foreach (var job in jobs.Items.Take(3))
+                    rows.Children.Add(AdminSubtitleJobRow.Create(job, _store, _snapshot.SubtitleJobs, compact: true));
+                var section = Section(AdminSubtitleJobsPresentation.Text("title"), ServerActivityPresentation.FormatBadgeCount(view.SubtitleJobCount),
+                    showCount: true, rows, HrefAction(AdminSubtitleJobsPresentation.Href), last: false);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(section, "ServerActivitySubtitleJobs");
+                body.Children.Add(section);
+            }
             body.Children.Add(Section(AdminText.T("web.admin.common.serverActivity.streams"), ServerActivityPresentation.FormatBadgeCount(view.StreamCount),
                 view.StreamCount > 0, StreamsContent(view), OpenActivity, last: false));
             body.Children.Add(Section(AdminText.T("web.admin.common.serverActivity.tasks"), ServerActivityPresentation.FormatBadgeCount(view.Tasks.Count),

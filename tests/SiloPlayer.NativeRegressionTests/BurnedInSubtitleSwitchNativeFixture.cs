@@ -262,14 +262,18 @@ internal static class BurnedInSubtitleSwitchNativeFixture
                 });
                 await Until(() => Get(service, "_loadedMediaInitCts") == null &&
                     service.ActiveSubtitleServerIndex == Spanish + 10 && NativeSidMatches(service, mpv, Spanish + 10));
-                Require(wire.PreferenceWrites == deferredWrites + 1 && wire.LastSubtitlePreferenceIndex == Spanish + 10 &&
+                // Ordinal 11 has no corresponding external in this two-row catalog.
+                // Save the executed Spanish signature, not a combined index or Off.
+                Require(wire.PreferenceWrites == deferredWrites + 1 && wire.LastSubtitlePreferenceIndex == -1 &&
+                    wire.LastPreferenceLabel == "Spanish" && wire.LastPreferenceMode == "always" &&
                     Get(service, "_pendingSubtitlePreferenceIndex") == null && Get(service, "_pendingSubtitlePreferenceOwner") == null,
                     "The deferred text preference was not saved exactly once for its executed rebound identity.");
                 var unrelated = manager.CurrentSession!.SubtitleUrls.Single(t => t.Index == Spanish);
                 Require(unrelated.TrackId != deferredSpanish.TrackId &&
                     await (Task<bool>)Call(service, "SelectSubtitleByServerIndexAsync", unrelated.Index, false)!,
                     "The deferred text fixture did not execute a different row at the outgoing index.");
-                Require(wire.PreferenceWrites == deferredWrites + 1 && wire.LastSubtitlePreferenceIndex == Spanish + 10,
+                Require(wire.PreferenceWrites == deferredWrites + 1 && wire.LastSubtitlePreferenceIndex == -1 &&
+                    wire.LastPreferenceLabel == "Spanish" && wire.LastPreferenceMode == "always",
                     "A stale deferred preference was saved against an unrelated row at the outgoing index.");
             }
             finally
@@ -279,7 +283,7 @@ internal static class BurnedInSubtitleSwitchNativeFixture
             }
             await Loaded(() => (Task)Call(service, "SwitchQualityTierAsync", "480p", null, null)!);
             await Until(() => Get(service, "_loadedMediaInitCts") == null && service.ActiveSubtitleServerIndex == Spanish);
-            Program.Log("PASS: a deferred manual text pick survives quality-plan reindexing, saves its executed index exactly once and cannot persist a different row at its outgoing index.");
+            Program.Log("PASS: a deferred manual text pick survives quality-plan reindexing, saves its executed signature exactly once and cannot persist a different row at its outgoing index.");
 
             // Cancel an actual seek replan before it submits a native load.
             // A rejected bitmap pick must resume the surviving stream; a newer
@@ -1054,7 +1058,8 @@ internal static class BurnedInSubtitleSwitchNativeFixture
                         manager.SubtitleSelectionForLoad == latest + 10 &&
                         (latest == Dvd ? manager.CurrentSession!.IsSubtitleBurnedIn && mpv.GetPropertyDouble("sid") <= 0 :
                             !manager.CurrentSession!.IsSubtitleBurnedIn && NativeSidMatches(service, mpv, latest + 10)) &&
-                        wire.PreferenceWrites == writes + 1 && wire.LastSubtitlePreferenceIndex == latest + 10 &&
+                        wire.PreferenceWrites == writes + 1 && wire.LastSubtitlePreferenceIndex == (latest == Dvd ? Dvd : -1) &&
+                        wire.LastPreferenceMode == "always" && wire.LastPreferenceLabel == latestTrack.NativeTitle &&
                         mpv.IsPaused && service.IsPaused && !(bool)Get(service, "_prematureEofRecoveryActive")! &&
                         Get(service, "_playbackTerminalState") == null,
                         "A newer reindexed subtitle pick lost identity, pause or its preference, or escalated to playback recovery.");
@@ -1085,7 +1090,8 @@ internal static class BurnedInSubtitleSwitchNativeFixture
                     manager.CurrentSession!.SelectedSubtitleTrackId == requestedTrack.TrackId &&
                     (requested == Dvd ? manager.CurrentSession.IsSubtitleBurnedIn && mpv.GetPropertyDouble("sid") <= 0 :
                         !manager.CurrentSession.IsSubtitleBurnedIn && NativeSidMatches(service, mpv, reboundIndex)) &&
-                    wire.PreferenceWrites == writes + 1 && wire.LastSubtitlePreferenceIndex == reboundIndex && mpv.IsPaused,
+                    wire.PreferenceWrites == writes + 1 && wire.LastSubtitlePreferenceIndex == (requested == Dvd ? Dvd : -1) &&
+                    wire.LastPreferenceMode == "always" && wire.LastPreferenceLabel == requestedTrack.NativeTitle && mpv.IsPaused,
                     "A rebound burn-in/text plan loaded the outgoing index, replanned again, or lost its executed preference/pause.");
             }
             Program.Log("PASS: burn-in replans rebind text and bitmap identities to new combined indices, execute once and save the rebound preference while preserving pause.");
@@ -1272,6 +1278,7 @@ internal static class BurnedInSubtitleSwitchNativeFixture
         public bool OmitSpanish;
         public int PreferenceWrites;
         public int LastSubtitlePreferenceIndex = -2;
+        public string? LastPreferenceLabel, LastPreferenceMode;
         public List<JsonElement> Starts = [], Replans = [];
         private int CombinedIndex(int track)
             => track == English && ReindexSpanish && ReuseSpanishIndex ? Spanish :
@@ -1288,7 +1295,13 @@ internal static class BurnedInSubtitleSwitchNativeFixture
                 if (request.Content is { } content)
                 {
                     using var preference = JsonDocument.Parse(await content.ReadAsStringAsync(ct));
-                    if (preference.RootElement.TryGetProperty("subtitle_track_index", out var index)) LastSubtitlePreferenceIndex = index.GetInt32();
+                    if (preference.RootElement.TryGetProperty("subtitle_track_index", out var index))
+                    {
+                        LastSubtitlePreferenceIndex = index.GetInt32();
+                        LastPreferenceMode = preference.RootElement.GetProperty("subtitle_mode").GetString();
+                        LastPreferenceLabel = preference.RootElement.TryGetProperty("track_signature", out var signature) && signature.ValueKind == JsonValueKind.Object
+                            ? signature.GetProperty("label").GetString() : null;
+                    }
                 }
                 return Json("{}");
             }
