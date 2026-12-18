@@ -765,6 +765,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
 
                     // This time the remux seek starts before the outgoing stream ends.
                     foreach (var timing in new[] { "single", "before claim", "after claim", "ordinary claim", "OSC drain", "after claim then audio",
+                        "OSC after refusal", "OSC after submission",
                         "after claim then subtitle", "subtitle then Off", "queued card", "queued card then canceled play",
                         "single then canceled play", "single then canceled play then seek", "canceled play then audio",
                         "canceled play then subtitle", "queued Off then canceled play then audio", "queued Off then audio then canceled play",
@@ -807,7 +808,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
                             Check(!service.IsSwitchingContent && !service.IsLoading && wire.Starts == starts,
                                 "Abandoned play left the seek busy or replaced its input.");
                         }
-                        else if (!queuedOff && timing is not ("single" or "OSC drain" or "single then canceled play" or "deferred subtitle Off save" or "held live Off"))
+                        else if (!queuedOff && timing is not ("single" or "OSC drain" or "OSC after refusal" or "OSC after submission" or
+                            "single then canceled play" or "deferred subtitle Off save" or "held live Off"))
                         {
                             var first = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
                             object? claimed = null;
@@ -886,6 +888,23 @@ internal static partial class PlaybackHudCompletionNativeFixture
                                 $"{timing}: the ended card escaped the transport claim.");
                         if (timing == "deferred subtitle Off save")
                             await VerifyDeferredSubtitleOffSaveAsync(cancelPlay: true);
+                        if (timing is "OSC after refusal" or "OSC after submission")
+                        {
+                            // Step the busy handoff while the HTTP gate keeps the seek CTS alive.
+                            var submitted = timing == "OSC after submission";
+                            if (submitted) Call(service, "BeginMpvLoadBusy");
+                            else Check(Call(service, "ReleaseRefusedSeekBusy", Field(service, "_seekRestartGeneration")) is true,
+                                "The refusing seek did not own busy.");
+                            var revision = Field(service, "_mpvLoadBusyRevision");
+                            QueueLegacyQuality();
+                            await CancelPlayAsync();
+                            await Until(() => !service.IsQualitySwitchActive, "Retired OSC dispatch kept quality busy.");
+                            Check(service.IsSwitchingContent == submitted && service.IsLoading == submitted &&
+                                Field(service, "_seekRestartCts") is CancellationTokenSource { IsCancellationRequested: false },
+                                $"{timing}: OSC restored the wrong busy owner.");
+                            if (submitted) Call(service, "CompleteMpvLoadBusy", revision);
+                            Check(!service.IsSwitchingContent && !service.IsLoading, $"{timing}: completion lost its original revision.");
+                        }
                         wire.ReplanRelease.TrySetResult();
                         if (successor != null) await successor;
                         await Until(() => service.IsPostRollVideoEnded && overlay.Visibility == Visibility.Visible,
@@ -1229,7 +1248,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
         }
 
         foreach (var scenario in new[] { "seek", "quality", "canceled drain", "canceled during bitmap", "bitmap preempt",
-            "OSC drain", "quality drain", "audio drain" })
+            "OSC drain", "quality drain", "audio drain", "bitmap OSC audio", "second refusal", "seek publication" })
         {
             await service.PlayAsync("episode-1", fromStart: true);
             await Until(() => service.State == PlayerState.Expanded && !service.IsLoading && Lead() == -2 &&
@@ -1251,8 +1270,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
             wire.SubtitleSave = save;
             wire.ReplanEntered = false;
             wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            var switchDrain = scenario is "OSC drain" or "quality drain" or "audio drain";
-            var bitmap = scenario is "canceled during bitmap" or "bitmap preempt";
+            var switchDrain = scenario is "OSC drain" or "quality drain" or "audio drain" or "second refusal";
+            var bitmap = scenario is "canceled during bitmap" or "bitmap preempt" or "bitmap OSC audio";
             wire.HoldCanceledReplan = scenario == "canceled drain" || switchDrain;
             exitCount = savesAtExit = 0;
             service.PlaybackEnded += CountExits;
@@ -1264,7 +1283,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 {
                     typeof(PlayerService).GetField("_activeTransportPlan", Flags)!.SetValue(service,
                         PlaybackTransportPlanner.Plan("remux", "/video.y4m"));
-                    service.SeekTo(10);
+                    if (scenario == "seek publication") await Task.Run(() => service.SeekTo(10));
+                    else service.SeekTo(10);
                 }
                 else switching = service.SelectQualityAsync("720p");
                 await Until(() => wire.ReplanEntered, "Sidecar case did not start its replan.");
@@ -1289,11 +1309,32 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     stop.Cancel();
                     await Until(() => !service.IsSwitchingContent, "Canceled play did not abandon the drain.");
                 }
+                else if (scenario == "seek publication")
+                {
+                    var decision = new PreparationGate();
+                    wire.SeekDecision = decision;
+                    wire.AcceptReplan = true;
+                    wire.ReplanRelease.TrySetResult();
+                    try
+                    {
+                        await decision.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        var seekToken = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
+                        switching = service.SwitchAudioTrackAsync(1);
+                        Check(seekToken.IsCancellationRequested && !switching.IsCompleted, "Audio did not retire the decoded seek.");
+                        await CancelPlayAsync();
+                    }
+                    finally
+                    {
+                        wire.AcceptReplan = false;
+                        wire.SeekDecision = null;
+                        decision.Release.TrySetResult();
+                    }
+                }
                 else if (switchDrain)
                 {
                     var seekToken = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
                     if (scenario == "OSC drain") QueueLegacyQuality();
-                    else switching = scenario == "audio drain" ? service.SwitchAudioTrackAsync(1) : service.SelectQualityAsync("720p");
+                    else switching = scenario is "audio drain" or "second refusal" ? service.SwitchAudioTrackAsync(1) : service.SelectQualityAsync("720p");
                     await Until(() => seekToken.IsCancellationRequested, $"{scenario}: switch did not cancel the held seek.");
                     await CancelPlayAsync();
                 }
@@ -1303,7 +1344,16 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     switching = SwitchBitmapSubtitleAsync(index: 1);
                     await Until(() => wire.ReplanEntered, "Bitmap did not take over the seek.");
                     await DeferTextAsync();
-                    if (scenario == "bitmap preempt")
+                    if (scenario == "bitmap OSC audio")
+                    {
+                        QueueLegacyQuality();
+                        var revision = (long)Field(service, "_playbackBusyRevision")!;
+                        var preempt = service.SwitchAudioTrackAsync(1);
+                        Check(!preempt.IsCompleted && (long)Field(service, "_playbackBusyRevision")! > revision,
+                            "Audio did not preempt the queued quality selection during bitmap drain.");
+                        switching = Task.WhenAll(switching, preempt);
+                    }
+                    else if (scenario == "bitmap preempt")
                     {
                         var revision = (long)Field(service, "_playbackBusyRevision")!;
                         var preempt = (Task)Call(service, "SwitchQualityTierAsync", "720p", null, null)!;
@@ -1316,10 +1366,25 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 wire.ReplanRelease.TrySetResult();
                 await text.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 await Task.Yield();
+                if (scenario == "seek publication")
+                    Check(ReferenceEquals(manager.CurrentSession, session), "The canceled seek published an unloaded inventory.");
                 Check(!service.IsSwitchingContent && !service.IsLoading && Field(service, "_qualitySwitchActive") is false &&
                     service.State == PlayerState.Expanded && Field(service, "_closing") is false &&
                     !save.Entered.Task.IsCompleted, "Off closed the input before the deferred sidecar could execute.");
-                text.Release.TrySetResult();
+                if (scenario == "second refusal")
+                {
+                    wire.ReplanEntered = wire.HoldCanceledReplan = false;
+                    wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var second = service.SelectQualityAsync("720p");
+                    await Until(() => wire.ReplanEntered && service.IsSwitchingContent, "Second switch did not interrupt the read.");
+                    text.Release.TrySetResult();
+                    await switching!.WaitAsync(TimeSpan.FromSeconds(5));
+                    Check(!save.Entered.Task.IsCompleted && exitCount == 0 && Field(service, "_pendingSubtitlePreferenceIndex") is 0,
+                        "The interrupted sidecar was saved, dropped or closed before the second refusal.");
+                    switching = second;
+                    wire.ReplanRelease.TrySetResult();
+                }
+                else text.Release.TrySetResult();
                 await save.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Check(player.GetPropertyDouble("sid") > 0 && Field(service, "_closing") is false,
                     "Off closed the input before the text preference was saved.");
@@ -1367,6 +1432,18 @@ internal static partial class PlaybackHudCompletionNativeFixture
             "Manual Next Episode lost its surviving OSC owner.");
     }
 
+    // The client disposes the response after decoding the decision, just before
+    // returning it to the manager. Only the background seek uses this barrier.
+    private sealed class HeldDecisionResponse(PreparationGate gate) : HttpResponseMessage(HttpStatusCode.OK)
+    {
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing && gate.Entered.TrySetResult())
+                Check(gate.Release.Task.Wait(TimeSpan.FromSeconds(10)), "Seek publication was not released.");
+        }
+    }
+
     private sealed class Wire(string origin) : HttpMessageHandler
     {
         internal readonly Dictionary<string, PreparationGate> HeldPreparations = [];
@@ -1378,7 +1455,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
         internal bool NextUpFixture, NextUpEnabled, NextUpReadEntered, LegacyNextUp, NextUpUnavailable;
         internal int NextUpFailures;
         internal TaskCompletionSource? NextUpReadRelease, ReplanRelease, StartRelease;
-        internal PreparationGate? SubtitleSave;
+        internal PreparationGate? SubtitleSave, SeekDecision;
         internal int ExpectedSubtitleIndex = -1;
         internal int CompletedSubtitleSaves;
         internal bool ReplanEntered, AcceptReplan, HoldCanceledReplan;
@@ -1613,10 +1690,15 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 if (start) ++Starts;
                 if (start && StartRelease is { } releaseStart) await releaseStart.Task.WaitAsync(ct);
                 if (start && FailStart) return new(HttpStatusCode.Forbidden){Content=new StringContent("{\"code\":\"denied\"}")};
-                return Json(new { protocol_version = 3, outcome = "playable", session_id = "fixture-session", playback_plan = new { plan_id = start ? "fixture-plan" : "reload-plan", plan_attempt_key = start ? "fixture-key" : "reload-key", session_id = "fixture-session", effective_media_file_id = 42, delivery = "original_http", active_quality = "original", stream = new { url = origin + "/video.y4m", protocol = "http_progressive" }, timeline = new { can_seek_anywhere = true }, source = new { bitrate_kbps = 1536, duration_seconds = 30 }, selected_tracks = new { audio = new { id = "file:42:audio:0", index = 0 } }, subtitle = new { mode = "off", inventory = Array.Empty<object>() } } });
+                return Json(new { protocol_version = 3, outcome = "playable", session_id = "fixture-session", playback_plan = new { plan_id = start ? "fixture-plan" : "reload-plan", plan_attempt_key = start ? "fixture-key" : "reload-key", session_id = "fixture-session", effective_media_file_id = 42, delivery = "original_http", active_quality = "original", stream = new { url = origin + "/video.y4m", protocol = "http_progressive" }, timeline = new { can_seek_anywhere = true }, source = new { bitrate_kbps = 1536, duration_seconds = 30 }, selected_tracks = new { audio = new { id = "file:42:audio:0", index = 0 } }, subtitle = new { mode = "off", inventory = Array.Empty<object>() } } }, start ? null : SeekDecision);
             }
             return Json(new { items = Array.Empty<object>(), settings = Array.Empty<object>(), profiles = Array.Empty<object>(), sections = Array.Empty<object>() });
         }
-        private static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json") };
+        private static HttpResponseMessage Json(object value, PreparationGate? decision = null)
+        {
+            HttpResponseMessage response = decision == null ? new(HttpStatusCode.OK) : new HeldDecisionResponse(decision);
+            response.Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json");
+            return response;
+        }
     }
 }

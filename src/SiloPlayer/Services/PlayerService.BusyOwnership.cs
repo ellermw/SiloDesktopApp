@@ -11,6 +11,8 @@ public partial class PlayerService
     private long _playbackBusyRevision;
     private long _mpvLoadBusyRevision;
     private long _mpvLoadParentBusyRevision;
+    private long? _pendingMpvLoadOwner;
+    private (long Revision, long Parent)? _legacyDispatch;
     private volatile bool _isLoading;
     private long _roomPlaybackGeneration;
     private CancellationTokenSource? _soloVersionSwitchCts;
@@ -62,7 +64,27 @@ public partial class PlayerService
         {
             if (value) ++_playbackBusyRevision;
             _switchingContent = value;
-            if (!value) _transportPauseIntent = null;
+            if (!value)
+            {
+                _transportPauseIntent = null;
+                _seekRestartBusyRevision = _pendingMpvLoadOwner = null;
+                _legacyDispatch = null;
+            }
+        }
+    }
+
+    private bool ReleaseRefusedSeekBusy(long generation)
+    {
+        lock (_playbackBusyLock)
+        {
+            if (generation != _seekRestartBusyGeneration || generation != Volatile.Read(ref _seekRestartGeneration)) return false;
+            var owned = _seekRestartBusyRevision == _playbackBusyRevision;
+            // An OSC claim may still be queued. It must not restore this seek.
+            _seekRestartBusyRevision = null;
+            if (!owned) return false;
+            SetSwitchingContent(false);
+            IsLoading = false;
+            return true;
         }
     }
 
@@ -90,7 +112,9 @@ public partial class PlayerService
         {
             _mpvLoadParentBusyRevision = _playbackBusyRevision;
             var owner = BeginPlaybackBusy();
+            _seekRestartBusyRevision = null;
             _mpvLoadBusyRevision = owner.Revision;
+            _pendingMpvLoadOwner = owner.Revision;
             return owner;
         }
     }
@@ -115,9 +139,16 @@ public partial class PlayerService
             // busy; legacy OSC already took its own revision before dispatch.
             if ((preemptSubtitleReplan && _subtitleReplanPauseIntent.HasValue) ||
                 (_switchingContent && _seekRestartBusyRevision == _playbackBusyRevision))
-                return new(this, BeginPlaybackBusy(loading: false) with { MatchSession = false });
+                return new(this, BeginPlaybackBusy(loading: false, claimState: () => _qualitySwitchActive = false)
+                    with { MatchSession = false });
             return null;
         }
+    }
+
+    private async Task<bool> DrainBeforePlaybackSwitchAsync(CancellationToken ct, PlaybackSwitchDrain? drain)
+    {
+        await DrainTransportRestartsAsync(ct);
+        return drain?.IsCurrent != false;
     }
 
     private async Task ReleaseAbandonedSwitchAsync(PlaybackBusyOwner claim, Action? releaseState = null, bool recover = true)
@@ -126,15 +157,17 @@ public partial class PlayerService
         // Release can deliver Off immediately. Protect the surviving input until
         // its deferred selection has run, including the preference write.
         using var hold = HoldEpisodeClose();
-        var surviving = recover && _playbackTerminalState == null && claim.Session != null &&
-            ReferenceEquals(claim.Session, _playbackManager?.CurrentSession);
-        var released = ReleasePlaybackBusy(claim with { FollowFile = true }, releaseState, rejectedSwitch: surviving);
+        // A replan can publish a new manager response without submitting a load.
+        // Only the native input tells us which inventory actually reached mpv.
+        var loaded = recover && _playbackTerminalState == null && _nativeOutputOwner is { FileLoaded: true } output &&
+            output.FileGeneration == claim.FileGeneration && OwnsNativeOutput(output) ? output.Session : null;
+        var released = ReleasePlaybackBusy(claim with { FollowFile = true }, releaseState, rejectedSwitch: loaded != null);
         if (released == null) return;
         if (claim.LoadingToken != null)
             App.MainWindowInstance?.HideLoadingOverlay(claim.LoadingToken,
                 collapse => RunIfBusyReleaseCurrent(released, collapse));
-        if (surviving && claim.Manager is { } manager && ReferenceEquals(claim.Session, manager.CurrentSession))
-            await ReconcileDeferredSubtitleSelectionAsync(manager, claim.Session);
+        if (loaded != null && claim.Manager is { } manager)
+            await ReconcileDeferredSubtitleSelectionAsync(manager, loaded);
     }
 
     private void CompleteMpvLoadBusy(long revision)
@@ -143,7 +176,10 @@ public partial class PlayerService
         {
             // FILE_LOADED belongs to the submitted load, not a selection that
             // started replanning (or claimed legacy dispatch) while it opened.
-            if (revision != _playbackBusyRevision) return;
+            if (revision != _mpvLoadBusyRevision) return;
+            var owned = _pendingMpvLoadOwner == _playbackBusyRevision;
+            _pendingMpvLoadOwner = null;
+            if (!owned) return;
             _qualitySwitchActive = false;
             SetSwitchingContent(false);
             IsLoading = false;
@@ -240,8 +276,17 @@ public partial class PlayerService
         // An in-flight switch can adopt a session before this selection finishes
         // draining. This early claim owns dispatch, not that session snapshot;
         // the switch core takes a session-bound claim once the drain completes.
-        var claim = BeginPlaybackBusy(loading: false, claimState: () => _qualitySwitchActive = quality)
-            with { MatchSession = false };
+        PlaybackBusyOwner claim;
+        long displaced;
+        lock (_playbackBusyLock)
+        {
+            // Consecutive queued messages displace the same underlying work.
+            displaced = _legacyDispatch is { } prior && prior.Revision == _playbackBusyRevision
+                ? prior.Parent : _playbackBusyRevision;
+            claim = BeginPlaybackBusy(loading: false, claimState: () => _qualitySwitchActive = quality)
+                with { MatchSession = false };
+            _legacyDispatch = (claim.Revision, displaced);
+        }
         bool ContextCurrent() => _playbackTerminalState == null && ReferenceEquals(authority, _activeAuthority) &&
             authority.ApiClient.IsCurrentIdentityContext(context);
         bool Current() => ContextCurrent() && OwnsPlaybackBusy(claim);
@@ -251,15 +296,21 @@ public partial class PlayerService
         {
             lock (_playbackBusyLock)
             {
-                // Dispatch may have been retired before it even canceled the
-                // seek. Hand busy back without replaying that seek's EOF.
+                // The seek can refuse or transfer to mpv before its CTS retires.
+                // Restore only work that is still awaiting its own completion.
                 if (claim.Revision == _playbackBusyRevision && _switchingContent &&
-                    Volatile.Read(ref _seekRestartCts) is { IsCancellationRequested: false } &&
                     BusyPlaybackMatches(claim with { FollowFile = true }))
                 {
-                    _qualitySwitchActive = false;
-                    _seekRestartBusyRevision = ++_playbackBusyRevision;
-                    return Task.CompletedTask;
+                    _legacyDispatch = null;
+                    var seek = displaced == _seekRestartBusyRevision &&
+                        _seekRestartBusyGeneration == Volatile.Read(ref _seekRestartGeneration);
+                    if (seek || displaced == _pendingMpvLoadOwner)
+                    {
+                        _qualitySwitchActive = false;
+                        if (seek) _seekRestartBusyRevision = claim.Revision;
+                        else _pendingMpvLoadOwner = claim.Revision;
+                        return Task.CompletedTask;
+                    }
                 }
             }
             return ReleaseAbandonedSwitchAsync(claim, () =>
