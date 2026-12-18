@@ -82,12 +82,17 @@ internal static partial class PlaybackHudCompletionNativeFixture
         Check(wire.LiveSettingsReads == reads + 1, "The realtime burst did not coalesce into one effective-settings read.");
         Program.Log("PASS: one effective-settings read handled the realtime burst.");
 
-        settings.IntroSkipMode = "always";
-        settings.NextUpPromptSeconds = 60;
-        // Move the Settings property to the wire's false value before re-enabling it.
+        // Exercise the false write before opening Settings. Refresh now loads
+        // the real false value, so assigning false after it would be a no-op.
         settings.AutoPlayNext = false;
-        await Until(() => wire.AutoPlayProfileWrites == 1, "The Settings autoplay setter did not save.");
+        await Until(() => wire.AutoPlayProfileWrites == 1 && wire.AutoPlayOverrideDeletes == 1, "The Settings autoplay setter did not save.");
+        await settings.RefreshPlaybackSettingsSectionAsync(false, CancellationToken.None);
+        Check(!settings.AutoPlayNext && settings.NextUpPrompt?.Seconds == 10,
+            "Opening Settings did not retain the current autoplay and Next Up values.");
+        settings.IntroSkipMode = "always";
+        await settings.SaveNextUpPromptAsync("60");
         settings.AutoPlayNext = true;
+        await Until(() => wire.AutoPlayProfileWrites == 2 && wire.AutoPlayOverrideDeletes == 2, "Enabling autoplay did not save.");
         await settings.OpenMarkerDetailsSettingsAsync();
         settings.ShowMarkerSource = false;
         await Expect("Settings updates intro mode.", data => data.GetProperty("intro_mode").GetString() == "always");

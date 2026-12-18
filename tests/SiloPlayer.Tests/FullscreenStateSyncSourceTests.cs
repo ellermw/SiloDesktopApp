@@ -85,7 +85,8 @@ public sealed class FullscreenStateSyncSourceTests
         var mainWindow = ReadRepoFile("src", "SiloPlayer", "MainWindow.xaml.cs");
 
         Assert.Contains("private volatile bool _switchingContent;", service);
-        Assert.Contains("public bool IsSwitchingContent => _switchingContent;", service);
+        Assert.Contains("private volatile bool _playDrainPending;", service);
+        Assert.Contains("public bool IsSwitchingContent => _playDrainPending || _switchingContent;", service);
 
         var handlerStart = mainWindow.IndexOf(
             "private void OnShowPlayingNextRequested(bool videoEnded)",

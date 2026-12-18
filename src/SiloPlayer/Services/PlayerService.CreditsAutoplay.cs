@@ -64,6 +64,28 @@ public partial class PlayerService
         }
     }
 
+    private void RestoreOscAfterAbandonedPlay()
+    {
+        // Lua resets the prompt when its marker owner changes. Publish the
+        // surviving input's new intent generation before its preferences.
+        SendMarkersToOsc();
+        lock (_creditsAutoPlayGate)
+        {
+            if (_mpv is not { } mpv || _closing) return;
+            if (_creditsAutoPlayOwner is { } owner)
+            {
+                var rebound = owner with { Playback = Volatile.Read(ref _playRequestGeneration) };
+                if (IsCreditsAutoPlayCurrent(rebound) && (_creditsAutoPlay.HasValue || owner == rebound))
+                {
+                    _creditsAutoPlayOwner = rebound;
+                    PublishCreditsAutoPlay(mpv);
+                    return;
+                }
+            }
+            _ = RefreshCreditsAutoPlayPreferenceAsync(_authorityLifetimeCts.Token);
+        }
+    }
+
     private void PublishCreditsAutoPlay(MpvPlayer mpv)
     {
         lock (_creditsAutoPlayGate)
@@ -71,9 +93,12 @@ public partial class PlayerService
             var owner = _creditsAutoPlayOwner;
             var current = owner is not null && IsCreditsAutoPlayCurrent(owner);
             var value = current && _creditsAutoPlay.HasValue ? _creditsAutoPlay.Value ? "true" : "false" : "unknown";
+            if (!NextUpAllowed && IsCurrentPlaybackSeriesEpisode() && !IsWatchTogetherPlayback)
+                value = NextUpOff ? "false" : "unknown";
             mpv.SendScriptMessage("osc-set-auto-play-next", value,
                 Volatile.Read(ref _playRequestGeneration).ToString(CultureInfo.InvariantCulture),
-                Volatile.Read(ref _fileLoadGeneration).ToString(CultureInfo.InvariantCulture));
+                Volatile.Read(ref _fileLoadGeneration).ToString(CultureInfo.InvariantCulture),
+                !NextUpAllowed && IsCurrentPlaybackSeriesEpisode() && !IsWatchTogetherPlayback ? "false" : "true");
         }
     }
 

@@ -13,8 +13,18 @@ internal static partial class PlaybackHudCompletionNativeFixture
             var path = Path.Combine(Program.ResultDirectory, "completion-observer.lua");
             await File.WriteAllTextAsync(path, await File.ReadAllTextAsync(Path.Combine(Program.AppDirectory, "libs/mpv/scripts/silo-osc.lua")) + """
 
+                mp.register_script_message('completion-sample-pill', function()
+                    local duration, pos, available = state.duration, state.time_pos, state.next_ep_available
+                    state.duration, state.time_pos, state.next_ep_available = 100, 99, true
+                    check_next_episode_button()
+                    state.completion_sampled_pill = state.next_ep_visible
+                    state.duration, state.time_pos, state.next_ep_available = duration, pos, available
+                    check_next_episode_button()
+                end)
+                mp.register_script_message('completion-manual-next', function() request_next_episode('viewer') end)
                 mp.register_script_message('completion-query', function(id)
                     mp.commandv('script-message','silo-completion-query',id,require('mp.utils').format_json({
+                        sampled_pill=state.completion_sampled_pill,
                         cover=state.loading_backdrop_shown~=nil, disabled=state.osc_disabled, next_title=state.next_ep_detail and state.next_ep_detail.title or "",
                         content=state.marker_content_id or '', load=state.marker_load_generation or 0, play=state.marker_play_generation or 0,
                         still=state.next_ep_still_shown~=nil, countdown=state.next_ep_countdown_active,

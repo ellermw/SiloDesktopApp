@@ -109,7 +109,7 @@ public partial class PlayerService
             _watchDetailPrefetches.Clear();
             return;
         }
-        if (!BaseLiveSettingKeys.Contains(key) && key is not (IntroSkipModeKey or BufferingQualityModeKey or SubtitlePreferences.BrightnessKey) &&
+        if (!BaseLiveSettingKeys.Contains(key) && key is not (IntroSkipModeKey or BufferingQualityModeKey or SubtitlePreferences.BrightnessKey or NextUpPromptTiming.EnabledKey) &&
             !SeekPreferences.Keys.Contains(key) && !MarkerDetailsPreferences.Keys.Contains(key)) return;
 
         var manager = _playbackManager;
@@ -128,6 +128,7 @@ public partial class PlayerService
             ReferenceEquals(session, manager.CurrentSession) &&
             ReferenceEquals(mpv, _mpv) && api.IsCurrentSettingsIdentityContext(identity) &&
             play == Volatile.Read(ref _playRequestGeneration) && file == Volatile.Read(ref _fileLoadGeneration);
+        long promptRead = 0;
         // File and play changes also cancel this lane directly. The guards
         // cover late responses from an already retired HTTP request.
         _ = _livePlaybackSettings.RequestAsync(changedProfile, identity, _authorityLifetimeCts.Token, Current,
@@ -149,6 +150,7 @@ public partial class PlayerService
                 }
                 var capability = contract.Capabilities;
                 var requestedKeys = new List<string>(BaseLiveSettingKeys);
+                if (NextUpPromptTiming.SupportsOff(capability)) requestedKeys.Add(NextUpPromptTiming.EnabledKey);
                 if (capability.Revision >= 7) requestedKeys.Add(IntroSkipModeKey);
                 if (capability.Revision >= 9) requestedKeys.AddRange(SeekPreferences.Keys);
                 if (capability.Revision >= 23) requestedKeys.Add(BufferingQualityModeKey);
@@ -166,15 +168,10 @@ public partial class PlayerService
                 var autoplay = Value(AutoPlayNextSettingKey);
                 if (autoplay.ValueKind is JsonValueKind.True or JsonValueKind.False)
                     ApplyLiveCreditsAutoPlay(autoplay.GetBoolean());
-                if (Value(NextUpPromptTiming.SettingKey) is { ValueKind: JsonValueKind.Number } prompt)
-                {
-                    lock (_nextUpPromptGate)
-                    {
-                        ++_nextUpPromptRevision;
-                        _nextUpPromptRead?.Cancel();
-                        Volatile.Write(ref _nextUpPromptSeconds, NextUpPromptTiming.Parse(prompt));
-                    }
-                }
+                if (promptRead != 0)
+                    ResolveNextUpRead(promptRead, NextUpPromptTiming.Resolve(settings,
+                        NextUpPromptTiming.SupportsOff(_liveSettingsContract?.Capabilities), IsShufflePlayback,
+                        NextUpFallback(identity)), identity);
                 if (_liveSettingsContract is { } contract && contract.Owner == identity &&
                     MarkerDetailsPreferences.Read(contract.Capabilities, settings) is { Supported: true } details)
                     ApplyLiveMarkerDetails(authority, context, details);
@@ -191,7 +188,16 @@ public partial class PlayerService
                         mode.GetString() is "never" or "ask" or "always")
                         ApplyLiveBufferingQuality(manager, mode.GetString()!);
                 }
-            });
+            }, onFailure: () =>
+            {
+                if (promptRead != 0 && Current())
+                    _ = RefreshNextUpPromptSecondsAsync(_authorityLifetimeCts.Token, reset: true, replacing: promptRead);
+            }, onAccepted: () => promptRead = BeginLiveNextUpRead(key));
+        if (promptRead != 0)
+        {
+            PublishCreditsAutoPlay(mpv);
+            InvokeSubscribersSafely(StillWatchingChanged, nameof(StillWatchingChanged));
+        }
     }
 
     private async Task DispatchPlaybackSettingsAsync(Action publish, CancellationToken ct)
