@@ -152,7 +152,7 @@ internal static partial class ActualTransportReloadNativeFixture
             "superseding-seek", "owner-retirement", "navigation", "replan-error",
             "quality-response", "quality-output", "chapters-response", "chapters-output", "party-response", "party-output",
             "resume-response", "resume-output", "failed-pause-next-load", "audio-selection", "replacement-session", "room-toggle",
-            "failed-load-recovery", "failed-load-toggle"];
+            "failed-load-recovery", "failed-load-toggle", "idle-audiobook-timeout"];
         var selected = Environment.GetEnvironmentVariable("SILO_NATIVE_RELOAD_CASE");
         if (!string.IsNullOrEmpty(selected)) { Require(scenarios.Contains(selected), "Unknown scenario."); scenarios = [selected]; }
         var results = new List<object>(); var failures = new List<string>();
@@ -181,7 +181,7 @@ internal static partial class ActualTransportReloadNativeFixture
         using var manager = new PlaybackManager(playback, catalog, auth, api);
         var version = new FileVersion { FileId = 42, Duration = 120, Chapters = [new() { Index = 0, Title = "Opening", StartSeconds = 0, EndSeconds = 30 }], AudioTracks = [
             new() { Language = "en", Codec = "aac", Channels = 2, Default = true }, new() { Language = "ja", Codec = "aac", Channels = 2 }] };
-        if (scenario == "copy-audiobook")
+        if (scenario is "copy-audiobook" or "idle-audiobook-timeout")
         {
             manager.UseWatchDetail(new() { ContentId = "synthetic-reload", Type = "audiobook", Versions = [new() { FileId = 41, Duration = 600 }, version] });
             typeof(PlayerService).GetProperty("IsAudiobook")!.SetValue(service, true);
@@ -190,7 +190,7 @@ internal static partial class ActualTransportReloadNativeFixture
         }
         else
             manager.UseWatchDetail(new() { ContentId = "synthetic-reload", Type = "movie", Versions = [version, new() { FileId = 43, Duration = 120, AudioTracks = version.AudioTracks }] });
-        await manager.StartSessionAsync(42, audioTrackIndex: 0);
+        await manager.StartSessionAsync(42, scenario == "idle-audiobook-timeout" ? 50 : 0, audioTrackIndex: 0);
         using var lifetime = new CancellationTokenSource(); using var video = new MpvVideoWindow(); using var mpv = new MpvPlayer();
         video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner)); video.Show();
         mpv.InitializeWithWindow(video.Hwnd); video.SetMpv(mpv); mpv.SetProperty("ao", "null"); mpv.SetProperty("loop-file", "inf");
@@ -248,14 +248,36 @@ internal static partial class ActualTransportReloadNativeFixture
         Command(mpv, "load-script", observer); await ready.Task.WaitAsync(TimeSpan.FromSeconds(8));
         try
         {
-            var prepare = (Task)Call(service, "PreparePlaybackTransportAsync", manager.CurrentSession, version, manager.StreamUrl, 0d, CancellationToken.None)!;
+            var idleAudiobook = scenario == "idle-audiobook-timeout";
+            var prepare = (Task)Call(service, "PreparePlaybackTransportAsync", manager.CurrentSession, version, manager.StreamUrl, idleAudiobook ? 50d : 0d, CancellationToken.None)!;
             await prepare; var prepared = prepare.GetType().GetProperty("Result")!.GetValue(prepare);
-            Call(service, "ApplyPreparedTransport", prepared); Call(service, "BeginOwnedMpvLoad", prepared, false, null, null);
+            Call(service, "ApplyPreparedTransport", prepared); Call(service, "BeginOwnedMpvLoad", prepared, idleAudiobook, null, null);
             await media.Started(0).WaitAsync(TimeSpan.FromSeconds(8)); var startup = await Query("startup");
             Require(startup.GetProperty("loading").GetBoolean() && startup.GetProperty("black").GetBoolean() && !startup.GetProperty("reloading").GetBoolean(), "Actual first owned load lost its opaque first-frame cover.");
             media.Release(0);
             await Until(() => (bool)Get(service, "_sessionHasFramed")! && !service.IsLoading && Get(service, "_loadedMediaInitCts") == null, "First production output/initialization did not complete.");
-            Call(service, "StopPlaybackStallWatchdog"); service.SetPaused(false);
+            Call(service, "StopPlaybackStallWatchdog");
+            if (idleAudiobook)
+            {
+                Require(mpv.IsPaused && Math.Abs(service.Position - 650) < .5, "The second part did not open paused at book second 650.");
+                var idle = (ProgressiveRemuxIdleResume)Get(service, "_idleRemuxResume")!;
+                idle.ResetPauseClock();
+                idle.ObservePause(true, false, DateTimeOffset.UtcNow.AddSeconds(-61));
+                wire.ReleaseFirst.TrySetResult();
+                service.SetPaused(false);
+                await media.Started(4).WaitAsync(TimeSpan.FromSeconds(8));
+                var positions = wire.Positions.ToArray();
+                Require(positions.Length == 4 && positions.Take(3).All(p => Math.Abs(p - 50) < .5) &&
+                    Math.Abs(positions[3] - 48) < .5, "The timed-out seek or recovery used book time instead of part time.");
+                Require(Math.Abs((double)Get(service, "_prematureEofRecoveryPosition")! - 648) < .5,
+                    "Recovery bookkeeping lost the absolute book position.");
+                media.Release(4);
+                await Until(() => (bool)Get(service, "_transportHasFirstOutput")! && !service.IsLoading && !service.IsSwitchingContent &&
+                    !mpv.IsPaused && !service.IsPaused && Math.Abs(service.Position - 648) < 1,
+                    "The recovered part did not resume at the rewound book position.");
+                return;
+            }
+            service.SetPaused(false);
             await Until(() => !mpv.IsPaused && !service.IsPaused, "Initial playing intent did not settle.");
             Call(service, "SendAudioTrackListToOsc");
             await UntilAsync(async () => (await Query("published")).GetProperty("scope").GetString()!.Length > 0, "Initial native menu scope did not publish.");
@@ -476,12 +498,18 @@ internal static partial class ActualTransportReloadNativeFixture
             if (path.EndsWith("/capabilities")) return Json("""{"allowed":true,"state":"available","protocol_versions":[3],"features":["fixed_media_file_v1"],"installation_id":"11111111-1111-4111-8111-111111111111"}""");
             if (path.Contains("/settings/")) return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
             if (!path.EndsWith("/start") && !path.EndsWith("/replan")) return Json("""{"outcome":"applied"}""");
-            var attempt = 0; var position = 0d;
+            var attempt = 0; var position = scenario == "idle-audiobook-timeout" ? 50d : 0d;
             if (path.EndsWith("/replan"))
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)); position = body.RootElement.GetProperty("position_seconds").GetDouble(); Positions.Enqueue(position);
                 attempt = Interlocked.Increment(ref _replans);
                 if (attempt == 1) { FirstStarted.TrySetResult(); await ReleaseFirst.Task; if (FailFirst) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") }; }
+                if (scenario == "idle-audiobook-timeout")
+                {
+                    var operation = body.RootElement.GetProperty("operation").GetString();
+                    if (operation == "seek_reanchor") throw new TaskCanceledException("Replan delivery timed out.", new TimeoutException());
+                    Require(operation == "failure_recovery", "The idle timeout did not trigger failure recovery.");
+                }
                 if (attempt == 2 && scenario == "copy-backoff-sidecar") { SecondStarted.TrySetResult(); await ReleaseSecond.Task; }
                 // Recovery of the failed load is the second replan; hold it so the fixture can act during its round trip.
                 if (attempt == 2 && scenario.StartsWith("failed-load-", StringComparison.Ordinal)) { RecoveryStarted.TrySetResult(); await ReleaseRecovery.Task; }

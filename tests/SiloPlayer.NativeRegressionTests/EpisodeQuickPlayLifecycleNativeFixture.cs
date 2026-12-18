@@ -34,6 +34,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("watch cancellation and resize/navigation", () => VerifyCancellationAsync(scope)),
             ("profile ownership across preparation awaits", () => VerifyPreparationOwnerAsync(scope)),
             ("out-of-order solo confirmation", () => VerifySoloConfirmationOrderAsync(scope)),
+            ("solo confirmation during autoplay", () => VerifySoloConfirmationOrderAsync(scope, autoplay: true)),
             ("newer viewer click", () => VerifyNewerIntentAsync(scope)),
             ("still click supersedes ordinary start", () => VerifyScopedSupersedesUnscopedAsync(scope)),
             ("ordinary start preserves accepted still click", () => VerifyUnscopedQueuesBehindScopedAsync(scope)),
@@ -453,9 +454,15 @@ internal static partial class EpisodeQuickPlayNativeFixture
         };
     }
 
-    private static async Task VerifySoloConfirmationOrderAsync(LifecycleScope scope)
+    private static async Task VerifySoloConfirmationOrderAsync(LifecycleScope scope, bool autoplay = false)
     {
         scope.Wire.AcceptStart = true;
+        if (autoplay)
+        {
+            await scope.Player.PlayAsync("current-episode").WaitAsync(TimeSpan.FromSeconds(3));
+            var navigation = (EpisodeNavigationState)GetField(scope.Player, "_episodeNavigation")!;
+            navigation.SetHint("current-episode", new("next-episode", null, null, null, null, null, 1200));
+        }
         var coordinator = scope.Services.GetRequiredService<WatchTogetherCoordinator>();
         var lookup = typeof(WatchTogetherCoordinator).GetProperty("ReadRecentPartyAsync", Private)!;
         var original = lookup.GetValue(coordinator);
@@ -467,6 +474,17 @@ internal static partial class EpisodeQuickPlayNativeFixture
         try
         {
             var first = scope.Player.PlayAsync("slow-confirmation");
+            if (autoplay)
+            {
+                await scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic).WaitAsync(TimeSpan.FromSeconds(3));
+                Check(!first.IsCompleted && scope.Player.ContentId == "next-episode" && scope.Player.Manager?.CurrentSession != null,
+                    "Autoplay did not advance while the viewer selection awaited confirmation.");
+                release.TrySetResult();
+                await first.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(scope.Player.ContentId == "slow-confirmation" && scope.Player.Manager?.CurrentSession != null && scope.Wire.Starts.Count == 3,
+                    "Autoplay discarded the confirmed viewer selection.");
+                return;
+            }
             Check(!first.IsCompleted && scope.Wire.Watches.Count == 0, "The first request did not wait for recent parties.");
             await scope.Player.PlayAsync("new-selection").WaitAsync(TimeSpan.FromSeconds(3));
             var selected = scope.Player.Manager?.CurrentSession;

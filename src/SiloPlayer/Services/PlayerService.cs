@@ -184,6 +184,7 @@ public partial class PlayerService : IDisposable
     private readonly object _playReservationLock = new();
     private long _nextPlayIntent;
     private long _viewerPlayReservation;
+    private long _playHandoffReservation;
     private string? _retiredPlayContentId;
     private long _playRequestGeneration;
     private CancellationTokenSource? _fileLoadTimeoutCts;
@@ -2803,7 +2804,8 @@ public partial class PlayerService : IDisposable
         bool roomPlayback = false,
         bool automaticContinuation = false)
     {
-        // Order requests before confirmation, but only an accepted request can supersede another.
+        // Order viewer selections before confirmation. Background starts can own
+        // handoff cleanup without superseding a selection still awaiting consent.
         var reservation = Interlocked.Increment(ref _nextPlayIntent);
         var closeGeneration = Volatile.Read(ref _closeGeneration);
         if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
@@ -2840,7 +2842,9 @@ public partial class PlayerService : IDisposable
         {
             if (reservation < _viewerPlayReservation)
             { ReportAbandonedPlayback(expectedOwner); return; }
-            Volatile.Write(ref _viewerPlayReservation, reservation);
+            if (!automaticContinuation && !roomPlayback && watchPartyPreparation == null)
+                _viewerPlayReservation = reservation;
+            Volatile.Write(ref _playHandoffReservation, reservation);
             if (supersedesPreparation)
             {
                 scopedIntent = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -2924,12 +2928,12 @@ public partial class PlayerService : IDisposable
                 // Close owns cleanup after retiring the authority lifetime; a
                 // canceled queued request must not wait for that gate again.
                 if (!_authorityLifetimeCts.IsCancellationRequested &&
-                    reservation == Volatile.Read(ref _viewerPlayReservation))
+                    reservation == Volatile.Read(ref _playHandoffReservation))
                 {
                     await _authoritySwitchGate.WaitAsync();
                     try
                     {
-                        if (reservation == Volatile.Read(ref _viewerPlayReservation))
+                        if (reservation == Volatile.Read(ref _playHandoffReservation))
                             CompleteRetiredPlayHandoff();
                     }
                     finally { _authoritySwitchGate.Release(); }
@@ -4369,6 +4373,8 @@ public partial class PlayerService : IDisposable
         var roomStartupPosition = IsWatchTogetherPlayback && !_transportHasFirstOutput
             ? RoomPlaybackStartPosition?.Invoke() : null;
         var resumePosition = roomStartupPosition ?? Math.Max(0, currentPosition - (_transportHasFirstOutput ? 2 : 0));
+        // Recovery state tracks the whole book; the session and transport address only its active part.
+        var sessionPosition = ToSessionPosition(resumePosition);
         var loadingOwner = _playbackCts;
         var ct = loadingOwner?.Token ?? CancellationToken.None;
 
@@ -4420,7 +4426,7 @@ public partial class PlayerService : IDisposable
                 try
                 {
                     replannedSession = await manager.RecoverPlaybackFailureAsync(
-                        resumePosition,
+                        sessionPosition,
                         classification,
                         reason,
                         ct).ConfigureAwait(false);
@@ -4448,7 +4454,7 @@ public partial class PlayerService : IDisposable
                     replannedSession,
                     replannedVersion,
                     replannedStreamUrl,
-                    resumePosition,
+                    sessionPosition,
                     ct).ConfigureAwait(false);
                 if (_closing || State == PlayerState.Idle ||
                     !ReferenceEquals(_playbackManager, manager) ||
@@ -4495,7 +4501,7 @@ public partial class PlayerService : IDisposable
                         session,
                         currentVersion,
                         currentStreamUrl,
-                        resumePosition,
+                        sessionPosition,
                         ct).ConfigureAwait(false);
 
                     if (_closing ||
@@ -4523,12 +4529,12 @@ public partial class PlayerService : IDisposable
 
             var newSession = await manager.StartReplacementSessionAsync(
                 fileId,
-                resumePosition,
+                sessionPosition,
                 forceStartPosition: true,
                 audioTrackIndex: audioTrackIndex,
                 forceDirectAudioSelection:
                     previousPlan?.TransportKind == PlaybackTransportKind.DirectProgressive,
-                previousFinalPosition: resumePosition,
+                previousFinalPosition: sessionPosition,
                 qualityPreference: manager.QualityPreference,
                 ct: ct);
             AnnouncePlaybackSession(newSession.SessionId);
@@ -4544,7 +4550,7 @@ public partial class PlayerService : IDisposable
                 newSession,
                 version,
                 streamUrl,
-                resumePosition,
+                sessionPosition,
                 ct);
 
             if (_closing || State == PlayerState.Idle || !ReferenceEquals(_playbackManager, manager) || ct.IsCancellationRequested)
