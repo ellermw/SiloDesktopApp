@@ -55,6 +55,7 @@ public partial class PlayerService
             await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId,
                 shuffleId: shuffle.Id, authority: owner, cancellationToken: ct, preparedShuffle: (reservation, start));
         }
+        catch (OperationCanceledException) { }
         catch (ApiException error) when (error.StatusCode == 409) { if (Current()) ReportShuffleFailure(HudText("shuffle.nothingToPlay", "Nothing here can be played.")); }
         catch { if (Current()) ReportShuffleFailure(HudText("web.shuffle.startFailed", "Couldn't start shuffle.")); }
     }
@@ -107,12 +108,14 @@ public partial class PlayerService
         var restoreFullscreen = _restoreFullscreenAfterPostRollContinue || State == PlayerState.Fullscreen || _videoWindow?.IsFullscreen == true;
         try
         {
+            long? viewerReservation = trigger == PlaybackStartTrigger.Viewer ? Interlocked.Increment(ref _nextPlayIntent) : null;
             var shuffle = await ShuffleController.AdvanceAsync(contentId);
             if (shuffle == null || !Current()) return;
             if (trigger == PlaybackStartTrigger.Automatic) _stillWatching.ExpectAutomaticStart(shuffle.Current.ContentId);
             started = true;
             await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
-                authority: owner, cancellationToken: ownerToken, automaticContinuation: trigger == PlaybackStartTrigger.Automatic);
+                authority: owner, cancellationToken: ownerToken, automaticContinuation: trigger == PlaybackStartTrigger.Automatic,
+                viewerReservation: viewerReservation);
             if (restoreFullscreen && !ownerToken.IsCancellationRequested && ReferenceEquals(owner, _activeAuthority)) RestoreFullscreenAfterPostRollContinue();
         }
         catch (OperationCanceledException) { }

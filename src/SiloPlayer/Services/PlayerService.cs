@@ -2803,11 +2803,12 @@ public partial class PlayerService : IDisposable
         WatchPartyPreparation? watchPartyPreparation = null,
         bool roomPlayback = false,
         bool automaticContinuation = false,
-        (long Reservation, ShufflePlaybackController.PreparedStart Start)? preparedShuffle = null)
+        (long Reservation, ShufflePlaybackController.PreparedStart Start)? preparedShuffle = null,
+        long? viewerReservation = null)
     {
         // Order viewer selections before confirmation. Background starts can own
         // handoff cleanup without superseding a selection still awaiting consent.
-        var reservation = preparedShuffle?.Reservation ?? Interlocked.Increment(ref _nextPlayIntent);
+        var reservation = preparedShuffle?.Reservation ?? viewerReservation ?? Interlocked.Increment(ref _nextPlayIntent);
         var outgoingGeneration = Volatile.Read(ref _playRequestGeneration);
         var closeGeneration = Volatile.Read(ref _closeGeneration);
         var nextAuthority = authority ?? _localAuthority;
@@ -2869,7 +2870,7 @@ public partial class PlayerService : IDisposable
                 _ = FlushSubtitleOffsetAsync();
                 // Ordinary starts queue behind accepted still actions; only a
                 // newer scoped viewer intent may supersede their preparation.
-                if (!automaticContinuation && preparedShuffle == null && Volatile.Read(ref _scopedViewerPlayCts) == null &&
+                if (!automaticContinuation && Volatile.Read(ref _scopedViewerPlayCts) == null &&
                     Volatile.Read(ref _playRequestCts) != null)
                     CancelPendingPlayRequest();
             }
@@ -3011,6 +3012,8 @@ public partial class PlayerService : IDisposable
             { ReportAbandonedPlayback(expectedOwner); return; }
             // Guard outgoing EOF during the drain without invalidating the current
             // native load. A room can attach that very session while we wait.
+            var wasSubtitleMenuPending = _subtitleMenuPending;
+            _subtitleMenuPending = true;
             BeginPlayDrain();
             try
             {
@@ -3023,7 +3026,11 @@ public partial class PlayerService : IDisposable
                 preparedShuffle?.Start.Activate();
                 admitted = true;
             }
-            finally { EndPlayDrain(admitted); }
+            finally
+            {
+                EndPlayDrain(admitted);
+                if (!admitted && !wasSubtitleMenuPending) _subtitleMenuPending = false;
+            }
             _subtitleMenuPending = true;
             generation = Interlocked.Increment(ref _playRequestGeneration);
             _livePlaybackSettings.Cancel();
