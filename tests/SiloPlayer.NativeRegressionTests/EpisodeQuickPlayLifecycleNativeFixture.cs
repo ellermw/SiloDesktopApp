@@ -37,6 +37,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("solo confirmation during autoplay", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.Autoplay)),
             ("solo confirmation during multipart EOF", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.VideoPart)),
             ("solo confirmation during room adoption", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.Room)),
+            ("primary play interrupted by lobby adoption", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.PrimaryLobby)),
+            ("shuffle interrupted by lobby adoption", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.ShuffleLobby)),
+            ("replacement shuffle interrupted by lobby adoption", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.ReplaceShuffleLobby)),
             ("newer viewer click", () => VerifyNewerIntentAsync(scope)),
             ("still click supersedes ordinary start", () => VerifyScopedSupersedesUnscopedAsync(scope)),
             ("ordinary start preserves accepted still click", () => VerifyUnscopedQueuesBehindScopedAsync(scope)),
@@ -446,22 +449,33 @@ internal static partial class EpisodeQuickPlayNativeFixture
     }
 
     // The recent-party entry type is internal to the published application.
-    private static Func<SiloApiClient, AuthService, Task<T?>> HoldFirstPartyRead<T>(Task release) where T : class
+    private static Func<SiloApiClient, AuthService, Task<T?>> HoldFirstPartyRead<T>(TaskCompletionSource started, Task release) where T : class
     {
         var reads = 0;
         return async (_, _) =>
         {
-            if (Interlocked.Increment(ref reads) == 1) await release;
+            if (Interlocked.Increment(ref reads) == 1) { started.TrySetResult(); await release; }
             return null;
         };
     }
 
-    private enum SoloRace { Viewer, Autoplay, VideoPart, Room }
+    private enum SoloRace { Viewer, Autoplay, VideoPart, Room, PrimaryLobby, ShuffleLobby, ReplaceShuffleLobby }
 
     private static async Task VerifySoloConfirmationOrderAsync(LifecycleScope scope, SoloRace race = SoloRace.Viewer)
     {
         scope.Wire.AcceptStart = true;
-        if (race == SoloRace.Autoplay)
+        if (race == SoloRace.ReplaceShuffleLobby)
+        {
+            await scope.Player.StartShuffleAsync(new("library", "73")).WaitAsync(TimeSpan.FromSeconds(3));
+            Check(scope.Player.ActiveShuffle?.Id == "shuffle-73" && scope.Player.ContentId == "pick-73",
+                "The original shuffle did not start with its server pick.");
+        }
+        else if (race == SoloRace.ShuffleLobby)
+        {
+            await scope.Player.PlayAsync("boxset-film").WaitAsync(TimeSpan.FromSeconds(3));
+            Check(!scope.Player.IsShufflePlayback && scope.Player.ContentId == "boxset-film", "Expected ordinary movie playback.");
+        }
+        else if (race == SoloRace.Autoplay)
         {
             await scope.Player.PlayAsync("current-episode").WaitAsync(TimeSpan.FromSeconds(3));
             scope.Player.WatchDetail!.SeriesId = "fixture-series";
@@ -480,15 +494,56 @@ internal static partial class EpisodeQuickPlayNativeFixture
         var coordinator = scope.Services.GetRequiredService<WatchTogetherCoordinator>();
         var lookup = typeof(WatchTogetherCoordinator).GetProperty("ReadRecentPartyAsync", Private)!;
         var original = lookup.GetValue(coordinator);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var entry = lookup.PropertyType.GenericTypeArguments[^1].GenericTypeArguments.Single();
         var held = typeof(EpisodeQuickPlayNativeFixture).GetMethod(nameof(HoldFirstPartyRead), BindingFlags.NonPublic | BindingFlags.Static)!
-            .MakeGenericMethod(entry).Invoke(null, [release.Task]);
+            .MakeGenericMethod(entry).Invoke(null, [started, release.Task]);
         lookup.SetValue(coordinator, held);
         try
         {
-            var first = scope.Player.PlayAsync("slow-confirmation");
+            var originalShuffle = scope.Player.ActiveShuffle;
+            var originalContent = scope.Player.ContentId;
+            var originalSession = scope.Player.Manager?.CurrentSession;
+            var first = race switch
+            {
+                SoloRace.ShuffleLobby or SoloRace.ReplaceShuffleLobby => scope.Player.StartShuffleAsync(new("library", "74")),
+                SoloRace.PrimaryLobby => scope.Player.PlayPrimaryAsync("boxset-film", 73, scope.Client.CaptureContext(),
+                    scope.Client.CaptureIdentityContext(), CancellationToken.None),
+                _ => scope.Player.PlayAsync("slow-confirmation"),
+            };
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
             Check(!first.IsCompleted, "The first request did not wait for recent parties.");
+            if (race is SoloRace.PrimaryLobby or SoloRace.ShuffleLobby or SoloRace.ReplaceShuffleLobby)
+            {
+                var lobby = new WatchTogetherRoomViewModel(scope.Playback, scope.Client)
+                {
+                    RoomId = "fixture-lobby", RoomToken = "synthetic-lobby", ConnectionState = "connected",
+                    Room = new() { RoomId = "fixture-lobby", Phase = "lobby" },
+                };
+                Check(ReferenceEquals(originalShuffle, scope.Player.ActiveShuffle) && scope.Player.ActiveShuffleId == originalShuffle?.Id,
+                    "A pending shuffle changed the outgoing title's post-roll before confirmation.");
+                coordinator.SetActiveRoom(lobby);
+                release.TrySetResult();
+                if (race == SoloRace.PrimaryLobby)
+                {
+                    var reported = false;
+                    try { await first.WaitAsync(TimeSpan.FromSeconds(3)); }
+                    catch (InvalidOperationException ex) when (ex.Message.Contains("open the current Watch Party")) { reported = true; }
+                    Check(reported && scope.Wire.Watches.Count == 0 && scope.Wire.Starts.Count == 0,
+                        "A rejected primary Play did not report abandonment before loading.");
+                }
+                else
+                {
+                    await first.WaitAsync(TimeSpan.FromSeconds(3));
+                    Check(originalSession != null && ReferenceEquals(originalSession, scope.Player.Manager?.CurrentSession) &&
+                        scope.Player.ContentId == originalContent && ReferenceEquals(originalShuffle, scope.Player.ActiveShuffle) &&
+                        scope.Player.ActiveShuffleId == originalShuffle?.Id && scope.Wire.Watches.Count == 1 && scope.Wire.Starts.Count == 1,
+                        "A rejected shuffle changed the playing title or its shuffle snapshot.");
+                }
+                Check(ReferenceEquals(coordinator.ActiveRoom, lobby) && scope.Wire.Stops == 0, "Solo playback displaced the lobby or stopped playback.");
+                return;
+            }
             if (race is SoloRace.Autoplay or SoloRace.VideoPart)
             {
                 if (race == SoloRace.VideoPart)

@@ -45,14 +45,11 @@ public partial class PlayerService
         bool Current() => ReferenceEquals(owner, _activeAuthority) && generation == Volatile.Read(ref _playRequestGeneration) && !_closing && owner.ApiClient.IsCurrentContext(authority) && !ct.IsCancellationRequested;
         try
         {
-            var shuffle = await ShuffleController.StartAsync(scope, ct);
-            if (!Current())
-            {
-                if (_shuffleController?.Id == shuffle.Id) _shuffleController.Leave();
-                return;
-            }
+            var (shuffle, activate) = await ShuffleController.PrepareStartAsync(scope, ct);
+            if (!Current()) return;
             int? libraryId = scope.Kind == "library" && int.TryParse(scope.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var library) ? library : null;
-            await PlayAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id, authority: owner, cancellationToken: ct);
+            await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId,
+                shuffleId: shuffle.Id, authority: owner, cancellationToken: ct, activateShuffle: activate);
         }
         catch (OperationCanceledException) { }
         catch (ApiException error) when (error.StatusCode == 409) { if (Current()) ReportShuffleFailure(HudText("shuffle.nothingToPlay", "Nothing here can be played.")); }

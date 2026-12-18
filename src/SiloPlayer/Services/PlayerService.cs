@@ -2802,24 +2802,13 @@ public partial class PlayerService : IDisposable
         bool reportAbandonment = false,
         WatchPartyPreparation? watchPartyPreparation = null,
         bool roomPlayback = false,
-        bool automaticContinuation = false)
+        bool automaticContinuation = false,
+        Action? activateShuffle = null)
     {
         // Order viewer selections before confirmation. Background starts can own
         // handoff cleanup without superseding a selection still awaiting consent.
         var reservation = Interlocked.Increment(ref _nextPlayIntent);
         var closeGeneration = Volatile.Read(ref _closeGeneration);
-        WatchTogetherCoordinator? soloCoordinator = null;
-        if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
-            (authority == null || ReferenceEquals(authority, _localAuthority)) &&
-            App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
-        {
-            var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
-            // A room adopted during the lookup or the authority wait owns playback.
-            if (coordinator.ActiveRoom == null) soloCoordinator = coordinator;
-            if (!await coordinator.ConfirmSoloPlaybackAsync(cancellationToken) || soloCoordinator?.ActiveRoom != null ||
-                closeGeneration != Volatile.Read(ref _closeGeneration) || cancellationToken.IsCancellationRequested ||
-                !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt)) return;
-        }
         var nextAuthority = authority ?? _localAuthority;
         // Cards carry their original identity, not an access revision. Preserve
         // the strict entry check for callers supplying only a legacy read owner.
@@ -2827,6 +2816,22 @@ public partial class PlayerService : IDisposable
             ? nextAuthority.ApiClient.CaptureIdentityContext() : ordinaryIdentity);
         ViewerPlayOwner? expectedOwner = expectedIdentity is { } identity
             ? new(identity, SupersedesPreparation: ordinaryIdentity == null, ReportAbandonment: reportAbandonment) : null;
+        WatchTogetherCoordinator? soloCoordinator = null;
+        if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
+            (authority == null || ReferenceEquals(authority, _localAuthority)) &&
+            App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
+        {
+            var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
+            // A room adopted during the lookup or the authority wait owns playback.
+            var roomAtPrompt = coordinator.ActiveRoom;
+            if (roomAtPrompt == null) soloCoordinator = coordinator;
+            var confirmed = await coordinator.ConfirmSoloPlaybackAsync(cancellationToken);
+            if ((coordinator.ActiveRoom is { } room && !ReferenceEquals(room, roomAtPrompt)) ||
+                closeGeneration != Volatile.Read(ref _closeGeneration) ||
+                !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt))
+            { ReportAbandonedPlayback(expectedOwner); return; }
+            if (!confirmed || cancellationToken.IsCancellationRequested) return;
+        }
         var supersedesPreparation = expectedOwner?.SupersedesPreparation == true;
         if (!expectedIdentityContext.HasValue && expectedContext is { } expected && !nextAuthority.ApiClient.IsCurrentContext(expected))
         { ReportAbandonedPlayback(expectedOwner); return; }
@@ -2916,7 +2921,7 @@ public partial class PlayerService : IDisposable
                 }
                 await PlayRequestAsync(contentId, fromStart, fileId, audioTrackIndex,
                     subtitleSelection, startPositionOverride, HasRemoteAuthority ? null : prefetchedWatchDetail,
-                    subtitleTrackSignature, libraryId, shuffleId, cancellationToken, sourceVersionPinned, expectedOwner, watchPartyPreparation);
+                    subtitleTrackSignature, libraryId, shuffleId, cancellationToken, sourceVersionPinned, expectedOwner, watchPartyPreparation, activateShuffle);
             }
             finally { _authoritySwitchGate.Release(); }
         }
@@ -2979,7 +2984,7 @@ public partial class PlayerService : IDisposable
         int? audioTrackIndex, int? subtitleSelection, double? startPositionOverride,
         WatchDetailResponse? prefetchedWatchDetail, SubtitleTrackSignature? subtitleTrackSignature,
         int? libraryId, string? shuffleId, CancellationToken cancellationToken, bool? sourceVersionPinned,
-        ViewerPlayOwner? expectedOwner, WatchPartyPreparation? watchPartyPreparation)
+        ViewerPlayOwner? expectedOwner, WatchPartyPreparation? watchPartyPreparation, Action? activateShuffle)
     {
         if (_closing)
         { ReportAbandonedPlayback(expectedOwner); return; }
@@ -3022,7 +3027,7 @@ public partial class PlayerService : IDisposable
                 libraryId,
                 shuffleId,
                 ownerToken,
-                sourceVersionPinned, expectedOwner, watchPartyPreparation);
+                sourceVersionPinned, expectedOwner, watchPartyPreparation, activateShuffle);
         }
         catch (OperationCanceledException) when (ownerCts.IsCancellationRequested ||
             expectedOwner is { } owner && !IsCurrentViewerPlayOwner(_activeAuthority, owner))
@@ -3065,7 +3070,8 @@ public partial class PlayerService : IDisposable
         CancellationToken requestToken,
         bool? sourceVersionPinned,
         ViewerPlayOwner? expectedOwner = null,
-        WatchPartyPreparation? watchPartyPreparation = null)
+        WatchPartyPreparation? watchPartyPreparation = null,
+        Action? activateShuffle = null)
     {
         var authority = _activeAuthority;
         var requestGeneration = Volatile.Read(ref _playRequestGeneration);
@@ -3113,6 +3119,7 @@ public partial class PlayerService : IDisposable
             await CancelAndDrainTransportRestartsAsync(requestToken);
             SetSwitchingContent(true);
             EnsureCurrentOwner();
+            activateShuffle?.Invoke();
         }
         catch
         {

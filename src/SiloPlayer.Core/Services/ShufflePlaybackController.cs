@@ -22,18 +22,32 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
 
     public async Task<Shuffle> StartAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
     {
+        var (shuffle, activate) = await PrepareStartAsync(scope, ct);
+        activate();
+        return shuffle;
+    }
+
+    // Creating a server pick need not replace the running shuffle while the
+    // player waits for consent. Only the original mutation may publish it.
+    public async Task<(Shuffle Shuffle, Action Activate)> PrepareStartAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
+    {
         var context = client.CaptureContext();
         long revision;
         lock (_gate) revision = BeginMutation();
         try
         {
             var result = await api.CreateAsync(scope, context, ct);
-            lock (_gate)
+            lock (_gate) EnsureCurrent(revision, context, ct);
+            void Activate()
             {
-                EnsureCurrent(revision, context, ct);
-                _context = context; Id = result.Id; Snapshot = result; Exhausted = false;
-                return result;
+                lock (_gate)
+                {
+                    EnsureCurrent(revision, context, ct);
+                    ++_revision; // Retire reads of the previous shuffle made during confirmation.
+                    _context = context; Id = result.Id; Snapshot = result; Exhausted = false;
+                }
             }
+            return (result, Activate);
         }
         finally { EndMutation(revision); }
     }

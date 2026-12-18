@@ -351,6 +351,17 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 { BoundaryStarted.TrySetResult(); await ReleaseBoundary.Task.WaitAsync(ct); }
                 return Json("""{"items":[{"key":"catalog.hide_unwatched_episode_images","value":true},{"key":"catalog.hide_unwatched_episode_overviews","value":true}]}""");
             }
+            if (path == "/api/v2/shuffles" && request.Method == HttpMethod.Post)
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                var library = body.RootElement.GetProperty("scope").GetProperty("id").GetString();
+                return Json(JsonSerializer.Serialize(new
+                {
+                    id = "shuffle-" + library, scope = new { kind = "library", id = library, title = "Fixture library" },
+                    current = new { content_id = "pick-" + library, type = "episode", title = "First pick" },
+                    next = new { content_id = "next-" + library, type = "episode", title = "Next pick" },
+                }));
+            }
             if (path.StartsWith("/api/v2/watch/"))
             {
                 Watches.Add(request.RequestUri);
