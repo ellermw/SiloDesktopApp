@@ -486,6 +486,23 @@ internal static partial class PlaybackHudCompletionNativeFixture
         }
         int Lead() => (int)Field(service, "_nextUpPromptSeconds")!;
         await Until(() => Lead() == -2, "Off did not resolve for the initial file.");
+        var beforeAudio = (long)Field(service, "_playbackFileGeneration")!;
+        wire.AcceptReplan = wire.NextUpUnavailable = true;
+        wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var acceptedAudio = service.SwitchAudioTrackAsync(0);
+        try
+        {
+            await Until(() => wire.ReplanEntered, "Audio replan did not start.");
+            await CancelPlayAsync();
+        }
+        finally { wire.ReplanRelease.TrySetResult(); }
+        await acceptedAudio;
+        await Until(() => (long)Field(service, "_playbackFileGeneration")! > beforeAudio &&
+            !service.IsLoading && !service.IsSwitchingContent && Lead() == -2,
+            "An accepted audio switch lost Off or stayed busy after a canceled play.");
+        wire.ReplanRelease = null;
+        wire.ReplanEntered = wire.NextUpReadEntered = false;
+        Program.Log("PASS: an accepted audio replan survives an abandoned play and retains Off.");
         var initialFile = (long)Field(service, "_playbackFileGeneration")!;
         wire.AcceptReplan = wire.NextUpUnavailable = true;
         wire.NextUpReadRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1208,7 +1225,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
             {
                 ReplanEntered = true;
                 await replan.Task.WaitAsync(ct);
-                return new(HttpStatusCode.UnprocessableEntity) { Content = new StringContent("{}") };
+                if (!AcceptReplan) return new(HttpStatusCode.UnprocessableEntity) { Content = new StringContent("{}") };
             }
             if (path.EndsWith("/progress"))
             {
