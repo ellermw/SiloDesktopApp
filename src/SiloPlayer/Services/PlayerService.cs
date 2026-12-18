@@ -1103,7 +1103,7 @@ public partial class PlayerService : IDisposable
                     if (loadingOwner != null) App.MainWindowInstance?.HideLoadingOverlay(loadingOwner);
                     SeekLoadedTransport(mpv, mediaPosition, position, fast, forceResume);
                     reconcileSubtitles = true;
-                    return;
+                    goto ReconcileAfterSeek;
                 }
             }
             var wasPaused = CaptureUserPausedState();
@@ -1242,15 +1242,14 @@ public partial class PlayerService : IDisposable
             if (gateEntered)
                 _transportRestartGate.Release();
             if (ReferenceEquals(Interlocked.CompareExchange(ref _seekRestartCts, null, ownerCts), ownerCts))
-            {
                 ownerCts.Dispose();
-                // Neither a local fallback nor a failed restart will fire FILE_LOADED.
-                // Burn-in reconciliation can re-enter the gate and drain the seek owner.
-                if (reconcileSubtitles && !ct.IsCancellationRequested &&
-                    generation == Volatile.Read(ref _seekRestartGeneration) && manager != null)
-                    await ReconcileDeferredSubtitleSelectionAsync(manager, survivingSession);
-            }
         }
+        // Burn-in reconciliation can re-enter the restart gate and drain the
+        // seek owner. Release both before consuming a choice with no load.
+    ReconcileAfterSeek:
+        if (reconcileSubtitles && !ct.IsCancellationRequested &&
+            generation == Volatile.Read(ref _seekRestartGeneration) && manager != null)
+            await ReconcileDeferredSubtitleSelectionAsync(manager, survivingSession);
     }
 
     private async Task ReportSeekProgressAsync(double mediaPosition, bool paused)
