@@ -148,6 +148,14 @@ public partial class PlayerService
                 }
                 else if (!retry)
                 {
+                    // Natural close cancels the authority token used by the accepted
+                    // subtitle write. Keep this end inheritable until it finishes.
+                    if (State is PlayerState.Expanded or PlayerState.Fullscreen &&
+                        _nativeOutputOwner is { SubtitleReconciliations: > 0 } saving)
+                    {
+                        saving.DeferredClose = end;
+                        return;
+                    }
                     // keep-open leaves eof-reached set even after the compact player expands.
                     if (_nativeOutputOwner is { } output) output.EpisodeEndConsumed = true;
                     _postRollActive = _postRollVideoEnded = _playingNextShown = false;
@@ -169,6 +177,19 @@ public partial class PlayerService
         }
         if (App.MainWindowInstance?.DispatcherQueue is { } dispatcher) dispatcher.TryEnqueue(CompleteIfCurrent);
         else CompleteIfCurrent();
+    }
+
+    private void FinishSubtitleReconciliation(NativeOutputOwner output)
+    {
+        EpisodeEnd? end;
+        lock (_playbackBusyLock)
+        {
+            if (--output.SubtitleReconciliations != 0) return;
+            end = output.DeferredClose;
+            output.DeferredClose = null;
+        }
+        if (end != null && ReferenceEquals(output, _nativeOutputOwner) && output.FileCurrent())
+            HandleSeriesEnd(end);
     }
 
     // A replan can be refused without another EOF signal. Only consume the

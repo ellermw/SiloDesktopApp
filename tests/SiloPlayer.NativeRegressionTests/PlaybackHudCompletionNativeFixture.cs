@@ -440,6 +440,41 @@ internal static partial class PlaybackHudCompletionNativeFixture
             try { await service.SetSubtitleTrackAndPersistAsync(1, bitmap.Language, bitmap); }
             finally { lock (manager.SubtitleInventorySyncRoot) session.SubtitleUrls.Remove(bitmap); }
         }
+        async Task VerifyDeferredSubtitleOffSaveAsync(bool cancelPlay)
+        {
+            // Queue ahead of the bitmap worker so Off arrives while it drains the seek.
+            var gate = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
+            var seekDrained = gate.WaitAsync(TimeSpan.FromSeconds(5));
+            wire.ReplanEntered = false;
+            var bitmapSwitch = SwitchBitmapSubtitleAsync();
+            Check(await seekDrained, "Bitmap switch did not drain the seek.");
+            var save = new PreparationGate();
+            var saves = wire.CompletedSubtitleSaves;
+            try
+            {
+                await service.SetSubtitleTrackAndPersistAsync(0, null, null);
+                Check(Field(service, "_pendingSubtitlePreferenceIndex") is -1,
+                    "Subtitle Off was not deferred during seek drain.");
+                wire.SubtitleSave = save;
+            }
+            finally { gate.Release(); }
+            try
+            {
+                await save.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(!wire.ReplanEntered && !service.IsSwitchingContent && !bitmapSwitch.IsCompleted,
+                    "The drain-only switch did not release busy before saving Off.");
+                if (cancelPlay) await CancelPlayAsync();
+                else
+                {
+                    await Task.Yield(); // Allow the queued natural completion to run while the PUT is held.
+                    Check(service.State == PlayerState.Expanded && Field(service, "_closing") is false && !bitmapSwitch.IsCompleted,
+                        "Expanded Off closed playback before the deferred subtitle save finished.");
+                }
+            }
+            finally { save.Release.TrySetResult(); wire.SubtitleSave = null; }
+            await bitmapSwitch;
+            Check(wire.CompletedSubtitleSaves == saves + 1, "The deferred subtitle Off write did not complete exactly once.");
+        }
         int Lead() => (int)Field(service, "_nextUpPromptSeconds")!;
         await Until(() => Lead() == -2, "Off did not resolve for the initial file.");
         var initialFile = (long)Field(service, "_playbackFileGeneration")!;
@@ -566,7 +601,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 // Use the remux seek path on the fixture's unchanged native file.
                 var transport = typeof(PlayerService).GetField("_activeTransportPlan", Flags)!;
                 var originalPlan = transport.GetValue(service);
-                async Task VerifyQueuedOffAsync(bool supersedeWithAudio)
+                async Task VerifyQueuedOffAsync(bool supersedeWithAudio, bool cancelDuringAudio = false)
                 {
                     wire.ReplanEntered = false;
                     wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -579,16 +614,19 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     if (supersedeWithAudio)
                     {
                         var pendingSeek = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
-                        await CancelPlayAsync();
+                        if (!cancelDuringAudio) await CancelPlayAsync();
                         wire.ReplanEntered = false;
                         audioSwitch = service.SwitchAudioTrackAsync(1);
                         await Until(() => pendingSeek.IsCancellationRequested && wire.ReplanEntered,
                             "Audio did not supersede the seek holding live Off.");
-                        Check(service.IsPostRollActive, "Live Off escaped the pending audio switch.");
+                        if (cancelDuringAudio) await CancelPlayAsync();
+                        Check(service.IsSwitchingContent && service.IsLoading && service.IsPostRollActive,
+                            "Live Off escaped the pending audio switch.");
                     }
                     wire.ReplanRelease.TrySetResult();
                     if (audioSwitch != null) await audioSwitch;
-                    await Until(() => Restored() && !service.IsPostRollActive && overlay.Visibility == Visibility.Collapsed &&
+                    await Until(() => !service.IsSwitchingContent && !service.IsLoading && Restored() &&
+                        !service.IsPostRollActive && overlay.Visibility == Visibility.Collapsed &&
                         Field(service, "_pendingEpisodeEnd") == null, "Refused replan stranded the ended card after live Off.");
                     Check(mpv.IsPaused && wire.Starts == starts, "Refused replan with Off started playback.");
                 }
@@ -601,9 +639,11 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     foreach (var timing in new[] { "single", "before claim", "after claim", "after claim then audio",
                         "after claim then subtitle", "subtitle then Off", "queued card", "queued card then canceled play",
                         "single then canceled play", "single then canceled play then seek", "canceled play then audio",
-                        "canceled play then subtitle", "queued Off then canceled play then audio", "deferred subtitle Off save" })
+                        "canceled play then subtitle", "queued Off then canceled play then audio", "queued Off then audio then canceled play",
+                        "deferred subtitle Off save" })
                     {
                         var queuedCard = timing is "queued card" or "queued card then canceled play";
+                        var queuedOff = timing is "queued Off then canceled play then audio" or "queued Off then audio then canceled play";
                         mpv.Seek(5);
                         mpv.Play();
                         await Until(() => mpv.Position < 15 && !mpv.IsPaused, "Could not resume before the remux seek.");
@@ -617,8 +657,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         mpv.Seek(29.8);
                         await Until(() => mpv.GetPropertyFlag("eof-reached") && mpv.IsPaused &&
                             Field(service, "_suppressedEpisodeEnd") != null, "No native EOF during the remux seek.");
-                        if (timing is not ("single" or "single then canceled play" or "deferred subtitle Off save" or
-                            "queued Off then canceled play then audio"))
+                        if (!queuedOff && timing is not ("single" or "single then canceled play" or "deferred subtitle Off save"))
                         {
                             var first = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
                             object? claimed = null;
@@ -678,31 +717,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         Check(!service.IsPostRollActive && overlay.Visibility == Visibility.Collapsed && Field(window, "_playingNextTimer") == null,
                             $"{timing}: the ended card escaped the transport claim.");
                         if (timing == "deferred subtitle Off save")
-                        {
-                            // Queue ahead of the bitmap worker so Off arrives while it drains the seek.
-                            var gate = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
-                            var drain = gate.WaitAsync(TimeSpan.FromSeconds(5));
-                            wire.ReplanEntered = false;
-                            successor = SwitchBitmapSubtitleAsync();
-                            Check(await drain, "Bitmap switch did not drain the seek.");
-                            var save = new PreparationGate();
-                            try
-                            {
-                                await service.SetSubtitleTrackAndPersistAsync(0, null, null);
-                                Check(Field(service, "_pendingSubtitlePreferenceIndex") is -1,
-                                    "Subtitle Off was not deferred during seek drain.");
-                                wire.SubtitleSave = save;
-                            }
-                            finally { gate.Release(); }
-                            try
-                            {
-                                await save.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                                Check(!wire.ReplanEntered && !service.IsSwitchingContent && !successor.IsCompleted,
-                                    "The drain-only switch did not release busy before saving Off.");
-                                await CancelPlayAsync();
-                            }
-                            finally { save.Release.TrySetResult(); wire.SubtitleSave = null; }
-                        }
+                            await VerifyDeferredSubtitleOffSaveAsync(cancelPlay: true);
                         wire.ReplanRelease.TrySetResult();
                         if (successor != null) await successor;
                         await Until(() => service.IsPostRollVideoEnded && overlay.Visibility == Visibility.Visible,
@@ -715,8 +730,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
                             await Task.Yield();
                             Check(ReferenceEquals(timer, Field(window, "_playingNextTimer")), "Duplicate EOF restarted the visible card.");
                         }
-                        if (timing == "queued Off then canceled play then audio")
-                            await VerifyQueuedOffAsync(supersedeWithAudio: true);
+                        if (queuedOff)
+                            await VerifyQueuedOffAsync(supersedeWithAudio: true, cancelDuringAudio: timing == "queued Off then audio then canceled play");
                         else await TurnOff();
                     }
                 }
@@ -919,6 +934,42 @@ internal static partial class PlaybackHudCompletionNativeFixture
         await Until(() => service.State == PlayerState.Idle, "Resolving Off at EOF did not close the player.");
         Check(wire.Starts == starts && Field(window, "_playingNextTimer") == null, "Off at EOF started another episode.");
         Program.Log("PASS: native EOF during a held refresh waits for Off and closes without a countdown or automatic start.");
+
+        wire.NextUpReadRelease = null;
+        await service.PlayAsync("episode-1", fromStart: true);
+        await Until(() => service.State == PlayerState.Expanded && !service.IsLoading && Lead() == -2 &&
+            (bool)Field(service, "_transportHasFirstOutput")!, "Expanded replay did not load with Next Up Off.");
+        var closes = (long)Field(service, "_closeGeneration")!;
+        var replayMpv = service.Mpv!;
+        var exitCount = 0;
+        var savesBeforeExit = wire.CompletedSubtitleSaves;
+        var savesAtExit = 0;
+        void CountExits() { ++exitCount; savesAtExit = wire.CompletedSubtitleSaves; }
+        service.PlaybackEnded += CountExits;
+        try
+        {
+            typeof(PlayerService).GetField("_activeTransportPlan", Flags)!.SetValue(service,
+                PlaybackTransportPlanner.Plan("remux", "/video.y4m"));
+            wire.ReplanEntered = false;
+            wire.ReplanRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            service.SeekTo(10);
+            await Until(() => wire.ReplanEntered, "Expanded remux seek did not start.");
+            replayMpv.SetProperty("loop-file", "no");
+            replayMpv.Seek(29.8);
+            await Until(() => replayMpv.GetPropertyFlag("eof-reached") && replayMpv.IsPaused &&
+                Field(service, "_suppressedEpisodeEnd") != null, "Expanded remux seek did not hold EOF.");
+            await VerifyDeferredSubtitleOffSaveAsync(cancelPlay: false);
+            await Until(() => service.State == PlayerState.Idle, "Expanded Off did not close after the subtitle save.");
+            Check(exitCount == 1 && savesAtExit == savesBeforeExit + 1 &&
+                (long)Field(service, "_closeGeneration")! == closes + 1 && wire.Starts == starts + 1,
+                "Expanded Off did not exit exactly once after the subtitle save.");
+        }
+        finally
+        {
+            service.PlaybackEnded -= CountExits;
+            wire.ReplanRelease?.TrySetResult();
+            wire.ReplanRelease = null;
+        }
     }
 
     private sealed class Wire(string origin) : HttpMessageHandler
@@ -933,6 +984,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
         internal int NextUpFailures;
         internal TaskCompletionSource? NextUpReadRelease, ReplanRelease, StartRelease;
         internal PreparationGate? SubtitleSave;
+        internal int CompletedSubtitleSaves;
         internal bool ReplanEntered, AcceptReplan;
         internal int VideoSkipForward = 30, SubtitleOffsetMs;
         internal double PlaybackSpeed = 1;
@@ -1141,6 +1193,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 Check(body.RootElement.GetProperty("subtitle_track_index").GetInt32() == -1, "Expected a subtitle Off save.");
                 save.Entered.TrySetResult();
                 await save.Release.Task.WaitAsync(ct);
+                ct.ThrowIfCancellationRequested();
+                Interlocked.Increment(ref CompletedSubtitleSaves);
                 return Json(body.RootElement);
             }
             if (path.EndsWith("/replan") && ReplanRelease is { } replan)

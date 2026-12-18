@@ -717,6 +717,9 @@ public partial class PlayerService : IDisposable
         internal volatile PlaybackStartResponse? Session;
         internal volatile bool FileLoaded;
         internal volatile bool EpisodeEndConsumed;
+        // Protected by _playbackBusyLock; a replacement input inherits neither.
+        internal int SubtitleReconciliations;
+        internal EpisodeEnd? DeferredClose;
     }
     private NativeOutputOwner? _nativeOutputOwner;
     private bool OwnsNativeOutput(NativeOutputOwner owner) => ReferenceEquals(owner, _nativeOutputOwner) &&
@@ -2772,9 +2775,10 @@ public partial class PlayerService : IDisposable
                     await _authoritySwitchGate.WaitAsync();
                     try
                     {
-                        if (ReferenceEquals(reservation, Volatile.Read(ref _viewerPlayReservation)))
+                        if (ReferenceEquals(reservation, Interlocked.CompareExchange(ref _viewerPlayReservation, null, reservation)))
                         {
                             CompleteRetiredPlayHandoff();
+                            RepairRefusedAudioBusy();
                             ResumeInterruptedNextUpRead();
                         }
                     }
@@ -6541,7 +6545,10 @@ public partial class PlayerService : IDisposable
             }
             finally
             {
-                if (!CurrentSwitch()) ReleasePlaybackBusy(busyOwner);
+                if (!CurrentSwitch() && ReleasePlaybackBusy(busyOwner) == null && acceptedSelectionSession == null &&
+                    !ct.IsCancellationRequested && authority.ApiClient.IsCurrentIdentityContext(selectionContext) &&
+                    busyOwner.PlayGeneration != Volatile.Read(ref _playRequestGeneration))
+                    RepairRefusedAudioBusy(busyOwner);
                 if (ownsAudioTransport) Interlocked.Decrement(ref _audioSwitchOperations);
             }
             if (reconcileSubtitles && CurrentSwitch())
@@ -7044,6 +7051,7 @@ public partial class PlayerService : IDisposable
         finally
         {
             var restoreEpisodeEnd = false;
+            NativeOutputOwner? reconciling = null;
             try
             {
                 lock (_playbackBusyLock)
@@ -7056,6 +7064,14 @@ public partial class PlayerService : IDisposable
                             CurrentOwner(matchFileGeneration: false) &&
                             (fileGeneration == Volatile.Read(ref _playbackFileGeneration) || priorLoadPending) &&
                             manager.CurrentSession?.MediaFileId == session.MediaFileId;
+                        // Releasing busy can itself dispatch a pending Off. Reserve the
+                        // file's close before release, without keeping the transport busy.
+                        if (busyOwner != null && reconcileDeferredSelection && OwnsReplanRevision() &&
+                            CurrentOwner() && ReferenceEquals(manager.CurrentSession, session) && _nativeOutputOwner is { } output)
+                        {
+                            reconciling = output;
+                            ++output.SubtitleReconciliations;
+                        }
                         if (busyOwner != null && ReleasePlaybackBusy(busyOwner with { MatchSession = false }) != null)
                         {
                             // Even a drain-only claim can inherit EOF from the canceled seek.
@@ -7080,11 +7096,18 @@ public partial class PlayerService : IDisposable
                 }
             }
             finally { _transportRestartGate.Release(); }
-            // Hand EOF back to the surviving file before a deferred preference save can outlive this request.
-            if (restoreEpisodeEnd && CurrentOwner() && ReferenceEquals(manager.CurrentSession, session))
-                RestoreRefusedEpisodeEnd();
-            if (reconcileDeferredSelection && CurrentOwner())
-                await ReconcileDeferredSubtitleSelectionAsync(manager, session);
+            try
+            {
+                // Retain EOF before awaiting: a canceled play can retire this request mid-save.
+                if (restoreEpisodeEnd && CurrentOwner() && ReferenceEquals(manager.CurrentSession, session))
+                    RestoreRefusedEpisodeEnd();
+                if (reconcileDeferredSelection && CurrentOwner())
+                    await ReconcileDeferredSubtitleSelectionAsync(manager, session);
+            }
+            finally
+            {
+                if (reconciling != null) FinishSubtitleReconciliation(reconciling);
+            }
         }
         return SubtitleTransportResult.Failed;
     }
