@@ -2813,7 +2813,7 @@ internal static class SubtitleSidecarOwnershipNativeFixture
                     var seekOwner = new CancellationTokenSource();
                     Set(service, "_seekRestartCts", seekOwner);
                     switching = (Task)Call(service, "RestartTransportForSeekAsync", 12d, false,
-                        Get(service, "_seekRestartGeneration"), seekOwner)!;
+                        Get(service, "_seekRestartGeneration"), seekOwner, seekOwner.Token)!;
                 }
                 else switching = scenario.StartsWith("failed-quality-", StringComparison.Ordinal)
                     ? (Task)Call(service, "SwitchQualityTierAsync", "720p", null, null)!
