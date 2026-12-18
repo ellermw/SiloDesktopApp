@@ -15,6 +15,7 @@ public partial class PlayerService
         public long Revision;
         public long? ReleasedRevision;
         public bool? PauseIntent;
+        public PlaybackStartResponse? AdoptedSession;
         public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public void Dispose() => Finished.TrySetResult();
     }

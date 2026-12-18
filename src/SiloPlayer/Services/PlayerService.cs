@@ -155,6 +155,7 @@ public partial class PlayerService : IDisposable
     private double _audiobookTotalDurationSeconds;
     private long _audiobookSeekRevision;
     private long _audiobookSleepRevision;
+    private long _audiobookSleepResumeRevision = -1;
     private long _lastAudiobookProgressReportTicks;
     private DateTimeOffset? _audiobookPausedAt;
     private Timer? _audiobookSleepTimer;
@@ -846,10 +847,17 @@ public partial class PlayerService : IDisposable
         var manager = _playbackManager;
         var sessionId = manager?.SessionId;
         if (!paused && manager?.CurrentSessionEnded == true) return;
+        if (!paused)
+            lock (_playbackBusyLock) _audiobookSleepResumeRevision = _audiobookSleepRevision;
         // During a continuing reload the OSC shows this choice, not the load freeze.
         _mpv?.SendScriptMessage("osc-set-transport-reload-pause", paused ? "true" : "false");
         // A subtitle replan's temporary native pause is not viewer intent.
-        if (_subtitleReplanPauseIntent.HasValue) _subtitleReplanPauseIntent = paused;
+        lock (_playbackBusyLock)
+        {
+            if (_subtitleReplanPauseIntent.HasValue) _subtitleReplanPauseIntent = paused;
+            if (_subtitlePreemption is { PauseIntent: not null } grant && !grant.Finished.Task.IsCompleted)
+                grant.PauseIntent = paused;
+        }
         lock (_liveSubtitleLock)
         {
             // Explicit viewer/room pause intent replaces the helper pause.
@@ -6253,7 +6261,8 @@ public partial class PlayerService : IDisposable
                 if (_roomPreparationOwner.Reservation is PlayIntent { AudiobookSleepRevision: long sleep } part)
                 {
                     part.AudiobookSleepRevision = null;
-                    if (sleep != _audiobookSleepRevision) restorePaused = true;
+                    if (sleep != _audiobookSleepRevision && _audiobookSleepResumeRevision != _audiobookSleepRevision)
+                        restorePaused = true;
                 }
                 if (restorePaused)
                     _mpv?.Pause();
@@ -6517,6 +6526,8 @@ public partial class PlayerService : IDisposable
                     {
                         // This request owns this response even if a subsequent
                         // subtitle refinement is canceled before the await returns.
+                        if (inheritedGrant != null)
+                            lock (_playbackBusyLock) inheritedGrant.AdoptedSession = adopted;
                         busyOwner = busyOwner with { Session = adopted };
                         replacementAccepted = true;
                         if (CurrentSwitch() && OwnsPlaybackBusy(busyOwner))
@@ -6674,6 +6685,8 @@ public partial class PlayerService : IDisposable
             try
             {
                 var session = await manager.ReplanAudioAsync(trackIndex, currentPos, ct).ConfigureAwait(false);
+                if (inheritedGrant != null)
+                    lock (_playbackBusyLock) inheritedGrant.AdoptedSession = session;
                 acceptedSelectionSession = session;
                 busyOwner = busyOwner with { Session = session };
                 if (!CurrentSwitch() || !ResumePlaybackBusy(busyOwner)) return;
@@ -7332,10 +7345,13 @@ public partial class PlayerService : IDisposable
                         if (((queuedSwitch?.Revision ?? interruptedAt) != _playbackBusyRevision &&
                                 queuedSwitch?.ReleasedRevision != _playbackBusyRevision) ||
                             ct.IsCancellationRequested || authorityToken.IsCancellationRequested || !CurrentPlayback(matchPlayRequest: false) ||
-                            !ReferenceEquals(manager.CurrentSession, replanSession)) break;
+                            manager.CurrentSession is not { } currentSession ||
+                            (!ReferenceEquals(currentSession, replanSession) &&
+                             !ReferenceEquals(currentSession, queuedSwitch?.AdoptedSession))) break;
                         replacement = PendingReplacement();
                         if (replacement == null)
                         {
+                            wasPaused = queuedSwitch?.PauseIntent ?? wasPaused;
                             RefuseOrRecoverSubtitleSelection(SubtitleTransportResult.Superseded);
                             break;
                         }
@@ -9139,6 +9155,8 @@ public partial class PlayerService : IDisposable
             var session = bufferingReplan == null
                 ? await manager.ReplanQualityAsync(quality, currentPos, ct).ConfigureAwait(false)
                 : await manager.ReplanBufferingQualityAsync(bufferingReplan, currentPos, ct, bufferingExpectedSession).ConfigureAwait(false);
+            if (inheritedGrant != null)
+                lock (_playbackBusyLock) inheritedGrant.AdoptedSession = session;
             busyOwner = busyOwner with { Session = session };
             if (!CurrentSwitch() || !ResumePlaybackBusy(busyOwner)) return;
             var version = Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)
