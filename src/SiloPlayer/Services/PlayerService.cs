@@ -2413,7 +2413,7 @@ public partial class PlayerService : IDisposable
         if (_mpv == null) return;
         if (!_mpv.IsPaused)
         {
-            _mpv.Pause();
+            SetPaused(true);
             return;
         }
 
@@ -2433,8 +2433,7 @@ public partial class PlayerService : IDisposable
                 SeekTo(Math.Max(0, Position - rewind));
         }
         _audiobookPausedAt = null;
-        _completedAudiobook = null;
-        _mpv.Play();
+        SetPaused(false);
     }
 
     public DateTimeOffset? AudiobookSleepDeadline { get; private set; }
@@ -6366,7 +6365,9 @@ public partial class PlayerService : IDisposable
 
         var mediaPosition = PlaybackRecoveryPosition;
         var mediaDuration = CurrentMediaDuration;
-        if (!directTransport && IsAtMediaEnd(mediaPosition, mediaDuration))
+        // A completed book can reload before its logical end to give the decoder usable input.
+        var transportPosition = !_transportHasFirstOutput && _transportStartPosition is { } start ? start : mediaPosition;
+        if (!directTransport && IsAtMediaEnd(transportPosition, mediaDuration))
             return;
 
         if (_switchingContent)
