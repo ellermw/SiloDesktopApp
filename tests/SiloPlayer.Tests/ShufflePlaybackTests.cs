@@ -122,6 +122,61 @@ public sealed class ShufflePlaybackTests
     }
 
     [Fact]
+    public async Task LostDeferredAdvanceKeepsThePlayingItemThroughRefreshAndRetry()
+    {
+        using var fixture = new Fixture();
+        var controller = fixture.Controller;
+        await controller.StartAsync(new("season", "season-id"));
+        var server = Pick("a", "b");
+        fixture.Handler.Response = request =>
+        {
+            if (request.Path.EndsWith("/advance"))
+            {
+                var from = request.Body.GetProperty("from_content_id").GetString();
+                Assert.Equal("a", from);
+                if (from == server.Current.ContentId)
+                {
+                    server = Pick("b", "a");
+                    return Task.FromResult(Problem(HttpStatusCode.BadGateway));
+                }
+            }
+            return Task.FromResult(Reply(server));
+        };
+        await Assert.ThrowsAsync<ApiException>(() => controller.AdvanceAsync("a", deferUntilPlayback: true));
+        Assert.False(await controller.PickAnotherAsync());
+        await controller.RefreshAsync();
+        Assert.Equal("a", controller.Snapshot!.Current.ContentId);
+        Assert.Equal("b", controller.NextFor("a")!.ContentId);
+        var retry = await controller.AdvanceAsync("a", deferUntilPlayback: true);
+        Assert.Equal("b", retry!.Current.ContentId);
+        controller.Attach(retry.Id, "b");
+        Assert.Equal("a", controller.NextFor("b")!.ContentId);
+        Assert.True(controller.CanPickAnother);
+    }
+
+    [Fact]
+    public async Task OnlyTheServerNextItemCanBeSkippedAfterDeferredAdvance()
+    {
+        using var fixture = new Fixture();
+        var controller = fixture.Controller;
+        await controller.StartAsync(new("season", "season-id"));
+        var server = Pick("b", "c");
+        fixture.Handler.Response = request =>
+        {
+            if (request.Path.EndsWith("/skip") && request.Body.GetProperty("next_content_id").GetString() == server.Next.ContentId)
+                server = Pick("b", "a");
+            return Task.FromResult(Reply(server));
+        };
+        await controller.AdvanceAsync("a", deferUntilPlayback: true);
+        Assert.Equal("b", controller.NextFor("a")!.ContentId);
+        Assert.False(await controller.PickAnotherAsync());
+        Assert.DoesNotContain(fixture.Handler.Requests, request => request.Path.EndsWith("/skip"));
+        controller.Attach(server.Id, "b");
+        Assert.True(await controller.PickAnotherAsync());
+        Assert.Equal("a", controller.NextFor("b")!.ContentId);
+    }
+
+    [Fact]
     public async Task PostRollRefreshCannotRetireAnAdvanceAlreadyOnTheWire()
     {
         using var fixture = new Fixture(); await fixture.Controller.StartAsync(new("season", "season-id"));

@@ -15,6 +15,8 @@ public partial class PlayerService
     public bool IsShufflePlayback => ActiveShuffleId != null;
     public Shuffle? ActiveShuffle => IsShufflePlayback ? _shuffleController?.Snapshot : null;
     public MediaItem? ShuffleNext => _shuffleController?.NextFor(ContentId);
+    public bool CanPickAnotherShuffleItem => _shuffleController?.CanPickAnother == true;
+    internal string ShufflePickUnavailable => HudText("upNext.pickAnotherUnavailable", "Play the pending shuffle pick before choosing another.");
     public string? ShuffleScopeLabel => ActiveShuffle?.Scope.Label;
     public event Action? ShuffleChanged;
     public event Action<string>? ShuffleFailed;
@@ -23,14 +25,6 @@ public partial class PlayerService
     {
         ErrorMessage = message;
         InvokeSubscribersSafely(ShuffleFailed, message, nameof(ShuffleFailed));
-    }
-
-    // The next part of the same title is a continuation, not a viewer start.
-    private Task ContinueVideoPartAsync(string contentId, int fileId)
-    {
-        _stillWatching.ExpectAutomaticStart(contentId);
-        return PlayWithOwnerAsync(contentId, fromStart: true, fileId: fileId, libraryId: ActiveLibraryId, shuffleId: ActiveShuffleId,
-            authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token, automaticContinuation: true);
     }
 
     public async Task StartShuffleAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
@@ -71,7 +65,13 @@ public partial class PlayerService
         _stillWatching.RecordViewerInteraction();
         var shuffleId = ActiveShuffleId; var generation = Volatile.Read(ref _playRequestGeneration);
         bool Current() => ActiveShuffleId == shuffleId && generation == Volatile.Read(ref _playRequestGeneration) && !_closing;
-        try { await ShuffleController.PickAnotherAsync(); if (Current()) InvokeSubscribersSafely(ShuffleChanged, nameof(ShuffleChanged)); }
+        try
+        {
+            var picked = await ShuffleController.PickAnotherAsync();
+            if (!Current()) return;
+            if (!picked) ReportShuffleFailure(ShufflePickUnavailable);
+            else InvokeSubscribersSafely(ShuffleChanged, nameof(ShuffleChanged));
+        }
         catch (OperationCanceledException) { }
         catch { if (Current()) ReportShuffleFailure(HudText("upNext.pickAnotherFailed", "Couldn't pick another.")); }
     }
@@ -105,7 +105,9 @@ public partial class PlayerService
         var restoreFullscreen = _restoreFullscreenAfterPostRollContinue || State == PlayerState.Fullscreen || _videoWindow?.IsFullscreen == true;
         try
         {
-            var shuffle = await ShuffleController.AdvanceAsync(contentId, deferUntilPlayback: true);
+            var advance = ShuffleController.AdvanceAsync(contentId, deferUntilPlayback: true);
+            InvokeSubscribersSafely(ShuffleChanged, nameof(ShuffleChanged));
+            var shuffle = await advance;
             if (shuffle == null || !Current()) return;
             if (trigger == PlaybackStartTrigger.Automatic) _stillWatching.ExpectAutomaticStart(shuffle.Current.ContentId);
             started = true;
@@ -121,6 +123,8 @@ public partial class PlayerService
             // A pick that failed, was cancelled or was superseded started nothing:
             // the attempt does not count and this title may still advance.
             if (trigger == PlaybackStartTrigger.Automatic && !started) _stillWatching.CancelAutomaticAdvance(contentId);
+            if (ContentId == contentId && ActiveShuffleId == shuffleId && !_closing)
+                InvokeSubscribersSafely(ShuffleChanged, nameof(ShuffleChanged));
             _restoreFullscreenAfterPostRollContinue = false;
         }
     }

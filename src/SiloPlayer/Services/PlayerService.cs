@@ -739,6 +739,7 @@ public partial class PlayerService : IDisposable
         internal volatile DirectAudioSource? DirectAudio;
         internal volatile bool FileLoaded;
         internal volatile bool EpisodeEndConsumed;
+        internal volatile PartContinuation? PendingPart;
         // Protected by _playbackBusyLock; a replacement input inherits neither.
         internal int SubtitleReconciliations;
         internal EpisodeEnd? DeferredClose;
@@ -2869,7 +2870,8 @@ public partial class PlayerService : IDisposable
         bool roomPlayback = false,
         bool automaticContinuation = false,
         ShufflePlaybackController.PendingStart? shuffleStart = null,
-        long? viewerShuffleRevision = null)
+        long? viewerShuffleRevision = null,
+        PartContinuation? part = null)
     {
         var closeGeneration = Volatile.Read(ref _closeGeneration);
         ViewModels.WatchTogetherRoomViewModel? roomAtPrompt = null;
@@ -2915,12 +2917,17 @@ public partial class PlayerService : IDisposable
         var reservedOutput = _nativeOutputOwner;
         // Supersede a provisional start at viewer acceptance, not when this
         // request eventually finishes draining the outgoing transport.
-        if (automaticContinuation && Volatile.Read(ref _viewerPlayReservation) is ShuffleAdmission) return;
         // A newer Start Shuffle may have arrived during Next's server pick or solo prompt.
         if (!automaticContinuation && shuffleStart == null &&
             _shuffleController?.CancelPendingStart(viewerShuffleRevision) == false) return;
         var reservation = shuffleStart == null ? new object() : new ShuffleAdmission(shuffleStart, roomAtPrompt);
-        Interlocked.Exchange(ref _viewerPlayReservation, reservation);
+        // Native EOF runs on a different thread. An automatic start can only
+        // take an empty slot and must never cancel a later viewer's request.
+        if (automaticContinuation)
+        {
+            if (Interlocked.CompareExchange(ref _viewerPlayReservation, reservation, null) != null) return;
+        }
+        else Interlocked.Exchange(ref _viewerPlayReservation, reservation);
         if (scopedIntent != null)
         {
             var previousIntent = Interlocked.Exchange(ref _scopedViewerPlayCts, scopedIntent);
@@ -2933,7 +2940,7 @@ public partial class PlayerService : IDisposable
                 _ = FlushSubtitleOffsetAsync();
                 // Ordinary starts queue behind accepted still actions; only a
                 // newer scoped viewer intent may supersede their preparation.
-                if (Volatile.Read(ref _scopedViewerPlayCts) == null)
+                if (!automaticContinuation && Volatile.Read(ref _scopedViewerPlayCts) == null)
                     CancelPendingPlayRequest();
             }
             else if (IsCurrentOwner() && Volatile.Read(ref _playRequestCts) != null)
@@ -2946,6 +2953,8 @@ public partial class PlayerService : IDisposable
             await _authoritySwitchGate.WaitAsync(cancellationToken);
             try
             {
+                if (automaticContinuation && (!ReferenceEquals(reservation, Volatile.Read(ref _viewerPlayReservation)) ||
+                    part != null && !OwnsPartContinuation(part))) return;
                 if (shuffleStart != null && (!OwnsShuffleAdmission(shuffleStart) ||
                     !ReferenceEquals(nextAuthority, _activeAuthority) || _closing || closeGeneration != Volatile.Read(ref _closeGeneration) ||
                     _shuffleController?.IsCurrent(shuffleStart) != true)) return;
@@ -3011,6 +3020,10 @@ public partial class PlayerService : IDisposable
                         if (ReferenceEquals(reservation, Interlocked.CompareExchange(ref _viewerPlayReservation, null, reservation)))
                         {
                             CompleteRetiredPlayHandoff();
+                            // A rejected viewer hand-off can leave the same file at EOF.
+                            // Queue its part behind this gate, never on a new input.
+                            if (_nativeOutputOwner?.PendingPart is { } pending && !ReferenceEquals(pending, part))
+                                _ = ContinuePartAsync(pending);
                             if (reservedOutput is { FileLoaded: true } && OwnsNativeOutput(reservedOutput))
                             {
                                 RestoreOscAfterAbandonedPlay();
@@ -5922,12 +5935,20 @@ public partial class PlayerService : IDisposable
     private void HandleMpvEndSignal(string trigger)
         => ProcessMpvEndSignal(trigger, null);
 
+    // Unlike series post-roll, an intermediate file boundary also applies to
+    // movies and shuffles. A canceled drain can leave that file at EOF.
+    private bool CurrentMultipartEnd(EpisodeEnd end) => !_closing && State != PlayerState.Idle &&
+        !IsWatchTogetherPlayback && !IsAudiobook && end.Play == Volatile.Read(ref _playRequestGeneration) &&
+        end.Load == Volatile.Read(ref _fileLoadGeneration) && end.Seek == Volatile.Read(ref _episodeSeek) &&
+        PlaybackPartSequence.NextFileId(WatchDetail, ActiveMediaFileId) != null;
+
     private EpisodeEnd? TryClaimMpvEndSignal(string trigger, EpisodeEnd? suppressed)
     {
         LogToFile("state_trace.txt", $"{trigger} fired: _switchingContent={_switchingContent} _qualitySwitchActive={_qualitySwitchActive} _prematureEofRecoveryActive={_prematureEofRecoveryActive} _closing={_closing} nextEpisode={NextEpisodeContentId ?? "none"} State={State} thread={Environment.CurrentManagedThreadId}");
         lock (_playbackBusyLock)
         {
-            if (suppressed != null && (!ReferenceEquals(suppressed, _suppressedEpisodeEnd) || !Current(suppressed))) return null;
+            if (suppressed != null && (!ReferenceEquals(suppressed, _suppressedEpisodeEnd) ||
+                !Current(suppressed) && !CurrentMultipartEnd(suppressed))) return null;
             if (_nativeOutputOwner?.EpisodeEndConsumed == true) return null;
             var invalidating = Volatile.Read(ref _pendingPlanInvalidations) != 0;
             if (IsSwitchingContent || _qualitySwitchActive || invalidating ||
@@ -6002,9 +6023,8 @@ public partial class PlayerService : IDisposable
             if (activeIndex >= 0 && activeIndex + 1 < parts.Count && !string.IsNullOrWhiteSpace(ContentId))
             {
                 var next = parts[activeIndex + 1];
-                SetSwitchingContent(true);
                 LogToFile("state_trace.txt", $"  -> Audiobook part {activeIndex + 1} complete; continuing file {next.Version.FileId}");
-                _ = ContinueAudiobookPartAsync(ContentId, next.Version.FileId, next.Start);
+                QueuePartContinuation(end, next.Version.FileId, next.Start);
                 return;
             }
 
@@ -6080,8 +6100,7 @@ public partial class PlayerService : IDisposable
         }
         if (ContentId != null && PlaybackPartSequence.NextFileId(WatchDetail, ActiveMediaFileId) is int nextPartFileId)
         {
-            SetSwitchingContent(true);
-            _ = ContinueVideoPartAsync(ContentId, nextPartFileId);
+            QueuePartContinuation(end, nextPartFileId);
             return;
         }
         if (IsShufflePlayback)
@@ -6131,15 +6150,40 @@ public partial class PlayerService : IDisposable
         InvokeSubscribersSafely(ShowPlayingNextRequested, true, nameof(ShowPlayingNextRequested));
     }
 
-    private async Task ContinueAudiobookPartAsync(string contentId, int fileId, double absoluteStart)
+    private sealed record PartContinuation(NativeOutputOwner Output, EpisodeEnd End, int FileId, double? BookStart);
+
+    private bool OwnsPartContinuation(PartContinuation part) => OwnsNativeOutput(part.Output) &&
+        !IsWatchTogetherPlayback && _playbackTerminalState == null &&
+        part.End.Load == Volatile.Read(ref _fileLoadGeneration) && part.End.Seek == Volatile.Read(ref _episodeSeek) &&
+        ReferenceEquals(part.Output.PendingPart, part);
+
+    private void QueuePartContinuation(EpisodeEnd end, int fileId, double? bookStart = null)
     {
-        var authority = _activeAuthority;
-        var libraryId = ActiveLibraryId;
-        var ownerToken = _authorityLifetimeCts.Token;
-        await ReportAudiobookProgressAsync(absoluteStart, force: true).ConfigureAwait(false);
-        if (_closing || ownerToken.IsCancellationRequested || !ReferenceEquals(_activeAuthority, authority)) return;
+        // Keep the claim on the file, not on the global switching flag. Only
+        // PlayCore takes transport busy once the continuation wins admission.
+        PartContinuation part;
+        lock (_playbackBusyLock)
+        {
+            if (_nativeOutputOwner is not { } output || !OwnsNativeOutput(output) ||
+                end.Load != Volatile.Read(ref _fileLoadGeneration) || end.Seek != _episodeSeek ||
+                output.PendingPart is { } prior && OwnsPartContinuation(prior)) return;
+            output.PendingPart = part = new(output, end, fileId, bookStart);
+        }
+        _ = ContinuePartAsync(part);
+    }
+
+    private async Task ContinuePartAsync(PartContinuation part)
+    {
+        if (Volatile.Read(ref _viewerPlayReservation) != null || !OwnsPartContinuation(part) || ContentId is not { } contentId) return;
+        if (part.BookStart is double start)
+        {
+            await ReportAudiobookProgressAsync(start, force: true).ConfigureAwait(false);
+            if (!OwnsPartContinuation(part)) return;
+        }
         _stillWatching.ExpectAutomaticStart(contentId);
-        await PlayWithOwnerAsync(contentId, automaticContinuation: true, fileId: fileId, startPositionOverride: absoluteStart, libraryId: libraryId, authority: authority, cancellationToken: ownerToken).ConfigureAwait(false);
+        await PlayWithOwnerAsync(contentId, fromStart: !part.BookStart.HasValue, fileId: part.FileId,
+            startPositionOverride: part.BookStart, libraryId: ActiveLibraryId, shuffleId: ActiveShuffleId,
+            authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token, automaticContinuation: true, part: part);
     }
 
     private static bool IsAtMediaEnd(double position, double duration)
