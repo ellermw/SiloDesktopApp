@@ -77,6 +77,7 @@ internal static class ExpiredSessionResumeNativeFixture
             var fixture = new Fixture(service, provider, auth, api, wire, origin, proxy, root);
 
             await fixture.ProgressFirstWhilePausedAsync();
+            await fixture.MediaFailureWhilePausedAsync();
             await fixture.MediaFirstAsync("direct-origin-404", hls: false, proxyNode: false, MediaServer.Refusal.NotFound);
             await fixture.MediaFirstAsync("direct-proxy-410-then-control-404", hls: false, proxyNode: true, MediaServer.Refusal.Gone);
             await fixture.MediaFirstAsync("hls-origin-404", hls: true, proxyNode: false, MediaServer.Refusal.NotFound);
@@ -128,6 +129,27 @@ internal static class ExpiredSessionResumeNativeFixture
             Check(wire.ProgressStatuses(run.SessionId).Count(status => status == 404) >= 3, name + ": the replacement did not come from three failed reports.");
             Check(wire.ReplanStatuses(run.SessionId).Length == 0, name + ": the expired session was replanned.");
             Program.Log($"PASS: {name}: paused at {pausedAt:F1}s, one replacement at {StartPosition():F1}s {startedAfter:F1}s after the expiry, still paused.");
+            await EndAsync(run);
+        }
+
+        internal async Task MediaFailureWhilePausedAsync()
+        {
+            const string name = "direct-proxy-410-paused";
+            var run = await BeginAsync(name, hls: false, proxyNode: true, cut: true);
+            run.Mpv.Pause();
+            await Until(() => service.IsPaused && run.Mpv.IsPaused, 3, name + ": the viewer pause did not settle.");
+            var pausedAt = run.Mpv.Position;
+            wire.Expire(run.SessionId);
+            run.Media.Refuse(run.SessionId, MediaServer.Refusal.Gone);
+            // Paused output cannot drain the six buffered seconds to EOF. Deliver
+            // the same failure notification once the native reader has failed.
+            await Until(() => run.Mpv.ReadMediaNetworkObservation().TransportFailing || wire.Starts > run.Starts,
+                10, name + ": the native reader did not encounter the refusal.");
+            if (wire.Starts == run.Starts) Call(run.Mpv, "ReportDirectStreamFailure", (object?)null);
+            await Until(() => Replaced(run) && (bool)Field(service, "_transportHasFirstOutput")!,
+                20, name + ": the replacement did not load.");
+            AssertOneReplacement(run, expected: Math.Max(0, pausedAt - 2), tolerance: 0.6);
+            Check(run.Mpv.GetPropertyFlag("pause") && service.IsPaused, name + ": media recovery lost the viewer pause.");
             await EndAsync(run);
         }
 

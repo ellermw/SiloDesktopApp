@@ -1465,15 +1465,17 @@ public sealed partial class MpvPlayer : IDisposable
     /// <summary>Sets a string property; silently skipped once teardown has begun.</summary>
     private void SetNativeString(string name, string value)
     {
-        if (name is "aid" or "sid") HurryDirectReader(name, value);
-        if (name == "sid")
+        if (name is "aid" or "sid")
         {
             lock (_asyncSubtitleGate)
             {
-                _explicitSubtitleRevision++;
-                _explicitSubtitleSid = value;
+                if (name == "sid")
+                {
+                    _explicitSubtitleRevision++;
+                    _explicitSubtitleSid = value;
+                }
                 using var subtitleLease = EnterNative();
-                if (subtitleLease.Active) mpv_set_property_string(_mpvHandle, name, value);
+                if (subtitleLease.Active) SetNativeTrack(name, value);
             }
             return;
         }

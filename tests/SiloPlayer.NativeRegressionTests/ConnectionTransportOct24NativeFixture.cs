@@ -111,6 +111,16 @@ internal static class ConnectionTransportOct24NativeFixture
             await Until(()=>mpv.IsPaused,2,"The viewer pause did not reach mpv.");
             // Reapplying the current track must not put the silent read on a finite retry budget.
             mpv.SetProperty("aid",mpv.GetPropertyText("aid")??throw new InvalidOperationException("Missing WAV audio track."));
+            // Selecting a sidecar and turning it off do not queue a refresh on the WAV demuxer.
+            var sidecar=Path.Combine(Program.ResultDirectory,"paused-outage.srt");
+            await File.WriteAllTextAsync(sidecar,"1\n00:00:00,000 --> 00:00:30,000\nPaused\n\n");
+            Check(mpv.AddSubtitle(sidecar),"Could not add the outage subtitle.");
+            var sid=mpv.GetSubtitleTrackIds(externalOnly:true).Single();
+            mpv.SetSubtitleTrack(0);
+            mpv.SetSubtitleTrack(sid);
+            Check(mpv.GetPropertyDouble("sid")==sid,"The external subtitle was not selected.");
+            mpv.SetSubtitleTrack(0);
+            Check(mpv.GetPropertyText("sid")=="no","The external subtitle was not disabled.");
             await Task.Delay(56000);
             var held=mpv.ReadMediaNetworkObservation();
             Check(!held.TransportFailing,"A paused reader gave up on a silent source.");

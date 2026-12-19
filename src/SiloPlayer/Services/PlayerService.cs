@@ -194,6 +194,7 @@ public partial class PlayerService : IDisposable
     private long _loadedMediaInitGeneration;
     private int _consecutiveFileLoadTimeouts;
     private bool? _restorePausedAfterLoad;
+    private volatile bool _pausedBeforeEof;
     private bool? _subtitleReplanPauseIntent;
     private readonly ProgressiveRemuxIdleResume _idleRemuxResume = new();
     private PlaybackWebSocket? _webSocket;
@@ -2002,6 +2003,9 @@ public partial class PlayerService : IDisposable
         // Native commands settle before their property events reach IsPaused.
         // Do not turn a completed helper pause into a new viewer pause intent.
         if (mpv != null && mpv.TryGetPropertyFlag("pause", out var nativePaused)) paused = nativePaused;
+        // keep-open can set pause before either the EOF or pause notification
+        // arrives. That pause must not follow a failed stream into its replacement.
+        if (paused && mpv?.GetPropertyFlag("eof-reached") == true) return _pausedBeforeEof;
         return paused;
     }
 
@@ -4171,8 +4175,7 @@ public partial class PlayerService : IDisposable
             var mediaPosition = CurrentMediaPosition;
             var mediaDuration = CurrentMediaDuration;
 
-            // mpv's pause flag is only ever the viewer's (or this app's) own
-            // pause; a cache wait sets paused-for-cache alone. Both are set
+            // A cache wait sets paused-for-cache alone. Both flags are set
             // when the viewer pauses during an underrun to let it load, and
             // that viewer is not stalled: reloading would drop what has
             // loaded and start playing again.
@@ -6091,11 +6094,13 @@ public partial class PlayerService : IDisposable
             if (!_idleRemuxResume.IsReopening && !paused && TryReopenIdleRemux()) return;
             _idleRemuxResume.ObservePause(paused, _switchingContent || IsLoading, DateTimeOffset.UtcNow);
             IsPaused = paused;
-            if (!_switchingContent && !IsLoading && _bufferingManager?.SupportsConnectionRecovery == true &&
-                (!paused || _mpv?.GetPropertyFlag("eof-reached") != true))
+            if (!_switchingContent && !IsLoading && ReferenceEquals(player, _mpv) &&
+                (!paused || !player.GetPropertyFlag("eof-reached")))
             {
-                lock (_bufferingGate)
-                    _bufferingController?.SetRecoveryPaused(paused, Environment.TickCount64);
+                _pausedBeforeEof = paused;
+                if (_bufferingManager?.SupportsConnectionRecovery == true)
+                    lock (_bufferingGate)
+                        _bufferingController?.SetRecoveryPaused(paused, Environment.TickCount64);
             }
             SynchronizeConnectionMediaActivity(paused);
             UpdateDisplayWakeLock(!paused && !_closing && State != PlayerState.Idle);
@@ -6186,6 +6191,8 @@ public partial class PlayerService : IDisposable
             }
 
             restorePaused = _idleRemuxResume.Complete() ?? restorePaused;
+            // A replacement loaded paused need not emit a pause change.
+            _pausedBeforeEof = restorePaused;
             if (restorePaused)
                 _mpv?.Pause();
             else

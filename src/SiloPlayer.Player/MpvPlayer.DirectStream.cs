@@ -20,7 +20,7 @@ public sealed partial class MpvPlayer
         public readonly string Url = url;
         public volatile bool Failed;
         public volatile bool Settled;
-        public volatile bool HurryRead;
+        public readonly DirectTrackRefresh Refresh = new();
         public int FailureReported;
         public DirectHttpReader? Reader;
     }
@@ -48,15 +48,48 @@ public sealed partial class MpvPlayer
     }
 
     /// <summary>
-    /// A track change can queue a refresh seek inside mpv with no SEEK event,
-    /// and it waits behind the read in progress. Give only that read bounded
-    /// retries, and only if the selected track is actually changing.
+    /// An embedded track change can queue a refresh behind a read without a
+    /// SEEK event. Bound retries during submission and for any read already
+    /// in progress when it completes. The reader never takes the writer's lock.
     /// </summary>
-    private void HurryDirectReader(string name, string value)
+    internal sealed class DirectTrackRefresh
     {
+        private int _submitting, _generation;
+        public int Generation => Volatile.Read(ref _generation);
+        public bool BlocksRead(int startedAt) => Volatile.Read(ref _submitting) != 0 || startedAt != Generation;
+
+        public void Submit(Func<int> write)
+        {
+            Interlocked.Increment(ref _submitting);
+            try
+            {
+                if (write() >= 0) Interlocked.Increment(ref _generation);
+            }
+            finally { Interlocked.Decrement(ref _submitting); }
+        }
+    }
+
+    private void SetNativeTrack(string name, string value)
+    {
+        int Write() => mpv_set_property_string(_mpvHandle, name, value);
         if (IsPaused && Volatile.Read(ref _directRequest) is { Settled: true } request &&
-            GetPropertyText(name) != value)
-            request.HurryRead = true;
+            int.TryParse(value, out var id) && id > 0 && GetPropertyDouble(name) != id &&
+            IsEmbeddedTrack(name == "aid" ? "audio" : "sub", id))
+            request.Refresh.Submit(Write);
+        else
+            Write();
+    }
+
+    private bool IsEmbeddedTrack(string type, int id)
+    {
+        var count = GetPropertyDouble("track-list/count");
+        for (var i = 0; i < count; i++)
+        {
+            var prefix = $"track-list/{i}/";
+            if (GetPropertyDouble(prefix + "id") == id && GetPropertyText(prefix + "type") == type)
+                return GetPropertyText(prefix + "external") == "no";
+        }
+        return false;
     }
 
     private bool ReportDirectStreamFailure(long? playlistEntryId = null)
@@ -110,10 +143,10 @@ public sealed partial class MpvPlayer
             var request = Volatile.Read(ref _directRequest);
             if (request == null || Marshal.PtrToStringUTF8(uri) != request.Key) return -13;
             var reader = new DirectHttpReader(request.Url, () => Volatile.Read(ref _directDuration), DirectHttpHandlerFactory, _diagnostics);
-            reader.ViewerPaused = () => IsPaused && request.Settled && !request.HurryRead &&
+            var context = new DirectContext(reader, request);
+            reader.ViewerPaused = () => IsPaused && request.Settled && !request.Refresh.BlocksRead(context.ReadGeneration) &&
                 ReferenceEquals(Volatile.Read(ref _directRequest), request);
             Volatile.Write(ref request.Reader, reader);
-            var context = new DirectContext(reader, request);
             var handle = GCHandle.Alloc(context);
             Marshal.StructureToPtr(new DirectInfo
             {
@@ -133,10 +166,10 @@ public sealed partial class MpvPlayer
     {
         public readonly DirectHttpReader Reader = reader;
         public readonly byte[] Buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        public int ReadGeneration;
         public int Read(int count)
         {
-            // A refresh queued before this callback cannot be blocked by it.
-            request.HurryRead = false;
+            ReadGeneration = request.Refresh.Generation;
             return Reader.Read(Buffer, count);
         }
         public long Fail() { if (!Reader.IsCanceled) request.Failed = true; return -1; }

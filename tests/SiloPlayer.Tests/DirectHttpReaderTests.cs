@@ -147,6 +147,28 @@ public sealed class DirectHttpReaderTests
     }
 
     [Fact]
+    public void ReadStartingDuringTrackSubmissionStaysUrgentUntilTheNextRead()
+    {
+        var refresh = new MpvPlayer.DirectTrackRefresh();
+        var firstRead = refresh.Generation;
+        var overlappingRead = -1;
+        refresh.Submit(() =>
+        {
+            Assert.True(refresh.BlocksRead(firstRead));
+            // The demuxer finishes one read and enters another before mpv
+            // has queued the refresh. Neither read can retire the submission.
+            overlappingRead = refresh.Generation;
+            Assert.True(refresh.BlocksRead(overlappingRead));
+            return 0;
+        });
+        Assert.True(refresh.BlocksRead(overlappingRead));
+        var nextRead = refresh.Generation;
+        Assert.False(refresh.BlocksRead(nextRead));
+        refresh.Submit(() => -1);
+        Assert.False(refresh.BlocksRead(nextRead));
+    }
+
+    [Fact]
     public void PausedViewerGetsTheBytesHoweverLongTheSourceTakesToRecover()
     {
         int requests = 0;
