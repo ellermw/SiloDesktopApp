@@ -2818,18 +2818,17 @@ public partial class PlayerService : IDisposable
         bool automaticContinuation = false,
         PlayIntent? confirmedIntent = null,
         ShuffleStart? shuffleStart = null,
-        object? precedingIntent = null,
+        bool committedShufflePick = false,
         Func<bool>? tryAdmitContinuation = null)
     {
         if (cancellationToken.IsCancellationRequested) return;
         PlayIntent intent;
-        var background = automaticContinuation && confirmedIntent == null;
+        var background = committedShufflePick || (automaticContinuation && confirmedIntent == null);
         lock (_playIntentGate)
         {
-            // Autoplay can proceed while the viewer is still deciding. It must
-            // neither invalidate that prompt nor replace an accepted request.
+            // Autoplay and already committed shuffle picks can proceed while the viewer
+            // is still deciding, without invalidating the prompt or taking a reserved turn.
             if (background && PendingReplacement() != null) return;
-            if (precedingIntent != null && !ReferenceEquals(precedingIntent, _latestPlayIntent)) return;
             intent = confirmedIntent ?? (background ? new PlayIntent() : BeginPlayIntent());
         }
         // A preconfirmed shuffle or automatic part handoff owns its intent until it returns.
@@ -4835,19 +4834,21 @@ public partial class PlayerService : IDisposable
 
     private double _resumePosition;
 
+    public enum PlayingNextResult { Withheld, Admitted, ShuffleFailed }
+
     /// <summary>
     /// Phase 3b — start playback of the queued next episode after the user
     /// approved the Playing Next prompt (or the countdown expired).
     /// Clears the next-episode state so the new session has no stale hint.
     /// </summary>
-    /// <returns>Whether the continuation was admitted, not whether the new media finished loading.</returns>
-    public async Task<bool> ContinuePlayingNextAsync(PlaybackStartTrigger trigger = PlaybackStartTrigger.Viewer)
+    /// <returns>Admission status, distinguishing a failed shuffle mutation from a temporary refusal.</returns>
+    public async Task<PlayingNextResult> ContinuePlayingNextAsync(PlaybackStartTrigger trigger = PlaybackStartTrigger.Viewer)
     {
         // The room owns advancement in a Watch Party; nothing advances or counts locally.
-        if (IsWatchTogetherPlayback) return false;
+        if (IsWatchTogetherPlayback) return PlayingNextResult.Withheld;
         if (trigger == PlaybackStartTrigger.Viewer) _stillWatching.RecordViewerInteraction();
         if (IsShufflePlayback) return await ContinueShuffleAsync(trigger);
-        if (trigger == PlaybackStartTrigger.Automatic && !NextUpAllowed) return false;
+        if (trigger == PlaybackStartTrigger.Automatic && !NextUpAllowed) return PlayingNextResult.Withheld;
         var sourceId = ContentId;
         var sourceGeneration = Volatile.Read(ref _playRequestGeneration);
         var nextId = HasNextEpisodeForCurrentPlayback
@@ -4856,7 +4857,7 @@ public partial class PlayerService : IDisposable
         var restoreFullscreen = _restoreFullscreenAfterPostRollContinue
             || State == PlayerState.Fullscreen
             || _videoWindow?.IsFullscreen == true;
-        if (string.IsNullOrEmpty(nextId)) return false;
+        if (string.IsNullOrEmpty(nextId)) return PlayingNextResult.Withheld;
         // Credits and the ended countdown are both unattended boundaries of
         // this title. Past the still-watching limit, or after one of them has
         // already advanced, a late or duplicate callback must not start anything.
@@ -4883,7 +4884,7 @@ public partial class PlayerService : IDisposable
                 automaticContinuation: trigger == PlaybackStartTrigger.Automatic, tryAdmitContinuation: TryAdmit);
             if (admitted && restoreFullscreen && !ownerToken.IsCancellationRequested && ReferenceEquals(authority, _activeAuthority))
                 RestoreFullscreenAfterPostRollContinue();
-            return admitted;
+            return admitted ? PlayingNextResult.Admitted : PlayingNextResult.Withheld;
         }
         finally
         {

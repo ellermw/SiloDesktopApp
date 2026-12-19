@@ -114,62 +114,75 @@ public partial class PlayerService
         try { await stop; } catch { /* Stop is locally final even if deletion fails. */ }
     }
 
-    private async Task<bool> ContinueShuffleAsync(PlaybackStartTrigger trigger = PlaybackStartTrigger.Viewer)
+    private async Task<PlayingNextResult> ContinueShuffleAsync(PlaybackStartTrigger trigger = PlaybackStartTrigger.Viewer)
     {
-        if (ContentId == null || !IsShufflePlayback) return false;
+        if (ContentId == null || !IsShufflePlayback) return PlayingNextResult.Withheld;
         // The pick is the server's, so an automatic advance is claimed before
         // asking for it and announced once the pick is known.
         var contentId = ContentId; var shuffleId = ActiveShuffleId;
         var automatic = trigger == PlaybackStartTrigger.Automatic;
         if (automatic && (PendingReplacement() != null ||
-            !_stillWatching.TryBeginAutomaticAdvance(contentId, null, StillWatchingThresholdSetting, IsWatchTogetherPlayback))) return false;
+            !_stillWatching.TryBeginAutomaticAdvance(contentId, null, StillWatchingThresholdSetting, IsWatchTogetherPlayback))) return PlayingNextResult.Withheld;
         var started = false;
         var owner = _activeAuthority;
         var ownerToken = _authorityLifetimeCts.Token;
-        var generation = Volatile.Read(ref _playRequestGeneration);
+        var manager = _playbackManager;
+        var lifetime = _playbackCts;
+        var controller = ShuffleController;
         var authority = owner.ApiClient.CaptureContext();
         var libraryId = ActiveLibraryId;
-        // A pending prompt orders viewer actions, but does not own the playing
-        // shuffle. Autoplay follows the file until a replacement is admitted.
-        var preceding = automatic ? null : Volatile.Read(ref _latestPlayIntent);
-        bool Current() => (automatic || ReferenceEquals(preceding, Volatile.Read(ref _latestPlayIntent))) &&
-            ContentId == contentId && generation == Volatile.Read(ref _playRequestGeneration) && ActiveShuffleId == shuffleId &&
+        // A canceled transport drain changes the request generation without replacing playback.
+        bool SamePlayback() => ReferenceEquals(manager, _playbackManager) && ReferenceEquals(lifetime, _playbackCts) &&
+            ContentId == contentId && ReferenceEquals(controller, _shuffleController) && ActiveShuffleId == shuffleId;
+        bool Current() => SamePlayback() && manager?.CurrentSessionEnded != true && lifetime?.IsCancellationRequested != true &&
             !_closing && !ownerToken.IsCancellationRequested && ReferenceEquals(owner, _activeAuthority) && owner.ApiClient.IsCurrentContext(authority);
         var restoreFullscreen = _restoreFullscreenAfterPostRollContinue || State == PlayerState.Fullscreen || _videoWindow?.IsFullscreen == true;
+        using var viewer = automatic ? null : BeginPlayIntent();
         try
         {
-            var shuffle = await ShuffleController.AdvanceAsync(contentId);
-            if (shuffle == null) return false;
-            // A reservation made during /advance may be canceled at the gate.
-            // Keep the committed pick until that reservation has been resolved.
-            while (automatic && Current() && PendingReplacement() is { } replacement) await replacement;
-            if (!Current()) return false;
+            // Order and confirm the click before mutating the shuffle, not after the server commits it.
+            if (viewer != null && ReferenceEquals(owner, _localAuthority) &&
+                !await ConfirmSoloStartAsync(viewer, Volatile.Read(ref _closeGeneration), ownerToken)) return PlayingNextResult.Withheld;
+            if (!Current() || IsWatchTogetherPlayback) return PlayingNextResult.Withheld;
+            var shuffle = await controller.AdvanceAsync(contentId);
+            if (shuffle == null) return PlayingNextResult.Withheld;
             bool TryAdmit()
             {
-                if (automatic)
-                {
-                    if (!Current() || IsWatchTogetherPlayback) return false;
-                    _stillWatching.ExpectAutomaticStart(shuffle.Current.ContentId);
-                }
+                if (!Current() || IsWatchTogetherPlayback) return false;
+                if (automatic) _stillWatching.ExpectAutomaticStart(shuffle.Current.ContentId);
                 started = true;
                 return true;
             }
-            await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
-                authority: owner, cancellationToken: ownerToken, automaticContinuation: automatic, precedingIntent: preceding,
-                tryAdmitContinuation: TryAdmit);
+            // A newer prompt doesn't own playback. An accepted replacement does take priority,
+            // even if it reserves between this check and admission. Never repeat /advance.
+            while (!started && Current() && !IsWatchTogetherPlayback)
+            {
+                if (PendingReplacement() is { } replacement) await replacement;
+                else await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
+                    authority: owner, cancellationToken: ownerToken, automaticContinuation: automatic, confirmedIntent: viewer,
+                    committedShufflePick: true, tryAdmitContinuation: TryAdmit);
+            }
             if (started && restoreFullscreen && !ownerToken.IsCancellationRequested && ReferenceEquals(owner, _activeAuthority)) RestoreFullscreenAfterPostRollContinue();
         }
-        catch (OperationCanceledException) { }
-        catch { if (Current()) ReportShuffleFailure(HudText("upNext.shuffleContinueFailed", "Couldn't continue the shuffle.")); }
+        catch (Exception error)
+        {
+            if (Current())
+            {
+                // A canceled mutation (including an HTTP timeout) must not start a retry loop either.
+                if (error is not OperationCanceledException)
+                    ReportShuffleFailure(HudText("upNext.shuffleContinueFailed", "Couldn't continue the shuffle."));
+                if (!started) return PlayingNextResult.ShuffleFailed;
+            }
+        }
         finally
         {
             // A pick that failed, was cancelled or was superseded started nothing:
             // the attempt does not count and this title may still advance.
-            if (automatic && !started && generation == Volatile.Read(ref _playRequestGeneration))
+            if (automatic && !started && SamePlayback())
                 _stillWatching.CancelAutomaticAdvance(contentId);
             if (started) _restoreFullscreenAfterPostRollContinue = false;
         }
-        return started;
+        return started ? PlayingNextResult.Admitted : PlayingNextResult.Withheld;
     }
 
     private static string WatchPreparationKey(string contentId, int? libraryId, int? fileId)

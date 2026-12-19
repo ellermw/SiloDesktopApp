@@ -712,6 +712,7 @@ public sealed partial class MainWindow : Window
     private bool _playingNextAutoPlay = true;
     private bool _playingNextAutoPlayLoaded;
     private long _playingNextPresentationGeneration;
+    private long _failedShufflePresentation = -1;
     private long _playingNextAutoPlayRevision;
     private const int PlayingNextCountdownSeconds = 10;
     private string? _playingNextTimerContentId;
@@ -946,10 +947,14 @@ public sealed partial class MainWindow : Window
             PlayingNextOverlay.Visibility = Visibility.Collapsed;
             try
             {
-                if (!await _playerService.ContinuePlayingNextAsync(Core.Services.PlaybackStartTrigger.Automatic) &&
+                var result = await _playerService.ContinuePlayingNextAsync(Core.Services.PlaybackStartTrigger.Automatic);
+                if (result != PlayerService.PlayingNextResult.Admitted &&
                     presentation == Volatile.Read(ref _playingNextPresentationGeneration) &&
                     ReferenceEquals(manager, _playerService.Manager) && _playerService.IsPostRollVideoEnded)
                 {
+                    // CancelAutomaticAdvance also queues a still-watching update. It must not
+                    // turn a failed server mutation into an unattended retry loop.
+                    if (result == PlayerService.PlayingNextResult.ShuffleFailed) _failedShufflePresentation = presentation;
                     // A queued viewer start may still be canceled. Keep this card
                     // available, without reviving a dismissed or replaced one.
                     PlayingNextOverlay.Visibility = Visibility.Visible;
@@ -958,7 +963,7 @@ public sealed partial class MainWindow : Window
                     PlayingNextCountdownRing.Value = _playingNextRemaining;
                     UpdatePlayingNextAutoPlayVisuals();
                     if (PlayingNextCountdownAllowed && _playerService.HasNextEpisodeForCurrentPlayback &&
-                        _playerService.CanAdvanceAutomatically && !_playerService.IsShufflePlayback)
+                        _playerService.CanAdvanceAutomatically)
                         StartPlayingNextCountdown();
                     else PlayingNextCountdownPanel.Visibility = Visibility.Collapsed;
                 }
