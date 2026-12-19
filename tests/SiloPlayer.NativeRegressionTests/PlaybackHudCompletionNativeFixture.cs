@@ -775,7 +775,11 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         var queuedOff = timing is "queued Off then canceled play then audio" or "queued Off then audio then canceled play";
                         mpv.Seek(5);
                         mpv.Play();
-                        await Until(() => mpv.Position < 15 && !mpv.IsPaused, "Could not resume before the remux seek.");
+                        // mpv can report the new position before PLAYBACK_RESTART
+                        // rearms the previous iteration's consumed EOF.
+                        await Until(() => mpv.Position < 15 && !mpv.IsPaused &&
+                            Field(service, "_nativeOutputOwner") is { } output && Field(output, "EpisodeEndConsumed") is false,
+                            $"{timing}: playback did not rearm EOF before the remux seek.");
                         wire.NextUpEnabled = true;
                         Changed();
                         await Until(() => Lead() == 0, "At end did not load before the remux seek.");
@@ -797,7 +801,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         }
                         mpv.Seek(29.8);
                         await Until(() => mpv.GetPropertyFlag("eof-reached") && mpv.IsPaused &&
-                            Field(service, "_suppressedEpisodeEnd") != null, "No native EOF during the remux seek.");
+                            Field(service, "_suppressedEpisodeEnd") != null, $"{timing}: no native EOF during the remux seek.");
                         if (queuedSeek)
                         {
                             var first = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;

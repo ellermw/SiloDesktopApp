@@ -375,7 +375,7 @@ internal static class Oct24SubtitleAdoptionNativeFixture
                         else
                         {
                             var busy = Call(service, "BeginPlaybackBusy", true, null)!;
-                            Require(Call(service, "ReleasePlaybackBusy", busy, null) != null,
+                            Require(Call(service, "ReleasePlaybackBusy", busy, null, false) != null,
                                 "The fixture's temporary busy claim was not released.");
                         }
                         Require(ReferenceEquals(outgoing, manager.CurrentSession) && !service.IsLoading &&

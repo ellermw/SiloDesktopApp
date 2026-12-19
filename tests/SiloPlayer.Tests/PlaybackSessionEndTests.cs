@@ -112,11 +112,16 @@ public sealed class PlaybackSessionEndTests
     // ---- Progress, pause flush, replan, ticket mint and recovery ----
 
     [Theory]
-    [InlineData(PausedTimeout, PlaybackSessionEndReason.PausedTimeout, "Playback stopped because it was paused for too long.")]
-    [InlineData(Ended, PlaybackSessionEndReason.Ended, "Playback ended")] // Generic 410 without an admin marker.
-    public async Task APeriodicReportThatLearnsTheEndRaisesItOnceAndNeverRecovers(string code, PlaybackSessionEndReason expected, string expectedNotice)
+    [InlineData(PausedTimeout, "no_progress", PlaybackSessionEndReason.PausedTimeout, "Playback stopped because it was paused for too long.")]
+    [InlineData(Ended, null, PlaybackSessionEndReason.Ended, "Playback ended")]
+    [InlineData(Ended, "admin", PlaybackSessionEndReason.Administrator, "An administrator ended this playback session.")]
+    [InlineData(Ended, "no_progress", PlaybackSessionEndReason.NoProgress, "Playback stopped because it stalled for too long.")]
+    [InlineData(Ended, "future", PlaybackSessionEndReason.Ended, "Playback ended")]
+    [InlineData(Ended, 1, PlaybackSessionEndReason.Ended, "Playback ended")]
+    public async Task APeriodicReportThatLearnsTheEndRaisesItOnceAndNeverRecovers(string code, object? reasonValue,
+        PlaybackSessionEndReason expected, string expectedNotice)
     {
-        var handler = new SessionEndHandler { ProgressAnswer = (_, _) => Problem(HttpStatusCode.Gone, code) };
+        var handler = new SessionEndHandler { ProgressAnswer = (_, _) => Problem(HttpStatusCode.Gone, code, reasonValue) };
         using var manager = Manager(handler);
         var ends = new ConcurrentQueue<(string, PlaybackSessionEndReason)>();
         var failures = 0;
@@ -133,20 +138,25 @@ public sealed class PlaybackSessionEndTests
         Assert.Null(ProgressTimer(manager));
     }
 
-    [Fact]
-    public async Task APauseFlushThatLearnsThePausedTimeoutEndsTheSessionAndStopsNothingElse()
+    [Theory]
+    [InlineData(PausedTimeout, null, PlaybackSessionEndReason.PausedTimeout)]
+    [InlineData(Ended, "no_progress", PlaybackSessionEndReason.NoProgress)]
+    [InlineData(Ended, "admin", PlaybackSessionEndReason.Administrator)]
+    [InlineData(Ended, "future", PlaybackSessionEndReason.Ended)]
+    [InlineData(Ended, null, PlaybackSessionEndReason.Ended)]
+    public async Task APauseFlushThatLearnsTheEndStopsNothingElse(string code, string? reasonValue, PlaybackSessionEndReason expected)
     {
-        var handler = new SessionEndHandler { ProgressAnswer = (_, _) => Problem(HttpStatusCode.Gone, PausedTimeout) };
+        var handler = new SessionEndHandler { ProgressAnswer = (_, _) => Problem(HttpStatusCode.Gone, code, reasonValue) };
         using var manager = Manager(handler);
         var ends = new ConcurrentQueue<(string, PlaybackSessionEndReason)>();
         manager.SessionEnded += (session, reason) => ends.Enqueue((session, reason));
         await manager.StartSessionAsync(123, forceStartPosition: true);
 
         var error = await Assert.ThrowsAsync<PlaybackSessionEndedException>(() => manager.ReportProgressNowAsync(42, isPaused: true));
-        Assert.Equal(("session-1", PlaybackSessionEndReason.PausedTimeout), (error.SessionId, error.Reason));
+        Assert.Equal(("session-1", expected), (error.SessionId, error.Reason));
         // A second report for the same session answers the same way, without a second notice or a re-armed retry.
         await Assert.ThrowsAsync<PlaybackSessionEndedException>(() => manager.ReportProgressNowAsync(42, isPaused: true));
-        Assert.Equal(("session-1", PlaybackSessionEndReason.PausedTimeout), Assert.Single(ends));
+        Assert.Equal(("session-1", expected), Assert.Single(ends));
         Assert.Equal(0, (int)Field(manager, "_immediateProgressPending")!);
         Assert.Null(ProgressTimer(manager));
 
@@ -158,20 +168,25 @@ public sealed class PlaybackSessionEndTests
         Assert.Null(manager.SessionId);
     }
 
-    [Fact]
-    public async Task AReplanThatLearnsThePausedTimeoutEndsTheSessionAndNeverStartsAFreshAttempt()
+    [Theory]
+    [InlineData(PausedTimeout, null, PlaybackSessionEndReason.PausedTimeout)]
+    [InlineData(Ended, "no_progress", PlaybackSessionEndReason.NoProgress)]
+    [InlineData(Ended, "admin", PlaybackSessionEndReason.Administrator)]
+    [InlineData(Ended, "future", PlaybackSessionEndReason.Ended)]
+    [InlineData(Ended, null, PlaybackSessionEndReason.Ended)]
+    public async Task AReplanThatLearnsTheEndNeverStartsAFreshAttempt(string code, string? reasonValue, PlaybackSessionEndReason expected)
     {
-        var handler = new SessionEndHandler { ReplanAnswer = _ => Problem(HttpStatusCode.Gone, PausedTimeout) };
+        var handler = new SessionEndHandler { ReplanAnswer = _ => Problem(HttpStatusCode.Gone, code, reasonValue) };
         using var manager = Manager(handler);
         var ends = new ConcurrentQueue<(string, PlaybackSessionEndReason)>();
         manager.SessionEnded += (session, reason) => ends.Enqueue((session, reason));
         await manager.StartSessionAsync(123, forceStartPosition: true);
 
         var error = await Assert.ThrowsAsync<PlaybackSessionEndedException>(() => manager.ReplanSeekAsync(30));
-        Assert.Equal(PlaybackSessionEndReason.PausedTimeout, error.Reason);
+        Assert.Equal(expected, error.Reason);
         // A media failure on this HLS plan recovers through a replan, which reaches the same answer (protocol v3 §6.3).
         await Assert.ThrowsAsync<PlaybackSessionEndedException>(() => manager.RecoverPlaybackFailureAsync(30, "playback_interrupted", "playback-error"));
-        Assert.Equal(("session-1", PlaybackSessionEndReason.PausedTimeout), Assert.Single(ends));
+        Assert.Equal(("session-1", expected), Assert.Single(ends));
         Assert.Single(handler.StartBodies);
         Assert.True(manager.CurrentSessionEnded);
     }
@@ -303,7 +318,14 @@ public sealed class PlaybackSessionEndTests
         leave = leave[..leave.IndexOf("\n    }\n", StringComparison.Ordinal)];
         Assert.Contains("!string.Equals(manager.SessionId, sessionId, StringComparison.Ordinal)", leave);
         Assert.Contains("PlaybackSessionEndRules.Notice(reason)", leave);
-        Assert.Contains("_ = CloseAsync();", leave);
+        Assert.Contains("_ = CloseEndedPlaybackAsync(sessionId);", leave);
+        Assert.Contains("_mpv?.Pause();", leave);
+        var close = player[player.IndexOf("private async Task CloseEndedPlaybackAsync(string sessionId)", StringComparison.Ordinal)..];
+        close = close[..close.IndexOf("\n    }\n", StringComparison.Ordinal)];
+        Assert.Contains("while (PendingReplacement() is { } replacement)", close);
+        var wait = close.IndexOf("await replacement;", StringComparison.Ordinal);
+        var recheck = close.IndexOf("if (_closing || _playbackManager?.SessionId != sessionId) return;", StringComparison.Ordinal);
+        Assert.True(wait >= 0 && recheck > wait && close.IndexOf("await CloseAsync();", StringComparison.Ordinal) > recheck);
         Assert.DoesNotContain("PlayerState.Minimized", leave);
         Assert.Contains("await manager.ConfirmSessionAsync(ct).ConfigureAwait(false);", player);
         var socket = File.ReadAllText(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Services", "PlaybackWebSocket.cs"));
@@ -344,11 +366,13 @@ public sealed class PlaybackSessionEndTests
         return (new PlaybackManager(playbackApi, new CatalogApi(api), new AuthService(api, new AuthApi(api)), api), playbackApi);
     }
 
-    internal static HttpResponseMessage Problem(HttpStatusCode status, string type) => new(status)
+    internal static HttpResponseMessage Problem(HttpStatusCode status, string type, object? reason = null) => new(status)
     {
-        Content = new StringContent(
-            "{\"type\":\"https://siloserver.org/docs/api/v2/problems/" + type + "\",\"title\":\"Playback session ended\",\"status\":" +
-            (int)status + ",\"detail\":\"The playback session has ended.\",\"instance\":\"urn:silo:request:1\"}",
+        Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            type = "https://siloserver.org/docs/api/v2/problems/" + type, title = "Playback session ended",
+            status = (int)status, detail = "The playback session has ended.", instance = "urn:silo:request:1", reason,
+        }, new System.Text.Json.JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }),
             System.Text.Encoding.UTF8, "application/problem+json"),
     };
 

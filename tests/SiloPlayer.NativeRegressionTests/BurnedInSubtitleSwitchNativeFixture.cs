@@ -497,7 +497,7 @@ internal static class BurnedInSubtitleSwitchNativeFixture
                 {
                     await Loaded(async () =>
                     {
-                        var recovery = (Task)Call(service, "RecoverInterruptedStreamCoreAsync", 12d, "progress-reporting-failed", null)!;
+                        var recovery = (Task)Call(service, "RecoverInterruptedStreamAsync", 12d, "progress-reporting-failed", null)!;
                         await startReady.Task.WaitAsync(TimeSpan.FromSeconds(4));
                         var position = Get(service, "_prematureEofRecoveryPosition");
                         var generation = Get(service, "_fileLoadGeneration");
@@ -833,7 +833,7 @@ internal static class BurnedInSubtitleSwitchNativeFixture
                     await SettledReplacement();
                     Require((int?)Get(service, "_requestedMediaFileId") == target.FileId,
                         "A rejected subtitle refinement left the requested version on the outgoing file.");
-                    await Loaded(() => (Task)Call(service, "RecoverInterruptedStreamCoreAsync", 0d, "progress-reporting-failed", null)!);
+                    await Loaded(() => (Task)Call(service, "RecoverInterruptedStreamAsync", 0d, "progress-reporting-failed", null)!);
                     await SettledReplacement();
                     Require(wire.Starts.Count == starts + 2 && wire.Replans.Count == replans + 2 &&
                         wire.Starts.Skip(starts).All(start => start.GetProperty("file_id").GetString() == target.FileId.ToString()) &&
@@ -1130,6 +1130,33 @@ internal static class BurnedInSubtitleSwitchNativeFixture
             }
             finally { wire.RejectTrackChanges = false; }
             Program.Log("PASS: blank bitmap IDs require the granted index; a different pick replans and a rejection retains the actual burned-in selection without persisting it.");
+
+            // Off holds the restart gate while the server removes the burn-in.
+            // Cancel a real replacement play in that drain, before it takes busy.
+            service.SetPaused(false);
+            await Until(() => !mpv.IsPaused && !service.IsPaused && !service.IsLoading);
+            var offEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var offRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeTrackChange = ct => { offEntered.TrySetResult(); return offRelease.Task.WaitAsync(ct); };
+            var pendingOff = service.SetSubtitleTrackAndPersistAsync(0, null, null);
+            try
+            {
+                await offEntered.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                await Until(() => mpv.IsPaused && service.IsLoading && service.IsSwitchingContent);
+                using var cancel = new CancellationTokenSource();
+                var play = service.PlayAsync("replacement", cancellationToken: cancel.Token);
+                await Until(() => (bool)Get(service, "_playDrainPending")!);
+                cancel.Cancel();
+                await play.WaitAsync(TimeSpan.FromSeconds(4));
+                Require(!pendingOff.IsCompleted && ReferenceEquals(service.Manager, manager) && service.IsLoading,
+                    "The canceled drain displaced the pending subtitle replan.");
+            }
+            finally { offRelease.TrySetResult(); wire.BeforeTrackChange = null; }
+            await pendingOff.WaitAsync(TimeSpan.FromSeconds(6));
+            await Until(() => !service.IsLoading && !service.IsSwitchingContent && !mpv.IsPaused && !service.IsPaused);
+            Require(ReferenceEquals(service.Manager, manager) && service.ContentId == "movie" &&
+                Get(service, "_subtitleReplanPauseIntent") == null && Get(service, "_pendingSubtitlePreferenceOwner") == null &&
+                service.ActiveSubtitleServerIndex == legacyDvd.Index, "The abandoned switch retained its temporary pause or tentative choice.");
         }
         finally
         {

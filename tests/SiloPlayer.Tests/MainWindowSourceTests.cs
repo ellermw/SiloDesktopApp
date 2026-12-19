@@ -144,7 +144,7 @@ public sealed class MainWindowSourceTests
         Assert.True(hidden >= 0 && shown > hidden && shown < code.IndexOf("return;", hidden, StringComparison.Ordinal),
             "True EOF under an open early post-roll must show the finishing artwork where the preview was hidden.");
         var begun = code.IndexOf("BeginPlayingNextFinishingArt();", StringComparison.Ordinal);
-        var visible = code.IndexOf("PlayingNextOverlay.Visibility = Visibility.Visible;", StringComparison.Ordinal);
+        var visible = code.IndexOf("PlayingNextOverlay.Visibility = Visibility.Visible;", begun, StringComparison.Ordinal);
         Assert.True(begun > shown && visible > begun &&
             code.IndexOf("UpdatePlayingNextFinishingArt();", visible, StringComparison.Ordinal) < code.IndexOf("PositionPlayingNextVideo();", visible, StringComparison.Ordinal),
             "A new presentation must settle its finishing slot in the frame it appears.");
@@ -210,8 +210,13 @@ public sealed class MainWindowSourceTests
         Assert.Contains("_playerService.IsPostRollVideoEnded", code);
         Assert.Contains("_playerService.EnterPostRollPreview();", code);
         Assert.Contains("_playerService.FinishPostRollPreview();", code);
-        var enterPreview = code.IndexOf("_playerService.EnterPostRollPreview();", StringComparison.Ordinal);
-        var showOverlay = code.IndexOf("PlayingNextOverlay.Visibility = Visibility.Visible;", StringComparison.Ordinal);
+        var finishPreview = code.IndexOf("_playerService.FinishPostRollPreview();", StringComparison.Ordinal);
+        var restoreOverlay = code.IndexOf("PlayingNextOverlay.Visibility = Visibility.Visible;", StringComparison.Ordinal);
+        var newPresentation = code.IndexOf("var presentationGeneration = Interlocked.Increment(ref _playingNextPresentationGeneration);", StringComparison.Ordinal);
+        Assert.True(finishPreview >= 0 && restoreOverlay > finishPreview && restoreOverlay < newPresentation,
+            "True EOF must hide the native preview before restoring the Playing Next surface.");
+        var enterPreview = code.IndexOf("_playerService.EnterPostRollPreview();", newPresentation, StringComparison.Ordinal);
+        var showOverlay = code.IndexOf("PlayingNextOverlay.Visibility = Visibility.Visible;", newPresentation, StringComparison.Ordinal);
         Assert.True(
             enterPreview >= 0 && showOverlay > enterPreview,
             "The native mpv HWND must move before the WinUI Playing Next surface is exposed.");
