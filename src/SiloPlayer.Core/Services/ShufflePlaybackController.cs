@@ -11,8 +11,10 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
     private long _pendingStartRevision;
     private long _readRevision;
     private long? _pendingMutationRevision;
+    private Shuffle? _pendingAdvance;
     private readonly object _gate = new();
     private ApiRequestContext? _context;
+    public long PendingStartRevision { get { lock (_gate) return _pendingStartRevision; } }
     public string? Id { get; private set; }
     public Shuffle? Snapshot { get; private set; }
     public bool Exhausted { get; private set; }
@@ -73,13 +75,37 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
         }
     }
 
-    public void Attach(string id)
+    public void Attach(string id, string? contentId = null)
     {
         lock (_gate)
         {
-            if (IsActive && Id == id) return;
+            if (IsActive && Id == id)
+            {
+                if (_pendingAdvance is { } pick && pick.Current.ContentId == contentId)
+                {
+                    Snapshot = pick;
+                    _pendingAdvance = null;
+                }
+                return;
+            }
             Detach(); _context = client.CaptureContext(); Id = id;
         }
+    }
+
+    // The server can be one item ahead while playback waits for admission.
+    // Until that item starts, even a refresh must show it as next. Retrying
+    // advance from the playing item is idempotent on the server.
+    private void ApplySnapshot(Shuffle result, bool deferAdvance)
+    {
+        Exhausted = false;
+        if (deferAdvance && Snapshot is { } playing && playing.Current.ContentId != result.Current.ContentId)
+        {
+            _pendingAdvance = result;
+            playing.Next = result.Current;
+            return;
+        }
+        _pendingAdvance = null;
+        Snapshot = result;
     }
 
     public MediaItem? NextFor(string? currentContentId)
@@ -104,20 +130,21 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
             var result = await api.GetAsync(id, context, ct);
             lock (_gate)
             {
-                EnsureReadCurrent(revision, readRevision, context, ct); Snapshot = result; Exhausted = false;
+                EnsureReadCurrent(revision, readRevision, context, ct);
+                ApplySnapshot(result, _pendingAdvance != null);
             }
         }
         catch (ApiException error) when (error.StatusCode == 409)
         {
             lock (_gate)
             {
-                EnsureReadCurrent(revision, readRevision, context, ct); Snapshot = null; Exhausted = true;
+                EnsureReadCurrent(revision, readRevision, context, ct); _pendingAdvance = Snapshot = null; Exhausted = true;
             }
         }
         // Other failures retain the last pick; advance revalidates on server.
     }
 
-    public async Task<Shuffle?> AdvanceAsync(string fromContentId, CancellationToken ct = default)
+    public async Task<Shuffle?> AdvanceAsync(string fromContentId, CancellationToken ct = default, bool deferUntilPlayback = false)
     {
         string id; long revision; ApiRequestContext context;
         lock (_gate)
@@ -130,7 +157,8 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
             var result = await api.AdvanceAsync(id, fromContentId, context, ct);
             lock (_gate)
             {
-                EnsureCurrent(revision, context, ct); Snapshot = result; Exhausted = false;
+                EnsureCurrent(revision, context, ct);
+                ApplySnapshot(result, deferUntilPlayback);
                 return result;
             }
         }
@@ -148,7 +176,7 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
         try
         {
             var result = await api.SkipAsync(id, nextId, context, ct);
-            lock (_gate) { EnsureCurrent(revision, context, ct); Snapshot = result; }
+            lock (_gate) { EnsureCurrent(revision, context, ct); ApplySnapshot(result, _pendingAdvance != null); }
         }
         finally { EndMutation(revision); }
     }
@@ -170,9 +198,14 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
         }
     }
 
-    public void CancelPendingStart()
+    public bool CancelPendingStart(long? expectedRevision = null)
     {
-        lock (_gate) ++_pendingStartRevision;
+        lock (_gate)
+        {
+            if (expectedRevision.HasValue && expectedRevision != _pendingStartRevision) return false;
+            ++_pendingStartRevision;
+            return true;
+        }
     }
 
     // Completing an earlier play must not cancel a start queued behind it.
@@ -181,7 +214,7 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
         lock (_gate)
         {
             ++_revision; ++_readRevision; _pendingMutationRevision = null;
-            _context = null; Id = null; Snapshot = null; Exhausted = false;
+            _context = null; Id = null; _pendingAdvance = Snapshot = null; Exhausted = false;
         }
     }
 

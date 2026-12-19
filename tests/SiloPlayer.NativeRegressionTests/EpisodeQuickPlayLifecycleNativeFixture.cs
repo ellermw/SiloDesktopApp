@@ -31,6 +31,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("shuffle creation failures", () => VerifyShuffleFailuresAsync(scope)),
             ("shuffle solo admission", () => VerifyShuffleAdmissionAsync(scope)),
             ("shuffle admission gates", () => VerifyShuffleGatesAsync(scope)),
+            ("viewer Next before shuffle creation", () => VerifyViewerNextOrderingAsync(scope)),
+            ("shuffle advance during rejected replacement", () => VerifyRejectedShuffleAdvanceAsync(scope)),
+            ("multipart EOF during shuffle creation", () => VerifyMultipartShuffleAsync(scope)),
             ("scoped watch freshness", () => VerifyScopedWatchFreshnessAsync(scope)),
             ("scoped watch retry and prefetch", () => VerifyScopedWatchPreparationAsync(scope)),
             ("access refresh ownership", () => VerifyAccessRefreshAsync(scope)),
@@ -193,6 +196,107 @@ internal static partial class EpisodeQuickPlayNativeFixture
             scope.Player.ActiveShuffleId == "queued" && scope.Player.ContentId == "queued" && scope.Wire.Starts.Count == 2,
             "A shuffle committed after a lobby was adopted during transport drain.");
         coordinator.ClearActiveRoom();
+    }
+
+    private static async Task StartPlayingShuffleAsync(LifecycleScope scope)
+    {
+        scope.Wire.AcceptStart = true;
+        scope.Wire.CreateShuffle = () => CreatedShuffle("playing");
+        await scope.Player.StartShuffleAsync(new("library", "73"));
+        Check(scope.Player.ActiveShuffleId == "playing" && scope.Player.Manager?.CurrentSession != null,
+            "The outgoing shuffle did not start.");
+    }
+
+    private static async Task VerifyViewerNextOrderingAsync(LifecycleScope scope)
+    {
+        await StartPlayingShuffleAsync(scope);
+        scope.Wire.HoldShuffleAdvance = true;
+        var next = scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Viewer);
+        await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var creation = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        scope.Wire.CreateShuffle = () => creation.Task;
+        var start = scope.Player.StartShuffleAsync(new("library", "74"));
+        try
+        {
+            scope.Wire.ReleaseBoundary.TrySetResult();
+            await next.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(!start.IsCompleted && scope.Player.ContentId == "playing" && scope.Wire.Starts.Count == 1,
+                "An older viewer Next started while a newer shuffle was being created.");
+        }
+        finally { creation.TrySetResult(await CreatedShuffle("replacement", "74")); }
+        await start.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(scope.Player.ActiveShuffleId == "replacement" && scope.Player.ContentId == "replacement" && scope.Wire.Starts.Count == 2,
+            "An older viewer Next canceled the newer shuffle.");
+    }
+
+    private static async Task VerifyRejectedShuffleAdvanceAsync(LifecycleScope scope)
+    {
+        await StartPlayingShuffleAsync(scope);
+        scope.Wire.HoldShuffleAdvance = true;
+        var next = scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic);
+        await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var manager = scope.Player.Manager;
+        scope.Wire.CreateShuffle = () => CreatedShuffle("replacement", "74");
+        using var cancel = new CancellationTokenSource();
+        var gate = (SemaphoreSlim)GetField(scope.Player, "_transportRestartGate")!;
+        await gate.WaitAsync();
+        Task start;
+        try
+        {
+            start = scope.Player.StartShuffleAsync(new("library", "74"), cancel.Token);
+            await Until(() => (bool)GetField(scope.Player, "_playDrainPending")!);
+            scope.Wire.ReleaseBoundary.TrySetResult();
+            await next.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally { cancel.Cancel(); gate.Release(); }
+        await start.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(ReferenceEquals(manager, scope.Player.Manager) && scope.Player.ContentId == "playing" &&
+            scope.Player.ActiveShuffle?.Current.ContentId == "playing" && scope.Player.ShuffleNext?.ContentId == "playing-next",
+            "The rejected replacement published a pick that had not started.");
+        await scope.Player.RefreshShuffleNextAsync();
+        Check(scope.Player.ShuffleNext?.ContentId == "playing-next", "Refresh skipped the server's unplayed pick.");
+        await scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Viewer);
+        Check(scope.Player.ContentId == "playing-next" && scope.Player.ActiveShuffle?.Current.ContentId == "playing-next" &&
+            scope.Player.ShuffleNext?.ContentId == "playing", "Retry did not adopt the unplayed pick and its successor.");
+    }
+
+    private static async Task VerifyMultipartShuffleAsync(LifecycleScope scope)
+    {
+        var player = scope.Player;
+        await StartPlayingShuffleAsync(scope);
+        // The fixture serves file 42. Model it as the second file of a three-part title.
+        player.Manager!.CurrentSession!.MediaFileId = 41;
+        void EndPart()
+        {
+            player.Manager!.WatchDetail!.PlaybackVariants = [new() { Parts = [
+                new() { PartIndex = 1, Versions = [new() { FileId = 41 }] },
+                new() { PartIndex = 2, Versions = [new() { FileId = 42 }] },
+                new() { PartIndex = 3, Versions = [new() { FileId = 43 }] }] }];
+            var end = typeof(PlayerService).GetMethod("CaptureEpisodeEnd", Private)!.Invoke(player, ["end-file"]);
+            typeof(PlayerService).GetMethod("ProcessClaimedMpvEnd", Private)!.Invoke(player, [end, 1200d, 1200d]);
+        }
+        var creation = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        scope.Wire.CreateShuffle = () => creation.Task;
+        var start = player.StartShuffleAsync(new("library", "74"));
+        EndPart();
+        await Until(() => scope.Wire.Starts.Count == 2 && GetField(player, "_viewerPlayReservation") == null);
+        Check(player.ActiveMediaFileId == 42 && player.ActiveShuffleId == "playing" && player.ActiveLibraryId == 73,
+            "The automatic part did not retain the outgoing shuffle and library.");
+        var gate = (SemaphoreSlim)GetField(player, "_transportRestartGate")!;
+        await gate.WaitAsync();
+        try
+        {
+            creation.SetResult(await CreatedShuffle("replacement", "74"));
+            await Until(() => (bool)GetField(player, "_playDrainPending")!);
+            var reservation = GetField(player, "_viewerPlayReservation");
+            EndPart();
+            Check(ReferenceEquals(reservation, GetField(player, "_viewerPlayReservation")),
+                "A later multipart EOF stole the shuffle reservation.");
+        }
+        finally { gate.Release(); }
+        await start.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(player.ActiveShuffleId == "replacement" && player.ContentId == "replacement" && scope.Wire.Starts.Count == 3,
+            "Automatic multipart continuation retired the pending shuffle.");
     }
 
     private static async Task VerifyTransportOwnerAsync(LifecycleScope scope)
@@ -1068,6 +1172,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             await Player.CloseAsync();
             Wire.HoldWatch = null; Wire.HoldCapability = Wire.HoldSettings = Wire.HoldStart = Wire.HoldStage = Wire.AcceptStart = false;
             Wire.CreateShuffle = null;
+            Wire.HoldShuffleAdvance = false;
             Wire.ResumePosition = 91; Wire.WatchFailuresRemaining = 0;
             Wire.WatchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously); Wire.ReleaseWatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Wire.BoundaryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously); Wire.ReleaseBoundary = new(TaskCreationOptions.RunContinuationsAsynchronously);

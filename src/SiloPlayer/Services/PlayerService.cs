@@ -2868,7 +2868,8 @@ public partial class PlayerService : IDisposable
         WatchPartyPreparation? watchPartyPreparation = null,
         bool roomPlayback = false,
         bool automaticContinuation = false,
-        ShufflePlaybackController.PendingStart? shuffleStart = null)
+        ShufflePlaybackController.PendingStart? shuffleStart = null,
+        long? viewerShuffleRevision = null)
     {
         var closeGeneration = Volatile.Read(ref _closeGeneration);
         ViewModels.WatchTogetherRoomViewModel? roomAtPrompt = null;
@@ -2915,7 +2916,9 @@ public partial class PlayerService : IDisposable
         // Supersede a provisional start at viewer acceptance, not when this
         // request eventually finishes draining the outgoing transport.
         if (automaticContinuation && Volatile.Read(ref _viewerPlayReservation) is ShuffleAdmission) return;
-        if (!automaticContinuation && shuffleStart == null) _shuffleController?.CancelPendingStart();
+        // A newer Start Shuffle may have arrived during Next's server pick or solo prompt.
+        if (!automaticContinuation && shuffleStart == null &&
+            _shuffleController?.CancelPendingStart(viewerShuffleRevision) == false) return;
         var reservation = shuffleStart == null ? new object() : new ShuffleAdmission(shuffleStart, roomAtPrompt);
         Interlocked.Exchange(ref _viewerPlayReservation, reservation);
         if (scopedIntent != null)
@@ -3310,7 +3313,7 @@ public partial class PlayerService : IDisposable
         ContentId = contentId;
         ActiveLibraryId = libraryId;
         if (string.IsNullOrWhiteSpace(shuffleId)) _shuffleController?.Detach();
-        else if (shuffleStart == null) ShuffleController.Attach(shuffleId);
+        else if (shuffleStart == null) ShuffleController.Attach(shuffleId, contentId);
         _resumePosition = 0;
         _transportStartPosition = null;
         _activeTransportPlan = null;

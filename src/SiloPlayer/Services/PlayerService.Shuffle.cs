@@ -29,7 +29,8 @@ public partial class PlayerService
     private Task ContinueVideoPartAsync(string contentId, int fileId)
     {
         _stillWatching.ExpectAutomaticStart(contentId);
-        return PlayAsync(contentId, fromStart: true, fileId: fileId, libraryId: ActiveLibraryId, shuffleId: ActiveShuffleId, authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token);
+        return PlayWithOwnerAsync(contentId, fromStart: true, fileId: fileId, libraryId: ActiveLibraryId, shuffleId: ActiveShuffleId,
+            authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token, automaticContinuation: true);
     }
 
     public async Task StartShuffleAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
@@ -89,6 +90,7 @@ public partial class PlayerService
         // The pick is the server's, so an automatic advance is claimed before
         // asking for it and announced once the pick is known.
         var contentId = ContentId; var shuffleId = ActiveShuffleId;
+        long? viewerRevision = trigger == PlaybackStartTrigger.Viewer ? ShuffleController.PendingStartRevision : null;
         if (trigger == PlaybackStartTrigger.Automatic &&
             !_stillWatching.TryBeginAutomaticAdvance(contentId, null, StillWatchingThresholdSetting, IsWatchTogetherPlayback)) return;
         var started = false;
@@ -98,16 +100,18 @@ public partial class PlayerService
         var authority = owner.ApiClient.CaptureContext();
         var libraryId = ActiveLibraryId;
         bool Current() => ContentId == contentId && generation == Volatile.Read(ref _playRequestGeneration)
+            && (!viewerRevision.HasValue || viewerRevision == _shuffleController?.PendingStartRevision)
             && ActiveShuffleId == shuffleId && !_closing && !ownerToken.IsCancellationRequested && ReferenceEquals(owner, _activeAuthority) && owner.ApiClient.IsCurrentContext(authority);
         var restoreFullscreen = _restoreFullscreenAfterPostRollContinue || State == PlayerState.Fullscreen || _videoWindow?.IsFullscreen == true;
         try
         {
-            var shuffle = await ShuffleController.AdvanceAsync(contentId);
+            var shuffle = await ShuffleController.AdvanceAsync(contentId, deferUntilPlayback: true);
             if (shuffle == null || !Current()) return;
             if (trigger == PlaybackStartTrigger.Automatic) _stillWatching.ExpectAutomaticStart(shuffle.Current.ContentId);
             started = true;
             await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
-                authority: owner, cancellationToken: ownerToken, automaticContinuation: trigger == PlaybackStartTrigger.Automatic);
+                authority: owner, cancellationToken: ownerToken, automaticContinuation: trigger == PlaybackStartTrigger.Automatic,
+                viewerShuffleRevision: viewerRevision);
             if (restoreFullscreen && !ownerToken.IsCancellationRequested && ReferenceEquals(owner, _activeAuthority)) RestoreFullscreenAfterPostRollContinue();
         }
         catch (OperationCanceledException) { }
