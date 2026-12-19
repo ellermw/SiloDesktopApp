@@ -18,8 +18,31 @@ public sealed partial class MpvPlayer
         public readonly string Key = "silo-direct://" + Guid.NewGuid().ToString("N");
         public readonly string Url = url;
         public volatile bool Failed;
+        public volatile bool Settled;
         public int FailureReported;
         public DirectHttpReader? Reader;
+    }
+
+    // Owned by the event thread: the direct load mpv most recently started.
+    private DirectRequest? _directStarted;
+
+    /// <summary>
+    /// A paused reader may wait out a failing source only for a file that has
+    /// shown its picture at the current position. Until then a load or a seek
+    /// is waiting on its bytes and must still fail in bounded time. mpv
+    /// reports END_FILE for the outgoing file before START_FILE for the next,
+    /// so a late event from the outgoing file cannot settle its replacement.
+    /// </summary>
+    private void ObserveDirectPlayback(int eventId)
+    {
+        var request = Volatile.Read(ref _directRequest);
+        switch (eventId)
+        {
+            case MPV_EVENT_START_FILE: _directStarted = request; break;
+            case MPV_EVENT_END_FILE: _directStarted = null; break;
+        }
+        if (request != null)
+            request.Settled = eventId == MPV_EVENT_PLAYBACK_RESTART && ReferenceEquals(_directStarted, request);
     }
 
     private bool ReportDirectStreamFailure(long? playlistEntryId = null)
@@ -73,6 +96,8 @@ public sealed partial class MpvPlayer
             var request = Volatile.Read(ref _directRequest);
             if (request == null || Marshal.PtrToStringUTF8(uri) != request.Key) return -13;
             var reader = new DirectHttpReader(request.Url, () => Volatile.Read(ref _directDuration), DirectHttpHandlerFactory, _diagnostics);
+            reader.ViewerPaused = () => IsPaused && request.Settled &&
+                ReferenceEquals(Volatile.Read(ref _directRequest), request);
             Volatile.Write(ref request.Reader, reader);
             var context = new DirectContext(reader, request);
             var handle = GCHandle.Alloc(context);

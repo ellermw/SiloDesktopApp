@@ -147,6 +147,36 @@ public sealed class DirectHttpReaderTests
     }
 
     [Fact]
+    public void PausedViewerGetsTheBytesHoweverLongTheSourceTakesToRecover()
+    {
+        int requests = 0;
+        using var reader = new DirectHttpReader("https://fixture.invalid", () => 1, () => new Handler(request =>
+            ++requests <= 30
+                ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                : Response(request.Headers.Range!.Ranges.Single().From!.Value, 128, "original")))
+        { ViewerPaused = () => true, PausedRetryStep = TimeSpan.FromMilliseconds(1) };
+        Assert.Equal(128, reader.Read(new byte[128], 128));
+        Assert.Equal(31, requests);
+    }
+
+    [Fact]
+    public void RetriesMadeWhilePausedLeaveThePlayingViewerTheWholeBudget()
+    {
+        int requests = 0, paused = 1;
+        using var reader = new DirectHttpReader("https://fixture.invalid", () => 1, () => new Handler(_ =>
+        {
+            // The pause ends while the twentieth attempt is failing.
+            if (++requests == 20) Volatile.Write(ref paused, 0);
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        }))
+        { ViewerPaused = () => Volatile.Read(ref paused) != 0, PausedRetryStep = TimeSpan.FromMilliseconds(1) };
+        Assert.Throws<InvalidDataException>(() => reader.Read(new byte[1], 1));
+        // Nineteen paused attempts cost nothing; playback then has the same
+        // nine attempts PersistentFailuresHaveFiniteRetries gives it.
+        Assert.Equal(28, requests);
+    }
+
+    [Fact]
     public async Task CancelInterruptsPendingHeadersWithoutRetry()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

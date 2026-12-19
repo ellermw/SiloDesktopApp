@@ -113,6 +113,20 @@ internal static class ConnectionTransportOct24NativeFixture
             // progress budget or leave its decoder waiting for seek preroll.
             if(Environment.GetEnvironmentVariable("SILO_OCT24_CONNECTION_ORIGINAL_FLOW")!="1")
             {
+                // A viewer pauses to let a failing source catch up. The reader
+                // used to end the stream after nine attempts (under 50 s) and
+                // load nothing for the rest of the pause.
+                phase="paused-outage";
+                await Until(()=>!mpv.ReadMediaNetworkObservation().Seeking,10,"The intentional seek did not settle before the paused outage.");
+                await Task.Delay(500);service.SetPaused(true);media.Silent=true;
+                await Task.Delay(56000);Call(service,"ObserveBufferingQuality");
+                var held=mpv.ReadMediaNetworkObservation();
+                Check(!held.TransportFailing,"A paused reader gave up on a silent source.");
+                Check(wire.Replans.Count==0,"A paused outage generated buffering recovery.");
+                media.Silent=false;
+                await Until(()=>mpv.ReadMediaNetworkObservation().Bytes>held.Bytes,20,"A paused reader did not load again once its source recovered.");
+                Check(mpv.GetPropertyFlag("pause")&&!mpv.ReadMediaNetworkObservation().TransportFailing,"Loading while paused ended the pause or the stream.");
+                service.SetPaused(false);
                 phase="guard-teardown";
                 Set(service,"_switchingContent",true);
                 Call(service,"EndBufferingQuality");Call(service,"StopPlaybackStallWatchdog");

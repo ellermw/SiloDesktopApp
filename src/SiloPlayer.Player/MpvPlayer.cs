@@ -1100,6 +1100,11 @@ public sealed partial class MpvPlayer : IDisposable
                         if (ev.ReplyUserdata != 0) CompleteAsyncSubtitleCommand(ev);
                         break;
 
+                    case MPV_EVENT_START_FILE:
+                    case MPV_EVENT_SEEK:
+                        ObserveDirectPlayback(ev.EventId);
+                        break;
+
                     case MPV_EVENT_FILE_LOADED:
                         // The demuxer's track ID namespace may only be known once loaded.
                         Interlocked.Increment(ref _trackListRevision);
@@ -1114,6 +1119,7 @@ public sealed partial class MpvPlayer : IDisposable
                         break;
 
                     case MPV_EVENT_PLAYBACK_RESTART:
+                        ObserveDirectPlayback(ev.EventId);
                         _diagnostics?.Record("playback_restart", new { position = Position });
                         if (pipelineSnapshotPending)
                         {
@@ -1124,6 +1130,7 @@ public sealed partial class MpvPlayer : IDisposable
                         break;
 
                     case MPV_EVENT_END_FILE:
+                        ObserveDirectPlayback(ev.EventId);
                         pipelineSnapshotPending = false;
                         lock (_upscalingLock) _upscalingFileLoaded = false;
                         if (ev.Data != IntPtr.Zero)

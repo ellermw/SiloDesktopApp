@@ -87,6 +87,19 @@ public sealed class DirectHttpDeadlineCancellationTests
         Assert.Equal(2,body.ReadCalls);
         Assert.Equal(new long[]{0,86016},offsets);
     }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SlowSourceKeepsItsResponseOnlyWhileTheViewerIsPaused(bool paused)
+    {
+        // 1 KiB every 600 ms is far below this file's playback rate: a playing reader replaces the response once.
+        var bytes=new byte[10*1024];new Random(2307).NextBytes(bytes);
+        var offsets=new List<long>();
+        using var reader=new DirectHttpReader("https://direct-deadline-fixture.invalid/media",()=>1,()=>new LateDataHandler(bytes,new SlowStream(bytes),offsets)){ViewerPaused=()=>paused};
+        var actual=await Task.Run(()=>ReadAll(reader)).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(bytes,actual);
+        Assert.Equal(paused?1:2,offsets.Count);
+    }
 
     private static byte[] ReadAll(DirectHttpReader reader,int bufferSize=8192)
     {
@@ -130,6 +143,20 @@ public sealed class DirectHttpDeadlineCancellationTests
             content.Headers.ContentRange=new ContentRangeHeaderValue(offset,bytes.Length-1,bytes.Length);content.Headers.ContentLength=bytes.Length-offset;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent){Content=content});
         }
+    }
+    private sealed class SlowStream(byte[] bytes):Stream
+    {
+        private int _at;
+        public override bool CanRead=>true;public override bool CanSeek=>false;public override bool CanWrite=>false;
+        public override long Length=>bytes.Length;public override long Position{get=>_at;set=>throw new NotSupportedException();}
+        public override int Read(byte[] buffer,int offset,int count)=>ReadAsync(buffer.AsMemory(offset,count)).AsTask().GetAwaiter().GetResult();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer,CancellationToken ct=default)
+        {
+            await Task.Delay(600,ct);
+            var count=Math.Min(1024,Math.Min(buffer.Length,bytes.Length-_at));bytes.AsMemory(_at,count).CopyTo(buffer);_at+=count;return count;
+        }
+        public override void Flush()=>throw new NotSupportedException();public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
+        public override void SetLength(long value)=>throw new NotSupportedException();public override void Write(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
     }
     private sealed class LateDeadlineStream(byte[] bytes,int lateCount=4096):Stream
     {
