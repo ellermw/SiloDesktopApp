@@ -2888,7 +2888,11 @@ public partial class PlayerService : IDisposable
                 _ = FlushSubtitleOffsetAsync();
                 // Ordinary starts queue behind accepted still actions; only a
                 // newer scoped viewer intent may supersede their preparation.
-                if (Volatile.Read(ref _scopedViewerPlayCts) == null && Volatile.Read(ref _playRequestCts) != null)
+                // An ordinary reservation retires pending UI and subtitle work
+                // immediately, even when the play gate is busy. A provisional
+                // shuffle may still lose to a room and must preserve the live file.
+                if (Volatile.Read(ref _scopedViewerPlayCts) == null &&
+                    (shuffleStart == null || Volatile.Read(ref _playRequestCts) != null))
                     CancelPendingPlayRequest();
             }
             else if (IsCurrentOwner() && Volatile.Read(ref _playRequestCts) != null)
