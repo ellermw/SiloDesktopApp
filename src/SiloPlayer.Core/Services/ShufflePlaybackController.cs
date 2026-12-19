@@ -22,20 +22,57 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
 
     public async Task<Shuffle> StartAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
     {
+        var start = BeginStart(scope, ct);
+        var result = await start.Creation;
+        if (!TryCommit(start)) throw new OperationCanceledException("Shuffle start superseded.", ct);
+        return result;
+    }
+
+    // Keep the creation owner available even when delivery fails, and leave the
+    // playing shuffle intact while the viewer decides whether to switch.
+    public sealed class PendingStart
+    {
+        internal readonly ShufflePlaybackController Owner;
+        internal readonly long Revision;
+        internal readonly ApiRequestContext Context;
+        internal readonly CancellationToken Token;
+        public Task<Shuffle> Creation { get; }
+
+        internal PendingStart(ShufflePlaybackController owner, long revision, ApiRequestContext context,
+            CancellationToken token, Task<Shuffle> creation)
+            => (Owner, Revision, Context, Token, Creation) = (owner, revision, context, token, creation);
+    }
+
+    public PendingStart BeginStart(ShuffleScopeRequest scope, CancellationToken ct = default)
+    {
         var context = client.CaptureContext();
         long revision;
         lock (_gate) revision = BeginMutation();
-        try
+        return new(this, revision, context, ct, CreateAsync());
+
+        async Task<Shuffle> CreateAsync()
         {
-            var result = await api.CreateAsync(scope, context, ct);
-            lock (_gate)
-            {
-                EnsureCurrent(revision, context, ct);
-                _context = context; Id = result.Id; Snapshot = result; Exhausted = false;
-                return result;
-            }
+            try { return await api.CreateAsync(scope, context, ct); }
+            finally { EndMutation(revision); }
         }
-        finally { EndMutation(revision); }
+    }
+
+    public bool IsCurrent(PendingStart start)
+    {
+        lock (_gate) return ReferenceEquals(start.Owner, this) && start.Revision == _revision &&
+            !start.Token.IsCancellationRequested && client.IsCurrentContext(start.Context);
+    }
+
+    public bool TryCommit(PendingStart start)
+    {
+        lock (_gate)
+        {
+            if (!IsCurrent(start) || !start.Creation.IsCompletedSuccessfully) return false;
+            var result = start.Creation.Result;
+            ++_revision; // Retire reads of the old shuffle begun during admission.
+            _context = start.Context; Id = result.Id; Snapshot = result; Exhausted = false;
+            return true;
+        }
     }
 
     public void Attach(string id)

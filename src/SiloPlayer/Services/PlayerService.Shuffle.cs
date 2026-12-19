@@ -39,20 +39,17 @@ public partial class PlayerService
         ct.ThrowIfCancellationRequested();
         var owner = _localAuthority;
         var generation = Volatile.Read(ref _playRequestGeneration);
-        var authority = owner.ApiClient.CaptureContext();
-        bool Current() => ReferenceEquals(owner, _activeAuthority) && generation == Volatile.Read(ref _playRequestGeneration) && !_closing && owner.ApiClient.IsCurrentContext(authority) && !ct.IsCancellationRequested;
+        var start = ShuffleController.BeginStart(scope, ct);
+        bool Current() => ReferenceEquals(owner, _activeAuthority) && generation == Volatile.Read(ref _playRequestGeneration) &&
+            !_closing && _shuffleController?.IsCurrent(start) == true;
         try
         {
-            var shuffle = await ShuffleController.StartAsync(scope, ct);
-            if (!Current())
-            {
-                if (_shuffleController?.Id == shuffle.Id) _shuffleController.Leave();
-                return;
-            }
+            var shuffle = await start.Creation;
+            if (!Current()) return;
             int? libraryId = scope.Kind == "library" && int.TryParse(scope.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var library) ? library : null;
-            await PlayAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id, authority: owner, cancellationToken: ct);
+            await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
+                authority: owner, cancellationToken: ct, shuffleStart: start);
         }
-        catch (OperationCanceledException) { }
         catch (ApiException error) when (error.StatusCode == 409) { if (Current()) ReportShuffleFailure(HudText("shuffle.nothingToPlay", "Nothing here can be played.")); }
         catch { if (Current()) ReportShuffleFailure(HudText("web.shuffle.startFailed", "Couldn't start shuffle.")); }
     }

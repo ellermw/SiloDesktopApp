@@ -2858,9 +2858,11 @@ public partial class PlayerService : IDisposable
         bool reportAbandonment = false,
         WatchPartyPreparation? watchPartyPreparation = null,
         bool roomPlayback = false,
-        bool automaticContinuation = false)
+        bool automaticContinuation = false,
+        ShufflePlaybackController.PendingStart? shuffleStart = null)
     {
         var closeGeneration = Volatile.Read(ref _closeGeneration);
+        var generationAtPrompt = Volatile.Read(ref _playRequestGeneration);
         if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
             (authority == null || ReferenceEquals(authority, _localAuthority)) &&
             App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
@@ -2870,6 +2872,8 @@ public partial class PlayerService : IDisposable
                 closeGeneration != Volatile.Read(ref _closeGeneration) || cancellationToken.IsCancellationRequested ||
                 !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt)) return;
         }
+        if (shuffleStart != null && (generationAtPrompt != Volatile.Read(ref _playRequestGeneration) ||
+            _shuffleController?.IsCurrent(shuffleStart) != true)) return;
         // Every start passes here: an announced automatic advance or continuation
         // keeps the still-watching count, and anything else is the viewer's choice.
         _stillWatching.ConsumeStart(contentId);
@@ -2899,7 +2903,7 @@ public partial class PlayerService : IDisposable
         // is still holding the authority gate. Queued requests never cancel
         // established playback merely by reserving their place.
         var reservedOutput = _nativeOutputOwner;
-        var reservation = new object();
+        var reservation = shuffleStart ?? new object();
         Interlocked.Exchange(ref _viewerPlayReservation, reservation);
         if (scopedIntent != null)
         {
@@ -2926,6 +2930,9 @@ public partial class PlayerService : IDisposable
             await _authoritySwitchGate.WaitAsync(cancellationToken);
             try
             {
+                if (shuffleStart != null && (!ReferenceEquals(reservation, Volatile.Read(ref _viewerPlayReservation)) ||
+                    !ReferenceEquals(nextAuthority, _activeAuthority) || _closing || closeGeneration != Volatile.Read(ref _closeGeneration) ||
+                    _shuffleController?.IsCurrent(shuffleStart) != true)) return;
                 // Close retires queued still actions even after _closing resets.
                 // Check before canceling playback or preparing the replacement;
                 // an intentional authority-switch close below is not a queued wait.
@@ -2963,7 +2970,7 @@ public partial class PlayerService : IDisposable
                 }
                 await PlayRequestAsync(contentId, fromStart, fileId, audioTrackIndex,
                     subtitleSelection, startPositionOverride, HasRemoteAuthority ? null : prefetchedWatchDetail,
-                    subtitleTrackSignature, libraryId, shuffleId, cancellationToken, sourceVersionPinned, expectedOwner, watchPartyPreparation);
+                    subtitleTrackSignature, libraryId, shuffleId, cancellationToken, sourceVersionPinned, expectedOwner, watchPartyPreparation, shuffleStart);
             }
             finally { _authoritySwitchGate.Release(); }
         }
@@ -3043,7 +3050,7 @@ public partial class PlayerService : IDisposable
         int? audioTrackIndex, int? subtitleSelection, double? startPositionOverride,
         WatchDetailResponse? prefetchedWatchDetail, SubtitleTrackSignature? subtitleTrackSignature,
         int? libraryId, string? shuffleId, CancellationToken cancellationToken, bool? sourceVersionPinned,
-        ViewerPlayOwner? expectedOwner, WatchPartyPreparation? watchPartyPreparation)
+        ViewerPlayOwner? expectedOwner, WatchPartyPreparation? watchPartyPreparation, ShufflePlaybackController.PendingStart? shuffleStart)
     {
         if (_closing)
         { ReportAbandonedPlayback(expectedOwner); return; }
@@ -3086,7 +3093,7 @@ public partial class PlayerService : IDisposable
                 libraryId,
                 shuffleId,
                 ownerToken,
-                sourceVersionPinned, expectedOwner, watchPartyPreparation);
+                sourceVersionPinned, expectedOwner, watchPartyPreparation, shuffleStart);
         }
         catch (OperationCanceledException) when (ownerCts.IsCancellationRequested ||
             expectedOwner is { } owner && !IsCurrentViewerPlayOwner(_activeAuthority, owner))
@@ -3129,7 +3136,8 @@ public partial class PlayerService : IDisposable
         CancellationToken requestToken,
         bool? sourceVersionPinned,
         ViewerPlayOwner? expectedOwner = null,
-        WatchPartyPreparation? watchPartyPreparation = null)
+        WatchPartyPreparation? watchPartyPreparation = null,
+        ShufflePlaybackController.PendingStart? shuffleStart = null)
     {
         var authority = _activeAuthority;
         var requestGeneration = Volatile.Read(ref _playRequestGeneration);
@@ -3175,6 +3183,11 @@ public partial class PlayerService : IDisposable
         {
             await CancelAndDrainTransportRestartsAsync(requestToken);
             EnsureCurrentOwner();
+            // Admission is complete. Only the request taking over the outgoing
+            // playback may publish its server pick, never a queued successor's.
+            if (shuffleStart != null && (!ReferenceEquals(shuffleStart, Volatile.Read(ref _viewerPlayReservation)) ||
+                requestGeneration != Volatile.Read(ref _playRequestGeneration) || _shuffleController?.TryCommit(shuffleStart) != true))
+                throw new OperationCanceledException("Shuffle start superseded.", requestToken);
             SetSwitchingContent(true);
         }
         catch
@@ -3283,7 +3296,7 @@ public partial class PlayerService : IDisposable
         ContentId = contentId;
         ActiveLibraryId = libraryId;
         if (string.IsNullOrWhiteSpace(shuffleId)) _shuffleController?.Leave();
-        else ShuffleController.Attach(shuffleId);
+        else if (shuffleStart == null) ShuffleController.Attach(shuffleId);
         _resumePosition = 0;
         _transportStartPosition = null;
         _activeTransportPlan = null;
