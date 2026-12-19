@@ -15,6 +15,8 @@ public sealed partial class WatchTogetherCoordinator
     private bool _confirmingSoloPlayback;
     private string? _rememberedPhase;
     private long _lastPartyPresence;
+    internal Func<SiloApiClient, AuthService, Task<RecentPartyStore.Entry?>> ReadRecentPartyAsync { get; init; } =
+        static async (client, auth) => (await RecentPartyStore.ReadAsync(client, auth)).FirstOrDefault();
 
     public async Task<bool> ConfirmSoloPlaybackAsync(CancellationToken cancellationToken, Func<bool>? ownsIntent = null)
     {
@@ -24,7 +26,7 @@ public sealed partial class WatchTogetherCoordinator
         var identity = client.CaptureIdentityContext();
         bool Current() => !cancellationToken.IsCancellationRequested && ownsIntent?.Invoke() != false &&
             client.IsCurrentIdentityContext(identity) && ReferenceEquals(room, ActiveRoom);
-        var recent = room == null ? (await RecentPartyStore.ReadAsync(client, _auth)).FirstOrDefault() : null;
+        var recent = room == null ? await ReadRecentPartyAsync(client, _auth) : null;
         if (!Current()) return false;
         if (room == null && (recent is not { Phase: "lobby" or "playing", Left: false } ||
             DateTimeOffset.UtcNow - recent.VisitedAt > TimeSpan.FromMinutes(30))) return true;
@@ -56,7 +58,7 @@ public sealed partial class WatchTogetherCoordinator
             }
             else if (recent != null)
             {
-                var latest = (await RecentPartyStore.ReadAsync(client, _auth)).FirstOrDefault();
+                var latest = await ReadRecentPartyAsync(client, _auth);
                 if (!Current() || latest?.RoomId != recent.RoomId ||
                     latest.Token != recent.Token) return false;
                 await RecentPartyStore.MarkPresenceAsync(client, _auth, recent.RoomId, recent.Token, left: true, canCommit: Current);

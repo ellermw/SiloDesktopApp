@@ -45,7 +45,7 @@ public partial class PlayerService
         }
     }
 
-    private sealed record ShuffleStart(ShufflePlaybackController Controller, Func<bool> Current);
+    private sealed record ShuffleStart(ShufflePlaybackController Controller, ShufflePlaybackController.PreparedStart Start, Func<bool> Current);
 
     public async Task StartShuffleAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
     {
@@ -73,11 +73,12 @@ public partial class PlayerService
             // A rejected start cannot invalidate a skip on the surviving shuffle.
             // Publish the candidate only when PlayCore commits the new content.
             var controller = new ShufflePlaybackController(new ShufflesApi(owner.ApiClient), owner.ApiClient);
-            var shuffle = await controller.StartAsync(scope, ct);
+            await using var start = await controller.PrepareStartAsync(scope, ct);
+            var shuffle = start.Shuffle;
             if (!Current()) return;
             int? libraryId = scope.Kind == "library" && int.TryParse(scope.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var library) ? library : null;
             await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
-                authority: owner, cancellationToken: ct, confirmedIntent: intent, shuffleStart: new(controller, Current));
+                authority: owner, cancellationToken: ct, confirmedIntent: intent, shuffleStart: new(controller, start, Current));
         }
         catch (OperationCanceledException) { }
         catch (ApiException error) when (error.StatusCode == 409) { if (Current()) ReportShuffleFailure(HudText("shuffle.nothingToPlay", "Nothing here can be played.")); }

@@ -2822,11 +2822,16 @@ public partial class PlayerService : IDisposable
     {
         if (cancellationToken.IsCancellationRequested) return;
         PlayIntent intent;
+        object latest;
         lock (_playIntentGate)
         {
-            if (automaticContinuation && confirmedIntent == null && _latestPlayIntent is PlayIntent { Completion.IsCompleted: false }) return;
+            // Autoplay can proceed while the viewer is still deciding. It must
+            // neither invalidate that prompt nor replace an accepted request.
+            var background = automaticContinuation && confirmedIntent == null;
+            if (background && PendingReplacement() != null) return;
             if (precedingIntent != null && !ReferenceEquals(precedingIntent, _latestPlayIntent)) return;
-            intent = confirmedIntent ?? BeginPlayIntent();
+            intent = confirmedIntent ?? (background ? new PlayIntent() : BeginPlayIntent());
+            latest = background ? _latestPlayIntent : intent;
         }
         // A preconfirmed shuffle or automatic part handoff owns its intent until it returns.
         using var admission = confirmedIntent == null ? intent : null;
@@ -2859,7 +2864,8 @@ public partial class PlayerService : IDisposable
         CancellationTokenSource? previousIntent = null;
         lock (_playIntentGate)
         {
-            if (!ReferenceEquals(intent, _latestPlayIntent) || shuffleStart?.Current() == false) return;
+            if (!ReferenceEquals(latest, _latestPlayIntent) || shuffleStart?.Current() == false ||
+                (automaticContinuation && confirmedIntent == null && PendingReplacement() != null)) return;
             _stillWatching.ConsumeStart(contentId);
             Interlocked.Exchange(ref _viewerPlayReservation, reservation);
             if (supersedesPreparation)
@@ -3023,7 +3029,7 @@ public partial class PlayerService : IDisposable
         catch (ObjectDisposedException) { }
         previous?.Dispose();
         RetireNativeMenus();
-        var generation = Interlocked.Increment(ref _playRequestGeneration);
+        var generation = Volatile.Read(ref _playRequestGeneration);
         var gateEntered = false;
 
         try
@@ -3060,7 +3066,7 @@ public partial class PlayerService : IDisposable
         }
         finally
         {
-            if (generation == Volatile.Read(ref _playRequestGeneration) && State == PlayerState.Idle)
+            if (ReferenceEquals(ownerCts, Volatile.Read(ref _playRequestCts)) && State == PlayerState.Idle)
             {
                 connectionObserver.SetMediaActive(false);
                 PlaybackConnectionService.For(_localAuthority.PlaybackApi).SetMediaActive(false);
@@ -3097,7 +3103,7 @@ public partial class PlayerService : IDisposable
         ShuffleStart? shuffleStart = null)
     {
         var authority = _activeAuthority;
-        var requestGeneration = Volatile.Read(ref _playRequestGeneration);
+        long requestGeneration;
         var scopedIntent = Volatile.Read(ref _scopedViewerPlayCts);
         var roomOwner = (Volatile.Read(ref _roomPlaybackGeneration), Volatile.Read(ref _viewerPlayReservation));
         PlaybackManager? requestManager = null;
@@ -3146,6 +3152,9 @@ public partial class PlayerService : IDisposable
         {
             await CancelAndDrainTransportRestartsAsync(requestToken);
             EnsureCurrentOwner();
+            // A rejected shuffle must leave the outgoing load and its callbacks valid.
+            shuffleStart?.Start.Activate();
+            requestGeneration = Interlocked.Increment(ref _playRequestGeneration);
             SetSwitchingContent(true);
         }
         catch

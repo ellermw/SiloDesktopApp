@@ -293,6 +293,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         internal TaskCompletionSource BoundaryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseBoundary = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal List<(string Path, string? Profile)> Requests = [];
+        internal List<(string Path, string? Profile)> DeletedShuffles = [];
         internal bool AcceptStart, BoxSetsEnabled, HoldBoxSet;
         internal int Stops, Suggestions, BoxSetReads, MembershipReads;
         internal bool HoldStop, BoxSetPlayed, HoldMembership;
@@ -313,7 +314,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
             }
             if (SubtitleAiEnabled && path == "/api/v2/subtitles/providers/status")
                 return Json("""{"enabled":false}""");
-            lock (Requests) Requests.Add((path, request.Headers.TryGetValues("X-Profile-Id", out var profiles) ? profiles.Single() : null));
+            var profileId = request.Headers.TryGetValues("X-Profile-Id", out var profiles) ? profiles.Single() : null;
+            lock (Requests) Requests.Add((path, profileId));
             if (path == "/still") return new(HttpStatusCode.OK) { Content = new ByteArrayContent(File.ReadAllBytes(Path.Combine(Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_READER_FIXTURES")!, "audiobook-cover.png"))) };
             if (path == "/api/v2/catalog/search/capabilities") return Json("""{"box_sets":true}""");
             if (path == "/api/v2/user/libraries") return Json("""{"items":[{"id":73,"box_sets_enabled":true}]}""");
@@ -351,6 +353,28 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 { BoundaryStarted.TrySetResult(); await ReleaseBoundary.Task.WaitAsync(ct); }
                 return Json("""{"items":[{"key":"catalog.hide_unwatched_episode_images","value":true},{"key":"catalog.hide_unwatched_episode_overviews","value":true}]}""");
             }
+            if (path == "/api/v2/shuffles" && request.Method == HttpMethod.Post)
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                var library = body.RootElement.GetProperty("scope").GetProperty("id").GetString();
+                return Json(JsonSerializer.Serialize(new
+                {
+                    id = "shuffle-" + library, scope = new { kind = "library", id = library, title = "Fixture library" },
+                    current = new { content_id = "pick-" + library, type = "episode", title = "First pick" },
+                    next = new { content_id = "next-" + library, type = "episode", title = "Next pick" },
+                }));
+            }
+            if (path == "/api/v2/shuffles/shuffle-73/advance" && request.Method == HttpMethod.Post)
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                Check(body.RootElement.GetProperty("from_content_id").GetString() == "pick-73", "Advanced the wrong shuffle item.");
+                return Json("""{"id":"shuffle-73","scope":{"kind":"library","id":"73","title":"Fixture library"},"current":{"content_id":"next-73","type":"episode"},"next":{"content_id":"later-73","type":"episode"}}""");
+            }
+            if (path.StartsWith("/api/v2/shuffles/") && request.Method == HttpMethod.Delete)
+            {
+                DeletedShuffles.Add((path, profileId));
+                return new(HttpStatusCode.NoContent);
+            }
             if (path.StartsWith("/api/v2/watch/"))
             {
                 Watches.Add(request.RequestUri);
@@ -360,6 +384,11 @@ internal static partial class EpisodeQuickPlayNativeFixture
                     --WatchFailuresRemaining;
                     return new(HttpStatusCode.BadRequest) { Content = new StringContent("{\"error\":\"session-retiring\"}", Encoding.UTF8, "application/json") };
                 }
+                if (path.EndsWith("/multipart-video")) return Json("""
+                    {"content_id":"multipart-video","type":"movie","title":"Fixture movie",
+                     "versions":[{"file_id":42,"duration_seconds":1200,"codec_video":"h264"},{"file_id":43,"duration_seconds":1200,"codec_video":"h264"}],
+                     "playback_variants":[{"part_count":2,"parts":[{"part_index":1,"versions":[{"file_id":42}]},{"part_index":2,"versions":[{"file_id":43}]}]}]}
+                    """);
                 return Json("""{"content_id":"CONTENT","type":"episode","title":"Fixture episode","versions":[{"file_id":42,"duration":1200,"resolution":"1080p","container":"mkv","codec_video":"h264","codec_audio":"aac"}],"user_data":{"position_seconds":POSITION,"duration_seconds":1200,"is_in_progress":true}}""".Replace("\"type\":\"episode\"", path.EndsWith("/boxset-film") ? "\"type\":\"movie\"" : "\"type\":\"episode\"").Replace("CONTENT", path.Split('/')[^1]).Replace("POSITION", ResumePosition.ToString(System.Globalization.CultureInfo.InvariantCulture)));
             }
             if (path.EndsWith("/start"))
@@ -367,7 +396,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Starts.Add(json.RootElement.Clone());
                 if (HoldStart) { BoundaryStarted.TrySetResult(); await ReleaseBoundary.Task.WaitAsync(ct); }
-                if (AcceptStart) return Json("""{"protocol_version":3,"outcome":"playable","session_id":"fixture-session","playback_plan":{"plan_id":"fixture-plan","plan_attempt_key":"fixture-key","session_id":"fixture-session","effective_media_file_id":42,"delivery":"original_http","active_quality":"original","stream":{"url":"https://quickplay.fixture.invalid/stream/direct/fixture","protocol":"http_progressive"},"timeline":{"can_seek_anywhere":true},"source":{"bitrate_kbps":1536,"duration_seconds":1200},"selected_tracks":{"audio":{"id":"file:42:audio:0","index":0}},"subtitle":{"mode":"off","inventory":[]}}}""");
+                if (AcceptStart) return Json("""{"protocol_version":3,"outcome":"playable","session_id":"fixture-session","playback_plan":{"plan_id":"fixture-plan","plan_attempt_key":"fixture-key","session_id":"fixture-session","effective_media_file_id":FILE_ID,"delivery":"original_http","active_quality":"original","stream":{"url":"https://quickplay.fixture.invalid/stream/direct/fixture","protocol":"http_progressive"},"timeline":{"can_seek_anywhere":true},"source":{"bitrate_kbps":1536,"duration_seconds":1200},"selected_tracks":{"audio":{"id":"file:FILE_ID:audio:0","index":0}},"subtitle":{"mode":"off","inventory":[]}}}"""
+                    .Replace("FILE_ID", json.RootElement.GetProperty("file_id").GetString()));
                 // Record the real authorized request, then end before any media load.
                 return new(HttpStatusCode.Forbidden) { Content = new StringContent("{\"error\":\"fixture-denied\"}", Encoding.UTF8, "application/json") };
             }
