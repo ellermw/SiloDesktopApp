@@ -165,7 +165,7 @@ public sealed class SubtitleIdentityTests
         Assert.Contains("ReleasePlaybackBusy(busyOwner with { MatchSession = false }) != null)", cleanup);
         Assert.Contains("if (pausedForReplan) _restorePausedAfterLoad = null;", cleanup);
         Assert.Contains("_restorePausedAfterLoad = null;", cleanup);
-        Assert.Contains("if (pausedForReplan && !_closing", cleanup);
+        Assert.Contains("if (pausedForReplan && !manager.CurrentSessionEnded && !ct.IsCancellationRequested && !_closing", cleanup);
         Assert.Contains("fileGeneration == Volatile.Read(ref _playbackFileGeneration)", cleanup);
         Assert.Contains("RestorePlaybackStateAfterSubtitleChange(PauseIntent(), position, allowSeek: false);", cleanup);
         Assert.Contains("HideLoadingOverlay(overlayOwner)", cleanup);
