@@ -1986,10 +1986,9 @@ public partial class PlayerService : IDisposable
     }
 
     /// <summary>
-    /// mpv can report a paused property while its network cache is starving.
-    /// Preserve only an intentional user pause across transport/dialog work;
-    /// otherwise a quality, audio, or subtitle action can freeze a stream that
-    /// was playing immediately before the operation.
+    /// Preserve viewer intent across buffering observations and transport changes.
+    /// mpv reports cache waits separately: paused-for-cache can coexist with
+    /// a viewer pause, but does not itself set the pause property.
     /// </summary>
     private bool CaptureUserPausedState()
     {
@@ -2003,7 +2002,7 @@ public partial class PlayerService : IDisposable
         // Native commands settle before their property events reach IsPaused.
         // Do not turn a completed helper pause into a new viewer pause intent.
         if (mpv != null && mpv.TryGetPropertyFlag("pause", out var nativePaused)) paused = nativePaused;
-        return paused && mpv?.IsBufferingForCache != true;
+        return paused;
     }
 
     // ── State ────────────────────────────────────────────────────────────

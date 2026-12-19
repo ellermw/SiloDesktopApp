@@ -103,7 +103,8 @@ internal static class ConnectionTransportOct24NativeFixture
             // nine attempts (under 50 s). This phase has its own load, so the
             // phases after it start as they always did.
             phase="paused-outage";
-            await Until(()=>!mpv.ReadMediaNetworkObservation().Seeking,10,"First output did not settle before the paused outage.");
+            await Until(()=>mpv.Position>0&&!mpv.IsBufferingForCache&&!mpv.ReadMediaNetworkObservation().Seeking,10,"First output did not settle before the paused outage.");
+            Call(service,"ObserveBufferingQuality");
             media.Silent=true;
             await Until(()=>mpv.IsBufferingForCache,20,"A silent source did not underrun playback.");
             service.SetPaused(true);
@@ -112,9 +113,24 @@ internal static class ConnectionTransportOct24NativeFixture
             Check(!held.TransportFailing,"A paused reader gave up on a silent source.");
             Check(Convert.ToInt64(Field(service,"_stallRecoveryLastAttemptMs"))==0,"The stall watchdog reloaded a paused player.");
             Check(wire.Replans.Count==0&&mpv.GetPropertyFlag("pause"),"A paused outage generated buffering recovery or ended the pause.");
+            // Keep delivering 8 KiB/s on a 192 kB/s WAV through both the
+            // six-second post-outage grace and the six-second Auto threshold.
+            phase="paused-trickle";media.PausedTrickle=true;
             media.Silent=false;
             await Until(()=>mpv.ReadMediaNetworkObservation().Bytes>held.Bytes,20,"A paused reader did not load again once its source recovered.");
             Check(mpv.GetPropertyFlag("pause")&&!mpv.ReadMediaNetworkObservation().TransportFailing,"Loading while paused ended the pause or the stream.");
+            var previousBytes=mpv.ReadMediaNetworkObservation().Bytes;
+            for(var i=0;i<5;i++)
+            {
+                await Task.Delay(3000);
+                var trickle=mpv.ReadMediaNetworkObservation();
+                Check(trickle.Bytes>previousBytes&&trickle.SinceLastByteMs<4000&&!trickle.TransportFailing,"Paused trickle became an outage.");
+                Check(mpv.IsBufferingForCache&&mpv.GetPropertyFlag("pause")&&wire.Replans.Count==0,"Auto recovery reloaded or resumed a paused underrun.");
+                previousBytes=trickle.Bytes;
+            }
+            lock(Field(service,"_bufferingGate")!)
+                Check(Field(Field(service,"_bufferingController")!,"_lastObservation") is BufferingObservation { Waiting:true, Paused:true, Seeking:false, Outage:false, BufferedSeconds: <= 1 },"Quality watchdog did not observe a paused low-buffer trickle.");
+            media.PausedTrickle=false;
             service.SetPaused(false);
             phase="paused-outage-teardown";
             Set(service,"_switchingContent",true);
@@ -216,7 +232,7 @@ internal static class ConnectionTransportOct24NativeFixture
     {
         private readonly HttpListener _listener=new(); private readonly CancellationTokenSource _stop=new();
         private readonly byte[] _slow=Wave(48000),_fast=Wave(16000);
-        internal string Origin{get;} internal volatile bool Silent,QualityPhase;
+        internal string Origin{get;} internal volatile bool Silent,QualityPhase,PausedTrickle;
         internal long SentBytes;internal int Requests;
         internal MediaServer()
         {
@@ -241,7 +257,7 @@ internal static class ConnectionTransportOct24NativeFixture
                     var bootstrap=slow&&QualityPhase&&from==0&&!bootstrapped;
                     var count=(int)Math.Min(bootstrap?1048576:slow?8192:262144,to-at+1);bootstrapped|=bootstrap;
                     await context.Response.OutputStream.WriteAsync(bytes.AsMemory((int)at,count),_stop.Token);await context.Response.OutputStream.FlushAsync(_stop.Token);at+=count;Interlocked.Add(ref SentBytes,count);
-                    if(slow)await Task.Delay(82,_stop.Token);
+                    if(slow)await Task.Delay(PausedTrickle?1000:82,_stop.Token);
                 }
             }
             catch(Exception ex)when(ex is IOException or HttpListenerException or OperationCanceledException or ObjectDisposedException){}
