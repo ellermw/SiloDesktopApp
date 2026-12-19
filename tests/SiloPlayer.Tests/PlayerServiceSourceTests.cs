@@ -807,6 +807,7 @@ public sealed class PlayerServiceSourceTests
         Assert.True(methodEnd > methodStart);
 
         var method = source[methodStart..methodEnd];
+        Assert.Contains("!(_completedAudiobook != null && !_transportHasFirstOutput)", method);
         Assert.Contains("RecoverInterruptedStreamAsync(mediaPosition, directTransport ? \"direct-transport-error\" : \"file-load-error\")", method);
         Assert.Contains("if (attempt == 1)", method);
         Assert.Contains("EnterPlaybackTerminalState", method);

@@ -2411,7 +2411,9 @@ public partial class PlayerService : IDisposable
     public void ToggleAudiobookPlayback()
     {
         if (_mpv == null) return;
-        if (!_mpv.IsPaused)
+        // A continuing reload freezes mpv, but that isn't the listener's pause.
+        var paused = TransportReloadPauseIntent ?? _mpv.IsPaused;
+        if (!paused)
         {
             SetPaused(true);
             return;
@@ -6365,9 +6367,10 @@ public partial class PlayerService : IDisposable
 
         var mediaPosition = PlaybackRecoveryPosition;
         var mediaDuration = CurrentMediaDuration;
-        // A completed book can reload before its logical end to give the decoder usable input.
         var transportPosition = !_transportHasFirstOutput && _transportStartPosition is { } start ? start : mediaPosition;
-        if (!directTransport && IsAtMediaEnd(transportPosition, mediaDuration))
+        // A completed book reloads inside decoded audio, so a failure before
+        // first output belongs to the load, not to the end of the book.
+        if (!directTransport && !(_completedAudiobook != null && !_transportHasFirstOutput) && IsAtMediaEnd(transportPosition, mediaDuration))
             return;
 
         if (_switchingContent)
