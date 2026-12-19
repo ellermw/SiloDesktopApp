@@ -4315,12 +4315,9 @@ public partial class PlayerService : IDisposable
         // not the viewer, holds mpv paused. Recovery restores what it would have.
         _failedLoadPauseIntent = _sessionHasFramed ? _failedLoadPauseIntent ?? _restorePausedAfterLoad : null;
         if (!IsWatchTogetherPlayback) _recoveryPauseIntentOverride ??= _failedLoadPauseIntent;
-        // A keepalive failure can happen while the user has intentionally
-        // paused. Preserve that intent across the replacement session, but do
-        // not mistake mpv's network-cache pause for a user pause: buffering
-        // recoveries must resume as soon as the replacement stream is ready.
-        var restorePaused = _recoveryPauseIntentOverride
-            ?? (_mpv.IsPaused && !_mpv.IsBufferingForCache);
+        // A keepalive or transport failure can interrupt a viewer pause
+        // even while mpv is also waiting for its cache.
+        var restorePaused = _recoveryPauseIntentOverride ?? CaptureUserPausedState();
         _recoveryPauseIntentOverride = null;
         // The spinner, the toggle and the recovered load then share one value.
         if (_failedLoadPauseIntent.HasValue)

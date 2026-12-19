@@ -20,7 +20,7 @@ public sealed partial class MpvPlayer
         public readonly string Url = url;
         public volatile bool Failed;
         public volatile bool Settled;
-        public long HurryUntil;
+        public volatile bool HurryRead;
         public int FailureReported;
         public DirectHttpReader? Reader;
     }
@@ -49,15 +49,14 @@ public sealed partial class MpvPlayer
 
     /// <summary>
     /// A track change can queue a refresh seek inside mpv with no SEEK event,
-    /// and it waits behind the read in progress. When the viewer changes a
-    /// track during a pause, give that read its ordinary bounded retries for
-    /// long enough to use them all. Track choices applied while a file loads
-    /// or plays need nothing: the reader is not waiting out a pause then.
+    /// and it waits behind the read in progress. Give only that read bounded
+    /// retries, and only if the selected track is actually changing.
     /// </summary>
-    private void HurryDirectReader()
+    private void HurryDirectReader(string name, string value)
     {
-        if (IsPaused && Volatile.Read(ref _directRequest) is { Settled: true } request)
-            Volatile.Write(ref request.HurryUntil, Environment.TickCount64 + 60_000);
+        if (IsPaused && Volatile.Read(ref _directRequest) is { Settled: true } request &&
+            GetPropertyText(name) != value)
+            request.HurryRead = true;
     }
 
     private bool ReportDirectStreamFailure(long? playlistEntryId = null)
@@ -111,8 +110,7 @@ public sealed partial class MpvPlayer
             var request = Volatile.Read(ref _directRequest);
             if (request == null || Marshal.PtrToStringUTF8(uri) != request.Key) return -13;
             var reader = new DirectHttpReader(request.Url, () => Volatile.Read(ref _directDuration), DirectHttpHandlerFactory, _diagnostics);
-            reader.ViewerPaused = () => IsPaused && request.Settled &&
-                Environment.TickCount64 >= Volatile.Read(ref request.HurryUntil) &&
+            reader.ViewerPaused = () => IsPaused && request.Settled && !request.HurryRead &&
                 ReferenceEquals(Volatile.Read(ref _directRequest), request);
             Volatile.Write(ref request.Reader, reader);
             var context = new DirectContext(reader, request);
@@ -135,6 +133,12 @@ public sealed partial class MpvPlayer
     {
         public readonly DirectHttpReader Reader = reader;
         public readonly byte[] Buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        public int Read(int count)
+        {
+            // A refresh queued before this callback cannot be blocked by it.
+            request.HurryRead = false;
+            return Reader.Read(Buffer, count);
+        }
         public long Fail() { if (!Reader.IsCanceled) request.Failed = true; return -1; }
     }
     private static DirectContext Context(IntPtr cookie) => (DirectContext)GCHandle.FromIntPtr(cookie).Target!;
@@ -148,7 +152,7 @@ public sealed partial class MpvPlayer
         try
         {
             context = Context(cookie);
-            var count = context.Reader.Read(context.Buffer, (int)Math.Min(size, (ulong)context.Buffer.Length));
+            var count = context.Read((int)Math.Min(size, (ulong)context.Buffer.Length));
             Marshal.Copy(context.Buffer, 0, buffer, count);
             return count;
         }

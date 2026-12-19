@@ -108,6 +108,9 @@ internal static class ConnectionTransportOct24NativeFixture
             media.Silent=true;
             await Until(()=>mpv.IsBufferingForCache,20,"A silent source did not underrun playback.");
             service.SetPaused(true);
+            await Until(()=>mpv.IsPaused,2,"The viewer pause did not reach mpv.");
+            // Reapplying the current track must not put the silent read on a finite retry budget.
+            mpv.SetProperty("aid",mpv.GetPropertyText("aid")??throw new InvalidOperationException("Missing WAV audio track."));
             await Task.Delay(56000);
             var held=mpv.ReadMediaNetworkObservation();
             Check(!held.TransportFailing,"A paused reader gave up on a silent source.");
@@ -130,7 +133,13 @@ internal static class ConnectionTransportOct24NativeFixture
             }
             lock(Field(service,"_bufferingGate")!)
                 Check(Field(Field(service,"_bufferingController")!,"_lastObservation") is BufferingObservation { Waiting:true, Paused:true, Seeking:false, Outage:false, BufferedSeconds: <= 1 },"Quality watchdog did not observe a paused low-buffer trickle.");
+            phase="paused-progress-recovery";
+            var pausedSession=manager.SessionId;
+            var pausedFile=Convert.ToInt64(Field(service,"_playbackFileGeneration"));
+            Call(service,"OnProgressReportingFailed","Fixture keepalive failure");
             media.PausedTrickle=false;
+            await Until(()=>Convert.ToInt64(Field(service,"_playbackFileGeneration"))>pausedFile&&!service.IsLoading&&mpv.ReadMediaNetworkObservation().Bytes is >0,15,"Keepalive recovery did not reload the file.");
+            Check(manager.SessionId!=pausedSession&&service.IsPaused&&mpv.GetPropertyFlag("pause"),"Keepalive recovery did not preserve the viewer pause on the replacement session.");
             service.SetPaused(false);
             phase="paused-outage-teardown";
             Set(service,"_switchingContent",true);
