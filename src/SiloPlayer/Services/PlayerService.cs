@@ -4172,11 +4172,16 @@ public partial class PlayerService : IDisposable
             var mediaPosition = CurrentMediaPosition;
             var mediaDuration = CurrentMediaDuration;
 
+            // mpv's pause flag is only ever the viewer's (or this app's) own
+            // pause; a cache wait sets paused-for-cache alone. Both are set
+            // when the viewer pauses during an underrun to let it load, and
+            // that viewer is not stalled: reloading would drop what has
+            // loaded and start playing again.
             var decision = _stallDetector.Observe(
                 mediaPosition,
                 mediaDuration,
                 mpv.IsPaused,
-                mpv.IsBufferingForCache,
+                mpv.IsBufferingForCache && !mpv.IsPaused,
                 recoveryInProgress,
                 now);
 

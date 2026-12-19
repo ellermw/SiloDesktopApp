@@ -97,6 +97,32 @@ internal static class ConnectionTransportOct24NativeFixture
             var first=mpv.ReadMediaNetworkObservation();
             Check(first.Bytes>0,"Signed direct media did not use the native HTTP counter.");
             await Until(()=>!service.IsLoading,10,"Real WAV media did not load.");
+            // A viewer pauses during an underrun to let a failing source catch
+            // up. The stall watchdog used to reload the stream after 30 s
+            // (which also ended the pause) and the reader used to end it after
+            // nine attempts (under 50 s). This phase has its own load, so the
+            // phases after it start as they always did.
+            phase="paused-outage";
+            await Until(()=>!mpv.ReadMediaNetworkObservation().Seeking,10,"First output did not settle before the paused outage.");
+            media.Silent=true;
+            await Until(()=>mpv.IsBufferingForCache,20,"A silent source did not underrun playback.");
+            service.SetPaused(true);
+            await Task.Delay(56000);
+            var held=mpv.ReadMediaNetworkObservation();
+            Check(!held.TransportFailing,"A paused reader gave up on a silent source.");
+            Check(Convert.ToInt64(Field(service,"_stallRecoveryLastAttemptMs"))==0,"The stall watchdog reloaded a paused player.");
+            Check(wire.Replans.Count==0&&mpv.GetPropertyFlag("pause"),"A paused outage generated buffering recovery or ended the pause.");
+            media.Silent=false;
+            await Until(()=>mpv.ReadMediaNetworkObservation().Bytes>held.Bytes,20,"A paused reader did not load again once its source recovered.");
+            Check(mpv.GetPropertyFlag("pause")&&!mpv.ReadMediaNetworkObservation().TransportFailing,"Loading while paused ended the pause or the stream.");
+            service.SetPaused(false);
+            phase="paused-outage-teardown";
+            Set(service,"_switchingContent",true);
+            Call(service,"EndBufferingQuality");Call(service,"StopPlaybackStallWatchdog");
+            Call(service,"CancelPendingFileLoadTimeout");mpv.Stop();await manager.StopSessionAsync();
+            await manager.StartSessionAsync(42);
+            phase="reload";Call(service,"ApplyPreparedTransport",prepared);Call(service,"BeginMpvLoad",prepared,false);
+            await Until(()=>!service.IsLoading&&mpv.ReadMediaNetworkObservation().Bytes is >0,10,"Media did not reload after the paused outage.");
             phase="intentional-pause";service.SetPaused(true); await Task.Delay(1200); Call(service,"ObserveBufferingQuality");
             Check(wire.Replans.Count==0&&mpv.GetPropertyFlag("pause"),"Intentional native pause generated buffering recovery.");
             service.SetPaused(false);
@@ -113,20 +139,6 @@ internal static class ConnectionTransportOct24NativeFixture
             // progress budget or leave its decoder waiting for seek preroll.
             if(Environment.GetEnvironmentVariable("SILO_OCT24_CONNECTION_ORIGINAL_FLOW")!="1")
             {
-                // A viewer pauses to let a failing source catch up. The reader
-                // used to end the stream after nine attempts (under 50 s) and
-                // load nothing for the rest of the pause.
-                phase="paused-outage";
-                await Until(()=>!mpv.ReadMediaNetworkObservation().Seeking,10,"The intentional seek did not settle before the paused outage.");
-                await Task.Delay(500);service.SetPaused(true);media.Silent=true;
-                await Task.Delay(56000);Call(service,"ObserveBufferingQuality");
-                var held=mpv.ReadMediaNetworkObservation();
-                Check(!held.TransportFailing,"A paused reader gave up on a silent source.");
-                Check(wire.Replans.Count==0,"A paused outage generated buffering recovery.");
-                media.Silent=false;
-                await Until(()=>mpv.ReadMediaNetworkObservation().Bytes>held.Bytes,20,"A paused reader did not load again once its source recovered.");
-                Check(mpv.GetPropertyFlag("pause")&&!mpv.ReadMediaNetworkObservation().TransportFailing,"Loading while paused ended the pause or the stream.");
-                service.SetPaused(false);
                 phase="guard-teardown";
                 Set(service,"_switchingContent",true);
                 Call(service,"EndBufferingQuality");Call(service,"StopPlaybackStallWatchdog");

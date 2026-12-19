@@ -20,6 +20,7 @@ public sealed partial class MpvPlayer
         public readonly string Url = url;
         public volatile bool Failed;
         public volatile bool Settled;
+        public long HurryUntil;
         public int FailureReported;
         public DirectHttpReader? Reader;
     }
@@ -44,6 +45,19 @@ public sealed partial class MpvPlayer
         }
         if (request != null)
             request.Settled = eventId == MPV_EVENT_PLAYBACK_RESTART && ReferenceEquals(_directStarted, request);
+    }
+
+    /// <summary>
+    /// A track change can queue a refresh seek inside mpv with no SEEK event,
+    /// and it waits behind the read in progress. When the viewer changes a
+    /// track during a pause, give that read its ordinary bounded retries for
+    /// long enough to use them all. Track choices applied while a file loads
+    /// or plays need nothing: the reader is not waiting out a pause then.
+    /// </summary>
+    private void HurryDirectReader()
+    {
+        if (IsPaused && Volatile.Read(ref _directRequest) is { Settled: true } request)
+            Volatile.Write(ref request.HurryUntil, Environment.TickCount64 + 60_000);
     }
 
     private bool ReportDirectStreamFailure(long? playlistEntryId = null)
@@ -98,6 +112,7 @@ public sealed partial class MpvPlayer
             if (request == null || Marshal.PtrToStringUTF8(uri) != request.Key) return -13;
             var reader = new DirectHttpReader(request.Url, () => Volatile.Read(ref _directDuration), DirectHttpHandlerFactory, _diagnostics);
             reader.ViewerPaused = () => IsPaused && request.Settled &&
+                Environment.TickCount64 >= Volatile.Read(ref request.HurryUntil) &&
                 ReferenceEquals(Volatile.Read(ref _directRequest), request);
             Volatile.Write(ref request.Reader, reader);
             var context = new DirectContext(reader, request);
