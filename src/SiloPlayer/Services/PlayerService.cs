@@ -7477,8 +7477,7 @@ public partial class PlayerService : IDisposable
                 var renewed = client.CaptureContext();
                 if (!client.IsCurrentIdentityContext(owner.Identity) || !client.IsCurrentContext(renewed) ||
                     choice is not { Accepted: true } || choice.Token.IsCancellationRequested ||
-                    !ReferenceEquals(choice.PreferenceOwner, owner) || choice.Content != ContentId ||
-                    choice.PlayRequest != Volatile.Read(ref _playRequestGeneration)) return;
+                    !ReferenceEquals(choice.PreferenceOwner, owner) || choice.Content != ContentId) return;
                 owner = owner with { Context = renewed };
                 _pendingSubtitlePreferenceOwner = owner;
                 choice.Context = renewed;
@@ -7538,7 +7537,10 @@ public partial class PlayerService : IDisposable
                 busyRevision != Volatile.Read(ref _playbackBusyRevision))
             {
                 if (!ReferenceEquals(survivingSession, manager.CurrentSession) || choice is not { Accepted: true } ||
-                    !ReferenceEquals(choice.PreferenceOwner, owner) || !IsCurrentSubtitleChoice(choice)) return;
+                    !ReferenceEquals(choice.PreferenceOwner, owner) || choice.Content != ContentId ||
+                    owner.MediaFileId != survivingSession.MediaFileId) return;
+                // A canceled Play can retire the request generation without
+                // changing this file, session or accepted subtitle selection.
                 // Re-arm before the successor can release busy and check this
                 // slot. A submitting load still owns its own initialization.
                 owner.DeferredExecutionStarted = false;
