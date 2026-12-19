@@ -202,7 +202,7 @@ public sealed partial class MpvPlayer
                                 ? previousSid > 0 ? previousSid.ToString(System.Globalization.CultureInfo.InvariantCulture) : "no"
                                 : _explicitSubtitleSid;
                             using var lease = EnterNative();
-                            if (lease.Active) mpv_set_property_string(_mpvHandle, "sid", restore);
+                            if (lease.Active) SetNativeTrack("sid", restore);
                         }
                         if (ct.IsCancellationRequested || fileRequest != _asyncSubtitleFileRequest || !added)
                         {

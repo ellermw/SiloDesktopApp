@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SiloPlayer.Core.Models.Playback;
+using static SiloPlayer.Player.MpvInterop;
 
 [assembly: InternalsVisibleTo("SiloPlayer.Tests")]
 
@@ -18,8 +19,77 @@ public sealed partial class MpvPlayer
         public readonly string Key = "silo-direct://" + Guid.NewGuid().ToString("N");
         public readonly string Url = url;
         public volatile bool Failed;
+        public volatile bool Settled;
+        public readonly DirectTrackRefresh Refresh = new();
         public int FailureReported;
         public DirectHttpReader? Reader;
+    }
+
+    // Owned by the event thread: the direct load mpv most recently started.
+    private DirectRequest? _directStarted;
+
+    /// <summary>
+    /// A paused reader may wait out a failing source only for a file that has
+    /// shown its picture at the current position. Until then a load or a seek
+    /// is waiting on its bytes and must still fail in bounded time. mpv
+    /// reports END_FILE for the outgoing file before START_FILE for the next,
+    /// so a late event from the outgoing file cannot settle its replacement.
+    /// </summary>
+    private void ObserveDirectPlayback(int eventId)
+    {
+        var request = Volatile.Read(ref _directRequest);
+        switch (eventId)
+        {
+            case MPV_EVENT_START_FILE: _directStarted = request; break;
+            case MPV_EVENT_END_FILE: _directStarted = null; break;
+        }
+        if (request != null)
+            request.Settled = eventId == MPV_EVENT_PLAYBACK_RESTART && ReferenceEquals(_directStarted, request);
+    }
+
+    /// <summary>
+    /// An embedded track change can queue a refresh behind a read without a
+    /// SEEK event. Bound retries during submission and for any read already
+    /// in progress when it completes. The reader never takes the writer's lock.
+    /// </summary>
+    internal sealed class DirectTrackRefresh
+    {
+        private int _submitting, _generation;
+        public int Generation => Volatile.Read(ref _generation);
+        public bool BlocksRead(int startedAt) => Volatile.Read(ref _submitting) != 0 || startedAt != Generation;
+
+        public void Submit(Func<int> write)
+        {
+            Interlocked.Increment(ref _submitting);
+            try
+            {
+                if (write() >= 0) Interlocked.Increment(ref _generation);
+            }
+            finally { Interlocked.Decrement(ref _submitting); }
+        }
+    }
+
+    private void SetNativeTrack(string name, string value)
+    {
+        int Write() => mpv_set_property_string(_mpvHandle, name, value);
+        if (IsPaused && Volatile.Read(ref _directRequest) is { Settled: true } request &&
+            int.TryParse(value, out var id) && id > 0 && GetPropertyDouble(name) != id &&
+            IsEmbeddedTrack(name == "aid" ? "audio" : "sub", id))
+            request.Refresh.Submit(Write);
+        else
+            Write();
+    }
+
+    private bool IsEmbeddedTrack(string type, int id)
+    {
+        var count = GetPropertyDouble("track-list/count");
+        for (var i = 0; i < count; i++)
+        {
+            var prefix = $"track-list/{i}/";
+            if (GetPropertyDouble(prefix + "id") == id && GetPropertyText(prefix + "type") == type)
+                return GetPropertyText(prefix + "external") == "no";
+        }
+        return false;
     }
 
     private bool ReportDirectStreamFailure(long? playlistEntryId = null)
@@ -73,8 +143,10 @@ public sealed partial class MpvPlayer
             var request = Volatile.Read(ref _directRequest);
             if (request == null || Marshal.PtrToStringUTF8(uri) != request.Key) return -13;
             var reader = new DirectHttpReader(request.Url, () => Volatile.Read(ref _directDuration), DirectHttpHandlerFactory, _diagnostics);
-            Volatile.Write(ref request.Reader, reader);
             var context = new DirectContext(reader, request);
+            reader.ViewerPaused = () => IsPaused && request.Settled && !request.Refresh.BlocksRead(context.ReadGeneration) &&
+                ReferenceEquals(Volatile.Read(ref _directRequest), request);
+            Volatile.Write(ref request.Reader, reader);
             var handle = GCHandle.Alloc(context);
             Marshal.StructureToPtr(new DirectInfo
             {
@@ -94,6 +166,12 @@ public sealed partial class MpvPlayer
     {
         public readonly DirectHttpReader Reader = reader;
         public readonly byte[] Buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        public int ReadGeneration;
+        public int Read(int count)
+        {
+            ReadGeneration = request.Refresh.Generation;
+            return Reader.Read(Buffer, count);
+        }
         public long Fail() { if (!Reader.IsCanceled) request.Failed = true; return -1; }
     }
     private static DirectContext Context(IntPtr cookie) => (DirectContext)GCHandle.FromIntPtr(cookie).Target!;
@@ -107,7 +185,7 @@ public sealed partial class MpvPlayer
         try
         {
             context = Context(cookie);
-            var count = context.Reader.Read(context.Buffer, (int)Math.Min(size, (ulong)context.Buffer.Length));
+            var count = context.Read((int)Math.Min(size, (ulong)context.Buffer.Length));
             Marshal.Copy(context.Buffer, 0, buffer, count);
             return count;
         }

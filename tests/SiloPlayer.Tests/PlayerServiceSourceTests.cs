@@ -777,8 +777,16 @@ public sealed class PlayerServiceSourceTests
         Assert.True(methodEnd > methodStart);
 
         var method = source[methodStart..methodEnd];
-        Assert.Contains("_recoveryPauseIntentOverride", method);
-        Assert.Contains("_mpv.IsPaused && !_mpv.IsBufferingForCache", method);
+        Assert.Contains("var restorePaused = _recoveryPauseIntentOverride ?? CaptureUserPausedState();", method);
+        var captureStart = source.IndexOf("private bool CaptureUserPausedState()", StringComparison.Ordinal);
+        var captureEnd = source.IndexOf("// ── State", captureStart, StringComparison.Ordinal);
+        Assert.True(captureStart >= 0 && captureEnd > captureStart);
+        var capture = source[captureStart..captureEnd];
+        Assert.Contains("TryGetPropertyFlag(\"pause\", out var nativePaused)", capture);
+        Assert.DoesNotContain("IsBufferingForCache", capture);
+        Assert.Contains("if (paused && mpv?.GetPropertyFlag(\"eof-reached\") == true) return _pausedBeforeEof;", capture);
+        Assert.Contains("_pausedBeforeEof = restorePaused;", source);
+        Assert.Contains("(!paused || !player.GetPropertyFlag(\"eof-reached\"))", source);
         Assert.Contains("BeginMpvLoad(prepared, restorePaused);", method);
         Assert.Contains("IsPaused = restorePaused;", method);
     }
@@ -1297,7 +1305,8 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("if (_liveSubtitleResumeCts != null && _resumeAfterLiveSubtitleBuffer) return false;", capture, StringComparison.Ordinal);
         Assert.Contains("var paused = mpv?.IsPaused ?? IsPaused;", capture, StringComparison.Ordinal);
         Assert.Contains("mpv.TryGetPropertyFlag(\"pause\", out var nativePaused)) paused = nativePaused;", capture, StringComparison.Ordinal);
-        Assert.Contains("return paused && mpv?.IsBufferingForCache != true;", capture, StringComparison.Ordinal);
+        Assert.Contains("return paused;", capture, StringComparison.Ordinal);
+        Assert.DoesNotContain("IsBufferingForCache", capture, StringComparison.Ordinal);
 
         var restoreStart = source.IndexOf("private void RestorePlaybackStateAfterSubtitleChange", StringComparison.Ordinal);
         var restoreEnd = source.IndexOf("/// <summary>", restoreStart, StringComparison.Ordinal);
