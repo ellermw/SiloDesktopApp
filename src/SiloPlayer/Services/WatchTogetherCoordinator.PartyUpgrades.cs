@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Playback;
-using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
@@ -16,8 +15,6 @@ public sealed partial class WatchTogetherCoordinator
     private bool _confirmingSoloPlayback;
     private string? _rememberedPhase;
     private long _lastPartyPresence;
-    internal Func<SiloApiClient, AuthService, Task<RecentPartyStore.Entry?>> ReadRecentPartyAsync { get; init; } =
-        static async (client, auth) => (await RecentPartyStore.ReadAsync(client, auth)).FirstOrDefault();
 
     public async Task<bool> ConfirmSoloPlaybackAsync(CancellationToken cancellationToken)
     {
@@ -25,14 +22,14 @@ public sealed partial class WatchTogetherCoordinator
         if (room is { Capabilities.PartyUpgrades: false }) return true;
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var identity = client.CaptureIdentityContext();
-        var recent = room == null ? await ReadRecentPartyAsync(client, _auth) : null;
-        if (!client.IsCurrentIdentityContext(identity) || !ReferenceEquals(room, ActiveRoom)) return false;
+        var recent = room == null ? (await RecentPartyStore.ReadAsync(client, _auth)).FirstOrDefault() : null;
         if (room == null && (recent is not { Phase: "lobby" or "playing", Left: false } ||
             DateTimeOffset.UtcNow - recent.VisitedAt > TimeSpan.FromMinutes(30))) return true;
         var snapshot = room?.Room;
         if (room != null && (snapshot == null || room.ClosedReason != null)) return true;
         if (_confirmingSoloPlayback || cancellationToken.IsCancellationRequested ||
             App.MainWindowInstance?.Content.XamlRoot is not { } root) return false;
+        if (!client.IsCurrentIdentityContext(identity) || !ReferenceEquals(room, ActiveRoom)) return false;
         var dialog = new ContentDialog
         {
             XamlRoot = root,
@@ -58,12 +55,13 @@ public sealed partial class WatchTogetherCoordinator
             }
             else if (recent != null)
             {
-                var latest = await ReadRecentPartyAsync(client, _auth);
+                var latest = (await RecentPartyStore.ReadAsync(client, _auth)).FirstOrDefault();
                 if (!client.IsCurrentIdentityContext(identity) || ActiveRoom != null || latest?.RoomId != recent.RoomId ||
                     latest.Token != recent.Token) return false;
                 await RecentPartyStore.MarkPresenceAsync(client, _auth, recent.RoomId, recent.Token, left: true);
             }
-            return !cancellationToken.IsCancellationRequested && client.IsCurrentIdentityContext(identity) && ActiveRoom == null;
+            if (cancellationToken.IsCancellationRequested || !client.IsCurrentIdentityContext(identity)) return false;
+            return true;
         }
         finally { _confirmingSoloPlayback = false; }
     }

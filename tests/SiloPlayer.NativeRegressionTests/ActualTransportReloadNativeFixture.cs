@@ -200,7 +200,7 @@ internal static partial class ActualTransportReloadNativeFixture
         typeof(PlayerService).GetProperty("Versions")!.SetValue(service, manager.WatchDetail!.Versions);
         if (scenario.StartsWith("copy-", StringComparison.Ordinal))
         {
-            await CheckCopyAsync(service, manager, version, mpv, media, wire, lifetime, scenario);
+            await CheckCopyAsync(api, service, manager, version, mpv, media, wire, lifetime, scenario);
             return;
         }
         Call(service, "WireMpvEvents");

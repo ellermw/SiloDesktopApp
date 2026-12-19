@@ -84,25 +84,6 @@ public sealed class ShufflePlaybackTests
     }
 
     [Fact]
-    public async Task SupersededStartFailureIsCanceledWhileNewerStartIsPending()
-    {
-        using var fixture = new Fixture();
-        var firstReply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondReply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        fixture.Handler.Response = request => request.Body.GetProperty("scope").GetProperty("id").GetString() == "first"
-            ? firstReply.Task : secondReply.Task;
-        var first = fixture.Controller.StartAsync(new("series", "first"));
-        var second = fixture.Controller.StartAsync(new("series", "second"));
-
-        firstReply.SetResult(Problem(HttpStatusCode.Conflict));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
-        Assert.False(second.IsCompleted);
-        secondReply.SetResult(Reply(Pick("a", "b")));
-        await second;
-        Assert.True(fixture.Controller.IsActive);
-    }
-
-    [Fact]
     public async Task LateAdvanceAfterCloseCannotReturnAPlayablePick()
     {
         using var fixture = new Fixture(); await fixture.Controller.StartAsync(new("series", "series-id"));

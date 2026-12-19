@@ -58,36 +58,12 @@ public partial class PlayerService
         lock (_playbackBusyLock) _transportPauseIntent = null;
     }
 
-    // The play gate serializes drains. Keep EOF suppressed, but let the current
-    // load finish and release its own claim if the new request is rejected.
-    private bool? _switchingBehindPlayDrain;
-
-    private void BeginPlayDrain()
-    {
-        lock (_playbackBusyLock)
-        {
-            _switchingBehindPlayDrain = _switchingContent;
-            _switchingContent = true;
-        }
-    }
-
-    private void EndPlayDrain(bool admitted)
-    {
-        lock (_playbackBusyLock)
-        {
-            if (admitted) ++_playbackBusyRevision;
-            else _switchingContent = _switchingBehindPlayDrain.GetValueOrDefault();
-            _switchingBehindPlayDrain = null;
-        }
-    }
-
     private void SetSwitchingContent(bool value)
     {
         lock (_playbackBusyLock)
         {
             if (value) ++_playbackBusyRevision;
-            if (_switchingBehindPlayDrain.HasValue) _switchingBehindPlayDrain = value;
-            else _switchingContent = value;
+            _switchingContent = value;
             if (!value)
             {
                 _transportPauseIntent = null;
@@ -225,7 +201,6 @@ public partial class PlayerService
             if (!OwnsPlaybackBusy(owner)) return false;
             // Reassert this claim after an earlier FILE_LOADED released flags.
             // Do not create a new claim or adopt a successor's identities.
-            if (_switchingBehindPlayDrain.HasValue) _switchingBehindPlayDrain = true;
             _switchingContent = true;
             _isLoading = true;
             return true;

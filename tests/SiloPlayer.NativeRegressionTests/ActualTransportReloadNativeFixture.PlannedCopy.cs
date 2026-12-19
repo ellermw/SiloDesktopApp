@@ -136,7 +136,7 @@ internal static partial class ActualTransportReloadNativeFixture
         context.Response.Close();
     }
 
-    private static async Task CheckCopyAsync(PlayerService service, PlaybackManager manager, FileVersion version, MpvPlayer mpv,
+    private static async Task CheckCopyAsync(SiloApiClient api, PlayerService service, PlaybackManager manager, FileVersion version, MpvPlayer mpv,
         HeldMedia media, Wire wire, CancellationTokenSource lifetime, string scenario)
     {
         var session = manager.CurrentSession!;
@@ -240,7 +240,10 @@ internal static partial class ActualTransportReloadNativeFixture
                     ? args.Exception is ApiException { StatusCode: 429, ReplanPreservedTransport: true }
                     : args.Exception is PlaybackPlanTerminalException { ReplanPreservedTransport: true };
                 if (classified && Interlocked.Exchange(ref queued, 1) == 0)
+                {
+                    Set(service, "_interruptedEpisodeEnd", Call(service, "CaptureEpisodeEnd", "refused-copy"));
                     service.SeekTo(80);
+                }
             }
             AppDomain.CurrentDomain.FirstChanceException += OnRefusal;
             try
@@ -253,6 +256,7 @@ internal static partial class ActualTransportReloadNativeFixture
             finally { AppDomain.CurrentDomain.FirstChanceException -= OnRefusal; }
             Require(wire.Positions.SequenceEqual([42d]) && mpv.IsPaused && service.CanSeekRoomTargetLocally(80),
                 "A successor queued during a confirmed refusal replanned or lost the copy.");
+            Require(Get(service, "_interruptedEpisodeEnd") == null, "A successful local seek retained the old episode end.");
             return;
         }
         if (scenario == "copy-backoff-sidecar")
@@ -264,11 +268,12 @@ internal static partial class ActualTransportReloadNativeFixture
             service.SeekTo(42);
             await wire.BackoffStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
             await service.SetSubtitleTrackAndPersistAsync(1, track.Language, track);
-            var preference = Get(service, "_pendingSubtitlePreferenceOwner")!;
+            api.InvalidateAccessContext();
             try
             {
                 service.SeekTo(80);
                 await media.SidecarStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                var preference = Get(service, "_pendingSubtitlePreferenceOwner")!;
                 service.SeekTo(40);
                 await wire.SecondStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
                 media.ReleaseSidecar.TrySetResult();
