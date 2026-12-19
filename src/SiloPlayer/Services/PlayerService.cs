@@ -2818,20 +2818,19 @@ public partial class PlayerService : IDisposable
         bool automaticContinuation = false,
         PlayIntent? confirmedIntent = null,
         ShuffleStart? shuffleStart = null,
-        object? precedingIntent = null)
+        object? precedingIntent = null,
+        Func<bool>? tryAdmitContinuation = null)
     {
         if (cancellationToken.IsCancellationRequested) return;
         PlayIntent intent;
-        object latest;
+        var background = automaticContinuation && confirmedIntent == null;
         lock (_playIntentGate)
         {
             // Autoplay can proceed while the viewer is still deciding. It must
             // neither invalidate that prompt nor replace an accepted request.
-            var background = automaticContinuation && confirmedIntent == null;
             if (background && PendingReplacement() != null) return;
             if (precedingIntent != null && !ReferenceEquals(precedingIntent, _latestPlayIntent)) return;
             intent = confirmedIntent ?? (background ? new PlayIntent() : BeginPlayIntent());
-            latest = background ? _latestPlayIntent : intent;
         }
         // A preconfirmed shuffle or automatic part handoff owns its intent until it returns.
         using var admission = confirmedIntent == null ? intent : null;
@@ -2869,8 +2868,11 @@ public partial class PlayerService : IDisposable
         CancellationTokenSource? previousIntent = null;
         lock (_playIntentGate)
         {
-            if (!ReferenceEquals(latest, _latestPlayIntent) || shuffleStart?.Current() == false ||
-                (automaticContinuation && confirmedIntent == null && PendingReplacement() != null)) return;
+            if (background && (PendingReplacement() != null || cancellationToken.IsCancellationRequested)) return;
+            if (!background && (!ReferenceEquals(intent, _latestPlayIntent) || shuffleStart?.Current() == false)) return;
+            // Claim and consume together: no refused reservation may leave an
+            // automatic title or a duplicate-boundary marker behind.
+            if (tryAdmitContinuation?.Invoke() == false) return;
             _stillWatching.ConsumeStart(contentId);
             Interlocked.Exchange(ref _viewerPlayReservation, reservation);
             if (supersedesPreparation)
@@ -4838,28 +4840,34 @@ public partial class PlayerService : IDisposable
     /// approved the Playing Next prompt (or the countdown expired).
     /// Clears the next-episode state so the new session has no stale hint.
     /// </summary>
-    public async Task ContinuePlayingNextAsync(PlaybackStartTrigger trigger = PlaybackStartTrigger.Viewer)
+    /// <returns>Whether the continuation was admitted, not whether the new media finished loading.</returns>
+    public async Task<bool> ContinuePlayingNextAsync(PlaybackStartTrigger trigger = PlaybackStartTrigger.Viewer)
     {
         // The room owns advancement in a Watch Party; nothing advances or counts locally.
-        if (IsWatchTogetherPlayback) return;
+        if (IsWatchTogetherPlayback) return false;
         if (trigger == PlaybackStartTrigger.Viewer) _stillWatching.RecordViewerInteraction();
-        if (IsShufflePlayback) { await ContinueShuffleAsync(trigger); return; }
-        if (trigger == PlaybackStartTrigger.Automatic && !NextUpAllowed) return;
+        if (IsShufflePlayback) return await ContinueShuffleAsync(trigger);
+        if (trigger == PlaybackStartTrigger.Automatic && !NextUpAllowed) return false;
+        var sourceId = ContentId;
+        var sourceGeneration = Volatile.Read(ref _playRequestGeneration);
         var nextId = HasNextEpisodeForCurrentPlayback
             ? NextEpisodeContentId
             : null;
         var restoreFullscreen = _restoreFullscreenAfterPostRollContinue
             || State == PlayerState.Fullscreen
             || _videoWindow?.IsFullscreen == true;
-        if (string.IsNullOrEmpty(nextId)) return;
+        if (string.IsNullOrEmpty(nextId)) return false;
         // Credits and the ended countdown are both unattended boundaries of
         // this title. Past the still-watching limit, or after one of them has
         // already advanced, a late or duplicate callback must not start anything.
-        if (trigger == PlaybackStartTrigger.Automatic &&
-            !_stillWatching.TryBeginAutomaticAdvance(ContentId ?? "", nextId, StillWatchingThresholdSetting, IsWatchTogetherPlayback))
+        var admitted = false;
+        bool TryAdmit()
         {
-            LogToFile("state_trace.txt", "Automatic next episode withheld: still-watching gate or duplicate boundary");
-            return;
+            if (trigger == PlaybackStartTrigger.Automatic && (ContentId != sourceId || sourceGeneration != Volatile.Read(ref _playRequestGeneration) ||
+                !_stillWatching.TryBeginAutomaticAdvance(sourceId ?? "", nextId, StillWatchingThresholdSetting, IsWatchTogetherPlayback)))
+                return false;
+            admitted = true;
+            return true;
         }
         var authority = _activeAuthority;
         var ownerToken = _authorityLifetimeCts.Token;
@@ -4872,13 +4880,14 @@ public partial class PlayerService : IDisposable
         try
         {
             await PlayWithOwnerAsync(nextId, libraryId: ActiveLibraryId, authority: authority, cancellationToken: ownerToken,
-                automaticContinuation: trigger == PlaybackStartTrigger.Automatic);
-            if (restoreFullscreen && !ownerToken.IsCancellationRequested && ReferenceEquals(authority, _activeAuthority))
+                automaticContinuation: trigger == PlaybackStartTrigger.Automatic, tryAdmitContinuation: TryAdmit);
+            if (admitted && restoreFullscreen && !ownerToken.IsCancellationRequested && ReferenceEquals(authority, _activeAuthority))
                 RestoreFullscreenAfterPostRollContinue();
+            return admitted;
         }
         finally
         {
-            _restoreFullscreenAfterPostRollContinue = false;
+            if (admitted) _restoreFullscreenAfterPostRollContinue = false;
         }
     }
 

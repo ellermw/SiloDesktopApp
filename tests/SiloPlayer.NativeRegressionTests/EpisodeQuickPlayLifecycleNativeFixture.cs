@@ -43,6 +43,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("shuffle confirmation during autoplay", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.ShuffleAutoplay)),
             ("shuffle confirmation during multipart EOF", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.ShuffleVideoPart)),
             ("shuffle confirmation during shuffle advance", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.ShuffleAdvance)),
+            ("declined viewer play during shuffle advance", () => VerifyDeclinedPlayDuringAdvanceAsync(scope)),
+            ("countdown during canceled queued play", () => VerifyQueuedPlayCountdownAsync(scope)),
             ("lobby adopted during shuffle drain", () => VerifyShuffleDrainAsync(scope, playing: false)),
             ("playing room attached during shuffle drain", () => VerifyShuffleDrainAsync(scope, playing: true)),
             ("newer viewer click", () => VerifyNewerIntentAsync(scope)),
@@ -619,6 +621,90 @@ internal static partial class EpisodeQuickPlayNativeFixture
         }
     }
 
+    private static async Task VerifyDeclinedPlayDuringAdvanceAsync(LifecycleScope scope)
+    {
+        scope.Wire.AcceptStart = true;
+        await scope.Player.StartShuffleAsync(new("library", "73"));
+        scope.Wire.HoldAdvance = true;
+        var advance = scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic);
+        var confirm = typeof(PlayerService).GetProperty("ConfirmSoloPlayback", Private)!;
+        var original = confirm.GetValue(scope.Player);
+        var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<bool>? current = null;
+        Task<bool> Hold(CancellationToken ct, Func<bool> ownsPrompt) { current = ownsPrompt; return decision.Task; }
+        try
+        {
+            await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            confirm.SetValue(scope.Player, (Func<CancellationToken, Func<bool>, Task<bool>>)Hold);
+            var viewer = scope.Player.PlayAsync("declined-selection");
+            Check(current?.Invoke() == true && !viewer.IsCompleted, "The later viewer confirmation was not held.");
+            scope.Wire.ReleaseBoundary.TrySetResult();
+            await advance.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(current?.Invoke() == true, "The automatic pick superseded the viewer prompt.");
+            decision.TrySetResult(false);
+            await viewer.WaitAsync(TimeSpan.FromSeconds(3));
+            lock (scope.Wire.Requests)
+                Check(scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles/shuffle-73/advance") == 1,
+                    "The committed shuffle pick required a second advance.");
+            Check(scope.Player.ContentId == "next-73" && scope.Player.ActiveShuffle?.Current.ContentId == scope.Player.ContentId &&
+                scope.Player.ShuffleNext?.ContentId == "later-73" && scope.Player.Manager?.CurrentSession != null &&
+                scope.Wire.Starts.Count == 2,
+                "Declining the viewer selection discarded or repeated the committed shuffle pick.");
+        }
+        finally
+        {
+            confirm.SetValue(scope.Player, original);
+            decision.TrySetResult(false);
+            scope.Wire.ReleaseBoundary.TrySetResult();
+        }
+    }
+
+    private static async Task VerifyQueuedPlayCountdownAsync(LifecycleScope scope)
+    {
+        scope.Wire.AcceptStart = true;
+        await scope.Player.PlayAsync("current-episode");
+        SetField(scope.Player, "_nextUpPromptSeconds", 15);
+        scope.Player.WatchDetail!.SeriesId = "fixture-series";
+        scope.Player.SetNextEpisodeHint("current-episode", "next-episode", null, null, null, null, runtimeSeconds: 1200);
+        var watching = (StillWatchingSession)GetField(scope.Player, "_stillWatching")!;
+        var gate = (SemaphoreSlim)GetField(scope.Player, "_authoritySwitchGate")!;
+        var card = (FrameworkElement)((FrameworkElement)scope.Window.Content).FindName("PlayingNextOverlay");
+        using var lifetime = new CancellationTokenSource();
+        await gate.WaitAsync();
+        var viewer = scope.Player.PlayAsync("queued-selection", cancellationToken: lifetime.Token,
+            expectedIdentityContext: scope.Client.CaptureIdentityContext());
+        try
+        {
+            await Until(() => GetField(scope.Player, "_scopedViewerPlayCts") != null);
+            Check(scope.Player.CanAdvanceAutomatically, "The outgoing countdown was already gated.");
+            SetField(scope.Player, "_postRollActive", true);
+            SetField(scope.Player, "_postRollVideoEnded", true);
+            SetField(scope.Window, "_playingNextAutoPlayLoaded", true);
+            SetField(scope.Window, "_playingNextAutoPlay", true);
+            card.Visibility = Visibility.Visible;
+            typeof(MainWindow).GetMethod("StartPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
+            SetField(scope.Window, "_playingNextRemaining", 1);
+            var timer = GetField(scope.Window, "_playingNextTimer");
+            typeof(MainWindow).GetMethod("PlayingNextTimer_Tick", Private)!.Invoke(scope.Window, [timer, EventArgs.Empty]);
+            Check(card.Visibility == Visibility.Visible && GetField(scope.Window, "_playingNextTimer") is { } retry &&
+                !ReferenceEquals(timer, retry), "A refused countdown did not rearm the surviving episode's card.");
+        }
+        finally
+        {
+            lifetime.Cancel();
+            gate.Release();
+            typeof(MainWindow).GetMethod("StopPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
+            card.Visibility = Visibility.Collapsed;
+            await viewer.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        Check(scope.Player.ContentId == "current-episode" && watching.AutomaticStarts == 0 && !watching.IsGated(1) &&
+            GetField(watching, "_expectedAutomaticContentId") == null && scope.Player.CanAdvanceAutomatically,
+            "A refused countdown counted or retained its still-watching claim.");
+        await scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic).WaitAsync(TimeSpan.FromSeconds(3));
+        Check(scope.Player.ContentId == "next-episode" && watching.AutomaticStarts == 1 && scope.Wire.Starts.Count == 2,
+            "The surviving episode could not advance once at its next boundary.");
+    }
+
     private static void CheckShuffleDiscarded(LifecycleScope scope)
     {
         Check(scope.Wire.DeletedShuffles.Count == 1 && scope.Wire.DeletedShuffles[0] == ("/api/v2/shuffles/shuffle-74", "fixture"),
@@ -1145,7 +1231,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             Frame.Navigate(typeof(Page)); Services.GetRequiredService<WatchTogetherCoordinator>().ClearActiveRoom();
             Services.GetRequiredService<NavigationService>().Frame = Frame;
             await Player.CloseAsync();
-            Wire.HoldWatch = null; Wire.HoldCapability = Wire.HoldSettings = Wire.HoldStart = Wire.HoldStage = Wire.AcceptStart = false;
+            Wire.HoldWatch = null; Wire.HoldCapability = Wire.HoldSettings = Wire.HoldStart = Wire.HoldStage = Wire.HoldAdvance = Wire.AcceptStart = false;
             Wire.ResumePosition = 91; Wire.WatchFailuresRemaining = 0;
             Wire.WatchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously); Wire.ReleaseWatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Wire.BoundaryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously); Wire.ReleaseBoundary = new(TaskCreationOptions.RunContinuationsAsynchronously);

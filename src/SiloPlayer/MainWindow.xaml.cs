@@ -941,10 +941,27 @@ public sealed partial class MainWindow : Window
                 UpdatePlayingNextAutoPlayVisuals();
                 return;
             }
+            var presentation = Volatile.Read(ref _playingNextPresentationGeneration);
+            var manager = _playerService.Manager;
             PlayingNextOverlay.Visibility = Visibility.Collapsed;
             try
             {
-                await _playerService.ContinuePlayingNextAsync(Core.Services.PlaybackStartTrigger.Automatic);
+                if (!await _playerService.ContinuePlayingNextAsync(Core.Services.PlaybackStartTrigger.Automatic) &&
+                    presentation == Volatile.Read(ref _playingNextPresentationGeneration) &&
+                    ReferenceEquals(manager, _playerService.Manager) && _playerService.IsPostRollVideoEnded)
+                {
+                    // A queued viewer start may still be canceled. Keep this card
+                    // available, without reviving a dismissed or replaced one.
+                    PlayingNextOverlay.Visibility = Visibility.Visible;
+                    _playingNextRemaining = PlayingNextCountdownSeconds;
+                    PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
+                    PlayingNextCountdownRing.Value = _playingNextRemaining;
+                    UpdatePlayingNextAutoPlayVisuals();
+                    if (PlayingNextCountdownAllowed && _playerService.HasNextEpisodeForCurrentPlayback &&
+                        _playerService.CanAdvanceAutomatically && !_playerService.IsShufflePlayback)
+                        StartPlayingNextCountdown();
+                    else PlayingNextCountdownPanel.Visibility = Visibility.Collapsed;
+                }
             }
             catch (Exception ex)
             {

@@ -289,7 +289,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         internal string? HoldWatch;
         internal TaskCompletionSource WatchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseWatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal bool HoldCapability, HoldSettings, HoldStart, HoldStage;
+        internal bool HoldCapability, HoldSettings, HoldStart, HoldStage, HoldAdvance;
         internal TaskCompletionSource BoundaryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseBoundary = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal List<(string Path, string? Profile)> Requests = [];
@@ -368,6 +368,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Check(body.RootElement.GetProperty("from_content_id").GetString() == "pick-73", "Advanced the wrong shuffle item.");
+                if (HoldAdvance) { BoundaryStarted.TrySetResult(); await ReleaseBoundary.Task.WaitAsync(ct); }
                 return Json("""{"id":"shuffle-73","scope":{"kind":"library","id":"73","title":"Fixture library"},"current":{"content_id":"next-73","type":"episode"},"next":{"content_id":"later-73","type":"episode"}}""");
             }
             if (path.StartsWith("/api/v2/shuffles/") && request.Method == HttpMethod.Delete)
