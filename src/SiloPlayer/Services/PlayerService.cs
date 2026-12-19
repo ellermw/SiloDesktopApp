@@ -848,6 +848,7 @@ public partial class PlayerService : IDisposable
     /// <summary>Pause / resume the local mpv player.</summary>
     public void SetPaused(bool paused)
     {
+        var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
         // During a continuing reload the OSC shows this choice, not the load freeze.
         _mpv?.SendScriptMessage("osc-set-transport-reload-pause", paused ? "true" : "false");
         // A subtitle replan's temporary native pause is not viewer intent.
@@ -865,6 +866,7 @@ public partial class PlayerService : IDisposable
                 // A room play may initiate a reanchor. Carry its authority
                 // into FileLoaded without releasing the outgoing stream.
                 _restorePausedAfterLoad = paused;
+                NotifyAudiobookPauseChange(wasAudiobookPaused);
                 if (paused) _mpv?.Pause();
                 return;
             }
@@ -876,6 +878,7 @@ public partial class PlayerService : IDisposable
         {
             _idleRemuxResume.SetPauseIntent(paused);
             _restorePausedAfterLoad = paused;
+            NotifyAudiobookPauseChange(wasAudiobookPaused);
             if (paused) _mpv.Pause();
             return;
         }
@@ -885,6 +888,7 @@ public partial class PlayerService : IDisposable
             // A native callback may have won the resume race above.
             _idleRemuxResume.SetPauseIntent(paused);
             _restorePausedAfterLoad = paused;
+            NotifyAudiobookPauseChange(wasAudiobookPaused);
             if (paused) _mpv.Pause();
             return;
         }
@@ -900,6 +904,7 @@ public partial class PlayerService : IDisposable
             // so a busy state that ends without one leaves nothing behind.
             if (_restorePausedAfterLoad.HasValue) _restorePausedAfterLoad = paused;
             if (_failedLoadPauseIntent.HasValue) _failedLoadPauseIntent = paused;
+            NotifyAudiobookPauseChange(wasAudiobookPaused);
         }
         else ClearTransportPauseIntent();
         if (paused) _mpv.Pause();
@@ -2408,12 +2413,21 @@ public partial class PlayerService : IDisposable
         if (next != null) SeekTo(next.StartSeconds);
     }
 
+    // A continuing reload freezes mpv, but that isn't the listener's pause.
+    public bool IsAudiobookPaused => TransportReloadPauseIntent ?? _mpv?.IsPaused ?? IsPaused;
+
+    private void NotifyAudiobookPauseChange(bool wasPaused)
+    {
+        if (!IsAudiobook) return;
+        // Changing intent while mpv is already frozen need not emit a native event.
+        var paused = IsAudiobookPaused;
+        if (paused != wasPaused) InvokeSubscribersSafely(PauseChanged, paused, nameof(PauseChanged));
+    }
+
     public void ToggleAudiobookPlayback()
     {
         if (_mpv == null) return;
-        // A continuing reload freezes mpv, but that isn't the listener's pause.
-        var paused = TransportReloadPauseIntent ?? _mpv.IsPaused;
-        if (!paused)
+        if (!IsAudiobookPaused)
         {
             SetPaused(true);
             return;
@@ -3685,6 +3699,7 @@ public partial class PlayerService : IDisposable
         var loadingOwner = _playbackCts;
         PrepareAppliedSubtitleFileForReload();
         RetireForeignSubtitleSelections();
+        var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
         var pendingViewerPause = TakeTransportPauseIntent();
         var loadBusyOwner = BeginMpvLoadBusy();
         var busyTransferred = false;
@@ -3709,6 +3724,7 @@ public partial class PlayerService : IDisposable
                 TryRetainLiveSubtitleTranslationLocked(_liveSubtitleJobId);
             _fileLoadTimeoutCts = ownerCts;
             _restorePausedAfterLoad = IsWatchTogetherPlayback ? _roomPlaybackPaused : (pendingViewerPause ?? restorePaused);
+            NotifyAudiobookPauseChange(wasAudiobookPaused);
             _transportHasFirstOutput = false;
             _transportStartPosition = Math.Max(0, PlaybackTimeline.ToMediaTime(
                 prepared.ResumeAfterLoadSeconds > 0 ? prepared.ResumeAfterLoadSeconds : prepared.MpvLoadStartSeconds,

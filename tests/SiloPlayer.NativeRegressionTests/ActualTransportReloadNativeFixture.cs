@@ -9,8 +9,10 @@ using Microsoft.Extensions.DependencyInjection;
 using SiloPlayer.ViewModels;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Player;
@@ -152,7 +154,7 @@ internal static class ActualTransportReloadNativeFixture
             "superseding-seek", "owner-retirement", "navigation", "replan-error",
             "quality-response", "quality-output", "chapters-response", "chapters-output", "party-response", "party-output",
             "resume-response", "resume-output", "failed-pause-next-load", "audio-selection", "replacement-session", "room-toggle",
-            "failed-load-recovery", "failed-load-toggle"];
+            "failed-load-recovery", "failed-load-toggle", "pause-audiobook"];
         var selected = Environment.GetEnvironmentVariable("SILO_NATIVE_RELOAD_CASE");
         if (!string.IsNullOrEmpty(selected)) { Require(scenarios.Contains(selected), "Unknown scenario."); scenarios = [selected]; }
         var results = new List<object>(); var failures = new List<string>();
@@ -248,6 +250,8 @@ internal static class ActualTransportReloadNativeFixture
             await Until(() => Get(service, "_nativeMenu") == null, "Baseline real menu failed to close.");
             await UntilAsync(async () => (await Query("closed")).GetProperty("sequence").GetInt64() == 0, "Baseline menu acknowledgement did not arrive.");
             var firstFile = (long)Get(service, "_playbackFileGeneration")!;
+            if (scenario == "pause-audiobook")
+                typeof(PlayerService).GetProperty(nameof(PlayerService.IsAudiobook))!.SetValue(service, true);
             if (scenario.StartsWith("resume-", StringComparison.Ordinal))
             { service.SetPaused(true); await Until(() => mpv.IsPaused && service.IsPaused, "Initial pause did not settle."); }
             string? roomRequest = null;
@@ -319,6 +323,29 @@ internal static class ActualTransportReloadNativeFixture
             Require(!reload.GetProperty("badge").GetBoolean(), "Framed production reload drew the paused Play badge under its spinner.");
             Require(Get(service, "_restorePausedAfterLoad") is bool restores && reload.GetProperty("intent").GetString() == (restores ? "true" : "false"),
                 "Framed production reload presented the load freeze instead of the pause state its load restores.");
+            if (scenario == "pause-audiobook")
+            {
+                await Until(() => mpv.IsPaused && service.IsPaused, "Audiobook load freeze did not reach the native pause handler.");
+                var slot = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
+                var previous = slot.GetValue(null);
+                using var services = new ServiceCollection().AddSingleton(service)
+                    .AddSingleton((SettingsService)Get(service, "_settingsService")!).BuildServiceProvider();
+                SiloPlayer.Controls.MiniPlayerBar? bar = null;
+                try
+                {
+                    slot.SetValue(null, services);
+                    bar = new SiloPlayer.Controls.MiniPlayerBar();
+                    bar.Activate();
+                    var button = (Button)bar.FindName("AudiobookPlayPauseButton");
+                    var icon = (FontIcon)bar.FindName("AudiobookPlayPauseIcon");
+                    Require(!service.IsAudiobookPaused && icon.Glyph == "\uE769" && AutomationProperties.GetName(button) ==
+                        AppStrings.Get("web.audiobooks.player.pause", fallback: "Pause"), "The audiobook button presented the load freeze as Play.");
+                    Call(bar, "PlayPause_Click", button, null);
+                    await Until(() => service.IsAudiobookPaused && icon.Glyph == "\uE768" && AutomationProperties.GetName(button) ==
+                        AppStrings.Get("web.audiobooks.player.play", fallback: "Play"), "Pause did not refresh the audiobook button while mpv was frozen.");
+                }
+                finally { slot.SetValue(null, previous); bar?.Deactivate(); }
+            }
             if (scenario == "room-toggle")
             {
                 // The freeze has paused mpv, yet the room is playing and its transport shows Pause.

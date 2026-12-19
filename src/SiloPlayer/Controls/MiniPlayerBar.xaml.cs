@@ -239,16 +239,17 @@ public sealed partial class MiniPlayerBar : UserControl
 
     private void UpdatePlayPauseIcon()
     {
-        var glyph = _playerService.IsPaused ? "\uE768" : "\uE769";
+        var paused = _playerService.IsAudiobook ? _playerService.IsAudiobookPaused : _playerService.IsPaused;
+        var glyph = paused ? "\uE768" : "\uE769";
         PlayPauseIcon.Glyph = glyph;
         AudiobookPlayPauseIcon.Glyph = glyph;
-        var label = _playerService.IsPaused
+        var label = paused
             ? SiloPlayer.Core.Localization.AppStrings.Get("web.player.bar.play", fallback: "Play")
             : SiloPlayer.Core.Localization.AppStrings.Get("web.player.bar.pause", fallback: "Pause");
         AutomationProperties.SetName(VideoPlayPauseButton, label);
-        AutomationProperties.SetName(AudiobookPlayPauseButton, AudiobookTransportAppearance.Labels.PlayPause(_playerService.IsPaused, title: false));
+        AutomationProperties.SetName(AudiobookPlayPauseButton, AudiobookTransportAppearance.Labels.PlayPause(paused, title: false));
         ToolTipService.SetToolTip(VideoPlayPauseButton, label);
-        ToolTipService.SetToolTip(AudiobookPlayPauseButton, AudiobookTransportAppearance.Labels.PlayPause(_playerService.IsPaused, title: true));
+        ToolTipService.SetToolTip(AudiobookPlayPauseButton, AudiobookTransportAppearance.Labels.PlayPause(paused, title: true));
     }
 
     private void UpdateAudiobookPresentation()

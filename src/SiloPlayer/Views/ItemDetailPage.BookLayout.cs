@@ -370,7 +370,7 @@ public sealed partial class ItemDetailPage
         if (!_audiobookLayout || ViewModel.Item is not { } item || !IsAudiobook(item)) return;
         var active = IsActiveAudiobook();
         double? live = active ? Math.Max(0, _playerService!.Position) : null;
-        var playing = active && !_playerService!.IsPaused;
+        var playing = active && !_playerService!.IsAudiobookPaused;
         var shown = live ?? (_audiobookHasProgress ? _audiobookResumeSeconds : 0);
         string Label()
         {

@@ -153,9 +153,10 @@ public sealed partial class AudiobookNowListening : UserControl
             2 when Math.Abs(_rate - 1) > 0.001 => AudiobookTransportAppearance.Labels.RemainingAtSpeed(FormatTime(remaining / _rate), _rate),
             _ => FormatTime(duration),
         };
-        PlayPauseIcon.Glyph = _player.IsPaused ? "\uE768" : "\uE769";
-        AutomationProperties.SetName(PlayPauseButton, AudiobookTransportAppearance.Labels.PlayPause(_player.IsPaused, title: false));
-        ToolTipService.SetToolTip(PlayPauseButton, AudiobookTransportAppearance.Labels.PlayPause(_player.IsPaused, title: true));
+        var paused = _player.IsAudiobookPaused;
+        PlayPauseIcon.Glyph = paused ? "\uE768" : "\uE769";
+        AutomationProperties.SetName(PlayPauseButton, AudiobookTransportAppearance.Labels.PlayPause(paused, title: false));
+        ToolTipService.SetToolTip(PlayPauseButton, AudiobookTransportAppearance.Labels.PlayPause(paused, title: true));
         var chapter = _player.CurrentAudiobookChapter;
         var hasChapters = _player.AudiobookChapters.Count > 0;
         PreviousChapterButton.Visibility = hasChapters ? Visibility.Visible : Visibility.Collapsed;
