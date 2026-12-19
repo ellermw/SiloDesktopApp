@@ -23,6 +23,7 @@ public sealed partial class MainWindow
         PlayingNextOverlay.Visibility = Visibility.Visible;
         ShowPlayingNextFinishingArtAtEnd();
         UpdateShufflePostRoll();
+        if (!_playingNextAutoPlayLoaded) _ = RefreshPlayingNextAutoPlayAsync(presentation);
     }
 
     private void UpdateShufflePostRoll()
@@ -67,18 +68,23 @@ public sealed partial class MainWindow
         if (_shufflePickPending || !_playerService.IsShufflePlayback) return;
         var owner = _playerService.ActiveShuffleId;
         var retry = _retryShuffleRefresh;
+        var succeeded = false;
         _shufflePickPending = true; StopPlayingNextCountdown(); UpdateShufflePostRoll();
         try
         {
-            if (retry) await _playerService.RefreshShuffleNextAsync();
-            else await _playerService.PickAnotherShuffleItemAsync();
+            if (retry)
+            {
+                await _playerService.RefreshShuffleNextAsync();
+                succeeded = true;
+            }
+            else succeeded = await _playerService.PickAnotherShuffleItemAsync();
         }
         finally
         {
             _shufflePickPending = false;
             if (owner == _playerService.ActiveShuffleId && PlayingNextOverlay.Visibility == Visibility.Visible)
             {
-                if (!_playerService.NeedsShuffleRefresh) _heldShufflePresentation = null;
+                if (succeeded && !_playerService.NeedsShuffleRefresh) _heldShufflePresentation = null;
                 _playingNextRemaining = PlayingNextCountdownSeconds;
                 PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
                 PlayingNextCountdownRing.Value = _playingNextRemaining;

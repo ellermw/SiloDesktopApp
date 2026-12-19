@@ -60,21 +60,23 @@ public partial class PlayerService
         if (ActiveShuffleId == shuffleId) InvokeSubscribersSafely(ShuffleChanged, nameof(ShuffleChanged));
     }
 
-    public async Task PickAnotherShuffleItemAsync()
+    public async Task<bool> PickAnotherShuffleItemAsync()
     {
-        if (!IsShufflePlayback || IsWatchTogetherPlayback) return;
+        if (!IsShufflePlayback || IsWatchTogetherPlayback) return false;
         _stillWatching.RecordViewerInteraction();
         var shuffleId = ActiveShuffleId; var generation = Volatile.Read(ref _playRequestGeneration);
         bool Current() => ActiveShuffleId == shuffleId && generation == Volatile.Read(ref _playRequestGeneration) && !_closing;
         try
         {
             var picked = await ShuffleController.PickAnotherAsync();
-            if (!Current()) return;
+            if (!Current()) return false;
             if (!picked) ReportShuffleFailure(ShufflePickUnavailable);
             else InvokeSubscribersSafely(ShuffleChanged, nameof(ShuffleChanged));
+            return picked;
         }
         catch (OperationCanceledException) { }
         catch { if (Current()) ReportShuffleFailure(HudText("upNext.pickAnotherFailed", "Couldn't pick another.")); }
+        return false;
     }
 
     public async Task StopShuffleAsync()
