@@ -289,7 +289,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         internal string? HoldWatch;
         internal TaskCompletionSource WatchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseWatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal bool HoldCapability, HoldSettings, HoldStart, HoldStage, HoldAdvance, FailAdvance;
+        internal bool HoldCapability, HoldSettings, HoldStart, HoldStage, HoldAdvance, HoldSkip, FailAdvance;
         private string _shuffleNext = "next-73";
         internal TaskCompletionSource BoundaryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseBoundary = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -370,6 +370,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Check(body.RootElement.GetProperty("next_content_id").GetString() == _shuffleNext, "Skipped the wrong shuffle item.");
+                if (HoldSkip) { BoundaryStarted.TrySetResult(); await ReleaseBoundary.Task.WaitAsync(ct); }
                 _shuffleNext = "alternate-73";
                 return Json("""{"id":"shuffle-73","scope":{"kind":"library","id":"73","title":"Fixture library"},"current":{"content_id":"pick-73","type":"episode"},"next":{"content_id":"alternate-73","type":"episode"}}""");
             }
@@ -379,7 +380,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 Check(body.RootElement.GetProperty("from_content_id").GetString() == "pick-73", "Advanced the wrong shuffle item.");
                 if (HoldAdvance) { BoundaryStarted.TrySetResult(); await ReleaseBoundary.Task.WaitAsync(ct); }
                 if (FailAdvance) return new(HttpStatusCode.BadGateway);
-                return Json("""{"id":"shuffle-73","scope":{"kind":"library","id":"73","title":"Fixture library"},"current":{"content_id":"next-73","type":"episode"},"next":{"content_id":"later-73","type":"episode"}}""".Replace("next-73", _shuffleNext));
+                return Json("""{"id":"shuffle-73","scope":{"kind":"library","id":"73","title":"Fixture library"},"current":{"content_id":"next-73","type":"episode","title":"Committed pick"},"next":{"content_id":"later-73","type":"episode","title":"Later pick"}}""".Replace("next-73", _shuffleNext));
             }
             if (path.StartsWith("/api/v2/shuffles/") && request.Method == HttpMethod.Delete)
             {

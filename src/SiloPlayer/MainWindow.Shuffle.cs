@@ -32,7 +32,8 @@ public sealed partial class MainWindow
             _playerService.NextEpisodeAirDateLabel is null ? _playerService.NextEpisodeAirDate : null,
             _playerService.NextEpisodeRuntime);
         PlayingNextMetaText.Visibility = string.IsNullOrWhiteSpace(PlayingNextMetaText.Text) ? Visibility.Collapsed : Visibility.Visible;
-        PlayingNextPlayNowButton.IsEnabled = PlayingNextPickAnother.IsEnabled = hasNext && !_shufflePickPending;
+        PlayingNextPlayNowButton.IsEnabled = hasNext && !_shufflePickPending;
+        PlayingNextPickAnother.IsEnabled = PlayingNextPlayNowButton.IsEnabled && _playerService.PendingShuffleHandoff == null;
         PlayingNextStopShuffle.IsEnabled = !_shufflePickPending;
         // A new pick never shows under the previous pick's poster.
         DropStalePlayingNextArt();

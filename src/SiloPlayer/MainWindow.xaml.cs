@@ -934,7 +934,7 @@ public sealed partial class MainWindow : Window
             StopPlayingNextCountdown();
             // A gate or duplicate boundary that appeared since the countdown began
             // leaves the card up, waiting for the viewer.
-            if (!_playerService.CanAdvanceAutomatically)
+            if (!PlayingNextCountdownAllowed || !_playerService.CanAdvanceAutomatically)
             {
                 _playingNextRemaining = PlayingNextCountdownSeconds;
                 PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
@@ -1042,9 +1042,10 @@ public sealed partial class MainWindow : Window
     private async void PlayingNextAutoplayToggle_Click(object sender, RoutedEventArgs e)
     {
         ++_playingNextAutoPlayRevision;
+        var picking = _shufflePickPending;
         _playingNextAutoPlay = !_playingNextAutoPlay;
         _playingNextAutoPlayLoaded = true;
-        if (_playingNextAutoPlay && _failedShufflePresentation == Volatile.Read(ref _playingNextPresentationGeneration))
+        if (_playingNextAutoPlay && !picking && _failedShufflePresentation == Volatile.Read(ref _playingNextPresentationGeneration))
             _failedShufflePresentation = -1;
         UpdatePlayingNextAutoPlayVisuals();
 
@@ -1060,6 +1061,8 @@ public sealed partial class MainWindow : Window
             LocalLog.AppendLine("state_trace.txt", $"PutDeviceSettingAsync playback.auto_play_next failed: {ex.Message}");
         }
 
+        // Pick Another owns the restart, even if its response beat the setting save.
+        if (picking || _shufflePickPending) return;
         StopPlayingNextCountdown();
         _playingNextRemaining = PlayingNextCountdownSeconds;
         PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
@@ -1093,12 +1096,24 @@ public sealed partial class MainWindow : Window
 
     private async void PlayingNextPlayNow_Click(object sender, RoutedEventArgs e)
     {
-        Interlocked.Increment(ref _playingNextPresentationGeneration);
+        var presentation = Interlocked.Increment(ref _playingNextPresentationGeneration);
+        var manager = _playerService.Manager;
+        var shuffleId = _playerService.ActiveShuffleId;
         StopPlayingNextCountdown();
         PlayingNextOverlay.Visibility = Visibility.Collapsed;
         try
         {
-            await _playerService.ContinuePlayingNextAsync();
+            var result = await _playerService.ContinuePlayingNextAsync();
+            if (result != PlayerService.PlayingNextResult.Admitted && shuffleId != null &&
+                presentation == Volatile.Read(ref _playingNextPresentationGeneration) &&
+                ReferenceEquals(manager, _playerService.Manager) && shuffleId == _playerService.ActiveShuffleId &&
+                _playerService.IsPostRollVideoEnded && !_playerService.IsWatchTogetherPlayback)
+            {
+                // A refused solo start needs another viewer decision, never an unattended retry.
+                _failedShufflePresentation = presentation;
+                PlayingNextOverlay.Visibility = Visibility.Visible;
+                UpdateShufflePostRoll();
+            }
         }
         catch (Exception ex)
         {

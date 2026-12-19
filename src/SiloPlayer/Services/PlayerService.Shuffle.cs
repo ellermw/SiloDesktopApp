@@ -15,7 +15,11 @@ public partial class PlayerService
     public string? ActiveShuffleId => _shuffleController?.IsActive == true ? _shuffleController.Id : null;
     public bool IsShufflePlayback => ActiveShuffleId != null;
     public Shuffle? ActiveShuffle => IsShufflePlayback ? _shuffleController?.Snapshot : null;
-    public MediaItem? ShuffleNext => _shuffleController?.NextFor(ContentId);
+    // /advance can commit before a new lobby invalidates solo confirmation.
+    // Until playback catches up, Current is the pick to confirm, not Next.
+    internal Shuffle? PendingShuffleHandoff => ActiveShuffle is { } shuffle &&
+        shuffle.Current.ContentId != ContentId ? shuffle : null;
+    public MediaItem? ShuffleNext => PendingShuffleHandoff?.Current ?? _shuffleController?.NextFor(ContentId);
     public string? ShuffleScopeLabel => ActiveShuffle?.Scope.Label;
     public event Action? ShuffleChanged;
     public event Action<string>? ShuffleFailed;
@@ -103,14 +107,24 @@ public partial class PlayerService
 
     public async Task<bool> PickAnotherShuffleItemAsync()
     {
-        if (!IsShufflePlayback || IsWatchTogetherPlayback) return false;
+        if (!IsShufflePlayback || IsWatchTogetherPlayback || PendingShuffleHandoff != null) return false;
         _stillWatching.RecordViewerInteraction();
         var previous = ShuffleNext?.ContentId;
-        var shuffleId = ActiveShuffleId; var generation = Volatile.Read(ref _playRequestGeneration);
-        bool Current() => ActiveShuffleId == shuffleId && generation == Volatile.Read(ref _playRequestGeneration) && !_closing;
+        var controller = ShuffleController;
+        var shuffleId = ActiveShuffleId;
+        var manager = _playbackManager;
+        var lifetime = _playbackCts;
+        var owner = _activeAuthority;
+        var ownerToken = _authorityLifetimeCts.Token;
+        var authority = owner.ApiClient.CaptureContext();
+        bool Current() => ReferenceEquals(controller, _shuffleController) && ActiveShuffleId == shuffleId &&
+            ReferenceEquals(manager, _playbackManager) && manager?.CurrentSessionEnded != true &&
+            ReferenceEquals(lifetime, _playbackCts) && lifetime?.IsCancellationRequested != true &&
+            !_closing && !IsWatchTogetherPlayback && !ownerToken.IsCancellationRequested &&
+            ReferenceEquals(owner, _activeAuthority) && owner.ApiClient.IsCurrentContext(authority);
         try
         {
-            await ShuffleController.PickAnotherAsync();
+            await controller.PickAnotherAsync();
             if (!Current()) return false;
             InvokeSubscribersSafely(ShuffleChanged, nameof(ShuffleChanged));
             return ShuffleNext is { } next && next.ContentId != previous;
@@ -135,7 +149,7 @@ public partial class PlayerService
         // asking for it and announced once the pick is known.
         var contentId = ContentId; var shuffleId = ActiveShuffleId;
         var automatic = trigger == PlaybackStartTrigger.Automatic;
-        if (automatic && (PendingReplacement() != null ||
+        if (automatic && (PendingShuffleHandoff != null || PendingReplacement() != null ||
             !_stillWatching.TryBeginAutomaticAdvance(contentId, null, StillWatchingThresholdSetting, IsWatchTogetherPlayback))) return PlayingNextResult.Withheld;
         var started = false;
         var owner = _activeAuthority;
@@ -161,7 +175,7 @@ public partial class PlayerService
             if (viewer != null && ReferenceEquals(owner, _localAuthority) &&
                 !await ConfirmSoloStartAsync(viewer, Volatile.Read(ref _closeGeneration), ownerToken)) return PlayingNextResult.Withheld;
             if (!CanHandoff()) return PlayingNextResult.Withheld;
-            var shuffle = await controller.AdvanceAsync(contentId);
+            var shuffle = PendingShuffleHandoff ?? await controller.AdvanceAsync(contentId);
             if (shuffle == null) return PlayingNextResult.Withheld;
             void Commit()
             {
