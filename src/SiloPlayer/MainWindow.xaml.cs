@@ -1044,6 +1044,8 @@ public sealed partial class MainWindow : Window
         ++_playingNextAutoPlayRevision;
         _playingNextAutoPlay = !_playingNextAutoPlay;
         _playingNextAutoPlayLoaded = true;
+        if (_playingNextAutoPlay && _failedShufflePresentation == Volatile.Read(ref _playingNextPresentationGeneration))
+            _failedShufflePresentation = -1;
         UpdatePlayingNextAutoPlayVisuals();
 
         try

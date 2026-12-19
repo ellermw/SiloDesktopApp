@@ -45,7 +45,16 @@ public partial class PlayerService
         }
     }
 
-    private sealed record ShuffleStart(ShufflePlaybackController Controller, ShufflePlaybackController.PreparedStart Start, Func<bool> Current);
+    private sealed record ShuffleStart(ShufflePlaybackController Controller, Action Commit, Func<bool> Current);
+
+    private static Func<bool> CaptureSoloRoomGuard(WatchTogetherCoordinator? coordinator)
+    {
+        // Solo confirmation leaves an upgraded room. Only a pre-existing legacy
+        // room can still be live without invalidating that confirmation.
+        var room = coordinator?.ActiveRoom;
+        return () => coordinator?.ActiveRoom is not { Room: not null, ClosedReason: null } live ||
+            (ReferenceEquals(live, room) && !live.Capabilities.PartyUpgrades);
+    }
 
     public async Task StartShuffleAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
     {
@@ -53,14 +62,11 @@ public partial class PlayerService
         using var intent = BeginPlayIntent();
         var owner = _localAuthority;
         var authority = owner.ApiClient.CaptureContext();
-        var coordinator = App.Services.GetService<WatchTogetherCoordinator>();
-        var room = coordinator?.ActiveRoom;
+        var roomCurrent = CaptureSoloRoomGuard(App.Services.GetService<WatchTogetherCoordinator>());
         var close = Volatile.Read(ref _closeGeneration);
         bool Current() => ReferenceEquals(intent, Volatile.Read(ref _latestPlayIntent)) &&
             close == Volatile.Read(ref _closeGeneration) && !_closing && !ct.IsCancellationRequested &&
-            owner.ApiClient.IsCurrentContext(authority) &&
-            (coordinator?.ActiveRoom is not { Room: not null, ClosedReason: null } live ||
-                (ReferenceEquals(live, room) && !live.Capabilities.PartyUpgrades));
+            owner.ApiClient.IsCurrentContext(authority) && roomCurrent();
         try
         {
             if (!await ConfirmSoloStartAsync(intent, close, ct) || !Current()) return;
@@ -78,7 +84,7 @@ public partial class PlayerService
             if (!Current()) return;
             int? libraryId = scope.Kind == "library" && int.TryParse(scope.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var library) ? library : null;
             await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
-                authority: owner, cancellationToken: ct, confirmedIntent: intent, shuffleStart: new(controller, start, Current));
+                authority: owner, cancellationToken: ct, confirmedIntent: intent, shuffleStart: new(controller, start.Activate, Current));
         }
         catch (OperationCanceledException) { }
         catch (ApiException error) when (error.StatusCode == 409) { if (Current()) ReportShuffleFailure(HudText("shuffle.nothingToPlay", "Nothing here can be played.")); }
@@ -95,15 +101,23 @@ public partial class PlayerService
         if (ActiveShuffleId == shuffleId) InvokeSubscribersSafely(ShuffleChanged, nameof(ShuffleChanged));
     }
 
-    public async Task PickAnotherShuffleItemAsync()
+    public async Task<bool> PickAnotherShuffleItemAsync()
     {
-        if (!IsShufflePlayback || IsWatchTogetherPlayback) return;
+        if (!IsShufflePlayback || IsWatchTogetherPlayback) return false;
         _stillWatching.RecordViewerInteraction();
+        var previous = ShuffleNext?.ContentId;
         var shuffleId = ActiveShuffleId; var generation = Volatile.Read(ref _playRequestGeneration);
         bool Current() => ActiveShuffleId == shuffleId && generation == Volatile.Read(ref _playRequestGeneration) && !_closing;
-        try { await ShuffleController.PickAnotherAsync(); if (Current()) InvokeSubscribersSafely(ShuffleChanged, nameof(ShuffleChanged)); }
+        try
+        {
+            await ShuffleController.PickAnotherAsync();
+            if (!Current()) return false;
+            InvokeSubscribersSafely(ShuffleChanged, nameof(ShuffleChanged));
+            return ShuffleNext is { } next && next.ContentId != previous;
+        }
         catch (OperationCanceledException) { }
         catch { if (Current()) ReportShuffleFailure(HudText("upNext.pickAnotherFailed", "Couldn't pick another.")); }
+        return false;
     }
 
     public async Task StopShuffleAsync()
@@ -138,29 +152,34 @@ public partial class PlayerService
             !_closing && !ownerToken.IsCancellationRequested && ReferenceEquals(owner, _activeAuthority) && owner.ApiClient.IsCurrentContext(authority);
         var restoreFullscreen = _restoreFullscreenAfterPostRollContinue || State == PlayerState.Fullscreen || _videoWindow?.IsFullscreen == true;
         using var viewer = automatic ? null : BeginPlayIntent();
+        var roomCurrent = CaptureSoloRoomGuard(viewer != null && ReferenceEquals(owner, _localAuthority)
+            ? App.Services.GetService<WatchTogetherCoordinator>() : null);
+        bool CanHandoff() => Current() && !IsWatchTogetherPlayback && roomCurrent();
         try
         {
             // Order and confirm the click before mutating the shuffle, not after the server commits it.
             if (viewer != null && ReferenceEquals(owner, _localAuthority) &&
                 !await ConfirmSoloStartAsync(viewer, Volatile.Read(ref _closeGeneration), ownerToken)) return PlayingNextResult.Withheld;
-            if (!Current() || IsWatchTogetherPlayback) return PlayingNextResult.Withheld;
+            if (!CanHandoff()) return PlayingNextResult.Withheld;
             var shuffle = await controller.AdvanceAsync(contentId);
             if (shuffle == null) return PlayingNextResult.Withheld;
-            bool TryAdmit()
+            void Commit()
             {
-                if (!Current() || IsWatchTogetherPlayback) return false;
-                if (automatic) _stillWatching.ExpectAutomaticStart(shuffle.Current.ContentId);
+                // Reservation can be canceled during the transport drain. Only
+                // consume the pick when PlayCore takes the outgoing playback.
                 started = true;
-                return true;
+                if (automatic) _stillWatching.ExpectAutomaticStart(shuffle.Current.ContentId);
+                _stillWatching.ConsumeStart(shuffle.Current.ContentId);
             }
+            var handoff = new ShuffleStart(controller, Commit, CanHandoff);
             // A newer prompt doesn't own playback. An accepted replacement does take priority,
             // even if it reserves between this check and admission. Never repeat /advance.
-            while (!started && Current() && !IsWatchTogetherPlayback)
+            while (!started && CanHandoff())
             {
                 if (PendingReplacement() is { } replacement) await replacement;
                 else await PlayWithOwnerAsync(shuffle.Current.ContentId, fromStart: true, libraryId: libraryId, shuffleId: shuffle.Id,
                     authority: owner, cancellationToken: ownerToken, automaticContinuation: automatic, confirmedIntent: viewer,
-                    committedShufflePick: true, tryAdmitContinuation: TryAdmit);
+                    committedShufflePick: true, shuffleStart: handoff);
             }
             if (started && restoreFullscreen && !ownerToken.IsCancellationRequested && ReferenceEquals(owner, _activeAuthority)) RestoreFullscreenAfterPostRollContinue();
         }

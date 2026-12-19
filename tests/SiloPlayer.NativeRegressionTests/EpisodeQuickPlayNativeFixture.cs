@@ -290,6 +290,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         internal TaskCompletionSource WatchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseWatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool HoldCapability, HoldSettings, HoldStart, HoldStage, HoldAdvance, FailAdvance;
+        private string _shuffleNext = "next-73";
         internal TaskCompletionSource BoundaryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseBoundary = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal List<(string Path, string? Profile)> Requests = [];
@@ -357,6 +358,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 var library = body.RootElement.GetProperty("scope").GetProperty("id").GetString();
+                if (library == "73") _shuffleNext = "next-73";
                 return Json(JsonSerializer.Serialize(new
                 {
                     id = "shuffle-" + library, scope = new { kind = "library", id = library, title = "Fixture library" },
@@ -364,13 +366,20 @@ internal static partial class EpisodeQuickPlayNativeFixture
                     next = new { content_id = "next-" + library, type = "episode", title = "Next pick" },
                 }));
             }
+            if (path == "/api/v2/shuffles/shuffle-73/skip" && request.Method == HttpMethod.Post)
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                Check(body.RootElement.GetProperty("next_content_id").GetString() == _shuffleNext, "Skipped the wrong shuffle item.");
+                _shuffleNext = "alternate-73";
+                return Json("""{"id":"shuffle-73","scope":{"kind":"library","id":"73","title":"Fixture library"},"current":{"content_id":"pick-73","type":"episode"},"next":{"content_id":"alternate-73","type":"episode"}}""");
+            }
             if (path == "/api/v2/shuffles/shuffle-73/advance" && request.Method == HttpMethod.Post)
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 Check(body.RootElement.GetProperty("from_content_id").GetString() == "pick-73", "Advanced the wrong shuffle item.");
                 if (HoldAdvance) { BoundaryStarted.TrySetResult(); await ReleaseBoundary.Task.WaitAsync(ct); }
                 if (FailAdvance) return new(HttpStatusCode.BadGateway);
-                return Json("""{"id":"shuffle-73","scope":{"kind":"library","id":"73","title":"Fixture library"},"current":{"content_id":"next-73","type":"episode"},"next":{"content_id":"later-73","type":"episode"}}""");
+                return Json("""{"id":"shuffle-73","scope":{"kind":"library","id":"73","title":"Fixture library"},"current":{"content_id":"next-73","type":"episode"},"next":{"content_id":"later-73","type":"episode"}}""".Replace("next-73", _shuffleNext));
             }
             if (path.StartsWith("/api/v2/shuffles/") && request.Method == HttpMethod.Delete)
             {

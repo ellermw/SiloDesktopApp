@@ -2868,11 +2868,11 @@ public partial class PlayerService : IDisposable
         lock (_playIntentGate)
         {
             if (background && (PendingReplacement() != null || cancellationToken.IsCancellationRequested)) return;
-            if (!background && (!ReferenceEquals(intent, _latestPlayIntent) || shuffleStart?.Current() == false)) return;
+            if ((!background && !ReferenceEquals(intent, _latestPlayIntent)) || shuffleStart?.Current() == false) return;
             // Claim and consume together: no refused reservation may leave an
             // automatic title or a duplicate-boundary marker behind.
             if (tryAdmitContinuation?.Invoke() == false) return;
-            _stillWatching.ConsumeStart(contentId);
+            if (!committedShufflePick) _stillWatching.ConsumeStart(contentId);
             Interlocked.Exchange(ref _viewerPlayReservation, reservation);
             if (supersedesPreparation)
             {
@@ -3163,7 +3163,7 @@ public partial class PlayerService : IDisposable
             await CancelAndDrainTransportRestartsAsync(requestToken);
             EnsureCurrentOwner();
             // A rejected shuffle must leave the outgoing load and its callbacks valid.
-            shuffleStart?.Start.Activate();
+            shuffleStart?.Commit();
             requestGeneration = Interlocked.Increment(ref _playRequestGeneration);
             SetSwitchingContent(true);
         }

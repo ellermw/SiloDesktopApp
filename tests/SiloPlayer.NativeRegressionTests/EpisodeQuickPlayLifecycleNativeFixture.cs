@@ -46,9 +46,14 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("declined viewer play during shuffle advance", () => VerifyDeclinedPlayDuringAdvanceAsync(scope, PlaybackStartTrigger.Automatic)),
             ("declined viewer play during explicit shuffle advance", () => VerifyDeclinedPlayDuringAdvanceAsync(scope, PlaybackStartTrigger.Viewer)),
             ("replacement canceled during shuffle advance drain", () => VerifyCanceledDrainDuringAdvanceAsync(scope)),
+            ("shuffle drain interrupted by canceled replacement", () => VerifyCanceledDrainDuringAdvanceAsync(scope, shuffleFirst: true)),
+            ("lobby adopted during viewer advance", () => VerifyLobbyDuringAdvanceAsync(scope, upgraded: false)),
+            ("upgraded lobby adopted during viewer advance", () => VerifyLobbyDuringAdvanceAsync(scope, upgraded: true)),
             ("countdown during canceled queued play", () => VerifyQueuedPlayCountdownAsync(scope)),
             ("shuffle countdown during canceled queued play", () => VerifyQueuedPlayCountdownAsync(scope, shuffle: true)),
             ("failed shuffle countdown stays stopped", () => VerifyFailedShuffleCountdownAsync(scope)),
+            ("autoplay re-enable after shuffle failure", () => VerifyFailedShuffleCountdownAsync(scope, ShuffleRecovery.Toggle)),
+            ("pick another after shuffle failure", () => VerifyFailedShuffleCountdownAsync(scope, ShuffleRecovery.PickAnother)),
             ("lobby adopted during shuffle drain", () => VerifyShuffleDrainAsync(scope, playing: false)),
             ("playing room attached during shuffle drain", () => VerifyShuffleDrainAsync(scope, playing: true)),
             ("newer viewer click", () => VerifyNewerIntentAsync(scope)),
@@ -663,7 +668,38 @@ internal static partial class EpisodeQuickPlayNativeFixture
         }
     }
 
-    private static async Task VerifyCanceledDrainDuringAdvanceAsync(LifecycleScope scope)
+    private static async Task VerifyLobbyDuringAdvanceAsync(LifecycleScope scope, bool upgraded)
+    {
+        scope.Wire.AcceptStart = true;
+        await scope.Player.StartShuffleAsync(new("library", "73"));
+        var manager = scope.Player.Manager;
+        var coordinator = scope.Services.GetRequiredService<WatchTogetherCoordinator>();
+        var lobby = new WatchTogetherRoomViewModel(scope.Playback, scope.Client)
+        {
+            RoomId = "advance-lobby", ConnectionState = "connected",
+            Room = new() { RoomId = "advance-lobby", Phase = "lobby" },
+        };
+        lobby.Capabilities.PartyUpgrades = upgraded;
+        scope.Wire.HoldAdvance = true;
+        var advance = scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Viewer);
+        try
+        {
+            await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            coordinator.SetActiveRoom(lobby);
+            Check(!scope.Player.IsWatchTogetherPlayback, "A lobby should not own playback yet.");
+        }
+        finally { scope.Wire.ReleaseBoundary.TrySetResult(); }
+        var result = await advance.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(result == PlayerService.PlayingNextResult.Withheld && ReferenceEquals(coordinator.ActiveRoom, lobby) &&
+            ReferenceEquals(manager, scope.Player.Manager) && scope.Player.ContentId == "pick-73" &&
+            scope.Player.ActiveShuffle?.Current.ContentId == "next-73" && scope.Wire.Starts.Count == 1 && scope.Wire.Stops == 0,
+            "A viewer advance used an earlier solo confirmation to displace a newly adopted lobby.");
+        lock (scope.Wire.Requests)
+            Check(scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles/shuffle-73/advance") == 1,
+                "Adopting the lobby repeated the shuffle mutation.");
+    }
+
+    private static async Task VerifyCanceledDrainDuringAdvanceAsync(LifecycleScope scope, bool shuffleFirst = false)
     {
         scope.Wire.AcceptStart = true;
         await scope.Player.StartShuffleAsync(new("library", "73"));
@@ -676,9 +712,16 @@ internal static partial class EpisodeQuickPlayNativeFixture
         await gate.WaitAsync();
         try
         {
+            if (shuffleFirst)
+            {
+                scope.Wire.ReleaseBoundary.TrySetResult();
+                await Until(() => (bool)GetField(scope.Player, "_playDrainPending")!);
+            }
+            var priorRequest = GetField(scope.Player, "_playRequestCts");
             var viewer = scope.Player.PlayAsync("replacement", cancellationToken: lifetime.Token,
                 expectedIdentityContext: scope.Client.CaptureIdentityContext());
-            await Until(() => (bool)GetField(scope.Player, "_playDrainPending")!);
+            await Until(() => (bool)GetField(scope.Player, "_playDrainPending")! &&
+                GetField(scope.Player, "_playRequestCts") is { } request && !ReferenceEquals(request, priorRequest));
             scope.Wire.ReleaseBoundary.TrySetResult();
             await Until(() => scope.Player.ActiveShuffle?.Current.ContentId == "next-73");
             Check(!advance.IsCompleted && !viewer.IsCompleted && ReferenceEquals(manager, scope.Player.Manager) &&
@@ -687,8 +730,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
             await viewer.WaitAsync(TimeSpan.FromSeconds(3));
         }
         finally { lifetime.Cancel(); gate.Release(); scope.Wire.ReleaseBoundary.TrySetResult(); }
-        await advance.WaitAsync(TimeSpan.FromSeconds(3));
-        Check(scope.Player.ContentId == "next-73" && scope.Player.ActiveShuffle?.Current.ContentId == scope.Player.ContentId &&
+        var result = await advance.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(result == PlayerService.PlayingNextResult.Admitted && scope.Player.ContentId == "next-73" &&
+            scope.Player.ActiveShuffle?.Current.ContentId == scope.Player.ContentId &&
             scope.Player.ShuffleNext?.ContentId == "later-73" && scope.Wire.Starts.Count == 2,
             "Canceling the transport drain lost the committed pick.");
         lock (scope.Wire.Requests)
@@ -769,7 +813,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
         }
     }
 
-    private static async Task VerifyFailedShuffleCountdownAsync(LifecycleScope scope)
+    private enum ShuffleRecovery { PlayNow, Toggle, PickAnother }
+
+    private static async Task VerifyFailedShuffleCountdownAsync(LifecycleScope scope, ShuffleRecovery recovery = ShuffleRecovery.PlayNow)
     {
         scope.Wire.AcceptStart = scope.Wire.FailAdvance = true;
         await scope.Player.StartShuffleAsync(new("library", "73"));
@@ -788,10 +834,32 @@ internal static partial class EpisodeQuickPlayNativeFixture
             Check(failures == 1 && scope.Player.CanAdvanceAutomatically && scope.Player.ShuffleNext?.ContentId == "next-73" &&
                 GetField(scope.Window, "_playingNextTimer") == null && card.Visibility == Visibility.Visible,
                 "A still-watching callback rearmed a failed shuffle mutation.");
+            typeof(MainWindow).GetMethod("ApplyPlayingNextAutoPlay", Private)!.Invoke(scope.Window, [true]);
+            Check(GetField(scope.Window, "_playingNextTimer") == null, "A passive settings update retried a failed shuffle.");
             lock (scope.Wire.Requests)
                 Check(scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles/shuffle-73/advance") == 1,
                     "The failed shuffle retried without viewer input.");
             scope.Wire.FailAdvance = false;
+            if (recovery != ShuffleRecovery.PlayNow)
+            {
+                if (recovery == ShuffleRecovery.Toggle)
+                {
+                    var toggle = typeof(MainWindow).GetMethod("PlayingNextAutoplayToggle_Click", Private)!;
+                    toggle.Invoke(scope.Window, [card, null]);
+                    Check(GetField(scope.Window, "_playingNextAutoPlay") is false && GetField(scope.Window, "_playingNextTimer") == null,
+                        "Turning autoplay off rearmed the countdown.");
+                    toggle.Invoke(scope.Window, [card, null]);
+                }
+                else typeof(MainWindow).GetMethod("PlayingNextPickAnother_Click", Private)!.Invoke(scope.Window, [card, null]);
+                await Until(() => GetField(scope.Window, "_playingNextTimer") != null);
+                var expected = recovery == ShuffleRecovery.Toggle ? "next-73" : "alternate-73";
+                Check(scope.Player.ShuffleNext?.ContentId == expected && card.Visibility == Visibility.Visible && failures == 1,
+                    "Viewer intervention did not restart the countdown for the requested pick.");
+                ExpireCountdown(scope);
+                await Until(() => scope.Player.ContentId == expected && GetField(scope.Player, "_playRequestCts") == null);
+                Check(scope.Wire.Starts.Count == 2, "The recovered countdown did not start exactly one successor.");
+                return;
+            }
             await scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Viewer).WaitAsync(TimeSpan.FromSeconds(3));
             Check(scope.Player.ContentId == "next-73" && scope.Wire.Starts.Count == 2, "An explicit retry was blocked.");
         }

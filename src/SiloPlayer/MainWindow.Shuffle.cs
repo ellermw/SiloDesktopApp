@@ -45,12 +45,18 @@ public sealed partial class MainWindow
     {
         if (_shufflePickPending || !_playerService.IsShufflePlayback) return;
         var owner = _playerService.ActiveShuffleId;
+        var presentation = Volatile.Read(ref _playingNextPresentationGeneration);
         _shufflePickPending = true; StopPlayingNextCountdown(); UpdateShufflePostRoll();
-        try { await _playerService.PickAnotherShuffleItemAsync(); }
+        try
+        {
+            if (await _playerService.PickAnotherShuffleItemAsync() && _failedShufflePresentation == presentation)
+                _failedShufflePresentation = -1;
+        }
         finally
         {
             _shufflePickPending = false;
-            if (owner == _playerService.ActiveShuffleId && PlayingNextOverlay.Visibility == Visibility.Visible)
+            if (owner == _playerService.ActiveShuffleId && presentation == Volatile.Read(ref _playingNextPresentationGeneration) &&
+                PlayingNextOverlay.Visibility == Visibility.Visible)
             {
                 _playingNextRemaining = PlayingNextCountdownSeconds;
                 PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
