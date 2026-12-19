@@ -57,6 +57,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("pick another after shuffle failure", () => VerifyFailedShuffleCountdownAsync(scope, ShuffleRecovery.PickAnother)),
             ("replacement canceled during pick another", () => VerifyFailedShuffleCountdownAsync(scope, ShuffleRecovery.CanceledReplacement)),
             ("autoplay toggled during pick another", () => VerifyFailedShuffleCountdownAsync(scope, ShuffleRecovery.ToggleDuringSkip)),
+            ("dismissed skip during another episode's EOF", () => VerifyDismissDuringSkipAsync(scope)),
+            ("Play Now before autoplay loads", () => VerifyPlayNowRaceAsync(scope, early: false)),
+            ("early Play Now across EOF and lobby adoption", () => VerifyPlayNowRaceAsync(scope, early: true)),
             ("lobby adopted during shuffle drain", () => VerifyShuffleDrainAsync(scope, playing: false)),
             ("playing room attached during shuffle drain", () => VerifyShuffleDrainAsync(scope, playing: true)),
             ("newer viewer click", () => VerifyNewerIntentAsync(scope)),
@@ -950,6 +953,118 @@ internal static partial class EpisodeQuickPlayNativeFixture
             scope.Player.ShuffleFailed -= Failed;
             scope.Wire.ReleaseBoundary.TrySetResult();
             scope.Wire.HoldSkip = scope.Wire.FailAdvance = false;
+            typeof(MainWindow).GetMethod("StopPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
+            card.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private static async Task VerifyDismissDuringSkipAsync(LifecycleScope scope)
+    {
+        scope.Wire.AcceptStart = true;
+        await scope.Player.StartShuffleAsync(new("library", "73"));
+        var card = (FrameworkElement)((FrameworkElement)scope.Window.Content).FindName("PlayingNextOverlay");
+        scope.Wire.HoldSkip = true;
+        try
+        {
+            ShowEndedCountdown(scope, card);
+            typeof(MainWindow).GetMethod("PlayingNextPickAnother_Click", Private)!.Invoke(scope.Window, [card, null]);
+            await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            typeof(MainWindow).GetMethod("DismissPlayingNext", Private)!.Invoke(scope.Window, null);
+            await Until(() => scope.Player.State == PlayerState.Idle && GetField(scope.Player, "_closing") is false);
+
+            await scope.Player.PlayAsync("current-episode");
+            scope.Player.WatchDetail!.SeriesId = "fixture-series";
+            scope.Player.SetNextEpisodeHint("current-episode", "next-episode", null, null, null, null, runtimeSeconds: 1200);
+            SetField(scope.Player, "_nextUpPromptSeconds", 15);
+            SetField(scope.Player, "_postRollActive", true);
+            SetField(scope.Player, "_postRollVideoEnded", true);
+            typeof(MainWindow).GetMethod("OnShowPlayingNextRequested", Private)!.Invoke(scope.Window, [true]);
+            await Until(() => GetField(scope.Window, "_playingNextTimer") != null);
+            var timer = GetField(scope.Window, "_playingNextTimer");
+            scope.Wire.ReleaseBoundary.TrySetResult();
+            await Until(() => GetField(scope.Window, "_pendingShuffleAction") == null);
+            Check(ReferenceEquals(timer, GetField(scope.Window, "_playingNextTimer")), "Late skip changed the new episode's countdown.");
+            ExpireCountdown(scope);
+            await Until(() => scope.Player.ContentId == "next-episode" && GetField(scope.Player, "_playRequestCts") == null);
+        }
+        finally
+        {
+            scope.Wire.ReleaseBoundary.TrySetResult(); scope.Wire.HoldSkip = false;
+            typeof(MainWindow).GetMethod("StopPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
+            card.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private static async Task VerifyPlayNowRaceAsync(LifecycleScope scope, bool early)
+    {
+        scope.Wire.AcceptStart = true;
+        await scope.Player.StartShuffleAsync(new("library", "73"));
+        typeof(PlayerService).GetMethod("CompleteMpvLoadBusy", Private)!.Invoke(scope.Player, [GetField(scope.Player, "_mpvLoadBusyRevision")]);
+        SetField(scope.Player, "_nextUpPromptSeconds", 15);
+        SetField(scope.Player, "_postRollActive", true);
+        SetField(scope.Player, "_postRollVideoEnded", !early);
+        var root = (FrameworkElement)scope.Window.Content;
+        var card = (FrameworkElement)root.FindName("PlayingNextOverlay");
+        var play = (Control)root.FindName("PlayingNextPlayNowButton");
+        var coordinator = scope.Services.GetRequiredService<WatchTogetherCoordinator>();
+        var failures = 0;
+        void Failed(string _) => ++failures;
+        scope.Player.ShuffleFailed += Failed;
+        scope.Wire.HoldAutoPlay = !early;
+        scope.Wire.HoldAdvance = early;
+        scope.Wire.FailAdvance = true;
+        try
+        {
+            card.Visibility = Visibility.Visible;
+            SetField(scope.Window, "_playingNextAutoPlayLoaded", false);
+            var setting = (Task)typeof(MainWindow).GetMethod("RefreshPlayingNextAutoPlayAsync", Private)!.Invoke(scope.Window,
+                [GetField(scope.Window, "_playingNextPresentationGeneration")])!;
+            if (early) await setting;
+            else await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            typeof(MainWindow).GetMethod("PlayingNextPlayNow_Click", Private)!.Invoke(scope.Window, [card, null]);
+            if (early)
+            {
+                await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                SetField(scope.Player, "_postRollVideoEnded", true);
+                typeof(MainWindow).GetMethod("OnShowPlayingNextRequested", Private)!.Invoke(scope.Window, [true]);
+                await Until(() => card.Visibility == Visibility.Visible);
+                var lobby = new WatchTogetherRoomViewModel(scope.Playback, scope.Client)
+                {
+                    RoomId = "advance-lobby", ConnectionState = "connected", Room = new() { RoomId = "advance-lobby", Phase = "lobby" },
+                };
+                lobby.Capabilities.PartyUpgrades = true;
+                coordinator.SetActiveRoom(lobby);
+                Check(!play.IsEnabled && GetField(scope.Window, "_playingNextTimer") == null, "EOF armed a competing shuffle advance.");
+                typeof(MainWindow).GetMethod("StartPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
+                ExpireCountdown(scope);
+                scope.Wire.ReleaseBoundary.TrySetResult();
+            }
+            await Until(() => failures != 0 && card.Visibility == Visibility.Visible && play.IsEnabled);
+            Check(GetField(scope.Window, "_playingNextTimer") == null, "Play Now failure retried without a viewer decision.");
+            if (early)
+            {
+                typeof(MainWindow).GetMethod("ApplyPlayingNextAutoPlay", Private)!.Invoke(scope.Window, [true]);
+                Check(coordinator.ActiveRoom?.RoomId == "advance-lobby" && GetField(scope.Window, "_playingNextTimer") == null,
+                    "A passive update retried the failed viewer action after lobby adoption.");
+            }
+            else
+            {
+                typeof(MainWindow).GetMethod("PlayingNextPickAnother_Click", Private)!.Invoke(scope.Window, [card, null]);
+                await Until(() => scope.Player.ShuffleNext?.ContentId == "alternate-73" && play.IsEnabled);
+                Check(GetField(scope.Window, "_playingNextTimer") == null, "Pick Another used an unloaded setting.");
+                scope.Wire.ReleaseBoundary.TrySetResult();
+                await setting.WaitAsync(TimeSpan.FromSeconds(3));
+                await Until(() => GetField(scope.Window, "_playingNextTimer") != null);
+            }
+            lock (scope.Wire.Requests)
+                Check(failures == 1 && scope.Wire.Starts.Count == 1 && scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles/shuffle-73/advance") == 1,
+                    "Play Now was not the only shuffle advance.");
+        }
+        finally
+        {
+            scope.Player.ShuffleFailed -= Failed;
+            scope.Wire.ReleaseBoundary.TrySetResult();
+            scope.Wire.HoldAutoPlay = scope.Wire.FailAdvance = scope.Wire.HoldAdvance = false;
             typeof(MainWindow).GetMethod("StopPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
             card.Visibility = Visibility.Collapsed;
         }

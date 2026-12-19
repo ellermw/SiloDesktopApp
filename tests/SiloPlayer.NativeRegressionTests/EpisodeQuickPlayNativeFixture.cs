@@ -289,7 +289,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         internal string? HoldWatch;
         internal TaskCompletionSource WatchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseWatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal bool HoldCapability, HoldSettings, HoldStart, HoldStage, HoldAdvance, HoldSkip, FailAdvance;
+        internal bool HoldCapability, HoldSettings, HoldStart, HoldStage, HoldAdvance, HoldSkip, FailAdvance, HoldAutoPlay;
         private string _shuffleNext = "next-73";
         internal TaskCompletionSource BoundaryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseBoundary = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -352,6 +352,11 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 }
                 if (HoldSettings && request.RequestUri.Query.Contains("playback.preferred_quality", StringComparison.Ordinal))
                 { BoundaryStarted.TrySetResult(); await ReleaseBoundary.Task.WaitAsync(ct); }
+                if (HoldAutoPlay && request.RequestUri.Query.Contains("playback.auto_play_next", StringComparison.Ordinal))
+                {
+                    BoundaryStarted.TrySetResult(); await ReleaseBoundary.Task.WaitAsync(ct);
+                    return Json("""{"items":[{"key":"playback.auto_play_next","value":true,"source":"profile"}]}""");
+                }
                 return Json("""{"items":[{"key":"catalog.hide_unwatched_episode_images","value":true},{"key":"catalog.hide_unwatched_episode_overviews","value":true}]}""");
             }
             if (path == "/api/v2/shuffles" && request.Method == HttpMethod.Post)

@@ -17,8 +17,8 @@ public partial class PlayerService
     public Shuffle? ActiveShuffle => IsShufflePlayback ? _shuffleController?.Snapshot : null;
     // /advance can commit before a new lobby invalidates solo confirmation.
     // Until playback catches up, Current is the pick to confirm, not Next.
-    internal Shuffle? PendingShuffleHandoff => ActiveShuffle is { } shuffle &&
-        shuffle.Current.ContentId != ContentId ? shuffle : null;
+    internal Shuffle? PendingShuffleHandoff => ContentId is { } outgoing && ActiveShuffle is { } shuffle &&
+        shuffle.Current.ContentId != outgoing ? shuffle : null;
     public MediaItem? ShuffleNext => PendingShuffleHandoff?.Current ?? _shuffleController?.NextFor(ContentId);
     public string? ShuffleScopeLabel => ActiveShuffle?.Scope.Label;
     public event Action? ShuffleChanged;
