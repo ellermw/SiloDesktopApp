@@ -883,6 +883,9 @@ public partial class PlayerService : IDisposable
             if (paused) _mpv.Pause();
             return;
         }
+        // A rejected replan leaves this input playing without a FILE_LOADED
+        // event, and its pause notifications are ignored while busy.
+        _pausedBeforeEof = paused;
         _idleRemuxResume.ObservePause(paused, _switchingContent || IsLoading, DateTimeOffset.UtcNow);
         if (_switchingContent || IsLoading)
         {
@@ -5861,6 +5864,9 @@ public partial class PlayerService : IDisposable
                 return;
             }
 
+            // At natural completion the listening surface intentionally stays
+            // paused, even if a later keepalive failure replaces the session.
+            if (!premature) _pausedBeforeEof = true;
             Position = dur > 0 ? dur : pos;
             IsPaused = true;
             _mpv?.Pause();

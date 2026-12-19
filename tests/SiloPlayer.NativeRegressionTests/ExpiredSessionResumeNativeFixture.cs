@@ -78,6 +78,8 @@ internal static class ExpiredSessionResumeNativeFixture
 
             await fixture.ProgressFirstWhilePausedAsync();
             await fixture.MediaFailureWhilePausedAsync();
+            await fixture.ResumeDuringRejectedReplanAsync();
+            await fixture.CompletedAudiobookKeepaliveAsync();
             await fixture.MediaFirstAsync("direct-origin-404", hls: false, proxyNode: false, MediaServer.Refusal.NotFound);
             await fixture.MediaFirstAsync("direct-proxy-410-then-control-404", hls: false, proxyNode: true, MediaServer.Refusal.Gone);
             await fixture.MediaFirstAsync("hls-origin-404", hls: true, proxyNode: false, MediaServer.Refusal.NotFound);
@@ -150,6 +152,61 @@ internal static class ExpiredSessionResumeNativeFixture
                 20, name + ": the replacement did not load.");
             AssertOneReplacement(run, expected: Math.Max(0, pausedAt - 2), tolerance: 0.6);
             Check(run.Mpv.GetPropertyFlag("pause") && service.IsPaused, name + ": media recovery lost the viewer pause.");
+            await EndAsync(run);
+        }
+
+        internal async Task ResumeDuringRejectedReplanAsync()
+        {
+            const string name = "resume-during-rejected-replan";
+            var run = await BeginAsync(name, hls: false, proxyNode: false, cut: false);
+            service.SetPaused(true);
+            await Until(() => service.IsPaused && run.Mpv.IsPaused, 3, name + ": pause did not settle.");
+            var file = Field(service, "_playbackFileGeneration");
+            wire.QueueReplan(run.SessionId, "unavailable");
+            var hold = wire.HoldReplan(run.SessionId);
+            var switching = service.SwitchAudioTrackAsync(0);
+            try
+            {
+                await wire.ReplanHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                service.SetPaused(false);
+                await Until(() => !service.IsPaused && !run.Mpv.IsPaused, 3, name + ": resume did not settle during the replan.");
+            }
+            finally { hold.TrySetResult(); }
+            await switching;
+            Check(wire.ReplanStatuses(run.SessionId).Contains(503) && !service.IsLoading &&
+                Equals(file, Field(service, "_playbackFileGeneration")), name + ": rejected replan did not retain the input.");
+
+            // The 20-second WAV ends early against the 1200-second plan.
+            wire.Expire(run.SessionId);
+            run.Mpv.Seek(18);
+            await Until(() => Replaced(run), 10, name + ": premature EOF did not trigger recovery.");
+            await PlayingAsync(run);
+            await EndAsync(run);
+        }
+
+        internal async Task CompletedAudiobookKeepaliveAsync()
+        {
+            const string name = "completed-audiobook-keepalive";
+            var run = await BeginAsync(name, hls: false, proxyNode: false, cut: false);
+            Property(service, "IsAudiobook", true);
+            Set(service, "_audiobookTotalDurationSeconds", 20d);
+            // The native pause can arrive before the service accepts completion.
+            var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnEof() => ended.TrySetResult();
+            run.Mpv.EofReached += OnEof;
+            try
+            {
+                run.Mpv.Seek(18);
+                await ended.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally { run.Mpv.EofReached -= OnEof; }
+            await Until(() => run.Mpv.GetPropertyFlag("eof-reached") && run.Mpv.IsPaused && service.IsPaused,
+                10, name + ": audiobook did not finish paused.");
+            Call(service, "OnProgressReportingFailed", "Fixture keepalive failure");
+            await Until(() => Replaced(run) && (bool)Field(service, "_transportHasFirstOutput")!,
+                15, name + ": replacement did not load.");
+            Check(service.IsPaused && run.Mpv.GetPropertyFlag("pause") && !run.Mpv.GetPropertyFlag("eof-reached"),
+                name + ": recovery replayed the end of the book.");
             await EndAsync(run);
         }
 
