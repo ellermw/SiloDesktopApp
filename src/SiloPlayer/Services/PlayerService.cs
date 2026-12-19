@@ -2836,9 +2836,6 @@ public partial class PlayerService : IDisposable
         // A preconfirmed shuffle or automatic part handoff owns its intent until it returns.
         using var admission = confirmedIntent == null ? intent : null;
         var closeGeneration = Volatile.Read(ref _closeGeneration);
-        if (confirmedIntent == null && !roomPlayback && !automaticContinuation &&
-            (authority == null || ReferenceEquals(authority, _localAuthority)) &&
-            !await ConfirmSoloStartAsync(intent, closeGeneration, cancellationToken)) return;
         var nextAuthority = authority ?? _localAuthority;
         // Cards carry their original identity, not an access revision. Preserve
         // the strict entry check for callers supplying only a legacy read owner.
@@ -2846,6 +2843,14 @@ public partial class PlayerService : IDisposable
             ? nextAuthority.ApiClient.CaptureIdentityContext() : ordinaryIdentity);
         ViewerPlayOwner? expectedOwner = expectedIdentity is { } identity
             ? new(identity, SupersedesPreparation: ordinaryIdentity == null, ReportAbandonment: reportAbandonment) : null;
+        if (confirmedIntent == null && !roomPlayback && !automaticContinuation &&
+            (authority == null || ReferenceEquals(authority, _localAuthority)) &&
+            !await ConfirmSoloStartAsync(intent, closeGeneration, cancellationToken))
+        {
+            if (!cancellationToken.IsCancellationRequested && App.Services.GetService<WatchTogetherCoordinator>()?.ActiveRoom != null)
+                ReportAbandonedPlayback(expectedOwner);
+            return;
+        }
         var supersedesPreparation = expectedOwner?.SupersedesPreparation == true;
         if (!expectedIdentityContext.HasValue && expectedContext is { } expected && !nextAuthority.ApiClient.IsCurrentContext(expected))
         { ReportAbandonedPlayback(expectedOwner); return; }
@@ -2883,7 +2888,7 @@ public partial class PlayerService : IDisposable
                 _ = FlushSubtitleOffsetAsync();
                 // Ordinary starts queue behind accepted still actions; only a
                 // newer scoped viewer intent may supersede their preparation.
-                if (Volatile.Read(ref _scopedViewerPlayCts) == null)
+                if (Volatile.Read(ref _scopedViewerPlayCts) == null && Volatile.Read(ref _playRequestCts) != null)
                     CancelPendingPlayRequest();
             }
             else if (IsCurrentOwner() && Volatile.Read(ref _playRequestCts) != null)

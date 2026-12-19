@@ -484,6 +484,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         else if (race is SoloRace.Autoplay or SoloRace.ShuffleAutoplay)
         {
             await scope.Player.PlayAsync("current-episode").WaitAsync(TimeSpan.FromSeconds(3));
+            SetField(scope.Player, "_nextUpPromptSeconds", 15);
             scope.Player.WatchDetail!.SeriesId = "fixture-series";
             scope.Player.SetNextEpisodeHint("current-episode", "next-episode", null, null, null, null, runtimeSeconds: 1200);
             Check(scope.Player.HasNextEpisodeForCurrentPlayback, "The current episode has no autoplay target.");
@@ -547,7 +548,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
                         scope.Player.ContentId == originalContent && ReferenceEquals(originalShuffle, scope.Player.ActiveShuffle) &&
                         scope.Player.ActiveShuffleId == originalShuffle?.Id && scope.Wire.Watches.Count == 1 && scope.Wire.Starts.Count == 1,
                         "A rejected shuffle changed the playing title or its shuffle snapshot.");
-                    CheckShuffleDiscarded(scope);
+                    // Confirmation now precedes the POST. No server shuffle should exist to discard.
+                    Check(scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles") == (originalShuffle == null ? 0 : 1) &&
+                        scope.Wire.DeletedShuffles.Count == 0, "A rejected confirmation created or deleted a shuffle.");
                 }
                 Check(ReferenceEquals(coordinator.ActiveRoom, lobby) && scope.Wire.Stops == 0, "Solo playback displaced the lobby or stopped playback.");
                 return;
