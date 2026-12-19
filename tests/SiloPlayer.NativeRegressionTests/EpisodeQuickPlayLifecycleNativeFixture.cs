@@ -30,6 +30,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("transport owner", () => VerifyTransportOwnerAsync(scope)),
             ("shuffle creation failures", () => VerifyShuffleFailuresAsync(scope)),
             ("shuffle solo admission", () => VerifyShuffleAdmissionAsync(scope)),
+            ("shuffle admission gates", () => VerifyShuffleGatesAsync(scope)),
             ("scoped watch freshness", () => VerifyScopedWatchFreshnessAsync(scope)),
             ("scoped watch retry and prefetch", () => VerifyScopedWatchPreparationAsync(scope)),
             ("access refresh ownership", () => VerifyAccessRefreshAsync(scope)),
@@ -91,6 +92,15 @@ internal static partial class EpisodeQuickPlayNativeFixture
         finally { scope.Player.ShuffleFailed -= failures.Add; }
     }
 
+    private static Task<HttpResponseMessage> CreatedShuffle(string id, string library = "73") => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created)
+    {
+        Content = System.Net.Http.Json.JsonContent.Create(new
+        {
+            id, scope = new { kind = "library", id = library },
+            current = new { content_id = id }, next = new { content_id = id + "-next" }
+        })
+    });
+
     private static async Task VerifyShuffleAdmissionAsync(LifecycleScope scope)
     {
         var profile = "shuffle-" + Guid.NewGuid().ToString("N");
@@ -99,32 +109,25 @@ internal static partial class EpisodeQuickPlayNativeFixture
         const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Static;
         var path = (string)store.GetMethod("PathFor", hidden)!.Invoke(null, [scope.Client, scope.Auth, null])!;
         Check(!File.Exists(path), "Synthetic quick-play authority already has party history.");
-        static Task<HttpResponseMessage> Created(string id) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created)
-        {
-            Content = System.Net.Http.Json.JsonContent.Create(new
-            {
-                id, scope = new { kind = "library", id = "73" },
-                current = new { content_id = id }, next = new { content_id = id + "-next" }
-            })
-        });
         scope.Wire.AcceptStart = true;
-        scope.Wire.CreateShuffle = () => Created("playing");
+        scope.Wire.CreateShuffle = () => CreatedShuffle("playing");
         await scope.Player.StartShuffleAsync(new("library", "73"));
         var original = scope.Player.ActiveShuffle;
         var manager = scope.Player.Manager;
         Check(original?.Id == "playing" && manager?.CurrentSession != null && scope.Player.ShuffleNext?.ContentId == "playing-next",
             "An admitted shuffle did not take ownership of playback.");
         ContentDialog? prompt = null;
+        Task WaitForPrompt() => Until(() => (prompt = VisualTreeHelper.GetOpenPopupsForXamlRoot(scope.Window.Content.XamlRoot)
+            .SelectMany(p => new[] { p.Child }.Concat(Descendants<ContentDialog>(p.Child))).OfType<ContentDialog>()
+            .FirstOrDefault(d => d.Content is string text && text.Contains("ABC123"))) != null);
         try
         {
             var recent = new WatchTogetherRoomResponse { Room = new() { RoomId = "recent", Code = "ABC123" }, RoomAccessToken = "fixture-proof" };
             await (Task)store.GetMethod("RememberAsync")!.Invoke(null, [scope.Client, scope.Auth, recent, null])!;
             await (Task)store.GetMethod("MarkPresenceAsync", hidden)!.Invoke(null, [scope.Client, scope.Auth, "recent", "fixture-proof", "lobby", false])!;
-            scope.Wire.CreateShuffle = () => Created("candidate");
+            scope.Wire.CreateShuffle = () => CreatedShuffle("candidate");
             var starting = scope.Player.StartShuffleAsync(new("library", "73"));
-            await Until(() => (prompt = VisualTreeHelper.GetOpenPopupsForXamlRoot(scope.Window.Content.XamlRoot)
-                .SelectMany(p => new[] { p.Child }.Concat(Descendants<ContentDialog>(p.Child))).OfType<ContentDialog>()
-                .FirstOrDefault(d => d.Content is string text && text.Contains("ABC123"))) != null);
+            await WaitForPrompt();
             var provisional = ReferenceEquals(original, scope.Player.ActiveShuffle);
             prompt!.Hide();
             prompt = null;
@@ -132,8 +135,64 @@ internal static partial class EpisodeQuickPlayNativeFixture
             Check(provisional && ReferenceEquals(original, scope.Player.ActiveShuffle) && ReferenceEquals(manager, scope.Player.Manager) &&
                 scope.Player.ContentId == "playing" && scope.Player.ShuffleNext?.ContentId == "playing-next" && scope.Wire.Stops == 0,
                 "Declining the recent-party prompt changed the playing shuffle or its next item.");
+
+            scope.Wire.CreateShuffle = () => CreatedShuffle("confirmed", "74");
+            starting = scope.Player.StartShuffleAsync(new("library", "74"));
+            await WaitForPrompt();
+            await scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic).WaitAsync(TimeSpan.FromSeconds(5));
+            Check(!starting.IsCompleted && scope.Player.ActiveShuffleId == "playing" && scope.Player.ContentId == "playing-next",
+                "The outgoing shuffle did not auto-advance while solo confirmation was open.");
+            Invoke(Descendants<Button>(prompt!).Single(button => button.Name == "PrimaryButton"));
+            await starting.WaitAsync(TimeSpan.FromSeconds(5));
+            prompt = null;
+            Check(scope.Player.ActiveShuffleId == "confirmed" && scope.Player.ContentId == "confirmed" &&
+                scope.Player.ActiveLibraryId == 74 && scope.Player.Manager?.CurrentSession != null,
+                "The automatic continuation superseded the confirmed shuffle.");
         }
         finally { prompt?.Hide(); File.Delete(path); }
+    }
+
+    private static async Task VerifyShuffleGatesAsync(LifecycleScope scope)
+    {
+        scope.Wire.AcceptStart = true;
+        scope.Wire.CreateShuffle = () => CreatedShuffle("queued");
+        var gate = (SemaphoreSlim)GetField(scope.Player, "_transportRestartGate")!;
+        await gate.WaitAsync();
+        Task scoped, queued;
+        try
+        {
+            scoped = scope.Player.PlayAsync("scoped", expectedContext: scope.Client.CaptureContext());
+            await Until(() => (bool)GetField(scope.Player, "_playDrainPending")!);
+            var reservation = GetField(scope.Player, "_viewerPlayReservation");
+            queued = scope.Player.StartShuffleAsync(new("library", "73"));
+            await Until(() => GetField(scope.Player, "_viewerPlayReservation") is { } next && !ReferenceEquals(next, reservation));
+        }
+        finally { gate.Release(); }
+        await Task.WhenAll(scoped, queued).WaitAsync(TimeSpan.FromSeconds(5));
+        Check(scope.Wire.Starts.Count == 2 && scope.Player.ContentId == "queued" && scope.Player.ActiveShuffleId == "queued",
+            "The earlier scoped play retired its queued shuffle successor.");
+
+        var manager = scope.Player.Manager;
+        var coordinator = scope.Services.GetRequiredService<WatchTogetherCoordinator>();
+        using var room = new WatchTogetherRoomViewModel(scope.Playback, scope.Client)
+        {
+            RoomId = "adopted", Room = new() { RoomId = "adopted", Phase = "lobby" }
+        };
+        scope.Wire.CreateShuffle = () => CreatedShuffle("blocked");
+        await gate.WaitAsync();
+        Task blocked;
+        try
+        {
+            blocked = scope.Player.StartShuffleAsync(new("library", "73"));
+            await Until(() => (bool)GetField(scope.Player, "_playDrainPending")!);
+            coordinator.SetActiveRoom(room);
+        }
+        finally { gate.Release(); }
+        await blocked.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(ReferenceEquals(coordinator.ActiveRoom, room) && ReferenceEquals(manager, scope.Player.Manager) &&
+            scope.Player.ActiveShuffleId == "queued" && scope.Player.ContentId == "queued" && scope.Wire.Starts.Count == 2,
+            "A shuffle committed after a lobby was adopted during transport drain.");
+        coordinator.ClearActiveRoom();
     }
 
     private static async Task VerifyTransportOwnerAsync(LifecycleScope scope)

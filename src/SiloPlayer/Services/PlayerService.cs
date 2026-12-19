@@ -2830,6 +2830,15 @@ public partial class PlayerService : IDisposable
 
     private readonly record struct ViewerPlayOwner(ApiIdentityContext Identity, bool SupersedesPreparation, bool ReportAbandonment);
 
+    private sealed record ShuffleAdmission(ShufflePlaybackController.PendingStart Start, ViewModels.WatchTogetherRoomViewModel? Room);
+
+    // Confirmation may clear the room or leave a non-prompting room in place.
+    // It never grants permission to replace a subsequently adopted party.
+    private bool OwnsShuffleAdmission(ShufflePlaybackController.PendingStart start) =>
+        Volatile.Read(ref _viewerPlayReservation) is ShuffleAdmission admission && ReferenceEquals(admission.Start, start) &&
+        !IsWatchTogetherPlayback && (App.Services.GetService<WatchTogetherCoordinator>()?.ActiveRoom is not { } room ||
+            ReferenceEquals(room, admission.Room));
+
     private static void ReportAbandonedPlayback(ViewerPlayOwner? owner)
     {
         // Quick-play callers may retire silently; an explicit primary action
@@ -2862,18 +2871,18 @@ public partial class PlayerService : IDisposable
         ShufflePlaybackController.PendingStart? shuffleStart = null)
     {
         var closeGeneration = Volatile.Read(ref _closeGeneration);
-        var generationAtPrompt = Volatile.Read(ref _playRequestGeneration);
+        ViewModels.WatchTogetherRoomViewModel? roomAtPrompt = null;
         if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
             (authority == null || ReferenceEquals(authority, _localAuthority)) &&
             App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
         {
+            if (shuffleStart != null) roomAtPrompt = coordinator.ActiveRoom;
             var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
             if (!await coordinator.ConfirmSoloPlaybackAsync(cancellationToken) ||
                 closeGeneration != Volatile.Read(ref _closeGeneration) || cancellationToken.IsCancellationRequested ||
                 !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt)) return;
         }
-        if (shuffleStart != null && (generationAtPrompt != Volatile.Read(ref _playRequestGeneration) ||
-            _shuffleController?.IsCurrent(shuffleStart) != true)) return;
+        if (shuffleStart != null && _shuffleController?.IsCurrent(shuffleStart) != true) return;
         // Every start passes here: an announced automatic advance or continuation
         // keeps the still-watching count, and anything else is the viewer's choice.
         _stillWatching.ConsumeStart(contentId);
@@ -2903,7 +2912,11 @@ public partial class PlayerService : IDisposable
         // is still holding the authority gate. Queued requests never cancel
         // established playback merely by reserving their place.
         var reservedOutput = _nativeOutputOwner;
-        var reservation = shuffleStart ?? new object();
+        // Supersede a provisional start at viewer acceptance, not when this
+        // request eventually finishes draining the outgoing transport.
+        if (automaticContinuation && Volatile.Read(ref _viewerPlayReservation) is ShuffleAdmission) return;
+        if (!automaticContinuation && shuffleStart == null) _shuffleController?.CancelPendingStart();
+        var reservation = shuffleStart == null ? new object() : new ShuffleAdmission(shuffleStart, roomAtPrompt);
         Interlocked.Exchange(ref _viewerPlayReservation, reservation);
         if (scopedIntent != null)
         {
@@ -2930,7 +2943,7 @@ public partial class PlayerService : IDisposable
             await _authoritySwitchGate.WaitAsync(cancellationToken);
             try
             {
-                if (shuffleStart != null && (!ReferenceEquals(reservation, Volatile.Read(ref _viewerPlayReservation)) ||
+                if (shuffleStart != null && (!OwnsShuffleAdmission(shuffleStart) ||
                     !ReferenceEquals(nextAuthority, _activeAuthority) || _closing || closeGeneration != Volatile.Read(ref _closeGeneration) ||
                     _shuffleController?.IsCurrent(shuffleStart) != true)) return;
                 // Close retires queued still actions even after _closing resets.
@@ -3096,6 +3109,7 @@ public partial class PlayerService : IDisposable
                 sourceVersionPinned, expectedOwner, watchPartyPreparation, shuffleStart);
         }
         catch (OperationCanceledException) when (ownerCts.IsCancellationRequested ||
+            shuffleStart != null && !OwnsShuffleAdmission(shuffleStart) ||
             expectedOwner is { } owner && !IsCurrentViewerPlayOwner(_activeAuthority, owner))
         {
             LogToFile("state_trace.txt", $"Play request superseded: contentId={contentId}");
@@ -3185,7 +3199,7 @@ public partial class PlayerService : IDisposable
             EnsureCurrentOwner();
             // Admission is complete. Only the request taking over the outgoing
             // playback may publish its server pick, never a queued successor's.
-            if (shuffleStart != null && (!ReferenceEquals(shuffleStart, Volatile.Read(ref _viewerPlayReservation)) ||
+            if (shuffleStart != null && (!OwnsShuffleAdmission(shuffleStart) ||
                 requestGeneration != Volatile.Read(ref _playRequestGeneration) || _shuffleController?.TryCommit(shuffleStart) != true))
                 throw new OperationCanceledException("Shuffle start superseded.", requestToken);
             SetSwitchingContent(true);
@@ -3295,7 +3309,7 @@ public partial class PlayerService : IDisposable
         _autoSkipMarkerIdentity.Clear();
         ContentId = contentId;
         ActiveLibraryId = libraryId;
-        if (string.IsNullOrWhiteSpace(shuffleId)) _shuffleController?.Leave();
+        if (string.IsNullOrWhiteSpace(shuffleId)) _shuffleController?.Detach();
         else if (shuffleStart == null) ShuffleController.Attach(shuffleId);
         _resumePosition = 0;
         _transportStartPosition = null;

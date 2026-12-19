@@ -38,10 +38,10 @@ public partial class PlayerService
         if (HasRemoteAuthority) await CloseAsync();
         ct.ThrowIfCancellationRequested();
         var owner = _localAuthority;
-        var generation = Volatile.Read(ref _playRequestGeneration);
+        var closeGeneration = Volatile.Read(ref _closeGeneration);
         var start = ShuffleController.BeginStart(scope, ct);
-        bool Current() => ReferenceEquals(owner, _activeAuthority) && generation == Volatile.Read(ref _playRequestGeneration) &&
-            !_closing && _shuffleController?.IsCurrent(start) == true;
+        bool Current() => ReferenceEquals(owner, _activeAuthority) && closeGeneration == Volatile.Read(ref _closeGeneration) &&
+            !_closing && !IsWatchTogetherPlayback && _shuffleController?.IsCurrent(start) == true;
         try
         {
             var shuffle = await start.Creation;

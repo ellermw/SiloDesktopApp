@@ -8,6 +8,7 @@ namespace SiloPlayer.Core.Services;
 public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient client)
 {
     private long _revision;
+    private long _pendingStartRevision;
     private long _readRevision;
     private long? _pendingMutationRevision;
     private readonly object _gate = new();
@@ -47,19 +48,16 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
     {
         var context = client.CaptureContext();
         long revision;
-        lock (_gate) revision = BeginMutation();
+        // Creation is independent of reads and writes on the outgoing shuffle.
+        lock (_gate) revision = ++_pendingStartRevision;
         return new(this, revision, context, ct, CreateAsync());
 
-        async Task<Shuffle> CreateAsync()
-        {
-            try { return await api.CreateAsync(scope, context, ct); }
-            finally { EndMutation(revision); }
-        }
+        async Task<Shuffle> CreateAsync() => await api.CreateAsync(scope, context, ct);
     }
 
     public bool IsCurrent(PendingStart start)
     {
-        lock (_gate) return ReferenceEquals(start.Owner, this) && start.Revision == _revision &&
+        lock (_gate) return ReferenceEquals(start.Owner, this) && start.Revision == _pendingStartRevision &&
             !start.Token.IsCancellationRequested && client.IsCurrentContext(start.Context);
     }
 
@@ -69,7 +67,7 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
         {
             if (!IsCurrent(start) || !start.Creation.IsCompletedSuccessfully) return false;
             var result = start.Creation.Result;
-            ++_revision; // Retire reads of the old shuffle begun during admission.
+            Leave(); // Consume this start and retire outstanding work on the old shuffle.
             _context = start.Context; Id = result.Id; Snapshot = result; Exhausted = false;
             return true;
         }
@@ -80,7 +78,7 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
         lock (_gate)
         {
             if (IsActive && Id == id) return;
-            Leave(); _context = client.CaptureContext(); Id = id;
+            Detach(); _context = client.CaptureContext(); Id = id;
         }
     }
 
@@ -164,6 +162,21 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
     }
 
     public void Leave()
+    {
+        lock (_gate)
+        {
+            CancelPendingStart();
+            Detach();
+        }
+    }
+
+    public void CancelPendingStart()
+    {
+        lock (_gate) ++_pendingStartRevision;
+    }
+
+    // Completing an earlier play must not cancel a start queued behind it.
+    public void Detach()
     {
         lock (_gate)
         {

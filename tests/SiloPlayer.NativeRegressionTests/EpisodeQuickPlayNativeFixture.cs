@@ -317,6 +317,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
             lock (Requests) Requests.Add((path, request.Headers.TryGetValues("X-Profile-Id", out var profiles) ? profiles.Single() : null));
             if (path == "/api/v2/shuffles" && request.Method == HttpMethod.Post && CreateShuffle is { } create)
                 return await create().WaitAsync(ct);
+            if (path == "/api/v2/shuffles/playing/advance" && request.Method == HttpMethod.Post)
+                return Json("""{"id":"playing","scope":{"kind":"library","id":"73"},"current":{"content_id":"playing-next"},"next":{"content_id":"playing-third"}}""");
             if (path == "/still") return new(HttpStatusCode.OK) { Content = new ByteArrayContent(File.ReadAllBytes(Path.Combine(Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_READER_FIXTURES")!, "audiobook-cover.png"))) };
             if (path == "/api/v2/catalog/search/capabilities") return Json("""{"box_sets":true}""");
             if (path == "/api/v2/user/libraries") return Json("""{"items":[{"id":73,"box_sets_enabled":true}]}""");
