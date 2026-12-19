@@ -79,6 +79,19 @@ internal static class ExpiredSessionResumeNativeFixture
             await Task.Delay(120);
             var fixture = new Fixture(service, provider, auth, api, wire, origin, proxy, root);
 
+            // A stale load must not steal the viewer's pause from the next
+            // switch. A terminal failure must still receive it after release.
+            Call(service, "BeginPlaybackBusy", true, null);
+            var oldRevision = (long)Field(service, "_playbackBusyRevision")!;
+            var current = Call(service, "BeginPlaybackBusy", true, null);
+            Call(service, "RecordTransportPauseIntent", true);
+            Check(Call(service, "TakeTransportPauseIntent", oldRevision) == null,
+                "A superseded load consumed its successor's pause.");
+            var receipt = Call(service, "ReleasePlaybackBusy", current, null, false)!;
+            Check(receipt.GetType().GetProperty("PauseIntent")!.GetValue(receipt) is true && !service.IsLoading,
+                "The failed switch lost the viewer's pause before Retry.");
+            Program.Log("PASS: a failed switch preserves Retry pause across a stale load callback.");
+
             await fixture.InteractiveEndAsync();
             await fixture.ProgressFirstWhilePausedAsync();
             await fixture.CanceledPlayDuringRecoveryAsync();
