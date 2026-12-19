@@ -7,9 +7,23 @@ public sealed partial class MainWindow
 {
     private bool _shufflePickPending;
     private bool _retryShuffleRefresh;
+    private long? _heldShufflePresentation;
     private void OnShuffleChanged() => DispatcherQueue.TryEnqueue(UpdateShufflePostRoll);
     private void OnShuffleFailed(string message) => DispatcherQueue.TryEnqueue(() =>
         App.Services.GetRequiredService<Services.ToastService>().Error(message));
+
+    private void RestoreEndedShufflePostRoll(string? contentId, string? shuffleId, long presentation)
+    {
+        if (shuffleId == null || shuffleId != _playerService.ActiveShuffleId || contentId != _playerService.ContentId ||
+            presentation != _playingNextPresentationGeneration || !_playerService.IsPostRollVideoEnded ||
+            _playerService.IsSwitchingContent || PlayingNextOverlay.Visibility != Visibility.Collapsed) return;
+
+        // No new EOF will arrive for this card. Leave the next attempt to the viewer.
+        _heldShufflePresentation = presentation;
+        PlayingNextOverlay.Visibility = Visibility.Visible;
+        ShowPlayingNextFinishingArtAtEnd();
+        UpdateShufflePostRoll();
+    }
 
     private void UpdateShufflePostRoll()
     {
@@ -64,6 +78,7 @@ public sealed partial class MainWindow
             _shufflePickPending = false;
             if (owner == _playerService.ActiveShuffleId && PlayingNextOverlay.Visibility == Visibility.Visible)
             {
+                if (!_playerService.NeedsShuffleRefresh) _heldShufflePresentation = null;
                 _playingNextRemaining = PlayingNextCountdownSeconds;
                 PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
                 PlayingNextCountdownRing.Value = _playingNextRemaining;

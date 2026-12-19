@@ -941,6 +941,9 @@ public sealed partial class MainWindow : Window
                 UpdatePlayingNextAutoPlayVisuals();
                 return;
             }
+            var contentId = _playerService.ContentId;
+            var shuffleId = _playerService.ActiveShuffleId;
+            var presentation = _playingNextPresentationGeneration;
             PlayingNextOverlay.Visibility = Visibility.Collapsed;
             try
             {
@@ -951,6 +954,7 @@ public sealed partial class MainWindow : Window
                 LocalLog.AppendLine("state_trace.txt", $"PlayingNextTimer error: {ex}");
                 ShowPlaybackError($"Failed to start next episode: {ex.Message}");
             }
+            finally { RestoreEndedShufflePostRoll(contentId, shuffleId, presentation); }
             return;
         }
         PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
@@ -1019,6 +1023,7 @@ public sealed partial class MainWindow : Window
 
     private async void PlayingNextAutoplayToggle_Click(object sender, RoutedEventArgs e)
     {
+        _heldShufflePresentation = null;
         ++_playingNextAutoPlayRevision;
         _playingNextAutoPlay = !_playingNextAutoPlay;
         _playingNextAutoPlayLoaded = true;
@@ -1069,7 +1074,9 @@ public sealed partial class MainWindow : Window
 
     private async void PlayingNextPlayNow_Click(object sender, RoutedEventArgs e)
     {
-        Interlocked.Increment(ref _playingNextPresentationGeneration);
+        var presentation = Interlocked.Increment(ref _playingNextPresentationGeneration);
+        var contentId = _playerService.ContentId;
+        var shuffleId = _playerService.ActiveShuffleId;
         StopPlayingNextCountdown();
         PlayingNextOverlay.Visibility = Visibility.Collapsed;
         try
@@ -1082,6 +1089,7 @@ public sealed partial class MainWindow : Window
             LocalLog.AppendLine("state_trace.txt", $"PlayingNextPlayNow error: {ex}");
             ShowPlaybackError($"Failed to start next episode: {ex.Message}");
         }
+        finally { RestoreEndedShufflePostRoll(contentId, shuffleId, presentation); }
     }
 
     private void PlayingNextCancel_Click(object sender, RoutedEventArgs e)
