@@ -150,7 +150,7 @@ internal static class PlaybackQualityMenuNativeFixture
                     Require(service.IsLoading && (bool)Get(service, "_switchingContent")! &&
                         Call(service, "OwnsPlaybackBusy", successor) is true,
                         "A canceled replacement borrowed or cleared a successor's busy claim.");
-                    Require(Call(service, "ReleasePlaybackBusy", successor, (Action?)null) != null,
+                    Require(Call(service, "ReleasePlaybackBusy", successor, (Action?)null, false) != null,
                         "The actual successor could not release its own claim.");
                     Call(service, "SendSubtitleListToOsc");
                 }
@@ -688,8 +688,9 @@ internal static class PlaybackQualityMenuNativeFixture
                 Call(heldMenu, "Input", "activate");
                 await wire.ReplanStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 wire.HoldSuccessorReplan = true;
+                Set(service, "_seekRestartCts", cancellation);
                 var successor = (Task)Call(service, "RestartTransportForSeekAsync", 2d, false,
-                    (long)Get(service, "_seekRestartGeneration")!, cancellation)!;
+                    (long)Get(service, "_seekRestartGeneration")!, cancellation, cancellation.Token, null, false)!;
                 await Until(() => ((SemaphoreSlim)Get(service, "_transportRestartGate")!).CurrentCount == 0,
                     "The real successor seek did not enter its transport gate.");
                 wire.ReleaseReplan.TrySetResult();
@@ -710,7 +711,7 @@ internal static class PlaybackQualityMenuNativeFixture
             if (mode == "release")
             {
                 var claim = Call(service, "BeginPlaybackBusy", true, (Action?)null)!;
-                var released = Call(service, "ReleasePlaybackBusy", claim, (Action?)null)!;
+                var released = Call(service, "ReleasePlaybackBusy", claim, (Action?)null, false)!;
                 Require(released != null && !service.IsLoading, "The current busy owner did not release.");
                 var executed = 0;
                 await QueuedRelease(() => executed++);
@@ -751,7 +752,7 @@ internal static class PlaybackQualityMenuNativeFixture
                     (int)Get(service, "_pendingPlanInvalidations")! == 0 &&
                     (bool)Call(service, "OwnsPlaybackBusy", successorClaim)!,
                     "A completed plan invalidation cleared the successor busy claim or retained its pending guard.");
-                Call(service, "ReleasePlaybackBusy", successorClaim, (Action?)null);
+                Call(service, "ReleasePlaybackBusy", successorClaim, (Action?)null, false);
                 Program.Log("PASS: busy release receipts reject successor cleanup; no-op invalidation releases its pending guard without retiring claims or clearing successors.");
                 return;
 

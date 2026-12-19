@@ -389,7 +389,8 @@ public sealed class WatchPartySyncController(IWatchPartyPlayback player, Action<
 
     private long ReloadBackoff => (long)Math.Min(60_000, 10_000 * Math.Pow(2, Math.Max(0, _reloadAttempts - 1)));
 
-    private static bool Playing(WatchTogetherTransportCommand command) => command.PlaybackState == "playing";
+    private static bool Playing(WatchTogetherTransportCommand command) =>
+        command.Action != "pause" && command.PlaybackState == "playing";
 
     private double RoomPosition(long now) => Math.Max(0, _applied!.PositionSeconds +
         (Playing(_applied) ? Math.Max(0, (now - _referenceExecuteAt) / 1000d) : 0));
@@ -459,9 +460,9 @@ public sealed class WatchPartySyncController(IWatchPartyPlayback player, Action<
         if (!seek && playingCorrection && Math.Abs(delta) > .4) Nudge(delta);
         if (seek)
         {
-            var explicitSeek = command.Action == "seek";
-            var buffered = player.IsTargetBuffered(targetPosition);
-            var allowed = explicitSeek || buffered || (_reloadTarget != null
+            // A complete copy can fetch uncached segments without reloading the transport.
+            var reloadCorrection = !local && command.Action != "seek";
+            var allowed = !reloadCorrection || (_reloadTarget != null
                 ? now - _reloadStarted >= 30_000 : now >= _nextReload);
             var duplicate = _issuedSeekTarget is { } issued && now - _issuedSeekAt < 30_000 &&
                 Math.Abs(targetPosition - issued) <= 1;
@@ -469,16 +470,21 @@ public sealed class WatchPartySyncController(IWatchPartyPlayback player, Action<
             else if (allowed)
             {
                 var target = targetPosition;
-                if (!buffered && !explicitSeek)
+                if (reloadCorrection)
                 {
-                    target = Math.Min(target + _reloadLead, Math.Max(target, player.Duration));
+                    if (Playing(command) && _reloadLead > 0)
+                    {
+                        var withLead = Math.Min(target + _reloadLead, Math.Max(target, player.Duration));
+                        // A local seek would land immediately, with no reload delay to offset.
+                        if (!player.CanSeekLocally(withLead)) target = withLead;
+                    }
                     _reloadTarget = target;
                     _reloadStarted = now;
                     _reloadAttempts++;
                 }
-                else if (explicitSeek) _reloadTarget = null;
+                else _reloadTarget = null;
                 // Pause first, so asynchronous native reanchors capture the room state.
-                player.SetPaused(starting && !buffered || command.Action == "pause" ||
+                player.SetPaused(starting && !player.IsTargetBuffered(targetPosition) || command.Action == "pause" ||
                     command.PlaybackState is "waiting" or "paused");
                 IssueSeek(target, now);
                 _appliedRequiresLanding = true;

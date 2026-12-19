@@ -6,6 +6,7 @@ namespace SiloPlayer;
 public sealed partial class MainWindow
 {
     private bool _shufflePickPending;
+    private bool _retryShuffleRefresh;
     private void OnShuffleChanged() => DispatcherQueue.TryEnqueue(UpdateShufflePostRoll);
     private void OnShuffleFailed(string message) => DispatcherQueue.TryEnqueue(() =>
         App.Services.GetRequiredService<Services.ToastService>().Error(message));
@@ -32,7 +33,13 @@ public sealed partial class MainWindow
             _playerService.NextEpisodeAirDateLabel is null ? _playerService.NextEpisodeAirDate : null,
             _playerService.NextEpisodeRuntime);
         PlayingNextMetaText.Visibility = string.IsNullOrWhiteSpace(PlayingNextMetaText.Text) ? Visibility.Collapsed : Visibility.Visible;
-        PlayingNextPlayNowButton.IsEnabled = PlayingNextPickAnother.IsEnabled = hasNext && !_shufflePickPending;
+        PlayingNextPlayNowButton.IsEnabled = hasNext && !_shufflePickPending;
+        _retryShuffleRefresh = hasNext && _playerService.NeedsShuffleRefresh;
+        Services.Localized.SetContent(PlayingNextPickAnother, _retryShuffleRefresh ? "common.retry" : "upNext.pickAnother");
+        var pickUnavailable = hasNext && !_retryShuffleRefresh && !_playerService.CanPickAnotherShuffleItem;
+        PlayingNextPickAnother.IsEnabled = PlayingNextPlayNowButton.IsEnabled && !pickUnavailable;
+        Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(PlayingNextPickAnother,
+            pickUnavailable ? _playerService.ShufflePickUnavailable : null);
         PlayingNextStopShuffle.IsEnabled = !_shufflePickPending;
         // A new pick never shows under the previous pick's poster.
         DropStalePlayingNextArt();
@@ -45,8 +52,13 @@ public sealed partial class MainWindow
     {
         if (_shufflePickPending || !_playerService.IsShufflePlayback) return;
         var owner = _playerService.ActiveShuffleId;
+        var retry = _retryShuffleRefresh;
         _shufflePickPending = true; StopPlayingNextCountdown(); UpdateShufflePostRoll();
-        try { await _playerService.PickAnotherShuffleItemAsync(); }
+        try
+        {
+            if (retry) await _playerService.RefreshShuffleNextAsync();
+            else await _playerService.PickAnotherShuffleItemAsync();
+        }
         finally
         {
             _shufflePickPending = false;

@@ -13,6 +13,7 @@ public partial class PlaybackApi
     // Profiles share connection readings, but each report keeps its original session authority.
     private readonly Dictionary<Task, long> _planSummaries = new();
     internal TimeProvider PlanSummaryWaitClock { get; init; } = TimeProvider.System;
+    internal TimeProvider DependencyRetryClock { get; init; } = TimeProvider.System;
     private readonly ConcurrentQueue<string> _retiredSessions = new();
     private const int RetainedStopAttempts = 64;
 
@@ -132,7 +133,8 @@ public partial class PlaybackApi
         // A lost response is ambiguous delivery. Retry this same request and ID.
         var decision = await RetryDeliveryAsync(token => client.SendIdentityBoundRequestAsync<PlaybackDecisionResponseV3>(state.Context, HttpMethod.Post,
             $"/api/v2/playback/{Uri.EscapeDataString(sessionId)}/replan", request, token),
-            state.Context, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(20), ct, retryDependencyUnavailable: true).ConfigureAwait(false);
+            state.Context, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(20), ct, retryDependencyUnavailable: true,
+            seekReanchor: request.Operation == "seek_reanchor").ConfigureAwait(false);
         EnsureAuthority(state.Context);
         return decision;
     }
@@ -353,8 +355,10 @@ public partial class PlaybackApi
     }
 
     private async Task<T> RetryDeliveryAsync<T>(Func<CancellationToken, Task<T>> deliver, ApiIdentityContext authority,
-        TimeSpan budget, TimeSpan perRequest, CancellationToken ct, bool retryDependencyUnavailable = false)
+        TimeSpan budget, TimeSpan perRequest, CancellationToken ct, bool retryDependencyUnavailable = false,
+        bool seekReanchor = false)
     {
+        var ambiguousDelivery = false;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(budget);
         var started = Stopwatch.GetTimestamp();
@@ -365,18 +369,40 @@ public partial class PlaybackApi
             using var request = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
             request.CancelAfter(perRequest);
             try { return await deliver(request.Token).ConfigureAwait(false); }
-            catch (ApiException ex) when (retryDependencyUnavailable && attempt < 2 &&
+            catch (ApiException ex) when (seekReanchor && !ambiguousDelivery &&
+                ex is { StatusCode: 429, ErrorCode: "rate_limited" })
+            {
+                // Admission failed before the replan handler ran. Do not retry a 429.
+                EnsureAuthority(authority);
+                ex.ReplanPreservedTransport = true;
+                throw;
+            }
+            catch (ApiException ex) when (retryDependencyUnavailable &&
                 ex is { StatusCode: 503, ErrorCode: "dependency_unavailable", RetryAfterSeconds: { } waitSeconds } &&
                 !deadline.IsCancellationRequested)
             {
                 EnsureAuthority(authority);
-                if (waitSeconds >= (budget - Stopwatch.GetElapsedTime(started)).TotalSeconds) throw;
-                await Task.Delay(TimeSpan.FromSeconds(waitSeconds), deadline.Token).ConfigureAwait(false);
+                // The lease was released without a commit, but a lost earlier delivery
+                // could still hide a replacement. Only the wait is safe to cancel.
+                ex.ReplanPreservedTransport = seekReanchor && !ambiguousDelivery;
+                if (attempt >= 2 || waitSeconds >= (budget - Stopwatch.GetElapsedTime(started)).TotalSeconds)
+                    throw;
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(waitSeconds), DependencyRetryClock, deadline.Token).ConfigureAwait(false);
+                    deadline.Token.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException) when (ex.ReplanPreservedTransport && ct.IsCancellationRequested)
+                {
+                    EnsureAuthority(authority);
+                    throw new OperationCanceledException("Seek canceled before the replan retry.", ex, ct);
+                }
             }
             catch (Exception ex) when (attempt < 2 && !deadline.IsCancellationRequested &&
                 (ex is HttpRequestException or IOException or System.Text.Json.JsonException ||
                     ex is OperationCanceledException && (request.IsCancellationRequested || ex.InnerException is TimeoutException)))
             {
+                ambiguousDelivery = true;
                 EnsureAuthority(authority);
                 await Task.Delay(TimeSpan.FromMilliseconds(300 * (attempt + 1)), deadline.Token).ConfigureAwait(false);
             }

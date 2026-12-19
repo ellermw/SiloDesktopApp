@@ -108,6 +108,7 @@ public partial class PlayerService : IDisposable
     private sealed record SubtitlePreferenceOwner(PlaybackAuthorityScope Authority, ApiRequestContext Context,
         PlaybackManager? Manager, int? MediaFileId, string? Key, CancellationToken Token)
     {
+        public ApiIdentityContext Identity { get; init; }
         public SubtitleOperationOwner? OperationOwner { get; init; }
         public PlaybackManager.SubtitleSelectionIntent? PreviousIntent { get; init; }
         public PlaybackManager.SubtitleSelectionIntent? RequestedIntent { get; init; }
@@ -149,6 +150,7 @@ public partial class PlayerService : IDisposable
     private DirectStreamProxy? _directStreamProxy;
     private readonly ConcurrentQueue<DirectStreamProxy> _retiredDirectStreamProxies = new();
     private PlaybackTransportPlan? _activeTransportPlan;
+    private volatile PlaybackTransportPlan? _invalidatedCopyPlan;
     private double _timelineOffsetSeconds;
     private double? _transportDurationSeconds;
     private double _audiobookPartOffsetSeconds;
@@ -731,9 +733,13 @@ public partial class PlayerService : IDisposable
     private sealed record NativeOutputOwner(Func<bool> SessionCurrent, long FileGeneration, string Url)
     {
         internal volatile PlaybackStartResponse? Session;
+        internal PlaybackTransportPlan? Plan;
+        internal bool InitializingCopy;
+        internal (double MediaPosition, double Position, bool Fast, bool Resume)? PendingCopySeek;
         internal volatile DirectAudioSource? DirectAudio;
         internal volatile bool FileLoaded;
         internal volatile bool EpisodeEndConsumed;
+        internal volatile PartContinuation? PendingPart;
         // Protected by _playbackBusyLock; a replacement input inherits neither.
         internal int SubtitleReconciliations;
         internal EpisodeEnd? DeferredClose;
@@ -793,20 +799,42 @@ public partial class PlayerService : IDisposable
         set => _mpv?.SetProperty("speed", value.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
     }
 
+    private bool CanUseLoadedTransport(PlaybackTransportPlan? plan) =>
+        plan?.TransportKind != PlaybackTransportKind.RemuxHls ||
+        (!_switchingContent && !IsLoading && Volatile.Read(ref _seekRestartCts) == null && !ReferenceEquals(plan, _invalidatedCopyPlan));
+
     public bool CanSeekRoomTargetLocally(double target)
     {
-        var native = PlaybackTimeline.ToPlayerTime(ToSessionPosition(target), _timelineOffsetSeconds);
-        return native >= 0 && (_activeTransportPlan?.TransportKind == PlaybackTransportKind.DirectProgressive ||
-            (_activeTransportPlan?.IsHls == true && _canSeekAnywhere) ||
-            _mpv?.IsPositionCached(native) == true);
+        var source = ToSessionPosition(target);
+        var native = PlaybackTimeline.ToPlayerTime(source, _timelineOffsetSeconds);
+        var plan = _activeTransportPlan;
+        if (!double.IsFinite(native) || native < 0 || !CanUseLoadedTransport(plan)) return false;
+        if (plan?.HasPlannedCopyWindow == true) return plan.ContainsPlannedCopyPosition(source);
+        // On a growing playlist a guest can still correct a keyframe landing inside mpv's cache.
+        return plan?.TransportKind == PlaybackTransportKind.DirectProgressive ||
+            (plan?.IsHls == true && _canSeekAnywhere) || _mpv?.IsPositionCached(native) == true;
     }
 
-    public bool IsRoomTargetBuffered(double target) => _mpv?.IsPositionCached(
-        PlaybackTimeline.ToPlayerTime(ToSessionPosition(target), _timelineOffsetSeconds)) == true;
+    public bool IsRoomTargetBuffered(double target)
+    {
+        var plan = _activeTransportPlan;
+        var source = ToSessionPosition(target);
+        return CanUseLoadedTransport(plan) &&
+            (plan?.HasPlannedCopyWindow != true || plan.ContainsPlannedCopyPosition(source)) &&
+            _mpv?.IsPositionCached(PlaybackTimeline.ToPlayerTime(source, _timelineOffsetSeconds)) == true;
+    }
 
-    public bool IsRoomRangeBuffered(double from, double to) => _mpv?.IsRangeCached(
-        PlaybackTimeline.ToPlayerTime(ToSessionPosition(from), _timelineOffsetSeconds),
-        PlaybackTimeline.ToPlayerTime(ToSessionPosition(to), _timelineOffsetSeconds)) == true;
+    public bool IsRoomRangeBuffered(double from, double to)
+    {
+        var plan = _activeTransportPlan;
+        var sourceFrom = ToSessionPosition(from);
+        var sourceTo = ToSessionPosition(to);
+        return CanUseLoadedTransport(plan) &&
+            (plan?.HasPlannedCopyWindow != true ||
+                (plan.ContainsPlannedCopyPosition(sourceFrom) && plan.ContainsPlannedCopyPosition(sourceTo))) &&
+            _mpv?.IsRangeCached(PlaybackTimeline.ToPlayerTime(sourceFrom, _timelineOffsetSeconds),
+                PlaybackTimeline.ToPlayerTime(sourceTo, _timelineOffsetSeconds)) == true;
+    }
 
     public void SeekRoomTarget(double target)
     {
@@ -937,6 +965,22 @@ public partial class PlayerService : IDisposable
         // the new transport. Continue accepting seeks during that one kind of
         // switch so the cancellation generation below can make the latest
         // scrub position win. Real content/version/audio switches stay gated.
+        // A position subscriber can scrub synchronously inside FILE_LOADED,
+        // after the restart retired but before the load releases its busy claim.
+        if (!_closing && plan?.HasPlannedCopyWindow == true && mpv != null &&
+            _nativeOutputOwner is { } opening && ReferenceEquals(opening.Plan, plan) &&
+            Volatile.Read(ref _playbackBusyRevision) == Volatile.Read(ref _mpvLoadBusyRevision))
+        {
+            lock (opening)
+            {
+                var source = ToSessionPosition(positionSeconds);
+                if (opening.InitializingCopy && OwnsNativeOutput(opening) && plan.ContainsPlannedCopyPosition(source))
+                {
+                    opening.PendingCopySeek = (positionSeconds, PlaybackTimeline.ToPlayerTime(source, _timelineOffsetSeconds), fast, forceResume);
+                    return;
+                }
+            }
+        }
         var seekRestartInProgress = Volatile.Read(ref _seekRestartCts) != null;
         if (mpv == null || plan == null ||
             (_switchingContent && !seekRestartInProgress) ||
@@ -955,7 +999,7 @@ public partial class PlayerService : IDisposable
                 !string.IsNullOrWhiteSpace(ContentId))
             {
                 _ = PlayWithOwnerAsync(
-                    ContentId, automaticContinuation: true,
+                    ContentId, audiobookSeek: true,
                     fileId: targetPart.Value.Version.FileId,
                     startPositionOverride: mediaPosition,
                     libraryId: ActiveLibraryId, authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token);
@@ -966,31 +1010,45 @@ public partial class PlayerService : IDisposable
         var localMediaPosition = ToSessionPosition(mediaPosition);
         var transportPosition = PlaybackTimeline.ToPlayerTime(localMediaPosition, _timelineOffsetSeconds);
         var targetPrecedesTransportWindow = transportPosition < 0;
-        var canSeekLocally = plan.TransportKind == PlaybackTransportKind.DirectProgressive ||
-            (plan.IsHls && _canSeekAnywhere && !targetPrecedesTransportWindow);
+        var canSeekLocally = CanUseLoadedTransport(plan) &&
+            (plan.TransportKind == PlaybackTransportKind.DirectProgressive ||
+             plan.ContainsPlannedCopyPosition(localMediaPosition) ||
+             (plan.IsHls && _canSeekAnywhere && !targetPrecedesTransportWindow));
 
-        RetireEpisodeEnd(seeking: !canSeekLocally);
+        lock (_playbackBusyLock)
+        {
+            // Order the accepted seek against a part switch committing after its drain.
+            if ((_switchingContent && Volatile.Read(ref _seekRestartCts) == null) || !ReferenceEquals(plan, _activeTransportPlan)) return;
+            RetireEpisodeEnd(seeking: !canSeekLocally);
+        }
         if (canSeekLocally)
         {
-            if (fast)
-                mpv.SeekFast(transportPosition);
-            else
-                mpv.Seek(transportPosition);
-            if (forceResume)
-                mpv.Play();
-            UpdatePlaybackManagerPosition(mediaPosition, forceResume ? false : IsPaused);
-            _ = ReportSeekProgressAsync(mediaPosition, forceResume ? false : IsPaused);
+            SeekLoadedTransport(mpv, mediaPosition, transportPosition, fast, forceResume);
             return;
         }
 
-        QueueTransportRestartForSeek(mediaPosition, forceResume);
+        QueueTransportRestartForSeek(mediaPosition, forceResume, fast);
     }
 
-    private void QueueTransportRestartForSeek(double mediaPosition, bool forceResume)
+    private void SeekLoadedTransport(MpvPlayer mpv, double mediaPosition, double transportPosition, bool fast, bool forceResume)
+    {
+        if (fast)
+            mpv.SeekFast(transportPosition);
+        else
+            mpv.Seek(transportPosition);
+        if (forceResume)
+            mpv.Play();
+        UpdatePlaybackManagerPosition(mediaPosition, forceResume ? false : IsPaused);
+        _ = ReportSeekProgressAsync(mediaPosition, forceResume ? false : IsPaused);
+    }
+
+    private void QueueTransportRestartForSeek(double mediaPosition, bool forceResume, bool fast = false)
     {
         var playbackToken = _playbackCts?.Token ?? CancellationToken.None;
         var cts = CancellationTokenSource.CreateLinkedTokenSource(playbackToken);
         var ct = cts.Token;
+        // The prior owner may already have restored this copy while a successor waits for the gate.
+        var pendingCopy = _activeTransportPlan;
         CancellationTokenSource? previous;
         long generation;
         lock (_playbackBusyLock)
@@ -1004,7 +1062,7 @@ public partial class PlayerService : IDisposable
         }
         previous?.Cancel();
         previous?.Dispose();
-        _ = RestartTransportForSeekAsync(mediaPosition, forceResume, generation, cts, ct);
+        _ = RestartTransportForSeekAsync(mediaPosition, forceResume, generation, cts, ct, pendingCopy, fast);
     }
 
     private async Task RestartTransportForSeekAsync(
@@ -1012,7 +1070,9 @@ public partial class PlayerService : IDisposable
         bool forceResume,
         long generation,
         CancellationTokenSource ownerCts,
-        CancellationToken ct)
+        CancellationToken ct,
+        PlaybackTransportPlan? pendingCopy,
+        bool fast)
     {
         var loadingOwner = _playbackCts;
         var gateEntered = false;
@@ -1029,7 +1089,7 @@ public partial class PlayerService : IDisposable
             await _transportRestartGate.WaitAsync(ct).ConfigureAwait(false);
             gateEntered = true;
             ct.ThrowIfCancellationRequested();
-            if (generation != Volatile.Read(ref _seekRestartGeneration))
+            if (generation != Volatile.Read(ref _seekRestartGeneration) || !ReferenceEquals(ownerCts, Volatile.Read(ref _seekRestartCts)))
                 return;
 
             manager = _playbackManager
@@ -1039,10 +1099,43 @@ public partial class PlayerService : IDisposable
             survivingSession = session;
             var version = Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)
                 ?? throw new InvalidOperationException("The active media version is no longer available.");
-            _ = _activeTransportPlan
+            var loadedPlan = _activeTransportPlan
                 ?? throw new InvalidOperationException("The active playback transport is unknown.");
             var mpv = _mpv
                 ?? throw new InvalidOperationException("The player is no longer active.");
+            // The previous seek may have retired during a confirmed refusal's retry
+            // delay. Recheck its exact copy under the gate, before sending a new replan.
+            var source = ToSessionPosition(mediaPosition);
+            if (ReferenceEquals(pendingCopy, loadedPlan) && !ReferenceEquals(_invalidatedCopyPlan, loadedPlan) &&
+                loadedPlan.ContainsPlannedCopyPosition(source) && !manager.CurrentSessionMissing && !manager.CurrentSessionEnded &&
+                _nativeOutputOwner is { } output && ReferenceEquals(output.Plan, loadedPlan) &&
+                ReferenceEquals(output.Session, session) && OwnsNativeOutput(output))
+            {
+                var position = PlaybackTimeline.ToPlayerTime(source, _timelineOffsetSeconds);
+                // Submission publishes a plan before mpv can seek it. Hand the target
+                // to this exact load without retiring its busy claim or watchdog.
+                lock (output)
+                {
+                    if (output.InitializingCopy || (!output.FileLoaded && Volatile.Read(ref _fileLoadTimeoutCts) != null))
+                    {
+                        output.PendingCopySeek = (mediaPosition, position, fast, forceResume);
+                        _transportStartPosition = mediaPosition;
+                        if (forceResume) _restorePausedAfterLoad = false;
+                        return;
+                    }
+                }
+                if (output.FileLoaded && mpv.IsCurrentInput(output.Url))
+                {
+                    if (ReleaseRefusedSeekBusy(generation) && loadingOwner != null)
+                        App.MainWindowInstance?.HideLoadingOverlay(loadingOwner);
+                    // A refused reanchor carried the old EOF forward. This local
+                    // successor commits the seek without a new FILE_LOADED.
+                    RetireEpisodeEnd();
+                    SeekLoadedTransport(mpv, mediaPosition, position, fast, forceResume);
+                    reconcileSubtitles = true;
+                    goto ReconcileAfterSeek;
+                }
+            }
             var wasPaused = CaptureUserPausedState();
 
             lock (_playbackBusyLock)
@@ -1062,7 +1155,7 @@ public partial class PlayerService : IDisposable
             else if (loadingOwner != null)
                 App.MainWindowInstance?.ShowLoadingOverlay(loadingOwner);
             var seekPaused = forceResume ? false : wasPaused;
-            manager.UpdatePosition(ToSessionPosition(mediaPosition), seekPaused);
+            manager.UpdatePosition(source, seekPaused);
             // Progress persistence is not part of the transport dependency
             // chain. Waiting on this request before restarting a remux/HLS
             // stream adds network latency (and up to the full timeout) to
@@ -1070,7 +1163,33 @@ public partial class PlayerService : IDisposable
             // background while preparing the replacement transport now.
             _ = ReportSeekProgressAsync(mediaPosition, seekPaused);
 
-            session = await manager.ReplanSeekAsync(mediaPosition, ct).ConfigureAwait(false);
+            // A superseded request can still replace the server's unmarked HLS transport.
+            // While holding the restart gate, only undo this request's own invalidation.
+            var invalidatingCopy = loadedPlan.TransportKind == PlaybackTransportKind.RemuxHls &&
+                !ReferenceEquals(_invalidatedCopyPlan, loadedPlan);
+            if (invalidatingCopy) _invalidatedCopyPlan = loadedPlan;
+            try
+            {
+                session = await manager.ReplanSeekAsync(source, ct).ConfigureAwait(false);
+            }
+            catch (Exception refusal) when (invalidatingCopy && refusal is
+                PlaybackPlanTerminalException { ReplanPreservedTransport: true } or ApiException { ReplanPreservedTransport: true } or
+                OperationCanceledException { InnerException: ApiException { ReplanPreservedTransport: true } })
+            {
+                // A queued successor owns the same playback but cannot deliver until
+                // this gate is released. Teardown or a different session cannot inherit it.
+                var currentGeneration = !ct.IsCancellationRequested && generation == Volatile.Read(ref _seekRestartGeneration);
+                var owner = Volatile.Read(ref _seekRestartCts);
+                var canRestore = ReferenceEquals(owner, ownerCts)
+                    ? currentGeneration
+                    : owner is { IsCancellationRequested: false };
+                if (canRestore && ReferenceEquals(loadingOwner, _playbackCts) &&
+                    ReferenceEquals(manager, _playbackManager) && ReferenceEquals(session, manager.CurrentSession) &&
+                    !manager.CurrentSessionMissing && !manager.CurrentSessionEnded &&
+                    ReferenceEquals(loadedPlan, _activeTransportPlan))
+                    _invalidatedCopyPlan = null;
+                throw;
+            }
             version = Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)
                 ?? version;
             var streamUrl = manager.StreamUrl
@@ -1079,7 +1198,7 @@ public partial class PlayerService : IDisposable
                 session,
                 version,
                 streamUrl,
-                mediaPosition,
+                source,
                 ct).ConfigureAwait(false);
             PlayMethod = session.PlayMethod;
 
@@ -1093,7 +1212,7 @@ public partial class PlayerService : IDisposable
             loadStarted = true;
             LogToFile("state_trace.txt", $"Seek restart: mediaPos={mediaPosition:F3} transport={prepared.Plan.TransportKind}");
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || generation != Volatile.Read(ref _seekRestartGeneration))
         {
             // Superseded by a newer seek or playback teardown.
         }
@@ -1168,6 +1287,7 @@ public partial class PlayerService : IDisposable
         }
         // Burn-in reconciliation can re-enter the restart gate and drain the
         // seek owner. Release both before consuming a choice with no load.
+    ReconcileAfterSeek:
         if (reconcileSubtitles && !ct.IsCancellationRequested &&
             generation == Volatile.Read(ref _seekRestartGeneration) && manager != null)
             await ReconcileDeferredSubtitleSelectionAsync(manager, survivingSession);
@@ -1439,8 +1559,9 @@ public partial class PlayerService : IDisposable
         // Retire the temporary helper pause before taking the selection locks.
         if (claimActivation) RetireLiveSubtitleBufferForManualSelection();
         var authority = _activeAuthority;
+        var preferenceIdentity = authority.ApiClient.CaptureIdentityContext();
         var preference = new SubtitlePreferenceOwner(authority, authority.ApiClient.CaptureContext(), manager,
-            manager?.CurrentSession?.MediaFileId, GetPrefsKey(), ownerToken) { OperationOwner = currentOwner };
+            manager?.CurrentSession?.MediaFileId, GetPrefsKey(), ownerToken) { OperationOwner = currentOwner, Identity = preferenceIdentity };
         var choice = BeginSubtitleSelection();
         choice.Context = preference.Context;
         choice.PreferenceOwner = preference;
@@ -1943,12 +2064,13 @@ public partial class PlayerService : IDisposable
                 if (Math.Abs(current - position) > 2.5)
                 {
                     var plan = _activeTransportPlan;
-                    var canCorrectLocally =
-                        plan?.TransportKind == PlaybackTransportKind.DirectProgressive ||
-                        (plan?.IsHls == true && _canSeekAnywhere);
+                    var sessionPosition = ToSessionPosition(position);
+                    var inCopyWindow = plan?.ContainsPlannedCopyPosition(sessionPosition) == true;
+                    var canCorrectLocally = CanUseLoadedTransport(plan) &&
+                        (plan?.TransportKind == PlaybackTransportKind.DirectProgressive ||
+                         (plan?.IsHls == true && _canSeekAnywhere) || inCopyWindow);
                     if (canCorrectLocally)
                     {
-                        var sessionPosition = ToSessionPosition(position);
                         var playerPosition = PlaybackTimeline.ToPlayerTime(
                             sessionPosition,
                             _timelineOffsetSeconds);
@@ -1957,7 +2079,9 @@ public partial class PlayerService : IDisposable
                             QueueTransportRestartForSeek(position, forceResume: !wasPaused);
                             return;
                         }
-                        _mpv.SeekFast(playerPosition);
+                        // Restore the captured frame, not the preceding copy keyframe.
+                        if (inCopyWindow) _mpv.Seek(playerPosition);
+                        else _mpv.SeekFast(playerPosition);
                     }
                     else
                     {
@@ -2712,6 +2836,24 @@ public partial class PlayerService : IDisposable
 
     private readonly record struct ViewerPlayOwner(ApiIdentityContext Identity, bool SupersedesPreparation, bool ReportAbandonment);
 
+    private sealed record PlayAdmission(ShufflePlaybackController.PendingStart? Start, ViewModels.WatchTogetherRoomViewModel? Room,
+        PartContinuation? Part, long? AudiobookSeek)
+    {
+        public bool IsPartRequest => Part != null || AudiobookSeek.HasValue;
+    }
+
+    private bool OwnsContinuation(PlayAdmission admission) =>
+        ReferenceEquals(admission, Volatile.Read(ref _viewerPlayReservation)) &&
+        (!admission.AudiobookSeek.HasValue || admission.AudiobookSeek == Volatile.Read(ref _episodeSeek)) &&
+        (admission.Part == null || OwnsPartContinuation(admission.Part));
+
+    // Confirmation may clear the room or leave a non-prompting room in place.
+    // It never grants permission to replace a subsequently adopted party.
+    private bool OwnsShuffleAdmission(ShufflePlaybackController.PendingStart start) =>
+        Volatile.Read(ref _viewerPlayReservation) is PlayAdmission admission && ReferenceEquals(admission.Start, start) &&
+        !IsWatchTogetherPlayback && (App.Services.GetService<WatchTogetherCoordinator>()?.ActiveRoom is not { } room ||
+            ReferenceEquals(room, admission.Room));
+
     private static void ReportAbandonedPlayback(ViewerPlayOwner? owner)
     {
         // Quick-play callers may retire silently; an explicit primary action
@@ -2740,18 +2882,26 @@ public partial class PlayerService : IDisposable
         bool reportAbandonment = false,
         WatchPartyPreparation? watchPartyPreparation = null,
         bool roomPlayback = false,
-        bool automaticContinuation = false)
+        bool automaticContinuation = false,
+        ShufflePlaybackController.PendingStart? shuffleStart = null,
+        long? viewerShuffleRevision = null,
+        PartContinuation? part = null,
+        bool audiobookSeek = false)
     {
         var closeGeneration = Volatile.Read(ref _closeGeneration);
-        if (!roomPlayback && !automaticContinuation && App.MainWindowInstance != null &&
+        var continuing = automaticContinuation || audiobookSeek;
+        ViewModels.WatchTogetherRoomViewModel? roomAtPrompt = null;
+        if (!roomPlayback && !continuing && App.MainWindowInstance != null &&
             (authority == null || ReferenceEquals(authority, _localAuthority)) &&
             App.Services.GetService<WatchTogetherCoordinator>() is { } coordinator)
         {
+            if (shuffleStart != null) roomAtPrompt = coordinator.ActiveRoom;
             var identityAtPrompt = _localAuthority.ApiClient.CaptureIdentityContext();
             if (!await coordinator.ConfirmSoloPlaybackAsync(cancellationToken) ||
                 closeGeneration != Volatile.Read(ref _closeGeneration) || cancellationToken.IsCancellationRequested ||
                 !_localAuthority.ApiClient.IsCurrentIdentityContext(identityAtPrompt)) return;
         }
+        if (shuffleStart != null && _shuffleController?.IsCurrent(shuffleStart) != true) return;
         // Every start passes here: an announced automatic advance or continuation
         // keeps the still-watching count, and anything else is the viewer's choice.
         _stillWatching.ConsumeStart(contentId);
@@ -2781,8 +2931,33 @@ public partial class PlayerService : IDisposable
         // is still holding the authority gate. Queued requests never cancel
         // established playback merely by reserving their place.
         var reservedOutput = _nativeOutputOwner;
-        var reservation = new object();
-        Interlocked.Exchange(ref _viewerPlayReservation, reservation);
+        // Supersede a provisional start at viewer acceptance, not when this
+        // request eventually finishes draining the outgoing transport.
+        // A newer Start Shuffle may have arrived during Next's server pick or solo prompt.
+        if (!continuing && shuffleStart == null &&
+            _shuffleController?.CancelPendingStart(viewerShuffleRevision) == false) return;
+        var reservation = new PlayAdmission(shuffleStart, roomAtPrompt, part, audiobookSeek ? Volatile.Read(ref _episodeSeek) : null);
+        if (audiobookSeek)
+        {
+            // A chapter click can replace another part target, but never a viewer's
+            // unrelated start. Serialize with the end of the outgoing file's drain.
+            lock (_playbackBusyLock)
+            {
+                if (_switchingContent && Volatile.Read(ref _seekRestartCts) == null) return;
+                object? prior;
+                do
+                {
+                    prior = Volatile.Read(ref _viewerPlayReservation);
+                    if (prior != null && prior is not PlayAdmission { IsPartRequest: true }) return;
+                } while (!ReferenceEquals(prior, Interlocked.CompareExchange(ref _viewerPlayReservation, reservation, prior)));
+            }
+        }
+        else if (automaticContinuation)
+        {
+            // Native EOF may only take an empty slot.
+            if (Interlocked.CompareExchange(ref _viewerPlayReservation, reservation, null) != null) return;
+        }
+        else Interlocked.Exchange(ref _viewerPlayReservation, reservation);
         if (scopedIntent != null)
         {
             var previousIntent = Interlocked.Exchange(ref _scopedViewerPlayCts, scopedIntent);
@@ -2795,7 +2970,7 @@ public partial class PlayerService : IDisposable
                 _ = FlushSubtitleOffsetAsync();
                 // Ordinary starts queue behind accepted still actions; only a
                 // newer scoped viewer intent may supersede their preparation.
-                if (Volatile.Read(ref _scopedViewerPlayCts) == null)
+                if (!continuing && Volatile.Read(ref _scopedViewerPlayCts) == null)
                     CancelPendingPlayRequest();
             }
             else if (IsCurrentOwner() && Volatile.Read(ref _playRequestCts) != null)
@@ -2808,6 +2983,10 @@ public partial class PlayerService : IDisposable
             await _authoritySwitchGate.WaitAsync(cancellationToken);
             try
             {
+                if (continuing && !OwnsContinuation(reservation)) return;
+                if (shuffleStart != null && (!OwnsShuffleAdmission(shuffleStart) ||
+                    !ReferenceEquals(nextAuthority, _activeAuthority) || _closing || closeGeneration != Volatile.Read(ref _closeGeneration) ||
+                    _shuffleController?.IsCurrent(shuffleStart) != true)) return;
                 // Close retires queued still actions even after _closing resets.
                 // Check before canceling playback or preparing the replacement;
                 // an intentional authority-switch close below is not a queued wait.
@@ -2845,7 +3024,7 @@ public partial class PlayerService : IDisposable
                 }
                 await PlayRequestAsync(contentId, fromStart, fileId, audioTrackIndex,
                     subtitleSelection, startPositionOverride, HasRemoteAuthority ? null : prefetchedWatchDetail,
-                    subtitleTrackSignature, libraryId, shuffleId, cancellationToken, sourceVersionPinned, expectedOwner, watchPartyPreparation);
+                    subtitleTrackSignature, libraryId, shuffleId, cancellationToken, sourceVersionPinned, expectedOwner, watchPartyPreparation, reservation);
             }
             finally { _authoritySwitchGate.Release(); }
         }
@@ -2870,6 +3049,10 @@ public partial class PlayerService : IDisposable
                         if (ReferenceEquals(reservation, Interlocked.CompareExchange(ref _viewerPlayReservation, null, reservation)))
                         {
                             CompleteRetiredPlayHandoff();
+                            // A rejected viewer hand-off can leave the same file at EOF.
+                            // Queue its part behind this gate, never on a new input.
+                            if (_nativeOutputOwner?.PendingPart is { } pending && !ReferenceEquals(pending, part))
+                                _ = ContinuePartAsync(pending);
                             if (reservedOutput is { FileLoaded: true } && OwnsNativeOutput(reservedOutput))
                             {
                                 RestoreOscAfterAbandonedPlay();
@@ -2925,7 +3108,7 @@ public partial class PlayerService : IDisposable
         int? audioTrackIndex, int? subtitleSelection, double? startPositionOverride,
         WatchDetailResponse? prefetchedWatchDetail, SubtitleTrackSignature? subtitleTrackSignature,
         int? libraryId, string? shuffleId, CancellationToken cancellationToken, bool? sourceVersionPinned,
-        ViewerPlayOwner? expectedOwner, WatchPartyPreparation? watchPartyPreparation)
+        ViewerPlayOwner? expectedOwner, WatchPartyPreparation? watchPartyPreparation, PlayAdmission admission)
     {
         if (_closing)
         { ReportAbandonedPlayback(expectedOwner); return; }
@@ -2968,9 +3151,11 @@ public partial class PlayerService : IDisposable
                 libraryId,
                 shuffleId,
                 ownerToken,
-                sourceVersionPinned, expectedOwner, watchPartyPreparation);
+                sourceVersionPinned, expectedOwner, watchPartyPreparation, admission);
         }
         catch (OperationCanceledException) when (ownerCts.IsCancellationRequested ||
+            admission.Start is { } shuffleStart && !OwnsShuffleAdmission(shuffleStart) ||
+            admission.IsPartRequest && !OwnsContinuation(admission) ||
             expectedOwner is { } owner && !IsCurrentViewerPlayOwner(_activeAuthority, owner))
         {
             LogToFile("state_trace.txt", $"Play request superseded: contentId={contentId}");
@@ -3011,8 +3196,10 @@ public partial class PlayerService : IDisposable
         CancellationToken requestToken,
         bool? sourceVersionPinned,
         ViewerPlayOwner? expectedOwner = null,
-        WatchPartyPreparation? watchPartyPreparation = null)
+        WatchPartyPreparation? watchPartyPreparation = null,
+        PlayAdmission? admission = null)
     {
+        var shuffleStart = admission?.Start;
         var authority = _activeAuthority;
         var requestGeneration = Volatile.Read(ref _playRequestGeneration);
         var scopedIntent = Volatile.Read(ref _scopedViewerPlayCts);
@@ -3057,7 +3244,17 @@ public partial class PlayerService : IDisposable
         {
             await CancelAndDrainTransportRestartsAsync(requestToken);
             EnsureCurrentOwner();
-            SetSwitchingContent(true);
+            // Admission is complete. Only the request taking over the outgoing
+            // playback may publish its server pick, never a queued successor's.
+            if (shuffleStart != null && (!OwnsShuffleAdmission(shuffleStart) ||
+                requestGeneration != Volatile.Read(ref _playRequestGeneration) || _shuffleController?.TryCommit(shuffleStart) != true))
+                throw new OperationCanceledException("Shuffle start superseded.", requestToken);
+            lock (_playbackBusyLock)
+            {
+                if (admission is { IsPartRequest: true } && !OwnsContinuation(admission))
+                    throw new OperationCanceledException("Part request superseded.", requestToken);
+                SetSwitchingContent(true);
+            }
         }
         catch
         {
@@ -3164,8 +3361,8 @@ public partial class PlayerService : IDisposable
         _autoSkipMarkerIdentity.Clear();
         ContentId = contentId;
         ActiveLibraryId = libraryId;
-        if (string.IsNullOrWhiteSpace(shuffleId)) _shuffleController?.Leave();
-        else ShuffleController.Attach(shuffleId);
+        if (string.IsNullOrWhiteSpace(shuffleId)) _shuffleController?.Detach();
+        else if (shuffleStart == null) ShuffleController.Attach(shuffleId, contentId);
         _resumePosition = 0;
         _transportStartPosition = null;
         _activeTransportPlan = null;
@@ -3744,6 +3941,7 @@ public partial class PlayerService : IDisposable
                 ReferenceEquals(loadingOwner, _playbackCts) && loadingOwner?.IsCancellationRequested != true &&
                 ReferenceEquals(authority, _activeAuthority) && authority.ApiClient.IsCurrentIdentityContext(identity);
             var output = new NativeOutputOwner(SessionCurrent, fileOwner, prepared.LocalUrl) { Session = manager.CurrentSession };
+            output.Plan = prepared.Plan;
             _nativeOutputOwner = output;
             try { mpv.LoadFile(prepared.LocalUrl, null, prepared.MpvLoadStartSeconds, fileGeneration: fileOwner); }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -4324,6 +4522,8 @@ public partial class PlayerService : IDisposable
         var roomStartupPosition = IsWatchTogetherPlayback && !_transportHasFirstOutput
             ? RoomPlaybackStartPosition?.Invoke() : null;
         var resumePosition = roomStartupPosition ?? Math.Max(0, currentPosition - (_transportHasFirstOutput ? 2 : 0));
+        // Player state uses whole-book time; session requests and native loads use the current part's clock.
+        var sessionPosition = ToSessionPosition(resumePosition);
         var loadingOwner = _playbackCts;
         var ct = loadingOwner?.Token ?? CancellationToken.None;
 
@@ -4375,7 +4575,7 @@ public partial class PlayerService : IDisposable
                 try
                 {
                     replannedSession = await manager.RecoverPlaybackFailureAsync(
-                        resumePosition,
+                        sessionPosition,
                         classification,
                         reason,
                         ct).ConfigureAwait(false);
@@ -4403,7 +4603,7 @@ public partial class PlayerService : IDisposable
                     replannedSession,
                     replannedVersion,
                     replannedStreamUrl,
-                    resumePosition,
+                    sessionPosition,
                     ct).ConfigureAwait(false);
                 if (_closing || State == PlayerState.Idle ||
                     !ReferenceEquals(_playbackManager, manager) ||
@@ -4450,7 +4650,7 @@ public partial class PlayerService : IDisposable
                         session,
                         currentVersion,
                         currentStreamUrl,
-                        resumePosition,
+                        sessionPosition,
                         ct).ConfigureAwait(false);
 
                     if (_closing ||
@@ -4478,12 +4678,12 @@ public partial class PlayerService : IDisposable
 
             var newSession = await manager.StartReplacementSessionAsync(
                 fileId,
-                resumePosition,
+                sessionPosition,
                 forceStartPosition: true,
                 audioTrackIndex: audioTrackIndex,
                 forceDirectAudioSelection:
                     previousPlan?.TransportKind == PlaybackTransportKind.DirectProgressive,
-                previousFinalPosition: resumePosition,
+                previousFinalPosition: sessionPosition,
                 qualityPreference: manager.QualityPreference,
                 ct: ct);
             AnnouncePlaybackSession(newSession.SessionId);
@@ -4499,7 +4699,7 @@ public partial class PlayerService : IDisposable
                 newSession,
                 version,
                 streamUrl,
-                resumePosition,
+                sessionPosition,
                 ct);
 
             if (_closing || State == PlayerState.Idle || !ReferenceEquals(_playbackManager, manager) || ct.IsCancellationRequested)
@@ -5771,12 +5971,33 @@ public partial class PlayerService : IDisposable
     private void HandleMpvEndSignal(string trigger)
         => ProcessMpvEndSignal(trigger, null);
 
+    private (int FileId, double Start, double PreviousDuration)? NextAudiobookPart()
+    {
+        var activeFileId = ActiveMediaFileId;
+        var parts = BuildAudiobookParts();
+        for (var index = 0; index + 1 < parts.Count; index++)
+        {
+            if (parts[index].Version.FileId != activeFileId) continue;
+            var next = parts[index + 1];
+            return (next.Version.FileId, next.Start, parts[index].Version.Duration);
+        }
+        return null;
+    }
+
+    // A canceled drain can leave an intermediate file at EOF, well before
+    // the end of the whole book or title.
+    private bool CurrentMultipartEnd(EpisodeEnd end) => !_closing && State != PlayerState.Idle &&
+        !IsWatchTogetherPlayback && end.Play == Volatile.Read(ref _playRequestGeneration) &&
+        end.Load == Volatile.Read(ref _fileLoadGeneration) && end.Seek == Volatile.Read(ref _episodeSeek) &&
+        (IsAudiobook ? NextAudiobookPart() != null : PlaybackPartSequence.NextFileId(WatchDetail, ActiveMediaFileId) != null);
+
     private EpisodeEnd? TryClaimMpvEndSignal(string trigger, EpisodeEnd? suppressed)
     {
         LogToFile("state_trace.txt", $"{trigger} fired: _switchingContent={_switchingContent} _qualitySwitchActive={_qualitySwitchActive} _prematureEofRecoveryActive={_prematureEofRecoveryActive} _closing={_closing} nextEpisode={NextEpisodeContentId ?? "none"} State={State} thread={Environment.CurrentManagedThreadId}");
         lock (_playbackBusyLock)
         {
-            if (suppressed != null && (!ReferenceEquals(suppressed, _suppressedEpisodeEnd) || !Current(suppressed))) return null;
+            if (suppressed != null && (!ReferenceEquals(suppressed, _suppressedEpisodeEnd) ||
+                !Current(suppressed) && !CurrentMultipartEnd(suppressed))) return null;
             if (_nativeOutputOwner?.EpisodeEndConsumed == true) return null;
             var invalidating = Volatile.Read(ref _pendingPlanInvalidations) != 0;
             if (IsSwitchingContent || _qualitySwitchActive || invalidating ||
@@ -5836,24 +6057,10 @@ public partial class PlayerService : IDisposable
         if (IsAudiobook)
         {
             FlushEndedBufferingSummary();
-            var activeFileId = _playbackManager?.CurrentSession?.MediaFileId;
-            var parts = BuildAudiobookParts();
-            var activeIndex = -1;
-            for (var index = 0; index < parts.Count; index++)
+            if (NextAudiobookPart() is { } next && !string.IsNullOrWhiteSpace(ContentId))
             {
-                if (parts[index].Version.FileId == activeFileId)
-                {
-                    activeIndex = index;
-                    break;
-                }
-            }
-
-            if (activeIndex >= 0 && activeIndex + 1 < parts.Count && !string.IsNullOrWhiteSpace(ContentId))
-            {
-                var next = parts[activeIndex + 1];
-                SetSwitchingContent(true);
-                LogToFile("state_trace.txt", $"  -> Audiobook part {activeIndex + 1} complete; continuing file {next.Version.FileId}");
-                _ = ContinueAudiobookPartAsync(ContentId, next.Version.FileId, next.Start);
+                LogToFile("state_trace.txt", $"  -> Audiobook part complete; continuing file {next.FileId}");
+                QueuePartContinuation(end, next.FileId, next.Start);
                 return;
             }
 
@@ -5929,8 +6136,7 @@ public partial class PlayerService : IDisposable
         }
         if (ContentId != null && PlaybackPartSequence.NextFileId(WatchDetail, ActiveMediaFileId) is int nextPartFileId)
         {
-            SetSwitchingContent(true);
-            _ = ContinueVideoPartAsync(ContentId, nextPartFileId);
+            QueuePartContinuation(end, nextPartFileId);
             return;
         }
         if (IsShufflePlayback)
@@ -5980,15 +6186,40 @@ public partial class PlayerService : IDisposable
         InvokeSubscribersSafely(ShowPlayingNextRequested, true, nameof(ShowPlayingNextRequested));
     }
 
-    private async Task ContinueAudiobookPartAsync(string contentId, int fileId, double absoluteStart)
+    private sealed record PartContinuation(NativeOutputOwner Output, EpisodeEnd End, int FileId, double? BookStart);
+
+    private bool OwnsPartContinuation(PartContinuation part) => OwnsNativeOutput(part.Output) &&
+        !IsWatchTogetherPlayback && _playbackTerminalState == null &&
+        part.End.Load == Volatile.Read(ref _fileLoadGeneration) && part.End.Seek == Volatile.Read(ref _episodeSeek) &&
+        ReferenceEquals(part.Output.PendingPart, part);
+
+    private void QueuePartContinuation(EpisodeEnd end, int fileId, double? bookStart = null)
     {
-        var authority = _activeAuthority;
-        var libraryId = ActiveLibraryId;
-        var ownerToken = _authorityLifetimeCts.Token;
-        await ReportAudiobookProgressAsync(absoluteStart, force: true).ConfigureAwait(false);
-        if (_closing || ownerToken.IsCancellationRequested || !ReferenceEquals(_activeAuthority, authority)) return;
+        // Keep the claim on the file, not on the global switching flag. Only
+        // PlayCore takes transport busy once the continuation wins admission.
+        PartContinuation part;
+        lock (_playbackBusyLock)
+        {
+            if (_nativeOutputOwner is not { } output || !OwnsNativeOutput(output) ||
+                end.Load != Volatile.Read(ref _fileLoadGeneration) || end.Seek != _episodeSeek ||
+                output.PendingPart is { } prior && OwnsPartContinuation(prior)) return;
+            output.PendingPart = part = new(output, end, fileId, bookStart);
+        }
+        _ = ContinuePartAsync(part);
+    }
+
+    private async Task ContinuePartAsync(PartContinuation part)
+    {
+        if (Volatile.Read(ref _viewerPlayReservation) != null || !OwnsPartContinuation(part) || ContentId is not { } contentId) return;
+        if (part.BookStart is double start)
+        {
+            await ReportAudiobookProgressAsync(start, force: true).ConfigureAwait(false);
+            if (!OwnsPartContinuation(part)) return;
+        }
         _stillWatching.ExpectAutomaticStart(contentId);
-        await PlayWithOwnerAsync(contentId, automaticContinuation: true, fileId: fileId, startPositionOverride: absoluteStart, libraryId: libraryId, authority: authority, cancellationToken: ownerToken).ConfigureAwait(false);
+        await PlayWithOwnerAsync(contentId, fromStart: !part.BookStart.HasValue, fileId: part.FileId,
+            startPositionOverride: part.BookStart, libraryId: ActiveLibraryId, shuffleId: ActiveShuffleId,
+            authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token, automaticContinuation: true, part: part);
     }
 
     private static bool IsAtMediaEnd(double position, double duration)
@@ -6121,10 +6352,17 @@ public partial class PlayerService : IDisposable
         _mpvFileLoadedHandler = () =>
         {
             var output = _nativeOutputOwner;
+            (double MediaPosition, double Position, bool Fast, bool Resume)? copySeek = null;
             if (output != null)
             {
                 if (!OwnsNativeOutput(output) || _mpv?.IsCurrentInput(output.Url) != true) return;
-                output.FileLoaded = true;
+                lock (output)
+                {
+                    output.InitializingCopy = output.Plan?.HasPlannedCopyWindow == true;
+                    output.FileLoaded = true;
+                    copySeek = output.PendingCopySeek;
+                    output.PendingCopySeek = null;
+                }
             }
             StopRetiredDirectStreamProxies();
             var loadBusyRevision = Volatile.Read(ref _mpvLoadBusyRevision);
@@ -6149,6 +6387,7 @@ public partial class PlayerService : IDisposable
             }
             catch (Exception ex)
             {
+                if (output != null) lock (output) output.InitializingCopy = false;
                 ReportNativePlanFailure(PlaybackRouteFailure.MediaLoad, output);
                 EnterPlaybackTerminalState(ex, CurrentMediaPosition, "audio-selection-failed", restorePaused);
                 return;
@@ -6173,7 +6412,14 @@ public partial class PlayerService : IDisposable
                 : "FileLoaded fired");
 
             // Seek to resume position FIRST — before subtitles block the thread
-            if (_resumePosition > 0)
+            if (copySeek is { } target)
+            {
+                RetireEpisodeEnd();
+                if (target.Fast) _mpv?.SeekFast(target.Position);
+                else _mpv?.Seek(target.Position);
+                _resumePosition = 0;
+            }
+            else if (_resumePosition > 0)
             {
                 LogToFile("state_trace.txt", $"Seeking to resume position: {_resumePosition:F1}");
                 _mpv?.Seek(_resumePosition);
@@ -6196,13 +6442,32 @@ public partial class PlayerService : IDisposable
 
             IsPaused = restorePaused;
             UpdateDisplayWakeLock(!restorePaused && !_closing && State != PlayerState.Idle);
-            var mediaPosition = CurrentMediaPosition;
+            var mediaPosition = copySeek?.MediaPosition ?? CurrentMediaPosition;
             var mediaDuration = CurrentMediaDuration;
             Position = mediaPosition;
             Duration = mediaDuration;
             UpdatePlaybackManagerPosition(mediaPosition, restorePaused);
+            if (copySeek.HasValue) _ = ReportSeekProgressAsync(mediaPosition, restorePaused);
             InvokeSubscribersSafely(PositionChanged, mediaPosition, nameof(PositionChanged));
             InvokeSubscribersSafely(DurationChanged, mediaDuration, nameof(DurationChanged));
+
+            // A seek queued while this callback was restoring the old position wins.
+            // Keep the handoff open through position callbacks, even after the watchdog retires.
+            if (output?.InitializingCopy == true)
+            {
+                lock (_playbackBusyLock)
+                lock (output)
+                {
+                    if (!OwnsNativeOutput(output) || !player.IsCurrentInput(output.Url)) return;
+                    if (output.PendingCopySeek is { } latest)
+                    {
+                        output.PendingCopySeek = null;
+                        RetireEpisodeEnd();
+                        SeekLoadedTransport(player, latest.MediaPosition, latest.Position, latest.Fast, latest.Resume);
+                    }
+                    output.InitializingCopy = false;
+                }
+            }
 
             // Publish readiness only after pause and position settle: the UI
             // room timer must not release play ahead of this load callback.
@@ -7295,6 +7560,7 @@ public partial class PlayerService : IDisposable
     private async Task ReconcileDeferredSubtitleSelectionAsync(PlaybackManager manager, PlaybackStartResponse? survivingSession)
     {
         SubtitlePreferenceOwner? owner;
+        long busyRevision;
         SubtitleSelectionOperation? choice;
         SubtitleTrackInfo? requestedTrack;
         int requested;
@@ -7303,15 +7569,30 @@ public partial class PlayerService : IDisposable
         using var hold = HoldEpisodeClose();
         lock (_subtitleTrackStateLock)
         {
+            busyRevision = Volatile.Read(ref _playbackBusyRevision);
             owner = _pendingSubtitlePreferenceOwner;
             if (_closing || _switchingContent || IsLoading || !ReferenceEquals(manager, _playbackManager) ||
                 survivingSession == null ||
                 owner == null || !owner.NeedsDeferredExecution || owner.DeferredExecutionStarted ||
                 owner.Token.IsCancellationRequested || !ReferenceEquals(owner.Authority, _activeAuthority) ||
-                !owner.Authority.ApiClient.IsCurrentContext(owner.Context) ||
                 !ReferenceEquals(owner.Manager, manager) || owner.MediaFileId != survivingSession.MediaFileId ||
                 _pendingSubtitlePreferenceIndex is not int pending) return;
             requested = pending;
+            choice = _subtitleSelectionOperation;
+            var client = owner.Authority.ApiClient;
+            if (!client.IsCurrentContext(owner.Context))
+            {
+                // An access refresh can retire a read while a refused seek owns
+                // the transport. Rebind only the accepted pick on the same profile.
+                var renewed = client.CaptureContext();
+                if (!client.IsCurrentIdentityContext(owner.Identity) || !client.IsCurrentContext(renewed) ||
+                    choice is not { Accepted: true } || choice.Token.IsCancellationRequested ||
+                    !ReferenceEquals(choice.PreferenceOwner, owner) || choice.Content != ContentId) return;
+                owner = owner with { Context = renewed };
+                _pendingSubtitlePreferenceOwner = owner;
+                choice.Context = renewed;
+                choice.PreferenceOwner = owner;
+            }
 
             if (!ReferenceEquals(manager.CurrentSession, survivingSession))
             {
@@ -7324,7 +7605,6 @@ public partial class PlayerService : IDisposable
                 return;
             }
             // No FILE_LOADED will consume this slot after a rejected/no-op replan.
-            choice = _subtitleSelectionOperation;
             requestedTrack = survivingSession.SubtitleUrls.FirstOrDefault(track => track.Index == requested);
             initialization = Volatile.Read(ref _loadedMediaInitGeneration);
             owner.NeedsDeferredExecution = false;
@@ -7352,11 +7632,25 @@ public partial class PlayerService : IDisposable
                 _pendingSubtitlePreferenceIndex != (requestedTrack?.Index ?? requested) ||
                 requestedTrack != null && !survivingSession.SubtitleUrls.Contains(requestedTrack) ||
                 owner.Token.IsCancellationRequested || !ReferenceEquals(owner.Authority, _activeAuthority) ||
-                !owner.Authority.ApiClient.IsCurrentContext(owner.Context)) return;
+                !owner.Authority.ApiClient.IsCurrentIdentityContext(owner.Identity)) return;
+            if (!owner.Authority.ApiClient.IsCurrentContext(owner.Context))
+            {
+                // A second invalidation during execution cannot leave a started
+                // preference waiting for a load that will never arrive.
+                RestoreExecutedSubtitleSelection(reapply: false);
+                ShowSubtitleSelectionUnavailable();
+                return;
+            }
             // A refused version switch can cancel the read and finish before its
             // continuation observes busy. A retained row may also have moved.
-            if (interrupted || _switchingContent || IsLoading || initialization != Volatile.Read(ref _loadedMediaInitGeneration))
+            if (interrupted || _switchingContent || IsLoading || initialization != Volatile.Read(ref _loadedMediaInitGeneration) ||
+                busyRevision != Volatile.Read(ref _playbackBusyRevision))
             {
+                if (!ReferenceEquals(survivingSession, manager.CurrentSession) || choice is not { Accepted: true } ||
+                    !ReferenceEquals(choice.PreferenceOwner, owner) || choice.Content != ContentId ||
+                    owner.MediaFileId != survivingSession.MediaFileId) return;
+                // A canceled Play can retire the request generation without
+                // changing this file, session or accepted subtitle selection.
                 // Re-arm before the successor can release busy and check this
                 // slot. A submitting load still owns its own initialization.
                 owner.DeferredExecutionStarted = false;

@@ -5,6 +5,76 @@ namespace SiloPlayer.Tests;
 
 public sealed class PlaybackTransportPlannerTests
 {
+    private static PlaybackStartResponse Copy(double origin, double? start, double? end, double? offset = null,
+        string delivery = "server_remux_hls", string method = "remux", int protocol = 3) => new()
+    {
+        ProtocolVersion = protocol, PlayMethod = method, StreamUrl = "/stream/master.m3u8",
+        TimelineOffsetSeconds = offset ?? origin, StreamOriginSeconds = origin, DurationSeconds = 4000,
+        CanSeekAnywhere = false,
+        ProtocolPlan = new()
+        {
+            Delivery = delivery,
+            Timeline = new()
+            {
+                StreamOriginSeconds = origin, TimelineOffsetSeconds = offset ?? origin, CanSeekAnywhere = false,
+                SeekWindowStartSeconds = start, SeekWindowEndSeconds = end,
+            },
+        },
+    };
+
+    [Theory]
+    [InlineData(599.999, false)]
+    [InlineData(600, true)]
+    [InlineData(700, true)]
+    [InlineData(3392, true)]
+    [InlineData(3392.001, false)]
+    [InlineData(double.NaN, false)]
+    public void PlannedCopyChecksSourceBoundsBeforeConvertingToPlayerTime(double source, bool expected)
+    {
+        var plan = PlaybackTransportPlanner.Plan(Copy(600, 600, 3392));
+        Assert.Equal(expected, plan.ContainsPlannedCopyPosition(source));
+        Assert.False(plan.RequiresTranscodeStartPreparation);
+        if (expected) Assert.Equal(source - 600, PlaybackTimeline.ToPlayerTime(source, 600));
+    }
+
+    [Fact]
+    public void AShortPlaylistDoesNotExposeTheRemainingAudioTailOrChangeWhenTheNextPlanArrives()
+    {
+        var session = Copy(0, 0, 1790);
+        var loaded = PlaybackTransportPlanner.Plan(session);
+        session.ProtocolPlan!.Timeline.SeekWindowEndSeconds = 2400;
+        Assert.True(loaded.ContainsPlannedCopyPosition(1789));
+        Assert.False(loaded.ContainsPlannedCopyPosition(1800));
+        Assert.True(PlaybackTransportPlanner.Plan(session).ContainsPlannedCopyPosition(1800));
+    }
+
+    [Theory]
+    [InlineData(0d, 0d, null)]
+    [InlineData(600d, 600d, null)]
+    [InlineData(600d, null, 3392d)]
+    [InlineData(600d, 600d, 600d)]
+    [InlineData(600d, 600d, 599d)]
+    [InlineData(600d, 600d, double.PositiveInfinity)]
+    [InlineData(600d, 599d, 3392d)]
+    [InlineData(0d, -1d, 3392d)]
+    public void IncompleteOrInconsistentCopyPlansRequireReanchor(double origin, double? start, double? end)
+    {
+        var plan = PlaybackTransportPlanner.Plan(Copy(origin, start, end));
+        Assert.False(plan.ContainsPlannedCopyPosition(700));
+    }
+
+    [Fact]
+    public void OnlyProtocolThreeCopyHlsCanGrantAClosedSeekWindow()
+    {
+        foreach (var invalid in new[]
+        {
+            Copy(600, 600, 3392, offset: 0), Copy(600, 600, 3392, protocol: 2),
+            Copy(600, 600, 3392, delivery: "server_remux_progressive"),
+            Copy(600, 600, 3392, delivery: "server_transcode_hls", method: "transcode"),
+        })
+            Assert.False(PlaybackTransportPlanner.Plan(invalid).ContainsPlannedCopyPosition(700));
+    }
+
     [Fact]
     public void SubtitleReplanKeepsOriginalStreamAcrossQueryTokenAndPlanRotation()
     {

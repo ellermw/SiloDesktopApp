@@ -1122,8 +1122,14 @@ public partial class PlaybackManager : IDisposable
                 Publish(response, streamUrl);
             }
         }
-        catch
+        catch (Exception ex)
         {
+            // Only an explicit v3 refusal leaves the original plan authoritative. A malformed
+            // response also throws PlaybackPlanTerminalException, but may hide a committed plan.
+            if (replacement == null && ex is PlaybackPlanTerminalException terminal &&
+                decision is { ProtocolVersion: 3, Outcome: "adaptation_unavailable", PlaybackPlan: null, Terminal: not null } &&
+                terminal.Reason is not ("session_expired" or "replacement_required"))
+                terminal.ReplanPreservedTransport = true;
             if (replacementStart != null) await RetireUnadoptedStartAsync(replacementStart).ConfigureAwait(false);
             var signalRecovery = false;
             if (retirementStarted)

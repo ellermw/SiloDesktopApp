@@ -282,6 +282,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
         internal bool SubtitleAiEnabled;
         internal bool SubtitleAiTranslationEnabled = true, SubtitleAiTranscriptionEnabled;
         internal Func<CancellationToken, Task>? SubtitleAiStatusBoundary;
+        internal Func<Task<HttpResponseMessage>>? CreateShuffle;
+        internal bool HoldShuffleAdvance;
         internal List<Uri> Watches { get; } = [];
         internal List<JsonElement> Starts { get; } = [];
         internal double ResumePosition = 91;
@@ -314,6 +316,19 @@ internal static partial class EpisodeQuickPlayNativeFixture
             if (SubtitleAiEnabled && path == "/api/v2/subtitles/providers/status")
                 return Json("""{"enabled":false}""");
             lock (Requests) Requests.Add((path, request.Headers.TryGetValues("X-Profile-Id", out var profiles) ? profiles.Single() : null));
+            if (path == "/api/v2/shuffles" && request.Method == HttpMethod.Post && CreateShuffle is { } create)
+                return await create().WaitAsync(ct);
+            if (HoldShuffleAdvance && path == "/api/v2/shuffles/playing/advance" && request.Method == HttpMethod.Post)
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                Check(body.RootElement.GetProperty("from_content_id").GetString() == "playing", "Advance skipped the unplayed pick.");
+                BoundaryStarted.TrySetResult();
+                await ReleaseBoundary.Task.WaitAsync(ct);
+            }
+            if (HoldShuffleAdvance && ReleaseBoundary.Task.IsCompleted && path is ("/api/v2/shuffles/playing" or "/api/v2/shuffles/playing/advance"))
+                return Json("""{"id":"playing","scope":{"kind":"library","id":"73"},"current":{"content_id":"playing-next"},"next":{"content_id":"playing"}}""");
+            if (path == "/api/v2/shuffles/playing/advance" && request.Method == HttpMethod.Post)
+                return Json("""{"id":"playing","scope":{"kind":"library","id":"73"},"current":{"content_id":"playing-next"},"next":{"content_id":"playing-third"}}""");
             if (path == "/still") return new(HttpStatusCode.OK) { Content = new ByteArrayContent(File.ReadAllBytes(Path.Combine(Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_READER_FIXTURES")!, "audiobook-cover.png"))) };
             if (path == "/api/v2/catalog/search/capabilities") return Json("""{"box_sets":true}""");
             if (path == "/api/v2/user/libraries") return Json("""{"items":[{"id":73,"box_sets_enabled":true}]}""");

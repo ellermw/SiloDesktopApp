@@ -1333,7 +1333,7 @@ public sealed class PlayerServiceSourceTests
             "(_switchingContent && !seekRestartInProgress)",
             method,
             StringComparison.Ordinal);
-        Assert.Contains("QueueTransportRestartForSeek(mediaPosition, forceResume);", method, StringComparison.Ordinal);
+        Assert.Contains("QueueTransportRestartForSeek(mediaPosition, forceResume, fast);", method, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1363,8 +1363,9 @@ public sealed class PlayerServiceSourceTests
             "PlaybackTimeline.IsInsideExposedWindow",
             method,
             StringComparison.Ordinal);
+        Assert.Contains("plan.ContainsPlannedCopyPosition(localMediaPosition)", method, StringComparison.Ordinal);
         Assert.Contains(
-            "QueueTransportRestartForSeek(mediaPosition, forceResume);",
+            "QueueTransportRestartForSeek(mediaPosition, forceResume, fast);",
             method,
             StringComparison.Ordinal);
     }

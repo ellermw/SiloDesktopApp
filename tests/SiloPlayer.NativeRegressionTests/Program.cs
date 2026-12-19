@@ -503,6 +503,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await PlaybackHudNov12NativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "planned-copy-seeks")
+            {
+                await ActualTransportReloadNativeFixture.PlannedCopiesAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "transport-reload-actual")
             {
                 await ActualTransportReloadNativeFixture.RunAsync(_window);
