@@ -46,6 +46,8 @@ internal static class DetailLeaveReturnNativeFixture
             await CaseAsync("4 trailer closes on leaving and plays again after Back", failures, () => TrailerClosedOnLeaveAsync(parent, original));
             await CaseAsync("5 close while the trailer is starting", failures, () => CloseWhileStartingAsync(parent, original));
             await CaseAsync("6 Close twice and with no trailer ever played", failures, () => CloseTwiceAsync(parent, original));
+            // Last, and on a page of its own, so it cannot change the timing the trailer cases above depend on.
+            await CaseAsync("7 trailer card shows the whole picture of a letterboxed thumbnail", failures, () => TrailerArtworkCentredAsync(parent, original));
         }
         finally
         {
@@ -320,6 +322,76 @@ internal static class DetailLeaveReturnNativeFixture
     }
 
     // ----- Trailer helpers --------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The card artwork is YouTube's 4:3 hqdefault with the 16:9 picture letterboxed inside it. It has to fill the 16:9 card
+    /// from its centre, so both black bars are cropped evenly; pinned to the top, the upper bar shows and the bottom of the
+    /// picture is cut off. The fixture's services load no remote artwork, so the card is given a stand-in of the same shape:
+    /// 480x360, black bars of 45 rows above and below, and a green rim on the four edges of the 16:9 picture between them.
+    /// A card that shows the whole picture has that green on all four of its edges.
+    /// </summary>
+    private static async Task<string> TrailerArtworkCentredAsync(StackPanel parent, IServiceProvider original)
+    {
+        await using var scope = new Scope(original, parent);
+        const string id = "movie-leave-g";
+        var page = Open(scope.Frame, id);
+        await Until(() => TitleShown(page, TitleOf(id)) && ((Panel)page.FindName("TrailersPanel")).Children.Count > 0, 10, "The trailer card never appeared.");
+        var card = ((Panel)page.FindName("TrailersPanel")).Children.OfType<Button>().First();
+        var frame = (Border)((StackPanel)card.Content).Children[0];
+        var image = ((Grid)frame.Child).Children.OfType<Image>().Single();
+        Check(image.Stretch == Microsoft.UI.Xaml.Media.Stretch.UniformToFill
+              && image.HorizontalAlignment == HorizontalAlignment.Center && image.VerticalAlignment == VerticalAlignment.Center,
+            $"The trailer artwork does not fill its card from the centre: {image.Stretch}, {image.HorizontalAlignment}/{image.VerticalAlignment}.");
+
+        const int width = 480, height = 360, bar = 45, rim = 8;
+        var pixels = new byte[width * height * 4];
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+            {
+                var at = (y * width + x) * 4;
+                pixels[at + 3] = 255;
+                if (y < bar || y >= height - bar) continue;
+                var onRim = y < bar + rim || y >= height - bar - rim || x < rim || x >= width - rim;
+                pixels[at] = onRim ? (byte)0 : (byte)150;        // blue
+                pixels[at + 1] = onRim ? (byte)220 : (byte)60;   // green
+                pixels[at + 2] = onRim ? (byte)0 : (byte)40;     // red
+            }
+        var standIn = new Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap(width, height);
+        using (var target = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsStream(standIn.PixelBuffer))
+            target.Write(pixels, 0, pixels.Length);
+        standIn.Invalidate();
+        image.Source = standIn;
+        await Until(() => { card.UpdateLayout(); return image.ActualHeight >= 1; }, 5, "The stand-in trailer artwork never took a size.");
+        await Task.Delay(150);
+
+        card.UpdateLayout();
+        var origin = image.TransformToVisual(frame).TransformPoint(new Windows.Foundation.Point(0, 0));
+        double above = -origin.Y, below = image.ActualHeight - frame.ActualHeight - above;
+        double before = -origin.X, after = image.ActualWidth - frame.ActualWidth - before;
+        var placed = FormattableString.Invariant($"{image.ActualWidth:0.#}x{image.ActualHeight:0.#} artwork in a {frame.ActualWidth:0.#}x{frame.ActualHeight:0.#} card, cropped {above:0.#} above, {below:0.#} below, {before:0.#}/{after:0.#} at the sides");
+        Check(above >= -0.5 && below >= -0.5 && before >= -0.5 && after >= -0.5, "The trailer artwork does not cover its card: " + placed);
+        Check(Math.Abs(above - below) <= 1 && Math.Abs(before - after) <= 1, "The trailer artwork is not cropped evenly: " + placed);
+
+        var bitmap = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+        await bitmap.RenderAsync(frame);
+        var shown = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(await bitmap.GetPixelsAsync());
+        int w = bitmap.PixelWidth, h = bitmap.PixelHeight, inset = Math.Max(2, (int)Math.Round(2.0 * w / frame.ActualWidth));
+        string Edge(string name, int x, int y)
+        {
+            var at = (y * w + x) * 4;
+            return shown[at + 1] >= 150 && shown[at + 2] <= 90 && shown[at] <= 90 ? "" : $" {name} edge shows B{shown[at]} G{shown[at + 1]} R{shown[at + 2]} instead of the picture's green rim;";
+        }
+        var edges = Edge("top", w / 2, inset) + Edge("bottom", w / 2, h - 1 - inset) + Edge("leading", inset, h / 2) + Edge("trailing", w - 1 - inset, h / 2);
+        var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(Path.GetFullPath(Program.ResultDirectory));
+        var file = await folder.CreateFileAsync("trailer-card-artwork.png", Windows.Storage.CreationCollisionOption.ReplaceExisting);
+        using var stream = await file.OpenAsync(Windows.Storage.FileAccessMode.ReadWrite);
+        var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, stream);
+        encoder.SetPixelData(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied,
+            (uint)w, (uint)h, 96, 96, shown);
+        await encoder.FlushAsync();
+        Check(edges.Length == 0, "The trailer card does not show the whole 16:9 picture of a letterboxed thumbnail:" + edges + " " + placed);
+        return "the trailer artwork fills its card from the centre and all four edges of the letterboxed picture are shown (" + placed + ")";
+    }
 
     private static void PressTrailer(ItemDetailPage page)
     {
