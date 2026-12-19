@@ -1016,8 +1016,14 @@ public sealed partial class MainWindow : Window
 
     private void OnCreditsAutoPlayPreferenceChanged(bool autoPlay)
     {
-        if (PlayingNextOverlay.Visibility != Visibility.Visible) return;
         ++_playingNextAutoPlayRevision;
+        if (PlayingNextOverlay.Visibility != Visibility.Visible)
+        {
+            // A pending advance can restore this presentation without reloading the setting.
+            _playingNextAutoPlay = autoPlay;
+            _playingNextAutoPlayLoaded = true;
+            return;
+        }
         ApplyPlayingNextAutoPlay(autoPlay);
     }
 
