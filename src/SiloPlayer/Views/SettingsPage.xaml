@@ -890,7 +890,7 @@
                                            FontSize="13" Foreground="{StaticResource SecondaryTextBrush}"
                                            TextWrapping="Wrap" />
                             </StackPanel>
-                            <ComboBox x:Name="NextUpPromptComboBox" Grid.Column="1" MinWidth="220" VerticalAlignment="Center"
+                            <ComboBox x:Name="NextUpPromptComboBox" Grid.Column="1" MinWidth="220" VerticalAlignment="Center" IsEnabled="False"
                                       AutomationProperties.LabeledBy="{x:Bind NextUpPromptLabel}"
                                       SelectionChanged="NextUpPromptComboBox_SelectionChanged" />
                         </Grid>

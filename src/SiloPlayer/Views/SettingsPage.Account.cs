@@ -396,7 +396,8 @@ public sealed partial class SettingsPage
                 return;
             }
             var definitions = DeviceSettingDisplay.ForRevision(capabilities.Revision);
-            var effective = await api.GetContractEffectiveSettingsAsync(definitions.Select(definition => definition.Key), device.DeviceId, device.ProfileId);
+            await api.PendingNextUpSave;
+            var effective = await api.GetContractEffectiveSettingsAsync(context, definitions.Select(definition => definition.Key), device.DeviceId, device.ProfileId);
             if (generation != _deviceDetailGeneration || !api.IsCurrentContext(context)) return;
             var values = effective.Settings.ToDictionary(value => value.Key, StringComparer.Ordinal);
             var retainedOnDevice = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -445,7 +446,11 @@ public sealed partial class SettingsPage
                             $"Use {ownerLabel} profile settings on {device.DisplayName}? This removes the {device.ChangedCount} {noun} changed on this device. Settings that only apply to devices go back to the app default.")) return;
                     try
                     {
+                        await api.PendingNextUpSave;
+                        if (generation != _deviceDetailGeneration || !api.IsCurrentContext(context)) return;
                         await api.ClearUserDeviceSettingsAsync(device.DeviceId, device.ProfileId);
+                        if (device.IsCurrentDevice && !forSomeoneElse && api.IsCurrentContext(context))
+                            api.NotifyLocalizedSettingChanged(NextUpPromptTiming.SettingKey);
                         Toast(L("web.settings.device.resetDone", "Removed the changes on this device"));
                         await LoadDevicesAsync();
                     }
@@ -506,7 +511,13 @@ public sealed partial class SettingsPage
                 if (visible.Count == 0) continue;
                 var groupHeading = groupName switch { "Picture" => L("web.settings.deviceGroups.picture.title", "Picture"), "Sound" => L("web.settings.deviceGroups.sound.title", "Sound"), "Subtitles" => L("web.settings.deviceGroups.subtitles.title", "Subtitles"), _ => L("web.settings.deviceGroups.episodes.title", "Episodes") };
                 var group = CreateSettingsGroup(groupHeading, groupName switch { "Picture" => L("web.settings.deviceGroups.picture.description", "How video looks on this device"), "Sound" => L("web.settings.deviceGroups.sound.description", "Audio on this device"), "Subtitles" => L("web.settings.deviceGroups.subtitles.description", "On this device"), _ => L("web.settings.deviceGroups.episodes.description", "What happens between episodes") });
-                foreach (var definition in visible) AddDefinedDeviceControl(group, api, device, values, definition, retainedOnDevice, reload, changeWrites);
+                foreach (var definition in visible)
+                {
+                    if (definition.Key == NextUpPromptTiming.EnabledKey) continue;
+                    if (definition.Key == NextUpPromptTiming.SettingKey && NextUpPromptTiming.SupportsOff(capabilities))
+                        AddDeviceNextUpRow(group, api, device, values, definition, reload, changeWrites);
+                    else AddDefinedDeviceControl(group, api, device, values, definition, retainedOnDevice, reload, changeWrites);
+                }
                 host.Children.Add(group);
             }
 

@@ -178,9 +178,10 @@ public sealed class PlayerServiceSourceTests
         var start = source.IndexOf("private void BeginOwnedMpvLoad(", StringComparison.Ordinal);
         var end = source.IndexOf("private void ConfigureAudioOutput(", start, StringComparison.Ordinal);
         var method = source[start..end];
-        var claim = method.IndexOf("var loadBusyOwner = BeginMpvLoadBusy();", StringComparison.Ordinal);
+        var claim = method.IndexOf("loadBusyOwner = BeginMpvLoadBusy();", StringComparison.Ordinal);
         var retire = method.IndexOf("CancelPendingLoadedMediaInitialization();", StringComparison.Ordinal);
         Assert.InRange(claim, 0, retire - 1);
+        Assert.Contains("TakeTransportPauseIntent(loadBusyOwner.Revision)", method[retire..]);
         Assert.InRange(method.IndexOf("acceptBusy?.Invoke(loadBusyOwner);", StringComparison.Ordinal), claim, retire - 1);
         var failure = method[method.IndexOf("catch", StringComparison.Ordinal)..];
         Assert.Contains("ReleasePlaybackBusy(loadBusyOwner", failure);
@@ -1010,7 +1011,7 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("seek_and_resume(state.intro_end, \"absolute+keyframes\", true)", osc);
         Assert.Contains("if state.auto_skip_credits and not state.credits_auto_skipped", osc);
         Assert.Contains("and credits_marker_is_plausible()", osc);
-        Assert.Contains("if not state.skip_visible and not state.next_ep_available and credits_marker_is_plausible() then", osc);
+        Assert.Contains("if not state.skip_visible and (not state.next_ep_available or state.next_up_hidden) and credits_marker_is_plausible() then", osc);
         Assert.Contains("seek_and_resume(state.credits_end, \"absolute+keyframes\", true)", osc);
     }
 
@@ -1722,8 +1723,18 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("if (_idleRemuxResume.IsReopening)", refusal);
         Assert.Contains("EnterPlaybackTerminalState(ex, mediaPosition, \"idle-remux-resume\", _idleRemuxResume.DesiredPaused)", refusal);
         var healthy = refusal[refusal.IndexOf("else", StringComparison.Ordinal)..];
-        Assert.Contains("SetSwitchingContent(false);", healthy);
-        Assert.Contains("IsLoading = false;", healthy);
+        Assert.Contains("if (ReleaseRefusedSeekBusy(generation) && loadingOwner != null)", healthy);
+        var busy = File.ReadAllText(Path.Combine(
+            FindRepositoryRoot(), "src", "SiloPlayer", "Services", "PlayerService.BusyOwnership.cs"));
+        var releaseStart = busy.IndexOf("private bool ReleaseRefusedSeekBusy(long generation)", StringComparison.Ordinal);
+        Assert.True(releaseStart >= 0);
+        var release = busy[releaseStart..busy.IndexOf("\n    }", releaseStart, StringComparison.Ordinal)];
+        Assert.Contains("lock (_playbackBusyLock)", release);
+        Assert.Contains("generation != _seekRestartBusyGeneration || generation != Volatile.Read(ref _seekRestartGeneration)", release);
+        Assert.Contains("var owned = _seekRestartBusyRevision == _playbackBusyRevision;", release);
+        Assert.Contains("if (!owned) return false;", release);
+        Assert.Contains("SetSwitchingContent(false);", release);
+        Assert.Contains("IsLoading = false;", release);
         Assert.Contains("HideLoadingOverlay(loadingOwner)", healthy);
         Assert.Contains("DescribePlaybackError(ex)", healthy);
         Assert.Contains("ShowNotice(title, detail, \"error\")", healthy);
