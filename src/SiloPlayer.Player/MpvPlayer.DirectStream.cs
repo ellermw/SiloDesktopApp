@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SiloPlayer.Core.Models.Playback;
+using static SiloPlayer.Player.MpvInterop;
 
 [assembly: InternalsVisibleTo("SiloPlayer.Tests")]
 
