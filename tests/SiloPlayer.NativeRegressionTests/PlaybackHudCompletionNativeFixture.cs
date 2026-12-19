@@ -282,6 +282,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
         wire.FailAdvance=true; await service.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic); wire.FailAdvance=false;
         Check(service.ContentId=="shuffle-3" && service.ErrorMessage?.Contains("shuffle")==true,"Failed shuffle did not retain current media and feedback.");
         await service.ContinuePlayingNextAsync(); await Loaded("shuffle-4");
+        await VerifyRestoredShuffleCountdown(service, wire, window);
         wire.HoldAdvance=true; starts=wire.Starts;
         var held=service.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic);
         await wire.AdvanceEntered.Task.WaitAsync(TimeSpan.FromSeconds(4));
@@ -289,6 +290,46 @@ internal static partial class PlaybackHudCompletionNativeFixture
         Check(wire.Starts==starts && service.State==PlayerState.Idle,"Retired shuffle result started playback after close.");
         Check(wire.WatchQueries.Count>0 && wire.WatchQueries.All(q=>System.Text.RegularExpressions.Regex.IsMatch(q,@"[?&]backdrop_width=\d+")),"A real watch request omitted the display-sized backdrop query.");
         Program.Log("PASS: native manual/credits/EOF/default/off/gate/reset/failure/shuffle/retirement/WatchParty wiring with actual PlaybackManager HTTP plans and libmpv.");
+    }
+
+    private static async Task VerifyRestoredShuffleCountdown(PlayerService service, Wire wire, MainWindow window)
+    {
+        var preference = wire.AutoPlayReadRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondSkip = new PreparationGate();
+        try
+        {
+            Call(window, "OnPostRollReturnRequested");
+            wire.AutoPlayReadEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Call(window, "OnShowPlayingNextRequested", true);
+            await wire.AutoPlayReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            wire.AutoPlayReadEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.FailAdvance = true;
+            Call(window, "PlayingNextPlayNow_Click", window, null!);
+            await wire.AutoPlayReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            wire.FailAdvance = false;
+
+            Call(window, "PlayingNextPickAnother_Click", window, null!);
+            await Until(() => service.ShuffleNext?.ContentId == "shuffle-6" && Field(window, "_shufflePickPending") is false,
+                "The first pick did not replace the restored shuffle item.");
+            wire.Skip = secondSkip;
+            Call(window, "PlayingNextPickAnother_Click", window, null!);
+            await secondSkip.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            preference.TrySetResult();
+            await Until(() => Field(window, "_playingNextAutoPlayLoaded") is true, "Restored autoplay read did not settle.");
+            Check(Field(window, "_playingNextTimer") == null, "Restored autoplay started a countdown during Pick Another.");
+            secondSkip.Release.TrySetResult();
+            await Until(() => service.ShuffleNext?.ContentId == "shuffle-5" && Field(window, "_playingNextTimer") != null,
+                "Countdown did not resume after the second pick settled.");
+        }
+        finally
+        {
+            preference.TrySetResult();
+            secondSkip.Release.TrySetResult();
+            wire.AutoPlayReadEntered = wire.AutoPlayReadRelease = null;
+            wire.FailAdvance = false;
+            wire.Skip = null;
+            Call(window, "OnPostRollReturnRequested");
+        }
     }
 
     private static async Task VerifyEpisodeAirDates(PlayerService service, MainWindow window, FrameworkElement root)
@@ -1551,6 +1592,8 @@ internal static partial class PlaybackHudCompletionNativeFixture
         internal string BufferingMode = "always";
         internal int Stops, Starts, Advances;
         internal bool FailStart, FailAdvance, HoldAdvance, HasEpisodes, HasEpisodeRange;
+        internal PreparationGate? Skip;
+        private bool _alternateNext;
         internal bool HideImages=true, HoldStill;
         internal bool AutoPlayProfile=true;
         internal bool FailAutoPlayRead;
@@ -1695,6 +1738,15 @@ internal static partial class PlaybackHudCompletionNativeFixture
             if(path.Contains("/shuffles"))
             {
                 if(request.Method==HttpMethod.Delete) return Json(new{});
+                if (path.EndsWith("/skip"))
+                {
+                    if (Skip is { } skip)
+                    {
+                        skip.Entered.TrySetResult();
+                        await skip.Release.Task.WaitAsync(ct);
+                    }
+                    _alternateNext = !_alternateNext;
+                }
                 if(path.EndsWith("/advance"))
                 {
                     Advances++;
@@ -1703,7 +1755,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 }
                 return Json(new {id="fixture-shuffle",scope=new{kind="library",id="7",title="Synthetic library"},
                     current=new{content_id="shuffle-"+(Advances+1),type="episode",title="Shuffle episode"},
-                    next=new{content_id="shuffle-"+(Advances+2),type="episode",title="Next shuffle episode",
+                    next=new{content_id="shuffle-"+(Advances+(_alternateNext ? 3 : 2)),type="episode",title="Next shuffle episode",
                         episode_labels=Dates ? "air_date" : null, air_date=Dates ? "2026-11-20" : null,
                         release_date=Dates ? "2026-11-21" : null}});
             }
