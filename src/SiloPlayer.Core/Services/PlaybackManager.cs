@@ -1245,12 +1245,14 @@ public partial class PlaybackManager : IDisposable
         var previousSessionId = _sessionId;
         var previousSession = CurrentSession;
         var retiringTranscode = previousSession?.PlayMethod == "transcode";
+        var clientProgress = _progressPersistenceV3 == "client";
         CaptureReplacementSubtitleIntent();
         audioTrackIndex ??= ReplacementAudioIndex(fileId);
         async Task<PlaybackStartResponse> StartReplacementAsync()
         {
             Task<PlaybackStartResponse> Open(WatchPartyPreparation? preparation) => StartSessionAsync(
                 fileId, startPosition, forceStartPosition, audioTrackIndex, forceDirectAudioSelection,
+                disableProgressPersistence: clientProgress,
                 qualityPreference: qualityPreference, ct: ct, preserveTrackIntent: true,
                 expectedIdentityContext: owner, watchPartyPreparation: preparation);
 
