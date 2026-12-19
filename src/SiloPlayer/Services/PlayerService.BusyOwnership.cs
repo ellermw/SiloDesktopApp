@@ -246,7 +246,9 @@ public partial class PlayerService
             _nativeOutputOwner is { FileLoaded: true, EpisodeEndConsumed: false } output &&
             _mpv is { } mpv && output.SessionCurrent() && ReferenceEquals(output, _nativeOutputOwner) &&
             output.FileGeneration == Volatile.Read(ref _playbackFileGeneration) && mpv.IsCurrentInput(output.Url) &&
-            mpv.GetPropertyFlag("eof-reached") && IsAtMediaEnd(CurrentMediaPosition, CurrentMediaDuration))
+            mpv.GetPropertyFlag("eof-reached") && (IsAudiobook
+                ? NextAudiobookPart() is { } next && IsAtMediaEnd(ToSessionPosition(CurrentMediaPosition), next.PreviousDuration)
+                : IsAtMediaEnd(CurrentMediaPosition, CurrentMediaDuration)))
             ProcessMpvEndSignal(end.Trigger, end);
     }
 

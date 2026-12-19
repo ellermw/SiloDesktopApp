@@ -23,6 +23,10 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
     {
         get { lock (_gate) return IsActive && Snapshot != null && !Exhausted && _playingDuringAdvance == null; }
     }
+    public bool NeedsAdvanceRefresh
+    {
+        get { lock (_gate) return IsActive && !Exhausted && _playingDuringAdvance != null && _pendingAdvance == null && !_pendingMutationRevision.HasValue; }
+    }
     public bool IsActive
     {
         get { lock (_gate) return Id != null && _context is { } context && client.IsCurrentContext(context); }
@@ -119,7 +123,9 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
         lock (_gate) return IsActive && !Exhausted && Snapshot?.Next is { } next && next.ContentId != currentContentId ? next : null;
     }
 
-    public async Task RefreshAsync(CancellationToken ct = default)
+    public Task RefreshAsync(CancellationToken ct = default) => RefreshCoreAsync(ct);
+
+    private async Task RefreshCoreAsync(CancellationToken ct, long? failedAdvance = null)
     {
         string id; long revision, readRevision; ApiRequestContext context;
         lock (_gate)
@@ -128,7 +134,7 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
             // An EOF can reopen post-roll while Advance is on the wire. Its
             // passive refresh must neither retire that write nor show a view
             // of the server from before the write completes.
-            if (!IsActive || _pendingMutationRevision.HasValue) return;
+            if (!IsActive || _pendingMutationRevision.HasValue || failedAdvance.HasValue && failedAdvance != _revision) return;
             id = Id!; revision = _revision; readRevision = ++_readRevision; context = _context!.Value;
         }
         try
@@ -161,6 +167,7 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
             if (deferUntilPlayback) _playingDuringAdvance = Snapshot;
             revision = BeginMutation(); context = _context!.Value; id = Id!;
         }
+        var applied = false;
         try
         {
             var result = await api.AdvanceAsync(id, fromContentId, context, ct);
@@ -169,10 +176,21 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
                 EnsureCurrent(revision, context, ct);
                 if (!deferUntilPlayback) _playingDuringAdvance = null;
                 ApplySnapshot(result);
+                applied = true;
                 return result;
             }
         }
-        finally { EndMutation(revision); }
+        finally
+        {
+            EndMutation(revision);
+            // An EOF refresh may have been suppressed by this write. Reconcile
+            // only this mutation's shuffle and preserve the original failure.
+            if (deferUntilPlayback && !applied && !ct.IsCancellationRequested)
+            {
+                try { await RefreshCoreAsync(ct, revision); }
+                catch { /* The overlay can retry the read without skipping a possibly committed pick. */ }
+            }
+        }
     }
 
     public async Task<bool> PickAnotherAsync(CancellationToken ct = default)

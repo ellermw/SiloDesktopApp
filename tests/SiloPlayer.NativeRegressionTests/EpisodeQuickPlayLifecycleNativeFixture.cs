@@ -36,6 +36,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("multipart EOF during shuffle creation", () => VerifyMultipartShuffleAsync(scope)),
             ("multipart EOF during canceled shuffle", () => VerifyMultipartShuffleAsync(scope, cancel: true)),
             ("multipart EOF queued before canceled shuffle", () => VerifyMultipartShuffleAsync(scope, cancel: true, queueFirst: true)),
+            ("newer audiobook chapter during drain", () => VerifyAudiobookSeekOrderingAsync(scope, automatic: false)),
+            ("audiobook chapter during EOF drain", () => VerifyAudiobookSeekOrderingAsync(scope, automatic: true)),
             ("scoped watch freshness", () => VerifyScopedWatchFreshnessAsync(scope)),
             ("scoped watch retry and prefetch", () => VerifyScopedWatchPreparationAsync(scope)),
             ("access refresh ownership", () => VerifyAccessRefreshAsync(scope)),
@@ -359,6 +361,36 @@ internal static partial class EpisodeQuickPlayNativeFixture
         }
         Check(player.ActiveShuffleId == "replacement" && player.ContentId == "replacement" && scope.Wire.Starts.Count == 3,
             "Automatic multipart continuation retired the pending shuffle.");
+    }
+
+    private static async Task VerifyAudiobookSeekOrderingAsync(LifecycleScope scope, bool automatic)
+    {
+        var player = scope.Player;
+        scope.Wire.AcceptStart = true;
+        await player.PlayAsync("book", fromStart: true);
+        // The synthetic stream does not emit FILE_LOADED. Model its current
+        // input as part one, with the fixture's playable file as part three.
+        typeof(PlayerService).GetMethod("CompleteMpvLoadBusy", Private)!.Invoke(player, [GetField(player, "_mpvLoadBusyRevision")]);
+        player.Manager!.CurrentSession!.MediaFileId = 40;
+        typeof(PlayerService).GetProperty("IsAudiobook")!.SetValue(player, true);
+        typeof(PlayerService).GetProperty("Versions")!.SetValue(player, new List<FileVersion>
+        {
+            new() { FileId = 40, Duration = 120 }, new() { FileId = 41, Duration = 120 }, new() { FileId = 42, Duration = 120 }
+        });
+        SetField(player, "_audiobookTotalDurationSeconds", 360d);
+        var gate = (SemaphoreSlim)GetField(player, "_transportRestartGate")!;
+        await gate.WaitAsync();
+        try
+        {
+            if (automatic) typeof(PlayerService).GetMethod("HandleMpvEndSignal", Private)!.Invoke(player, ["eof-reached"]);
+            else player.SeekTo(130);
+            await Until(() => GetField(player, "_playDrainPending") is true);
+            player.SeekTo(250);
+        }
+        finally { gate.Release(); }
+        await Until(() => GetField(player, "_viewerPlayReservation") == null);
+        Check(scope.Wire.Starts.Count == 2 && scope.Wire.Watches.Last().Query.Contains("file_id=42") &&
+            !scope.Wire.Watches.Any(uri => uri.Query.Contains("file_id=41")), "An older part target won the drain.");
     }
 
     private static async Task VerifyTransportOwnerAsync(LifecycleScope scope)

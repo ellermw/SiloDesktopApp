@@ -16,6 +16,7 @@ public partial class PlayerService
     public Shuffle? ActiveShuffle => IsShufflePlayback ? _shuffleController?.Snapshot : null;
     public MediaItem? ShuffleNext => _shuffleController?.NextFor(ContentId);
     public bool CanPickAnotherShuffleItem => _shuffleController?.CanPickAnother == true;
+    internal bool NeedsShuffleRefresh => _shuffleController?.NeedsAdvanceRefresh == true;
     internal string ShufflePickUnavailable => HudText("upNext.pickAnotherUnavailable", "Play the pending shuffle pick before choosing another.");
     public string? ShuffleScopeLabel => ActiveShuffle?.Scope.Label;
     public event Action? ShuffleChanged;
