@@ -1226,6 +1226,7 @@ public partial class PlayerService : IDisposable
 
     private void ReleaseAbandonedSeekBusy()
     {
+        var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
         lock (_playbackBusyLock)
         {
             // A submitted native load or another busy claim owns its own completion.
@@ -1237,6 +1238,7 @@ public partial class PlayerService : IDisposable
             if (_playbackCts is { } loadingOwner)
                 App.MainWindowInstance?.HideLoadingOverlay(loadingOwner);
         }
+        NotifyAudiobookPauseChange(wasAudiobookPaused);
     }
 
     private Task CancelAndDrainTransportRestartsAsync(CancellationToken ct = default)
@@ -3801,8 +3803,10 @@ public partial class PlayerService : IDisposable
             if (!busyTransferred) ReleasePlaybackBusy(loadBusyOwner, ClearFailedLoad);
             else
             {
+                var pausedBeforeFailure = IsAudiobook && IsAudiobookPaused;
                 lock (_playbackBusyLock)
                     if (OwnsPlaybackBusy(loadBusyOwner)) ClearFailedLoad();
+                NotifyAudiobookPauseChange(pausedBeforeFailure);
             }
             throw;
         }
@@ -4557,7 +4561,6 @@ public partial class PlayerService : IDisposable
         }
         catch (Exception ex)
         {
-            CancelPendingFileLoadTimeout();
             LogToFile("player_recovery_error.txt", ex.ToString());
             EnterPlaybackTerminalState(ex, resumePosition, reason, restorePaused, manager.CurrentSession ?? session);
         }
@@ -4567,7 +4570,9 @@ public partial class PlayerService : IDisposable
             if (reloadingFile == Volatile.Read(ref _playbackFileGeneration))
             {
                 reloadingPlayer?.SendScriptMessage("osc-set-transport-reloading", "false");
+                var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
                 _failedLoadPauseIntent = null;
+                NotifyAudiobookPauseChange(wasAudiobookPaused);
             }
         }
     }
@@ -4579,6 +4584,9 @@ public partial class PlayerService : IDisposable
         bool wasPaused,
         PlaybackStartResponse? restartSession = null)
     {
+        // Retiring a playing intent exposes the load freeze as a real pause.
+        // mpv may already be paused and never send another property change.
+        var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
         RetireNativeMenus();
         var loadingOwner = _playbackCts;
         if (_idleRemuxResume.IsReopening) wasPaused = _idleRemuxResume.DesiredPaused;
@@ -4642,6 +4650,7 @@ public partial class PlayerService : IDisposable
 
         if (loadingOwner != null)
             App.MainWindowInstance?.HideLoadingOverlay(loadingOwner);
+        NotifyAudiobookPauseChange(wasAudiobookPaused);
         LogToFile(
             "state_trace.txt",
             $"Playback terminal state: trigger={trigger} position={position:F1} " +
@@ -6196,6 +6205,7 @@ public partial class PlayerService : IDisposable
                 return;
             }
             ClearPlaybackTerminalState();
+            var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
             CancelPendingFileLoadTimeout();
             Interlocked.Exchange(ref _consecutiveFileLoadTimeouts, 0);
             var returnPreview = _postRollActive && !_postRollVideoEnded;
@@ -6251,6 +6261,8 @@ public partial class PlayerService : IDisposable
             // Publish readiness only after pause and position settle: the UI
             // room timer must not release play ahead of this load callback.
             CompleteMpvLoadBusy(loadBusyRevision);
+            // A queued Play can still look frozen until the native pause event.
+            if (restorePaused != wasAudiobookPaused) NotifyAudiobookPauseChange(wasAudiobookPaused);
             SynchronizeConnectionMediaActivity(restorePaused);
             RestoreVideoPlaybackRate();
             StartPlaybackStallWatchdog();
@@ -6391,9 +6403,11 @@ public partial class PlayerService : IDisposable
 
         if (_switchingContent)
         {
-            // Recovery keeps the pause state a framed load would have restored.
-            var failedLoadPaused = _sessionHasFramed ? _restorePausedAfterLoad : null;
+            // Transfer the intent to recovery or terminal cleanup without
+            // publishing the freeze while the failed load is retired.
+            var failedLoadPaused = TransportReloadPauseIntent;
             CancelPendingFileLoadTimeout();
+            _failedLoadPauseIntent = failedLoadPaused;
             var attempt = Interlocked.Increment(ref _consecutiveFileLoadTimeouts);
             LogToFile(
                 "state_trace.txt",
@@ -6405,7 +6419,6 @@ public partial class PlayerService : IDisposable
                 _prematureEofRecoveryActive = true;
                 _prematureEofRecoveryPosition = mediaPosition;
                 IsLoading = true;
-                _failedLoadPauseIntent = failedLoadPaused;
                 ShowNotice(
                     "Reconnecting playback",
                     "The media stream was interrupted. Resuming from your current position…",
@@ -6414,11 +6427,6 @@ public partial class PlayerService : IDisposable
                 return;
             }
 
-            SetSwitchingContent(false);
-            _qualitySwitchActive = false;
-            _prematureEofRecoveryActive = false;
-            _prematureEofRecoveryPosition = 0;
-            IsLoading = false;
             var detail = message.Contains("loading failed", StringComparison.OrdinalIgnoreCase)
                 ? "The media stream could not be loaded after a retry. It may be unavailable or the server may be experiencing issues."
                 : $"The media stream could not resume after a retry: {message}";

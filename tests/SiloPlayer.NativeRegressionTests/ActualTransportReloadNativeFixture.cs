@@ -154,7 +154,8 @@ internal static class ActualTransportReloadNativeFixture
             "superseding-seek", "owner-retirement", "navigation", "replan-error",
             "quality-response", "quality-output", "chapters-response", "chapters-output", "party-response", "party-output",
             "resume-response", "resume-output", "failed-pause-next-load", "audio-selection", "replacement-session", "room-toggle",
-            "failed-load-recovery", "failed-load-toggle", "pause-audiobook"];
+            "failed-load-recovery", "failed-load-toggle", "pause-audiobook",
+            "failed-load-replan-audiobook", "failed-load-retry-audiobook"];
         var selected = Environment.GetEnvironmentVariable("SILO_NATIVE_RELOAD_CASE");
         if (!string.IsNullOrEmpty(selected)) { Require(scenarios.Contains(selected), "Unknown scenario."); scenarios = [selected]; }
         var results = new List<object>(); var failures = new List<string>();
@@ -250,7 +251,7 @@ internal static class ActualTransportReloadNativeFixture
             await Until(() => Get(service, "_nativeMenu") == null, "Baseline real menu failed to close.");
             await UntilAsync(async () => (await Query("closed")).GetProperty("sequence").GetInt64() == 0, "Baseline menu acknowledgement did not arrive.");
             var firstFile = (long)Get(service, "_playbackFileGeneration")!;
-            if (scenario == "pause-audiobook")
+            if (scenario.EndsWith("-audiobook", StringComparison.Ordinal))
                 typeof(PlayerService).GetProperty(nameof(PlayerService.IsAudiobook))!.SetValue(service, true);
             if (scenario.StartsWith("resume-", StringComparison.Ordinal))
             { service.SetPaused(true); await Until(() => mpv.IsPaused && service.IsPaused, "Initial pause did not settle."); }
@@ -323,7 +324,7 @@ internal static class ActualTransportReloadNativeFixture
             Require(!reload.GetProperty("badge").GetBoolean(), "Framed production reload drew the paused Play badge under its spinner.");
             Require(Get(service, "_restorePausedAfterLoad") is bool restores && reload.GetProperty("intent").GetString() == (restores ? "true" : "false"),
                 "Framed production reload presented the load freeze instead of the pause state its load restores.");
-            if (scenario == "pause-audiobook")
+            if (service.IsAudiobook)
             {
                 await Until(() => mpv.IsPaused && service.IsPaused, "Audiobook load freeze did not reach the native pause handler.");
                 var slot = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -340,6 +341,31 @@ internal static class ActualTransportReloadNativeFixture
                     var icon = (FontIcon)bar.FindName("AudiobookPlayPauseIcon");
                     Require(!service.IsAudiobookPaused && icon.Glyph == "\uE769" && AutomationProperties.GetName(button) ==
                         AppStrings.Get("web.audiobooks.player.pause", fallback: "Pause"), "The audiobook button presented the load freeze as Play.");
+                    if (scenario is "failed-load-replan-audiobook" or "failed-load-retry-audiobook")
+                    {
+                        var nativeChange = Signal();
+                        void OnNativePause(bool _) => nativeChange.TrySetResult();
+                        mpv.PauseChanged += OnNativePause;
+                        try
+                        {
+                            media.Fail(outputId);
+                            await wire.RecoveryStarted.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                            Require(!service.IsAudiobookPaused && icon.Glyph == "\uE769", "Recovery exposed the load freeze as Play.");
+                            wire.ReleaseRecovery.TrySetResult();
+                            if (scenario == "failed-load-retry-audiobook")
+                            {
+                                await media.Started(2).WaitAsync(TimeSpan.FromSeconds(8));
+                                Require(!service.IsAudiobookPaused && icon.Glyph == "\uE769", "The retry lost the playing intent.");
+                                media.Fail(2);
+                            }
+                            await Until(() => Get(service, "_playbackTerminalState") != null && !service.IsLoading &&
+                                service.IsAudiobookPaused && icon.Glyph == "\uE768" && AutomationProperties.GetName(button) ==
+                                AppStrings.Get("web.audiobooks.player.play", fallback: "Play"), "Failed recovery left the audiobook button showing Pause.");
+                            Require(mpv.IsPaused && !nativeChange.Task.IsCompleted, "The audiobook failure did not stay natively paused.");
+                            return;
+                        }
+                        finally { mpv.PauseChanged -= OnNativePause; }
+                    }
                     Call(bar, "PlayPause_Click", button, null);
                     await Until(() => service.IsAudiobookPaused && icon.Glyph == "\uE768" && AutomationProperties.GetName(button) ==
                         AppStrings.Get("web.audiobooks.player.play", fallback: "Play"), "Pause did not refresh the audiobook button while mpv was frozen.");
@@ -492,6 +518,7 @@ internal static class ActualTransportReloadNativeFixture
                 if (attempt == 1) { FirstStarted.TrySetResult(); await ReleaseFirst.Task; if (FailFirst) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") }; }
                 // Recovery of the failed load is the second replan; hold it so the fixture can act during its round trip.
                 if (attempt == 2 && scenario.StartsWith("failed-load-", StringComparison.Ordinal)) { RecoveryStarted.TrySetResult(); await ReleaseRecovery.Task; }
+                if (attempt == 2 && scenario == "failed-load-replan-audiobook") throw new InvalidOperationException("Fixture recovery replan failed.");
             }
             var sessionId = "reload-session"; var fileId = 42; var audio = scenario == "audio-selection" && attempt > 0 ? 1 : 0;
             if (path.EndsWith("/start") && Interlocked.Increment(ref _starts) > 1)
