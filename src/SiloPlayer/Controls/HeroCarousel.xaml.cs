@@ -725,8 +725,9 @@ public sealed partial class HeroCarousel : UserControl
         var player = App.Services.GetRequiredService<PlayerService>();
         if (player.IsAudiobook && string.Equals(player.ContentId, item.ContentId, StringComparison.Ordinal))
         {
-            SiloPlayer.Controls.MediaItemCardActions.BindText(PlayButtonText, "Text", element => element.Text = player.IsPaused ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.resume", fallback: "Resume") : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.audiobook.pause", fallback: "Pause"));
-            SetPrimaryIcon(player.IsPaused ? "play" : "pause");
+            var paused = player.IsAudiobookPaused;
+            SiloPlayer.Controls.MediaItemCardActions.BindText(PlayButtonText, "Text", element => element.Text = paused ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.resume", fallback: "Resume") : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.audiobook.pause", fallback: "Pause"));
+            SetPrimaryIcon(paused ? "play" : "pause");
         }
         else if ((item.PositionSeconds ?? 0) > 0 &&
                  ((item.DurationSeconds ?? 0) <= 0 || item.PositionSeconds < item.DurationSeconds))

@@ -156,6 +156,10 @@ public partial class PlayerService : IDisposable
     private double? _transportDurationSeconds;
     private double _audiobookPartOffsetSeconds;
     private double _audiobookTotalDurationSeconds;
+    // Both positions use whole-book time. The listener stays at the catalog
+    // end while the decoder reloads just inside the final part.
+    private sealed record AudiobookCompletion(double Position, double ReloadPosition);
+    private volatile AudiobookCompletion? _completedAudiobook;
     private long _audiobookSeekRevision;
     private long _audiobookSleepRevision;
     private long _audiobookSleepResumeRevision = -1;
@@ -202,6 +206,7 @@ public partial class PlayerService : IDisposable
     private long _loadedMediaInitGeneration;
     private int _consecutiveFileLoadTimeouts;
     private bool? _restorePausedAfterLoad;
+    private volatile bool _pausedBeforeEof;
     private bool? _subtitleReplanPauseIntent;
     private readonly ProgressiveRemuxIdleResume _idleRemuxResume = new();
     private PlaybackWebSocket? _webSocket;
@@ -777,8 +782,8 @@ public partial class PlayerService : IDisposable
     // Recovery keeps showing, toggling and restoring what that load would have.
     private bool? _failedLoadPauseIntent;
     private double? _transportStartPosition;
-    private double PlaybackRecoveryPosition => !_transportHasFirstOutput && _transportStartPosition is { } start
-        ? start : CurrentMediaPosition;
+    private double PlaybackRecoveryPosition => _completedAudiobook?.Position ??
+        (!_transportHasFirstOutput && _transportStartPosition is { } start ? start : CurrentMediaPosition);
     public double UserSeekPosition => IsWatchTogetherPlayback ? RoomSeekPosition?.Invoke() ?? Position : Position;
 
     public void UpdateRoomSeekDisplay()
@@ -889,6 +894,7 @@ public partial class PlayerService : IDisposable
         var manager = _playbackManager;
         var sessionId = manager?.SessionId;
         if (!paused && manager?.CurrentSessionEnded == true) return;
+        var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
         lock (_playbackBusyLock) _audiobookSleepResumeRevision = paused ? -1 : _audiobookSleepRevision;
         // During a continuing reload the OSC shows this choice, not the load freeze.
         _mpv?.SendScriptMessage("osc-set-transport-reload-pause", paused ? "true" : "false");
@@ -913,16 +919,19 @@ public partial class PlayerService : IDisposable
                 // A room play may initiate a reanchor. Carry its authority
                 // into FileLoaded without releasing the outgoing stream.
                 _restorePausedAfterLoad = paused;
+                NotifyAudiobookPauseChange(wasAudiobookPaused);
                 if (paused) _mpv?.Pause();
                 return;
             }
         }
         if (_mpv == null) return;
+        if (!paused) _completedAudiobook = null;
         if (!paused && !_closing && State != PlayerState.Idle) SetConnectionMediaActive(true);
         if (_idleRemuxResume.IsReopening)
         {
             _idleRemuxResume.SetPauseIntent(paused);
             _restorePausedAfterLoad = paused;
+            NotifyAudiobookPauseChange(wasAudiobookPaused);
             if (paused) _mpv.Pause();
             return;
         }
@@ -932,9 +941,13 @@ public partial class PlayerService : IDisposable
             // A native callback may have won the resume race above.
             _idleRemuxResume.SetPauseIntent(paused);
             _restorePausedAfterLoad = paused;
+            NotifyAudiobookPauseChange(wasAudiobookPaused);
             if (paused) _mpv.Pause();
             return;
         }
+        // A rejected replan leaves this input playing without a FILE_LOADED
+        // event, and its pause notifications are ignored while busy.
+        _pausedBeforeEof = paused;
         _idleRemuxResume.ObservePause(paused, _switchingContent || IsLoading, DateTimeOffset.UtcNow);
         if (_switchingContent || IsLoading)
         {
@@ -944,6 +957,7 @@ public partial class PlayerService : IDisposable
             // so a busy state that ends without one leaves nothing behind.
             if (_restorePausedAfterLoad.HasValue) _restorePausedAfterLoad = paused;
             if (_failedLoadPauseIntent.HasValue) _failedLoadPauseIntent = paused;
+            NotifyAudiobookPauseChange(wasAudiobookPaused);
         }
         else ClearTransportPauseIntent();
         if (paused) _mpv.Pause();
@@ -1065,6 +1079,7 @@ public partial class PlayerService : IDisposable
 
     private void SeekLoadedTransport(MpvPlayer mpv, double mediaPosition, double transportPosition, bool fast, bool forceResume)
     {
+        _completedAudiobook = null;
         if (fast)
             mpv.SeekFast(transportPosition);
         else
@@ -1197,13 +1212,15 @@ public partial class PlayerService : IDisposable
             else if (loadingOwner != null)
                 App.MainWindowInstance?.ShowLoadingOverlay(loadingOwner);
             var seekPaused = forceResume ? false : wasPaused;
-            manager.UpdatePosition(source, seekPaused);
-            // Progress persistence is not part of the transport dependency
-            // chain. Waiting on this request before restarting a remux/HLS
-            // stream adds network latency (and up to the full timeout) to
-            // every out-of-window seek. Mirror local seeks: report in the
-            // background while preparing the replacement transport now.
-            _ = ReportSeekProgressAsync(mediaPosition, seekPaused);
+            void PublishSeek()
+            {
+                manager.UpdatePosition(source, seekPaused);
+                _ = ReportSeekProgressAsync(mediaPosition, seekPaused);
+            }
+            // Normally report in parallel with the replan. A completed book
+            // must keep its end until the seek actually replaces the input.
+            var completedBook = _completedAudiobook;
+            if (completedBook == null) PublishSeek();
 
             // A superseded request can still replace the server's unmarked HLS transport.
             // While holding the restart gate, only undo this request's own invalidation.
@@ -1252,6 +1269,11 @@ public partial class PlayerService : IDisposable
             BeginMpvLoad(prepared, restorePaused: _idleRemuxResume.IsReopening
                 ? _idleRemuxResume.DesiredPaused : wasPaused && !forceResume);
             loadStarted = true;
+            if (completedBook != null)
+            {
+                if (ReferenceEquals(_completedAudiobook, completedBook)) _completedAudiobook = null;
+                PublishSeek();
+            }
             LogToFile("state_trace.txt", $"Seek restart: mediaPos={mediaPosition:F3} transport={prepared.Plan.TransportKind}");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested || generation != Volatile.Read(ref _seekRestartGeneration))
@@ -1373,6 +1395,7 @@ public partial class PlayerService : IDisposable
 
     private void ReleaseAbandonedSeekBusy()
     {
+        var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
         lock (_playbackBusyLock)
         {
             // A submitted native load or another busy claim owns its own completion.
@@ -1384,6 +1407,7 @@ public partial class PlayerService : IDisposable
             if (_playbackCts is { } loadingOwner)
                 App.MainWindowInstance?.HideLoadingOverlay(loadingOwner);
         }
+        NotifyAudiobookPauseChange(wasAudiobookPaused);
     }
 
     private Task CancelAndDrainTransportRestartsAsync(CancellationToken ct = default)
@@ -2152,10 +2176,9 @@ public partial class PlayerService : IDisposable
     }
 
     /// <summary>
-    /// mpv can report a paused property while its network cache is starving.
-    /// Preserve only an intentional user pause across transport/dialog work;
-    /// otherwise a quality, audio, or subtitle action can freeze a stream that
-    /// was playing immediately before the operation.
+    /// Preserve viewer intent across buffering observations and transport changes.
+    /// mpv reports cache waits separately: paused-for-cache can coexist with
+    /// a viewer pause, but does not itself set the pause property.
     /// </summary>
     private bool CaptureUserPausedState()
     {
@@ -2169,7 +2192,10 @@ public partial class PlayerService : IDisposable
         // Native commands settle before their property events reach IsPaused.
         // Do not turn a completed helper pause into a new viewer pause intent.
         if (mpv != null && mpv.TryGetPropertyFlag("pause", out var nativePaused)) paused = nativePaused;
-        return paused && mpv?.IsBufferingForCache != true;
+        // keep-open can set pause before either the EOF or pause notification
+        // arrives. That pause must not follow a failed stream into its replacement.
+        if (paused && mpv?.GetPropertyFlag("eof-reached") == true) return _pausedBeforeEof;
+        return paused;
     }
 
     // ── State ────────────────────────────────────────────────────────────
@@ -2562,10 +2588,21 @@ public partial class PlayerService : IDisposable
         if (next != null) SeekTo(next.StartSeconds);
     }
 
+    // A continuing reload freezes mpv, but that isn't the listener's pause.
+    public bool IsAudiobookPaused => TransportReloadPauseIntent ?? _mpv?.IsPaused ?? IsPaused;
+
+    private void NotifyAudiobookPauseChange(bool wasPaused)
+    {
+        if (!IsAudiobook) return;
+        // Changing intent while mpv is already frozen need not emit a native event.
+        var paused = IsAudiobookPaused;
+        if (paused != wasPaused) InvokeSubscribersSafely(PauseChanged, paused, nameof(PauseChanged));
+    }
+
     public void ToggleAudiobookPlayback()
     {
         if (_mpv == null || _playbackManager?.CurrentSessionEnded == true) return;
-        if (!_mpv.IsPaused)
+        if (!IsAudiobookPaused)
         {
             SetPaused(true);
             return;
@@ -2676,7 +2713,7 @@ public partial class PlayerService : IDisposable
         try
         {
             await _catalogApi.SyncProgressAsync(AudiobookProgressSync.Create(
-                ContentId, position, _audiobookTotalDurationSeconds)).ConfigureAwait(false);
+                ContentId, _completedAudiobook?.Position ?? position, _audiobookTotalDurationSeconds)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -3409,6 +3446,7 @@ public partial class PlayerService : IDisposable
         // when it replays the same item. Transport reloads bypass PlayCoreAsync
         // and retain their current OSC auto-skip latches.
         _autoSkipMarkerIdentity.Clear();
+        _completedAudiobook = null;
         ContentId = contentId;
         ActiveLibraryId = libraryId;
         if (string.IsNullOrWhiteSpace(shuffleId)) _shuffleController?.Leave();
@@ -3975,6 +4013,7 @@ public partial class PlayerService : IDisposable
         var loadingOwner = _playbackCts;
         PrepareAppliedSubtitleFileForReload();
         RetireForeignSubtitleSelections();
+        var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
         bool? pendingViewerPause;
         PlaybackBusyOwner loadBusyOwner;
         lock (_playbackBusyLock)
@@ -4006,6 +4045,7 @@ public partial class PlayerService : IDisposable
             // A viewer choice made during cancellation belongs to the new load revision.
             lock (_playbackBusyLock)
                 _restorePausedAfterLoad = IsWatchTogetherPlayback ? _roomPlaybackPaused : (TakeTransportPauseIntent(loadBusyOwner.Revision) ?? pendingViewerPause ?? restorePaused);
+            NotifyAudiobookPauseChange(wasAudiobookPaused);
             _transportHasFirstOutput = false;
             _transportStartPosition = Math.Max(0, PlaybackTimeline.ToMediaTime(
                 prepared.ResumeAfterLoadSeconds > 0 ? prepared.ResumeAfterLoadSeconds : prepared.MpvLoadStartSeconds,
@@ -4083,8 +4123,10 @@ public partial class PlayerService : IDisposable
             if (!busyTransferred) ReleasePlaybackBusy(loadBusyOwner, ClearFailedLoad);
             else
             {
+                var pausedBeforeFailure = IsAudiobook && IsAudiobookPaused;
                 lock (_playbackBusyLock)
                     if (OwnsPlaybackBusy(loadBusyOwner)) ClearFailedLoad();
+                NotifyAudiobookPauseChange(pausedBeforeFailure);
             }
             throw;
         }
@@ -4485,11 +4527,15 @@ public partial class PlayerService : IDisposable
             var mediaPosition = CurrentMediaPosition;
             var mediaDuration = CurrentMediaDuration;
 
+            // A cache wait sets paused-for-cache alone. Both flags are set
+            // when the viewer pauses during an underrun to let it load, and
+            // that viewer is not stalled: reloading would drop what has
+            // loaded and start playing again.
             var decision = _stallDetector.Observe(
                 mediaPosition,
                 mediaDuration,
                 mpv.IsPaused,
-                mpv.IsBufferingForCache,
+                mpv.IsBufferingForCache && !mpv.IsPaused,
                 recoveryInProgress,
                 now);
 
@@ -4627,19 +4673,18 @@ public partial class PlayerService : IDisposable
         // not the viewer, holds mpv paused. Recovery restores what it would have.
         _failedLoadPauseIntent = _sessionHasFramed ? _failedLoadPauseIntent ?? _restorePausedAfterLoad : null;
         if (!IsWatchTogetherPlayback) _recoveryPauseIntentOverride ??= _failedLoadPauseIntent;
-        // A keepalive failure can happen while the user has intentionally
-        // paused. Preserve that intent across the replacement session, but do
-        // not mistake mpv's network-cache pause for a user pause: buffering
-        // recoveries must resume as soon as the replacement stream is ready.
-        var restorePaused = _recoveryPauseIntentOverride
-            ?? (_mpv.IsPaused && !_mpv.IsBufferingForCache);
+        // A keepalive or transport failure can interrupt a viewer pause
+        // even while mpv is also waiting for its cache.
+        var restorePaused = _recoveryPauseIntentOverride ?? CaptureUserPausedState();
         _recoveryPauseIntentOverride = null;
         // The spinner, the toggle and the recovered load then share one value.
         if (_failedLoadPauseIntent.HasValue)
             _failedLoadPauseIntent = IsWatchTogetherPlayback ? _roomPlaybackPaused : restorePaused;
         var roomStartupPosition = IsWatchTogetherPlayback && !_transportHasFirstOutput
             ? RoomPlaybackStartPosition?.Invoke() : null;
-        var resumePosition = roomStartupPosition ?? Math.Max(0, currentPosition - (_transportHasFirstOutput ? 2 : 0));
+        var completedBook = _completedAudiobook;
+        var resumePosition = roomStartupPosition ?? completedBook?.ReloadPosition
+            ?? Math.Max(0, currentPosition - (_transportHasFirstOutput ? 2 : 0));
         // Player state uses whole-book time; session requests and native loads use the current part's clock.
         var sessionPosition = ToSessionPosition(resumePosition);
         var loadingOwner = _playbackCts;
@@ -4793,7 +4838,7 @@ public partial class PlayerService : IDisposable
                 audioTrackIndex: audioTrackIndex,
                 forceDirectAudioSelection:
                     previousPlan?.TransportKind == PlaybackTransportKind.DirectProgressive,
-                previousFinalPosition: sessionPosition,
+                previousFinalPosition: completedBook == null ? sessionPosition : ToSessionPosition(completedBook.Position),
                 qualityPreference: manager.QualityPreference,
                 ct: ct);
             if (!ownsPlayback()) return;
@@ -4837,7 +4882,9 @@ public partial class PlayerService : IDisposable
             if (reloadingFile == Volatile.Read(ref _playbackFileGeneration))
             {
                 reloadingPlayer?.SendScriptMessage("osc-set-transport-reloading", "false");
+                var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
                 _failedLoadPauseIntent = null;
+                NotifyAudiobookPauseChange(wasAudiobookPaused);
             }
         }
     }
@@ -4849,6 +4896,9 @@ public partial class PlayerService : IDisposable
         bool wasPaused,
         PlaybackStartResponse? restartSession = null)
     {
+        // Retiring a playing intent exposes the load freeze as a real pause.
+        // mpv may already be paused and never send another property change.
+        var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
         RetireNativeMenus();
         var loadingOwner = _playbackCts;
         if (_idleRemuxResume.IsReopening) wasPaused = _idleRemuxResume.DesiredPaused;
@@ -4912,6 +4962,7 @@ public partial class PlayerService : IDisposable
 
         if (loadingOwner != null)
             App.MainWindowInstance?.HideLoadingOverlay(loadingOwner);
+        NotifyAudiobookPauseChange(wasAudiobookPaused);
         LogToFile(
             "state_trace.txt",
             $"Playback terminal state: trigger={trigger} position={position:F1} " +
@@ -5784,10 +5835,10 @@ public partial class PlayerService : IDisposable
     }
 
     private double CurrentMediaPosition
-        => _mpv != null
+        => _completedAudiobook?.Position ?? (_mpv != null
             ? PlaybackTimeline.ToMediaTime(_mpv.Position, _timelineOffsetSeconds) +
                 (IsAudiobook ? _audiobookPartOffsetSeconds : 0)
-            : Position;
+            : Position);
 
     private double CurrentMediaDuration
     {
@@ -6169,9 +6220,14 @@ public partial class PlayerService : IDisposable
                 return;
             }
 
-            Position = dur > 0 ? dur : pos;
+            // Accepting the final part as complete also commits its pause,
+            // even when the catalog duration exceeds the decoded audio.
+            _pausedBeforeEof = true;
+            var completion = _completedAudiobook ??= new(dur > 0 ? dur : pos, Math.Max(_audiobookPartOffsetSeconds, pos - 2));
+            Position = completion.Position;
             IsPaused = true;
             _mpv?.Pause();
+            UpdatePlaybackManagerPosition(Position, true);
             _ = ReportAudiobookProgressAsync(Position, force: true);
             InvokeSubscribersSafely(PositionChanged, Position, nameof(PositionChanged));
             InvokeSubscribersSafely(PauseChanged, true, nameof(PauseChanged));
@@ -6389,7 +6445,7 @@ public partial class PlayerService : IDisposable
 
         _mpvPositionHandler = (pos) =>
         {
-            if (IsSwitchingContent)
+            if (IsSwitchingContent || _completedAudiobook != null)
                 return;
 
             var mediaPosition = PlaybackTimeline.ToMediaTime(pos, _timelineOffsetSeconds) +
@@ -6451,11 +6507,14 @@ public partial class PlayerService : IDisposable
             if (!_idleRemuxResume.IsReopening && !paused && TryReopenIdleRemux()) return;
             _idleRemuxResume.ObservePause(paused, _switchingContent || IsLoading, DateTimeOffset.UtcNow);
             IsPaused = paused;
-            if (!_switchingContent && !IsLoading && _bufferingManager?.SupportsConnectionRecovery == true &&
-                (!paused || _mpv?.GetPropertyFlag("eof-reached") != true))
+            if (!_switchingContent && !IsLoading && ReferenceEquals(player, _mpv) &&
+                (!paused || !player.GetPropertyFlag("eof-reached")))
             {
-                lock (_bufferingGate)
-                    _bufferingController?.SetRecoveryPaused(paused, Environment.TickCount64);
+                _pausedBeforeEof = paused;
+                if (!paused) _completedAudiobook = null;
+                if (_bufferingManager?.SupportsConnectionRecovery == true)
+                    lock (_bufferingGate)
+                        _bufferingController?.SetRecoveryPaused(paused, Environment.TickCount64);
             }
             SynchronizeConnectionMediaActivity(paused);
             UpdateDisplayWakeLock(!paused && !_closing && State != PlayerState.Idle);
@@ -6523,6 +6582,7 @@ public partial class PlayerService : IDisposable
                 return;
             }
             ClearPlaybackTerminalState();
+            var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
             CancelPendingFileLoadTimeout();
             Interlocked.Exchange(ref _consecutiveFileLoadTimeouts, 0);
             var returnPreview = _postRollActive && !_postRollVideoEnded;
@@ -6572,6 +6632,8 @@ public partial class PlayerService : IDisposable
                     if (sleep != _audiobookSleepRevision && _audiobookSleepResumeRevision != _audiobookSleepRevision)
                         restorePaused = true;
                 }
+                // A replacement loaded paused need not emit a pause change.
+                _pausedBeforeEof = restorePaused;
                 if (restorePaused)
                     _mpv?.Pause();
                 else
@@ -6614,6 +6676,8 @@ public partial class PlayerService : IDisposable
             // Publish readiness only after pause and position settle: the UI
             // room timer must not release play ahead of this load callback.
             CompleteMpvLoadBusy(loadBusyRevision);
+            // A queued Play can still look frozen until the native pause event.
+            if (restorePaused != wasAudiobookPaused) NotifyAudiobookPauseChange(wasAudiobookPaused);
             SynchronizeConnectionMediaActivity(restorePaused);
             RestoreVideoPlaybackRate();
             StartPlaybackStallWatchdog();
@@ -6746,14 +6810,19 @@ public partial class PlayerService : IDisposable
 
         var mediaPosition = PlaybackRecoveryPosition;
         var mediaDuration = CurrentMediaDuration;
-        if (!directTransport && IsAtMediaEnd(mediaPosition, mediaDuration))
+        var transportPosition = !_transportHasFirstOutput && _transportStartPosition is { } start ? start : mediaPosition;
+        // A completed book reloads inside decoded audio, so a failure before
+        // first output belongs to the load, not to the end of the book.
+        if (!directTransport && !(_completedAudiobook != null && !_transportHasFirstOutput) && IsAtMediaEnd(transportPosition, mediaDuration))
             return;
 
         if (_switchingContent)
         {
-            // Recovery keeps the pause state a framed load would have restored.
-            var failedLoadPaused = _sessionHasFramed ? _restorePausedAfterLoad : null;
+            // Transfer the intent to recovery or terminal cleanup without
+            // publishing the freeze while the failed load is retired.
+            var failedLoadPaused = TransportReloadPauseIntent;
             CancelPendingFileLoadTimeout();
+            _failedLoadPauseIntent = failedLoadPaused;
             var attempt = Interlocked.Increment(ref _consecutiveFileLoadTimeouts);
             LogToFile(
                 "state_trace.txt",
@@ -6765,7 +6834,6 @@ public partial class PlayerService : IDisposable
                 _prematureEofRecoveryActive = true;
                 _prematureEofRecoveryPosition = mediaPosition;
                 IsLoading = true;
-                _failedLoadPauseIntent = failedLoadPaused;
                 ShowNotice(
                     "Reconnecting playback",
                     "The media stream was interrupted. Resuming from your current position…",
@@ -6774,11 +6842,6 @@ public partial class PlayerService : IDisposable
                 return;
             }
 
-            SetSwitchingContent(false);
-            _qualitySwitchActive = false;
-            _prematureEofRecoveryActive = false;
-            _prematureEofRecoveryPosition = 0;
-            IsLoading = false;
             var detail = message.Contains("loading failed", StringComparison.OrdinalIgnoreCase)
                 ? "The media stream could not be loaded after a retry. It may be unavailable or the server may be experiencing issues."
                 : $"The media stream could not resume after a retry: {message}";
@@ -10215,6 +10278,7 @@ public partial class PlayerService : IDisposable
         _activeQualityTier = "original";
         _requestedMediaFileId = null;
         IsAudiobook = false;
+        _completedAudiobook = null;
         AudiobookPosterUrl = null;
         AudiobookAuthor = null;
         AudiobookNarrator = null;

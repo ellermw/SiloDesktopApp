@@ -18,6 +18,7 @@ public sealed partial class MiniPlayerBar : UserControl
     private bool _active;
     private bool _suppressSeek;
     private bool _suppressVolume;
+    private bool _built;
     private bool _isMuted;
     private double _playbackRate = 1;
     private DispatcherTimer? _uiTimer;
@@ -29,6 +30,7 @@ public sealed partial class MiniPlayerBar : UserControl
         _playerService = App.Services.GetRequiredService<PlayerService>();
         _settingsService = App.Services.GetRequiredService<SettingsService>();
         InitializeComponent();
+        _built = true;
         AudiobookTransportAppearance.Apply(AudiobookPlayPauseButton, AudiobookPlayPauseIcon, 24);
         AudiobookSettingsButton.Content = WebUiIcon.Create("settings-2", 16);
         AudiobookSliderAppearance.Apply(AudiobookSeekSlider);
@@ -239,16 +241,17 @@ public sealed partial class MiniPlayerBar : UserControl
 
     private void UpdatePlayPauseIcon()
     {
-        var glyph = _playerService.IsPaused ? "\uE768" : "\uE769";
+        var paused = _playerService.IsAudiobook ? _playerService.IsAudiobookPaused : _playerService.IsPaused;
+        var glyph = paused ? "\uE768" : "\uE769";
         PlayPauseIcon.Glyph = glyph;
         AudiobookPlayPauseIcon.Glyph = glyph;
-        var label = _playerService.IsPaused
+        var label = paused
             ? SiloPlayer.Core.Localization.AppStrings.Get("web.player.bar.play", fallback: "Play")
             : SiloPlayer.Core.Localization.AppStrings.Get("web.player.bar.pause", fallback: "Pause");
         AutomationProperties.SetName(VideoPlayPauseButton, label);
-        AutomationProperties.SetName(AudiobookPlayPauseButton, AudiobookTransportAppearance.Labels.PlayPause(_playerService.IsPaused, title: false));
+        AutomationProperties.SetName(AudiobookPlayPauseButton, AudiobookTransportAppearance.Labels.PlayPause(paused, title: false));
         ToolTipService.SetToolTip(VideoPlayPauseButton, label);
-        ToolTipService.SetToolTip(AudiobookPlayPauseButton, AudiobookTransportAppearance.Labels.PlayPause(_playerService.IsPaused, title: true));
+        ToolTipService.SetToolTip(AudiobookPlayPauseButton, AudiobookTransportAppearance.Labels.PlayPause(paused, title: true));
     }
 
     private void UpdateAudiobookPresentation()
@@ -443,7 +446,9 @@ public sealed partial class MiniPlayerBar : UserControl
 
     private void SetVolume(double value)
     {
-        if (_suppressVolume || _playerService?.Mpv == null) return;
+        // The layout's own initial slider values arrive before every control
+        // exists and are not a volume request.
+        if (_suppressVolume || !_built || _playerService?.Mpv == null) return;
         _suppressVolume = true;
         VolumeSlider.Value = AudiobookVolumeSlider.Value = value;
         _suppressVolume = false;

@@ -26,9 +26,11 @@ public static class MpvInterop
     public const int MPV_EVENT_SHUTDOWN         = 1;
     public const int MPV_EVENT_LOG_MESSAGE      = 2;
     public const int MPV_EVENT_COMMAND_REPLY    = 5;
+    public const int MPV_EVENT_START_FILE       = 6;
     public const int MPV_EVENT_END_FILE         = 7;
     public const int MPV_EVENT_FILE_LOADED      = 8;
     public const int MPV_EVENT_CLIENT_MESSAGE    = 16;
+    public const int MPV_EVENT_SEEK              = 20;
     public const int MPV_EVENT_PLAYBACK_RESTART  = 21;
     public const int MPV_EVENT_PROPERTY_CHANGE  = 22;
 

@@ -24,7 +24,7 @@ internal sealed class DirectHttpReader : IDisposable
     private double _readWaitSeconds;
     private bool _responseReadExpired;
     private long _progressBytes;
-    private int _failures;
+    private int _failures, _pausedFailures;
     private readonly PlaybackDiagnostics? _diagnostics;
     private long _requestNumber, _requestFrom, _requestTo, _totalBytes, _responseBytes, _reads;
     private long _lastProgress = Stopwatch.GetTimestamp(), _ioStarted, _lastIoEnd = Stopwatch.GetTimestamp();
@@ -39,6 +39,14 @@ internal sealed class DirectHttpReader : IDisposable
     public bool IsCanceled => _stop.IsCancellationRequested;
     internal long MediaBytesReceived => Interlocked.Read(ref _totalBytes);
     internal double SinceLastMediaByteMs => Stopwatch.GetElapsedTime(Interlocked.Read(ref _lastProgress)).TotalMilliseconds;
+    /// <summary>
+    /// True while the viewer has paused a file that was playing, so nothing is
+    /// waiting for the next byte. Read from the reader's own thread.
+    /// </summary>
+    internal Func<bool>? ViewerPaused { get; set; }
+    /// <summary>Paused retries wait one step longer each time, up to ten steps.</summary>
+    internal TimeSpan PausedRetryStep { get; set; } = TimeSpan.FromSeconds(1);
+    private bool Unhurried() { try { return ViewerPaused?.Invoke() == true; } catch { return false; } }
 
     public DirectHttpReader(string url, Func<double> duration, Func<HttpMessageHandler>? handlerFactory = null)
         : this(url, duration, handlerFactory, null) { }
@@ -102,7 +110,7 @@ internal sealed class DirectHttpReader : IDisposable
             httpError = error is HttpRequestException http ? http.HttpRequestError.ToString() : null,
             causes = ErrorCodes(error),
             state = DiagnosticSnapshot() });
-        if (!IsCanceled) _diagnostics?.Incident(terminal ? "direct_read_failed" : "direct_read_retry");
+        if (terminal && !IsCanceled) _diagnostics?.Incident("direct_read_failed");
     }
 
     private static object[] ErrorCodes(Exception error)
@@ -134,8 +142,11 @@ internal sealed class DirectHttpReader : IDisposable
                 if (_responseReadExpired || _readWaitSeconds >= ProgressWindowSeconds)
                     throw new OperationCanceledException("Direct stream progress deadline expired.");
                 var duration = _duration();
-                var minimumRate = duration > 0 && _length > 0
-                    ? Math.Max(16 * 1024, _length / duration)
+                // The rate matters to a viewer who is watching. While they
+                // are paused a slow source is still filling the cache, so any
+                // byte is progress and only a silent response is replaced.
+                var minimumRate = Unhurried() ? 0
+                    : duration > 0 && _length > 0 ? Math.Max(16 * 1024, _length / duration)
                     : 64 * 1024;
                 var deadline = _bodyDeadline ??= CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(Math.Max(0.001, ProgressWindowSeconds - _readWaitSeconds)));
@@ -187,6 +198,7 @@ internal sealed class DirectHttpReader : IDisposable
                     _progressBytes = 0;
                     _readWaitSeconds = 0;
                     _failures = 0;
+                    _pausedFailures = 0;
                 }
                 if (Position == _end) { _diagnostics?.Record("range_complete", DiagnosticSnapshot()); CloseResponse(); }
                 return read;
@@ -289,7 +301,16 @@ internal sealed class DirectHttpReader : IDisposable
 
     private async Task RetryAsync()
     {
-        _diagnostics?.Record("retry", new { request = _requestNumber, pool = _pool, resumeByte = Position, attempt = _failures + 1 });
+        // A paused viewer is not waiting for the next byte. Ending the stream
+        // then leaves the whole pause unused and an empty cache at resume, so
+        // keep asking, less often, and leave the playing viewer's retry
+        // budget as it was.
+        var unhurried = Unhurried();
+        // Paused retries can continue indefinitely. Keep the rolling trace
+        // without repeatedly opening stall incidents for an idle viewer.
+        if (!unhurried && !IsCanceled) _diagnostics?.Incident("direct_read_retry");
+        _diagnostics?.Record("retry", new { request = _requestNumber, pool = _pool, resumeByte = Position,
+            attempt = (unhurried ? _pausedFailures : _failures) + 1, viewerPaused = unhurried });
         CloseResponse();
         // Cancelling an HTTP/2 body resets its stream, not its pooled TCP
         // connection. A failed connection must not survive into the retry.
@@ -297,9 +318,21 @@ internal sealed class DirectHttpReader : IDisposable
         _client = CreateClient();
         _readWaitSeconds = 0;
         _progressBytes = 0;
-        if (++_failures > 8) throw new InvalidDataException("Direct stream recovery exhausted.");
+        if (!unhurried && ++_failures > 8) throw new InvalidDataException("Direct stream recovery exhausted.");
         Volatile.Write(ref _phase, "retry_delay");
-        try { await Task.Delay(Math.Min(_failures * 100, 500), _stop.Token).ConfigureAwait(false); }
+        try
+        {
+            if (!unhurried)
+            {
+                await Task.Delay(Math.Min(_failures * 100, 500), _stop.Token).ConfigureAwait(false);
+                return;
+            }
+            // Return as soon as the pause ends: the viewer is waiting again.
+            var wait = PausedRetryStep * Math.Min(++_pausedFailures, 10);
+            var slice = wait < TimeSpan.FromMilliseconds(250) ? wait : TimeSpan.FromMilliseconds(250);
+            for (var waited = TimeSpan.Zero; waited < wait && Unhurried(); waited += slice)
+                await Task.Delay(slice, _stop.Token).ConfigureAwait(false);
+        }
         finally { EndIo(); }
     }
 
@@ -315,6 +348,7 @@ internal sealed class DirectHttpReader : IDisposable
             _readWaitSeconds = 0;
             _progressBytes = 0;
             _failures = 0;
+            _pausedFailures = 0;
         }
         return Position;
     }

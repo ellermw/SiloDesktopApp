@@ -148,7 +148,7 @@ public sealed partial class NowListeningHero : UserControl
             _detail?.Versions.Sum(version => version.Duration) ?? 0, _item.DurationSeconds);
         if (duration <= 0 && active) duration = _player!.Duration;
         _progress = duration > 0 ? Math.Clamp(position / duration, 0, 1) : 0;
-        var playing = active && !_player!.IsPaused;
+        var playing = active && !_player!.IsAudiobookPaused;
         ResumeText.Text = ResumeLabel(playing, position);
         SetTransportIcon(playing);
         var live = active ? _player!.CurrentAudiobookChapter : null;

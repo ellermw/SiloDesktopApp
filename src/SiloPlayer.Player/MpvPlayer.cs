@@ -1100,6 +1100,11 @@ public sealed partial class MpvPlayer : IDisposable
                         if (ev.ReplyUserdata != 0) CompleteAsyncSubtitleCommand(ev);
                         break;
 
+                    case MPV_EVENT_START_FILE:
+                    case MPV_EVENT_SEEK:
+                        ObserveDirectPlayback(ev.EventId);
+                        break;
+
                     case MPV_EVENT_FILE_LOADED:
                         // The demuxer's track ID namespace may only be known once loaded.
                         Interlocked.Increment(ref _trackListRevision);
@@ -1114,6 +1119,7 @@ public sealed partial class MpvPlayer : IDisposable
                         break;
 
                     case MPV_EVENT_PLAYBACK_RESTART:
+                        ObserveDirectPlayback(ev.EventId);
                         _diagnostics?.Record("playback_restart", new { position = Position });
                         if (pipelineSnapshotPending)
                         {
@@ -1124,6 +1130,7 @@ public sealed partial class MpvPlayer : IDisposable
                         break;
 
                     case MPV_EVENT_END_FILE:
+                        ObserveDirectPlayback(ev.EventId);
                         pipelineSnapshotPending = false;
                         lock (_upscalingLock) _upscalingFileLoaded = false;
                         if (ev.Data != IntPtr.Zero)
@@ -1458,14 +1465,17 @@ public sealed partial class MpvPlayer : IDisposable
     /// <summary>Sets a string property; silently skipped once teardown has begun.</summary>
     private void SetNativeString(string name, string value)
     {
-        if (name == "sid")
+        if (name is "aid" or "sid")
         {
             lock (_asyncSubtitleGate)
             {
-                _explicitSubtitleRevision++;
-                _explicitSubtitleSid = value;
+                if (name == "sid")
+                {
+                    _explicitSubtitleRevision++;
+                    _explicitSubtitleSid = value;
+                }
                 using var subtitleLease = EnterNative();
-                if (subtitleLease.Active) mpv_set_property_string(_mpvHandle, name, value);
+                if (subtitleLease.Active) SetNativeTrack(name, value);
             }
             return;
         }

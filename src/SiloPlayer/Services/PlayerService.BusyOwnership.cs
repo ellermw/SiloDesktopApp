@@ -99,6 +99,7 @@ public partial class PlayerService
 
     private bool ReleaseRefusedSeekBusy(long generation)
     {
+        var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
         lock (_playbackBusyLock)
         {
             if (generation != _seekRestartBusyGeneration || generation != Volatile.Read(ref _seekRestartGeneration)) return false;
@@ -108,8 +109,9 @@ public partial class PlayerService
             if (!owned) return false;
             SetSwitchingContent(false);
             IsLoading = false;
-            return true;
         }
+        NotifyAudiobookPauseChange(wasAudiobookPaused);
+        return true;
     }
 
     private sealed record PlaybackBusyOwner(long Revision, PlaybackAuthorityScope Authority,
@@ -246,6 +248,7 @@ public partial class PlayerService
         bool rejectedSwitch = false)
     {
         PlaybackBusyRelease release;
+        var wasAudiobookPaused = IsAudiobook && IsAudiobookPaused;
         lock (_playbackBusyLock)
         {
             // A profile change retires publication but can leave this same
@@ -263,6 +266,7 @@ public partial class PlayerService
             releaseState?.Invoke();
             release = new(owner, releasedRevision, pause);
         }
+        NotifyAudiobookPauseChange(wasAudiobookPaused);
         // A rejected switch must rebind even a pending live Off before delivery.
         if (rejectedSwitch) RestoreRefusedEpisodeEnd();
         else ResumePendingEpisodeEnd();

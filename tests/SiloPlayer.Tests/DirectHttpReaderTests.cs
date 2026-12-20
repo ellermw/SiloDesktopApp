@@ -147,6 +147,63 @@ public sealed class DirectHttpReaderTests
     }
 
     [Fact]
+    public void ReadStartingDuringTrackSubmissionStaysUrgentUntilTheNextRead()
+    {
+        var refresh = new MpvPlayer.DirectTrackRefresh();
+        var firstRead = refresh.Generation;
+        var overlappingRead = -1;
+        refresh.Submit(() =>
+        {
+            Assert.True(refresh.BlocksRead(firstRead));
+            // The demuxer finishes one read and enters another before mpv
+            // has queued the refresh. Neither read can retire the submission.
+            overlappingRead = refresh.Generation;
+            Assert.True(refresh.BlocksRead(overlappingRead));
+            return 0;
+        });
+        Assert.True(refresh.BlocksRead(overlappingRead));
+        var nextRead = refresh.Generation;
+        Assert.False(refresh.BlocksRead(nextRead));
+        refresh.Submit(() => -1);
+        Assert.False(refresh.BlocksRead(nextRead));
+    }
+
+    [Fact]
+    public async Task PausedViewerGetsTheBytesHoweverLongTheSourceTakesToRecover()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "silo-paused-flight-" + Guid.NewGuid().ToString("N"));
+        using var diagnostics = new PlaybackDiagnostics(directory: directory);
+        int requests = 0;
+        using var reader = new DirectHttpReader("https://fixture.invalid", () => 1, () => new Handler(request =>
+            ++requests <= 30
+                ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                : Response(request.Headers.Range!.Ranges.Single().From!.Value, 128, "original")), diagnostics)
+        { ViewerPaused = () => true, PausedRetryStep = TimeSpan.FromMilliseconds(1) };
+        Assert.Equal(128, reader.Read(new byte[128], 128));
+        Assert.Equal(31, requests);
+        await diagnostics.FlushAsync();
+        Assert.Empty(Directory.GetFiles(directory, "stall-*.json"));
+        Assert.Contains("\"viewerPaused\":true", await File.ReadAllTextAsync(Path.Combine(directory, "playback-current.jsonl")));
+    }
+
+    [Fact]
+    public void RetriesMadeWhilePausedLeaveThePlayingViewerTheWholeBudget()
+    {
+        int requests = 0, paused = 1;
+        using var reader = new DirectHttpReader("https://fixture.invalid", () => 1, () => new Handler(_ =>
+        {
+            // The pause ends while the twentieth attempt is failing.
+            if (++requests == 20) Volatile.Write(ref paused, 0);
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        }))
+        { ViewerPaused = () => Volatile.Read(ref paused) != 0, PausedRetryStep = TimeSpan.FromMilliseconds(1) };
+        Assert.Throws<InvalidDataException>(() => reader.Read(new byte[1], 1));
+        // Nineteen paused attempts cost nothing; playback then has the same
+        // nine attempts PersistentFailuresHaveFiniteRetries gives it.
+        Assert.Equal(28, requests);
+    }
+
+    [Fact]
     public async Task CancelInterruptsPendingHeadersWithoutRetry()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
