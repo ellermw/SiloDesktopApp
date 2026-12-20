@@ -69,13 +69,15 @@ public sealed class FullscreenStateSyncSourceTests
             transitionPrefix.IndexOf("SetSwitchingContent(true);", StringComparison.Ordinal) <
             transitionPrefix.IndexOf("PrepareEpisodeNavigationForContent(contentId);", StringComparison.Ordinal));
 
-        var continueStart = service.IndexOf("public async Task ContinuePlayingNextAsync(PlaybackStartTrigger trigger = PlaybackStartTrigger.Viewer)", StringComparison.Ordinal);
+        var continueStart = service.IndexOf("public async Task<PlayingNextResult> ContinuePlayingNextAsync(PlaybackStartTrigger trigger = PlaybackStartTrigger.Viewer)", StringComparison.Ordinal);
+        Assert.True(continueStart >= 0);
         var previousStart = service.IndexOf("public Task PlayPreviousEpisodeAsync()", continueStart, StringComparison.Ordinal);
+        Assert.True(previousStart > continueStart);
         var continueMethod = service[continueStart..previousStart];
         Assert.DoesNotContain("ClearNextEpisodeHint();", continueMethod);
         Assert.Contains("await PlayWithOwnerAsync(nextId, libraryId: ActiveLibraryId, authority: authority, cancellationToken: ownerToken,", continueMethod);
         Assert.Contains("automaticContinuation: trigger == PlaybackStartTrigger.Automatic", continueMethod);
-        Assert.Contains("await ContinueShuffleAsync(trigger);", continueMethod);
+        Assert.Contains("return await ContinueShuffleAsync(trigger);", continueMethod);
     }
 
     [Fact]

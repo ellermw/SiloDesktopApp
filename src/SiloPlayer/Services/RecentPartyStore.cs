@@ -38,16 +38,17 @@ internal static class RecentPartyStore
     }
 
     internal static Task MarkPresenceAsync(SiloApiClient client, AuthService auth, string roomId, string proof,
-        string? phase = null, bool? left = null)
+        string? phase = null, bool? left = null, Func<bool>? canCommit = null)
         => UpdateAsync(client, auth, entries =>
         {
             if (entries.FirstOrDefault() is not { } current || current.RoomId != roomId || current.Token != proof ||
                 current.Left && left != false || current.Phase == "ended") return false;
             entries[0] = current with { Phase = phase ?? current.Phase, Left = left ?? current.Left, VisitedAt = DateTimeOffset.UtcNow };
             return true;
-        }, null);
+        }, null, canCommit);
 
-    private static async Task UpdateAsync(SiloApiClient client, AuthService auth, Func<List<Entry>, bool> update, string? directory)
+    private static async Task UpdateAsync(SiloApiClient client, AuthService auth, Func<List<Entry>, bool> update, string? directory,
+        Func<bool>? canCommit = null)
     {
         var authority = client.CaptureContext(); var path = PathFor(client, auth, directory);
         await Gate.WaitAsync();
@@ -67,6 +68,7 @@ internal static class RecentPartyStore
             try
             {
                 await File.WriteAllBytesAsync(staging, bytes);
+                if (!client.IsCurrentContext(authority) || canCommit?.Invoke() == false) return;
                 File.Move(staging, path, overwrite: true);
             }
             finally

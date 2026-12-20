@@ -8,6 +8,7 @@ namespace SiloPlayer.Core.Services;
 public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient client)
 {
     private long _revision;
+    private long _startRevision;
     private long _readRevision;
     private long? _pendingMutationRevision;
     private readonly object _gate = new();
@@ -22,20 +23,65 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
 
     public async Task<Shuffle> StartAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
     {
+        await using var start = await PrepareStartAsync(scope, ct);
+        start.Activate();
+        return start.Shuffle;
+    }
+
+    public sealed class PreparedStart(Shuffle shuffle, Action activate, Func<ValueTask> discard) : IAsyncDisposable
+    {
+        public Shuffle Shuffle { get; } = shuffle;
+        public void Activate() => activate();
+        public ValueTask DisposeAsync() => discard();
+    }
+
+    // The outgoing shuffle can advance or skip while a viewer confirms a new scope.
+    public async Task<PreparedStart> PrepareStartAsync(ShuffleScopeRequest scope, CancellationToken ct = default)
+    {
         var context = client.CaptureContext();
         long revision;
-        lock (_gate) revision = BeginMutation();
-        try
+        lock (_gate) revision = ++_startRevision;
+        bool Retired()
         {
-            var result = await api.CreateAsync(scope, context, ct);
+            lock (_gate) return revision != _startRevision || !client.IsCurrentContext(context);
+        }
+        Shuffle result;
+        try { result = await api.CreateAsync(scope, context, ct); }
+        catch (Exception) when (Retired())
+        {
+            throw new OperationCanceledException("Shuffle start retired.");
+        }
+        var completed = false;
+        void EnsurePending()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (completed || revision != _startRevision || !client.IsCurrentContext(context))
+                throw new OperationCanceledException("Shuffle start retired.", ct);
+        }
+        void Activate()
+        {
             lock (_gate)
             {
-                EnsureCurrent(revision, context, ct);
-                _context = context; Id = result.Id; Snapshot = result; Exhausted = false;
-                return result;
+                EnsurePending();
+                completed = true;
+                ClearActive();
+                _context = context; Id = result.Id; Snapshot = result;
             }
         }
-        finally { EndMutation(revision); }
+        async ValueTask DiscardAsync()
+        {
+            lock (_gate)
+            {
+                if (completed) return;
+                completed = true;
+            }
+            if (!client.IsCurrentContext(context)) return;
+            try { await api.DeleteAsync(result.Id, context, CancellationToken.None); }
+            catch { /* Best effort: the server also expires abandoned shuffles. */ }
+        }
+        try { lock (_gate) EnsurePending(); }
+        catch { await DiscardAsync(); throw; }
+        return new(result, Activate, DiscardAsync);
     }
 
     public void Attach(string id)
@@ -127,6 +173,16 @@ public sealed class ShufflePlaybackController(ShufflesApi api, SiloApiClient cli
     }
 
     public void Leave()
+    {
+        lock (_gate)
+        {
+            ++_startRevision;
+            ClearActive();
+        }
+    }
+
+    // A title handoff clears the outgoing shuffle, not a pending viewer selection.
+    public void ClearActive()
     {
         lock (_gate)
         {

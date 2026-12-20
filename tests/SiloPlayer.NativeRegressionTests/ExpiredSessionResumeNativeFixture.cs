@@ -5,14 +5,17 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
+using SiloPlayer.Messaging;
 using SiloPlayer.Player;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
@@ -76,20 +79,78 @@ internal static class ExpiredSessionResumeNativeFixture
             await Task.Delay(120);
             var fixture = new Fixture(service, provider, auth, api, wire, origin, proxy, root);
 
+            // A stale load must not steal the viewer's pause from the next
+            // switch. A terminal failure must still receive it after release.
+            Call(service, "BeginPlaybackBusy", true, null);
+            var oldRevision = (long)Field(service, "_playbackBusyRevision")!;
+            var current = Call(service, "BeginPlaybackBusy", true, null);
+            Call(service, "RecordTransportPauseIntent", true);
+            Check(Call(service, "TakeTransportPauseIntent", oldRevision) == null,
+                "A superseded load consumed its successor's pause.");
+            var receipt = Call(service, "ReleasePlaybackBusy", current, null, false)!;
+            Check(receipt.GetType().GetProperty("PauseIntent")!.GetValue(receipt) is true && !service.IsLoading,
+                "The failed switch lost the viewer's pause before Retry.");
+            Program.Log("PASS: a failed switch preserves Retry pause across a stale load callback.");
+
+            await fixture.InteractiveEndAsync();
             await fixture.ProgressFirstWhilePausedAsync();
             await fixture.MediaFailureWhilePausedAsync();
             await fixture.ResumeDuringRejectedReplanAsync();
             await fixture.CompletedAudiobookKeepaliveAsync(20);
             await fixture.CompletedAudiobookKeepaliveAsync(24); // Catalog runs four seconds past the WAV.
+            await fixture.CanceledPlayDuringRecoveryAsync();
+            await fixture.CanceledPlayDuringRecoveryAsync(pauseDuringStart: true);
+            await fixture.CanceledPlayDuringNativeLoadAsync();
+            await fixture.CanceledPlayDuringSeekAsync();
+            await fixture.CancelDuringInitialSubmissionAsync();
+            await fixture.CanceledPlayDuringSubtitleAsync("audio");
+            await fixture.CanceledPlayDuringSubtitleAsync("quality");
+            await fixture.CanceledPlayDuringSubtitleAsync("legacy-quality");
+            await fixture.CanceledPlayDuringSubtitleAsync("legacy-version");
+            await fixture.CanceledPlayDuringSubtitleAsync("adopted");
+            await fixture.CanceledPlayDuringSubtitleAsync("adopted-quality");
+            await fixture.CanceledPlayDuringSubtitleAsync("adopted-quality-late-play");
+            await fixture.CanceledPlayDuringSubtitleAsync("ended");
+            await fixture.CanceledPlayDuringSubtitleAsync("adopted", replace: true);
+            await fixture.CanceledPlayDuringSubtitleAsync("ended", replace: true);
+            await fixture.CanceledPlayDuringSubtitleAsync("command-first", replace: true);
             await fixture.MediaFirstAsync("direct-origin-404", hls: false, proxyNode: false, MediaServer.Refusal.NotFound);
             await fixture.MediaFirstAsync("direct-proxy-410-then-control-404", hls: false, proxyNode: true, MediaServer.Refusal.Gone);
             await fixture.MediaFirstAsync("hls-origin-404", hls: true, proxyNode: false, MediaServer.Refusal.NotFound);
             await fixture.MediaFirstAsync("hls-503-then-404", hls: true, proxyNode: false, MediaServer.Refusal.NotFound, replanAnswers: ["unavailable", "missing"]);
             await fixture.DirectUnavailableThenMissingAsync();
-            await fixture.FinalEndAsync("direct-proxy-410-admin-ended", hls: false, "playback_session_ended", "Playback ended");
+            await fixture.FinalEndAsync("direct-proxy-410-unspecified", hls: false, "playback_session_ended", "Playback ended");
+            await fixture.FinalEndAsync("hls-no-progress", hls: true, "playback_session_ended",
+                "Playback stopped because it stalled for too long.", "no_progress");
+            await fixture.FinalEndAsync("direct-admin", hls: false, "playback_session_ended",
+                "An administrator ended this playback session.", "admin");
             await fixture.FinalEndAsync("hls-paused-timeout", hls: true, "playback_session_paused_timeout", "Playback stopped because it was paused for too long.");
+            await fixture.AdminStopRaceAsync(progressFirst: false);
+            await fixture.AdminStopRaceAsync(progressFirst: true);
+            await fixture.AdminStopRaceAsync(progressFirst: true, holdAck: true);
+            await fixture.AdminStopRaceAsync(progressFirst: true, delayedFrame: true);
             await fixture.ConcurrentAndLateKeepaliveAsync();
             await fixture.StaleReplanAnswerAsync();
+            await fixture.ReplacementRefinementEndAsync(closeFirst: false);
+            await fixture.PreparationEndAsync(progress: true);
+            await fixture.PreparationEndAsync(progress: false);
+            await fixture.PreparationEndAsync(progress: false, room: true);
+            await fixture.ReplacementRefinementEndAsync(closeFirst: true);
+            await fixture.AudiobookPreparationEndAsync();
+            await fixture.AudiobookRecoveryEndAsync();
+            await fixture.StoppedAudiobookAsync();
+            await fixture.DelayedAudiobookContinuationAsync();
+            await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true);
+            await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true, decline: true);
+            await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true, decline: true, overlap: true);
+            await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true, decline: true, overlap: true, acceptedBetween: true);
+            await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true, decline: true, sleep: true);
+            await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true, decline: true, sleepDuring: "start");
+            await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true, decline: true, sleepDuring: "native");
+            await fixture.DelayedAudiobookContinuationAsync(viewerFirst: true, decline: true, sleepDuring: "native", resumeThenPause: true);
+            await fixture.PreparedRetirementAsync();
+            await fixture.SoloAdmissionAsync();
+            await fixture.PreparationEndAsync(progress: false, attach: true);
             Program.Log("PASS: an expired session (404) is replaced once at the current position with the same file, audio and pause intent, " +
                 "from progress first, from direct and HLS media first, after a proxy's generic 410 and after a 503; a typed final 410 leaves " +
                 "without a new start; concurrent and late answers start nothing more; the old URL is never reopened after a confirmed expiry.");
@@ -227,6 +288,349 @@ internal static class ExpiredSessionResumeNativeFixture
                 name + ": recovery or close failed to save the completed position.");
         }
 
+        private async Task CancelPlayAsync(Case run)
+        {
+            var gate = (SemaphoreSlim)Field(service, "_playRequestGate")!;
+            using var stop = new CancellationTokenSource();
+            await gate.WaitAsync();
+            try
+            {
+                var generation = Field(service, "_playRequestGeneration");
+                var pending = service.PlayAsync("another-episode", cancellationToken: stop.Token);
+                await Until(() => !Equals(generation, Field(service, "_playRequestGeneration")), 5, "Play did not reserve its turn.");
+                stop.Cancel();
+                try { await pending; } catch (OperationCanceledException) { }
+            }
+            finally { gate.Release(); }
+            Check(ReferenceEquals(service.Manager, run.Manager), "The canceled play replaced the active manager.");
+        }
+
+        private async Task CancelPlayInDrainAsync(Case run)
+        {
+            var gate = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
+            var revision = Field(service, "_playbackBusyRevision");
+            using var request = new CancellationTokenSource();
+            // Queue ahead of the play so we take the gate as soon as its drain cancels a held seek.
+            var holdGate = gate.WaitAsync(TimeSpan.FromSeconds(5));
+            var generation = Field(service, "_seekRestartGeneration");
+            var play = service.PlayAsync("another-episode", cancellationToken: request.Token);
+            Check(await holdGate, "Could not hold the transport gate.");
+            try
+            {
+                await Until(() => !Equals(generation, Field(service, "_seekRestartGeneration")), 3, "The live play did not enter the drain.");
+                Check(!play.IsCompleted, "The play did not wait for the held transport gate.");
+                request.Cancel();
+                await play.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(ReferenceEquals(service.Manager, run.Manager) && Equals(revision, Field(service, "_playbackBusyRevision")),
+                    "The canceled drain replaced the manager or changed the busy revision.");
+            }
+            finally { gate.Release(); }
+        }
+
+        internal async Task CanceledPlayDuringSubtitleAsync(string scenario, bool replace = false)
+        {
+            var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
+            var detail = await freshness.ReadAsync("fixture-episode", _ => Task.FromResult(WatchDetail()), CancellationToken.None);
+            detail.Versions[0].SubtitleTracks = [new() { Index = 2, Codec = "dvd_subtitle" }];
+            wire.NextPlan = new(Direct, origin, BurnIn: true);
+            await service.PlayAsync(detail.ContentId, fromStart: true, subtitleSelection: 0, prefetchedWatchDetail: detail);
+            var manager = service.Manager!;
+            var session = manager.CurrentSession!;
+            var mpv = (MpvPlayer)Field(service, "_mpv")!;
+            await Until(() => !service.IsLoading && !mpv.IsPaused && !service.IsPaused && service.ActiveSubtitleServerIndex == 0 &&
+                Field(service, "_loadedMediaInitCts") == null, 10, "The playing burn-in did not settle.");
+            var starts = wire.Starts;
+            var load = Field(service, "_mpvLoadBusyRevision");
+            var hold = wire.HoldReplan(session.SessionId);
+            var notices = new ConcurrentQueue<string>();
+            var notice = typeof(PlayerService).GetEvent("PlaybackNoticeShown", Flags)!;
+            Action<string> record = notices.Enqueue;
+            notice.GetAddMethod(true)!.Invoke(service, [record]);
+            // The adoption barrier below holds the UI thread, so the HTTP response
+            // must be able to publish without posting back to its dispatcher.
+            var off = Task.Run(() => service.SetSubtitleTrackAndPersistAsync(0, null, null));
+            try
+            {
+                await wire.ReplanHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await Until(() => mpv.IsPaused && service.IsLoading, 3, "Subtitle Off did not freeze the file.");
+                var revision = Field(service, "_playbackBusyRevision");
+                var queued = scenario switch
+                {
+                    "audio" => service.SwitchAudioTrackAsync(0),
+                    "quality" => service.SelectQualityAsync("720p"),
+                    _ => Task.CompletedTask,
+                };
+                if (scenario is "audio" or "quality")
+                    Check(!queued.IsCompleted && !Equals(revision, Field(service, "_playbackBusyRevision")),
+                        "The switch did not preempt Off before waiting for the gate.");
+                if (scenario is "legacy-quality" or "legacy-version")
+                {
+                    var drain = Field(service, "_seekRestartGeneration");
+                    var message = scenario == "legacy-quality" ? new[] { "silo-quality-select", "720p" }
+                        : new[] { "silo-version-select", session.MediaFileId.ToString() };
+                    Call(service, "OnScriptMessage", (object)message);
+                    await Until(() => !Equals(drain, Field(service, "_seekRestartGeneration")) &&
+                        !Equals(revision, Field(service, "_playbackBusyRevision")), 3, "The legacy switch did not enter its drain.");
+                }
+                if (scenario == "ended") wire.QueueReplan(session.SessionId, "playback_session_ended");
+                using var stop = new CancellationTokenSource();
+                var file = (long)Field(service, "_playbackFileGeneration")!;
+                var gate = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
+                // Queue ahead of the replacement so its commit cannot hide an
+                // outgoing recovery or outrun the queued session-end handler.
+                var latePlay = scenario == "adopted-quality-late-play";
+                var barrier = replace || latePlay ? gate.WaitAsync(TimeSpan.FromSeconds(8)) : null;
+                var adopted = latePlay || scenario is "adopted" or "adopted-quality";
+                Task StartReplacement()
+                {
+                    var request = service.PlayAsync("fixture-replacement", cancellationToken: stop.Token);
+                    Check((bool)Field(service, "_playDrainPending")!, "The replacement did not enter the drain.");
+                    return request;
+                }
+                Task play;
+                // Publication uses the manager lock; native submission needs the player lock.
+                lock (Field(service, "_playbackBusyLock")!)
+                {
+                    if (adopted)
+                    {
+                        wire.RemoveBurnIn(session.SessionId);
+                        var guard = (SemaphoreSlim)Field(manager, "_replanGuard")!;
+                        hold.SetResult();
+                        Check(SpinWait.SpinUntil(() => guard.CurrentCount == 1, TimeSpan.FromSeconds(5)) &&
+                            manager.CurrentSession is { IsSubtitleBurnedIn: false } && Equals(load, Field(service, "_mpvLoadBusyRevision")),
+                            "Did not intercept the adopted Off plan before submission.");
+                        if (scenario == "adopted-quality" || latePlay)
+                        {
+                            queued = service.SelectQualityAsync("720p");
+                            Check(!queued.IsCompleted && !Equals(revision, Field(service, "_playbackBusyRevision")),
+                                "Quality did not preempt the adopted plan.");
+                            // Late play already has a barrier ahead of quality.
+                            if (!latePlay) barrier = gate.WaitAsync(TimeSpan.FromSeconds(8));
+                        }
+                    }
+                    play = latePlay ? Task.CompletedTask : StartReplacement();
+                    if (barrier == null) stop.Cancel();
+                }
+                if (latePlay)
+                {
+                    Check(await barrier!, "The subtitle worker did not release the gate ahead of quality.");
+                    try
+                    {
+                        await off.WaitAsync(TimeSpan.FromSeconds(5));
+                        Check(!queued.IsCompleted && mpv.GetPropertyFlag("pause") && Equals(load, Field(service, "_mpvLoadBusyRevision")),
+                            "Subtitle cleanup thawed the obsolete burn-in while quality was queued.");
+                        play = StartReplacement();
+                        stop.Cancel();
+                        await play.WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    finally { gate.Release(); }
+                }
+                else if (scenario == "adopted-quality")
+                {
+                    Check(await barrier!, "The queued switch did not drain.");
+                    try
+                    {
+                        await queued.WaitAsync(TimeSpan.FromSeconds(5));
+                        Check(!off.IsCompleted && !play.IsCompleted && !service.IsLoading && Equals(load, Field(service, "_mpvLoadBusyRevision")),
+                            "The stale switch did not release its claim without loading.");
+                        stop.Cancel();
+                        await play.WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    finally { gate.Release(); }
+                }
+                else if (barrier != null)
+                {
+                    if (scenario == "command-first")
+                    {
+                        await (Task)Call(service, "HandleWebSocketCommand", new WebSocketCommand
+                        {
+                            OriginSessionId = session.SessionId, Name = "stop", IssuedByKind = "admin",
+                        })!;
+                        await Until(() => Equals(Field(service, "_serverEndedSessionLeft"), session.SessionId),
+                            3, "The command did not reach the player before the subtitle answer.");
+                        Check(!off.IsCompleted && !play.IsCompleted, "The command did not race the held subtitle response.");
+                    }
+                    hold.TrySetResult();
+                    Check(await barrier, "The subtitle worker did not release the replacement drain.");
+                    try
+                    {
+                        if (scenario == "command-first")
+                        {
+                            await off.WaitAsync(TimeSpan.FromSeconds(5));
+                            Check(manager.CurrentSessionEnded && mpv.IsPaused && service.IsPaused &&
+                                mpv.GetPropertyFlag("pause"), "Subtitle cleanup resumed the administrator-stopped input.");
+                        }
+                        if (scenario == "ended")
+                            await Until(() => Equals(Field(service, "_serverEndedSessionLeft"), session.SessionId),
+                                3, "The final answer did not reach the player during the drain.");
+                        Check(!play.IsCompleted && !(bool)Field(service, "_closing")! &&
+                            !(bool)Field(service, "_prematureEofRecoveryActive")! && Equals(load, Field(service, "_mpvLoadBusyRevision")),
+                            "The outgoing session closed the player or announced Reconnecting playback during replacement.");
+                    }
+                    finally { gate.Release(); }
+                    await Task.WhenAll(off, play).WaitAsync(TimeSpan.FromSeconds(10));
+                    await Until(() => service.ContentId == "fixture-replacement" && !service.IsLoading &&
+                        (bool)Field(service, "_transportHasFirstOutput")!, 10, "The replacement did not play.");
+                    Check(!notices.Contains("Reconnecting playback"), "The player announced recovery of the outgoing title.");
+                    Check(wire.Starts == starts + 1 && !ReferenceEquals(service.Manager, manager) &&
+                        (long)Field(service, "_playbackFileGeneration")! == file + 1 &&
+                        (scenario != "ended" || wire.ReplanStatuses(session.SessionId).SequenceEqual([410])),
+                        "The retiring session issued an extra load or start, or lost its final answer.");
+                    return;
+                }
+                await play.WaitAsync(TimeSpan.FromSeconds(5));
+                hold.TrySetResult();
+                await Task.WhenAll(off, queued).WaitAsync(TimeSpan.FromSeconds(8));
+                if (scenario == "ended")
+                {
+                    var toast = (FrameworkElement)root.FindName("ToastHost");
+                    await Until(() => service.State == PlayerState.Idle && service.Manager == null &&
+                        Descendants(toast).OfType<TextBlock>().Count(t => t.Text == "Playback ended") == 1,
+                        5, "The retired subtitle choice swallowed the final response or duplicated the notice.");
+                    Check(wire.ReplanStatuses(session.SessionId).SequenceEqual([410]) && wire.Starts == starts &&
+                        Equals(load, Field(service, "_mpvLoadBusyRevision")), "The ended subtitle request restarted playback.");
+                    return;
+                }
+                await Until(() => !service.IsLoading && !service.IsSwitchingContent && !service.IsQualitySwitchActive && !service.IsPaused && !mpv.IsPaused &&
+                    Field(service, "_pendingSubtitlePreferenceOwner") == null, 10, scenario + ": abandoned switch retained busy or pause.");
+                Check(ReferenceEquals(manager, service.Manager) && wire.Starts == starts &&
+                    (adopted ? !Equals(load, Field(service, "_mpvLoadBusyRevision")) :
+                        Equals(load, Field(service, "_mpvLoadBusyRevision")) && ReferenceEquals(session, manager.CurrentSession) &&
+                        service.ActiveSubtitleServerIndex == 0), scenario + ": the surviving grant did not match native playback.");
+            }
+            finally
+            {
+                notice.GetRemoveMethod(true)!.Invoke(service, [record]);
+                hold.TrySetResult();
+                if (service.State != PlayerState.Idle || (bool)Field(service, "_closing")!) await service.CloseAsync();
+            }
+        }
+
+        internal async Task CanceledPlayDuringSeekAsync()
+        {
+            var run = await BeginAsync("canceled-play-during-seek", hls: true, proxyNode: false, cut: false);
+            Set(service, "_timelineOffsetSeconds", 5d);
+            var hold = wire.HoldReplan(run.SessionId);
+            try
+            {
+                service.SeekTo(1); // Before the exposed HLS window.
+                await wire.ReplanHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(service.IsLoading && service.IsSwitchingContent, "The held seek did not claim busy.");
+                await CancelPlayInDrainAsync(run);
+            }
+            finally { hold.TrySetResult(); }
+
+            Check(!service.IsLoading && !service.IsSwitchingContent && wire.Starts == run.Starts && run.Manager.SessionId == run.SessionId,
+                "The canceled drain stranded or replaced the original session.");
+            await PlayingAsync(run);
+            service.SeekTo(15); // In the surviving window, native second 10.
+            await Until(() => run.Mpv.Position >= 9.5, 3, "The surviving player rejected a subsequent seek.");
+            await EndAsync(run);
+        }
+
+        internal async Task CanceledPlayDuringRecoveryAsync(bool pauseDuringStart = false)
+        {
+            var run = await BeginAsync("canceled-play-during-recovery", hls: false, proxyNode: false, cut: false);
+            await Until(() => !run.Mpv.IsPaused && !service.IsPaused, 3, "Recovery must start while playing.");
+            var position = run.Mpv.Position;
+            var hold = wire.HoldNextStart();
+            var recovery = (Task)Call(service, "RecoverInterruptedStreamAsync", position, "progress-reporting-failed", null)!;
+            try
+            {
+                await wire.StartHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Check(service.IsLoading, "Recovery was not loading while the replacement start was held.");
+                if (pauseDuringStart) service.SetPaused(true);
+                await CancelPlayAsync(run);
+                await CancelPlayInDrainAsync(run);
+            }
+            finally { hold.TrySetResult(); }
+
+            await recovery.WaitAsync(TimeSpan.FromSeconds(10));
+            await Until(() => Replaced(run), 10, "The canceled play stranded the recovery before native loading.");
+            if (pauseDuringStart)
+            {
+                await Until(() => !service.IsLoading && (bool)Field(service, "_transportHasFirstOutput")!,
+                    10, "The paused replacement did not finish loading.");
+                Check(run.Mpv.IsPaused && service.IsPaused, "The canceled play lost the viewer's newer pause.");
+                service.SetPaused(false);
+            }
+            await PlayingAsync(run);
+            await Until(() => !service.IsLoading && !(bool)Field(service, "_switchingContent")! &&
+                !(bool)Field(service, "_prematureEofRecoveryActive")!, 5, "The recovered player remained busy.");
+            AssertOneReplacement(run, expected: Math.Max(0, position - 2), tolerance: 0.6);
+            await EndAsync(run);
+        }
+
+        internal async Task CanceledPlayDuringNativeLoadAsync()
+        {
+            // Give the directly installed manager the shell cover owner normally created by PlayCoreAsync.
+            Set(service, "_playbackCts", new CancellationTokenSource());
+            var run = await BeginAsync("canceled-play-during-native-load", hls: false, proxyNode: false, cut: false);
+            var cover = (FrameworkElement)root.FindName("LoadingOverlay");
+            await Until(() => cover.Visibility == Visibility.Collapsed && !run.Mpv.IsPaused, 5, "Initial playback did not settle.");
+            var position = run.Mpv.Position;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            run.Media.HoldResponse("fixture-session-" + (run.Starts + 1), release.Task);
+            // mpv dispatches these events serially. This subscriber runs after the player's
+            // FILE_LOADED handler, before the event pump can dispatch PLAYBACK_RESTART.
+            var afterLoad = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Loaded() => afterLoad.TrySetResult(CancelPlayAsync(run));
+            run.Mpv.FileLoaded += Loaded;
+            try
+            {
+                var recovery = (Task)Call(service, "RecoverInterruptedStreamAsync", position, "progress-reporting-failed", null)!;
+                await recovery.WaitAsync(TimeSpan.FromSeconds(10));
+                await Until(() => cover.Visibility == Visibility.Visible && Field(service, "_fileLoadTimeoutCts") != null,
+                    5, "The submitted replacement did not show its cover before FILE_LOADED.");
+                await CancelPlayAsync(run);
+                await CancelPlayInDrainAsync(run);
+                release.TrySetResult();
+                await afterLoad.Task.Unwrap().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally { release.TrySetResult(); run.Mpv.FileLoaded -= Loaded; }
+
+            await Until(() => Replaced(run), 10, "The canceled play stranded the submitted replacement.");
+            await PlayingAsync(run);
+            await Until(() => !service.IsLoading && !service.IsSwitchingContent && Field(service, "_fileLoadTimeoutCts") == null &&
+                cover.Visibility == Visibility.Collapsed, 5, "The recovered load retained its busy state or cover.");
+            AssertOneReplacement(run, expected: Math.Max(0, position - 2), tolerance: 0.6);
+            await EndAsync(run);
+        }
+
+        internal async Task CancelDuringInitialSubmissionAsync()
+        {
+            var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
+            var detail = await freshness.ReadAsync("fixture-episode", _ => Task.FromResult(WatchDetail()), CancellationToken.None);
+            var starts = wire.Starts;
+            var id = "fixture-session-" + (starts + 1);
+            wire.NextPlan = new(Direct, origin);
+            using var request = new CancellationTokenSource();
+            // BeginOwnedMpvLoad retires the previous initializer synchronously after
+            // claiming the native load, before creating its watchdog and freezing mpv.
+            using var previousInit = new CancellationTokenSource();
+            using var registration = previousInit.Token.Register(request.Cancel);
+            Check(Field(service, "_loadedMediaInitCts") == null, "Previous initialization was still active.");
+            Set(service, "_loadedMediaInitCts", previousInit);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            origin.HoldResponse(id, release.Task);
+            try
+            {
+                await service.PlayAsync(detail.ContentId, fromStart: true, prefetchedWatchDetail: detail, cancellationToken: request.Token);
+                Check(request.IsCancellationRequested && service.Manager?.SessionId == id &&
+                    Field(service, "_fileLoadTimeoutCts") is CancellationTokenSource { IsCancellationRequested: false },
+                    "Cancellation during submission retired the accepted load or its watchdog.");
+            }
+            finally { release.TrySetResult(); }
+
+            var run = new Case("initial-submission-cancellation", service.Manager!, id, origin, (MpvPlayer)Field(service, "_mpv")!, wire.Starts);
+            await PlayingAsync(run);
+            var cover = (FrameworkElement)root.FindName("LoadingOverlay");
+            await Until(() => !service.IsLoading && !service.IsSwitchingContent && Field(service, "_fileLoadTimeoutCts") == null &&
+                cover.Visibility == Visibility.Collapsed, 5, "The accepted initial load retained its busy state or cover.");
+            Check(wire.Starts == starts + 1 && service.Manager?.SessionId == id, "The initial load required a replacement.");
+            await EndAsync(run);
+        }
+
         /// <summary>The media fails first; the owned control check (progress or the recovery replan) answers 404.</summary>
         internal async Task MediaFirstAsync(string name, bool hls, bool proxyNode, MediaServer.Refusal refusal, string[]? replanAnswers = null)
         {
@@ -287,11 +691,12 @@ internal static class ExpiredSessionResumeNativeFixture
         }
 
         /// <summary>A typed final 410 on the owned check: the notice-and-close path, no new start, no reopen.</summary>
-        internal async Task FinalEndAsync(string name, bool hls, string code, string notice)
+        internal async Task FinalEndAsync(string name, bool hls, string code, string notice, string? reason = null)
         {
             var run = await BeginAsync(name, hls, proxyNode: !hls, cut: true);
             var stops = wire.Stops;
             // HLS: only the recovery replan answers, so the leave provably comes from that check, not a keepalive report.
+            if (reason != null) wire.EndReasons[run.SessionId] = reason;
             if (hls) wire.QueueReplan(run.SessionId, code);
             else wire.End(run.SessionId, code);
             run.Media.Refuse(run.SessionId, hls ? MediaServer.Refusal.NotFound : MediaServer.Refusal.Gone);
@@ -300,6 +705,8 @@ internal static class ExpiredSessionResumeNativeFixture
             var toast = (FrameworkElement)root.FindName("ToastHost");
             await Until(() => Descendants(toast).OfType<TextBlock>().Any(text => text.Text == notice), 3, name + ": the end's notice was not shown.");
             await Task.Delay(1500);
+            Check(Descendants(toast).OfType<TextBlock>().Count(text => text.Text == notice) == 1,
+                name + ": the session end must produce one toast.");
             Check(wire.Starts == run.Starts, name + ": the ended session started a new attempt.");
             Check(wire.Stops == stops, name + ": a stop was sent to the session the server had already ended.");
             Check(run.Media.LoadsAfterRefusal(run.SessionId) == 0, name + ": the ended session's URL was reopened.");
@@ -368,7 +775,586 @@ internal static class ExpiredSessionResumeNativeFixture
             await EndAsync(run);
         }
 
-        private async Task<Case> BeginAsync(string name, bool hls, bool proxyNode, bool cut, int? audiobookDuration = null)
+        internal async Task InteractiveEndAsync()
+        {
+            var run = await BeginAsync("quality-410", hls: false, proxyNode: false, cut: false);
+            wire.QueueReplan(run.SessionId, "playback_session_ended");
+            await service.SelectQualityAsync("720p");
+            Check(wire.ReplanStatuses(run.SessionId).SequenceEqual(new[] { 410 }), "Expected a single final quality replan.");
+            Check(service.ErrorMessage == null && Field(service, "_playbackTerminalState") == null &&
+                !service.IsQualitySwitchActive && !service.IsLoading,
+                "A final quality response showed a switch error or retained the busy state.");
+            var toast = (FrameworkElement)root.FindName("ToastHost");
+            await Until(() => service.State == PlayerState.Idle && Descendants(toast).OfType<TextBlock>()
+                .Count(text => text.Text == "Playback ended") == 1, 5, "The final quality response did not leave with one notice.");
+            Check(wire.Starts == run.Starts, "A final quality response started recovery.");
+            run.Manager.Dispose();
+        }
+
+        // Hold the UI continuation until the manager has recorded the 410, leaving
+        // OnPlaybackSessionEnded queued so close cannot mask a second error.
+        private void EndBeforeDispatch(PlaybackManager manager, string id, double position)
+        {
+            wire.End(id, "playback_session_ended");
+            try
+            {
+                Task.Run(() => manager.ReportProgressNowAsync(position, isPaused: false))
+                    .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            }
+            catch (PlaybackSessionEndedException) { }
+        }
+
+        internal async Task ReplacementRefinementEndAsync(bool closeFirst)
+        {
+            var toast = (FrameworkElement)root.FindName("ToastHost");
+            await Until(() => !Descendants(toast).OfType<TextBlock>().Any(text => text.Text == "Playback ended"),
+                8, "The previous end notice did not expire.");
+            var run = await BeginAsync("replacement-refinement-end", hls: false, proxyNode: false, cut: false);
+            var load = Field(service, "_mpvLoadBusyRevision");
+            run.Manager.RecordLocalSubtitleSelection(null);
+            var id = "fixture-session-" + (run.Starts + 1);
+            wire.NextPlan = new(Hls, origin, BurnIn: true);
+            var hold = wire.HoldReplan(id);
+            wire.QueueReplan(id, "unavailable");
+            try
+            {
+                var recovery = Task.Run(() => (Task)Call(service, "RecoverInterruptedStreamAsync",
+                    run.Mpv.Position, "progress-reporting-failed", null)!);
+                await wire.ReplanHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                EndBeforeDispatch(run.Manager, id, 0);
+                Check(run.Manager.CurrentSessionEnded && wire.ProgressStatuses(id).Contains(410), "The replacement did not end during refinement.");
+                if (closeFirst)
+                {
+                    // The directly installed manager has no playback token to cancel the held 503.
+                    await Until(() => service.State == PlayerState.Idle && service.Manager == null &&
+                        run.Manager.SessionId == null && !(bool)Field(service, "_closing")!,
+                        5, "The 410 did not finish closing before the refinement failed.");
+                    Check(!recovery.IsCompleted, "The refinement did not outlive close.");
+                }
+                hold.SetResult();
+                recovery.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                Check(wire.ReplanStatuses(id).SequenceEqual([503]) && service.ErrorMessage == null &&
+                    Field(service, "_playbackTerminalState") == null && Equals(load, Field(service, "_mpvLoadBusyRevision")),
+                    "A failed subtitle refinement showed a recovery error or loaded the ended replacement.");
+                await Until(() => service.State == PlayerState.Idle && Descendants(toast).OfType<TextBlock>()
+                    .Count(text => text.Text == "Playback ended") == 1, 5, "The ended replacement did not leave with one notice.");
+                Check(wire.Starts == run.Starts + 1, "Recovery restarted the ended replacement.");
+            }
+            finally { hold.TrySetResult(); }
+        }
+
+        internal async Task AudiobookPreparationEndAsync()
+        {
+            var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
+            var detail = await freshness.ReadAsync("fixture-book", _ => Task.FromResult(new WatchDetailResponse
+            {
+                ContentId = "fixture-book", Type = "audiobook",
+                Versions = [new() { FileId = 41, Duration = 3600, CodecAudio = "aac" },
+                    new() { FileId = 42, Duration = 1200, CodecAudio = "aac" }],
+            }), CancellationToken.None);
+            var load = Field(service, "_mpvLoadBusyRevision");
+            var id = "fixture-session-" + (wire.Starts + 1);
+            var saves = wire.SyncBodies.Count; // Earlier cases in this run save audiobook progress too.
+            wire.NextPlan = new(Direct, origin, SourceStart: 600);
+            // SessionStarted runs after adoption but before the first native load.
+            void End(string session) => EndBeforeDispatch(service.Manager!, session, 600);
+            service.SessionStarted += End;
+            try { await service.PlayAsync(detail.ContentId, startPositionOverride: 4200, prefetchedWatchDetail: detail); }
+            finally { service.SessionStarted -= End; }
+            await Until(() => service.Manager == null && !service.IsLoading, 5, "The ended audiobook did not close.");
+            Check(StartPosition() == 600 && wire.ProgressStatuses(id).Contains(410) && Equals(load, Field(service, "_mpvLoadBusyRevision")),
+                "The audiobook did not end before loading its resumed second part.");
+            using var sync = JsonDocument.Parse(wire.SyncBodies.Skip(saves).Single());
+            var item = sync.RootElement.GetProperty("items")[0];
+            Check(item.GetProperty("media_item_id").GetString() == detail.ContentId && item.GetProperty("force_overwrite").GetBoolean() &&
+                item.GetProperty("position_ms").GetInt64() == 4200000 && item.GetProperty("duration_ms").GetInt64() == 4800000,
+                "The final audiobook write lost the accepted position within the second part.");
+        }
+
+        internal async Task AudiobookRecoveryEndAsync()
+        {
+            var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
+            var detail = await freshness.ReadAsync("fixture-book", _ => Task.FromResult(new WatchDetailResponse
+            {
+                ContentId = "fixture-book", Type = "audiobook",
+                Versions = [new() { FileId = 41, Duration = 300, CodecAudio = "aac" },
+                    new() { FileId = 42, Duration = 1200, CodecAudio = "aac" }],
+            }), CancellationToken.None);
+            // Start within the short WAV, then simulate a keepalive failure at book second 900.
+            wire.NextPlan = new(Direct, origin, SourceStart: 1);
+            await service.PlayAsync(detail.ContentId, startPositionOverride: 301, prefetchedWatchDetail: detail);
+            await Until(() => (bool)Field(service, "_transportHasFirstOutput")!, 10, "The second part never produced output.");
+            var load = Field(service, "_mpvLoadBusyRevision");
+            var id = "fixture-session-" + (wire.Starts + 1);
+            var saves = wire.SyncBodies.Count;
+            wire.NextPlan = new(Direct, origin, SourceStart: 598);
+            void End(string session) => EndBeforeDispatch(service.Manager!, session, StartPosition());
+            service.SessionStarted += End;
+            try { await (Task)Call(service, "RecoverInterruptedStreamAsync", 900d, "progress-reporting-failed", null)!; }
+            finally { service.SessionStarted -= End; }
+            await Until(() => service.Manager == null && service.State == PlayerState.Idle && wire.SyncBodies.Count > saves,
+                5, "The ended audiobook replacement did not close and save.");
+            using var start = JsonDocument.Parse(wire.StartBodies.Last());
+            Check(start.RootElement.GetProperty("file_id").GetString() == "42" && StartPosition() == 598 &&
+                start.RootElement.GetProperty("progress_persistence").GetString() == "client" &&
+                wire.ProgressStatuses(id).Contains(410) && Equals(load, Field(service, "_mpvLoadBusyRevision")),
+                "Recovery did not start at part second 598 and end before native loading.");
+            using var sync = JsonDocument.Parse(wire.SyncBodies.Last());
+            var item = sync.RootElement.GetProperty("items")[0];
+            Check(item.GetProperty("media_item_id").GetString() == detail.ContentId && item.GetProperty("force_overwrite").GetBoolean() &&
+                item.GetProperty("position_ms").GetInt64() == 898000 && item.GetProperty("duration_ms").GetInt64() == 1500000,
+                "The final recovery save did not add the audiobook part offset exactly once.");
+        }
+
+        private async Task<WatchDetailResponse> BeginBookAsync()
+        {
+            var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
+            var book = await freshness.ReadAsync("fixture-book", _ => Task.FromResult(new WatchDetailResponse
+            {
+                ContentId = "fixture-book", Type = "audiobook",
+                Versions = [new() { FileId = 41, Duration = 300, CodecAudio = "aac" },
+                    new() { FileId = 42, Duration = 1200, CodecAudio = "aac" }],
+            }), CancellationToken.None);
+            wire.NextPlan = new(Direct, origin, FileId: 41);
+            await service.PlayAsync(book.ContentId, fromStart: true, prefetchedWatchDetail: book);
+            await Until(() => !service.IsLoading && service.ActiveMediaFileId == 41 && (bool)Field(service, "_transportHasFirstOutput")!,
+                10, "The first audiobook part did not load.");
+            return book;
+        }
+
+        internal async Task StoppedAudiobookAsync()
+        {
+            await BeginBookAsync();
+            var manager = service.Manager!;
+            var mpv = service.Mpv!;
+            await Until(() => !mpv.IsPaused, 3, "The book did not start playing.");
+            var drain = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
+            await drain.WaitAsync();
+            var replacement = service.PlayAsync("fixture-episode", fromStart: true);
+            try
+            {
+                await Until(() => (bool)Field(service, "_playDrainPending")!, 3, "Replacement did not enter the drain.");
+                await (Task)Call(service, "HandleWebSocketCommand", new WebSocketCommand
+                {
+                    OriginSessionId = manager.SessionId!, Name = "stop", IssuedByKind = "admin",
+                })!;
+                await Until(() => manager.CurrentSessionEnded && mpv.IsPaused, 3, "The command did not pause the book.");
+                var seek = Field(service, "_audiobookSeekRevision");
+                Set(service, "_audiobookPausedAt", DateTimeOffset.UtcNow.AddMinutes(-2));
+                service.ToggleAudiobookPlayback();
+                Check(!replacement.IsCompleted && mpv.GetPropertyFlag("pause") && Equals(seek, Field(service, "_audiobookSeekRevision")),
+                    "Listening controls resumed or rewound the administrator-stopped book.");
+            }
+            finally { drain.Release(); }
+            await replacement.WaitAsync(TimeSpan.FromSeconds(10));
+            await Until(() => service.ContentId == "fixture-episode" && !service.IsLoading && service.Mpv?.IsPaused == false,
+                10, "The administrator stop affected the replacement.");
+            await service.CloseAsync();
+        }
+
+        internal async Task DelayedAudiobookContinuationAsync(bool viewerFirst = false, bool decline = false,
+            bool overlap = false, bool sleep = false, bool acceptedBetween = false, string? sleepDuring = null, bool resumeThenPause = false)
+        {
+            var book = await BeginBookAsync();
+            var starts = wire.Starts;
+            if (viewerFirst)
+            {
+                var confirm = typeof(PlayerService).GetProperty("ConfirmSoloPlayback", Flags)!;
+                var original = confirm.GetValue(service);
+                var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Func<bool>? current = null;
+                var acceptNext = acceptedBetween;
+                confirm.SetValue(service, (Func<CancellationToken, Func<bool>, Task<bool>>)((_, owns) =>
+                {
+                    if (overlap && current != null)
+                    {
+                        var accept = acceptNext;
+                        acceptNext = false;
+                        return Task.FromResult(accept);
+                    }
+                    current = owns;
+                    return answer.Task;
+                }));
+                try
+                {
+                    var pending = service.PlayAsync("fixture-episode", fromStart: true);
+                    Check(current?.Invoke() == true && !pending.IsCompleted, "Viewer confirmation was not held.");
+                    var saves = wire.SyncBodies.Count;
+                    await ((Task)Call(service, "ContinueAudiobookPartAsync", book.ContentId, 42, 300d)!).WaitAsync(TimeSpan.FromSeconds(5));
+                    Check(wire.SyncBodies.Count > saves && current?.Invoke() == true && wire.Starts == starts && !service.IsSwitchingContent,
+                        "Audiobook EOF retired the pending confirmation or skipped the progress save.");
+                    if (acceptedBetween)
+                    {
+                        var drain = (SemaphoreSlim)Field(service, "_transportRestartGate")!;
+                        await drain.WaitAsync();
+                        var accepted = service.PlayAsync("fixture-selected", fromStart: true);
+                        try
+                        {
+                            await Until(() => (bool)Field(service, "_playDrainPending")!, 3, "Accepted start did not enter the drain.");
+                            var reserved = Field(service, "_viewerPlayReservation");
+                            await service.PlayAsync("fixture-other", fromStart: true).WaitAsync(TimeSpan.FromSeconds(5));
+                            answer.SetResult(false);
+                            await pending.WaitAsync(TimeSpan.FromSeconds(5));
+                            await Task.Delay(250); // Let the deferred boundary observe both answers.
+                            Check(!accepted.IsCompleted && ReferenceEquals(reserved, Field(service, "_viewerPlayReservation")),
+                                "A later decline let EOF cancel the accepted start.");
+                        }
+                        finally { drain.Release(); }
+                        await accepted.WaitAsync(TimeSpan.FromSeconds(10));
+                        await Until(() => !service.IsLoading && service.ContentId == "fixture-selected", 10, "The selected title did not load.");
+                        Check(wire.Starts == starts + 1 && !service.IsAudiobook, "An extra audiobook part started after the decline.");
+                        return;
+                    }
+                    if (overlap)
+                    {
+                        await service.PlayAsync("fixture-other", fromStart: true).WaitAsync(TimeSpan.FromSeconds(5));
+                        Check(current?.Invoke() == false && !pending.IsCompleted && wire.Starts == starts,
+                            "The second declined request did not supersede the held confirmation.");
+                    }
+                    if (sleep)
+                    {
+                        service.SetAudiobookSleepTimer(TimeSpan.FromMilliseconds(100), null);
+                        await Until(() => service.AudiobookSleepDeadline == null && service.IsPaused, 5,
+                            "The time-based sleep timer did not pause the book during confirmation.");
+                    }
+                    if (sleepDuring != null)
+                    {
+                        var id = "fixture-session-" + (starts + 1);
+                        var unblock = sleepDuring == "start" ? wire.HoldNextStart() : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        if (sleepDuring == "native") origin.HoldResponse(id, unblock.Task);
+                        try
+                        {
+                            answer.SetResult(false);
+                            await pending.WaitAsync(TimeSpan.FromSeconds(5));
+                            if (sleepDuring == "start") await wire.StartHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                            else await Until(() => service.Manager?.SessionId == id && Field(service, "_fileLoadTimeoutCts") != null,
+                                5, "The second part did not submit its native load.");
+                            service.SetAudiobookSleepTimer(TimeSpan.FromMilliseconds(100), null);
+                            await Until(() => service.AudiobookSleepDeadline == null, 5, "Sleep did not expire during " + sleepDuring);
+                            if (resumeThenPause)
+                            {
+                                // Both listening surfaces use this toggle. Keep FILE_LOADED blocked for both taps.
+                                var mpv = service.Mpv!;
+                                await Until(() => mpv.IsPaused, 3, "Sleep did not pause the loading part.");
+                                service.ToggleAudiobookPlayback();
+                                await Until(() => !mpv.IsPaused, 3, "The listener could not resume the loading part.");
+                                service.ToggleAudiobookPlayback();
+                                await Until(() => mpv.IsPaused, 3, "The listener could not pause the loading part again.");
+                            }
+                        }
+                        finally { unblock.TrySetResult(); }
+                        await Until(() => service.Manager?.SessionId == id && !service.IsLoading && service.ActiveMediaFileId == 42,
+                            10, "The automatic part did not finish loading after sleep expiry.");
+                        Check(service.IsPaused && service.Mpv!.GetPropertyFlag("pause") && wire.Starts == starts + 1,
+                            "The automatic part resumed after sleep expired during " + sleepDuring);
+                        confirm.SetValue(service, original);
+                        await service.PlayAsync("fixture-episode", fromStart: true);
+                        await Until(() => service.ContentId == "fixture-episode" && !service.IsLoading && service.Mpv?.IsPaused == false,
+                            10, "An independent viewer start inherited the sleep stop.");
+                        return;
+                    }
+                    answer.SetResult(!decline);
+                    await pending.WaitAsync(TimeSpan.FromSeconds(10));
+                    if (sleep)
+                    {
+                        await Task.Delay(500);
+                        Check(current?.Invoke() == true && wire.Starts == starts && service.ActiveMediaFileId == 41 &&
+                            service.IsPaused && service.Mpv?.IsPaused == true, "Declining restarted the book after sleep expiry.");
+                        return;
+                    }
+                    if (decline)
+                    {
+                        await Until(() => !service.IsLoading && service.ActiveMediaFileId == 42 &&
+                            (bool)Field(service, "_transportHasFirstOutput")!, 10, "Declining the viewer start lost the part boundary.");
+                        Check(service.IsAudiobook && service.ContentId == book.ContentId && wire.Starts == starts + 1 && StartPosition() == 0,
+                            "Declining the viewer start did not continue the book exactly once at the next part.");
+                        return;
+                    }
+                    await Until(() => !service.IsLoading && service.ContentId == "fixture-episode", 10, "The confirmed title did not load.");
+                    Check(wire.Starts == starts + 1 && !service.IsAudiobook, "An automatic part displaced the confirmed title.");
+                }
+                finally { answer.TrySetResult(false); confirm.SetValue(service, original); await service.CloseAsync(); }
+                return;
+            }
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.BeforeSync = ct => { held.TrySetResult(); return release.Task.WaitAsync(ct); };
+            var continuation = (Task)Call(service, "ContinueAudiobookPartAsync", book.ContentId, 42, 300d)!;
+            // Reserve a same-authority viewer start without changing the active manager yet.
+            var gate = (SemaphoreSlim)Field(service, "_authoritySwitchGate")!;
+            await gate.WaitAsync();
+            Task viewer;
+            try
+            {
+                await held.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var previous = Field(service, "_viewerPlayReservation");
+                viewer = service.PlayAsync("fixture-episode", fromStart: true, expectedIdentityContext: api.CaptureIdentityContext());
+                await Until(() => !ReferenceEquals(previous, Field(service, "_viewerPlayReservation")), 5, "Viewer did not reserve playback.");
+                var reservation = Field(service, "_viewerPlayReservation");
+                release.SetResult();
+                await continuation.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(!viewer.IsCompleted && ReferenceEquals(reservation, Field(service, "_viewerPlayReservation")) &&
+                    wire.Starts == starts && !service.IsSwitchingContent, "The delayed part displaced the viewer's reservation or retained busy.");
+            }
+            finally { wire.BeforeSync = null; release.TrySetResult(); gate.Release(); }
+            await viewer.WaitAsync(TimeSpan.FromSeconds(10));
+            await Until(() => !service.IsLoading && service.ContentId == "fixture-episode", 10, "The viewer's title did not load.");
+            Check(wire.Starts == starts + 1 && !service.IsAudiobook, "An extra audiobook part started.");
+            await service.CloseAsync();
+        }
+
+        private sealed class RoomServices(IServiceProvider services, WatchTogetherCoordinator coordinator) : IServiceProvider
+        {
+            public object? GetService(Type type) => type == typeof(WatchTogetherCoordinator) ? coordinator : services.GetService(type);
+        }
+
+        internal async Task PreparationEndAsync(bool progress, bool room = false, bool attach = false)
+        {
+            var toast = (FrameworkElement)root.FindName("ToastHost");
+            var message = progress || room || attach ? "Playback ended" : "Playback stopped because it was paused for too long.";
+            var slot = typeof(App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
+            WatchTogetherCoordinator? coordinator = null;
+            if (room || attach)
+            {
+                await Until(() => !Descendants(toast).OfType<TextBlock>().Any(text => text.Text == message), 8, "Previous end notice did not expire.");
+                Check(service.State == PlayerState.Idle, "Room preparation must begin from Idle.");
+                if (room) service.SetWatchTogetherPlayback(true);
+            }
+            var starts = wire.Starts;
+            var stops = wire.Stops;
+            var load = Field(service, "_mpvLoadBusyRevision");
+            var id = "fixture-session-" + (starts + 1);
+            wire.NextPlan = new(Hls, origin, BurnIn: true);
+            var hold = wire.HoldReplan(id);
+            try
+            {
+                var freshness = (WatchDetailFreshness<WatchDetailResponse>)Field(service, "_watchDetailFreshness")!;
+                var detail = await freshness.ReadAsync("fixture-episode", _ => Task.FromResult(WatchDetail()), CancellationToken.None);
+                // Off requires a track_change before the burned-in start can load.
+                var play = service.PlayAsync(detail.ContentId, fromStart: true, subtitleSelection: -1, prefetchedWatchDetail: detail,
+                    roomPlayback: room);
+                await wire.ReplanHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Check(service.State == PlayerState.Idle && service.IsLoading && service.IsWatchTogetherPlayback == room,
+                    "The held replan was not part of the expected initial preparation.");
+                if (attach)
+                {
+                    coordinator = new WatchTogetherCoordinator(service);
+                    slot.SetValue(null, new RoomServices(provider, coordinator));
+                    coordinator.SetActiveRoom(new WatchTogetherRoomViewModel(provider.GetRequiredService<PlaybackApi>(), api)
+                    {
+                        RoomId = "matching-room",
+                        Room = new() { RoomId = "matching-room", Phase = "playing", SelectedContentId = detail.ContentId,
+                            SelectedFileId = 42, SelectionRevision = 1 },
+                    });
+                    Check(service.IsWatchTogetherPlayback && Equals(Field(coordinator, "_attachedSessionId"), id),
+                        "The matching room did not attach to the held solo session.");
+                }
+                if (progress)
+                {
+                    wire.End(id, "playback_session_ended");
+                    // The first periodic report must cancel the held request without our releasing it.
+                }
+                else
+                {
+                    wire.QueueReplan(id, room || attach ? "playback_session_ended" : "playback_session_paused_timeout");
+                    hold.SetResult();
+                }
+                await play.WaitAsync(TimeSpan.FromSeconds(10));
+                await Until(() => service.Manager == null && !service.IsLoading &&
+                    Descendants(toast).OfType<TextBlock>().Count(text => text.Text == message) == 1,
+                    5, "The ended preparation did not close with one notice.");
+                Check((progress ? wire.ProgressStatuses(id) : wire.ReplanStatuses(id)).Contains(410), "No final preparation response.");
+                Check(service.State == PlayerState.Idle && Equals(load, Field(service, "_mpvLoadBusyRevision")) &&
+                    wire.Starts == starts + 1 && wire.Stops == stops, "An ended preparation loaded, restarted or stopped media.");
+                if (room || attach)
+                {
+                    if (coordinator != null) Check(Field(coordinator, "_attachedSessionId") == null, "The room retained the ended session.");
+                    var routed = false;
+                    void OnTransport(string action, double position, bool paused) => routed = true;
+                    service.RoomTransportRequested += OnTransport;
+                    try { service.RequestUserPauseToggle(); }
+                    finally { service.RoomTransportRequested -= OnTransport; }
+                    Check(!service.IsWatchTogetherPlayback && !routed, "An ended preparation retained room transport ownership.");
+                }
+            }
+            finally
+            {
+                hold.TrySetResult();
+                if (coordinator != null)
+                {
+                    slot.SetValue(null, provider);
+                    coordinator.ClearActiveRoom();
+                }
+            }
+        }
+
+        internal async Task AdminStopRaceAsync(bool progressFirst, bool holdAck = false, bool delayedFrame = false)
+        {
+            var toast = (FrameworkElement)root.FindName("ToastHost");
+            const string message = "An administrator ended this playback session.";
+            const string generic = "Playback ended";
+            await Until(() => !Descendants(toast).OfType<TextBlock>().Any(text =>
+                text.Text.StartsWith(message, StringComparison.Ordinal)), 8, "The previous admin toast did not expire.");
+            string name = delayedFrame ? "admin-delayed-frame" : holdAck ? "admin-ack-pending" : progressFirst ? "admin-progress-first" : "admin-command-first";
+            var run = await BeginAsync(name, hls: false, proxyNode: false, cut: false);
+            Call(service, "ConnectWebSocket");
+            var socket = (PlaybackWebSocket)Field(service, "_webSocket")!;
+            Check(socket.SessionId == run.SessionId, "The control socket does not own the active session.");
+            var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task Stop(PlaybackWebSocket source, bool blockAck = false)
+            {
+                var json = JsonSerializer.Serialize(new
+                {
+                    type = "command", command_id = Guid.NewGuid().ToString(), session_id = source.SessionId,
+                    name = "terminate", issued_by = new { kind = "admin" }, reason = "Synthetic maintenance", payload = new { },
+                });
+                Func<object, Task> send = frame => blockAck && frame is Dictionary<string, object> fields &&
+                    Equals(fields["type"], "ack") ? ack.Task : Task.CompletedTask;
+                return (Task)Call(source, "HandleMessage", json, send)!;
+            }
+            using var retired = new PlaybackWebSocket(api, provider.GetRequiredService<PlaybackApi>(), "retired-session");
+            retired.CommandReceived += (Func<WebSocketCommand, Task<CommandResult>>)Field(socket, "CommandReceived")!;
+            await Stop(retired);
+            await Task.Delay(200);
+            Check(service.State != PlayerState.Idle && !Descendants(toast).OfType<TextBlock>()
+                .Any(text => text.Text.Contains("Synthetic maintenance")), "A retired control socket stopped its replacement.");
+            var pending = holdAck ? Stop(socket, blockAck: true) : null;
+            if (pending != null) Check(!pending.IsCompleted, "The command acknowledgement was not held.");
+            if (!progressFirst) await Stop(socket);
+            // The pinned server can send a generic 410 with the detail only on the lane.
+            if (!holdAck && !delayedFrame) wire.EndReasons[run.SessionId] = "admin";
+            wire.End(run.SessionId, "playback_session_ended");
+            try { await run.Manager.ReportProgressNowAsync(run.Mpv.Position, isPaused: false); }
+            catch (PlaybackSessionEndedException) { }
+            Check(wire.ProgressStatuses(run.SessionId).Contains(410), name + ": no racing 410.");
+            if (progressFirst)
+            {
+                await Until(() => Descendants(toast).OfType<TextBlock>().Any(text => text.Text == (holdAck || delayedFrame ? generic : message)),
+                    3, "The initial administrator notice did not appear before the command.");
+                await Until(() => service.State == PlayerState.Idle, 3, "The player waited for the command before closing.");
+                if (delayedFrame)
+                {
+                    await Task.Delay(2500);
+                    Check(Field(socket, "CommandReceived") != null && Descendants(toast).OfType<TextBlock>().Any(text => text.Text == generic),
+                        "The socket stopped listening before the generic notice expired.");
+                }
+                if (pending == null) await Stop(socket);
+                else
+                {
+                    await Until(() => Field(socket, "CommandReceived") == null, 3, "The retired socket was not released.");
+                    ack.SetException(new IOException("Synthetic disconnect during acknowledgement"));
+                    await pending;
+                }
+            }
+            await Until(() => service.State == PlayerState.Idle, 15, "The administrator stop did not leave the player.");
+            await Until(() => Descendants(toast).OfType<TextBlock>().Any(text => text.Text == message + " Synthetic maintenance"),
+                3, "The administrator reason did not survive the command and progress race.");
+            if (progressFirst) await Until(() => Field(socket, "CommandReceived") == null, 1, "The detailed notice retained the socket.");
+            await Task.Delay(200);
+            Check(Descendants(toast).OfType<TextBlock>().Count(text => text.Text == generic || text.Text.StartsWith(message, StringComparison.Ordinal)) == 1,
+                "The stop command and progress answer showed duplicate notices.");
+            run.Manager.Dispose();
+            Program.Log($"PASS: {name}: a retired socket cannot close its replacement and a racing admin stop retains one notice.");
+        }
+
+        internal async Task PreparedRetirementAsync()
+        {
+            var run = await BeginAsync("prepared-retirement", hls: false, proxyNode: false, cut: false, preparedRoom: true);
+            Set(service, "_timelineOffsetSeconds", 12d);
+            var updates = new List<PlaybackProgressUpdated>();
+            WeakReferenceMessenger.Default.Register<PlaybackProgressUpdated>(updates, (_, update) => updates.Add(update));
+            try
+            {
+                // Switch on the UI thread before the queued session-end handler gets a turn.
+                var position = typeof(PlayerService).GetProperty("CurrentMediaPosition", Flags | BindingFlags.Public)!;
+                Check(run.Manager.RoomPreparationPending && (double)position.GetValue(service)! > 0,
+                    "The outgoing room session did not have an unpublished positive anchor.");
+                run.Manager.ReportServerEnd(run.SessionId, PlaybackSessionEndReason.Ended);
+                var play = service.PlayAsync("fixture-successor", fromStart: true);
+                Check(run.Manager.SessionId == null, "The ended preparation did not retire synchronously.");
+                await play;
+                Check(service.ContentId == "fixture-successor" && wire.Starts == run.Starts + 1 &&
+                    updates.Count == 0 && wire.ProgressStatuses(run.SessionId).Length == 0,
+                    "Switching away from an ended preparation published its unwatched anchor.");
+            }
+            finally { WeakReferenceMessenger.Default.UnregisterAll(updates); await EndAsync(run); }
+        }
+
+        internal async Task SoloAdmissionAsync()
+        {
+            var confirm = typeof(PlayerService).GetProperty("ConfirmSoloPlayback", Flags)!;
+            var original = confirm.GetValue(service);
+            var first = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var second = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reads = 0;
+            Func<bool>? ownsFirst = null;
+            Task<bool> ReadHistory(CancellationToken ct, Func<bool> current)
+            {
+                if (++reads == 1) { ownsFirst = current; return first.Task; }
+                if (reads == 2) return second.Task;
+                return Task.FromResult(false); // A qualifying recent party; the viewer declines.
+            }
+            confirm.SetValue(service, (Func<CancellationToken, Func<bool>, Task<bool>>)ReadHistory);
+            try
+            {
+                var starts = wire.Starts;
+                var identity = api.CaptureIdentityContext();
+                var older = service.PlayAsync("fixture-older", expectedIdentityContext: identity);
+                await service.PlayAsync("canceled", cancellationToken: new CancellationToken(true));
+                await service.StartShuffleAsync(new("library", "7"), new CancellationToken(true));
+                Check(reads == 1 && ownsFirst?.Invoke() == true, "A pre-canceled start retired the pending confirmation.");
+                var newer = service.PlayAsync("fixture-episode", expectedIdentityContext: identity);
+                Check(reads == 2 && ownsFirst?.Invoke() == false, "The older confirmation still had leave authority.");
+                second.SetResult(true);
+                await newer;
+                first.SetResult(true);
+                await older;
+                await Until(() => !service.IsLoading && service.ContentId == "fixture-episode", 10, "The latest play did not load.");
+                Check(wire.Starts == starts + 1, "A late history read submitted the older selection.");
+
+                var manager = service.Manager!;
+                service.SetNextEpisodeHint("fixture-episode", "fixture-next", "Next", null, null, null);
+                await service.StartShuffleAsync(new("library", "7"));
+                Check(reads == 3 && !service.IsShufflePlayback && service.NextEpisodeContentId == "fixture-next" &&
+                    ReferenceEquals(manager, service.Manager), "Declining shuffle changed the playing title or its next episode.");
+                var controller = (ShufflePlaybackController)typeof(PlayerService).GetProperty("ShuffleController", Flags)!.GetValue(service)!;
+                controller.Attach("original-shuffle");
+                await service.StartShuffleAsync(new("library", "8"));
+                Check(reads == 4 && wire.ShuffleCreates == 0 && service.ActiveShuffleId == "original-shuffle",
+                    "A declined shuffle replaced the existing navigation state.");
+
+                var detail = manager.WatchDetail!;
+                detail.PlaybackVariants = [new() { Parts = [new() { PartIndex = 1, Versions = detail.Versions },
+                    new() { PartIndex = 2, DefaultFileId = 43 }] }];
+                var next = PlaybackPartSequence.NextFileId(detail, service.ActiveMediaFileId);
+                Check(next == 43, "The fixture has no next video part.");
+                wire.NextPlan = new(Direct, origin, FileId: 43);
+                await (Task)Call(service, "ContinueVideoPartAsync", detail.ContentId, next.GetValueOrDefault())!;
+                await Until(() => !service.IsSwitchingContent && service.ActiveMediaFileId == 43, 10, "The part boundary stranded playback.");
+                Check(reads == 4 && service.ActiveShuffleId == "original-shuffle" && wire.Starts == starts + 2,
+                    "Automatic continuation prompted for solo playback or lost its shuffle.");
+
+                ((CancellationTokenSource)Field(service, "_authorityLifetimeCts")!).Cancel();
+                try { await (Task)Call(service, "ContinueVideoPartAsync", detail.ContentId, 44)!; }
+                catch (OperationCanceledException) { }
+                Check(!service.IsSwitchingContent && wire.Starts == starts + 2, "An abandoned part retained its switching claim.");
+            }
+            finally
+            {
+                first.TrySetResult(false); second.TrySetResult(false);
+                confirm.SetValue(service, original);
+                await service.CloseAsync();
+            }
+        }
+
+        private static WatchDetailResponse WatchDetail(int? audiobookDuration = null) => new()
+        {
+            ContentId = "fixture-episode", Type = audiobookDuration.HasValue ? "audiobook" : "episode",
+            Versions = [new() { FileId = 42, Duration = audiobookDuration ?? 1200, Bitrate = 1536, Container = "mkv", CodecVideo = "h264", CodecAudio = "aac",
+                AudioTracks = [new() { Language = "eng", Default = true }] }],
+        };
+
+        private async Task<Case> BeginAsync(string name, bool hls, bool proxyNode, bool cut, bool preparedRoom = false, int? audiobookDuration = null)
         {
             // Installing the manager directly bypasses PlayWithOwnerAsync's renewal after CloseAsync.
             if (Field(service, "_authorityLifetimeCts") is CancellationTokenSource { IsCancellationRequested: true } lifetime)
@@ -379,12 +1365,7 @@ internal static class ExpiredSessionResumeNativeFixture
             var media = proxyNode ? proxy : origin;
             wire.NextPlan = new(hls ? Hls : Direct, media);
             var manager = new PlaybackManager(provider.GetRequiredService<PlaybackApi>(), provider.GetRequiredService<CatalogApi>(), auth, api);
-            manager.UseWatchDetail(new()
-            {
-                ContentId = "fixture-episode", Type = audiobookDuration.HasValue ? "audiobook" : "episode",
-                Versions = [new() { FileId = 42, Duration = audiobookDuration ?? 1200, Bitrate = 1536, Container = "mkv", CodecVideo = "h264", CodecAudio = "aac",
-                    AudioTracks = [new() { Language = "eng", Default = true }] }],
-            });
+            manager.UseWatchDetail(WatchDetail(audiobookDuration));
             manager.LeavesOnPausedTimeout = !audiobookDuration.HasValue;
             // PlayCoreAsync subscribes the same handlers; this fixture installs the manager directly.
             manager.SessionEnded += (Action<string, PlaybackSessionEndReason>)Delegate.CreateDelegate(typeof(Action<string, PlaybackSessionEndReason>),
@@ -394,7 +1375,8 @@ internal static class ExpiredSessionResumeNativeFixture
             var starts = wire.Starts;
             // The WAV has one audio stream; the player verifies its selection on load. Non-default indices: unit tests.
             var session = await manager.StartSessionAsync(42, 0, forceStartPosition: true, audioTrackIndex: 0,
-                disableProgressPersistence: audiobookDuration.HasValue);
+                disableProgressPersistence: audiobookDuration.HasValue,
+                watchPartyPreparation: preparedRoom ? new("fixture-room", "transition") : null);
             var sessionId = manager.SessionId!;
             if (cut) media.Cut(sessionId, CutSeconds);
             Call(service, "EnsureMpvInitialized");
@@ -422,7 +1404,7 @@ internal static class ExpiredSessionResumeNativeFixture
                 await preparing;
                 prepared = preparing.GetType().GetProperty("Result")!.GetValue(preparing)!;
             }
-            Call(service, "ApplyPreparedTransport", prepared); Call(service, "BeginMpvLoad", prepared, false);
+            Call(service, "ApplyPreparedTransport", prepared); Call(service, "BeginMpvLoad", prepared, preparedRoom);
             if (hls) Set(service, "_activeTransportPlan", PlaybackTransportPlanner.Plan(session));
             await Until(() => (bool)Field(service, "_transportHasFirstOutput")!, 10, name + ": the native media never produced output.");
             Check(wire.Starts == starts + 1, name + ": the fixture start was not the only start.");
@@ -497,6 +1479,7 @@ internal static class ExpiredSessionResumeNativeFixture
             internal int LoadsAfterRefusal, Violations;
             internal volatile bool Blocked;
             internal Action? OnReopen;
+            internal Task? ResponseHold;
             internal readonly TaskCompletionSource Refused = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
         private readonly HttpListener _listener = new();
@@ -509,6 +1492,7 @@ internal static class ExpiredSessionResumeNativeFixture
             Origin = "http://127.0.0.1:" + number; _listener.Prefixes.Add(Origin + "/"); _listener.Start(); _ = Serve();
         }
         internal string Url(string session) => Origin + "/stream/direct/" + session;
+        internal void HoldResponse(string session, Task hold) => Get(session).ResponseHold = hold;
         internal void Cut(string session, double seconds) => Get(session).Cut = 44 + (long)(seconds * 192000);
         internal void Refuse(string session, Refusal refusal) { var entry = Get(session); entry.Refusal = refusal; entry.Refused.TrySetResult(); }
         /// <summary>The server answered a session request 404 or 410 for this attempt: any later load of its URL is a violation.</summary>
@@ -539,6 +1523,7 @@ internal static class ExpiredSessionResumeNativeFixture
                 var path = context.Request.Url!.AbsolutePath;
                 if (!path.StartsWith("/stream/direct/", StringComparison.Ordinal)) { context.Response.StatusCode = 404; context.Response.Close(); return; }
                 var entry = Get(path["/stream/direct/".Length..]);
+                if (entry.ResponseHold is { } hold) await hold;
                 var range = (context.Request.Headers["Range"] ?? "bytes=0-").Split('=')[1].Split('-');
                 var start = long.Parse(range[0]);
                 long? to = range.Length > 1 && range[1].Length > 0 ? long.Parse(range[1]) : null;
@@ -601,9 +1586,11 @@ internal static class ExpiredSessionResumeNativeFixture
     /// </summary>
     private sealed class Wire(MediaServer origin, MediaServer proxy) : HttpMessageHandler
     {
-        internal sealed record Plan(string Delivery, MediaServer Media);
+        internal sealed record Plan(string Delivery, MediaServer Media, bool BurnIn = false, double SourceStart = 0, int FileId = 42);
+        internal int ShuffleCreates;
         internal Plan? NextPlan;
         private readonly ConcurrentDictionary<string, Plan> _plans = new();
+        internal readonly ConcurrentDictionary<string, string> EndReasons = new();
         private readonly ConcurrentDictionary<string, string> _control = new();
         private readonly ConcurrentDictionary<string, ConcurrentQueue<string>> _replanAnswers = new();
         private readonly ConcurrentDictionary<string, ConcurrentQueue<int>> _progress = new();
@@ -615,12 +1602,15 @@ internal static class ExpiredSessionResumeNativeFixture
         internal int Stops => Volatile.Read(ref _stops);
         internal ConcurrentQueue<string> StartBodies { get; } = new();
         internal ConcurrentQueue<long> BookPositions { get; } = new();
+        internal ConcurrentQueue<string> SyncBodies { get; } = new();
+        internal Func<CancellationToken, Task>? BeforeSync;
         internal TaskCompletionSource StartHeld { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReplanHeld { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal void Expire(string session) => _control[session] = "missing";
         internal void Unavailable(string session) => _control[session] = "unavailable";
         internal void End(string session, string code) => _control[session] = code;
+        internal void RemoveBurnIn(string session) => _plans[session] = _plans[session] with { BurnIn = false };
         internal void QueueReplan(string session, string answer) => _replanAnswers.GetOrAdd(session, _ => new()).Enqueue(answer);
         internal TaskCompletionSource HoldNextStart()
         {
@@ -639,6 +1629,15 @@ internal static class ExpiredSessionResumeNativeFixture
         {
             Check(request.RequestUri!.Host == Host, "Unexpected fixture origin.");
             var path = request.RequestUri.AbsolutePath;
+            if (request.Method == HttpMethod.Get && path == "/api/v2/watch/fixture-book")
+                return Json(new { content_id = "fixture-book", type = "audiobook", versions = new[] {
+                    new { file_id = 41, duration = 300, codec_audio = "aac" }, new { file_id = 42, duration = 1200, codec_audio = "aac" } } });
+            if (request.Method == HttpMethod.Get && path.StartsWith("/api/v2/watch/fixture-"))
+                return Json(new { content_id = path.Split('/').Last(), type = "episode", series_id = "series",
+                    versions = new[] { 42, 43 }.Select(file => new { file_id = file, duration = 1200, bitrate = 1536,
+                        container = "mkv", codec_video = "h264", codec_audio = "aac", audio_tracks = new[] { new { language = "eng", @default = true } } }) });
+            if (request.Method == HttpMethod.Post && path == "/api/v2/shuffles")
+                Interlocked.Increment(ref ShuffleCreates);
             if (path.EndsWith("/capabilities") && path.Contains("/playback/"))
                 return Json(new { allowed = true, state = "available", installation_id = "fixture-install", protocol_versions = new[] { 3 }, features = new[] { "fixed_media_file_v1", "paused_timeout_v1" } });
             var parts = path.Split('/');
@@ -656,12 +1655,16 @@ internal static class ExpiredSessionResumeNativeFixture
             }
             if (request.Method == HttpMethod.Post && path.EndsWith("/sync/progress"))
             {
-                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                var text = await request.Content!.ReadAsStringAsync(ct);
+                SyncBodies.Enqueue(text);
+                using var body = JsonDocument.Parse(text);
                 var item = body.RootElement.GetProperty("items")[0];
-                BookPositions.Enqueue(item.GetProperty("position_ms").GetInt64());
+                if (item.TryGetProperty("position_ms", out var position)) BookPositions.Enqueue(position.GetInt64());
+                if (BeforeSync is { } beforeSync) await beforeSync(ct);
+                var mediaItemId = item.TryGetProperty("media_item_id", out var bookId) ? bookId.GetString() : "fixture-book";
                 return Json(new
                 {
-                    items = new[] { new { index = 0, media_item_id = item.GetProperty("media_item_id").GetString(), status = "success" } },
+                    items = new[] { new { index = 0, media_item_id = mediaItemId, status = "success" } },
                     summary = new { total = 1, succeeded = 1, failed = 0 },
                 });
             }
@@ -702,7 +1705,11 @@ internal static class ExpiredSessionResumeNativeFixture
             if (status is 404 or 410) { origin.Block(session); proxy.Block(session); }
             return (status, new HttpResponseMessage((HttpStatusCode)status)
             {
-                Content = new StringContent($"{{\"type\":\"https://siloserver.org/docs/api/v2/problems/{type}\",\"title\":\"{title}\",\"status\":{status},\"detail\":\"Synthetic answer.\",\"instance\":\"urn:silo:request:1\"}}",
+                Content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    type = "https://siloserver.org/docs/api/v2/problems/" + type, title, status,
+                    detail = "Synthetic answer.", instance = "urn:silo:request:1", reason = EndReasons.GetValueOrDefault(session),
+                }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }),
                     Encoding.UTF8, "application/problem+json"),
             });
         }
@@ -717,16 +1724,21 @@ internal static class ExpiredSessionResumeNativeFixture
                 playback_plan = new
                 {
                     plan_id = "fixture-plan-" + number, plan_attempt_key = "fixture-key-" + number, session_id = session,
-                    effective_media_file_id = 42, delivery = plan.Delivery, active_quality = "original",
+                    effective_media_file_id = plan.FileId, delivery = plan.Delivery, active_quality = "original",
                     stream = new
                     {
                         url = hls ? plan.Media.Origin + "/stream/transcode/" + session + "/master.m3u8" : plan.Media.Url(session),
                         protocol = hls ? "hls" : "http_progressive",
                     },
-                    timeline = new { can_seek_anywhere = true },
+                    timeline = new { can_seek_anywhere = true, source_start_seconds = plan.SourceStart },
                     source = new { bitrate_kbps = 1536, duration_seconds = 1200 },
-                    selected_tracks = new { audio = new { id = "file:42:audio:" + audio, index = audio } },
-                    subtitle = new { mode = "off", inventory = Array.Empty<object>() },
+                    selected_tracks = new { audio = new { id = $"file:{plan.FileId}:audio:{audio}", index = audio } },
+                    subtitle = plan.BurnIn ? (object)new
+                    {
+                        mode = "burn_in", track_id = "file:42:subtitle:0",
+                        inventory = new[] { new { track_id = "file:42:subtitle:0", combined_index = 0,
+                            source = "embedded", stream_index = 2, delivery = "burn_in_only" } },
+                    } : new { mode = "off", inventory = Array.Empty<object>() },
                 },
             };
         }
