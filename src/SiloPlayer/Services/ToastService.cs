@@ -69,6 +69,22 @@ public class ToastService
     public void Warning(string message, string actionLabel, Func<Task> action)
         => Show(message, ToastContainer.ToastKind.Warning, actionLabel, action);
 
+    internal void PlaybackEnded(string message, TaskCompletionSource? key, bool replaceOnly = false)
+    {
+        var container = _container;
+        var dispatcher = _dispatcher;
+        if (container == null || dispatcher == null || !dispatcher.TryEnqueue(() =>
+        {
+            if (!ReferenceEquals(_container, container)) { key?.TrySetResult(); return; }
+            try { container.ShowPlaybackEnd(message, key, replaceOnly); }
+            catch (Exception ex)
+            {
+                key?.TrySetResult();
+                LocalLog.AppendException("errors.txt", ex, "ToastService.PlaybackEnded");
+            }
+        })) key?.TrySetResult();
+    }
+
     /// <summary>A persistent toast whose completion replaces its contents in the same position.</summary>
     internal Action<string?, ToastContainer.ToastKind> StartProgress(string message, string detail, Func<bool> isCurrent)
     {

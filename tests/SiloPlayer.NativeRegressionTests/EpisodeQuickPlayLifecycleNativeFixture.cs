@@ -1,4 +1,3 @@
-using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.DependencyInjection;
@@ -7,7 +6,6 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using SiloPlayer;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
@@ -28,16 +26,6 @@ internal static partial class EpisodeQuickPlayNativeFixture
         foreach (var (name, run) in new (string, Func<Task>)[]
         {
             ("transport owner", () => VerifyTransportOwnerAsync(scope)),
-            ("shuffle creation failures", () => VerifyShuffleFailuresAsync(scope)),
-            ("shuffle solo admission", () => VerifyShuffleAdmissionAsync(scope)),
-            ("shuffle admission gates", () => VerifyShuffleGatesAsync(scope)),
-            ("viewer Next before shuffle creation", () => VerifyViewerNextOrderingAsync(scope)),
-            ("shuffle advance during rejected replacement", () => VerifyRejectedShuffleAdvanceAsync(scope)),
-            ("multipart EOF during shuffle creation", () => VerifyMultipartShuffleAsync(scope)),
-            ("multipart EOF during canceled shuffle", () => VerifyMultipartShuffleAsync(scope, cancel: true)),
-            ("multipart EOF queued before canceled shuffle", () => VerifyMultipartShuffleAsync(scope, cancel: true, queueFirst: true)),
-            ("newer audiobook chapter during drain", () => VerifyAudiobookSeekOrderingAsync(scope, automatic: false)),
-            ("audiobook chapter during EOF drain", () => VerifyAudiobookSeekOrderingAsync(scope, automatic: true)),
             ("scoped watch freshness", () => VerifyScopedWatchFreshnessAsync(scope)),
             ("scoped watch retry and prefetch", () => VerifyScopedWatchPreparationAsync(scope)),
             ("access refresh ownership", () => VerifyAccessRefreshAsync(scope)),
@@ -45,6 +33,35 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("superseded starts retain player state", () => VerifySupersededStateAsync(scope)),
             ("watch cancellation and resize/navigation", () => VerifyCancellationAsync(scope)),
             ("profile ownership across preparation awaits", () => VerifyPreparationOwnerAsync(scope)),
+            ("out-of-order solo confirmation", () => VerifySoloConfirmationOrderAsync(scope)),
+            ("solo confirmation during autoplay", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.Autoplay)),
+            ("solo confirmation during multipart EOF", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.VideoPart)),
+            ("solo confirmation during room adoption", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.Room)),
+            ("primary play interrupted by lobby adoption", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.PrimaryLobby)),
+            ("shuffle interrupted by lobby adoption", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.ShuffleLobby)),
+            ("replacement shuffle interrupted by lobby adoption", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.ReplaceShuffleLobby)),
+            ("shuffle confirmation during autoplay", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.ShuffleAutoplay)),
+            ("shuffle confirmation during multipart EOF", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.ShuffleVideoPart)),
+            ("shuffle confirmation during shuffle advance", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.ShuffleAdvance)),
+            ("declined viewer play during shuffle advance", () => VerifyDeclinedPlayDuringAdvanceAsync(scope, PlaybackStartTrigger.Automatic)),
+            ("declined viewer play during explicit shuffle advance", () => VerifyDeclinedPlayDuringAdvanceAsync(scope, PlaybackStartTrigger.Viewer)),
+            ("replacement canceled during shuffle advance drain", () => VerifyCanceledDrainDuringAdvanceAsync(scope)),
+            ("shuffle drain interrupted by canceled replacement", () => VerifyCanceledDrainDuringAdvanceAsync(scope, shuffleFirst: true)),
+            ("lobby adopted during viewer advance", () => VerifyLobbyDuringAdvanceAsync(scope, upgraded: false)),
+            ("upgraded lobby adopted during viewer advance", () => VerifyLobbyDuringAdvanceAsync(scope, upgraded: true)),
+            ("Play Now recovers a committed pick after lobby adoption", () => VerifyLobbyDuringAdvanceAsync(scope, upgraded: true, playNow: true)),
+            ("countdown during canceled queued play", () => VerifyQueuedPlayCountdownAsync(scope)),
+            ("shuffle countdown during canceled queued play", () => VerifyQueuedPlayCountdownAsync(scope, shuffle: true)),
+            ("failed shuffle countdown stays stopped", () => VerifyFailedShuffleCountdownAsync(scope)),
+            ("autoplay re-enable after shuffle failure", () => VerifyFailedShuffleCountdownAsync(scope, ShuffleRecovery.Toggle)),
+            ("pick another after shuffle failure", () => VerifyFailedShuffleCountdownAsync(scope, ShuffleRecovery.PickAnother)),
+            ("replacement canceled during pick another", () => VerifyFailedShuffleCountdownAsync(scope, ShuffleRecovery.CanceledReplacement)),
+            ("autoplay toggled during pick another", () => VerifyFailedShuffleCountdownAsync(scope, ShuffleRecovery.ToggleDuringSkip)),
+            ("dismissed skip during another episode's EOF", () => VerifyDismissDuringSkipAsync(scope)),
+            ("Play Now before autoplay loads", () => VerifyPlayNowRaceAsync(scope, early: false)),
+            ("early Play Now across EOF and lobby adoption", () => VerifyPlayNowRaceAsync(scope, early: true)),
+            ("lobby adopted during shuffle drain", () => VerifyShuffleDrainAsync(scope, playing: false)),
+            ("playing room attached during shuffle drain", () => VerifyShuffleDrainAsync(scope, playing: true)),
             ("newer viewer click", () => VerifyNewerIntentAsync(scope)),
             ("still click supersedes ordinary start", () => VerifyScopedSupersedesUnscopedAsync(scope)),
             ("ordinary start preserves accepted still click", () => VerifyUnscopedQueuesBehindScopedAsync(scope)),
@@ -63,336 +80,6 @@ internal static partial class EpisodeQuickPlayNativeFixture
         Check(failures.Count == 0, string.Join(" | ", failures));
     }
 
-    private static async Task VerifyShuffleFailuresAsync(LifecycleScope scope)
-    {
-        var failures = new List<string>();
-        scope.Player.ShuffleFailed += failures.Add;
-        try
-        {
-            var previousError = scope.Player.ErrorMessage;
-            foreach (var status in new[] { HttpStatusCode.Conflict, HttpStatusCode.InternalServerError })
-            {
-                var first = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var second = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var calls = 0;
-                scope.Wire.CreateShuffle = () => Interlocked.Increment(ref calls) == 1 ? first.Task : second.Task;
-                var stale = scope.Player.StartShuffleAsync(new("library", "73"));
-                await Until(() => calls == 1);
-                using var cancel = new CancellationTokenSource();
-                var current = scope.Player.StartShuffleAsync(new("library", "74"), cancel.Token);
-                try
-                {
-                    await Until(() => calls == 2);
-                    first.SetResult(new(status) { Content = new StringContent("{}") });
-                    await stale.WaitAsync(TimeSpan.FromSeconds(3));
-                    Check(!current.IsCompleted && failures.Count == 0 && scope.Player.ErrorMessage == previousError,
-                        $"Superseded shuffle published {status} while the new creation was pending.");
-                }
-                finally { cancel.Cancel(); await current; }
-            }
-            using var caller = new CancellationTokenSource();
-            scope.Wire.CreateShuffle = () => throw new TaskCanceledException("Response body timed out.", new TimeoutException());
-            await scope.Player.StartShuffleAsync(new("library", "73"), caller.Token);
-            Check(!caller.IsCancellationRequested && failures.Count == 1 && !string.IsNullOrEmpty(failures[0]) &&
-                scope.Player.ErrorMessage == failures[0], "An active shuffle delivery timeout did not report exactly one failure.");
-        }
-        finally { scope.Player.ShuffleFailed -= failures.Add; }
-    }
-
-    private static Task<HttpResponseMessage> CreatedShuffle(string id, string library = "73") => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created)
-    {
-        Content = System.Net.Http.Json.JsonContent.Create(new
-        {
-            id, scope = new { kind = "library", id = library },
-            current = new { content_id = id }, next = new { content_id = id + "-next" }
-        })
-    });
-
-    private static async Task VerifyShuffleAdmissionAsync(LifecycleScope scope)
-    {
-        var profile = "shuffle-" + Guid.NewGuid().ToString("N");
-        scope.Auth.SelectProfile(profile, profile: new() { Id = profile, Name = "Shuffle fixture" });
-        var store = typeof(PlayerService).Assembly.GetType("SiloPlayer.Services.RecentPartyStore")!;
-        const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Static;
-        var path = (string)store.GetMethod("PathFor", hidden)!.Invoke(null, [scope.Client, scope.Auth, null])!;
-        Check(!File.Exists(path), "Synthetic quick-play authority already has party history.");
-        scope.Wire.AcceptStart = true;
-        scope.Wire.CreateShuffle = () => CreatedShuffle("playing");
-        await scope.Player.StartShuffleAsync(new("library", "73"));
-        var original = scope.Player.ActiveShuffle;
-        var manager = scope.Player.Manager;
-        Check(original?.Id == "playing" && manager?.CurrentSession != null && scope.Player.ShuffleNext?.ContentId == "playing-next",
-            "An admitted shuffle did not take ownership of playback.");
-        ContentDialog? prompt = null;
-        Task WaitForPrompt() => Until(() => (prompt = VisualTreeHelper.GetOpenPopupsForXamlRoot(scope.Window.Content.XamlRoot)
-            .SelectMany(p => new[] { p.Child }.Concat(Descendants<ContentDialog>(p.Child))).OfType<ContentDialog>()
-            .FirstOrDefault(d => d.Content is string text && text.Contains("ABC123"))) != null);
-        try
-        {
-            var recent = new WatchTogetherRoomResponse { Room = new() { RoomId = "recent", Code = "ABC123" }, RoomAccessToken = "fixture-proof" };
-            await (Task)store.GetMethod("RememberAsync")!.Invoke(null, [scope.Client, scope.Auth, recent, null])!;
-            await (Task)store.GetMethod("MarkPresenceAsync", hidden)!.Invoke(null, [scope.Client, scope.Auth, "recent", "fixture-proof", "lobby", false])!;
-            scope.Wire.CreateShuffle = () => CreatedShuffle("candidate");
-            var starting = scope.Player.StartShuffleAsync(new("library", "73"));
-            await WaitForPrompt();
-            var provisional = ReferenceEquals(original, scope.Player.ActiveShuffle);
-            prompt!.Hide();
-            prompt = null;
-            await starting.WaitAsync(TimeSpan.FromSeconds(5));
-            Check(provisional && ReferenceEquals(original, scope.Player.ActiveShuffle) && ReferenceEquals(manager, scope.Player.Manager) &&
-                scope.Player.ContentId == "playing" && scope.Player.ShuffleNext?.ContentId == "playing-next" && scope.Wire.Stops == 0,
-                "Declining the recent-party prompt changed the playing shuffle or its next item.");
-
-            scope.Wire.CreateShuffle = () => CreatedShuffle("confirmed", "74");
-            starting = scope.Player.StartShuffleAsync(new("library", "74"));
-            await WaitForPrompt();
-            await scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic).WaitAsync(TimeSpan.FromSeconds(5));
-            Check(!starting.IsCompleted && scope.Player.ActiveShuffleId == "playing" && scope.Player.ContentId == "playing-next",
-                "The outgoing shuffle did not auto-advance while solo confirmation was open.");
-            Invoke(Descendants<Button>(prompt!).Single(button => button.Name == "PrimaryButton"));
-            await starting.WaitAsync(TimeSpan.FromSeconds(5));
-            prompt = null;
-            Check(scope.Player.ActiveShuffleId == "confirmed" && scope.Player.ContentId == "confirmed" &&
-                scope.Player.ActiveLibraryId == 74 && scope.Player.Manager?.CurrentSession != null,
-                "The automatic continuation superseded the confirmed shuffle.");
-        }
-        finally { prompt?.Hide(); File.Delete(path); }
-    }
-
-    private static async Task VerifyShuffleGatesAsync(LifecycleScope scope)
-    {
-        scope.Wire.AcceptStart = true;
-        scope.Wire.CreateShuffle = () => CreatedShuffle("queued");
-        var gate = (SemaphoreSlim)GetField(scope.Player, "_transportRestartGate")!;
-        await gate.WaitAsync();
-        Task scoped, queued;
-        try
-        {
-            scoped = scope.Player.PlayAsync("scoped", expectedContext: scope.Client.CaptureContext());
-            await Until(() => (bool)GetField(scope.Player, "_playDrainPending")!);
-            var reservation = GetField(scope.Player, "_viewerPlayReservation");
-            queued = scope.Player.StartShuffleAsync(new("library", "73"));
-            await Until(() => GetField(scope.Player, "_viewerPlayReservation") is { } next && !ReferenceEquals(next, reservation));
-        }
-        finally { gate.Release(); }
-        await Task.WhenAll(scoped, queued).WaitAsync(TimeSpan.FromSeconds(5));
-        Check(scope.Wire.Starts.Count == 2 && scope.Player.ContentId == "queued" && scope.Player.ActiveShuffleId == "queued",
-            "The earlier scoped play retired its queued shuffle successor.");
-
-        var manager = scope.Player.Manager;
-        var coordinator = scope.Services.GetRequiredService<WatchTogetherCoordinator>();
-        using var room = new WatchTogetherRoomViewModel(scope.Playback, scope.Client)
-        {
-            RoomId = "adopted", Room = new() { RoomId = "adopted", Phase = "lobby" }
-        };
-        scope.Wire.CreateShuffle = () => CreatedShuffle("blocked");
-        await gate.WaitAsync();
-        Task blocked;
-        try
-        {
-            blocked = scope.Player.StartShuffleAsync(new("library", "73"));
-            await Until(() => (bool)GetField(scope.Player, "_playDrainPending")!);
-            coordinator.SetActiveRoom(room);
-        }
-        finally { gate.Release(); }
-        await blocked.WaitAsync(TimeSpan.FromSeconds(5));
-        Check(ReferenceEquals(coordinator.ActiveRoom, room) && ReferenceEquals(manager, scope.Player.Manager) &&
-            scope.Player.ActiveShuffleId == "queued" && scope.Player.ContentId == "queued" && scope.Wire.Starts.Count == 2,
-            "A shuffle committed after a lobby was adopted during transport drain.");
-        coordinator.ClearActiveRoom();
-    }
-
-    private static async Task StartPlayingShuffleAsync(LifecycleScope scope)
-    {
-        scope.Wire.AcceptStart = true;
-        scope.Wire.CreateShuffle = () => CreatedShuffle("playing");
-        await scope.Player.StartShuffleAsync(new("library", "73"));
-        Check(scope.Player.ActiveShuffleId == "playing" && scope.Player.Manager?.CurrentSession != null,
-            "The outgoing shuffle did not start.");
-    }
-
-    private static async Task VerifyViewerNextOrderingAsync(LifecycleScope scope)
-    {
-        await StartPlayingShuffleAsync(scope);
-        scope.Wire.HoldShuffleAdvance = true;
-        var next = scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Viewer);
-        await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var creation = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        scope.Wire.CreateShuffle = () => creation.Task;
-        var start = scope.Player.StartShuffleAsync(new("library", "74"));
-        try
-        {
-            scope.Wire.ReleaseBoundary.TrySetResult();
-            await next.WaitAsync(TimeSpan.FromSeconds(5));
-            Check(!start.IsCompleted && scope.Player.ContentId == "playing" && scope.Wire.Starts.Count == 1,
-                "An older viewer Next started while a newer shuffle was being created.");
-        }
-        finally { creation.TrySetResult(await CreatedShuffle("replacement", "74")); }
-        await start.WaitAsync(TimeSpan.FromSeconds(5));
-        Check(scope.Player.ActiveShuffleId == "replacement" && scope.Player.ContentId == "replacement" && scope.Wire.Starts.Count == 2,
-            "An older viewer Next canceled the newer shuffle.");
-    }
-
-    private static async Task VerifyRejectedShuffleAdvanceAsync(LifecycleScope scope)
-    {
-        await StartPlayingShuffleAsync(scope);
-        scope.Wire.HoldShuffleAdvance = true;
-        var next = scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic);
-        await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var manager = scope.Player.Manager;
-        scope.Wire.CreateShuffle = () => CreatedShuffle("replacement", "74");
-        using var cancel = new CancellationTokenSource();
-        var gate = (SemaphoreSlim)GetField(scope.Player, "_transportRestartGate")!;
-        await gate.WaitAsync();
-        Task start;
-        try
-        {
-            start = scope.Player.StartShuffleAsync(new("library", "74"), cancel.Token);
-            await Until(() => (bool)GetField(scope.Player, "_playDrainPending")!);
-            scope.Wire.ReleaseBoundary.TrySetResult();
-            await next.WaitAsync(TimeSpan.FromSeconds(5));
-        }
-        finally { cancel.Cancel(); gate.Release(); }
-        await start.WaitAsync(TimeSpan.FromSeconds(5));
-        Check(ReferenceEquals(manager, scope.Player.Manager) && scope.Player.ContentId == "playing" &&
-            scope.Player.ActiveShuffle?.Current.ContentId == "playing" && scope.Player.ShuffleNext?.ContentId == "playing-next",
-            "The rejected replacement published a pick that had not started.");
-        await scope.Player.RefreshShuffleNextAsync();
-        Check(scope.Player.ShuffleNext?.ContentId == "playing-next", "Refresh skipped the server's unplayed pick.");
-        var failures = new List<string>();
-        scope.Player.ShuffleFailed += failures.Add;
-        try { await scope.Player.PickAnotherShuffleItemAsync(); }
-        finally { scope.Player.ShuffleFailed -= failures.Add; }
-        Check(!scope.Player.CanPickAnotherShuffleItem && failures.Count == 1 && !string.IsNullOrEmpty(failures[0]),
-            "Pick Another silently accepted the server's current item as skippable.");
-        lock (scope.Wire.Requests)
-            Check(!scope.Wire.Requests.Any(r => r.Path.EndsWith("/skip")), "Sent a skip for a deferred pick.");
-        await scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Viewer);
-        Check(scope.Player.CanPickAnotherShuffleItem, "Adopting the pick did not restore Pick Another.");
-        Check(scope.Player.ContentId == "playing-next" && scope.Player.ActiveShuffle?.Current.ContentId == "playing-next" &&
-            scope.Player.ShuffleNext?.ContentId == "playing", "Retry did not adopt the unplayed pick and its successor.");
-    }
-
-    private static async Task VerifyMultipartShuffleAsync(LifecycleScope scope, bool cancel = false, bool queueFirst = false)
-    {
-        var player = scope.Player;
-        await StartPlayingShuffleAsync(scope);
-        // The fixture serves file 42. Model it as the second file of a three-part title.
-        player.Manager!.CurrentSession!.MediaFileId = 41;
-        void EndPart()
-        {
-            player.Manager!.WatchDetail!.PlaybackVariants = [new() { Parts = [
-                new() { PartIndex = 1, Versions = [new() { FileId = 41 }] },
-                new() { PartIndex = 2, Versions = [new() { FileId = 42 }] },
-                new() { PartIndex = 3, Versions = [new() { FileId = 43 }] }] }];
-            var end = typeof(PlayerService).GetMethod("CaptureEpisodeEnd", Private)!.Invoke(player, ["end-file"]);
-            typeof(PlayerService).GetMethod("ProcessClaimedMpvEnd", Private)!.Invoke(player, [end, 1200d, 1200d]);
-        }
-        var creation = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        scope.Wire.CreateShuffle = () => creation.Task;
-        using var cancellation = new CancellationTokenSource();
-        var start = player.StartShuffleAsync(new("library", "74"), cancellation.Token);
-        EndPart();
-        await Until(() => scope.Wire.Starts.Count == 2 && GetField(player, "_viewerPlayReservation") == null);
-        Check(player.ActiveMediaFileId == 42 && player.ActiveShuffleId == "playing" && player.ActiveLibraryId == 73,
-            "The automatic part did not retain the outgoing shuffle and library.");
-        // The synthetic stream doesn't deliver FILE_LOADED. Settle its real
-        // load claim, then model a transition to the fixture's playable file.
-        void FinishLoad() => typeof(PlayerService).GetMethod("CompleteMpvLoadBusy", Private)!.Invoke(player,
-            [GetField(player, "_mpvLoadBusyRevision")]);
-        FinishLoad();
-        if (cancel) player.Manager!.CurrentSession!.MediaFileId = 41;
-        var gate = (SemaphoreSlim)GetField(player, "_transportRestartGate")!;
-        await gate.WaitAsync();
-        try
-        {
-            // Pause the native thread in the file check after it observed an
-            // empty reservation but before it tries to publish its own start.
-            using var resumeEof = new ManualResetEventSlim();
-            Task? racingEof = null;
-            if (cancel && !queueFirst)
-            {
-                var output = GetField(player, "_nativeOutputOwner")!;
-                var current = output.GetType().GetProperty("SessionCurrent")!;
-                var original = (Func<bool>)current.GetValue(output)!;
-                var inspected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                current.SetValue(output, (Func<bool>)(() =>
-                {
-                    if (GetField(output, "PendingPart") != null && inspected.TrySetResult())
-                        Check(resumeEof.Wait(TimeSpan.FromSeconds(5)), "Viewer did not reserve playback during EOF.");
-                    return original();
-                }));
-                racingEof = Task.Run(EndPart);
-                try { await inspected.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
-                finally { current.SetValue(output, original); }
-            }
-            var authority = (SemaphoreSlim)GetField(player, "_authoritySwitchGate")!;
-            if (queueFirst) await authority.WaitAsync();
-            try
-            {
-                if (queueFirst) await Task.Run(EndPart).WaitAsync(TimeSpan.FromSeconds(5));
-                var automatic = GetField(player, "_viewerPlayReservation");
-                if (queueFirst) Check(automatic != null, "Native EOF did not reserve the waiting part.");
-                creation.SetResult(await CreatedShuffle("replacement", "74"));
-                await Until(() => GetField(player, "_viewerPlayReservation") is { } next && !ReferenceEquals(automatic, next));
-            }
-            finally { if (queueFirst) authority.Release(); }
-            await Until(() => (bool)GetField(player, "_playDrainPending")!);
-            var reservation = GetField(player, "_viewerPlayReservation");
-            if (racingEof != null)
-            {
-                resumeEof.Set();
-                await racingEof.WaitAsync(TimeSpan.FromSeconds(5));
-            }
-            else if (!queueFirst) await Task.Run(EndPart).WaitAsync(TimeSpan.FromSeconds(5));
-            Check(ReferenceEquals(reservation, GetField(player, "_viewerPlayReservation")),
-                "A later multipart EOF stole the shuffle reservation.");
-            if (cancel) cancellation.Cancel();
-        }
-        finally { gate.Release(); }
-        await start.WaitAsync(TimeSpan.FromSeconds(5));
-        if (cancel)
-        {
-            await Until(() => scope.Wire.Starts.Count == 3 && GetField(player, "_viewerPlayReservation") == null);
-            FinishLoad();
-            Check(player.ActiveShuffleId == "playing" && player.ContentId == "playing" && player.ActiveMediaFileId == 42 &&
-                !player.IsSwitchingContent && !player.IsLoading, "Canceled shuffle stranded the outgoing multipart playback.");
-            return;
-        }
-        Check(player.ActiveShuffleId == "replacement" && player.ContentId == "replacement" && scope.Wire.Starts.Count == 3,
-            "Automatic multipart continuation retired the pending shuffle.");
-    }
-
-    private static async Task VerifyAudiobookSeekOrderingAsync(LifecycleScope scope, bool automatic)
-    {
-        var player = scope.Player;
-        scope.Wire.AcceptStart = true;
-        await player.PlayAsync("book", fromStart: true);
-        // The synthetic stream does not emit FILE_LOADED. Model its current
-        // input as part one, with the fixture's playable file as part three.
-        typeof(PlayerService).GetMethod("CompleteMpvLoadBusy", Private)!.Invoke(player, [GetField(player, "_mpvLoadBusyRevision")]);
-        player.Manager!.CurrentSession!.MediaFileId = 40;
-        typeof(PlayerService).GetProperty("IsAudiobook")!.SetValue(player, true);
-        typeof(PlayerService).GetProperty("Versions")!.SetValue(player, new List<FileVersion>
-        {
-            new() { FileId = 40, Duration = 120 }, new() { FileId = 41, Duration = 120 }, new() { FileId = 42, Duration = 120 }
-        });
-        SetField(player, "_audiobookTotalDurationSeconds", 360d);
-        var gate = (SemaphoreSlim)GetField(player, "_transportRestartGate")!;
-        await gate.WaitAsync();
-        try
-        {
-            if (automatic) typeof(PlayerService).GetMethod("HandleMpvEndSignal", Private)!.Invoke(player, ["eof-reached"]);
-            else player.SeekTo(130);
-            await Until(() => GetField(player, "_playDrainPending") is true);
-            player.SeekTo(250);
-        }
-        finally { gate.Release(); }
-        await Until(() => GetField(player, "_viewerPlayReservation") == null);
-        Check(scope.Wire.Starts.Count == 2 && scope.Wire.Watches.Last().Query.Contains("file_id=42") &&
-            !scope.Wire.Watches.Any(uri => uri.Query.Contains("file_id=41")), "An older part target won the drain.");
-    }
-
     private static async Task VerifyTransportOwnerAsync(LifecycleScope scope)
     {
         scope.Wire.AcceptStart = true;
@@ -409,7 +96,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         try
         {
             await Task.Delay(60);
-            Check((bool)GetField(scope.Player, "_switchingContent")!, "Outgoing EOF is unguarded while the transport drain waits.");
+            Check(scope.Player.IsSwitchingContent, "Outgoing EOF is unguarded while the transport drain waits.");
             typeof(PlayerService).GetMethod("HandleMpvEndSignal", Private)!.Invoke(scope.Player, ["end-file"]);
             await Task.Delay(40);
             Check(scope.Player.State == PlayerState.Minimized && ReferenceEquals(scope.Player.Manager, manager) && scope.Wire.Stops == 0,
@@ -664,7 +351,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             {
                 await handoff.WaitAsync(TimeSpan.FromSeconds(3));
                 await first;
-                Check((bool)GetField(scope.Player, "_switchingContent")!,
+                Check(scope.Player.IsSwitchingContent,
                     "Superseded cleanup cleared the outgoing EOF guard before its successor entered core.");
                 typeof(PlayerService).GetMethod("HandleMpvEndSignal", Private)!.Invoke(scope.Player, ["end-file"]);
                 await Task.Delay(40);
@@ -781,6 +468,651 @@ internal static partial class EpisodeQuickPlayNativeFixture
         Check(scope.Wire.Starts.Count == 1 && scope.Player.ContentId == "new-scoped-episode" &&
             scope.Wire.Watches.Count == 2 && LibraryScoped(scope.Wire.Watches[1]),
             "The superseded ordinary request reached /start or replaced the newer scoped episode.");
+    }
+
+    // The recent-party entry type is internal to the published application.
+    private static Func<SiloApiClient, AuthService, Task<T?>> HoldFirstPartyRead<T>(TaskCompletionSource started, Task release) where T : class
+    {
+        var reads = 0;
+        return async (_, _) =>
+        {
+            if (Interlocked.Increment(ref reads) == 1) { started.TrySetResult(); await release; }
+            return null;
+        };
+    }
+
+    private enum SoloRace { Viewer, Autoplay, VideoPart, Room, PrimaryLobby, ShuffleLobby, ReplaceShuffleLobby,
+        ShuffleAutoplay, ShuffleVideoPart, ShuffleAdvance }
+
+    private static async Task VerifySoloConfirmationOrderAsync(LifecycleScope scope, SoloRace race = SoloRace.Viewer)
+    {
+        scope.Wire.AcceptStart = true;
+        if (race is SoloRace.ReplaceShuffleLobby or SoloRace.ShuffleAdvance)
+        {
+            await scope.Player.StartShuffleAsync(new("library", "73")).WaitAsync(TimeSpan.FromSeconds(3));
+            Check(scope.Player.ActiveShuffle?.Id == "shuffle-73" && scope.Player.ContentId == "pick-73",
+                "The original shuffle did not start with its server pick.");
+        }
+        else if (race == SoloRace.ShuffleLobby)
+        {
+            await scope.Player.PlayAsync("boxset-film").WaitAsync(TimeSpan.FromSeconds(3));
+            Check(!scope.Player.IsShufflePlayback && scope.Player.ContentId == "boxset-film", "Expected ordinary movie playback.");
+        }
+        else if (race is SoloRace.Autoplay or SoloRace.ShuffleAutoplay)
+        {
+            await scope.Player.PlayAsync("current-episode").WaitAsync(TimeSpan.FromSeconds(3));
+            SetField(scope.Player, "_nextUpPromptSeconds", 15);
+            scope.Player.WatchDetail!.SeriesId = "fixture-series";
+            scope.Player.SetNextEpisodeHint("current-episode", "next-episode", null, null, null, null, runtimeSeconds: 1200);
+            Check(scope.Player.HasNextEpisodeForCurrentPlayback, "The current episode has no autoplay target.");
+        }
+        else if (race is SoloRace.VideoPart or SoloRace.ShuffleVideoPart)
+        {
+            await scope.Player.PlayAsync("multipart-video", fileId: 42, libraryId: 73).WaitAsync(TimeSpan.FromSeconds(3));
+            Check(scope.Player.ActiveMediaFileId == 42 && PlaybackPartSequence.NextFileId(scope.Player.WatchDetail, 42) == 43,
+                "The first video part has no continuation.");
+            // The synthetic mpv input never opens. Complete its busy claim and put the source clock at EOF.
+            typeof(PlayerService).GetMethod("CompleteMpvLoadBusy", Private)!.Invoke(scope.Player, [GetField(scope.Player, "_mpvLoadBusyRevision")]);
+            SetField(scope.Player, "_timelineOffsetSeconds", 1200d);
+        }
+        var coordinator = scope.Services.GetRequiredService<WatchTogetherCoordinator>();
+        var lookup = typeof(WatchTogetherCoordinator).GetProperty("ReadRecentPartyAsync", Private)!;
+        var original = lookup.GetValue(coordinator);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entry = lookup.PropertyType.GenericTypeArguments[^1].GenericTypeArguments.Single();
+        var held = typeof(EpisodeQuickPlayNativeFixture).GetMethod(nameof(HoldFirstPartyRead), BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(entry).Invoke(null, [started, release.Task]);
+        lookup.SetValue(coordinator, held);
+        try
+        {
+            var originalShuffle = scope.Player.ActiveShuffle;
+            var originalContent = scope.Player.ContentId;
+            var originalSession = scope.Player.Manager?.CurrentSession;
+            var first = race switch
+            {
+                SoloRace.ShuffleLobby or SoloRace.ReplaceShuffleLobby or SoloRace.ShuffleAutoplay or SoloRace.ShuffleVideoPart or
+                    SoloRace.ShuffleAdvance => scope.Player.StartShuffleAsync(new("library", "74")),
+                SoloRace.PrimaryLobby => scope.Player.PlayPrimaryAsync("boxset-film", 73, scope.Client.CaptureContext(),
+                    scope.Client.CaptureIdentityContext(), CancellationToken.None),
+                _ => scope.Player.PlayAsync("slow-confirmation"),
+            };
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(!first.IsCompleted, "The first request did not wait for recent parties.");
+            if (race is SoloRace.PrimaryLobby or SoloRace.ShuffleLobby or SoloRace.ReplaceShuffleLobby)
+            {
+                var lobby = new WatchTogetherRoomViewModel(scope.Playback, scope.Client)
+                {
+                    RoomId = "fixture-lobby", RoomToken = "synthetic-lobby", ConnectionState = "connected",
+                    Room = new() { RoomId = "fixture-lobby", Phase = "lobby" },
+                };
+                Check(ReferenceEquals(originalShuffle, scope.Player.ActiveShuffle) && scope.Player.ActiveShuffleId == originalShuffle?.Id,
+                    "A pending shuffle changed the outgoing title's post-roll before confirmation.");
+                coordinator.SetActiveRoom(lobby);
+                release.TrySetResult();
+                if (race == SoloRace.PrimaryLobby)
+                {
+                    var reported = false;
+                    try { await first.WaitAsync(TimeSpan.FromSeconds(3)); }
+                    catch (InvalidOperationException ex) when (ex.Message.Contains("open the current Watch Party")) { reported = true; }
+                    Check(reported && scope.Wire.Watches.Count == 0 && scope.Wire.Starts.Count == 0,
+                        "A rejected primary Play did not report abandonment before loading.");
+                }
+                else
+                {
+                    await first.WaitAsync(TimeSpan.FromSeconds(3));
+                    Check(originalSession != null && ReferenceEquals(originalSession, scope.Player.Manager?.CurrentSession) &&
+                        scope.Player.ContentId == originalContent && ReferenceEquals(originalShuffle, scope.Player.ActiveShuffle) &&
+                        scope.Player.ActiveShuffleId == originalShuffle?.Id && scope.Wire.Watches.Count == 1 && scope.Wire.Starts.Count == 1,
+                        "A rejected shuffle changed the playing title or its shuffle snapshot.");
+                    // Confirmation now precedes the POST. No server shuffle should exist to discard.
+                    Check(scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles") == (originalShuffle == null ? 0 : 1) &&
+                        scope.Wire.DeletedShuffles.Count == 0, "A rejected confirmation created or deleted a shuffle.");
+                }
+                Check(ReferenceEquals(coordinator.ActiveRoom, lobby) && scope.Wire.Stops == 0, "Solo playback displaced the lobby or stopped playback.");
+                return;
+            }
+            if (race is SoloRace.Autoplay or SoloRace.VideoPart or SoloRace.ShuffleAutoplay or SoloRace.ShuffleVideoPart or SoloRace.ShuffleAdvance)
+            {
+                if (race is SoloRace.VideoPart or SoloRace.ShuffleVideoPart)
+                {
+                    typeof(PlayerService).GetMethod("HandleMpvEndSignal", Private)!.Invoke(scope.Player, ["end-file"]);
+                    await Until(() => scope.Player.ActiveMediaFileId == 43 && GetField(scope.Player, "_playRequestCts") == null);
+                    Check(!first.IsCompleted && scope.Player.ContentId == "multipart-video" && scope.Player.ActiveLibraryId == 73 &&
+                        scope.Wire.Starts[1].GetProperty("file_id").GetString() == "43" && LibraryScoped(scope.Wire.Watches[1]),
+                        "EOF did not advance to the next file in the same library while confirmation was pending.");
+                }
+                else
+                {
+                    await scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic).WaitAsync(TimeSpan.FromSeconds(3));
+                    Check(!first.IsCompleted && scope.Player.ContentId == (race == SoloRace.ShuffleAdvance ? "next-73" : "next-episode") &&
+                        scope.Player.Manager?.CurrentSession != null,
+                        "Autoplay did not advance while the viewer selection awaited confirmation.");
+                }
+                release.TrySetResult();
+                await first.WaitAsync(TimeSpan.FromSeconds(3));
+                var shuffle = race is SoloRace.ShuffleAutoplay or SoloRace.ShuffleVideoPart or SoloRace.ShuffleAdvance;
+                Check(scope.Player.ContentId == (shuffle ? "pick-74" : "slow-confirmation") && scope.Player.Manager?.CurrentSession != null && scope.Wire.Starts.Count == 3,
+                    "Automatic continuation discarded the confirmed viewer selection.");
+                if (shuffle)
+                    Check(scope.Player.ActiveShuffle?.Id == "shuffle-74" && scope.Player.ActiveLibraryId == 74 &&
+                        scope.Player.ShuffleNext?.ContentId == "next-74", "The confirmed shuffle lost its server pick or scope.");
+                return;
+            }
+            Check(scope.Wire.Watches.Count == 0, "The pending selection started a watch read before confirmation.");
+            if (race == SoloRace.Room)
+            {
+                var room = new WatchTogetherRoomViewModel(scope.Playback, scope.Client)
+                {
+                    RoomId = "fixture-room", RoomToken = "synthetic-room", ConnectionState = "connected",
+                    Room = new() { RoomId = "fixture-room", Phase = "playing", PlaybackState = "paused",
+                        SelectedContentId = "room-a", SelectionRevision = 4 },
+                };
+                coordinator.SetActiveRoom(room);
+                await Until(() => room.AttachedSessionId != null && GetField(scope.Player, "_playRequestCts") == null);
+                var session = scope.Player.Manager?.CurrentSession;
+                Check(!first.IsCompleted && session != null && room.AttachedSessionId == session.SessionId,
+                    "The room did not attach while solo confirmation was pending.");
+                release.TrySetResult();
+                await first.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(ReferenceEquals(coordinator.ActiveRoom, room) && scope.Player.IsWatchTogetherPlayback &&
+                    ReferenceEquals(session, scope.Player.Manager?.CurrentSession) && scope.Player.ContentId == "room-a" &&
+                    scope.Wire.Watches.Count == 1 && scope.Wire.Starts.Count == 1 && scope.Wire.Stops == 0,
+                    "A stale solo confirmation replaced the newly adopted room session.");
+                return;
+            }
+            await scope.Player.PlayAsync("new-selection").WaitAsync(TimeSpan.FromSeconds(3));
+            var selected = scope.Player.Manager?.CurrentSession;
+            release.TrySetResult();
+            await first.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(selected != null && ReferenceEquals(selected, scope.Player.Manager?.CurrentSession) &&
+                scope.Player.ContentId == "new-selection" && scope.Wire.Starts.Count == 1 && scope.Wire.Stops == 0,
+                "A delayed solo confirmation replaced the newer selection.");
+        }
+        finally
+        {
+            lookup.SetValue(coordinator, original);
+            release.TrySetResult();
+        }
+    }
+
+    private static async Task VerifyDeclinedPlayDuringAdvanceAsync(LifecycleScope scope, PlaybackStartTrigger trigger)
+    {
+        scope.Wire.AcceptStart = true;
+        await scope.Player.StartShuffleAsync(new("library", "73"));
+        scope.Wire.HoldAdvance = true;
+        var advance = scope.Player.ContinuePlayingNextAsync(trigger);
+        var confirm = typeof(PlayerService).GetProperty("ConfirmSoloPlayback", Private)!;
+        var original = confirm.GetValue(scope.Player);
+        var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<bool>? current = null;
+        Task<bool> Hold(CancellationToken ct, Func<bool> ownsPrompt) { current = ownsPrompt; return decision.Task; }
+        try
+        {
+            await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            confirm.SetValue(scope.Player, (Func<CancellationToken, Func<bool>, Task<bool>>)Hold);
+            var viewer = scope.Player.PlayAsync("declined-selection");
+            Check(current?.Invoke() == true && !viewer.IsCompleted, "The later viewer confirmation was not held.");
+            scope.Wire.ReleaseBoundary.TrySetResult();
+            await advance.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(current?.Invoke() == true, "The committed pick superseded the viewer prompt.");
+            decision.TrySetResult(false);
+            await viewer.WaitAsync(TimeSpan.FromSeconds(3));
+            lock (scope.Wire.Requests)
+                Check(scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles/shuffle-73/advance") == 1,
+                    "The committed shuffle pick required a second advance.");
+            Check(scope.Player.ContentId == "next-73" && scope.Player.ActiveShuffle?.Current.ContentId == scope.Player.ContentId &&
+                scope.Player.ShuffleNext?.ContentId == "later-73" && scope.Player.Manager?.CurrentSession != null &&
+                scope.Wire.Starts.Count == 2,
+                "Declining the viewer selection discarded or repeated the committed shuffle pick.");
+        }
+        finally
+        {
+            confirm.SetValue(scope.Player, original);
+            decision.TrySetResult(false);
+            scope.Wire.ReleaseBoundary.TrySetResult();
+        }
+    }
+
+    private static async Task VerifyLobbyDuringAdvanceAsync(LifecycleScope scope, bool upgraded, bool playNow = false)
+    {
+        scope.Wire.AcceptStart = true;
+        await scope.Player.StartShuffleAsync(new("library", "73"));
+        var manager = scope.Player.Manager;
+        var coordinator = scope.Services.GetRequiredService<WatchTogetherCoordinator>();
+        var lobby = new WatchTogetherRoomViewModel(scope.Playback, scope.Client)
+        {
+            RoomId = "advance-lobby", ConnectionState = "connected",
+            Room = new() { RoomId = "advance-lobby", Phase = "lobby" },
+        };
+        lobby.Capabilities.PartyUpgrades = upgraded;
+        scope.Wire.HoldAdvance = true;
+        var root = (FrameworkElement)scope.Window.Content;
+        var card = (FrameworkElement)root.FindName("PlayingNextOverlay");
+        void PlayNow() => typeof(MainWindow).GetMethod("PlayingNextPlayNow_Click", Private)!.Invoke(scope.Window, [card, null]);
+        if (playNow)
+        {
+            SetField(scope.Player, "_nextUpPromptSeconds", 15);
+            ShowEndedCountdown(scope, card);
+            PlayNow();
+            Check(card.Visibility == Visibility.Collapsed, "Play Now did not dismiss the countdown.");
+        }
+        var advance = playNow ? null : scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Viewer);
+        try
+        {
+            await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            coordinator.SetActiveRoom(lobby);
+            Check(!scope.Player.IsWatchTogetherPlayback, "A lobby should not own playback yet.");
+        }
+        finally { scope.Wire.ReleaseBoundary.TrySetResult(); }
+        if (advance != null)
+            Check(await advance.WaitAsync(TimeSpan.FromSeconds(3)) == PlayerService.PlayingNextResult.Withheld,
+                "The newly adopted lobby did not withhold the viewer advance.");
+        else await Until(() => card.Visibility == Visibility.Visible);
+        Check(ReferenceEquals(coordinator.ActiveRoom, lobby) &&
+            ReferenceEquals(manager, scope.Player.Manager) && scope.Player.ContentId == "pick-73" &&
+            scope.Player.ActiveShuffle?.Current.ContentId == "next-73" && scope.Wire.Starts.Count == 1 && scope.Wire.Stops == 0,
+            "A viewer advance used an earlier solo confirmation to displace a newly adopted lobby.");
+        if (playNow)
+        {
+            Check(((TextBlock)root.FindName("PlayingNextTitleText")).Text == "Committed pick" &&
+                ((Control)root.FindName("PlayingNextPlayNowButton")).IsEnabled && ((Control)root.FindName("PlayingNextStopShuffle")).IsEnabled &&
+                !((Control)root.FindName("PlayingNextPickAnother")).IsEnabled && GetField(scope.Window, "_playingNextTimer") == null,
+                "The withheld card did not offer Play Now and Stop for the committed pick.");
+            var confirm = typeof(PlayerService).GetProperty("ConfirmSoloPlayback", Private)!;
+            var original = confirm.GetValue(scope.Player);
+            var confirmations = 0;
+            Task<bool> Confirm(CancellationToken ct, Func<bool> current)
+            {
+                if (!current() || !ReferenceEquals(coordinator.ActiveRoom, lobby)) return Task.FromResult(false);
+                ++confirmations;
+                coordinator.ClearActiveRoom();
+                return Task.FromResult(true);
+            }
+            confirm.SetValue(scope.Player, (Func<CancellationToken, Func<bool>, Task<bool>>)Confirm);
+            try
+            {
+                PlayNow();
+                await Until(() => scope.Player.ContentId == "next-73" && GetField(scope.Player, "_playRequestCts") == null);
+                Check(confirmations == 1 && card.Visibility == Visibility.Collapsed && scope.Wire.Starts.Count == 2 &&
+                    scope.Player.ShuffleNext?.ContentId == "later-73", "Play Now did not reconfirm and start the committed pick exactly once.");
+            }
+            finally { confirm.SetValue(scope.Player, original); }
+        }
+        lock (scope.Wire.Requests)
+            Check(scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles/shuffle-73/advance") == 1,
+                "Adopting the lobby repeated the shuffle mutation.");
+    }
+
+    private static async Task VerifyCanceledDrainDuringAdvanceAsync(LifecycleScope scope, bool shuffleFirst = false)
+    {
+        scope.Wire.AcceptStart = true;
+        await scope.Player.StartShuffleAsync(new("library", "73"));
+        var manager = scope.Player.Manager;
+        scope.Wire.HoldAdvance = true;
+        var advance = scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic);
+        await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var gate = (SemaphoreSlim)GetField(scope.Player, "_transportRestartGate")!;
+        using var lifetime = new CancellationTokenSource();
+        await gate.WaitAsync();
+        try
+        {
+            if (shuffleFirst)
+            {
+                scope.Wire.ReleaseBoundary.TrySetResult();
+                await Until(() => (bool)GetField(scope.Player, "_playDrainPending")!);
+            }
+            var priorRequest = GetField(scope.Player, "_playRequestCts");
+            var viewer = scope.Player.PlayAsync("replacement", cancellationToken: lifetime.Token,
+                expectedIdentityContext: scope.Client.CaptureIdentityContext());
+            await Until(() => (bool)GetField(scope.Player, "_playDrainPending")! &&
+                GetField(scope.Player, "_playRequestCts") is { } request && !ReferenceEquals(request, priorRequest));
+            scope.Wire.ReleaseBoundary.TrySetResult();
+            await Until(() => scope.Player.ActiveShuffle?.Current.ContentId == "next-73");
+            Check(!advance.IsCompleted && !viewer.IsCompleted && ReferenceEquals(manager, scope.Player.Manager) &&
+                scope.Player.ContentId == "pick-73", "The committed pick did not wait for the draining replacement.");
+            lifetime.Cancel();
+            await viewer.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        finally { lifetime.Cancel(); gate.Release(); scope.Wire.ReleaseBoundary.TrySetResult(); }
+        var result = await advance.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(result == PlayerService.PlayingNextResult.Admitted && scope.Player.ContentId == "next-73" &&
+            scope.Player.ActiveShuffle?.Current.ContentId == scope.Player.ContentId &&
+            scope.Player.ShuffleNext?.ContentId == "later-73" && scope.Wire.Starts.Count == 2,
+            "Canceling the transport drain lost the committed pick.");
+        lock (scope.Wire.Requests)
+            Check(scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles/shuffle-73/advance") == 1,
+                "Canceling the transport drain repeated the shuffle mutation.");
+    }
+
+    private static object ExpireCountdown(LifecycleScope scope)
+    {
+        SetField(scope.Window, "_playingNextRemaining", 1);
+        var timer = GetField(scope.Window, "_playingNextTimer") ?? throw new InvalidOperationException("The ended card has no countdown to expire.");
+        typeof(MainWindow).GetMethod("PlayingNextTimer_Tick", Private)!.Invoke(scope.Window, [timer, EventArgs.Empty]);
+        return timer;
+    }
+
+    private static void ShowEndedCountdown(LifecycleScope scope, FrameworkElement card)
+    {
+        var generation = (long)GetField(scope.Window, "_playingNextPresentationGeneration")!;
+        SetField(scope.Window, "_playingNextPresentationGeneration", generation + 1);
+        SetField(scope.Player, "_postRollActive", true);
+        SetField(scope.Player, "_postRollVideoEnded", true);
+        SetField(scope.Window, "_playingNextAutoPlayLoaded", true);
+        SetField(scope.Window, "_playingNextAutoPlay", true);
+        card.Visibility = Visibility.Visible;
+        typeof(MainWindow).GetMethod("StartPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
+    }
+
+    private static object ShowAndExpireCountdown(LifecycleScope scope, FrameworkElement card)
+    {
+        ShowEndedCountdown(scope, card);
+        return ExpireCountdown(scope);
+    }
+
+    private static async Task VerifyQueuedPlayCountdownAsync(LifecycleScope scope, bool shuffle = false)
+    {
+        scope.Wire.AcceptStart = true;
+        if (shuffle) await scope.Player.StartShuffleAsync(new("library", "73"));
+        else await scope.Player.PlayAsync("current-episode");
+        SetField(scope.Player, "_nextUpPromptSeconds", 15);
+        if (!shuffle)
+        {
+            scope.Player.WatchDetail!.SeriesId = "fixture-series";
+            scope.Player.SetNextEpisodeHint("current-episode", "next-episode", null, null, null, null, runtimeSeconds: 1200);
+        }
+        var watching = (StillWatchingSession)GetField(scope.Player, "_stillWatching")!;
+        var gate = (SemaphoreSlim)GetField(scope.Player, "_authoritySwitchGate")!;
+        var card = (FrameworkElement)((FrameworkElement)scope.Window.Content).FindName("PlayingNextOverlay");
+        using var lifetime = new CancellationTokenSource();
+        await gate.WaitAsync();
+        var viewer = scope.Player.PlayAsync("queued-selection", cancellationToken: lifetime.Token,
+            expectedIdentityContext: scope.Client.CaptureIdentityContext());
+        try
+        {
+            await Until(() => GetField(scope.Player, "_scopedViewerPlayCts") != null);
+            Check(scope.Player.CanAdvanceAutomatically, "The outgoing countdown was already gated.");
+            var timer = ShowAndExpireCountdown(scope, card);
+            Check(card.Visibility == Visibility.Visible && GetField(scope.Window, "_playingNextTimer") is { } retry &&
+                !ReferenceEquals(timer, retry), "A refused countdown did not rearm the surviving episode's card.");
+        }
+        finally
+        {
+            lifetime.Cancel();
+            gate.Release();
+            await viewer.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        try
+        {
+            Check(scope.Player.ContentId == (shuffle ? "pick-73" : "current-episode") && watching.AutomaticStarts == 0 && !watching.IsGated(1) &&
+                GetField(watching, "_expectedAutomaticContentId") == null && scope.Player.CanAdvanceAutomatically,
+                "A refused countdown counted or retained its still-watching claim.");
+            ExpireCountdown(scope);
+            var expected = shuffle ? "next-73" : "next-episode";
+            await Until(() => scope.Player.ContentId == expected && GetField(scope.Player, "_playRequestCts") == null);
+            Check(scope.Player.ContentId == expected && watching.AutomaticStarts == 1 && scope.Wire.Starts.Count == 2,
+                "The surviving episode could not advance once at its next boundary.");
+            if (shuffle)
+                lock (scope.Wire.Requests)
+                    Check(scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles/shuffle-73/advance") == 1,
+                        "The resumed shuffle countdown must advance exactly once.");
+        }
+        finally
+        {
+            typeof(MainWindow).GetMethod("StopPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
+            card.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private enum ShuffleRecovery { PlayNow, Toggle, PickAnother, CanceledReplacement, ToggleDuringSkip }
+
+    private static async Task VerifyFailedShuffleCountdownAsync(LifecycleScope scope, ShuffleRecovery recovery = ShuffleRecovery.PlayNow)
+    {
+        scope.Wire.AcceptStart = scope.Wire.FailAdvance = true;
+        await scope.Player.StartShuffleAsync(new("library", "73"));
+        SetField(scope.Player, "_nextUpPromptSeconds", 15);
+        var card = (FrameworkElement)((FrameworkElement)scope.Window.Content).FindName("PlayingNextOverlay");
+        var failures = 0;
+        void Failed(string _) => ++failures;
+        scope.Player.ShuffleFailed += Failed;
+        try
+        {
+            ShowAndExpireCountdown(scope, card);
+            await Until(() => failures != 0 && card.Visibility == Visibility.Visible);
+            var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            scope.Window.DispatcherQueue.TryEnqueue(() => drained.TrySetResult());
+            await drained.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(failures == 1 && scope.Player.CanAdvanceAutomatically && scope.Player.ShuffleNext?.ContentId == "next-73" &&
+                GetField(scope.Window, "_playingNextTimer") == null && card.Visibility == Visibility.Visible,
+                "A still-watching callback rearmed a failed shuffle mutation.");
+            typeof(MainWindow).GetMethod("ApplyPlayingNextAutoPlay", Private)!.Invoke(scope.Window, [true]);
+            Check(GetField(scope.Window, "_playingNextTimer") == null, "A passive settings update retried a failed shuffle.");
+            lock (scope.Wire.Requests)
+                Check(scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles/shuffle-73/advance") == 1,
+                    "The failed shuffle retried without viewer input.");
+            scope.Wire.FailAdvance = false;
+            if (recovery != ShuffleRecovery.PlayNow)
+            {
+                scope.Wire.HoldSkip = recovery is ShuffleRecovery.CanceledReplacement or ShuffleRecovery.ToggleDuringSkip;
+                if (recovery != ShuffleRecovery.Toggle)
+                    typeof(MainWindow).GetMethod("PlayingNextPickAnother_Click", Private)!.Invoke(scope.Window, [card, null]);
+                if (scope.Wire.HoldSkip) await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                if (recovery == ShuffleRecovery.CanceledReplacement)
+                {
+                    var manager = scope.Player.Manager;
+                    var gate = (SemaphoreSlim)GetField(scope.Player, "_transportRestartGate")!;
+                    using var lifetime = new CancellationTokenSource();
+                    await gate.WaitAsync();
+                    try
+                    {
+                        var viewer = scope.Player.PlayAsync("replacement", cancellationToken: lifetime.Token,
+                            expectedIdentityContext: scope.Client.CaptureIdentityContext());
+                        await Until(() => (bool)GetField(scope.Player, "_playDrainPending")!);
+                        lifetime.Cancel();
+                        await viewer.WaitAsync(TimeSpan.FromSeconds(3));
+                        Check(ReferenceEquals(manager, scope.Player.Manager) && card.Visibility == Visibility.Visible,
+                            "The canceled replacement took the outgoing shuffle.");
+                    }
+                    finally { lifetime.Cancel(); gate.Release(); }
+                }
+                if (recovery is ShuffleRecovery.Toggle or ShuffleRecovery.ToggleDuringSkip)
+                {
+                    var toggle = typeof(MainWindow).GetMethod("PlayingNextAutoplayToggle_Click", Private)!;
+                    toggle.Invoke(scope.Window, [card, null]);
+                    Check(GetField(scope.Window, "_playingNextAutoPlay") is false && GetField(scope.Window, "_playingNextTimer") == null,
+                        "Turning autoplay off rearmed the countdown.");
+                    toggle.Invoke(scope.Window, [card, null]);
+                }
+                if (recovery == ShuffleRecovery.ToggleDuringSkip)
+                {
+                    typeof(MainWindow).GetMethod("ApplyPlayingNextAutoPlay", Private)!.Invoke(scope.Window, [true]);
+                    Check(GetField(scope.Window, "_playingNextTimer") == null, "Autoplay restarted while a skip was pending.");
+                    // Even a timer already queued for the old pick must recheck eligibility.
+                    typeof(MainWindow).GetMethod("StartPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
+                    ExpireCountdown(scope);
+                    lock (scope.Wire.Requests)
+                        Check(scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles/shuffle-73/advance") == 1,
+                            "The countdown advanced the old pick before the skip completed.");
+                }
+                if (scope.Wire.HoldSkip) scope.Wire.ReleaseBoundary.TrySetResult();
+                await Until(() => GetField(scope.Window, "_playingNextTimer") != null);
+                var expected = recovery == ShuffleRecovery.Toggle ? "next-73" : "alternate-73";
+                Check(scope.Player.ShuffleNext?.ContentId == expected && card.Visibility == Visibility.Visible && failures == 1,
+                    "Viewer intervention did not restart the countdown for the requested pick.");
+                ExpireCountdown(scope);
+                await Until(() => scope.Player.ContentId == expected && GetField(scope.Player, "_playRequestCts") == null);
+                Check(scope.Wire.Starts.Count == 2, "The recovered countdown did not start exactly one successor.");
+                return;
+            }
+            await scope.Player.ContinuePlayingNextAsync(PlaybackStartTrigger.Viewer).WaitAsync(TimeSpan.FromSeconds(3));
+            Check(scope.Player.ContentId == "next-73" && scope.Wire.Starts.Count == 2, "An explicit retry was blocked.");
+        }
+        finally
+        {
+            scope.Player.ShuffleFailed -= Failed;
+            scope.Wire.ReleaseBoundary.TrySetResult();
+            scope.Wire.HoldSkip = scope.Wire.FailAdvance = false;
+            typeof(MainWindow).GetMethod("StopPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
+            card.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private static async Task VerifyDismissDuringSkipAsync(LifecycleScope scope)
+    {
+        scope.Wire.AcceptStart = true;
+        await scope.Player.StartShuffleAsync(new("library", "73"));
+        var card = (FrameworkElement)((FrameworkElement)scope.Window.Content).FindName("PlayingNextOverlay");
+        scope.Wire.HoldSkip = true;
+        try
+        {
+            ShowEndedCountdown(scope, card);
+            typeof(MainWindow).GetMethod("PlayingNextPickAnother_Click", Private)!.Invoke(scope.Window, [card, null]);
+            await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            typeof(MainWindow).GetMethod("DismissPlayingNext", Private)!.Invoke(scope.Window, null);
+            await Until(() => scope.Player.State == PlayerState.Idle && GetField(scope.Player, "_closing") is false);
+
+            await scope.Player.PlayAsync("current-episode");
+            scope.Player.WatchDetail!.SeriesId = "fixture-series";
+            scope.Player.SetNextEpisodeHint("current-episode", "next-episode", null, null, null, null, runtimeSeconds: 1200);
+            SetField(scope.Player, "_nextUpPromptSeconds", 15);
+            SetField(scope.Player, "_postRollActive", true);
+            SetField(scope.Player, "_postRollVideoEnded", true);
+            typeof(MainWindow).GetMethod("OnShowPlayingNextRequested", Private)!.Invoke(scope.Window, [true]);
+            await Until(() => GetField(scope.Window, "_playingNextTimer") != null);
+            var timer = GetField(scope.Window, "_playingNextTimer");
+            scope.Wire.ReleaseBoundary.TrySetResult();
+            await Until(() => GetField(scope.Window, "_pendingShuffleAction") == null);
+            Check(ReferenceEquals(timer, GetField(scope.Window, "_playingNextTimer")), "Late skip changed the new episode's countdown.");
+            ExpireCountdown(scope);
+            await Until(() => scope.Player.ContentId == "next-episode" && GetField(scope.Player, "_playRequestCts") == null);
+        }
+        finally
+        {
+            scope.Wire.ReleaseBoundary.TrySetResult(); scope.Wire.HoldSkip = false;
+            typeof(MainWindow).GetMethod("StopPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
+            card.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private static async Task VerifyPlayNowRaceAsync(LifecycleScope scope, bool early)
+    {
+        scope.Wire.AcceptStart = true;
+        await scope.Player.StartShuffleAsync(new("library", "73"));
+        typeof(PlayerService).GetMethod("CompleteMpvLoadBusy", Private)!.Invoke(scope.Player, [GetField(scope.Player, "_mpvLoadBusyRevision")]);
+        SetField(scope.Player, "_nextUpPromptSeconds", 15);
+        SetField(scope.Player, "_postRollActive", true);
+        SetField(scope.Player, "_postRollVideoEnded", !early);
+        var root = (FrameworkElement)scope.Window.Content;
+        var card = (FrameworkElement)root.FindName("PlayingNextOverlay");
+        var play = (Control)root.FindName("PlayingNextPlayNowButton");
+        var coordinator = scope.Services.GetRequiredService<WatchTogetherCoordinator>();
+        var failures = 0;
+        void Failed(string _) => ++failures;
+        scope.Player.ShuffleFailed += Failed;
+        scope.Wire.HoldAutoPlay = !early;
+        scope.Wire.HoldAdvance = early;
+        scope.Wire.FailAdvance = true;
+        try
+        {
+            card.Visibility = Visibility.Visible;
+            SetField(scope.Window, "_playingNextAutoPlayLoaded", false);
+            var setting = (Task)typeof(MainWindow).GetMethod("RefreshPlayingNextAutoPlayAsync", Private)!.Invoke(scope.Window,
+                [GetField(scope.Window, "_playingNextPresentationGeneration")])!;
+            if (early) await setting;
+            else await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            typeof(MainWindow).GetMethod("PlayingNextPlayNow_Click", Private)!.Invoke(scope.Window, [card, null]);
+            if (early)
+            {
+                await scope.Wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                SetField(scope.Player, "_postRollVideoEnded", true);
+                typeof(MainWindow).GetMethod("OnShowPlayingNextRequested", Private)!.Invoke(scope.Window, [true]);
+                await Until(() => card.Visibility == Visibility.Visible);
+                var lobby = new WatchTogetherRoomViewModel(scope.Playback, scope.Client)
+                {
+                    RoomId = "advance-lobby", ConnectionState = "connected", Room = new() { RoomId = "advance-lobby", Phase = "lobby" },
+                };
+                lobby.Capabilities.PartyUpgrades = true;
+                coordinator.SetActiveRoom(lobby);
+                Check(!play.IsEnabled && GetField(scope.Window, "_playingNextTimer") == null, "EOF armed a competing shuffle advance.");
+                typeof(MainWindow).GetMethod("StartPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
+                ExpireCountdown(scope);
+                scope.Wire.ReleaseBoundary.TrySetResult();
+            }
+            await Until(() => failures != 0 && card.Visibility == Visibility.Visible && play.IsEnabled);
+            Check(GetField(scope.Window, "_playingNextTimer") == null, "Play Now failure retried without a viewer decision.");
+            if (early)
+            {
+                typeof(MainWindow).GetMethod("ApplyPlayingNextAutoPlay", Private)!.Invoke(scope.Window, [true]);
+                Check(coordinator.ActiveRoom?.RoomId == "advance-lobby" && GetField(scope.Window, "_playingNextTimer") == null,
+                    "A passive update retried the failed viewer action after lobby adoption.");
+            }
+            else
+            {
+                typeof(MainWindow).GetMethod("PlayingNextPickAnother_Click", Private)!.Invoke(scope.Window, [card, null]);
+                await Until(() => scope.Player.ShuffleNext?.ContentId == "alternate-73" && play.IsEnabled);
+                Check(GetField(scope.Window, "_playingNextTimer") == null, "Pick Another used an unloaded setting.");
+                scope.Wire.ReleaseBoundary.TrySetResult();
+                await setting.WaitAsync(TimeSpan.FromSeconds(3));
+                await Until(() => GetField(scope.Window, "_playingNextTimer") != null);
+            }
+            lock (scope.Wire.Requests)
+                Check(failures == 1 && scope.Wire.Starts.Count == 1 && scope.Wire.Requests.Count(r => r.Path == "/api/v2/shuffles/shuffle-73/advance") == 1,
+                    "Play Now was not the only shuffle advance.");
+        }
+        finally
+        {
+            scope.Player.ShuffleFailed -= Failed;
+            scope.Wire.ReleaseBoundary.TrySetResult();
+            scope.Wire.HoldAutoPlay = scope.Wire.FailAdvance = scope.Wire.HoldAdvance = false;
+            typeof(MainWindow).GetMethod("StopPlayingNextCountdown", Private)!.Invoke(scope.Window, null);
+            card.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private static void CheckShuffleDiscarded(LifecycleScope scope)
+    {
+        Check(scope.Wire.DeletedShuffles.Count == 1 && scope.Wire.DeletedShuffles[0] == ("/api/v2/shuffles/shuffle-74", "fixture"),
+            "The rejected server shuffle was not discarded under its original profile.");
+    }
+
+    private static async Task VerifyShuffleDrainAsync(LifecycleScope scope, bool playing)
+    {
+        scope.Wire.AcceptStart = true;
+        await scope.Player.PlayAsync("boxset-film").WaitAsync(TimeSpan.FromSeconds(3));
+        var session = scope.Player.Manager!.CurrentSession!;
+        var generation = (long)GetField(scope.Player, "_playRequestGeneration")!;
+        var drain = (long)GetField(scope.Player, "_seekRestartGeneration")!;
+        var load = GetField(scope.Player, "_mpvLoadBusyRevision");
+        void FinishLoad() => typeof(PlayerService).GetMethod("CompleteMpvLoadBusy", Private)!.Invoke(scope.Player, [load]);
+        var coordinator = scope.Services.GetRequiredService<WatchTogetherCoordinator>();
+        var room = new WatchTogetherRoomViewModel(scope.Playback, scope.Client)
+        {
+            RoomId = "fixture-drain", RoomToken = "synthetic-drain", ConnectionState = "connected",
+            Room = new() { RoomId = "fixture-drain", Phase = playing ? "playing" : "lobby", PlaybackState = "paused",
+                SelectedContentId = "boxset-film", SelectionRevision = 4 },
+        };
+        var gate = (SemaphoreSlim)GetField(scope.Player, "_transportRestartGate")!;
+        await gate.WaitAsync();
+        var pending = scope.Player.StartShuffleAsync(new("library", "74"));
+        try
+        {
+            await Until(() => (long)GetField(scope.Player, "_seekRestartGeneration")! != drain);
+            Check(!pending.IsCompleted && !scope.Player.IsShufflePlayback, "Shuffle did not wait for the transport drain.");
+            coordinator.SetActiveRoom(room);
+            if (playing) Check(room.AttachedSessionId == session.SessionId, "The room did not attach the outgoing session.");
+            else FinishLoad();
+        }
+        finally { gate.Release(); }
+        await pending.WaitAsync(TimeSpan.FromSeconds(3));
+        if (playing) FinishLoad();
+        Check(ReferenceEquals(coordinator.ActiveRoom, room) && (!playing || room.AttachedSessionId == session.SessionId) &&
+            ReferenceEquals(session, scope.Player.Manager?.CurrentSession) && scope.Player.ContentId == "boxset-film" &&
+            !scope.Player.IsSwitchingContent && !scope.Player.IsLoading &&
+            (long)GetField(scope.Player, "_playRequestGeneration")! == generation && !scope.Player.IsShufflePlayback &&
+            scope.Wire.Watches.Count == 1 && scope.Wire.Starts.Count == 1 && scope.Wire.Stops == 0,
+            "A shuffle displaced a room or invalidated the outgoing load after the transport drain.");
+        CheckShuffleDiscarded(scope);
     }
 
     private static async Task VerifyUnscopedQueuesBehindScopedAsync(LifecycleScope scope)
@@ -1264,13 +1596,11 @@ internal static partial class EpisodeQuickPlayNativeFixture
             Frame.Navigate(typeof(Page)); Services.GetRequiredService<WatchTogetherCoordinator>().ClearActiveRoom();
             Services.GetRequiredService<NavigationService>().Frame = Frame;
             await Player.CloseAsync();
-            Wire.HoldWatch = null; Wire.HoldCapability = Wire.HoldSettings = Wire.HoldStart = Wire.HoldStage = Wire.AcceptStart = false;
-            Wire.CreateShuffle = null;
-            Wire.HoldShuffleAdvance = false;
+            Wire.HoldWatch = null; Wire.HoldCapability = Wire.HoldSettings = Wire.HoldStart = Wire.HoldStage = Wire.HoldAdvance = Wire.AcceptStart = false;
             Wire.ResumePosition = 91; Wire.WatchFailuresRemaining = 0;
             Wire.WatchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously); Wire.ReleaseWatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Wire.BoundaryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously); Wire.ReleaseBoundary = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Wire.Watches.Clear(); Wire.Starts.Clear(); Wire.Stages.Clear(); Wire.Requests.Clear(); Wire.Stops = Wire.Suggestions = 0;
+            Wire.Watches.Clear(); Wire.Starts.Clear(); Wire.Stages.Clear(); Wire.Requests.Clear(); Wire.DeletedShuffles.Clear(); Wire.Stops = Wire.Suggestions = 0;
             Auth.SelectProfile("fixture", profile: new() { Id = "fixture", Name = "Fixture" });
             await Services.GetRequiredService<EpisodeSpoilerPreferences>().EnsureLoadedAsync();
             await Services.GetRequiredService<UICustomizationService>().EnsureLoadedAsync();

@@ -712,6 +712,7 @@ public sealed partial class MainWindow : Window
     private bool _playingNextAutoPlay = true;
     private bool _playingNextAutoPlayLoaded;
     private long _playingNextPresentationGeneration;
+    private long _failedShufflePresentation = -1;
     private long _playingNextAutoPlayRevision;
     private const int PlayingNextCountdownSeconds = 10;
     private string? _playingNextTimerContentId;
@@ -750,9 +751,16 @@ public sealed partial class MainWindow : Window
             // The early post-roll surface can already be visible when true EOF
             // arrives. In that case only transition the preview/countdown state;
             // do not rebuild the artwork and On Deck data.
-            if (videoEnded && PlayingNextOverlay.Visibility == Visibility.Visible)
+            if (videoEnded && (PlayingNextOverlay.Visibility == Visibility.Visible || ShuffleActionPending))
             {
                 _playerService.FinishPostRollPreview();
+                // Play Now can still be awaiting confirmation or /advance. Keep its
+                // presentation so EOF cannot arm a second advance or lose the result.
+                if (PlayingNextOverlay.Visibility != Visibility.Visible)
+                {
+                    PlayingNextOverlay.Visibility = Visibility.Visible;
+                    UpdateShufflePostRoll();
+                }
                 // The hidden native preview leaves its slot to the finished title's artwork.
                 ShowPlayingNextFinishingArtAtEnd();
                 UpdatePlayingNextAutoPlayVisuals();
@@ -933,7 +941,7 @@ public sealed partial class MainWindow : Window
             StopPlayingNextCountdown();
             // A gate or duplicate boundary that appeared since the countdown began
             // leaves the card up, waiting for the viewer.
-            if (ShufflePickPending || !_playerService.CanAdvanceAutomatically)
+            if (!PlayingNextCountdownAllowed || !_playerService.CanAdvanceAutomatically)
             {
                 _playingNextRemaining = PlayingNextCountdownSeconds;
                 PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
@@ -941,20 +949,37 @@ public sealed partial class MainWindow : Window
                 UpdatePlayingNextAutoPlayVisuals();
                 return;
             }
-            var contentId = _playerService.ContentId;
-            var shuffleId = _playerService.ActiveShuffleId;
-            var presentation = _playingNextPresentationGeneration;
+            var presentation = Volatile.Read(ref _playingNextPresentationGeneration);
+            var manager = _playerService.Manager;
             PlayingNextOverlay.Visibility = Visibility.Collapsed;
             try
             {
-                await _playerService.ContinuePlayingNextAsync(Core.Services.PlaybackStartTrigger.Automatic);
+                var result = await _playerService.ContinuePlayingNextAsync(Core.Services.PlaybackStartTrigger.Automatic);
+                if (result != PlayerService.PlayingNextResult.Admitted &&
+                    presentation == Volatile.Read(ref _playingNextPresentationGeneration) &&
+                    ReferenceEquals(manager, _playerService.Manager) && _playerService.IsPostRollVideoEnded)
+                {
+                    // CancelAutomaticAdvance also queues a still-watching update. It must not
+                    // turn a failed server mutation into an unattended retry loop.
+                    if (result == PlayerService.PlayingNextResult.ShuffleFailed) _failedShufflePresentation = presentation;
+                    // A queued viewer start may still be canceled. Keep this card
+                    // available, without reviving a dismissed or replaced one.
+                    PlayingNextOverlay.Visibility = Visibility.Visible;
+                    _playingNextRemaining = PlayingNextCountdownSeconds;
+                    PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
+                    PlayingNextCountdownRing.Value = _playingNextRemaining;
+                    UpdatePlayingNextAutoPlayVisuals();
+                    if (PlayingNextCountdownAllowed && _playerService.HasNextEpisodeForCurrentPlayback &&
+                        _playerService.CanAdvanceAutomatically)
+                        StartPlayingNextCountdown();
+                    else PlayingNextCountdownPanel.Visibility = Visibility.Collapsed;
+                }
             }
             catch (Exception ex)
             {
                 LocalLog.AppendLine("state_trace.txt", $"PlayingNextTimer error: {ex}");
                 ShowPlaybackError($"Failed to start next episode: {ex.Message}");
             }
-            finally { RestoreEndedShufflePostRoll(contentId, shuffleId, presentation); }
             return;
         }
         PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
@@ -991,8 +1016,14 @@ public sealed partial class MainWindow : Window
 
     private void OnCreditsAutoPlayPreferenceChanged(bool autoPlay)
     {
-        if (PlayingNextOverlay.Visibility != Visibility.Visible) return;
         ++_playingNextAutoPlayRevision;
+        if (PlayingNextOverlay.Visibility != Visibility.Visible)
+        {
+            // A pending advance can restore this presentation without reloading the setting.
+            _playingNextAutoPlay = autoPlay;
+            _playingNextAutoPlayLoaded = true;
+            return;
+        }
         ApplyPlayingNextAutoPlay(autoPlay);
     }
 
@@ -1023,10 +1054,12 @@ public sealed partial class MainWindow : Window
 
     private async void PlayingNextAutoplayToggle_Click(object sender, RoutedEventArgs e)
     {
-        _heldShufflePresentation = null;
         ++_playingNextAutoPlayRevision;
+        var picking = ShuffleActionPending;
         _playingNextAutoPlay = !_playingNextAutoPlay;
         _playingNextAutoPlayLoaded = true;
+        if (_playingNextAutoPlay && !picking && _failedShufflePresentation == Volatile.Read(ref _playingNextPresentationGeneration))
+            _failedShufflePresentation = -1;
         UpdatePlayingNextAutoPlayVisuals();
 
         try
@@ -1041,6 +1074,8 @@ public sealed partial class MainWindow : Window
             LocalLog.AppendLine("state_trace.txt", $"PutDeviceSettingAsync playback.auto_play_next failed: {ex.Message}");
         }
 
+        // Pick Another owns the restart, even if its response beat the setting save.
+        if (picking || ShuffleActionPending) return;
         StopPlayingNextCountdown();
         _playingNextRemaining = PlayingNextCountdownSeconds;
         PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
@@ -1074,14 +1109,16 @@ public sealed partial class MainWindow : Window
 
     private async void PlayingNextPlayNow_Click(object sender, RoutedEventArgs e)
     {
+        if (ShuffleActionPending) return;
         var presentation = Interlocked.Increment(ref _playingNextPresentationGeneration);
-        var contentId = _playerService.ContentId;
-        var shuffleId = _playerService.ActiveShuffleId;
+        var action = _pendingShuffleAction = _playerService.ActiveShuffleId is { } shuffleId
+            ? new ShuffleAction(_playerService.Manager, shuffleId, presentation) : null;
         StopPlayingNextCountdown();
         PlayingNextOverlay.Visibility = Visibility.Collapsed;
+        var result = PlayerService.PlayingNextResult.Withheld;
         try
         {
-            await _playerService.ContinuePlayingNextAsync();
+            result = await _playerService.ContinuePlayingNextAsync();
         }
         catch (Exception ex)
         {
@@ -1089,7 +1126,21 @@ public sealed partial class MainWindow : Window
             LocalLog.AppendLine("state_trace.txt", $"PlayingNextPlayNow error: {ex}");
             ShowPlaybackError($"Failed to start next episode: {ex.Message}");
         }
-        finally { RestoreEndedShufflePostRoll(contentId, shuffleId, presentation); }
+        if (action == null) return;
+        var current = EndShuffleAction(action);
+        if (result == PlayerService.PlayingNextResult.Admitted)
+        {
+            if (presentation == Volatile.Read(ref _playingNextPresentationGeneration))
+                PlayingNextOverlay.Visibility = Visibility.Collapsed;
+        }
+        else if (current && _playerService.IsPostRollActive && !_playerService.IsWatchTogetherPlayback)
+        {
+            // A refused solo start needs another viewer decision, never an unattended retry.
+            _failedShufflePresentation = presentation;
+            PlayingNextOverlay.Visibility = Visibility.Visible;
+            UpdateShufflePostRoll();
+            if (!_playingNextAutoPlayLoaded) _ = RefreshPlayingNextAutoPlayAsync(presentation);
+        }
     }
 
     private void PlayingNextCancel_Click(object sender, RoutedEventArgs e)

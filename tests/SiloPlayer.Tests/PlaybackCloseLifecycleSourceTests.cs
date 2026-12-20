@@ -59,11 +59,14 @@ public sealed class PlaybackCloseLifecycleSourceTests
     {
         var player = Source("Services", "PlayerService.cs");
         var timer = Between(player, "_audiobookSleepTimer = new Timer(_ =>", "}, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));");
-        Assert.True(timer.IndexOf("try", StringComparison.Ordinal) < timer.IndexOf("AudiobookSleepDeadline.HasValue", StringComparison.Ordinal));
+        var outerTry = timer.IndexOf("try", StringComparison.Ordinal);
+        Assert.True(outerTry >= 0 && outerTry < timer.IndexOf("AudiobookSleepDeadline.HasValue", StringComparison.Ordinal));
         Assert.Contains("catch (Exception ex)", timer);
         // A retired player must still clear the timer, or it would fire every second.
-        Assert.Contains("try { _mpv?.Pause(); }", timer);
-        Assert.Contains("finally { ClearAudiobookSleepTimer(); }", timer);
+        var innerTry = timer.IndexOf("try", outerTry + 1, StringComparison.Ordinal);
+        var pause = timer.IndexOf("_mpv?.Pause();", StringComparison.Ordinal);
+        Assert.True(innerTry > outerTry && pause > innerTry);
+        Assert.Contains("finally { ClearAudiobookSleepTimer(); }", timer[pause..]);
     }
 
     [Fact]

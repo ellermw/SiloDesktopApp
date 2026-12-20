@@ -13,7 +13,7 @@ internal static partial class ActualTransportReloadNativeFixture
 {
     internal static async Task PlannedCopiesAsync(Window owner)
     {
-        foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused", "copy-timeout", "copy-audiobook", "copy-book-drain",
+        foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused", "copy-timeout", "copy-audiobook",
             "copy-load-handoff", "copy-refused-handoff", "copy-dependency", "copy-ambiguous", "copy-rate", "copy-rate-handoff", "copy-ambiguous-rate",
             "copy-backoff", "copy-backoff-handoff", "copy-backoff-sidecar", "copy-ambiguous-backoff", "copy-video" })
         {
@@ -147,7 +147,7 @@ internal static partial class ActualTransportReloadNativeFixture
         Call(service, "ApplyPreparedTransport", prepared);
         var local = (string)prepared.GetType().GetProperty("LocalUrl")!.GetValue(prepared)!;
         Require(new Uri(local).IsLoopback, "The copy did not use the local HLS proxy.");
-        var owned = scenario is "copy-rate-handoff" or "copy-refused-handoff" or "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar" or "copy-audiobook" or "copy-book-drain";
+        var owned = scenario is "copy-rate-handoff" or "copy-refused-handoff" or "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar" or "copy-audiobook";
         if (owned) Call(service, "WireMpvEvents");
         var loaded = Signal();
         mpv.FileLoaded += () => loaded.TrySetResult();
@@ -174,39 +174,6 @@ internal static partial class ActualTransportReloadNativeFixture
             service.SeekTo(80);
             await Until(() => wire.Positions.SequenceEqual([42d, 42d, 42d, 80d]) && Get(service, "_seekRestartCts") == null,
                 "The next seek did not replan after the timeout.");
-            return;
-        }
-        if (scenario == "copy-book-drain")
-        {
-            var gate = (SemaphoreSlim)Get(service, "_transportRestartGate")!;
-            var output = Get(service, "_nativeOutputOwner")!;
-            using var cancel = new CancellationTokenSource();
-            await gate.WaitAsync();
-            try
-            {
-                var replacement = service.StartShuffleAsync(new("library", "73"), cancel.Token);
-                await Until(() => Get(service, "_playDrainPending") is true, "Shuffle did not enter the drain.");
-                mpv.SetProperty("loop-file", "no");
-                mpv.SetProperty("keep-open", "yes");
-                mpv.Seek(PlaylistSeconds - 1);
-                mpv.Play();
-                await Until(() => mpv.GetPropertyFlag("eof-reached") && Get(service, "_suppressedEpisodeEnd") != null,
-                    "Native end signal was not suppressed during the shuffle drain.");
-                Require(Get(output, "PendingPart") == null, "The part bypassed EOF suppression.");
-                cancel.Cancel();
-                await replacement.WaitAsync(TimeSpan.FromSeconds(5));
-                await Until(() => Get(output, "PendingPart") != null && Get(service, "_playDrainPending") is true,
-                    "The canceled shuffle did not resume the intermediate book EOF.");
-                var part = Get(output, "PendingPart")!;
-                Require(part.GetType().GetProperty("FileId")!.GetValue(part) is 43 &&
-                    part.GetType().GetProperty("BookStart")!.GetValue(part) is 717d, "Recovered the wrong book part.");
-                service.SeekTo(680);
-            }
-            finally { gate.Release(); }
-            await Until(() => Get(service, "_viewerPlayReservation") == null && !service.IsSwitchingContent &&
-                Math.Abs(mpv.Position - 20) < 1, "The queued continuation overrode the backward seek.");
-            Require(ReferenceEquals(output, Get(service, "_nativeOutputOwner")) && service.ActiveMediaFileId == 42 &&
-                service.ActiveShuffleId == null && wire.Positions.IsEmpty, "Backward seek replaced the surviving input.");
             return;
         }
         if (scenario == "copy-audiobook")

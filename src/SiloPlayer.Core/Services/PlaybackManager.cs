@@ -750,7 +750,7 @@ public partial class PlaybackManager : IDisposable
     /// starts a replacement), a 5xx is retried for the same attempt a bounded number of times, and a final 410 still
     /// ends the session.
     /// </summary>
-    private async Task<PlaybackStartResponse> RecoverByReplanAsync(double positionSeconds, PlaybackFailureV3 failure,
+    private async Task<PlaybackStartResponse> RecoverByReplanAsync(double positionSeconds, PlaybackFailureV3? failure,
         CancellationToken ct)
     {
         var failedSession = CurrentSession;
@@ -764,8 +764,12 @@ public partial class PlaybackManager : IDisposable
         try
         {
             EnsureBufferingReplanOwner();
-            return await ReplanCoreForOwnerAsync("failure_recovery", positionSeconds, _qualityPreferenceV3,
+            // Reanchor a prepared stream without declaring its direct route failed or publishing progress.
+            var response = await ReplanCoreForOwnerAsync(failure == null ? "seek_reanchor" : "failure_recovery", positionSeconds, _qualityPreferenceV3,
                 selectedTracks => { }, failure, ct, IsCurrentOwner, tryAdopt: null, retryRecovery: true).ConfigureAwait(false);
+            if (failure == null && ReferenceEquals(_directRecoverySession, failedSession) && response.SessionId == failedSession?.SessionId)
+                _directRecoverySession = response; // Keep the same attempt's direct retry limit.
+            return response;
         }
         finally
         {
@@ -978,7 +982,8 @@ public partial class PlaybackManager : IDisposable
             // A final 410 must not fall through to a fresh start: the session is over.
             catch (Exception ex) when (PlaybackSessionEndRules.Classify(ex) != null)
             {
-                if (currentOwner?.Invoke() == false) throw new OperationCanceledException("Subtitle owner retired.", ex, ct);
+                // Choice ownership gates adoption, not a final answer for the attempt.
+                // EndSession checks the captured ID and ignores a replaced session.
                 throw EndSession(sessionId, ex);
             }
             catch (Exception ex) when (retryRecovery && PlaybackSessionEndRules.IsSessionMissing(ex))
@@ -1253,10 +1258,12 @@ public partial class PlaybackManager : IDisposable
         var retiringTranscode = previousSession?.PlayMethod == "transcode";
         CaptureReplacementSubtitleIntent();
         audioTrackIndex ??= ReplacementAudioIndex(fileId);
+        var clientProgress = _progressPersistenceV3 == "client";
         async Task<PlaybackStartResponse> StartReplacementAsync()
         {
             Task<PlaybackStartResponse> Open(WatchPartyPreparation? preparation) => StartSessionAsync(
                 fileId, startPosition, forceStartPosition, audioTrackIndex, forceDirectAudioSelection,
+                disableProgressPersistence: clientProgress,
                 qualityPreference: qualityPreference, ct: ct, preserveTrackIntent: true,
                 expectedIdentityContext: owner, watchPartyPreparation: preparation);
 
@@ -1335,7 +1342,8 @@ public partial class PlaybackManager : IDisposable
                 }
                 finally { _replanGuard.Release(); }
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested && _apiClient.IsCurrentIdentityContext(owner) &&
+            catch (Exception ex) when (ex is not PlaybackSessionEndedException && !CurrentSessionEnded &&
+                !ct.IsCancellationRequested && _apiClient.IsCurrentIdentityContext(owner) &&
                 ReferenceEquals(CurrentSession, response))
             {
                 // The start was already accepted. A rejected subtitle refinement
@@ -1448,33 +1456,62 @@ public partial class PlaybackManager : IDisposable
     }
 
     /// <summary>
-    /// One progress post before a recovery that would reopen the same stream or start a fresh attempt without asking the
+    /// One session check before a recovery that would reopen the same stream or start a fresh attempt without asking the
     /// server first (official protocol v3 §6.3: a media request answers 410 playback_session_ended even when the paused
     /// timeout ended the session, so only a session request learns why). Throws <see cref="PlaybackSessionEndedException"/>
     /// when the server ended the session, and <see cref="PlaybackSessionMissingException"/> when it answered 404: the
     /// attempt is gone, so the caller starts a replacement instead of reopening its URL (official #5512). An attempt
     /// a replay replacement tried to retire also cannot be reopened. A failed progress post other than those typed ends
-    /// answers nothing, and recovery keeps the same attempt as before.
+    /// answers nothing, and recovery keeps the same attempt as before. During room preparation a replan replaces
+    /// the progress post; the caller must load the returned plan rather than the outgoing URL.
     /// </summary>
-    public async Task ConfirmSessionAsync(CancellationToken ct = default)
+    public async Task<PlaybackStartResponse?> ConfirmSessionAsync(CancellationToken ct = default, double? positionSeconds = null)
     {
         var sessionId = _sessionId;
-        if (sessionId == null || SessionRetirementPending) return;
-        if (string.Equals(Volatile.Read(ref _endedSessionId), sessionId, StringComparison.Ordinal))
-            throw new PlaybackSessionEndedException(sessionId, _endedReason);
+        if (sessionId == null || SessionRetirementPending) return null;
+        ThrowIfSessionEnded(sessionId);
         if (string.Equals(Volatile.Read(ref _missingSessionId), sessionId, StringComparison.Ordinal))
             throw new PlaybackSessionMissingException(sessionId);
         using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct);
         bounded.CancelAfter(TimeSpan.FromSeconds(5));
+        if (RoomPreparationPending)
+        {
+            // Do not post progress for an unpublished room. A transient failure
+            // proves neither expiry nor replacement of this direct attempt.
+            var attempt = CurrentSession;
+            try
+            {
+                return await RecoverByReplanAsync(positionSeconds ?? _lastReportedPosition, null, bounded.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ReferenceEquals(attempt, CurrentSession) &&
+                (ex is HttpRequestException or IOException or TimeoutException or
+                    ApiException { StatusCode: 408 or 429 or >= 500 } ||
+                    ex is OperationCanceledException && bounded.IsCancellationRequested))
+            {
+                ct.ThrowIfCancellationRequested();
+                ThrowIfSessionEnded(sessionId);
+                if (CurrentSessionMissing) throw new PlaybackSessionMissingException(sessionId);
+                if (!ReferenceEquals(attempt, CurrentSession) || SessionRetirementPending)
+                    throw new OperationCanceledException("Prepared session changed.", ct);
+                return null;
+            }
+        }
         try { await ReportProgressNowAsync(_lastReportedPosition, _isPaused, bounded.Token).ConfigureAwait(false); }
         catch (PlaybackSessionEndedException) { throw; }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { LocalLog.AppendLine("progress_error.txt", $"Session check before recovery failed: {ex.Message}"); }
         // A concurrent report may have carried this check and learned the end itself.
-        if (string.Equals(_endedSessionId, sessionId, StringComparison.Ordinal))
-            throw new PlaybackSessionEndedException(sessionId, _endedReason);
+        ThrowIfSessionEnded(sessionId);
         if (string.Equals(Volatile.Read(ref _missingSessionId), sessionId, StringComparison.Ordinal))
             throw new PlaybackSessionMissingException(sessionId);
+        return null;
+    }
+
+    /// <summary>Check a captured session for a recorded server end without sending another request.</summary>
+    public void ThrowIfSessionEnded(string sessionId)
+    {
+        if (string.Equals(Volatile.Read(ref _endedSessionId), sessionId, StringComparison.Ordinal))
+            throw new PlaybackSessionEndedException(sessionId, _endedReason);
     }
 
     /// <summary>Whether the current attempt cannot be reused: it answered 404 or a replay replacement tried to stop it.</summary>
@@ -1497,7 +1534,7 @@ public partial class PlaybackManager : IDisposable
         EndSession(sessionId, new PlaybackSessionEndedException(sessionId, reason));
 
     /// <summary>Whether the server ended the current session (a 410 on one of its requests).</summary>
-    public bool CurrentSessionEnded => _sessionId is { } current && string.Equals(_endedSessionId, current, StringComparison.Ordinal);
+    public bool CurrentSessionEnded => _sessionId is { } current && string.Equals(Volatile.Read(ref _endedSessionId), current, StringComparison.Ordinal);
 
     /// <summary>
     /// The typed end for a session request the server answered 410 for. Reporting stops and <see cref="SessionEnded"/>

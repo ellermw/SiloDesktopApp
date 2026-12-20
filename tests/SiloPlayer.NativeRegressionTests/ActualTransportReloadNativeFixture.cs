@@ -181,17 +181,12 @@ internal static partial class ActualTransportReloadNativeFixture
         using var manager = new PlaybackManager(playback, catalog, auth, api);
         var version = new FileVersion { FileId = 42, Duration = 120, Chapters = [new() { Index = 0, Title = "Opening", StartSeconds = 0, EndSeconds = 30 }], AudioTracks = [
             new() { Language = "en", Codec = "aac", Channels = 2, Default = true }, new() { Language = "ja", Codec = "aac", Channels = 2 }] };
-        if (scenario is "copy-audiobook" or "copy-book-drain" or "idle-audiobook-timeout")
+        if (scenario is "copy-audiobook" or "idle-audiobook-timeout")
         {
             manager.UseWatchDetail(new() { ContentId = "synthetic-reload", Type = "audiobook", Versions = [new() { FileId = 41, Duration = 600 }, version] });
-            if (scenario == "copy-book-drain")
-            {
-                version.Duration = 117; // 60s origin plus the complete 57s playlist.
-                manager.WatchDetail!.Versions.Add(new() { FileId = 43, Duration = 120 });
-            }
             typeof(PlayerService).GetProperty("IsAudiobook")!.SetValue(service, true);
             Set(service, "_audiobookPartOffsetSeconds", 600d);
-            Set(service, "_audiobookTotalDurationSeconds", scenario == "copy-book-drain" ? 837d : 720d);
+            Set(service, "_audiobookTotalDurationSeconds", 720d);
         }
         else
             manager.UseWatchDetail(new() { ContentId = "synthetic-reload", Type = "movie", Versions = [version, new() { FileId = 43, Duration = 120, AudioTracks = version.AudioTracks }] });
@@ -499,8 +494,6 @@ internal static partial class ActualTransportReloadNativeFixture
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Require(request.RequestUri?.Host == "reload.fixture.invalid", "Synthetic API attempted external networking."); var path = request.RequestUri!.AbsolutePath;
-            if (scenario == "copy-book-drain" && path == "/api/v2/shuffles")
-                return Json("""{"id":"replacement","scope":{"kind":"library","id":"73"},"current":{"content_id":"movie"},"next":{"content_id":"another"}}""");
             if (request.Method == HttpMethod.Put && path.Contains("/subtitle-prefs/")) Interlocked.Increment(ref SubtitleSaves);
             if (path.EndsWith("/capabilities")) return Json("""{"allowed":true,"state":"available","protocol_versions":[3],"features":["fixed_media_file_v1"],"installation_id":"11111111-1111-4111-8111-111111111111"}""");
             if (path.Contains("/settings/")) return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };

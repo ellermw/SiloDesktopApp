@@ -5,30 +5,24 @@ namespace SiloPlayer;
 
 public sealed partial class MainWindow
 {
-    private sealed record PendingShufflePick(string ShuffleId, string? ContentId, long Presentation);
-    private PendingShufflePick? _pendingShufflePick;
-    private bool ShufflePickPending => _pendingShufflePick is { } pick &&
-        pick.Presentation == _playingNextPresentationGeneration && pick.ShuffleId == _playerService.ActiveShuffleId &&
-        pick.ContentId == _playerService.ContentId;
-    private bool _retryShuffleRefresh;
-    private long? _heldShufflePresentation;
+    private sealed record ShuffleAction(PlaybackManager? Manager, string ShuffleId, long Presentation);
+    private ShuffleAction? _pendingShuffleAction;
+    private bool ShuffleActionPending => _pendingShuffleAction is { } action &&
+        action.Presentation == Volatile.Read(ref _playingNextPresentationGeneration) &&
+        ReferenceEquals(action.Manager, _playerService.Manager) && action.ShuffleId == _playerService.ActiveShuffleId;
+
+    private bool EndShuffleAction(ShuffleAction action)
+    {
+        // A dismissed card's request can finish after its successor started another one.
+        if (!ReferenceEquals(action, _pendingShuffleAction)) return false;
+        var current = ShuffleActionPending;
+        _pendingShuffleAction = null;
+        return current;
+    }
+
     private void OnShuffleChanged() => DispatcherQueue.TryEnqueue(UpdateShufflePostRoll);
     private void OnShuffleFailed(string message) => DispatcherQueue.TryEnqueue(() =>
         App.Services.GetRequiredService<Services.ToastService>().Error(message));
-
-    private void RestoreEndedShufflePostRoll(string? contentId, string? shuffleId, long presentation)
-    {
-        if (shuffleId == null || shuffleId != _playerService.ActiveShuffleId || contentId != _playerService.ContentId ||
-            presentation != _playingNextPresentationGeneration || !_playerService.IsPostRollVideoEnded ||
-            _playerService.IsSwitchingContent || PlayingNextOverlay.Visibility != Visibility.Collapsed) return;
-
-        // No new EOF will arrive for this card. Leave the next attempt to the viewer.
-        _heldShufflePresentation = presentation;
-        PlayingNextOverlay.Visibility = Visibility.Visible;
-        ShowPlayingNextFinishingArtAtEnd();
-        UpdateShufflePostRoll();
-        if (!_playingNextAutoPlayLoaded) _ = RefreshPlayingNextAutoPlayAsync(presentation);
-    }
 
     private void UpdateShufflePostRoll()
     {
@@ -52,14 +46,9 @@ public sealed partial class MainWindow
             _playerService.NextEpisodeAirDateLabel is null ? _playerService.NextEpisodeAirDate : null,
             _playerService.NextEpisodeRuntime);
         PlayingNextMetaText.Visibility = string.IsNullOrWhiteSpace(PlayingNextMetaText.Text) ? Visibility.Collapsed : Visibility.Visible;
-        PlayingNextPlayNowButton.IsEnabled = hasNext && !ShufflePickPending;
-        _retryShuffleRefresh = hasNext && _playerService.NeedsShuffleRefresh;
-        Services.Localized.SetContent(PlayingNextPickAnother, _retryShuffleRefresh ? "common.retry" : "upNext.pickAnother");
-        var pickUnavailable = hasNext && !_retryShuffleRefresh && !_playerService.CanPickAnotherShuffleItem;
-        PlayingNextPickAnother.IsEnabled = PlayingNextPlayNowButton.IsEnabled && !pickUnavailable;
-        Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(PlayingNextPickAnother,
-            pickUnavailable ? _playerService.ShufflePickUnavailable : null);
-        PlayingNextStopShuffle.IsEnabled = !ShufflePickPending;
+        PlayingNextPlayNowButton.IsEnabled = hasNext && !ShuffleActionPending;
+        PlayingNextPickAnother.IsEnabled = PlayingNextPlayNowButton.IsEnabled && _playerService.PendingShuffleHandoff == null;
+        PlayingNextStopShuffle.IsEnabled = !ShuffleActionPending;
         // A new pick never shows under the previous pick's poster.
         DropStalePlayingNextArt();
         if (hasNext) _ = LoadPlayingNextPosterAsync();
@@ -69,30 +58,20 @@ public sealed partial class MainWindow
 
     private async void PlayingNextPickAnother_Click(object sender, RoutedEventArgs e)
     {
-        if (ShufflePickPending || _playerService.ActiveShuffleId is not { } shuffleId) return;
-        var pick = new PendingShufflePick(shuffleId, _playerService.ContentId, _playingNextPresentationGeneration);
-        var retry = _retryShuffleRefresh;
-        var succeeded = false;
-        _pendingShufflePick = pick;
+        if (ShuffleActionPending || _playerService.ActiveShuffleId is not { } shuffleId) return;
+        var presentation = Volatile.Read(ref _playingNextPresentationGeneration);
+        var action = _pendingShuffleAction = new ShuffleAction(_playerService.Manager, shuffleId, presentation);
         StopPlayingNextCountdown(); UpdateShufflePostRoll();
+        var picked = false;
         try
         {
-            if (retry)
-            {
-                await _playerService.RefreshShuffleNextAsync();
-                succeeded = true;
-            }
-            else succeeded = await _playerService.PickAnotherShuffleItemAsync();
+            picked = await _playerService.PickAnotherShuffleItemAsync();
         }
         finally
         {
-            // A later card can start its own pick before this request returns.
-            var ownsPick = ReferenceEquals(_pendingShufflePick, pick);
-            var current = ownsPick && ShufflePickPending;
-            if (ownsPick) _pendingShufflePick = null;
-            if (current && PlayingNextOverlay.Visibility == Visibility.Visible)
+            if (EndShuffleAction(action) && PlayingNextOverlay.Visibility == Visibility.Visible)
             {
-                if (succeeded && !_playerService.NeedsShuffleRefresh) _heldShufflePresentation = null;
+                if (picked && _failedShufflePresentation == presentation) _failedShufflePresentation = -1;
                 _playingNextRemaining = PlayingNextCountdownSeconds;
                 PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
                 PlayingNextCountdownRing.Value = _playingNextRemaining;
@@ -104,7 +83,7 @@ public sealed partial class MainWindow
 
     private async void PlayingNextStopShuffle_Click(object sender, RoutedEventArgs e)
     {
-        if (ShufflePickPending || !_playerService.IsShufflePlayback) return;
+        if (ShuffleActionPending || !_playerService.IsShufflePlayback) return;
         StopPlayingNextCountdown(); PlayingNextOverlay.Visibility = Visibility.Collapsed;
         await _playerService.StopShuffleAsync();
     }

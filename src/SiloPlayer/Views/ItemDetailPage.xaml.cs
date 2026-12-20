@@ -4552,22 +4552,29 @@ public sealed partial class ItemDetailPage : Page
     }
 
 
+    private const double TrailerCardWidth = 280;
+
     private Button CreateTrailerCard(ItemVideo video)
     {
         var label = string.IsNullOrWhiteSpace(video.Name)
             ? ExtraKindLabel(video.Kind)
             : video.Name!;
 
+        // YouTube's hqdefault is a 4:3 frame with the 16:9 picture letterboxed inside it. Centring the fill crops the
+        // black bars evenly (as the WebUI's object-cover does); the default alignment pins the image to the top instead,
+        // which shows the top bar and cuts the bottom of the picture off.
         var thumbnail = new Image { FlowDirection = FlowDirection.LeftToRight,
             Stretch = Stretch.UniformToFill,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
             Source = (ImageSource)RemoteImageConverter.Convert(
                 $"https://i.ytimg.com/vi/{video.SiteKey}/hqdefault.jpg",
                 typeof(ImageSource),
-                null!,
+                TrailerCardWidth, // decode for the card's own width, so the picture stays sharp on scaled displays
                 string.Empty),
         };
 
-        var imageHost = new Grid { Width = 280, Height = 158 };
+        var imageHost = new Grid { Width = TrailerCardWidth, Height = 158 };
         imageHost.Children.Add(thumbnail);
         var playOverlay = new Border
         {

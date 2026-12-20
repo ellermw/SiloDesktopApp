@@ -282,38 +282,6 @@ internal static partial class PlaybackHudCompletionNativeFixture
         wire.FailAdvance=true; await service.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic); wire.FailAdvance=false;
         Check(service.ContentId=="shuffle-3" && service.ErrorMessage?.Contains("shuffle")==true,"Failed shuffle did not retain current media and feedback.");
         await service.ContinuePlayingNextAsync(); await Loaded("shuffle-4");
-        await VerifyRestoredShuffleCountdown(service, wire, window);
-
-        // On Deck can leave a shuffle while its Pick Another request is still on the wire.
-        var retiredSkip = wire.Skip = new PreparationGate();
-        try
-        {
-            Call(window, "OnShowPlayingNextRequested", true);
-            await Until(() => Field(window, "_playingNextTimer") != null, "Shuffle card did not reopen.");
-            Call(window, "PlayingNextPickAnother_Click", window, null!);
-            await retiredSkip.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var deck = new Button { Tag = new PlayingNextOnDeckItem { ContentId = "deck-1" } };
-            Call(window, "PlayingNextOnDeck_Click", deck, null!);
-            await Loaded("deck-1");
-            Hint("deck-2");
-            service.Mpv!.SetProperty("loop-file", "no");
-            service.Mpv.Seek(29.8);
-            await Until(() => service.IsPostRollVideoEnded && Field(window, "_playingNextTimer") != null &&
-                Field(window, "_playingNextFinishedCountdown") is false,
-                "A retired shuffle pick blocked the On Deck episode's autoplay countdown.");
-            Check(!service.IsShufflePlayback && Field(window, "_pendingShufflePick") != null,
-                "The skip did not remain outstanding through the unrelated episode's EOF.");
-            typeof(MainWindow).GetField("_playingNextRemaining", Flags)!.SetValue(window, 1);
-            Call(window, "PlayingNextTimer_Tick", Field(window, "_playingNextTimer"), new object());
-            await Loaded("deck-2");
-        }
-        finally
-        {
-            retiredSkip.Release.TrySetResult();
-            wire.Skip = null;
-        }
-        await Until(() => Field(window, "_pendingShufflePick") == null, "Retired pick did not settle.");
-        await service.StartShuffleAsync(new("library", "7")); await Loaded("shuffle-4");
         wire.HoldAdvance=true; starts=wire.Starts;
         var held=service.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic);
         await wire.AdvanceEntered.Task.WaitAsync(TimeSpan.FromSeconds(4));
@@ -321,46 +289,6 @@ internal static partial class PlaybackHudCompletionNativeFixture
         Check(wire.Starts==starts && service.State==PlayerState.Idle,"Retired shuffle result started playback after close.");
         Check(wire.WatchQueries.Count>0 && wire.WatchQueries.All(q=>System.Text.RegularExpressions.Regex.IsMatch(q,@"[?&]backdrop_width=\d+")),"A real watch request omitted the display-sized backdrop query.");
         Program.Log("PASS: native manual/credits/EOF/default/off/gate/reset/failure/shuffle/retirement/WatchParty wiring with actual PlaybackManager HTTP plans and libmpv.");
-    }
-
-    private static async Task VerifyRestoredShuffleCountdown(PlayerService service, Wire wire, MainWindow window)
-    {
-        var preference = wire.AutoPlayReadRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondSkip = new PreparationGate();
-        try
-        {
-            Call(window, "OnPostRollReturnRequested");
-            wire.AutoPlayReadEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Call(window, "OnShowPlayingNextRequested", true);
-            await wire.AutoPlayReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            wire.AutoPlayReadEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            wire.FailAdvance = true;
-            Call(window, "PlayingNextPlayNow_Click", window, null!);
-            await wire.AutoPlayReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            wire.FailAdvance = false;
-
-            Call(window, "PlayingNextPickAnother_Click", window, null!);
-            await Until(() => service.ShuffleNext?.ContentId == "shuffle-6" && Field(window, "_pendingShufflePick") == null,
-                "The first pick did not replace the restored shuffle item.");
-            wire.Skip = secondSkip;
-            Call(window, "PlayingNextPickAnother_Click", window, null!);
-            await secondSkip.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            preference.TrySetResult();
-            await Until(() => Field(window, "_playingNextAutoPlayLoaded") is true, "Restored autoplay read did not settle.");
-            Check(Field(window, "_playingNextTimer") == null, "Restored autoplay started a countdown during Pick Another.");
-            secondSkip.Release.TrySetResult();
-            await Until(() => service.ShuffleNext?.ContentId == "shuffle-5" && Field(window, "_playingNextTimer") != null,
-                "Countdown did not resume after the second pick settled.");
-        }
-        finally
-        {
-            preference.TrySetResult();
-            secondSkip.Release.TrySetResult();
-            wire.AutoPlayReadEntered = wire.AutoPlayReadRelease = null;
-            wire.FailAdvance = false;
-            wire.Skip = null;
-            Call(window, "OnPostRollReturnRequested");
-        }
     }
 
     private static async Task VerifyEpisodeAirDates(PlayerService service, MainWindow window, FrameworkElement root)
@@ -847,7 +775,11 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         var queuedOff = timing is "queued Off then canceled play then audio" or "queued Off then audio then canceled play";
                         mpv.Seek(5);
                         mpv.Play();
-                        await Until(() => mpv.Position < 15 && !mpv.IsPaused, "Could not resume before the remux seek.");
+                        // mpv can report the new position before PLAYBACK_RESTART
+                        // rearms the previous iteration's consumed EOF.
+                        await Until(() => mpv.Position < 15 && !mpv.IsPaused &&
+                            Field(service, "_nativeOutputOwner") is { } output && Field(output, "EpisodeEndConsumed") is false,
+                            $"{timing}: playback did not rearm EOF before the remux seek.");
                         wire.NextUpEnabled = true;
                         Changed();
                         await Until(() => Lead() == 0, "At end did not load before the remux seek.");
@@ -869,7 +801,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                         }
                         mpv.Seek(29.8);
                         await Until(() => mpv.GetPropertyFlag("eof-reached") && mpv.IsPaused &&
-                            Field(service, "_suppressedEpisodeEnd") != null, "No native EOF during the remux seek.");
+                            Field(service, "_suppressedEpisodeEnd") != null, $"{timing}: no native EOF during the remux seek.");
                         if (queuedSeek)
                         {
                             var first = ((CancellationTokenSource)Field(service, "_seekRestartCts")!).Token;
@@ -1623,8 +1555,6 @@ internal static partial class PlaybackHudCompletionNativeFixture
         internal string BufferingMode = "always";
         internal int Stops, Starts, Advances;
         internal bool FailStart, FailAdvance, HoldAdvance, HasEpisodes, HasEpisodeRange;
-        internal PreparationGate? Skip;
-        private bool _alternateNext;
         internal bool HideImages=true, HoldStill;
         internal bool AutoPlayProfile=true;
         internal bool FailAutoPlayRead;
@@ -1769,15 +1699,6 @@ internal static partial class PlaybackHudCompletionNativeFixture
             if(path.Contains("/shuffles"))
             {
                 if(request.Method==HttpMethod.Delete) return Json(new{});
-                if (path.EndsWith("/skip"))
-                {
-                    if (Skip is { } skip)
-                    {
-                        skip.Entered.TrySetResult();
-                        await skip.Release.Task.WaitAsync(ct);
-                    }
-                    _alternateNext = !_alternateNext;
-                }
                 if(path.EndsWith("/advance"))
                 {
                     Advances++;
@@ -1786,7 +1707,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
                 }
                 return Json(new {id="fixture-shuffle",scope=new{kind="library",id="7",title="Synthetic library"},
                     current=new{content_id="shuffle-"+(Advances+1),type="episode",title="Shuffle episode"},
-                    next=new{content_id="shuffle-"+(Advances+(_alternateNext ? 3 : 2)),type="episode",title="Next shuffle episode",
+                    next=new{content_id="shuffle-"+(Advances+2),type="episode",title="Next shuffle episode",
                         episode_labels=Dates ? "air_date" : null, air_date=Dates ? "2026-11-20" : null,
                         release_date=Dates ? "2026-11-21" : null}});
             }

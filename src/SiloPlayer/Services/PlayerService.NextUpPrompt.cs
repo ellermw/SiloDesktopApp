@@ -35,11 +35,7 @@ public partial class PlayerService
         {
             // Another scrub can supersede a replan after the outgoing file ended.
             // A canceled play reservation changes the request, not the file or seek.
-            var suppressed = seeking && _suppressedEpisodeEnd is { } held &&
-                (CurrentEpisodeBoundary(held) || CurrentMultipartEnd(held)) ? held : null;
-            // A queued part loses ownership when the seek generation changes.
-            if (seeking && suppressed == null && _nativeOutputOwner?.PendingPart is { } part && OwnsPartContinuation(part))
-                suppressed = part.End;
+            var suppressed = seeking && _suppressedEpisodeEnd is { } held && CurrentEpisodeBoundary(held) ? held : null;
             var seek = ++_episodeSeek;
             _suppressedEpisodeEnd = suppressed == null ? null : suppressed with
                 { Play = Volatile.Read(ref _playRequestGeneration), Seek = seek };

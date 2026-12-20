@@ -212,6 +212,8 @@ public sealed partial class WatchTogetherCoordinator
         PushWatchTogetherOverlay();
     }
 
+    internal bool IsAttachedTo(string sessionId) => _attachedSessionId == sessionId;
+
     public void NotifyPlaybackEnded()
     {
         if (_playerService.HasRemoteAuthority)

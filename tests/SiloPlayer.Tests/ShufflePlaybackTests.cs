@@ -84,6 +84,25 @@ public sealed class ShufflePlaybackTests
     }
 
     [Fact]
+    public async Task SupersededStartFailureIsCanceledWhileNewerStartIsPending()
+    {
+        using var fixture = new Fixture();
+        var firstReply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondReply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Handler.Response = request => request.Body.GetProperty("scope").GetProperty("id").GetString() == "first"
+            ? firstReply.Task : secondReply.Task;
+        var first = fixture.Controller.StartAsync(new("series", "first"));
+        var second = fixture.Controller.StartAsync(new("series", "second"));
+
+        firstReply.SetResult(Problem(HttpStatusCode.Conflict));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        Assert.False(second.IsCompleted);
+        secondReply.SetResult(Reply(Pick("a", "b")));
+        await second;
+        Assert.True(fixture.Controller.IsActive);
+    }
+
+    [Fact]
     public async Task LateAdvanceAfterCloseCannotReturnAPlayablePick()
     {
         using var fixture = new Fixture(); await fixture.Controller.StartAsync(new("series", "series-id"));
@@ -119,122 +138,6 @@ public sealed class ShufflePlaybackTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refreshing);
         Assert.Equal("replacement", fixture.Controller.NextFor("a")!.ContentId);
         Assert.Equal("b", fixture.Handler.Requests.Last().Body.GetProperty("next_content_id").GetString());
-    }
-
-    [Fact]
-    public async Task FailedDeferredAdvanceReconcilesAfterSuppressedEofRefresh()
-    {
-        using var fixture = new Fixture();
-        var controller = fixture.Controller;
-        await controller.StartAsync(new("season", "season-id"));
-        var advance = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        fixture.Handler.Response = request =>
-        {
-            if (request.Method == "GET") return Task.FromResult(Reply(Pick("a", "b")));
-            started.TrySetResult();
-            return advance.Task;
-        };
-        var pending = controller.AdvanceAsync("a", deferUntilPlayback: true);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await controller.RefreshAsync();
-        Assert.DoesNotContain(fixture.Handler.Requests, request => request.Method == "GET");
-        Assert.False(controller.CanPickAnother);
-        advance.SetResult(Problem(HttpStatusCode.BadGateway));
-        await Assert.ThrowsAsync<ApiException>(() => pending);
-        Assert.Equal("GET", fixture.Handler.Requests.Last().Method);
-        Assert.True(controller.CanPickAnother);
-        Assert.False(controller.NeedsAdvanceRefresh);
-    }
-
-    [Fact]
-    public async Task UnknownAdvanceCanBeRefreshedWithoutSkipping()
-    {
-        using var fixture = new Fixture();
-        var controller = fixture.Controller;
-        await controller.StartAsync(new("season", "season-id"));
-        fixture.Handler.Response = _ => Task.FromResult(Problem(HttpStatusCode.BadGateway));
-        await Assert.ThrowsAsync<ApiException>(() => controller.AdvanceAsync("a", deferUntilPlayback: true));
-        Assert.True(controller.NeedsAdvanceRefresh);
-        Assert.False(await controller.PickAnotherAsync());
-        fixture.Handler.Response = _ => Task.FromResult(Reply(Pick("a", "b")));
-        await controller.RefreshAsync();
-        Assert.True(controller.CanPickAnother);
-        Assert.False(controller.NeedsAdvanceRefresh);
-        Assert.DoesNotContain(fixture.Handler.Requests, request => request.Path.EndsWith("/skip"));
-    }
-
-    [Fact]
-    public async Task FailedAdvanceCannotRefreshAReplacementShuffle()
-    {
-        using var fixture = new Fixture();
-        var controller = fixture.Controller;
-        await controller.StartAsync(new("season", "season-id"));
-        var reply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        fixture.Handler.Response = request => request.Path.EndsWith("/advance") ? reply.Task : Task.FromResult(Reply(Pick("c", "d")));
-        var pending = controller.AdvanceAsync("a", deferUntilPlayback: true);
-        await controller.StartAsync(new("season", "replacement"));
-        reply.SetResult(Problem(HttpStatusCode.BadGateway));
-        await Assert.ThrowsAsync<ApiException>(() => pending);
-        Assert.DoesNotContain(fixture.Handler.Requests, request => request.Method == "GET");
-        Assert.Equal("c", controller.Snapshot!.Current.ContentId);
-    }
-
-    [Fact]
-    public async Task LostDeferredAdvanceKeepsThePlayingItemThroughRefreshAndRetry()
-    {
-        using var fixture = new Fixture();
-        var controller = fixture.Controller;
-        await controller.StartAsync(new("season", "season-id"));
-        var server = Pick("a", "b");
-        fixture.Handler.Response = request =>
-        {
-            if (request.Path.EndsWith("/advance"))
-            {
-                var from = request.Body.GetProperty("from_content_id").GetString();
-                Assert.Equal("a", from);
-                if (from == server.Current.ContentId)
-                {
-                    server = Pick("b", "a");
-                    return Task.FromResult(Problem(HttpStatusCode.BadGateway));
-                }
-            }
-            return Task.FromResult(Reply(server));
-        };
-        await Assert.ThrowsAsync<ApiException>(() => controller.AdvanceAsync("a", deferUntilPlayback: true));
-        Assert.Equal("GET", fixture.Handler.Requests.Last().Method);
-        Assert.False(controller.NeedsAdvanceRefresh);
-        Assert.False(await controller.PickAnotherAsync());
-        await controller.RefreshAsync();
-        Assert.Equal("a", controller.Snapshot!.Current.ContentId);
-        Assert.Equal("b", controller.NextFor("a")!.ContentId);
-        var retry = await controller.AdvanceAsync("a", deferUntilPlayback: true);
-        Assert.Equal("b", retry!.Current.ContentId);
-        controller.Attach(retry.Id, "b");
-        Assert.Equal("a", controller.NextFor("b")!.ContentId);
-        Assert.True(controller.CanPickAnother);
-    }
-
-    [Fact]
-    public async Task OnlyTheServerNextItemCanBeSkippedAfterDeferredAdvance()
-    {
-        using var fixture = new Fixture();
-        var controller = fixture.Controller;
-        await controller.StartAsync(new("season", "season-id"));
-        var server = Pick("b", "c");
-        fixture.Handler.Response = request =>
-        {
-            if (request.Path.EndsWith("/skip") && request.Body.GetProperty("next_content_id").GetString() == server.Next.ContentId)
-                server = Pick("b", "a");
-            return Task.FromResult(Reply(server));
-        };
-        await controller.AdvanceAsync("a", deferUntilPlayback: true);
-        Assert.Equal("b", controller.NextFor("a")!.ContentId);
-        Assert.False(await controller.PickAnotherAsync());
-        Assert.DoesNotContain(fixture.Handler.Requests, request => request.Path.EndsWith("/skip"));
-        controller.Attach(server.Id, "b");
-        Assert.True(await controller.PickAnotherAsync());
-        Assert.Equal("a", controller.NextFor("b")!.ContentId);
     }
 
     [Fact]

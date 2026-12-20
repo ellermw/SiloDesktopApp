@@ -37,8 +37,27 @@ public sealed partial class ToastContainer : UserControl
     /// then fades out and is removed from the visual tree.
     /// </summary>
     public void Show(string message, ToastKind kind, int durationMs = 4000, string? actionLabel = null, Func<Task>? action = null)
+        => ShowTimedToast(BuildToast(message, kind, actionLabel, action), durationMs);
+
+    internal void ShowPlaybackEnd(string message, TaskCompletionSource? key, bool replaceOnly)
     {
-        var toast = BuildToast(message, kind, actionLabel, action);
+        if (replaceOnly)
+        {
+            // A late detail keeps the original timeout and cannot resurrect a dismissed notice.
+            var existing = key == null ? null : ToastStack.Children.OfType<Border>()
+                .FirstOrDefault(item => ReferenceEquals(item.Tag, key));
+            if (existing == null || _dismissing.Contains(existing)) return;
+            BuildToast(message, ToastKind.Warning, null, null, existing);
+            ToastsChanged?.Invoke();
+            return;
+        }
+        var toast = BuildToast(message, ToastKind.Warning, null, null);
+        toast.Tag = key;
+        ShowTimedToast(toast, 4000);
+    }
+
+    private void ShowTimedToast(Border toast, int durationMs)
+    {
         ToastStack.Children.Insert(0, toast);
 
         // Slide-in from the right + fade-in.
@@ -114,6 +133,8 @@ public sealed partial class ToastContainer : UserControl
     private void DismissToast(Border toast)
     {
         if (!ToastStack.Children.Contains(toast) || !_dismissing.Add(toast)) return;
+        // Playback-end details can no longer replace this toast once fading starts.
+        if (toast.Tag is TaskCompletionSource dismissed) dismissed.TrySetResult();
         if (_timers.Remove(toast, out var previous)) previous.Stop();
         var fade = new DoubleAnimation
         {
