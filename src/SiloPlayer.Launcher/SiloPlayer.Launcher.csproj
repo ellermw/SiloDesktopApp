@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained><PublishTrimmed>false</PublishTrimmed><PublishReadyToRun>false</PublishReadyToRun>
-    <Version>1.2.2762-beta.1</Version><FileVersion>1.2.2761.1</FileVersion><AssemblyVersion>1.2.2761.1</AssemblyVersion>
+    <Version>1.2.2776-beta.1</Version><FileVersion>1.2.2775.1</FileVersion><AssemblyVersion>1.2.2775.1</AssemblyVersion>
     <AssemblyName>SiloPlayer.Launcher</AssemblyName>
     <AssemblyTitle>Silo Desktop Player launcher; FullUpdateGate=1</AssemblyTitle>
     <Description>Silo Desktop Player stable launcher</Description>
