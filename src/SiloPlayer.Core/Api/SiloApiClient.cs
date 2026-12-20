@@ -13,7 +13,7 @@ public class ApiException(string errorCode, string message, int statusCode, stri
     public int StatusCode { get; } = statusCode;
     public string? ErrorLocation { get; } = errorLocation;
     public double? RetryAfterSeconds { get; } = retryAfterSeconds;
-    /// <summary>Every delivery of a seek replan was refused before a replacement could commit.</summary>
+    /// <summary>Every delivery of a replan was refused before a replacement could commit.</summary>
     public bool ReplanPreservedTransport { get; internal set; }
     /// <summary>The v2 problem identifier (final segment of <c>type</c>), when the body was a Problem Details document.</summary>
     public string? ProblemType { get; init; }

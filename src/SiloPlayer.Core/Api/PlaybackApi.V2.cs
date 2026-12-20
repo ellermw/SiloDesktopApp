@@ -134,7 +134,7 @@ public partial class PlaybackApi
         var decision = await RetryDeliveryAsync(token => client.SendIdentityBoundRequestAsync<PlaybackDecisionResponseV3>(state.Context, HttpMethod.Post,
             $"/api/v2/playback/{Uri.EscapeDataString(sessionId)}/replan", request, token),
             state.Context, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(20), ct, retryDependencyUnavailable: true,
-            seekReanchor: request.Operation == "seek_reanchor").ConfigureAwait(false);
+            replan: true).ConfigureAwait(false);
         EnsureAuthority(state.Context);
         return decision;
     }
@@ -356,7 +356,7 @@ public partial class PlaybackApi
 
     private async Task<T> RetryDeliveryAsync<T>(Func<CancellationToken, Task<T>> deliver, ApiIdentityContext authority,
         TimeSpan budget, TimeSpan perRequest, CancellationToken ct, bool retryDependencyUnavailable = false,
-        bool seekReanchor = false)
+        bool replan = false)
     {
         var ambiguousDelivery = false;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -369,7 +369,7 @@ public partial class PlaybackApi
             using var request = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
             request.CancelAfter(perRequest);
             try { return await deliver(request.Token).ConfigureAwait(false); }
-            catch (ApiException ex) when (seekReanchor && !ambiguousDelivery &&
+            catch (ApiException ex) when (replan && !ambiguousDelivery &&
                 ex is { StatusCode: 429, ErrorCode: "rate_limited" })
             {
                 // Admission failed before the replan handler ran. Do not retry a 429.
@@ -384,7 +384,7 @@ public partial class PlaybackApi
                 EnsureAuthority(authority);
                 // The lease was released without a commit, but a lost earlier delivery
                 // could still hide a replacement. Only the wait is safe to cancel.
-                ex.ReplanPreservedTransport = seekReanchor && !ambiguousDelivery;
+                ex.ReplanPreservedTransport = replan && !ambiguousDelivery;
                 if (attempt >= 2 || waitSeconds >= (budget - Stopwatch.GetElapsedTime(started)).TotalSeconds)
                     throw;
                 try
@@ -395,7 +395,7 @@ public partial class PlaybackApi
                 catch (OperationCanceledException) when (ex.ReplanPreservedTransport && ct.IsCancellationRequested)
                 {
                     EnsureAuthority(authority);
-                    throw new OperationCanceledException("Seek canceled before the replan retry.", ex, ct);
+                    throw new OperationCanceledException("Playback replan canceled before retry.", ex, ct);
                 }
             }
             catch (Exception ex) when (attempt < 2 && !deadline.IsCancellationRequested &&

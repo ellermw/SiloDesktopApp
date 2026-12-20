@@ -151,6 +151,7 @@ public partial class PlayerService : IDisposable
     private readonly ConcurrentQueue<DirectStreamProxy> _retiredDirectStreamProxies = new();
     private PlaybackTransportPlan? _activeTransportPlan;
     private volatile PlaybackTransportPlan? _invalidatedCopyPlan;
+    private volatile Task<PlaybackTransportPlan?>? _copyInvalidation;
     private double _timelineOffsetSeconds;
     private double? _transportDurationSeconds;
     private double _audiobookPartOffsetSeconds;
@@ -804,9 +805,18 @@ public partial class PlayerService : IDisposable
         set => _mpv?.SetProperty("speed", value.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
     }
 
+    private bool HasCopyAuthority(PlaybackTransportPlan plan)
+    {
+        var output = _nativeOutputOwner;
+        return !ReferenceEquals(plan, _invalidatedCopyPlan) && _playbackManager is { } manager &&
+            (output == null || ReferenceEquals(output.Plan, plan)) &&
+            manager.CanUseCopyTransport(output == null ? manager.CurrentSession : output.Session);
+    }
+
     private bool CanUseLoadedTransport(PlaybackTransportPlan? plan) =>
         plan?.TransportKind != PlaybackTransportKind.RemuxHls ||
-        (!_switchingContent && !IsLoading && Volatile.Read(ref _seekRestartCts) == null && !ReferenceEquals(plan, _invalidatedCopyPlan));
+        (!_switchingContent && !IsLoading && Volatile.Read(ref _seekRestartCts) == null &&
+            Volatile.Read(ref _pendingPlanInvalidations) == 0 && _nativeOutputOwner?.FileLoaded != false && HasCopyAuthority(plan));
 
     public bool CanSeekRoomTargetLocally(double target)
     {
@@ -993,7 +1003,8 @@ public partial class PlayerService : IDisposable
         // A position subscriber can scrub synchronously inside FILE_LOADED,
         // after the restart retired but before the load releases its busy claim.
         if (!_closing && plan?.HasPlannedCopyWindow == true && mpv != null &&
-            _nativeOutputOwner is { } opening && ReferenceEquals(opening.Plan, plan) &&
+            _copyInvalidation == null && Volatile.Read(ref _seekRestartCts) == null &&
+            _nativeOutputOwner is { } opening && ReferenceEquals(opening.Plan, plan) && HasCopyAuthority(plan) &&
             Volatile.Read(ref _playbackBusyRevision) == Volatile.Read(ref _mpvLoadBusyRevision))
         {
             lock (opening)
@@ -1108,7 +1119,16 @@ public partial class PlayerService : IDisposable
         MpvPlayer? reloadingPlayer = null;
         try
         {
-            await _transportRestartGate.WaitAsync(ct).ConfigureAwait(false);
+            // Wait outside the restart gate: a no-op invalidation may itself
+            // reconcile subtitles. Superseding scrubs cancel this wait as usual.
+            while (true)
+            {
+                await _transportRestartGate.WaitAsync(ct).ConfigureAwait(false);
+                if (_copyInvalidation is not { } invalidation) break;
+                _transportRestartGate.Release();
+                pendingCopy = await invalidation.WaitAsync(ct).ConfigureAwait(false);
+                if (pendingCopy == null || !ReferenceEquals(loadingOwner, _playbackCts)) return;
+            }
             gateEntered = true;
             ct.ThrowIfCancellationRequested();
             if (generation != Volatile.Read(ref _seekRestartGeneration) || !ReferenceEquals(ownerCts, Volatile.Read(ref _seekRestartCts)))
@@ -1128,8 +1148,8 @@ public partial class PlayerService : IDisposable
             // The previous seek may have retired during a confirmed refusal's retry
             // delay. Recheck its exact copy under the gate, before sending a new replan.
             var source = ToSessionPosition(mediaPosition);
-            if (ReferenceEquals(pendingCopy, loadedPlan) && !ReferenceEquals(_invalidatedCopyPlan, loadedPlan) &&
-                loadedPlan.ContainsPlannedCopyPosition(source) && !manager.CurrentSessionMissing && !manager.CurrentSessionEnded &&
+            if (ReferenceEquals(pendingCopy, loadedPlan) && loadedPlan.ContainsPlannedCopyPosition(source) &&
+                HasCopyAuthority(loadedPlan) &&
                 _nativeOutputOwner is { } output && ReferenceEquals(output.Plan, loadedPlan) &&
                 ReferenceEquals(output.Session, session) && OwnsNativeOutput(output))
             {
@@ -11612,15 +11632,23 @@ public partial class PlayerService : IDisposable
         if (manager == null || currentSession == null || currentSession.ProtocolVersion < 3 || _mpv == null)
             return new CommandResult { Status = "rejected", Error = "plan_invalidation_unsupported" };
 
-        var currentPosition = CurrentMediaPosition;
-        var wasPaused = CaptureUserPausedState();
         var ct = _playbackCts?.Token ?? CancellationToken.None;
         PlaybackBusyOwner? busyOwner = null;
+        // Publish before sampling position. A newer seek must land on the
+        // surviving input or on the exact load submitted by this invalidation.
+        var copyReady = _activeTransportPlan?.HasPlannedCopyWindow == true
+            ? new TaskCompletionSource<PlaybackTransportPlan?>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+        PlaybackTransportPlan? survivingPlan = null;
         // Suppress outgoing EOF while waiting without retiring an in-flight
         // switch's claim: an invalidation of its old plan can become a no-op.
+        var currentPosition = Position;
+        var wasPaused = IsPaused;
+        _copyInvalidation = copyReady?.Task;
         Interlocked.Increment(ref _pendingPlanInvalidations);
         try
         {
+            currentPosition = CurrentMediaPosition;
+            wasPaused = CaptureUserPausedState();
             var replacement = await manager.ReplanInvalidatedPlanAsync(
                 invalidation.PlanId,
                 invalidation.Reason,
@@ -11629,6 +11657,8 @@ public partial class PlayerService : IDisposable
             if (replacement == null)
             {
                 await ReconcileDeferredSubtitleSelectionAsync(manager, currentSession);
+                if (ReferenceEquals(manager, _playbackManager) && ReferenceEquals(currentSession, manager.CurrentSession))
+                    survivingPlan = _activeTransportPlan;
                 return new CommandResult();
             }
             if (_closing || State == PlayerState.Idle || manager.CurrentSessionEnded ||
@@ -11660,6 +11690,7 @@ public partial class PlayerService : IDisposable
             _activeQualityTier = replacement.ActiveQuality;
             ApplyPreparedTransport(prepared);
             BeginMpvLoad(prepared, wasPaused);
+            survivingPlan = prepared.Plan;
             _mpv.SendScriptMessage("osc-set-play-method", PlayMethod ?? "direct");
             LogToFile(
                 "state_trace.txt",
@@ -11691,8 +11722,10 @@ public partial class PlayerService : IDisposable
         }
         finally
         {
-            if (Interlocked.Decrement(ref _pendingPlanInvalidations) == 0)
-                ResumeSuppressedEpisodeEnd();
+            var lastInvalidation = Interlocked.Decrement(ref _pendingPlanInvalidations) == 0;
+            _copyInvalidation = null;
+            copyReady?.TrySetResult(survivingPlan);
+            if (lastInvalidation) ResumeSuppressedEpisodeEnd();
             // Also release announcements after a no-op invalidation (no
             // FILE_LOADED), or one whose load completed before this finally.
             ResumePendingSubtitleReadyRefreshes();

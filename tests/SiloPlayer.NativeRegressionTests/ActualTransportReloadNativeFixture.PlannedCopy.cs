@@ -15,7 +15,8 @@ internal static partial class ActualTransportReloadNativeFixture
     {
         foreach (var scenario in new[] { "copy-resumed", "copy-short", "copy-entire", "copy-growing", "copy-refused", "copy-timeout", "copy-audiobook",
             "copy-load-handoff", "copy-refused-handoff", "copy-dependency", "copy-ambiguous", "copy-rate", "copy-rate-handoff", "copy-ambiguous-rate",
-            "copy-backoff", "copy-backoff-handoff", "copy-backoff-sidecar", "copy-ambiguous-backoff", "copy-video" })
+            "copy-backoff", "copy-backoff-handoff", "copy-backoff-sidecar", "copy-ambiguous-backoff", "copy-video",
+            "copy-invalidation", "copy-invalidation-noop", "copy-audio-lost", "copy-audio-rate" })
         {
             await CheckAsync(owner, scenario);
             Program.Log("PASS: native seeks on " + scenario);
@@ -41,6 +42,7 @@ internal static partial class ActualTransportReloadNativeFixture
         var video = scenario == "copy-video";
         var start = scenario is "copy-short" or "copy-entire" || (scenario == "copy-load-handoff" && attempt == 0) ? 0d : 60d;
         if (scenario == "copy-audiobook" && attempt > 0) start = position;
+        if (scenario == "copy-invalidation" && attempt > 0) start = 50;
         var replacement = scenario == "copy-load-handoff" && attempt == 1;
         var entire = scenario == "copy-entire";
         return JsonSerializer.Serialize(new
@@ -147,7 +149,8 @@ internal static partial class ActualTransportReloadNativeFixture
         Call(service, "ApplyPreparedTransport", prepared);
         var local = (string)prepared.GetType().GetProperty("LocalUrl")!.GetValue(prepared)!;
         Require(new Uri(local).IsLoopback, "The copy did not use the local HLS proxy.");
-        var owned = scenario is "copy-rate-handoff" or "copy-refused-handoff" or "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar" or "copy-audiobook";
+        var owned = scenario is "copy-rate-handoff" or "copy-refused-handoff" or "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar" or "copy-audiobook"
+            or "copy-invalidation" or "copy-invalidation-noop" or "copy-audio-lost" or "copy-audio-rate";
         if (owned) Call(service, "WireMpvEvents");
         var loaded = Signal();
         mpv.FileLoaded += () => loaded.TrySetResult();
@@ -163,6 +166,57 @@ internal static partial class ActualTransportReloadNativeFixture
             "The owned copy did not finish initialization.");
         mpv.Pause();
         await Until(() => mpv.IsPaused && mpv.Duration > 30, "The complete fixture playlist was not loaded.");
+        if (scenario is "copy-invalidation" or "copy-invalidation-noop")
+        {
+            var stale = scenario == "copy-invalidation-noop";
+            // A stale notice waits for the manager gate but sends no request.
+            var guard = (SemaphoreSlim)Get(manager, "_replanGuard")!;
+            if (stale) await guard.WaitAsync();
+            Task invalidation;
+            try
+            {
+                invalidation = (Task)Call(service, "HandlePlanInvalidationAsync",
+                    new PlaybackPlanInvalidation(stale ? "previous-plan" : session.PlanId!, "playback_interrupted"))!;
+                if (!stale) await wire.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(6));
+                Require(!service.CanSeekRoomTargetLocally(95), "The outgoing copy was available during invalidation.");
+                service.SeekTo(80);
+                service.SeekTo(95);
+            }
+            finally
+            {
+                if (stale) guard.Release();
+                wire.ReleaseFirst.TrySetResult();
+            }
+            await invalidation.WaitAsync(TimeSpan.FromSeconds(6));
+            var expected = stale ? 35 : 45; // The replacement has a different timeline origin.
+            await Until(() => !service.IsLoading && Get(service, "_seekRestartCts") == null && mpv.IsPaused &&
+                Math.Abs(mpv.Position - expected) < .6, "Invalidation lost the latest source seek or pause intent.");
+            Require(wire.Positions.Count == (stale ? 0 : 1) && service.CanSeekRoomTargetLocally(95),
+                "The invalidation handoff unnecessarily reanchored or lost the copy.");
+            return;
+        }
+        if (scenario is "copy-audio-lost" or "copy-audio-rate")
+        {
+            wire.ReleaseFirst.TrySetResult();
+            await service.SwitchAudioTrackAsync(1).WaitAsync(TimeSpan.FromSeconds(6));
+            var refused = scenario == "copy-audio-rate";
+            Require(ReferenceEquals(session, manager.CurrentSession) && wire.Positions.Count == (refused ? 1 : 3) &&
+                !mpv.IsPositionCached(51), "The audio failure did not leave an uncached outgoing target.");
+            Require(service.CanSeekRoomTargetLocally(111) == refused, "Incorrect copy authority after audio replan.");
+            service.SeekTo(111);
+            if (refused)
+            {
+                await Until(() => Math.Abs(mpv.Position - 51) < .6, "The refused audio switch lost the local seek.");
+                Require(wire.Positions.Count == 1, "Definitive audio refusal forced a reanchor.");
+            }
+            else
+            {
+                await Until(() => wire.Positions.Count == 4 && wire.Positions.Last() == 111 && Get(service, "_seekRestartCts") == null,
+                    "The seek used the copy retired by an unacknowledged audio switch.");
+                Require(!service.CanSeekRoomTargetLocally(111), "A later refusal revived the retired copy.");
+            }
+            return;
+        }
         if (scenario == "copy-timeout")
         {
             wire.ReleaseFirst.TrySetResult();

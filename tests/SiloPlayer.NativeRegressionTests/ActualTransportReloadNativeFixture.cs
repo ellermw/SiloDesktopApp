@@ -504,6 +504,13 @@ internal static partial class ActualTransportReloadNativeFixture
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)); position = body.RootElement.GetProperty("position_seconds").GetDouble(); Positions.Enqueue(position);
                 attempt = Interlocked.Increment(ref _replans);
                 if (attempt == 1) { FirstStarted.TrySetResult(); await ReleaseFirst.Task; if (FailFirst) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") }; }
+                if (scenario == "copy-audio-lost")
+                {
+                    // The first audio request committed; its reply and both replays are lost.
+                    var operation = body.RootElement.GetProperty("operation").GetString();
+                    if (operation == "track_change") throw new HttpRequestException("Lost audio replacement response.");
+                    Require(operation == "seek_reanchor", "Expected a seek after the audio replan.");
+                }
                 if (scenario == "idle-audiobook-timeout")
                 {
                     var operation = body.RootElement.GetProperty("operation").GetString();
@@ -520,7 +527,7 @@ internal static partial class ActualTransportReloadNativeFixture
                     throw new TaskCanceledException("Replan delivery timed out.", new TimeoutException());
                 if (attempt == 1 && scenario is ("copy-ambiguous" or "copy-ambiguous-rate" or "copy-ambiguous-backoff"))
                     throw new HttpRequestException("Lost replan response.");
-                if (attempt > 0 && scenario is ("copy-rate" or "copy-rate-handoff" or "copy-ambiguous-rate"))
+                if (attempt > 0 && scenario is ("copy-rate" or "copy-rate-handoff" or "copy-ambiguous-rate" or "copy-audio-rate" or "copy-audio-lost"))
                     return new(HttpStatusCode.TooManyRequests)
                     {
                         Headers = { RetryAfter = new(TimeSpan.FromSeconds(1)) },
