@@ -471,9 +471,10 @@ internal static class PlaybackCommonMenuNativeFixture
                 if (retirementCase!.Contains("successor", StringComparison.Ordinal))
                 {
                     wire.HoldSuccessorReplan = true;
+                    if (retirementCase.EndsWith("seek", StringComparison.Ordinal)) Set(service, "_seekRestartCts", cancellation);
                     successor = retirementCase.EndsWith("seek", StringComparison.Ordinal)
                         ? (Task)Call(service, "RestartTransportForSeekAsync", 2d, false,
-                            (long)Get(service, "_seekRestartGeneration")!, cancellation)!
+                            (long)Get(service, "_seekRestartGeneration")!, cancellation, cancellation.Token, null, false)!
                         : (Task)Call(service, "RecoverInterruptedStreamAsync", 2d, "playback-error", null)!;
                     await Until(() => retirementCase.EndsWith("seek", StringComparison.Ordinal)
                         ? ((SemaphoreSlim)Get(service, "_transportRestartGate")!).CurrentCount == 0
@@ -1877,9 +1878,10 @@ internal static partial class PlaybackAudioMenuNativeFixture
                 if (retirementCase!.Contains("successor", StringComparison.Ordinal))
                 {
                     wire.HoldSuccessorReplan = true;
+                    if (retirementCase.EndsWith("seek", StringComparison.Ordinal)) Set(service, "_seekRestartCts", cancellation);
                     successor = retirementCase.EndsWith("seek", StringComparison.Ordinal)
                         ? (Task)Call(service, "RestartTransportForSeekAsync", 2d, false,
-                            (long)Get(service, "_seekRestartGeneration")!, cancellation)!
+                            (long)Get(service, "_seekRestartGeneration")!, cancellation, cancellation.Token, null, false)!
                         : (Task)Call(service, "RecoverInterruptedStreamAsync", 2d, "playback-error", null)!;
                     await Until(() => retirementCase.EndsWith("seek", StringComparison.Ordinal)
                         ? ((SemaphoreSlim)Get(service, "_transportRestartGate")!).CurrentCount == 0

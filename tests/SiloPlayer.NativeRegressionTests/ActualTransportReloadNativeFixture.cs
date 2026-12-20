@@ -17,7 +17,7 @@ using SiloPlayer.Player;
 using SiloPlayer.Services;
 using Windows.Graphics;
 
-internal static class ActualTransportReloadNativeFixture
+internal static partial class ActualTransportReloadNativeFixture
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
@@ -152,7 +152,7 @@ internal static class ActualTransportReloadNativeFixture
             "superseding-seek", "owner-retirement", "navigation", "replan-error",
             "quality-response", "quality-output", "chapters-response", "chapters-output", "party-response", "party-output",
             "resume-response", "resume-output", "failed-pause-next-load", "audio-selection", "replacement-session", "room-toggle",
-            "failed-load-recovery", "failed-load-toggle"];
+            "failed-load-recovery", "failed-load-toggle", "idle-audiobook-timeout"];
         var selected = Environment.GetEnvironmentVariable("SILO_NATIVE_RELOAD_CASE");
         if (!string.IsNullOrEmpty(selected)) { Require(scenarios.Contains(selected), "Unknown scenario."); scenarios = [selected]; }
         var results = new List<object>(); var failures = new List<string>();
@@ -174,13 +174,23 @@ internal static class ActualTransportReloadNativeFixture
         using var media = new HeldMedia(); using var wire = new Wire(media.Origin, scenario); using var http = new HttpClient(wire);
         var api = new SiloApiClient(http); api.SetBaseUrl("https://reload.fixture.invalid"); api.SetProfile("synthetic");
         using var auth = new AuthService(api, new AuthApi(api)); var playback = new PlaybackApi(api); var catalog = new CatalogApi(api);
+        if (scenario is "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar" or "copy-ambiguous-backoff")
+            typeof(PlaybackApi).GetProperty("DependencyRetryClock", Private)!.SetValue(playback, new HeldRetryClock(wire.BackoffStarted));
         using var service = new PlayerService(playback, catalog, auth, api,
             new SettingsService(Path.Combine(Program.ResultDirectory, scenario, "settings")), new SettingsApi(api));
         using var manager = new PlaybackManager(playback, catalog, auth, api);
         var version = new FileVersion { FileId = 42, Duration = 120, Chapters = [new() { Index = 0, Title = "Opening", StartSeconds = 0, EndSeconds = 30 }], AudioTracks = [
             new() { Language = "en", Codec = "aac", Channels = 2, Default = true }, new() { Language = "ja", Codec = "aac", Channels = 2 }] };
-        manager.UseWatchDetail(new() { ContentId = "synthetic-reload", Type = "movie", Versions = [version, new() { FileId = 43, Duration = 120, AudioTracks = version.AudioTracks }] });
-        await manager.StartSessionAsync(42, audioTrackIndex: 0);
+        if (scenario is "copy-audiobook" or "idle-audiobook-timeout")
+        {
+            manager.UseWatchDetail(new() { ContentId = "synthetic-reload", Type = "audiobook", Versions = [new() { FileId = 41, Duration = 600 }, version] });
+            typeof(PlayerService).GetProperty("IsAudiobook")!.SetValue(service, true);
+            Set(service, "_audiobookPartOffsetSeconds", 600d);
+            Set(service, "_audiobookTotalDurationSeconds", 720d);
+        }
+        else
+            manager.UseWatchDetail(new() { ContentId = "synthetic-reload", Type = "movie", Versions = [version, new() { FileId = 43, Duration = 120, AudioTracks = version.AudioTracks }] });
+        await manager.StartSessionAsync(42, scenario == "idle-audiobook-timeout" ? 50 : 0, audioTrackIndex: 0);
         using var lifetime = new CancellationTokenSource(); using var video = new MpvVideoWindow(); using var mpv = new MpvPlayer();
         video.Create(WinRT.Interop.WindowNative.GetWindowHandle(owner)); video.Show();
         mpv.InitializeWithWindow(video.Hwnd); video.SetMpv(mpv); mpv.SetProperty("ao", "null"); mpv.SetProperty("loop-file", "inf");
@@ -188,6 +198,11 @@ internal static class ActualTransportReloadNativeFixture
         typeof(PlayerService).GetProperty("State")!.SetValue(service, PlayerState.Expanded);
         typeof(PlayerService).GetProperty("ContentId")!.SetValue(service, "synthetic-reload");
         typeof(PlayerService).GetProperty("Versions")!.SetValue(service, manager.WatchDetail!.Versions);
+        if (scenario.StartsWith("copy-", StringComparison.Ordinal))
+        {
+            await CheckCopyAsync(api, service, manager, version, mpv, media, wire, lifetime, scenario);
+            return;
+        }
         Call(service, "WireMpvEvents");
         await ExerciseAsync(service, manager, version, mpv, media, wire, api, scenario);
     }
@@ -233,14 +248,36 @@ internal static class ActualTransportReloadNativeFixture
         Command(mpv, "load-script", observer); await ready.Task.WaitAsync(TimeSpan.FromSeconds(8));
         try
         {
-            var prepare = (Task)Call(service, "PreparePlaybackTransportAsync", manager.CurrentSession, version, manager.StreamUrl, 0d, CancellationToken.None)!;
+            var idleAudiobook = scenario == "idle-audiobook-timeout";
+            var prepare = (Task)Call(service, "PreparePlaybackTransportAsync", manager.CurrentSession, version, manager.StreamUrl, idleAudiobook ? 50d : 0d, CancellationToken.None)!;
             await prepare; var prepared = prepare.GetType().GetProperty("Result")!.GetValue(prepare);
-            Call(service, "ApplyPreparedTransport", prepared); Call(service, "BeginOwnedMpvLoad", prepared, false, null, null);
+            Call(service, "ApplyPreparedTransport", prepared); Call(service, "BeginOwnedMpvLoad", prepared, idleAudiobook, null, null);
             await media.Started(0).WaitAsync(TimeSpan.FromSeconds(8)); var startup = await Query("startup");
             Require(startup.GetProperty("loading").GetBoolean() && startup.GetProperty("black").GetBoolean() && !startup.GetProperty("reloading").GetBoolean(), "Actual first owned load lost its opaque first-frame cover.");
             media.Release(0);
             await Until(() => (bool)Get(service, "_sessionHasFramed")! && !service.IsLoading && Get(service, "_loadedMediaInitCts") == null, "First production output/initialization did not complete.");
-            Call(service, "StopPlaybackStallWatchdog"); service.SetPaused(false);
+            Call(service, "StopPlaybackStallWatchdog");
+            if (idleAudiobook)
+            {
+                Require(mpv.IsPaused && Math.Abs(service.Position - 650) < .5, "The second part did not open paused at book second 650.");
+                var idle = (ProgressiveRemuxIdleResume)Get(service, "_idleRemuxResume")!;
+                idle.ResetPauseClock();
+                idle.ObservePause(true, false, DateTimeOffset.UtcNow.AddSeconds(-61));
+                wire.ReleaseFirst.TrySetResult();
+                service.SetPaused(false);
+                await media.Started(4).WaitAsync(TimeSpan.FromSeconds(8));
+                var positions = wire.Positions.ToArray();
+                Require(positions.Length == 4 && positions.Take(3).All(p => Math.Abs(p - 50) < .5) &&
+                    Math.Abs(positions[3] - 48) < .5, "The timed-out seek or recovery used book time instead of part time.");
+                Require(Math.Abs((double)Get(service, "_prematureEofRecoveryPosition")! - 648) < .5,
+                    "Recovery bookkeeping lost the absolute book position.");
+                media.Release(4);
+                await Until(() => (bool)Get(service, "_transportHasFirstOutput")! && !service.IsLoading && !service.IsSwitchingContent &&
+                    !mpv.IsPaused && !service.IsPaused && Math.Abs(service.Position - 648) < 1,
+                    "The recovered part did not resume at the rewound book position.");
+                return;
+            }
+            service.SetPaused(false);
             await Until(() => !mpv.IsPaused && !service.IsPaused, "Initial playing intent did not settle.");
             Call(service, "SendAudioTrackListToOsc");
             await UntilAsync(async () => (await Query("published")).GetProperty("scope").GetString()!.Length > 0, "Initial native menu scope did not publish.");
@@ -449,22 +486,69 @@ internal static class ActualTransportReloadNativeFixture
     private sealed class Wire(string origin, string scenario) : HttpMessageHandler
     {
         internal readonly TaskCompletionSource FirstStarted = Signal(); internal readonly TaskCompletionSource ReleaseFirst = Signal();
+        internal readonly TaskCompletionSource BackoffStarted = Signal();
+        internal readonly TaskCompletionSource SecondStarted = Signal(); internal readonly TaskCompletionSource ReleaseSecond = Signal();
+        internal int SubtitleSaves;
         internal readonly TaskCompletionSource RecoveryStarted = Signal(); internal readonly TaskCompletionSource ReleaseRecovery = Signal();
         internal readonly ConcurrentQueue<double> Positions = new(); internal bool FailFirst; private int _replans; private int _starts;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Require(request.RequestUri?.Host == "reload.fixture.invalid", "Synthetic API attempted external networking."); var path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Put && path.Contains("/subtitle-prefs/")) Interlocked.Increment(ref SubtitleSaves);
             if (path.EndsWith("/capabilities")) return Json("""{"allowed":true,"state":"available","protocol_versions":[3],"features":["fixed_media_file_v1"],"installation_id":"11111111-1111-4111-8111-111111111111"}""");
             if (path.Contains("/settings/")) return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
             if (!path.EndsWith("/start") && !path.EndsWith("/replan")) return Json("""{"outcome":"applied"}""");
-            var attempt = 0; var position = 0d;
+            var attempt = 0; var position = scenario == "idle-audiobook-timeout" ? 50d : 0d;
             if (path.EndsWith("/replan"))
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)); position = body.RootElement.GetProperty("position_seconds").GetDouble(); Positions.Enqueue(position);
                 attempt = Interlocked.Increment(ref _replans);
                 if (attempt == 1) { FirstStarted.TrySetResult(); await ReleaseFirst.Task; if (FailFirst) return new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") }; }
+                if (scenario == "copy-audio-lost")
+                {
+                    // The first audio request committed; its reply and both replays are lost.
+                    var operation = body.RootElement.GetProperty("operation").GetString();
+                    if (operation == "track_change") throw new HttpRequestException("Lost audio replacement response.");
+                    Require(operation == "seek_reanchor", "Expected a seek after the audio replan.");
+                }
+                if (scenario == "idle-audiobook-timeout")
+                {
+                    var operation = body.RootElement.GetProperty("operation").GetString();
+                    if (operation == "seek_reanchor") throw new TaskCanceledException("Replan delivery timed out.", new TimeoutException());
+                    Require(operation == "failure_recovery", "The idle timeout did not trigger failure recovery.");
+                }
+                if (attempt == 2 && scenario == "copy-backoff-sidecar") { SecondStarted.TrySetResult(); await ReleaseSecond.Task; }
                 // Recovery of the failed load is the second replan; hold it so the fixture can act during its round trip.
                 if (attempt == 2 && scenario.StartsWith("failed-load-", StringComparison.Ordinal)) { RecoveryStarted.TrySetResult(); await ReleaseRecovery.Task; }
+            }
+            if (scenario.StartsWith("copy-", StringComparison.Ordinal))
+            {
+                if (scenario == "copy-timeout" && position == 42)
+                    throw new TaskCanceledException("Replan delivery timed out.", new TimeoutException());
+                if (attempt == 1 && scenario is ("copy-ambiguous" or "copy-ambiguous-rate" or "copy-ambiguous-backoff"))
+                    throw new HttpRequestException("Lost replan response.");
+                if (attempt > 0 && scenario is ("copy-rate" or "copy-rate-handoff" or "copy-ambiguous-rate" or "copy-audio-rate" or "copy-audio-lost"))
+                    return new(HttpStatusCode.TooManyRequests)
+                    {
+                        Headers = { RetryAfter = new(TimeSpan.FromSeconds(1)) },
+                        Content = new StringContent("""{"type":"https://siloserver.org/docs/api/v2/problems/rate_limited","title":"Rate limited","status":429,"detail":"Too many requests; retry after the Retry-After delay.","instance":"urn:silo:request:fixture"}""",
+                            Encoding.UTF8, "application/problem+json"),
+                    };
+                if (attempt > 0 && position == 42 && scenario is ("copy-dependency" or "copy-ambiguous" or "copy-backoff" or "copy-backoff-handoff" or "copy-backoff-sidecar" or "copy-ambiguous-backoff"))
+                {
+                    return new(HttpStatusCode.ServiceUnavailable)
+                    {
+                        Headers = { RetryAfter = new(TimeSpan.FromSeconds(1)) },
+                        Content = new StringContent("""{"type":"https://siloserver.org/docs/api/v2/problems/dependency_unavailable","title":"Dependency unavailable","status":503,"detail":"Playback is temporarily unavailable.","instance":"urn:silo:request:fixture"}""",
+                            Encoding.UTF8, "application/problem+json"),
+                    };
+                }
+                if (attempt == 3 || (attempt == 1 && scenario is ("copy-refused" or "copy-refused-handoff")) ||
+                    (attempt == 2 && scenario == "copy-backoff-sidecar"))
+                    return Json("""{"protocol_version":3,"outcome":"adaptation_unavailable","terminal":{"reason":"seek_reanchor_intent_mismatch","retryable":false}}""");
+                return attempt > 1
+                    ? new(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") }
+                    : Json(CopyDecision(origin, scenario, attempt, position));
             }
             var sessionId = "reload-session"; var fileId = 42; var audio = scenario == "audio-selection" && attempt > 0 ? 1 : 0;
             if (path.EndsWith("/start") && Interlocked.Increment(ref _starts) > 1)
@@ -481,6 +565,8 @@ internal static class ActualTransportReloadNativeFixture
         private readonly HttpListener _listener = new(); private readonly ConcurrentDictionary<int, TaskCompletionSource> _started = new();
         private readonly ConcurrentDictionary<int, TaskCompletionSource> _release = new(); private readonly byte[] _bytes;
         private readonly ConcurrentDictionary<int, bool> _failures = new();
+        internal readonly TaskCompletionSource ReplacementStarted = Signal(); internal readonly TaskCompletionSource ReleaseReplacement = Signal();
+        internal readonly TaskCompletionSource SidecarStarted = Signal(); internal readonly TaskCompletionSource ReleaseSidecar = Signal();
         internal string Origin { get; }
         internal HeldMedia()
         {
@@ -507,6 +593,34 @@ internal static class ActualTransportReloadNativeFixture
         {
             try
             {
+                if (context.Request.Url!.AbsolutePath == "/replacement.m3u8")
+                {
+                    ReplacementStarted.TrySetResult();
+                    await ReleaseReplacement.Task;
+                    await ServeCopyAsync(context);
+                    return;
+                }
+                if (context.Request.Url.AbsolutePath == "/api/v2/stream/copy-session/subtitles/0.vtt")
+                {
+                    SidecarStarted.TrySetResult();
+                    await ReleaseSidecar.Task;
+                    var captions = Encoding.UTF8.GetBytes("WEBVTT\n\n00:00:00.000 --> 00:00:50.000\nCaption\n\n");
+                    context.Response.ContentType = "text/vtt";
+                    context.Response.ContentLength64 = captions.Length;
+                    await context.Response.OutputStream.WriteAsync(captions);
+                    context.Response.Close();
+                    return;
+                }
+                if (context.Request.Url.AbsolutePath is "/copy.m3u8" or "/video.m3u8" ||
+                    context.Request.Url.AbsolutePath.EndsWith(".aac", StringComparison.Ordinal) ||
+                    context.Request.Url.AbsolutePath.EndsWith(".ts", StringComparison.Ordinal))
+                {
+                    if (int.TryParse(Path.GetFileNameWithoutExtension(context.Request.Url.AbsolutePath),
+                            CultureInfo.InvariantCulture, out var segment))
+                        _started.GetOrAdd(segment, _ => Signal()).TrySetResult();
+                    await ServeCopyAsync(context);
+                    return;
+                }
                 var attempt = int.Parse(Path.GetFileNameWithoutExtension(context.Request.Url!.AbsolutePath), CultureInfo.InvariantCulture); _started.GetOrAdd(attempt, _ => Signal()).TrySetResult();
                 await _release.GetOrAdd(attempt, _ => Signal()).Task;
                 if (_failures.ContainsKey(attempt))

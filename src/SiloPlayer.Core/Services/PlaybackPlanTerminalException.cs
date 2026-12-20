@@ -20,6 +20,8 @@ public sealed class PlaybackPlanTerminalException : InvalidOperationException
     public bool Retryable { get; }
     /// <summary>The playback attempt the refusing decision answered, when it came from one.</summary>
     public string? PlaybackAttemptId { get; init; }
+    /// <summary>A terminal replan decision kept the previous transport, not a failed replacement START.</summary>
+    public bool ReplanPreservedTransport { get; internal set; }
 
     private static string BuildExceptionMessage(string reason, string? serverMessage)
     {
