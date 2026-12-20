@@ -153,8 +153,8 @@ public partial class PlayerService : IDisposable
     private double? _transportDurationSeconds;
     private double _audiobookPartOffsetSeconds;
     private double _audiobookTotalDurationSeconds;
-    // The catalog end is the listener's position. Only the decoder needs a
-    // point inside the final part when a replacement must load paused.
+    // Both positions use whole-book time. The listener stays at the catalog
+    // end while the decoder reloads just inside the final part.
     private sealed record AudiobookCompletion(double Position, double ReloadPosition);
     private volatile AudiobookCompletion? _completedAudiobook;
     private long _audiobookSeekRevision;
@@ -989,7 +989,6 @@ public partial class PlayerService : IDisposable
             : positionSeconds);
         if (IsAudiobook)
         {
-            _completedAudiobook = null;
             // Even a local seek moves away from a deferred part boundary.
             Interlocked.Increment(ref _audiobookSeekRevision);
             var targetPart = FindAudiobookPart(mediaPosition);
@@ -1015,6 +1014,7 @@ public partial class PlayerService : IDisposable
         RetireEpisodeEnd(seeking: !canSeekLocally);
         if (canSeekLocally)
         {
+            _completedAudiobook = null;
             if (fast)
                 mpv.SeekFast(transportPosition);
             else
@@ -1105,13 +1105,15 @@ public partial class PlayerService : IDisposable
             else if (loadingOwner != null)
                 App.MainWindowInstance?.ShowLoadingOverlay(loadingOwner);
             var seekPaused = forceResume ? false : wasPaused;
-            manager.UpdatePosition(ToSessionPosition(mediaPosition), seekPaused);
-            // Progress persistence is not part of the transport dependency
-            // chain. Waiting on this request before restarting a remux/HLS
-            // stream adds network latency (and up to the full timeout) to
-            // every out-of-window seek. Mirror local seeks: report in the
-            // background while preparing the replacement transport now.
-            _ = ReportSeekProgressAsync(mediaPosition, seekPaused);
+            void PublishSeek()
+            {
+                manager.UpdatePosition(ToSessionPosition(mediaPosition), seekPaused);
+                _ = ReportSeekProgressAsync(mediaPosition, seekPaused);
+            }
+            // Normally report in parallel with the replan. A completed book
+            // must keep its end until the seek actually replaces the input.
+            var completedBook = _completedAudiobook;
+            if (completedBook == null) PublishSeek();
 
             session = await manager.ReplanSeekAsync(mediaPosition, ct).ConfigureAwait(false);
             version = Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)
@@ -1134,6 +1136,11 @@ public partial class PlayerService : IDisposable
             BeginMpvLoad(prepared, restorePaused: _idleRemuxResume.IsReopening
                 ? _idleRemuxResume.DesiredPaused : wasPaused && !forceResume);
             loadStarted = true;
+            if (completedBook != null)
+            {
+                if (ReferenceEquals(_completedAudiobook, completedBook)) _completedAudiobook = null;
+                PublishSeek();
+            }
             LogToFile("state_trace.txt", $"Seek restart: mediaPos={mediaPosition:F3} transport={prepared.Plan.TransportKind}");
         }
         catch (OperationCanceledException)
@@ -6077,7 +6084,7 @@ public partial class PlayerService : IDisposable
             // Accepting the final part as complete also commits its pause,
             // even when the catalog duration exceeds the decoded audio.
             _pausedBeforeEof = true;
-            var completion = _completedAudiobook ??= new(dur > 0 ? dur : pos, Math.Max(0, ToSessionPosition(pos) - 2));
+            var completion = _completedAudiobook ??= new(dur > 0 ? dur : pos, Math.Max(_audiobookPartOffsetSeconds, pos - 2));
             Position = completion.Position;
             IsPaused = true;
             _mpv?.Pause();

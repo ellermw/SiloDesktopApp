@@ -110,7 +110,7 @@ internal sealed class DirectHttpReader : IDisposable
             httpError = error is HttpRequestException http ? http.HttpRequestError.ToString() : null,
             causes = ErrorCodes(error),
             state = DiagnosticSnapshot() });
-        if (!IsCanceled) _diagnostics?.Incident(terminal ? "direct_read_failed" : "direct_read_retry");
+        if (terminal && !IsCanceled) _diagnostics?.Incident("direct_read_failed");
     }
 
     private static object[] ErrorCodes(Exception error)
@@ -306,6 +306,9 @@ internal sealed class DirectHttpReader : IDisposable
         // keep asking, less often, and leave the playing viewer's retry
         // budget as it was.
         var unhurried = Unhurried();
+        // Paused retries can continue indefinitely. Keep the rolling trace
+        // without repeatedly opening stall incidents for an idle viewer.
+        if (!unhurried && !IsCanceled) _diagnostics?.Incident("direct_read_retry");
         _diagnostics?.Record("retry", new { request = _requestNumber, pool = _pool, resumeByte = Position,
             attempt = (unhurried ? _pausedFailures : _failures) + 1, viewerPaused = unhurried });
         CloseResponse();

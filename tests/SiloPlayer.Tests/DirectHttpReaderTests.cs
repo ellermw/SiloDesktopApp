@@ -169,16 +169,21 @@ public sealed class DirectHttpReaderTests
     }
 
     [Fact]
-    public void PausedViewerGetsTheBytesHoweverLongTheSourceTakesToRecover()
+    public async Task PausedViewerGetsTheBytesHoweverLongTheSourceTakesToRecover()
     {
+        var directory = Path.Combine(Path.GetTempPath(), "silo-paused-flight-" + Guid.NewGuid().ToString("N"));
+        using var diagnostics = new PlaybackDiagnostics(directory: directory);
         int requests = 0;
         using var reader = new DirectHttpReader("https://fixture.invalid", () => 1, () => new Handler(request =>
             ++requests <= 30
                 ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
-                : Response(request.Headers.Range!.Ranges.Single().From!.Value, 128, "original")))
+                : Response(request.Headers.Range!.Ranges.Single().From!.Value, 128, "original")), diagnostics)
         { ViewerPaused = () => true, PausedRetryStep = TimeSpan.FromMilliseconds(1) };
         Assert.Equal(128, reader.Read(new byte[128], 128));
         Assert.Equal(31, requests);
+        await diagnostics.FlushAsync();
+        Assert.Empty(Directory.GetFiles(directory, "stall-*.json"));
+        Assert.Contains("\"viewerPaused\":true", await File.ReadAllTextAsync(Path.Combine(directory, "playback-current.jsonl")));
     }
 
     [Fact]

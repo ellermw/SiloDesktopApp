@@ -97,7 +97,8 @@ internal static class ExpiredSessionResumeNativeFixture
             await fixture.MediaFailureWhilePausedAsync();
             await fixture.ResumeDuringRejectedReplanAsync();
             await fixture.CompletedAudiobookKeepaliveAsync(20);
-            await fixture.CompletedAudiobookKeepaliveAsync(24); // Catalog runs four seconds past the WAV.
+            await fixture.CompletedAudiobookKeepaliveAsync(24, rejectSeek: true); // Catalog runs four seconds past the WAV.
+            await fixture.CompletedAudiobookKeepaliveAsync(24, partOffset: 300);
             await fixture.CanceledPlayDuringRecoveryAsync();
             await fixture.CanceledPlayDuringRecoveryAsync(pauseDuringStart: true);
             await fixture.CanceledPlayDuringNativeLoadAsync();
@@ -250,10 +251,11 @@ internal static class ExpiredSessionResumeNativeFixture
             await EndAsync(run);
         }
 
-        internal async Task CompletedAudiobookKeepaliveAsync(int duration)
+        internal async Task CompletedAudiobookKeepaliveAsync(int partDuration, int partOffset = 0, bool rejectSeek = false)
         {
+            var duration = partOffset + partDuration;
             var name = $"completed-audiobook-keepalive-{duration}";
-            var run = await BeginAsync(name, hls: false, proxyNode: false, cut: false, audiobookDuration: duration);
+            var run = await BeginAsync(name, hls: false, proxyNode: false, cut: false, audiobookDuration: partDuration, partOffset: partOffset);
             // The native pause can arrive before the service accepts completion.
             var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             void OnEof() => ended.TrySetResult();
@@ -278,9 +280,33 @@ internal static class ExpiredSessionResumeNativeFixture
                 Check(service.IsPaused && run.Mpv.GetPropertyFlag("pause") && !run.Mpv.GetPropertyFlag("eof-reached"),
                     name + ": recovery replayed the end of the book.");
                 Check(service.Position == duration, name + ": recovery moved the completed position.");
+                Check(Math.Abs(StartPosition() - 18) < 0.6, name + ": replacement did not request the final two seconds of the WAV.");
+                await Until(() => Math.Abs(run.Mpv.Position - 18) < 0.6, 3, name + ": decoder did not reload near the end of the final part.");
                 using var start = JsonDocument.Parse(wire.StartBodies.Last());
                 Check(start.RootElement.GetProperty("progress_persistence").GetString() == "client",
                     name + ": replacement enabled server-side file progress.");
+            }
+            if (partOffset > 0)
+            {
+                service.SetPaused(false);
+                await Until(() => !run.Mpv.IsPaused && service.Position > partOffset + 17 && service.Position < partOffset + 20,
+                    3, name + ": Play did not resume in the final seconds of the book.");
+                await EndAsync(run);
+                return;
+            }
+            if (rejectSeek)
+            {
+                // Keep the recovered WAV as the input but require a sequential remux replan for the seek.
+                var session = run.Manager.SessionId!;
+                var file = Field(service, "_playbackFileGeneration");
+                Set(service, "_activeTransportPlan", PlaybackTransportPlanner.Plan("remux", run.Manager.StreamUrl));
+                Set(service, "_canSeekAnywhere", false);
+                wire.QueueReplan(session, "unavailable");
+                service.SeekTo(5);
+                await Until(() => wire.ReplanStatuses(session).Contains(503) && !service.IsLoading && Field(service, "_seekRestartCts") == null,
+                    5, name + ": seek was not refused.");
+                Check(Equals(file, Field(service, "_playbackFileGeneration")) && service.Position == duration && service.IsPaused,
+                    name + ": refused seek did not retain the completed input.");
             }
             var beforeClose = wire.BookPositions.Count;
             await EndAsync(run);
@@ -1354,7 +1380,7 @@ internal static class ExpiredSessionResumeNativeFixture
                 AudioTracks = [new() { Language = "eng", Default = true }] }],
         };
 
-        private async Task<Case> BeginAsync(string name, bool hls, bool proxyNode, bool cut, bool preparedRoom = false, int? audiobookDuration = null)
+        private async Task<Case> BeginAsync(string name, bool hls, bool proxyNode, bool cut, bool preparedRoom = false, int? audiobookDuration = null, int partOffset = 0)
         {
             // Installing the manager directly bypasses PlayWithOwnerAsync's renewal after CloseAsync.
             if (Field(service, "_authorityLifetimeCts") is CancellationTokenSource { IsCancellationRequested: true } lifetime)
@@ -1365,7 +1391,9 @@ internal static class ExpiredSessionResumeNativeFixture
             var media = proxyNode ? proxy : origin;
             wire.NextPlan = new(hls ? Hls : Direct, media);
             var manager = new PlaybackManager(provider.GetRequiredService<PlaybackApi>(), provider.GetRequiredService<CatalogApi>(), auth, api);
-            manager.UseWatchDetail(WatchDetail(audiobookDuration));
+            var detail = WatchDetail(audiobookDuration);
+            if (partOffset > 0) detail.Versions.Insert(0, new() { FileId = 41, Duration = partOffset, CodecAudio = "aac" });
+            manager.UseWatchDetail(detail);
             manager.LeavesOnPausedTimeout = !audiobookDuration.HasValue;
             // PlayCoreAsync subscribes the same handlers; this fixture installs the manager directly.
             manager.SessionEnded += (Action<string, PlaybackSessionEndReason>)Delegate.CreateDelegate(typeof(Action<string, PlaybackSessionEndReason>),
@@ -1387,7 +1415,8 @@ internal static class ExpiredSessionResumeNativeFixture
             if (audiobookDuration is int duration)
             {
                 Property(service, "IsAudiobook", true);
-                Set(service, "_audiobookTotalDurationSeconds", (double)duration);
+                Set(service, "_audiobookPartOffsetSeconds", (double)partOffset);
+                Set(service, "_audiobookTotalDurationSeconds", (double)partOffset + duration);
             }
             service.SetState(PlayerState.Expanded);
             object prepared;
@@ -1400,7 +1429,7 @@ internal static class ExpiredSessionResumeNativeFixture
             }
             else
             {
-                var preparing = (Task)Call(service, "PreparePlaybackTransportAsync", session, manager.WatchDetail.Versions[0], manager.StreamUrl!, 0d, CancellationToken.None)!;
+                var preparing = (Task)Call(service, "PreparePlaybackTransportAsync", session, manager.WatchDetail.Versions.Single(v => v.FileId == 42), manager.StreamUrl!, 0d, CancellationToken.None)!;
                 await preparing;
                 prepared = preparing.GetType().GetProperty("Result")!.GetValue(preparing)!;
             }
