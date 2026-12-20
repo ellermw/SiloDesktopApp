@@ -1469,7 +1469,11 @@ internal static partial class PlaybackHudCompletionNativeFixture
                     wire.ReplanRelease.TrySetResult();
                 }
                 else text.Release.TrySetResult();
-                await save.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                try { await save.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (TimeoutException ex)
+                {
+                    throw new TimeoutException($"{scenario}: the deferred subtitle preference was not saved.", ex);
+                }
                 Check(player.GetPropertyDouble("sid") > 0 && Field(service, "_closing") is false,
                     "Off closed the input before the text preference was saved.");
                 if (repeatRefusal)

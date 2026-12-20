@@ -68,9 +68,19 @@ public static class PlaybackTransportPlanner
         // Protocol v3 plans contain an executable stream URL. Legacy HLS
         // responses were descriptors that required a second client-authored
         // /transcode/start recipe; v3 explicitly forbids that route choice.
-        return response.ProtocolVersion >= 3 && plan.IsHls
-            ? plan with { RequiresTranscodeStartPreparation = false }
-            : plan;
+        if (response.ProtocolVersion < 3 || !plan.IsHls) return plan;
+        plan = plan with { RequiresTranscodeStartPreparation = false };
+
+        // Protocol v3 #5776: only a completed copy playlist has *both* source bounds.
+        // Runtime, the current demuxer cache and the end of a growing playlist are not bounds.
+        if (plan.TransportKind == PlaybackTransportKind.RemuxHls &&
+            response.ProtocolPlan is { Delivery: "server_remux_hls", Timeline: { CanSeekAnywhere: false,
+                SeekWindowStartSeconds: double start, SeekWindowEndSeconds: double end } timeline } &&
+            double.IsFinite(start) && double.IsFinite(end) && start >= 0 && end > start &&
+            start == timeline.StreamOriginSeconds && start == timeline.TimelineOffsetSeconds &&
+            start == response.TimelineOffsetSeconds)
+            return plan with { PlannedCopyWindow = (start, end) };
+        return plan;
     }
 
     public static PlaybackTransportPlan Plan(

@@ -16,6 +16,8 @@ public static class MpvInterop
     public const int MPV_FORMAT_FLAG   = 3;
     public const int MPV_FORMAT_INT64  = 4;
     public const int MPV_FORMAT_DOUBLE = 5;
+    public const int MPV_FORMAT_NODE = 6;
+    public const int MPV_FORMAT_NODE_ARRAY = 7;
     public const int MPV_FORMAT_NODE_MAP = 8;
 
     // ── mpv_event_id constants ───────────────────────────────────────────
@@ -156,6 +158,11 @@ public static class MpvInterop
     public static extern int mpv_get_property_double(IntPtr ctx,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
         int format, out double data);
+
+    [DllImport(LibMpv, CallingConvention = CallingConvention.Cdecl, EntryPoint = "mpv_get_property")]
+    internal static extern int mpv_get_property_node(IntPtr ctx,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
+        int format, out MpvNode data);
 
     [DllImport(LibMpv, CallingConvention = CallingConvention.Cdecl)]
     public static extern int mpv_observe_property(IntPtr mpv, ulong reply_userdata,

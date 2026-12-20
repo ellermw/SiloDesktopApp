@@ -21,6 +21,7 @@ public partial class PlaybackManager : IDisposable
     private readonly SemaphoreSlim _progressGuard = new(1, 1);
     private int _immediateProgressPending;
     private readonly SemaphoreSlim _replanGuard = new(1, 1);
+    private volatile PlaybackStartResponse? _uncertainCopySession;
     private int _consecutiveProgressFailures;
     private PlaybackPlanV3? _currentPlanV3;
     private PlaybackClientCapabilitiesV3? _clientCapabilitiesV3;
@@ -93,6 +94,10 @@ public partial class PlaybackManager : IDisposable
             }
         }
     }
+    public bool CanUseCopyTransport(PlaybackStartResponse? loaded) =>
+        loaded != null && ReferenceEquals(loaded, CurrentSession) && !ReferenceEquals(loaded, _uncertainCopySession) &&
+        !CurrentSessionMissing && !CurrentSessionEnded;
+
     public string? StreamUrl { get; private set; }
     public string QualityPreference => _qualityPreferenceV3;
     // Auto names the viewer's mode; every fixed checkmark names delivery.
@@ -968,6 +973,11 @@ public partial class PlaybackManager : IDisposable
         };
 
         ConfigureConnectionReplan(request, inventoryRefresh);
+        // Any replan can swap the server's HLS input before its response arrives.
+        // Under _replanGuard a refusal can undo only this request's invalidation.
+        var invalidateCopy = plan.Delivery == "server_remux_hls" && previousSession != null &&
+            !ReferenceEquals(previousSession, _uncertainCopySession);
+        if (invalidateCopy) _uncertainCopySession = previousSession;
         PlaybackDecisionResponseV3 decision;
         for (var attempt = 1; ; attempt++)
         {
@@ -978,6 +988,13 @@ public partial class PlaybackManager : IDisposable
                 // Retry the exact request, including its replan ID and failed plan.
                 decision = await _playbackApi.ReplanPlaybackV3Async(sessionId, request, ct).ConfigureAwait(false);
                 break;
+            }
+            catch (Exception ex) when (invalidateCopy && attempt == 1 && ex is
+                ApiException { ReplanPreservedTransport: true } or
+                OperationCanceledException { InnerException: ApiException { ReplanPreservedTransport: true } })
+            {
+                _uncertainCopySession = null;
+                throw;
             }
             // A final 410 must not fall through to a fresh start: the session is over.
             catch (Exception ex) when (PlaybackSessionEndRules.Classify(ex) != null)
@@ -1127,8 +1144,17 @@ public partial class PlaybackManager : IDisposable
                 Publish(response, streamUrl);
             }
         }
-        catch
+        catch (Exception ex)
         {
+            // Only an explicit v3 refusal leaves the original plan authoritative. A malformed
+            // response also throws PlaybackPlanTerminalException, but may hide a committed plan.
+            if (replacement == null && ex is PlaybackPlanTerminalException terminal &&
+                decision is { ProtocolVersion: 3, Outcome: "adaptation_unavailable", PlaybackPlan: null, Terminal: not null } &&
+                terminal.Reason is not ("session_expired" or "replacement_required"))
+            {
+                terminal.ReplanPreservedTransport = true;
+                if (invalidateCopy) _uncertainCopySession = null;
+            }
             if (replacementStart != null) await RetireUnadoptedStartAsync(replacementStart).ConfigureAwait(false);
             var signalRecovery = false;
             if (retirementStarted)
