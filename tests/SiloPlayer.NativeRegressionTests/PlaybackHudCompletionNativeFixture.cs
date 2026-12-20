@@ -283,6 +283,37 @@ internal static partial class PlaybackHudCompletionNativeFixture
         Check(service.ContentId=="shuffle-3" && service.ErrorMessage?.Contains("shuffle")==true,"Failed shuffle did not retain current media and feedback.");
         await service.ContinuePlayingNextAsync(); await Loaded("shuffle-4");
         await VerifyRestoredShuffleCountdown(service, wire, window);
+
+        // On Deck can leave a shuffle while its Pick Another request is still on the wire.
+        var retiredSkip = wire.Skip = new PreparationGate();
+        try
+        {
+            Call(window, "OnShowPlayingNextRequested", true);
+            await Until(() => Field(window, "_playingNextTimer") != null, "Shuffle card did not reopen.");
+            Call(window, "PlayingNextPickAnother_Click", window, null!);
+            await retiredSkip.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var deck = new Button { Tag = new PlayingNextOnDeckItem { ContentId = "deck-1" } };
+            Call(window, "PlayingNextOnDeck_Click", deck, null!);
+            await Loaded("deck-1");
+            Hint("deck-2");
+            service.Mpv!.SetProperty("loop-file", "no");
+            service.Mpv.Seek(29.8);
+            await Until(() => service.IsPostRollVideoEnded && Field(window, "_playingNextTimer") != null &&
+                Field(window, "_playingNextFinishedCountdown") is false,
+                "A retired shuffle pick blocked the On Deck episode's autoplay countdown.");
+            Check(!service.IsShufflePlayback && Field(window, "_pendingShufflePick") != null,
+                "The skip did not remain outstanding through the unrelated episode's EOF.");
+            typeof(MainWindow).GetField("_playingNextRemaining", Flags)!.SetValue(window, 1);
+            Call(window, "PlayingNextTimer_Tick", Field(window, "_playingNextTimer"), new object());
+            await Loaded("deck-2");
+        }
+        finally
+        {
+            retiredSkip.Release.TrySetResult();
+            wire.Skip = null;
+        }
+        await Until(() => Field(window, "_pendingShufflePick") == null, "Retired pick did not settle.");
+        await service.StartShuffleAsync(new("library", "7")); await Loaded("shuffle-4");
         wire.HoldAdvance=true; starts=wire.Starts;
         var held=service.ContinuePlayingNextAsync(PlaybackStartTrigger.Automatic);
         await wire.AdvanceEntered.Task.WaitAsync(TimeSpan.FromSeconds(4));
@@ -309,7 +340,7 @@ internal static partial class PlaybackHudCompletionNativeFixture
             wire.FailAdvance = false;
 
             Call(window, "PlayingNextPickAnother_Click", window, null!);
-            await Until(() => service.ShuffleNext?.ContentId == "shuffle-6" && Field(window, "_shufflePickPending") is false,
+            await Until(() => service.ShuffleNext?.ContentId == "shuffle-6" && Field(window, "_pendingShufflePick") == null,
                 "The first pick did not replace the restored shuffle item.");
             wire.Skip = secondSkip;
             Call(window, "PlayingNextPickAnother_Click", window, null!);

@@ -105,7 +105,7 @@ public sealed partial class MainWindow
     // (official silo-server #4502).
     private bool PlayingNextCountdownAllowed => _playingNextAutoPlayLoaded && _playingNextAutoPlay &&
         _playerService.NextUpAllowed && !_playerService.IsStillWatchingGated &&
-        _heldShufflePresentation != _playingNextPresentationGeneration && !_shufflePickPending;
+        _heldShufflePresentation != _playingNextPresentationGeneration && !ShufflePickPending;
 
     private void OnStillWatchingChanged() => DispatcherQueue.TryEnqueue(() =>
     {

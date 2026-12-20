@@ -933,7 +933,7 @@ public sealed partial class MainWindow : Window
             StopPlayingNextCountdown();
             // A gate or duplicate boundary that appeared since the countdown began
             // leaves the card up, waiting for the viewer.
-            if (_shufflePickPending || !_playerService.CanAdvanceAutomatically)
+            if (ShufflePickPending || !_playerService.CanAdvanceAutomatically)
             {
                 _playingNextRemaining = PlayingNextCountdownSeconds;
                 PlayingNextCountdownText.Text = PlayingNextCountdown(_playingNextRemaining);
