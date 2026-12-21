@@ -433,7 +433,7 @@ public sealed partial class HomePage : Page
             var revision = ViewModel.RenderRevision;
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (!IsCurrent() || _isRefreshingLayout) return;
+                if (!IsCurrent() || _isRefreshingLayout || revision != ViewModel.RenderRevision) return;
 
                 var heroSection = ViewModel.FeaturedSections.FirstOrDefault();
                 var itemLimit = heroSection?.ItemLimit ?? 0;

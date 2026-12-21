@@ -122,7 +122,16 @@ internal static class LibraryUnavailableNativeFixture
             try
             {
                 wire.Hidden = true;
+                wire.ListGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                wire.VisibilityStarted = false;
                 routes.Navigate(typeof(LibraryPage), link);
+                try
+                {
+                    await Until(() => wire.VisibilityStarted);
+                    if (((LibraryPage)routes.Content).IsEnabled)
+                        failures.Add("A visibility response enabled the page before the library list was confirmed");
+                }
+                finally { wire.ListGate.TrySetResult(); }
                 await Until(Unavailable);
                 wire.Hidden = false;
                 catalog.InvalidateLibraryCache();
@@ -421,7 +430,11 @@ internal static class LibraryUnavailableNativeFixture
                         if (seeded != true) failures.Add($"{reason} did not initially build the retained band");
                         await Until(DeepBandReady);
                     }
-                    finally { host.LayoutUpdated -= FirstLayout; }
+                    finally
+                    {
+                        host.LayoutUpdated -= FirstLayout;
+                        Program.Log($"OBSERVATION {reason}: offset {panel.VerticalOffset:F0}/{panel.ScrollableHeight:F0}, visible {panel.Visibility}, first band ready {seeded}, cards {BuiltCount()}, top {Built(0)}, end {Built(1199)}");
+                    }
                 }
                 await CheckDeepRebuild("Deep resize", () => routes.Width = 1012);
                 routes.Navigate(typeof(Page));
@@ -444,12 +457,16 @@ internal static class LibraryUnavailableNativeFixture
                     var focused = CardButton(from, child);
                     await Until(() => focused.IsLoaded);
                     if (!focused.Focus(FocusState.Keyboard)) throw new InvalidOperationException("Could not focus a collection button");
-                    await Task.Yield(); // Let the focus bring-into-view request run before scrolling away.
+                    // Focus can schedule bring-into-view at layout, after a dispatcher yield.
+                    // Finish that layout before simulating a wheel scroll away from focus.
+                    panel.UpdateLayout();
+                    await Task.Delay(100);
                     panel.ChangeView(null, offset, null, true);
-                    await Until(() => Math.Abs(panel.VerticalOffset - offset) < 1 && Built(destination));
+                    try { await Until(() => Math.Abs(panel.VerticalOffset - offset) < 1 && Built(destination)); }
+                    finally { Program.Log($"OBSERVATION {direction}: offset {panel.VerticalOffset:F0}/{offset:F0}, destination built {Built(destination)}"); }
                     var neighbor = direction == FocusNavigationDirection.Previous ? from - 1 : from + 1;
                     if (!Built(neighbor) || !ReferenceEquals(FocusManager.GetFocusedElement(panel.XamlRoot), focused) ||
-                        !ReferenceEquals(FocusManager.FindNextElement(direction, new FindNextElementOptions { SearchRoot = panel }), CardButton(neighbor, 1 - child)))
+                        !ReferenceEquals(FocusManager.FindNextElement(direction, new FindNextElementOptions { SearchRoot = panel.XamlRoot.Content }), CardButton(neighbor, 1 - child)))
                         failures.Add($"{direction} skipped the adjacent collection after scrolling away");
                 }
                 await CheckTraversal(1195, 0, 0, 0, FocusNavigationDirection.Previous);
@@ -491,6 +508,8 @@ internal static class LibraryUnavailableNativeFixture
     {
         internal bool Hidden, Removed, IncludedHidden, FailPreferences, FailList, StateHeld;
         internal TaskCompletionSource? StateGate, CollectionsGate;
+        internal TaskCompletionSource? ListGate;
+        internal volatile bool VisibilityStarted;
         internal volatile bool CollectionsHeld, CollectionsReturned, CollectionsCanceled;
         internal int CollectionReads;
         internal string? CollectionTitle;
@@ -515,6 +534,7 @@ internal static class LibraryUnavailableNativeFixture
             var json = "{\"items\":[]}";
             if (uri.AbsolutePath == "/api/v2/user/libraries")
             {
+                if (ListGate is { } list) await list.Task.WaitAsync(cancellationToken);
                 IncludedHidden |= uri.Query.Contains("include_hidden");
                 if (FailList) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
                 // An unrestricted profile still gets its hidden libraries, without an enabled field.
@@ -554,6 +574,7 @@ internal static class LibraryUnavailableNativeFixture
             }
             else if (uri.AbsolutePath == "/api/v2/settings/values/effective" && uri.Query.Contains("ui.disabled_library_ids"))
             {
+                VisibilityStarted = true;
                 if (FailPreferences) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
                 json = Hidden ? """{"items":[{"key":"ui.disabled_library_ids","value":[7]}]}"""
                     : """{"items":[{"key":"ui.disabled_library_ids","value":[]}]}""";

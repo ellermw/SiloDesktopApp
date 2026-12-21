@@ -91,13 +91,34 @@ public sealed partial class LibraryPage
     private async Task<Library?> ReadVisibleLibraryAsync(CatalogApi catalog, ApiRequestContext context, int libraryId)
     {
         var ct = _stateRestoreCancellation?.Token ?? default;
-        var libraries = await catalog.GetLibrariesAsync(ct, forceRefresh: true);
-        var library = libraries.FirstOrDefault(x => x.Id == libraryId && x.Enabled);
-        if (library == null || string.IsNullOrEmpty(context.ProfileId)) return library;
+        using var timing = LibraryPerformanceTrace.Measure("library-visibility");
+        var listing = catalog.GetLibrariesAsync(ct, forceRefresh: true);
+        if (string.IsNullOrEmpty(context.ProfileId))
+            return (await listing).FirstOrDefault(x => x.Id == libraryId && x.Enabled);
 
-        // Without library limits even the ordinary list includes profile-hidden IDs.
+        // Both checks are profile-wide and independent. Even on Back, wait for
+        // both before revealing any retained cards or accepting input.
         const string key = "ui.disabled_library_ids";
-        var preferences = await _stateSettings.GetEffectiveSettingsAsync(context, [key], ct);
+        using var pending = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var visibility = _stateSettings.GetEffectiveSettingsAsync(context, [key], pending.Token);
+        Library? library = null;
+        try
+        {
+            library = (await listing).FirstOrDefault(x => x.Id == libraryId && x.Enabled);
+            if (library == null) return null;
+        }
+        finally
+        {
+            // A missing or failed list is conclusive. Don't make it wait for
+            // preferences, and observe any fault from that abandoned read.
+            if (library == null)
+            {
+                pending.Cancel();
+                _ = visibility.ContinueWith(t => { _ = t.Exception; },
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            }
+        }
+        var preferences = await visibility;
         var value = preferences.Settings.Single(entry => entry.Key == key).EffectiveValue;
         return !string.IsNullOrWhiteSpace(value) && JsonSerializer.Deserialize<int[]>(value)?.Contains(libraryId) == true
             ? null : library;

@@ -1875,9 +1875,13 @@ public sealed partial class MainWindow : Window
             _catalogApi.InvalidateLibraryCache();
         }
 
+        var profileChanged = settings.LastProfileId != selectedProfile.Id;
         settings.LastProfileId = selectedProfile.Id;
         server.LastUsed = DateTime.UtcNow;
-        SaveRestoreSettings(settings, "profile_restored");
+        // Persist a new choice before leaving restore. On a routine launch only
+        // the last-used timestamp changed. Its flush can overlap Home loading.
+        if (profileChanged) SaveRestoreSettings(settings, "profile_restored");
+        else _ = SaveRestoredProfileAsync(settings);
         if (!TryEnterAuthenticatedPage(typeof(HomePage), null, out var navigationFailure))
         {
             // Authentication and profile restoration already succeeded. A XAML
@@ -1890,6 +1894,15 @@ public sealed partial class MainWindow : Window
             _navigationService.Navigate<ProfileSelectPage>();
         }
         return true;
+    }
+
+    private async Task SaveRestoredProfileAsync(AppSettings settings)
+    {
+        try { await _settingsService.SaveInBackground(settings); }
+        catch (Exception ex)
+        {
+            LocalLog.AppendLine("auth_startup.txt", $"settings_save_failed | step=profile_restored | type={ex.GetType().Name}");
+        }
     }
 
     private bool _navInitialized;
@@ -2179,13 +2192,17 @@ public sealed partial class MainWindow : Window
                 () => cardOverlayService.EnsureLoadedAsync(shellToken));
             _ = RunShellWorkAsync("ui_customization", () => LoadSidebarCustomizationAsync(shellKey, shellToken));
             _ = RunShellWorkAsync("profile_display", () => UpdateProfileDisplayAsync(shellKey, shellToken));
-            _ = RunShellWorkAsync("server_branding", () => LoadShellBrandingAsync(shellKey, shellToken));
             _ = RunShellWorkAsync(
                 "user_navigation_capabilities",
                 () => RefreshUserNavigationCapabilitiesAsync(shellKey, shellToken));
             _ = RunShellWorkAsync("theme_sync", () => SyncThemeAfterNavigationAsync(shellKey, shellToken));
             TryShellAction("theme_switcher", BuildThemeDots);
-            _ = RunShellWorkAsync("plugin_navigation", () => RefreshPluginAppsAsync(shellKey, shellToken));
+            // Let the first page and library navigation issue their reads before optional plugins.
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (IsCurrentShellHydration(shellKey, shellToken))
+                    _ = RunShellWorkAsync("plugin_navigation", () => RefreshPluginAppsAsync(shellKey, shellToken));
+            });
             EnsureNotificationSubscription(shellKey);
 
             // Build the hidden native video host only after authentication and
@@ -3652,11 +3669,16 @@ public sealed partial class MainWindow : Window
         string shellKey,
         CancellationToken cancellationToken)
     {
-        await _themeService.SyncFromServerAsync(cancellationToken);
+        var brandingLoadVersion = _brandingLoadGate.BeginNextLoad();
+        var branding = await _themeService.SyncFromServerAsync(cancellationToken);
         if (!IsCurrentShellHydration(shellKey, cancellationToken))
             return;
         TryShellAction("theme_switcher_refresh", BuildThemeDots);
-        await LoadShellBrandingAsync(shellKey, cancellationToken);
+        // The theme and both sidebar images come from the same document. Keep
+        // the independent retry if the appearance read failed.
+        if (!_brandingLoadGate.IsCurrent(brandingLoadVersion)) return;
+        branding ??= await _settingsApi.GetServerBrandingAsync(cancellationToken);
+        await LoadShellBrandingAsync(shellKey, cancellationToken, branding, brandingLoadVersion);
     }
 
     private void ResetShellBranding()
@@ -3677,10 +3699,10 @@ public sealed partial class MainWindow : Window
 
     private async Task LoadShellBrandingAsync(
         string shellKey,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ServerBrandingResponse branding,
+        int brandingLoadVersion)
     {
-        var brandingLoadVersion = _brandingLoadGate.BeginNextLoad();
-        var branding = await _settingsApi.GetServerBrandingAsync(cancellationToken);
         if (!IsCurrentShellHydration(shellKey, cancellationToken)
             || !_brandingLoadGate.IsCurrent(brandingLoadVersion)) return;
 

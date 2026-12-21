@@ -12,40 +12,54 @@ public static class HomeSectionDedupe
         var result = new Dictionary<string, HomeSectionWithItems>(raw);
         if (avoidTypes.Count == 0) return result;
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var keptById = new Dictionary<string, List<MediaItem>>(StringComparer.Ordinal);
-        var firstCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-        List<MediaItem> Keep(HomeSectionWithItems section, IEnumerable<MediaItem> items)
+        // Most rows lose nothing. Track only the positions that must be
+        // removed, then copy those rows once. A segment competes with earlier
+        // segments, never with another card in that same segment.
+        var dropped = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        void Visit(string rowId, HomeSectionWithItems section, int start, int end)
         {
-            var kept = items.Where(item => !avoidTypes.Contains(section.SectionType)
-                || string.IsNullOrEmpty(item.ContentId) || !seen.Contains(item.ContentId)).ToList();
-            foreach (var item in kept)
-                if (!string.IsNullOrEmpty(item.ContentId)) seen.Add(item.ContentId);
-            return kept;
+            if (avoidTypes.Contains(section.SectionType) && seen.Count != 0)
+            {
+                for (var i = start; i < end; i++)
+                {
+                    if (!seen.Contains(section.Items[i].ContentId)) continue;
+                    if (!dropped.TryGetValue(rowId, out var indices))
+                        dropped[rowId] = indices = [];
+                    indices.Add(i);
+                }
+            }
+            for (var i = start; i < end; i++)
+                if (section.Items[i].ContentId is { Length: > 0 } id) seen.Add(id);
         }
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        List<(string Id, HomeSectionWithItems Row, int Prefix)>? tails = null;
         foreach (var entry in layout)
         {
-            if (!raw.TryGetValue(entry.Id, out var section)) continue;
-            keptById[entry.Id] = Keep(section, section.Items.Take(section.ShownCount ?? section.Items.Count));
-            firstCounts[entry.Id] = keptById[entry.Id].Count;
+            if (!raw.TryGetValue(entry.Id, out var section) || !visited.Add(entry.Id)) continue;
+            var prefix = Math.Clamp(section.ShownCount ?? section.Items.Count, 0, section.Items.Count);
+            Visit(entry.Id, section, 0, prefix);
+            if (prefix < section.Items.Count) (tails ??= []).Add((entry.Id, section, prefix));
         }
         // Every initial prefix has priority over later cards. Completed rows
         // then contribute their tails in completion order, including on refresh.
-        foreach (var section in layout.Where(entry => raw.ContainsKey(entry.Id)).Select(entry => raw[entry.Id])
-            .Where(section => section.ShownCount.HasValue).OrderBy(section => section.CompletedOrder))
-            keptById[section.Id].AddRange(Keep(section, section.Items.Skip(section.ShownCount!.Value)));
-        foreach (var entry in layout)
+        if (tails != null)
+            foreach (var tail in tails.OrderBy(t => t.Row.CompletedOrder))
+                Visit(tail.Id, tail.Row, tail.Prefix, tail.Row.Items.Count);
+        foreach (var (id, indices) in dropped)
         {
-            if (!raw.TryGetValue(entry.Id, out var section)) continue;
-            var kept = keptById[entry.Id];
-            var dropped = section.Items.Count - kept.Count;
-            if (dropped > 0)
+            var section = raw[id];
+            var kept = new List<MediaItem>(section.Items.Count - indices.Count);
+            var next = 0;
+            for (var i = 0; i < section.Items.Count; i++)
             {
-                var visible = Snapshot(section);
-                visible.Items = new(kept);
-                if (visible.ShownCount.HasValue) visible.ShownCount = firstCounts[entry.Id];
-                visible.TotalCount = Math.Max(kept.Count, section.TotalCount - dropped);
-                result[entry.Id] = visible;
+                if (next < indices.Count && indices[next] == i) next++;
+                else kept.Add(section.Items[i]);
             }
+            var visible = Snapshot(section, kept);
+            if (section.ShownCount is int prefix)
+                visible.ShownCount = Math.Clamp(prefix, 0, section.Items.Count) - indices.Count(index => index < prefix);
+            visible.TotalCount = Math.Max(kept.Count, section.TotalCount - indices.Count);
+            result[id] = visible;
         }
         return result;
     }
@@ -56,7 +70,9 @@ public static class HomeSectionDedupe
 
     // Mounted rows own their collections. Reconciliation must never mutate the
     // retained raw response, including when it initially had nothing to drop.
-    public static HomeSectionWithItems Snapshot(HomeSectionWithItems source) => new()
+    public static HomeSectionWithItems Snapshot(HomeSectionWithItems source) => Snapshot(source, source.Items);
+
+    private static HomeSectionWithItems Snapshot(HomeSectionWithItems source, IEnumerable<MediaItem> items) => new()
     {
         Id = source.Id, SectionType = source.SectionType, Title = source.Title,
         LibraryId = source.LibraryId,
@@ -67,7 +83,7 @@ public static class HomeSectionDedupe
         HasMore = source.HasMore, ShownCount = source.ShownCount, CompletedOrder = source.CompletedOrder,
         HasReadWhole = source.HasReadWhole,
         ReadLanguageGeneration = source.ReadLanguageGeneration,
-        Items = new(source.Items),
+        Items = new(items),
         Collections = [.. source.Collections],
     };
 }

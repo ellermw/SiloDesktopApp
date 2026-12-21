@@ -261,7 +261,6 @@ public sealed partial class LibraryPage
         _catalogCardsAwaitingConfirmation = true;
         _cardBindTimer?.Stop();
         _pendingCardBinds.Clear();
-        _pendingCardBindSet.Clear();
         _lastRenderedStartIndex = _lastRenderedEndIndex = -1;
         foreach (var card in _libraryCardSlots)
             card.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;

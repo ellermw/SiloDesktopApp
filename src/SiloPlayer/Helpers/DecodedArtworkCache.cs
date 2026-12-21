@@ -14,7 +14,7 @@ internal static class DecodedArtworkCache
     [ThreadStatic] private static long _bytes;
 
     internal sealed record Key(ImageService Images, SiloApiClient Client, ApiIdentityContext Owner,
-        string Url, int DecodeWidth, bool Hidden, long? AdminEpoch);
+        string Url, int DecodeWidth, bool Hidden, long? AdminEpoch, int DecodeHeight = 0, string? Surface = null);
     private sealed record Entry(Key Key, BitmapImage Bitmap, long Bytes);
 
     internal static Key? Capture(ImageService images, SiloApiClient? client, string url, int width, bool hidden, long? adminEpoch = null)

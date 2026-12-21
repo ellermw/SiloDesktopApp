@@ -24,9 +24,9 @@ internal static partial class ArtworkMotionNativeFixture
             await Until(() => card.IsLoaded);
             var image = CardImage(card);
             var fallback = (DefaultArtwork)typeof(LibraryGridCard).GetField("_artworkFallback", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(card)!;
-            var blur = (Image)typeof(DefaultArtwork).GetField("_thumbhash", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(fallback)!;
+            Image? Blur() => (Image?)typeof(DefaultArtwork).GetField("_thumbhash", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(fallback)!;
             var reveal = (Grid)typeof(LibraryGridCard).GetField("_posterReveal", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(card)!;
-            var glow = (Grid)typeof(DefaultArtwork).GetField("_glow", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(fallback)!;
+            Grid? Glow() => (Grid?)typeof(DefaultArtwork).GetField("_glow", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(fallback)!;
             void BindHashed(string id) => card.Bind(new MediaItem
             {
                 ContentId = id, Title = id, Type = "movie", PosterThumbhash = SampleThumbhash,
@@ -47,7 +47,7 @@ internal static partial class ArtworkMotionNativeFixture
                     ContentId = "placeholder-reload", Title = "placeholder-reload", Type = "movie", PosterThumbhash = reloadHash,
                     PosterUrl = "https://artwork-motion.invalid/art/placeholder-reload",
                 }, "title");
-                Check(blur.Source == null && glow.Visibility == Visibility.Collapsed,
+                Check(Blur()?.Source == null && Glow() is null or { Visibility: Visibility.Collapsed },
                     "library blur is still pending before unloading");
                 var generation = typeof(DefaultArtwork).GetField("_generation", BindingFlags.NonPublic | BindingFlags.Instance)!;
                 var beforeUnload = (int)generation.GetValue(fallback)!;
@@ -57,8 +57,8 @@ internal static partial class ArtworkMotionNativeFixture
                 await Until(() => card.IsLoaded);
                 var picture = new WriteableBitmap(1, 1);
                 blurReady.TrySetResult(picture);
-                await Until(() => ReferenceEquals(blur.Source, picture));
-                Check(fallback.Visibility == Visibility.Visible && blur.Visibility == Visibility.Visible && image.Source == null,
+                await Until(() => ReferenceEquals(Blur()?.Source, picture));
+                Check(fallback.Visibility == Visibility.Visible && Blur()?.Visibility == Visibility.Visible && image.Source == null,
                     "reloaded library card restores a pending blur without waiting for its poster");
             }
             finally
@@ -69,9 +69,9 @@ internal static partial class ArtworkMotionNativeFixture
 
             wire.Gates["/art/placeholder-held"] = heldGate;
             BindHashed("placeholder-held");
-            Check(glow.Visibility == Visibility.Collapsed, "library loading card hides the type mark behind its blur");
-            await Until(() => blur.Source != null);
-            Check(fallback.Visibility == Visibility.Visible && blur.Visibility == Visibility.Visible && image.Opacity == 0,
+            Check(Glow() is null or { Visibility: Visibility.Collapsed }, "library loading card hides the type mark behind its blur");
+            await Until(() => Blur()?.Source != null);
+            Check(fallback.Visibility == Visibility.Visible && Blur()?.Visibility == Visibility.Visible && image.Opacity == 0,
                 "library loading card shows its thumbhash blur instead of an empty box");
 
             await Task.Delay(150); heldGate.TrySetResult();
@@ -85,7 +85,7 @@ internal static partial class ArtworkMotionNativeFixture
             BindHashed("placeholder-recycled");
             Check(image.Source == null && image.Opacity == 0 && reveal.Opacity == 0 && reveal.OpacityTransition is null,
                 "a recycled card clears the previous poster at once, without fading it out");
-            Check(blur.Source != null && fallback.Visibility == Visibility.Visible,
+            Check(Blur()?.Source != null && fallback.Visibility == Visibility.Visible,
                 "a recycled card shows a cached blur in the same frame as the bind");
             var cached = (int)cache.GetProperty("Count", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
             var capacity = (int)cache.GetField("Capacity", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
@@ -100,8 +100,8 @@ internal static partial class ArtworkMotionNativeFixture
                 ContentId = "placeholder-invalid", Title = "placeholder-invalid", Type = "movie", PosterThumbhash = "not base64",
                 PosterUrl = "https://artwork-motion.invalid/art/placeholder-invalid",
             }, "title");
-            await Until(() => glow.Visibility == Visibility.Visible);
-            Check(blur.Source == null && fallback.Visibility == Visibility.Visible, "an invalid loading thumbhash falls back to the type mark");
+            await Until(() => Glow()?.Visibility == Visibility.Visible);
+            Check(Blur()?.Source == null && fallback.Visibility == Visibility.Visible, "an invalid loading thumbhash falls back to the type mark");
             invalidGate.TrySetResult();
             await Until(() => image.Source is BitmapImage { PixelWidth: > 0 } && image.Opacity >= 1);
             Program.Log("PASS library poster placeholder: blur while loading, fade when late, instant clear on recycle, type mark for an invalid hash.");
@@ -138,7 +138,7 @@ internal static partial class ArtworkMotionNativeFixture
             var image = CardImage(card);
             var fallback = (DefaultArtwork)card.FindName("ArtworkFallback");
             var reveal = (Grid)card.FindName(kind == "poster" ? "PosterReveal" : "BackdropReveal");
-            var blur = (Image)typeof(DefaultArtwork).GetField("_thumbhash", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(fallback)!;
+            Image? Blur() => (Image?)typeof(DefaultArtwork).GetField("_thumbhash", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(fallback)!;
             void BindHashed(string id, string hash = SampleThumbhash)
             {
                 var item = new MediaItem
@@ -161,7 +161,7 @@ internal static partial class ArtworkMotionNativeFixture
                 var reload = kind + "-placeholder-reload-" + Guid.NewGuid().ToString("N");
                 wire.Gates["/art/" + reload] = gate;
                 BindHashed(reload, reloadHash);
-                Check(blur.Source == null && fallback.Visibility == Visibility.Visible,
+                Check(Blur()?.Source == null && fallback.Visibility == Visibility.Visible,
                     kind + " blur is still pending before unloading");
                 var generation = typeof(DefaultArtwork).GetField("_generation", BindingFlags.NonPublic | BindingFlags.Instance)!;
                 var beforeUnload = (int)generation.GetValue(fallback)!;
@@ -171,8 +171,8 @@ internal static partial class ArtworkMotionNativeFixture
                 await Until(() => card.IsLoaded);
                 var picture = new WriteableBitmap(1, 1);
                 blurReady.TrySetResult(picture);
-                await Until(() => ReferenceEquals(blur.Source, picture));
-                Check(fallback.Visibility == Visibility.Visible && blur.Visibility == Visibility.Visible && image.Source == null,
+                await Until(() => ReferenceEquals(Blur()?.Source, picture));
+                Check(fallback.Visibility == Visibility.Visible && Blur()?.Visibility == Visibility.Visible && image.Source == null,
                     kind + " reloaded card restores a pending blur without waiting for its artwork");
             }
             finally
@@ -184,7 +184,7 @@ internal static partial class ArtworkMotionNativeFixture
             var held = kind + "-placeholder-held-" + Guid.NewGuid().ToString("N");
             wire.Gates["/art/" + held] = gate;
             BindHashed(held);
-            await Until(() => blur.Source != null);
+            await Until(() => Blur()?.Source != null);
             Check(fallback.Visibility == Visibility.Visible && image.Opacity == 0 && reveal.Opacity == 0,
                 kind + " loading card shows its thumbhash blur instead of an empty frame");
             await Until(() => wire.Requests.ContainsKey("/art/" + held));

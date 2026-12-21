@@ -174,7 +174,10 @@ internal static partial class ArtworkMotionNativeFixture
             var groups = (Panel)page.FindName("AudiobookGroupsHost");
             await Until(() => groups.Children.OfType<Button>().Any());
             ((IInvokeProvider)new ButtonAutomationPeer(groups.Children.OfType<Button>().Single()).GetPattern(PatternInterface.Invoke)).Invoke();
-            await Until(() => page.ViewModel.SelectedAuthor == "Synthetic Writer" && ((Grid)page.FindName("LibraryContentArea")).Visibility == Visibility.Visible);
+            // Group links now use the advanced query editor, including for a single author.
+            await Until(() => page.ViewModel.UseAdvancedRules && page.ViewModel.AdvancedGroups.Count == 1 &&
+                page.ViewModel.AdvancedGroups[0].Rules is [{ Field: "author", Op: "is", Value: "Synthetic Writer" }] &&
+                ((Grid)page.FindName("LibraryContentArea")).Visibility == Visibility.Visible);
             await Task.Delay(1000);
             var boundBooks = slots.Where(card => card.Visibility == Visibility.Visible && card.MediaItem != null).ToArray();
             Check(boundBooks.Length > 0 && boundBooks.All(card => CardImage(card).Source is BitmapImage { PixelWidth: > 0 }), "Selecting an audiobook group resumes artwork on every retained books-grid slot");
@@ -254,13 +257,18 @@ internal static partial class ArtworkMotionNativeFixture
             await Until(() => image.Source is BitmapImage { PixelWidth: > 0 });
             Check(sources == 1 && openedEvents == 1, kind + " settles into exactly one decoded presentation");
 
-            // Cheap decoded hits remain immediate even while new work is paused.
+            // The library defers all source changes during motion. Other rails
+            // can reuse decoded artwork immediately.
             await Move();
-            if (kind != "library")
             {
                 var cached = otherImage.Source;
                 Bind(card, kind + "-independent");
-                Check(ReferenceEquals(image.Source, cached) && wire.Requests.GetValueOrDefault("/art/" + kind + "-independent") == 1, kind + " decoded cache hit bypasses motion wait");
+                if (kind == "library")
+                {
+                    Check(image.Source == null, "library cached hit waits for motion to settle");
+                    await Until(() => image.Source != null);
+                }
+                Check(ReferenceEquals(image.Source, cached) && wire.Requests.GetValueOrDefault("/art/" + kind + "-independent") == 1, kind + " reuses the decoded bitmap without downloading again");
             }
             await Task.Delay(180);
 

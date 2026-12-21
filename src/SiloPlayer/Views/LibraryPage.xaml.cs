@@ -158,7 +158,6 @@ public sealed partial class LibraryPage : Page,
     private readonly Dictionary<int, LibraryGridCard> _visibleLibraryCards = [];
     private readonly List<LibraryGridCard> _libraryCardSlots = [];
     private readonly Queue<int> _pendingCardBinds = [];
-    private readonly HashSet<int> _pendingCardBindSet = [];
     private int _lastRenderedStartIndex = -1;
     private int _lastRenderedEndIndex = -1;
     private bool _renderQueued;
@@ -418,6 +417,15 @@ public sealed partial class LibraryPage : Page,
         if (_isNavigated)
         {
             var sameLibrary = _activeLibraryId == library.Id && _libraryStateApplied && !LibraryScopeChanged(ViewModel.Library, library) && _stateIdentity == identity && _stateLanguage == language;
+            // Reattaching a retained scroll viewer can reset its offset. Restore
+            // it before enabling input so a scroll during the refresh wins.
+            if (sameLibrary && historyReturn && !differentExplicitEntry &&
+                _departedCollectionOffset is { } offset && HasCollectionCards)
+            {
+                CollectionsPanel.UpdateLayout();
+                CollectionsPanel.ChangeView(null, offset, null, true);
+            }
+            _departedCollectionOffset = null;
             // Controls still contain the previous library until its successor is applied.
             // Do not accept input or persist that provisional view during restoration.
             _libraryStateApplied = sameLibrary;
@@ -729,6 +737,8 @@ public sealed partial class LibraryPage : Page,
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        _departedCollectionOffset = _currentTab == "Collections" && HasCollectionCards
+            ? CollectionsPanel.VerticalOffset : null;
         ++_stateVisit;
         DetachLibraryFlagsEvents();
         DetachLibraryStateEvents();
@@ -782,7 +792,6 @@ public sealed partial class LibraryPage : Page,
         _audiobookGroupLoadCts?.Dispose();
         _audiobookGroupLoadCts = null;
         _pendingCardBinds.Clear();
-        _pendingCardBindSet.Clear();
         ViewModel.SuspendCatalogLoads();
         DetachViewModelEvents();
     }
@@ -2177,6 +2186,7 @@ public sealed partial class LibraryPage : Page,
         using var timing = LibraryPerformanceTrace.Measure("library-grid-render", 16);
         using var stall = UiStallLog.Shared.Measure("library-grid-render", new(nameof(LibraryPage)));
         App.SetPerfBreadcrumb($"Library render start force={force} cards={_visibleLibraryCards.Count} total={ViewModel.TotalCount}");
+        var renderStart = Stopwatch.GetTimestamp();
         var total = ViewModel.TotalCount;
         LibraryEmptyText.Visibility = total <= 0 && !ViewModel.IsLoading && _libraryCatalogLoaded && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage)
             ? Visibility.Visible
@@ -2218,9 +2228,7 @@ public sealed partial class LibraryPage : Page,
         _lastRenderedStartIndex = range.StartIndex;
         _lastRenderedEndIndex = range.EndIndex;
 
-        _cardBindTimer?.Stop();
         _pendingCardBinds.Clear();
-        _pendingCardBindSet.Clear();
         // Visible rows first: a growing pool skips the rows above, and binds run
         // visible, then below, then above (nearest first).
         var visibleStartIndex = Math.Clamp(_currentFirstRow * layout.Columns, range.StartIndex, Math.Max(range.StartIndex, range.EndIndex));
@@ -2237,9 +2245,7 @@ public sealed partial class LibraryPage : Page,
         {
             _visibleLibraryCards[index] = card;
             var sameIndex = card.Tag is int previousIndex && previousIndex == index;
-            if (!sameIndex)
-                card.BindPlaceholder();
-            card.Tag = index;
+            if (!sameIndex) card.Tag = index;
             PositionVirtualCardSlot(card, index, layout);
             var item = ViewModel.GetRenderableWindowItem(index);
             if (item == null)
@@ -2248,7 +2254,11 @@ public sealed partial class LibraryPage : Page,
                 // Never expose an old binding while the normal bind queue catches up.
                 card.Bind(item, ViewModel.SelectedSort);
             else
-                QueueCardBind(index);
+            {
+                if (!sameIndex) card.BindPlaceholder();
+                if (!ReferenceEquals(card.MediaItem, item) || card.SortKey != ViewModel.SelectedSort)
+                    _pendingCardBinds.Enqueue(index);
+            }
 
             if (card.Visibility != Visibility.Visible)
                 card.Visibility = Visibility.Visible;
@@ -2259,6 +2269,12 @@ public sealed partial class LibraryPage : Page,
         foreach (var card in _libraryCardSlots)
             if (!assignedCards.Contains(card)) HideVirtualCardSlot(card);
 
+        // Assignments have unique indices. Schedule once per batch and keep
+        // the next tick due even when the pool grows on successive frames.
+        if (_pendingCardBinds.Count > 0 && Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds < CardBindBudgetMs)
+            DrainCardBinds(renderStart);
+        if (_pendingCardBinds.Count > 0 && _cardBindTimer is { IsEnabled: false })
+            _cardBindTimer.Start();
         App.SetPerfBreadcrumb($"Library render end cards={_visibleLibraryCards.Count} pending={_pendingCardBinds.Count} row={windowStartRow} total={ViewModel.TotalCount}");
     }
 
@@ -3038,23 +3054,13 @@ public sealed partial class LibraryPage : Page,
         card.Visibility = Visibility.Collapsed;
     }
 
-    private void QueueCardBind(int index)
-    {
-        if (!_visibleLibraryCards.ContainsKey(index))
-            return;
-
-        if (_pendingCardBindSet.Add(index))
-        {
-            _pendingCardBinds.Enqueue(index);
-            _cardBindTimer?.Start();
-        }
-    }
-
     private void CardBindTimer_Tick(object? sender, object e)
+        => DrainCardBinds(Stopwatch.GetTimestamp());
+
+    private void DrainCardBinds(long started)
     {
         using var timing = LibraryPerformanceTrace.Measure("library-card-bind-batch", 16);
         using var stall = UiStallLog.Shared.Measure("library-card-bind", new(nameof(LibraryPage)));
-        var started = System.Diagnostics.Stopwatch.StartNew();
         App.SetPerfBreadcrumb($"Library bind tick pending={_pendingCardBinds.Count} cards={_visibleLibraryCards.Count}");
         int attempts = 0;
         int processed = 0;
@@ -3063,7 +3069,6 @@ public sealed partial class LibraryPage : Page,
         {
             attempts++;
             var index = _pendingCardBinds.Dequeue();
-            _pendingCardBindSet.Remove(index);
 
             if (!_visibleLibraryCards.TryGetValue(index, out var card))
                 continue;
@@ -3077,7 +3082,7 @@ public sealed partial class LibraryPage : Page,
                 card.Bind(item, ViewModel.SelectedSort);
 
             processed++;
-            if (started.Elapsed.TotalMilliseconds >= CardBindBudgetMs) break;
+            if (Stopwatch.GetElapsedTime(started).TotalMilliseconds >= CardBindBudgetMs) break;
         }
 
         if (_pendingCardBinds.Count == 0)
@@ -3112,7 +3117,6 @@ public sealed partial class LibraryPage : Page,
     {
         _cardBindTimer?.Stop();
         _pendingCardBinds.Clear();
-        _pendingCardBindSet.Clear();
         _visibleLibraryCards.Clear();
         _lastRenderedStartIndex = -1;
         _lastRenderedEndIndex = -1;
@@ -3171,8 +3175,9 @@ public sealed partial class LibraryPage : Page,
             return;
         }
 
-        var range = GetVisibleItemRange(GetGridLayout());
-        range = ClampRealizedRange(range, GetGridLayout());
+        var layout = GetGridLayout();
+        var range = GetVisibleItemRange(layout);
+        range = ClampRealizedRange(range, layout);
         if (range.EndIndex < range.StartIndex)
             return;
 
@@ -3741,10 +3746,21 @@ public sealed partial class LibraryPage : Page,
             }
 
             _ = LoadRecommendedRecipeTypesAsync(version, libraryId, cancellationToken);
+            // Multiple rows can arrive in the same dispatcher turn. Publish them
+            // together without holding a request slot or waiting for slow rows.
+            Task? projection = null;
+            async Task PublishRowsAsync()
+            {
+                await Task.Yield();
+                projection = null;
+                if (version == _recommendationsVersion && _currentTab == "Recommended" && !cancellationToken.IsCancellationRequested)
+                    ApplyRecommendedProjection(libraryId);
+            }
             using var gate = new SemaphoreSlim(4, 4);
             var tasks = layoutResponse.Sections.Select(async layout =>
             {
                 await gate.WaitAsync(cancellationToken);
+                Task? publish = null;
                 try
                 {
                     var response = await catalogApi.GetLibrarySectionItemsAsync(libraryId, layout.Id, cancellationToken);
@@ -3753,7 +3769,7 @@ public sealed partial class LibraryPage : Page,
                     section.LoadCompleted = true;
                     section.LoadFailed = false;
                     _rawRecommendedSections[layout.Id] = HomeSectionDedupe.Snapshot(section);
-                    ApplyRecommendedProjection(libraryId);
+                    publish = projection ??= PublishRowsAsync();
                 }
                 catch
                 {
@@ -3772,13 +3788,14 @@ public sealed partial class LibraryPage : Page,
                         failed.LoadFailed = true;
                         failed.LoadCompleted = true;
                         _rawRecommendedSections[layout.Id] = failed;
-                        ApplyRecommendedProjection(libraryId);
+                        publish = projection ??= PublishRowsAsync();
                     }
                 }
                 finally
                 {
                     gate.Release();
                 }
+                if (publish != null) await publish;
             });
 
             await Task.WhenAll(tasks);
@@ -4302,6 +4319,7 @@ public sealed partial class LibraryPage : Page,
     // ===== Collections Tab =====
 
     private bool HasCollectionCards => CollectionSectionsHost.Children.Count > 0;
+    private double? _departedCollectionOffset;
     private CollectionAllowance? _collectionAllowance;
     /// <summary>Official #5951: what this load of the Collections tab may offer the acting profile to allow for limited profiles.</summary>
     private CollectionAllowance CollectionAllowanceForTab()
@@ -4314,6 +4332,7 @@ public sealed partial class LibraryPage : Page,
 
     private void ResetCollections()
     {
+        _departedCollectionOffset = null;
         _collectionsLoaded = false;
         ViewModel.ResetCollections();
         _collectionAllowance?.Dispose(); _collectionAllowance = null;
@@ -4325,6 +4344,7 @@ public sealed partial class LibraryPage : Page,
 
     private async Task LoadCollectionsAsync()
     {
+        using var timing = LibraryPerformanceTrace.Measure("library-collections");
         var visit = _stateVisit;
         if (_activeLibraryId is not { } libraryId || _stateIdentity is not { } owner ||
             !IsLibraryStateVisitCurrent(visit, owner, libraryId)) return;
@@ -4378,15 +4398,15 @@ public sealed partial class LibraryPage : Page,
         CollectionSectionsHost.Visibility = Visibility.Visible;
         CollectionSectionsHost.Children.Clear();
 
+        var heights = MeasureCollectionCardHeights(_collectionCardWidth);
         foreach (var section in sections)
-            CollectionSectionsHost.Children.Add(BuildCollectionSection(section));
+            CollectionSectionsHost.Children.Add(BuildCollectionSection(section, heights));
         BuildFirstCollectionCards();
     }
 
-    private FrameworkElement BuildCollectionSection(LibraryTabSection section)
+    private FrameworkElement BuildCollectionSection(LibraryTabSection section, (double Server, double User) heights)
     {
         var sectionPanel = new StackPanel { Spacing = 12 };
-        var cardWidth = GetCollectionCardWidth();
 
         if (section.HasTitle)
         {
@@ -4400,7 +4420,7 @@ public sealed partial class LibraryPage : Page,
         }
 
         // A slot per collection; CreateCollectionCard fills the ones near the viewport (LibraryPage.CollectionCards.cs).
-        sectionPanel.Children.Add(BuildCollectionCardGrid(section, cardWidth));
+        sectionPanel.Children.Add(BuildCollectionCardGrid(section, _collectionCardWidth, heights));
         return sectionPanel;
     }
 
@@ -4670,6 +4690,14 @@ public sealed partial class LibraryPage : Page,
         {
             var imageService = App.Services.GetRequiredService<ImageService>();
             var httpClient = App.Services.GetRequiredService<HttpClient>();
+            var width = Math.Clamp((int)Math.Ceiling(posterBorder.Width * 1.25), 160, 640);
+            var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloApiClient>(), collection.PosterUrl!, width, false);
+            if (key != null) key = key with { Surface = "library-collection" };
+            if (DecodedArtworkCache.TryGet(key, out var cached))
+            {
+                Show(cached!);
+                return;
+            }
 
             var bytes = await imageService.GetImageAsync(
                 $"{(collection.IsUserCollection ? "user" : "library")}_{collection.Id}",
@@ -4678,19 +4706,21 @@ public sealed partial class LibraryPage : Page,
                 httpClient,
                 lifetime);
 
-            if (bytes == null || lifetime.IsCancellationRequested) return;
+            if (bytes == null || lifetime.IsCancellationRequested || !DecodedArtworkCache.IsCurrent(key)) return;
 
             var bitmapImage = new BitmapImage
             {
-                DecodePixelWidth = Math.Clamp((int)Math.Ceiling(posterBorder.Width * 1.25), 160, 640),
+                DecodePixelWidth = width,
                 DecodePixelType = DecodePixelType.Logical
             };
             using var stream = new MemoryStream(bytes);
             await bitmapImage.SetSourceAsync(stream.AsRandomAccessStream());
-            if (lifetime.IsCancellationRequested) return;
+            if (lifetime.IsCancellationRequested || !DecodedArtworkCache.IsCurrent(key)) return;
+            Show(bitmapImage);
+            DecodedArtworkCache.Remember(key, bitmapImage, posterBorder);
 
-            posterBorder.Child = new Image { FlowDirection = FlowDirection.LeftToRight,
-                Source = bitmapImage,
+            void Show(BitmapImage bitmap) => posterBorder.Child = new Image { FlowDirection = FlowDirection.LeftToRight,
+                Source = bitmap,
                 Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill
             };
         }

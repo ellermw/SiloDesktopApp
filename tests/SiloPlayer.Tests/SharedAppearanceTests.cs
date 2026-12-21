@@ -14,7 +14,8 @@ public sealed class SharedAppearanceTests
     {
         using var f = new Fixture();
         f.Body = JsonSerializer.Serialize(new { accent_color = accent });
-        await f.State.RefreshAsync();
+        var document = await f.State.RefreshAsync();
+        Assert.Equal(accent, document?.AccentColor);
         Assert.Equal(expected, f.State.Colors["primary"]);
         // The focus ring is a mark: the accent lightened to 3:1 on Cinema Dark (official #5729); fills keep the stored accent.
         var marks = AccentMarks.Derive(accent)!;
@@ -58,14 +59,14 @@ public sealed class SharedAppearanceTests
         f.Body = Payload(new() { ["primary"] = "#AABBCC" });
         await f.State.RefreshAsync();
         gate.SetResult(Response(Payload(new() { ["primary"] = "#112233" })));
-        await old;
+        Assert.Null(await old);
         Assert.Equal("#AABBCC", f.State.Colors["primary"]);
         gate = new TaskCompletionSource<HttpResponseMessage>();
         f.Next = _ => gate.Task;
         var profileRead = f.State.RefreshAsync();
         f.Client.SetProfile("other-profile");
         gate.SetResult(Response(Payload(new() { ["primary"] = "#445566" })));
-        await profileRead;
+        Assert.Null(await profileRead);
         Assert.Empty(f.State.Colors);
     }
 
