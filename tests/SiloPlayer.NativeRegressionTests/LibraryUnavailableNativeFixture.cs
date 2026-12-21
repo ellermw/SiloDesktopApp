@@ -341,6 +341,48 @@ internal static class LibraryUnavailableNativeFixture
                 if (!ShowsCollection("Recovered") || catalog.ResolvePinLabel(7, "collection", "fresh", "") != "Recovered")
                     failures.Add("A pre-navigation sidebar read replaced the initially hidden library's recovered content");
                 if (wire.IncludedHidden) failures.Add("Library navigation used the visibility-management list");
+
+                // A library with 1,200 collections builds cards only near the viewport. Building them all froze the app for seconds.
+                var opening = System.Diagnostics.Stopwatch.StartNew();
+                routes.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(new Library { Id = 9, Name = "Large", Type = "movie" }, "Collections"));
+                await Until(() => model.Library?.Id == 9 && model.CollectionsLoaded && host.Children.Count == 1 &&
+                    host.Children[0] is StackPanel group && group.Children.Last() is Panel { Children.Count: 1200 });
+                var slots = ((Panel)((StackPanel)host.Children[0]).Children.Last()).Children;
+                bool Built(int index) => ((Grid)slots[index]).Children.Count == 1;
+                int BuiltCount() => Enumerable.Range(0, slots.Count).Count(Built);
+                bool InView(int index)
+                {
+                    var slot = (FrameworkElement)slots[index];
+                    var top = slot.TransformToVisual(panel).TransformPoint(new()).Y;
+                    return top + slot.ActualHeight > 0 && top < panel.ViewportHeight;
+                }
+                await Until(() => Built(0) && panel.ScrollableHeight > 10000);
+                var opened = opening.ElapsedMilliseconds;
+                await Task.Delay(300);
+                collectionsPage.UpdateLayout();
+                var builtAtTop = BuiltCount();
+                var extent = panel.ExtentHeight;
+                var emptySlotHeight = ((FrameworkElement)slots[600]).ActualHeight;
+                Program.Log($"OBSERVATION large library: 1200 collections opened in {opened} ms with {builtAtTop} cards built; extent {extent:F0}, viewport {panel.ViewportHeight:F0}, "
+                    + $"built slot {((FrameworkElement)slots[0]).ActualHeight:F1} high, empty slot {emptySlotHeight:F1} high");
+                if (builtAtTop is 0 or > 300 || Built(1199)) failures.Add($"A large library built {builtAtTop} of 1200 collection cards on opening");
+                if (Enumerable.Range(0, 100).Any(index => InView(index) && !Built(index))) failures.Add("A collection in view at the top has no card");
+                if (Math.Abs(((FrameworkElement)slots[0]).ActualHeight - emptySlotHeight) > .6) failures.Add("A slot without its card is not as tall as one with it");
+                await MediaParityNativeFixture.CaptureAsync(routes, "library-collections-large-top.png");
+                panel.ChangeView(null, panel.ScrollableHeight, null, true);
+                await Until(() => panel.VerticalOffset >= panel.ScrollableHeight - 1 && Built(1199) && !Built(0));
+                await Task.Delay(300);
+                collectionsPage.UpdateLayout();
+                var builtAtEnd = BuiltCount();
+                Program.Log($"OBSERVATION large library: {builtAtEnd} cards built at the end; extent {panel.ExtentHeight:F0}");
+                if (builtAtEnd > 300) failures.Add($"Scrolling a large library kept {builtAtEnd} collection cards");
+                if (Enumerable.Range(1100, 100).Any(index => InView(index) && !Built(index))) failures.Add("A collection in view at the end has no card");
+                if (Math.Abs(panel.ExtentHeight - extent) > 1) failures.Add("Building cards while scrolling changed the length of the page");
+                await MediaParityNativeFixture.CaptureAsync(routes, "library-collections-large-end.png");
+                routes.Navigate(typeof(LibraryPage), otherLink);
+                await Until(() => model.Library?.Id == 8 && model.CollectionsLoaded && host.Children.Count == 1 &&
+                    host.Children[0] is StackPanel next && next.Children.Last() is Panel { Children.Count: 1 } posters &&
+                    posters.Children[0] is Grid { Tag: LibraryTabCollectionDisplay { Id: "other" }, Children.Count: 1 });
             }
             finally
             {
@@ -377,7 +419,16 @@ internal static class LibraryUnavailableNativeFixture
                 IncludedHidden |= uri.Query.Contains("include_hidden");
                 if (FailList) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
                 // An unrestricted profile still gets its hidden libraries, without an enabled field.
-                if (!Removed) json = """{"items":[{"id":"7","name":"Movies","type":"movie"},{"id":"8","name":"Other","type":"movie"}]}""";
+                if (!Removed) json = """{"items":[{"id":"7","name":"Movies","type":"movie"},{"id":"8","name":"Other","type":"movie"},{"id":"9","name":"Large","type":"movie"}]}""";
+            }
+            else if (uri.AbsolutePath == "/api/v2/library/9/collections")
+            {
+                var many = Enumerable.Range(0, 1200).Select(index => new { id = "many-" + index, title = "Collection " + index }).ToArray();
+                json = System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    library_id = "9", collections = many.Select(entry => new { entry.id, library_id = "9", entry.title, group_id = "c" }),
+                    groups = new[] { new { id = "c", name = "Large", kind = "admin", collections = many } }
+                });
             }
             else if (uri.AbsolutePath == "/api/v2/library/7/collections" && CollectionTitle is { } title)
             {

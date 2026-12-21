@@ -4317,6 +4317,7 @@ public sealed partial class LibraryPage : Page,
         _collectionsLoaded = false;
         ViewModel.ResetCollections();
         _collectionAllowance?.Dispose(); _collectionAllowance = null;
+        _collectionCardGrids.Clear();
         CollectionSectionsHost.Children.Clear();
         CollectionsHeader.Visibility = CollectionSectionsHost.Visibility = Visibility.Collapsed;
         CollectionsErrorPanel.Visibility = CollectionsEmptyCard.Visibility = CollectionsSkeletonHost.Visibility = Visibility.Collapsed;
@@ -4361,6 +4362,7 @@ public sealed partial class LibraryPage : Page,
     {
         var sections = ViewModel.CollectionSections;
         _collectionCardWidth = GetCollectionCardWidth();
+        _collectionCardGrids.Clear();
 
         if (sections.Count == 0)
         {
@@ -4378,6 +4380,7 @@ public sealed partial class LibraryPage : Page,
 
         foreach (var section in sections)
             CollectionSectionsHost.Children.Add(BuildCollectionSection(section));
+        BuildFirstCollectionCards();
     }
 
     private FrameworkElement BuildCollectionSection(LibraryTabSection section)
@@ -4396,11 +4399,8 @@ public sealed partial class LibraryPage : Page,
             });
         }
 
-        var wrapPanel = new WrapPanel { HorizontalSpacing = _uiCustomizationService.CardPresentation.PosterSize == "large" ? 16 : 12, VerticalSpacing = _uiCustomizationService.CardPresentation.PosterSize == "large" ? 16 : 12 };
-        foreach (var collection in section.Collections)
-            wrapPanel.Children.Add(CreateCollectionCard(collection, cardWidth));
-
-        sectionPanel.Children.Add(wrapPanel);
+        // A slot per collection; CreateCollectionCard fills the ones near the viewport (LibraryPage.CollectionCards.cs).
+        sectionPanel.Children.Add(BuildCollectionCardGrid(section, cardWidth));
         return sectionPanel;
     }
 
@@ -4448,16 +4448,7 @@ public sealed partial class LibraryPage : Page,
         posterGrid.Children.Add(countBadge);
 
         // Title
-        var titleText = new TextBlock
-        {
-            Text = collection.Title,
-            FontSize = 13,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"],
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 1,
-            Margin = new Thickness(2, 10, 2, 0)
-        };
+        var titleText = CollectionCardTitle(collection.Title);
 
         var content = new StackPanel
         {
@@ -4469,13 +4460,8 @@ public sealed partial class LibraryPage : Page,
 
         if (collection.IsUserCollection)
         {
-            content.Children.Add(SiloPlayer.Controls.MediaItemCardActions.Localize(new TextBlock
-            {
-                Text = "User collection",
-                FontSize = 12,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TertiaryTextBrush"],
-                Margin = new Thickness(2, 0, 2, 0)
-            }, text: "web.collections.posterCard.userCollection"));
+            content.Children.Add(SiloPlayer.Controls.MediaItemCardActions.Localize(CollectionCardUserCaption(),
+                text: "web.collections.posterCard.userCollection"));
         }
 
         var card = new Grid
