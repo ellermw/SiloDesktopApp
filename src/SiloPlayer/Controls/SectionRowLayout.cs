@@ -101,7 +101,8 @@ public sealed class SectionRowLayout : VirtualizingLayout
         /// <summary>Learns the row's repeater (a realized card's parent) and its horizontal scroller.</summary>
         public void Attach(UIElement card)
         {
-            if (Owner != null || VisualTreeHelper.GetParent(card) is not ItemsRepeater owner) return;
+            if (Owner != null && _scroller != null && _scroller.TryGetTarget(out _)) return;
+            if (VisualTreeHelper.GetParent(card) is not ItemsRepeater owner) return;
             _owner = new(owner);
             for (var parent = VisualTreeHelper.GetParent(owner); parent != null; parent = VisualTreeHelper.GetParent(parent))
                 if (parent is ScrollViewer scroller) { _scroller = new(scroller); break; }
@@ -110,7 +111,8 @@ public sealed class SectionRowLayout : VirtualizingLayout
         /// <summary>The row's visible horizontal window in the repeater's coordinates (start, width).</summary>
         public (double Start, double Width)? VisibleWindow() =>
             _scroller != null && _scroller.TryGetTarget(out var scroller) && Owner is { } owner
-                ? (scroller.HorizontalOffset - owner.Margin.Left, scroller.ViewportWidth) : null;
+                ? (scroller.HorizontalOffset - owner.Margin.Left,
+                    scroller.ViewportWidth > 0 ? scroller.ViewportWidth : scroller.ActualWidth) : null;
 
         public void Remeasure() => Owner?.InvalidateMeasure();
 
@@ -158,7 +160,8 @@ public sealed class SectionRowLayout : VirtualizingLayout
         }
 
         var window = context.RealizationRect;
-        var inView = window.Width > 0 && window.Height > 0 && !double.IsInfinity(window.Width) && !double.IsInfinity(window.Height);
+        var inView = window.Width > 0 && window.Height > 0 && window.Right > 0 && window.Bottom > 0 &&
+            double.IsFinite(window.Width) && double.IsFinite(window.Height);
 
         // The anchor (StackLayout's: the card at the window's start) also gives the row's card width.
         var anchorStart = inView ? window.X : row.VisibleWindow()?.Start ?? 0;

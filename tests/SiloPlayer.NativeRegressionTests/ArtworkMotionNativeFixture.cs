@@ -184,6 +184,7 @@ internal static partial class ArtworkMotionNativeFixture
             frame.Navigate(typeof(Page)); parent.Children.Remove(frame); frame = null; await Task.Delay(300);
             foreach (var kind in new[] { "library", "poster", "landscape" })
                 await CardCasesAsync(parent, wire, client, kind);
+            await LibraryCachePressureAsync(parent);
             await LibraryPlaceholderCasesAsync(parent, wire);
             await CardPlaceholderCasesAsync(parent, wire, "poster");
             await CardPlaceholderCasesAsync(parent, wire, "landscape");
@@ -222,6 +223,38 @@ internal static partial class ArtworkMotionNativeFixture
         var item = new MediaItem { ContentId = contentId ?? id, Title = id, Type = "movie", PosterUrl = "https://artwork-motion.invalid/art/" + id, BackdropUrl = "https://artwork-motion.invalid/art/" + id };
         switch (card) { case LibraryGridCard library: library.Bind(item, "title"); break; case PosterCard poster: poster.MediaItem = item; break; case LandscapeCard landscape: landscape.MediaItem = item; break; }
     }
+    private static async Task LibraryCachePressureAsync(StackPanel parent)
+    {
+        var card = new LibraryGridCard();
+        var home = new PosterCard();
+        var host = new StackPanel { Orientation = Orientation.Horizontal, Children = { home, card } };
+        parent.Children.Insert(0, host);
+        try
+        {
+            await Until(() => home.IsLoaded && card.IsLoaded);
+            Bind(home, "home-before-library");
+            await Until(() => CardImage(home).Source is BitmapImage { PixelWidth: > 0 });
+            var original = CardImage(home).Source;
+            home.MediaItem = null;
+            ImageSource? first = null;
+            for (var n = 0; n < 36; n++)
+            {
+                Bind(card, $"library-pressure-{n}");
+                await Until(() => CardImage(card).Source is BitmapImage { PixelWidth: > 0 });
+                first ??= CardImage(card).Source;
+            }
+            var recent = CardImage(card).Source;
+            Bind(card, "library-pressure-0");
+            await Until(() => CardImage(card).Source is BitmapImage { PixelWidth: > 0 });
+            Check(!ReferenceEquals(first, CardImage(card).Source), "library evicts its oldest decoded artwork");
+            Bind(card, "library-pressure-35");
+            Check(ReferenceEquals(recent, CardImage(card).Source), "library keeps its recent decoded artwork");
+            Bind(home, "home-before-library");
+            Check(ReferenceEquals(original, CardImage(home).Source), "scrolling through 36 library posters preserves Home's decoded artwork");
+        }
+        finally { parent.Children.Remove(host); }
+    }
+
     private static async Task CardCasesAsync(StackPanel parent, Wire wire, SiloApiClient client, string kind)
     {
         var card = NewCard(kind); var image = CardImage(card);

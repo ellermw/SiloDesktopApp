@@ -4691,8 +4691,9 @@ public sealed partial class LibraryPage : Page,
             var imageService = App.Services.GetRequiredService<ImageService>();
             var httpClient = App.Services.GetRequiredService<HttpClient>();
             var width = Math.Clamp((int)Math.Ceiling(posterBorder.Width * 1.25), 160, 640);
-            var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloApiClient>(), collection.PosterUrl!, width, false);
-            if (key != null) key = key with { Surface = "library-collection" };
+            var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloApiClient>(),
+                collection.PosterUrl!, width, false, target: DecodedArtworkCache.Surface.LibraryCollection,
+                scale: XamlRoot?.RasterizationScale ?? 0);
             if (DecodedArtworkCache.TryGet(key, out var cached))
             {
                 Show(cached!);

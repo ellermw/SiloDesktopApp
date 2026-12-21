@@ -150,6 +150,7 @@ public sealed partial class SectionRow : UserControl
             _uiCustomizationService.Changed += UICustomization_Changed;
             ApplyResponsiveCardWidths(ActualWidth);
             RefreshPresentation();
+            CardsRepeater.InvalidateMeasure();
         };
         CardsScrollViewer.ViewChanging += CardsScrollViewer_ViewChanging;
         Unloaded += (_, _) =>
@@ -651,6 +652,11 @@ public sealed partial class SectionRow : UserControl
 
     private void CardsScrollViewer_SizeChanged(object sender, SizeChangedEventArgs e)
     {
+        // A vertically clipped row can measure with a zero-width viewport.
+        // Its realization rect stays empty when the scroller gets its width,
+        // so the repeater needs an explicit chance to join the idle queue.
+        if (e.NewSize.Width > 0 && e.NewSize.Width != e.PreviousSize.Width)
+            CardsRepeater.InvalidateMeasure();
         UpdateScrollBounds();
     }
 

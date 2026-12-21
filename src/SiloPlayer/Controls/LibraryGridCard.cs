@@ -485,18 +485,23 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             var imageService = App.Services.GetRequiredService<ImageService>();
             var imageType = !string.IsNullOrWhiteSpace(item.PosterUrl) ? "poster" : "backdrop";
             var size = LibraryPosterBinding.DecodeSize(Width, _posterHeight, imageType == "backdrop");
-            var identity = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, size.Width, false);
-            if (identity != null) identity = identity with { DecodeHeight = size.Height, Surface = "library" };
+            var identity = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(),
+                imageUrl, size.Width, false, height: size.Height, target: DecodedArtworkCache.Surface.Library,
+                scale: XamlRoot?.RasterizationScale ?? 0);
             if (IsCurrentPosterLoad(item, version, ct) && DecodedArtworkCache.TryGet(identity, out var cached))
             {
                 // The grid recycles whole rows during a fling. Even a decoded
                 // surface would trigger layout and ImageOpened on every rebind.
                 await ArtworkViewport.WaitAsync(this, ct, ArtworkMotion);
                 if (!IsCurrentPosterLoad(item, version, ct) || !DecodedArtworkCache.IsCurrent(identity)) return;
-                _decodedPoster = identity;
-                _posterImage.Source = cached;
-                RevealPoster();
-                return;
+                if (identity!.Scale == (XamlRoot?.RasterizationScale ?? 0) &&
+                    size == LibraryPosterBinding.DecodeSize(Width, _posterHeight, imageType == "backdrop"))
+                {
+                    _decodedPoster = identity;
+                    _posterImage.Source = cached;
+                    RevealPoster();
+                    return;
+                }
             }
             await Task.Delay(25, ct);
             // Only the decode waits for a fast scroll to slow. The dwell skips brief binds;
@@ -539,7 +544,10 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
 
                 // A file URI waits for ImageOpened; the stream-backed image is already decoded.
                 HidePoster();
-                _decodedPoster = identity is null ? null : identity with { DecodeWidth = decode.Width, DecodeHeight = decode.Height };
+                _decodedPoster = identity is null ? null : identity with
+                {
+                    DecodeWidth = decode.Width, DecodeHeight = decode.Height, Scale = XamlRoot?.RasterizationScale ?? 0
+                };
                 _posterImage.Source = bitmapImage;
                 if (artwork.Bytes != null) RevealPoster();
             }
