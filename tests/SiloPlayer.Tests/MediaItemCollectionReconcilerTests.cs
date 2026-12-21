@@ -7,6 +7,22 @@ namespace SiloPlayer.Tests;
 public sealed class MediaItemCollectionReconcilerTests
 {
     [Fact]
+    public void ReprojectingTheSameCardsSkipsRenderComparisonsAndReorderStorage()
+    {
+        var cards = Enumerable.Range(0, 1200).Select(i => Item(i.ToString(), "Title")).ToArray();
+        var mounted = new ObservableCollection<MediaItem>(cards);
+        var comparisons = 0;
+        Action count = () => comparisons++;
+        MediaItemCollectionReconciler.Apply(mounted, cards, count);
+        var start = GC.GetAllocatedBytesForCurrentThread();
+        var changed = MediaItemCollectionReconciler.Apply(mounted, cards, count);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.False(changed);
+        Assert.Equal(0, comparisons);
+        Assert.True(allocated < 1024, $"Unchanged row allocated {allocated} bytes");
+    }
+
+    [Fact]
     public void ChangedResultReplacesOnlyThatItemWithoutResettingTheCollection()
     {
         var unchanged = Item("movie-1", "Movie 1");

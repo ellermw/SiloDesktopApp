@@ -6,6 +6,37 @@ namespace SiloPlayer.Tests;
 public sealed class HomeSectionDedupeTests
 {
     [Fact]
+    public void RepeatedLayoutEntryCannotDropItsOwnCardsOrDoubleCountRemovals()
+    {
+        var row = Row("b", "recipe", "first", "shared", "last");
+        row.ShownCount = 2;
+        HomeSection[] layout = [new() { Id = "a" }, new() { Id = "b" }, new() { Id = "b" }];
+        var raw = new Dictionary<string, HomeSectionWithItems> { ["a"] = Row("a", "plain", "shared"), ["b"] = row };
+        var rows = HomeSectionDedupe.Project(layout, raw, new HashSet<string> { "recipe" });
+        Assert.Equal(["first", "last"], rows["b"].Items.Select(i => i.ContentId));
+        Assert.Equal(1, rows["b"].ShownCount);
+    }
+
+    [Fact]
+    public void PrefixesWinBeforeTailsAndEachTailKeepsItsOwnRepeatedItems()
+    {
+        var a = Row("a", "recipe", "first", "shared", "late", "a");
+        var b = Row("b", "recipe", "first", "shared", "late", "late");
+        a.ShownCount = 1;
+        b.ShownCount = 2;
+        a.CompletedOrder = 2;
+        b.CompletedOrder = 1;
+        HomeSection[] layout = [new() { Id = "a" }, new() { Id = "b" }];
+        var raw = new Dictionary<string, HomeSectionWithItems> { ["a"] = a, ["b"] = b };
+        var rows = HomeSectionDedupe.Project(layout, raw, new HashSet<string> { "recipe" });
+        Assert.Equal(["first", "a"], rows["a"].Items.Select(i => i.ContentId));
+        Assert.Equal(["shared", "late", "late"], rows["b"].Items.Select(i => i.ContentId));
+        Assert.Equal(1, rows["b"].ShownCount);
+        Assert.Equal(2, b.ShownCount);
+        Assert.Equal(4, a.Items.Count);
+    }
+
+    [Fact]
     public void LaterResponseIsSuppressedWhenEarlierLayoutRowArrivesAndCanBeRestored()
     {
         var early = Row("early", "featured", "a");

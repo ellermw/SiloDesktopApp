@@ -62,6 +62,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         get { try { return s_uiSettings?.AnimationsEnabled ?? true; } catch { return true; } }
     }
     private long _posterLoadStarted;
+    private DecodedArtworkCache.Key? _decodedPoster;
     private ScalarTransition? _revealTransition;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _placeholderHideTimer;
 
@@ -482,7 +483,26 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         try
         {
             var imageService = App.Services.GetRequiredService<ImageService>();
-            var identity = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, 200, false);
+            var imageType = !string.IsNullOrWhiteSpace(item.PosterUrl) ? "poster" : "backdrop";
+            var size = LibraryPosterBinding.DecodeSize(Width, _posterHeight, imageType == "backdrop");
+            var identity = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(),
+                imageUrl, size.Width, false, height: size.Height, target: DecodedArtworkCache.Surface.Library,
+                scale: XamlRoot?.RasterizationScale ?? 0);
+            if (IsCurrentPosterLoad(item, version, ct) && DecodedArtworkCache.TryGet(identity, out var cached))
+            {
+                // The grid recycles whole rows during a fling. Even a decoded
+                // surface would trigger layout and ImageOpened on every rebind.
+                await ArtworkViewport.WaitAsync(this, ct, ArtworkMotion);
+                if (!IsCurrentPosterLoad(item, version, ct) || !DecodedArtworkCache.IsCurrent(identity)) return;
+                if (identity!.Scale == (XamlRoot?.RasterizationScale ?? 0) &&
+                    size == LibraryPosterBinding.DecodeSize(Width, _posterHeight, imageType == "backdrop"))
+                {
+                    _decodedPoster = identity;
+                    _posterImage.Source = cached;
+                    RevealPoster();
+                    return;
+                }
+            }
             await Task.Delay(25, ct);
             // Only the decode waits for a fast scroll to slow. The dwell skips brief binds;
             // longer binds can download during motion, but keep their throttle slot until the
@@ -492,7 +512,6 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
                 return;
 
             var httpClient = App.Services.GetRequiredService<HttpClient>();
-            var imageType = !string.IsNullOrWhiteSpace(item.PosterUrl) ? "poster" : "backdrop";
             // The throttle invokes queued work off the UI thread: no XAML control here.
             var artwork = await s_imageLoadThrottle.RunAsync(token => DecodedArtworkCache.IsCurrent(identity)
                 ? imageService.GetImageDiskPathOrBytesAsync(item.ContentId, imageType, imageUrl, httpClient, token, waitForSharedDownload: true)
@@ -525,6 +544,10 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
 
                 // A file URI waits for ImageOpened; the stream-backed image is already decoded.
                 HidePoster();
+                _decodedPoster = identity is null ? null : identity with
+                {
+                    DecodeWidth = decode.Width, DecodeHeight = decode.Height, Scale = XamlRoot?.RasterizationScale ?? 0
+                };
                 _posterImage.Source = bitmapImage;
                 if (artwork.Bytes != null) RevealPoster();
             }
@@ -562,6 +585,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         if (!clearImage)
             return;
 
+        _decodedPoster = null;
         _posterImage.Source = null;
         HidePoster();
     }
@@ -577,6 +601,8 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
     private void RevealPoster()
     {
         if (_posterImage.Source is null || _posterImage.Opacity >= 1) return;
+        if (_posterImage.Source is BitmapImage bitmap)
+            DecodedArtworkCache.Remember(_decodedPoster, bitmap, this);
         var waited = System.Diagnostics.Stopwatch.GetElapsedTime(_posterLoadStarted) > InstantReveal;
         var fade = waited && AnimationsEnabled;
         _posterImage.Opacity = 1;

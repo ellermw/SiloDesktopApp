@@ -186,7 +186,8 @@ public sealed class CurrentCatalogParitySourceTests
 
         Assert.Contains("x:Name=\"CollectionSectionsHost\"", xaml);
         Assert.Contains("CollectionSectionsHost.Children.Clear();", code);
-        Assert.Contains("CollectionSectionsHost.Children.Add(BuildCollectionSection(section));", code);
+        Assert.Contains("var heights = MeasureCollectionCardHeights(_collectionCardWidth);", code);
+        Assert.Contains("CollectionSectionsHost.Children.Add(BuildCollectionSection(section, heights));", code);
         Assert.Contains("BuildCollectionSections(response)", viewModel);
         Assert.Contains("response.Groups.Where(g => g.Collections.Count > 0)", viewModel);
         Assert.Contains("response.Ungrouped?.Collections.Count > 0", viewModel);

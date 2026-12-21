@@ -984,6 +984,7 @@ public partial class HomeViewModel : ObservableObject,
         var tasks = targets.Select(async section =>
         {
             await gate.WaitAsync(ct).ConfigureAwait(false);
+            var reading = true;
             try
             {
                 var sectionId = section.Id;
@@ -998,6 +999,13 @@ public partial class HomeViewModel : ObservableObject,
                     ? _homeApi.GetWholeSectionItemsAsync(owner, language, sectionId, limit, ct)
                     : read.Whole ? _homeApi.GetSectionItemsAsync(owner, language, sectionId, ct)
                     : _homeApi.GetInitialSectionItemsAsync(owner, language, sectionId, read.ConfiguredLimit, ct)).ConfigureAwait(false);
+                // Limit network concurrency independently of dispatcher work.
+                // Keep backpressure on live refreshes during an active scroll.
+                if (!waitForStillSurface)
+                {
+                    reading = false;
+                    gate.Release();
+                }
                 ct.ThrowIfCancellationRequested();
                 if (waitForStillSurface) await WaitForStillSurfaceAsync(ct).ConfigureAwait(false);
                 Task? projection = null;
@@ -1037,7 +1045,7 @@ public partial class HomeViewModel : ObservableObject,
                     LogSectionFetchFailure(section.Id, uiEx);
                 }
             }
-            finally { gate.Release(); }
+            finally { if (reading) gate.Release(); }
         }).ToList();
 
         try
@@ -1493,7 +1501,9 @@ public partial class HomeViewModel : ObservableObject,
                 if (ct.IsCancellationRequested || generation != _sectionLoadGeneration
                     || !_loadedContext.HasValue || !_homeApi.IsCurrentContext(_loadedContext.Value)) return;
                 using var stall = MeasureResponseApplication();
-                _avoidDuplicateTypes = HomeSectionDedupe.AvoidTypes(catalog);
+                var types = HomeSectionDedupe.AvoidTypes(catalog);
+                if (types.SetEquals(_avoidDuplicateTypes)) return;
+                _avoidDuplicateTypes = types;
                 ApplySectionProjection();
             }).ConfigureAwait(false);
         }

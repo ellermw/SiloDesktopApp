@@ -48,7 +48,8 @@ internal static class TaskbarIdentityNativeFixture
             var root = (FrameworkElement)window.Content;
             var nav = (NavigationView)root.FindName("NavView");
             nav.Loaded -= (RoutedEventHandler)typeof(MainWindow).GetMethod("NavView_Loaded", instance)!.CreateDelegate(typeof(RoutedEventHandler), window);
-            typeof(MainWindow).GetField("_hydratedShellKey", instance)!.SetValue(window, "fixture");
+            var shellKey = (string)typeof(MainWindow).GetMethod("GetAuthenticatedShellKey", instance)!.Invoke(window, null)!;
+            typeof(MainWindow).GetField("_hydratedShellKey", instance)!.SetValue(window, shellKey);
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
             var before = IconFingerprint(hwnd);
             var failures = new List<string>();
@@ -57,12 +58,13 @@ internal static class TaskbarIdentityNativeFixture
             if (ReadProperty(hwnd, 4) != "Silo Desktop Player") failures.Add("Pinned display name is not Silo Desktop Player.");
             if (ReadProperty(hwnd, 3) != Path.Combine(Path.GetDirectoryName(Environment.ProcessPath)!, "Assets", "app.ico") + ",0")
                 failures.Add("Pinned icon is not the bundled Silo icon.");
-            var load = typeof(MainWindow).GetMethod("LoadShellBrandingAsync", instance)!;
+            var load = typeof(MainWindow).GetMethod("SyncThemeAfterNavigationAsync", instance)!;
             foreach (var server in new[] { "tavern", "different-server" })
             {
                 wire.Server = server;
-                await (Task)load.Invoke(window, ["fixture", CancellationToken.None])!;
+                await (Task)load.Invoke(window, [shellKey, CancellationToken.None])!;
                 await Task.Delay(450); // Drain the old fire-and-forget favicon publication.
+                if (DocumentTitle.AppName != server) failures.Add($"Server {server} branding did not publish.");
                 if (IconFingerprint(hwnd) != before) failures.Add($"Server {server} replaced the Silo window/taskbar icon.");
             }
             typeof(MainWindow).GetMethod("ResetShellBranding", instance)!.Invoke(window, null);

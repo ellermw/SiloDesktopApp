@@ -28,18 +28,40 @@ public static class MediaItemCollectionReconciler
 
         bool Equivalent(MediaItem left, MediaItem right)
         {
+            if (ReferenceEquals(left, right)) return true;
             onCompare?.Invoke();
             return RenderEquivalent(left, right);
+        }
+
+        // Home revisits earlier rows when another row arrives. The mounted
+        // prefix often consists of the very same cards. Avoid building a
+        // reorder index (and a lookup closure per card) for this common case.
+        var changed = false;
+        var first = 0;
+        while (first < current.Count && first < incoming.Count)
+        {
+            var mounted = current[first];
+            var next = incoming[first];
+            if (!Equivalent(mounted, next)) break;
+            if (!ReferenceEquals(mounted, next)) changed |= RefreshVolatileArtwork(mounted, next);
+            first++;
+        }
+        if (first == current.Count || first == incoming.Count)
+        {
+            changed |= current.Count != incoming.Count;
+            while (current.Count > incoming.Count) current.RemoveAt(current.Count - 1);
+            while (current.Count < incoming.Count) current.Add(incoming[current.Count]);
+            return changed;
         }
 
         // Positions before targetIndex are placed; what is still waiting is the original tail, in its original
         // order. Looking a card up in that tail is a dictionary probe, not a scan of the collection per position.
         var waiting = new ReconcileRemainder(current, StringComparer.Ordinal);
-        var changed = false;
-        for (var targetIndex = 0; targetIndex < incoming.Count; targetIndex++)
+        for (var i = 0; i < first; i++) waiting.Take(i);
+        for (var targetIndex = first; targetIndex < incoming.Count; targetIndex++)
         {
             var next = incoming[targetIndex];
-            if (targetIndex < current.Count && Equivalent(current[targetIndex], next))
+            if (targetIndex != first && targetIndex < current.Count && Equivalent(current[targetIndex], next))
             {
                 var mounted = current[targetIndex];
                 waiting.Take(waiting.Head);
@@ -149,8 +171,8 @@ public static class MediaItemCollectionReconciler
             && left.MangaVolumeCount == right.MangaVolumeCount
             && (left.Badges ?? []).SequenceEqual(right.Badges ?? [])
             && SameUpcomingEvent(left.UpcomingEvent, right.UpcomingEvent)
-            && JsonSerializer.Serialize(left.Audiobook) == JsonSerializer.Serialize(right.Audiobook)
-            && JsonSerializer.Serialize(left.Ebook) == JsonSerializer.Serialize(right.Ebook);
+            && (ReferenceEquals(left.Audiobook, right.Audiobook) || JsonSerializer.Serialize(left.Audiobook) == JsonSerializer.Serialize(right.Audiobook))
+            && (ReferenceEquals(left.Ebook, right.Ebook) || JsonSerializer.Serialize(left.Ebook) == JsonSerializer.Serialize(right.Ebook));
     }
 
     private static bool SameBoxSet(BoxSetSummary? left, BoxSetSummary? right) =>
@@ -170,7 +192,7 @@ public static class MediaItemCollectionReconciler
             && left.BackdropThumbhash == right.BackdropThumbhash);
 
     private static bool SameArtwork(string? left, string? right) =>
-        StripQueryAndFragment(left ?? "") == StripQueryAndFragment(right ?? "");
+        left == right || StripQueryAndFragment(left ?? "") == StripQueryAndFragment(right ?? "");
 
     private static bool SameUserState(UserState? left, UserState? right) =>
         ReferenceEquals(left, right)

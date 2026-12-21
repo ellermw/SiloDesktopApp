@@ -67,11 +67,10 @@ public sealed partial class LibraryPage
         return (Math.Ceiling(server), Math.Ceiling(server + caption.DesiredSize.Height));
     }
 
-    private WrapPanel BuildCollectionCardGrid(LibraryTabSection section, double cardWidth)
+    private WrapPanel BuildCollectionCardGrid(LibraryTabSection section, double cardWidth, (double Server, double User) heights)
     {
         var gap = _uiCustomizationService.CardPresentation.PosterSize == "large" ? 16 : 12;
         var panel = new WrapPanel { HorizontalSpacing = gap, VerticalSpacing = gap };
-        var heights = MeasureCollectionCardHeights(cardWidth);
         foreach (var collection in section.Collections)
             panel.Children.Add(new Grid { Width = cardWidth, MinHeight = collection.IsUserCollection ? heights.User : heights.Server, Tag = collection });
         var start = _collectionCardGrids.LastOrDefault() is { } previous ? previous.Start + previous.Panel.Children.Count : 0;

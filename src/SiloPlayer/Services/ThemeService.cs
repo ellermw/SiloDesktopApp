@@ -143,7 +143,7 @@ public class ThemeService
     public void ResetSharedAppearance() => _sharedAppearance.Reset();
     public Task RefreshSharedAppearanceIfStaleAsync(CancellationToken cancellationToken = default)
         => _sharedAppearance.RefreshIfStaleAsync(cancellationToken);
-    public Task SyncFromServerAsync(CancellationToken cancellationToken = default)
+    public Task<ServerBrandingResponse?> SyncFromServerAsync(CancellationToken cancellationToken = default)
         => _sharedAppearance.RefreshAsync(cancellationToken);
     public void ApplyTheme(string themeName)
     {

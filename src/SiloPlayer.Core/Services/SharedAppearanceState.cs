@@ -22,34 +22,40 @@ public sealed class SharedAppearanceState(SettingsApi api)
         Changed?.Invoke();
     }
 
-    public Task RefreshAsync(CancellationToken ct = default)
-        => _inFlight = RefreshCoreAsync(ct);
+    public Task<ServerBrandingResponse?> RefreshAsync(CancellationToken ct = default)
+    {
+        var read = RefreshCoreAsync(ct);
+        _inFlight = read;
+        return read;
+    }
 
-    private async Task RefreshCoreAsync(CancellationToken ct)
+    private async Task<ServerBrandingResponse?> RefreshCoreAsync(CancellationToken ct)
     {
         var context = api.CaptureAppearanceContext();
         if (_context != context) Reset();
         _context = context;
         var revision = ++_revision;
         ct.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(context.BaseUrl)) return;
+        if (string.IsNullOrWhiteSpace(context.BaseUrl)) return null;
         try
         {
             var document = await api.GetServerBrandingAsync(ct);
             ct.ThrowIfCancellationRequested();
-            if (revision != _revision) return;
-            if (!api.IsAppearanceContextCurrent(context)) { Reset(); return; }
+            if (revision != _revision) return null;
+            if (!api.IsAppearanceContextCurrent(context)) { Reset(); return null; }
             _lastRefresh = DateTimeOffset.UtcNow;
             Colors = AccentColors(document.AccentColor);
             Changed?.Invoke();
+            return revision == _revision && api.IsAppearanceContextCurrent(context) ? document : null;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch
         {
-            if (revision != _revision) return;
+            if (revision != _revision) return null;
             Colors = new Dictionary<string, string>();
             _lastRefresh = DateTimeOffset.UtcNow;
             Changed?.Invoke();
+            return null;
         }
     }
 

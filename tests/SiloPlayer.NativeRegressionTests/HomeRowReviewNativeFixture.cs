@@ -29,6 +29,7 @@ internal static class HomeRowReviewNativeFixture
         await Case("queued-server-headers", () => QueuedOwnerAsync("server"));
         await Case("queued-account-headers", () => QueuedOwnerAsync("account"));
         await Case("queued-token-refresh-same-owner", () => QueuedOwnerAsync("token-refresh"));
+        await Case("queued-token-refresh-after-leave", () => QueuedOwnerAsync("token-refresh", leave: true));
         await Case("null-initial-mounted-row", () => NullRowAsync(parent, false));
         await Case("null-whole-mounted-hero", () => NullRowAsync(parent, true));
         await Case("queued-row-ui-collection-ownership", QueuedUiOwnershipAsync);
@@ -101,12 +102,14 @@ internal static class HomeRowReviewNativeFixture
         public bool Remove(HomeSectionWithItems item) => inner.Remove(item); public void RemoveAt(int index) => inner.RemoveAt(index);
     }
 
-    private static async Task QueuedOwnerAsync(string change)
+    private static async Task QueuedOwnerAsync(string change, bool leave = false)
     {
         using var session = new Session(new Wire { Batch = true });
         var wire = session.Wire; var vm = session.Vm;
         await vm.LoadCommand.ExecuteAsync(null); await wire.FirstFive.Task.WaitAsync(TimeSpan.FromSeconds(4));
-        vm.SetActive(false);
+        // Leave cancels the entire batch independently of authority. Test the
+        // authority change on a live page, and cancellation separately.
+        if (leave) vm.SetActive(false);
         if (change == "server") session.Client.SetBaseUrl("https://replacement.invalid");
         else if (change == "account")
         {
@@ -118,7 +121,7 @@ internal static class HomeRowReviewNativeFixture
         wire.ReleaseFirst.TrySetResult(); await Task.Delay(250);
         var requests = wire.Requests.ToArray();
         Require(requests.Take(5).All(r => r.Host == "home-review.invalid" && r.Profile == "alpha" && r.Account == "initial-fixture"), "Initial row requests must carry the initiating host/profile/account headers.");
-        if (change == "token-refresh")
+        if (change == "token-refresh" && !leave)
         {
             Require(requests.Any(r => r.Id == "row6" && r.Account == "replacement-fixture"), "Same-account token refresh must not retire valid queued reads.");
             return;

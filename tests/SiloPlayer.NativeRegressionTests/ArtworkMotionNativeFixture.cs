@@ -174,13 +174,17 @@ internal static partial class ArtworkMotionNativeFixture
             var groups = (Panel)page.FindName("AudiobookGroupsHost");
             await Until(() => groups.Children.OfType<Button>().Any());
             ((IInvokeProvider)new ButtonAutomationPeer(groups.Children.OfType<Button>().Single()).GetPattern(PatternInterface.Invoke)).Invoke();
-            await Until(() => page.ViewModel.SelectedAuthor == "Synthetic Writer" && ((Grid)page.FindName("LibraryContentArea")).Visibility == Visibility.Visible);
+            // Group links now use the advanced query editor, including for a single author.
+            await Until(() => page.ViewModel.UseAdvancedRules && page.ViewModel.AdvancedGroups.Count == 1 &&
+                page.ViewModel.AdvancedGroups[0].Rules is [{ Field: "author", Op: "is", Value: "Synthetic Writer" }] &&
+                ((Grid)page.FindName("LibraryContentArea")).Visibility == Visibility.Visible);
             await Task.Delay(1000);
             var boundBooks = slots.Where(card => card.Visibility == Visibility.Visible && card.MediaItem != null).ToArray();
             Check(boundBooks.Length > 0 && boundBooks.All(card => CardImage(card).Source is BitmapImage { PixelWidth: > 0 }), "Selecting an audiobook group resumes artwork on every retained books-grid slot");
             frame.Navigate(typeof(Page)); parent.Children.Remove(frame); frame = null; await Task.Delay(300);
             foreach (var kind in new[] { "library", "poster", "landscape" })
                 await CardCasesAsync(parent, wire, client, kind);
+            await LibraryCachePressureAsync(parent);
             await LibraryPlaceholderCasesAsync(parent, wire);
             await CardPlaceholderCasesAsync(parent, wire, "poster");
             await CardPlaceholderCasesAsync(parent, wire, "landscape");
@@ -219,6 +223,38 @@ internal static partial class ArtworkMotionNativeFixture
         var item = new MediaItem { ContentId = contentId ?? id, Title = id, Type = "movie", PosterUrl = "https://artwork-motion.invalid/art/" + id, BackdropUrl = "https://artwork-motion.invalid/art/" + id };
         switch (card) { case LibraryGridCard library: library.Bind(item, "title"); break; case PosterCard poster: poster.MediaItem = item; break; case LandscapeCard landscape: landscape.MediaItem = item; break; }
     }
+    private static async Task LibraryCachePressureAsync(StackPanel parent)
+    {
+        var card = new LibraryGridCard();
+        var home = new PosterCard();
+        var host = new StackPanel { Orientation = Orientation.Horizontal, Children = { home, card } };
+        parent.Children.Insert(0, host);
+        try
+        {
+            await Until(() => home.IsLoaded && card.IsLoaded);
+            Bind(home, "home-before-library");
+            await Until(() => CardImage(home).Source is BitmapImage { PixelWidth: > 0 });
+            var original = CardImage(home).Source;
+            home.MediaItem = null;
+            ImageSource? first = null;
+            for (var n = 0; n < 36; n++)
+            {
+                Bind(card, $"library-pressure-{n}");
+                await Until(() => CardImage(card).Source is BitmapImage { PixelWidth: > 0 });
+                first ??= CardImage(card).Source;
+            }
+            var recent = CardImage(card).Source;
+            Bind(card, "library-pressure-0");
+            await Until(() => CardImage(card).Source is BitmapImage { PixelWidth: > 0 });
+            Check(!ReferenceEquals(first, CardImage(card).Source), "library evicts its oldest decoded artwork");
+            Bind(card, "library-pressure-35");
+            Check(ReferenceEquals(recent, CardImage(card).Source), "library keeps its recent decoded artwork");
+            Bind(home, "home-before-library");
+            Check(ReferenceEquals(original, CardImage(home).Source), "scrolling through 36 library posters preserves Home's decoded artwork");
+        }
+        finally { parent.Children.Remove(host); }
+    }
+
     private static async Task CardCasesAsync(StackPanel parent, Wire wire, SiloApiClient client, string kind)
     {
         var card = NewCard(kind); var image = CardImage(card);
@@ -254,13 +290,18 @@ internal static partial class ArtworkMotionNativeFixture
             await Until(() => image.Source is BitmapImage { PixelWidth: > 0 });
             Check(sources == 1 && openedEvents == 1, kind + " settles into exactly one decoded presentation");
 
-            // Cheap decoded hits remain immediate even while new work is paused.
+            // The library defers all source changes during motion. Other rails
+            // can reuse decoded artwork immediately.
             await Move();
-            if (kind != "library")
             {
                 var cached = otherImage.Source;
                 Bind(card, kind + "-independent");
-                Check(ReferenceEquals(image.Source, cached) && wire.Requests.GetValueOrDefault("/art/" + kind + "-independent") == 1, kind + " decoded cache hit bypasses motion wait");
+                if (kind == "library")
+                {
+                    Check(image.Source == null, "library cached hit waits for motion to settle");
+                    await Until(() => image.Source != null);
+                }
+                Check(ReferenceEquals(image.Source, cached) && wire.Requests.GetValueOrDefault("/art/" + kind + "-independent") == 1, kind + " reuses the decoded bitmap without downloading again");
             }
             await Task.Delay(180);
 
