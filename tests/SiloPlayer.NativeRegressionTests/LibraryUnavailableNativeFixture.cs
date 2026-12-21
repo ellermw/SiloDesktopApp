@@ -345,29 +345,38 @@ internal static class LibraryUnavailableNativeFixture
                 // A library with 1,200 collections builds cards only near the viewport. Building them all froze the app for seconds.
                 var opening = System.Diagnostics.Stopwatch.StartNew();
                 routes.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(new Library { Id = 9, Name = "Large", Type = "movie" }, "Collections"));
-                await Until(() => model.Library?.Id == 9 && model.CollectionsLoaded && host.Children.Count == 1 &&
-                    host.Children[0] is StackPanel group && group.Children.Last() is Panel { Children.Count: 1200 });
-                var slots = ((Panel)((StackPanel)host.Children[0]).Children.Last()).Children;
-                bool Built(int index) => ((Grid)slots[index]).Children.Count == 1;
-                int BuiltCount() => Enumerable.Range(0, slots.Count).Count(Built);
+                // The slots are rebuilt once the tab has its width, so they are looked up each time.
+                UIElementCollection Slots() => host.Children.Count == 1 && host.Children[0] is StackPanel group && group.Children.Last() is Panel { Children.Count: 1200 } posters
+                    ? posters.Children : throw new InvalidOperationException("The large library's collections are not shown.");
+                Grid Slot(int index) => (Grid)Slots()[index];
+                bool Built(int index) => Slot(index).Children.Count == 1;
+                int BuiltCount() { var slots = Slots(); return Enumerable.Range(0, slots.Count).Count(index => ((Grid)slots[index]).Children.Count == 1); }
                 bool InView(int index)
                 {
-                    var slot = (FrameworkElement)slots[index];
+                    var slot = Slot(index);
                     var top = slot.TransformToVisual(panel).TransformPoint(new()).Y;
                     return top + slot.ActualHeight > 0 && top < panel.ViewportHeight;
                 }
-                await Until(() => Built(0) && panel.ScrollableHeight > 10000);
+                var mostBuilt = 0;
+                await Until(() =>
+                {
+                    if (model.Library?.Id != 9 || !model.CollectionsLoaded || host.Children.Count != 1 ||
+                        host.Children[0] is not StackPanel group || group.Children.Last() is not Panel { Children.Count: 1200 }) return false;
+                    mostBuilt = Math.Max(mostBuilt, BuiltCount());
+                    return Slot(0).Width > 50 && Built(0) && panel.ScrollableHeight > 10000;
+                });
                 var opened = opening.ElapsedMilliseconds;
                 await Task.Delay(300);
                 collectionsPage.UpdateLayout();
                 var builtAtTop = BuiltCount();
+                mostBuilt = Math.Max(mostBuilt, builtAtTop);
                 var extent = panel.ExtentHeight;
-                var emptySlotHeight = ((FrameworkElement)slots[600]).ActualHeight;
-                Program.Log($"OBSERVATION large library: 1200 collections opened in {opened} ms with {builtAtTop} cards built; extent {extent:F0}, viewport {panel.ViewportHeight:F0}, "
-                    + $"built slot {((FrameworkElement)slots[0]).ActualHeight:F1} high, empty slot {emptySlotHeight:F1} high");
-                if (builtAtTop is 0 or > 300 || Built(1199)) failures.Add($"A large library built {builtAtTop} of 1200 collection cards on opening");
+                var emptySlotHeight = Slot(600).ActualHeight;
+                Program.Log($"OBSERVATION large library: 1200 collections opened in {opened} ms with {builtAtTop} cards built (most at once {mostBuilt}); extent {extent:F0}, viewport {panel.ViewportHeight:F0}, "
+                    + $"card {Slot(0).Width:F1} wide, built slot {Slot(0).ActualHeight:F1} high, empty slot {emptySlotHeight:F1} high");
+                if (builtAtTop == 0 || mostBuilt > 300 || Built(1199)) failures.Add($"A large library built {mostBuilt} of 1200 collection cards on opening");
                 if (Enumerable.Range(0, 100).Any(index => InView(index) && !Built(index))) failures.Add("A collection in view at the top has no card");
-                if (Math.Abs(((FrameworkElement)slots[0]).ActualHeight - emptySlotHeight) > .6) failures.Add("A slot without its card is not as tall as one with it");
+                if (Math.Abs(Slot(0).ActualHeight - emptySlotHeight) > .6) failures.Add("A slot without its card is not as tall as one with it");
                 await MediaParityNativeFixture.CaptureAsync(routes, "library-collections-large-top.png");
                 panel.ChangeView(null, panel.ScrollableHeight, null, true);
                 await Until(() => panel.VerticalOffset >= panel.ScrollableHeight - 1 && Built(1199) && !Built(0));

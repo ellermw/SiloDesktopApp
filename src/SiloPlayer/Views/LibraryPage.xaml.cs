@@ -4404,6 +4404,26 @@ public sealed partial class LibraryPage : Page,
         return sectionPanel;
     }
 
+    // The card's two text lines, also measured for the height of a slot whose card is not built (LibraryPage.CollectionCards.cs).
+    private static TextBlock CollectionCardTitle(string title) => new()
+    {
+        Text = title,
+        FontSize = 13,
+        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"],
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        MaxLines = 1,
+        Margin = new Thickness(2, 10, 2, 0)
+    };
+
+    private static TextBlock CollectionCardUserCaption() => new()
+    {
+        Text = "User collection",
+        FontSize = 12,
+        Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TertiaryTextBrush"],
+        Margin = new Thickness(2, 0, 2, 0)
+    };
+
     private FrameworkElement CreateCollectionCard(LibraryTabCollectionDisplay collection, double cardWidth)
     {
         var posterHeight = cardWidth * 1.5;

@@ -28,25 +28,9 @@ public sealed partial class LibraryPage
 
     private readonly List<CollectionCardGrid> _collectionCardGrids = [];
     private bool _collectionCardsQueued;
-
-    private static TextBlock CollectionCardTitle(string title) => new()
-    {
-        Text = title,
-        FontSize = 13,
-        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-        Foreground = (Brush)Application.Current.Resources["PrimaryTextBrush"],
-        TextTrimming = TextTrimming.CharacterEllipsis,
-        MaxLines = 1,
-        Margin = new Thickness(2, 10, 2, 0)
-    };
-
-    private static TextBlock CollectionCardUserCaption() => new()
-    {
-        Text = "User collection",
-        FontSize = 12,
-        Foreground = (Brush)Application.Current.Resources["TertiaryTextBrush"],
-        Margin = new Thickness(2, 0, 2, 0)
-    };
+    // The tab was built before its first layout gave it a width, so its slots are one pixel wide. No card is
+    // built for them: the resize pass that follows that layout builds the slots again at the real width.
+    private bool CollectionSlotsAwaitWidth => CollectionsPanel.ActualWidth <= 0 || _collectionCardWidth <= 1;
 
     /// <summary>
     /// The height a card takes, so an empty slot holds the same room as its card and building one moves nothing.
@@ -83,9 +67,10 @@ public sealed partial class LibraryPage
     /// <summary>The cards the tab opens on, built with the slots so the first frame is not empty.</summary>
     private void BuildFirstCollectionCards()
     {
+        if (CollectionSlotsAwaitWidth) return;
         var viewportHeight = CollectionsPanel.ViewportHeight > 0 ? CollectionsPanel.ViewportHeight : ActualHeight > 0 ? ActualHeight : 900;
         var columns = Math.Max(1, _uiCustomizationService.GetPosterColumnCount(WebUiViewport.Width(this, ActualWidth)));
-        var budget = columns * ((int)Math.Ceiling(viewportHeight / Math.Max(1, _collectionCardWidth * 1.5)) + 1);
+        var budget = columns * ((int)Math.Ceiling(viewportHeight / Math.Max(60, _collectionCardWidth * 1.5)) + 1);
         foreach (var grid in _collectionCardGrids)
             for (var index = 0; index < grid.Panel.Children.Count && budget > 0; index++, budget--)
                 BuildCollectionCardAt(grid, index);
@@ -112,6 +97,12 @@ public sealed partial class LibraryPage
 
     private void BuildCollectionCardsInView()
     {
+        if (_collectionCardWidth <= 1)
+        {
+            // Now laid out: make sure the rebuild at the real width is on its way.
+            QueueCollectionResize();
+            return;
+        }
         Grid? focusedSlot = null;
         if (XamlRoot != null)
             for (var node = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; node != null; node = VisualTreeHelper.GetParent(node))
