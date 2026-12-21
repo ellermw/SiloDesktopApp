@@ -4317,6 +4317,7 @@ public sealed partial class LibraryPage : Page,
         _collectionsLoaded = false;
         ViewModel.ResetCollections();
         _collectionAllowance?.Dispose(); _collectionAllowance = null;
+        RetireCollectionCardGrids();
         CollectionSectionsHost.Children.Clear();
         CollectionsHeader.Visibility = CollectionSectionsHost.Visibility = Visibility.Collapsed;
         CollectionsErrorPanel.Visibility = CollectionsEmptyCard.Visibility = CollectionsSkeletonHost.Visibility = Visibility.Collapsed;
@@ -4361,6 +4362,7 @@ public sealed partial class LibraryPage : Page,
     {
         var sections = ViewModel.CollectionSections;
         _collectionCardWidth = GetCollectionCardWidth();
+        RetireCollectionCardGrids();
 
         if (sections.Count == 0)
         {
@@ -4378,6 +4380,7 @@ public sealed partial class LibraryPage : Page,
 
         foreach (var section in sections)
             CollectionSectionsHost.Children.Add(BuildCollectionSection(section));
+        BuildFirstCollectionCards();
     }
 
     private FrameworkElement BuildCollectionSection(LibraryTabSection section)
@@ -4396,15 +4399,73 @@ public sealed partial class LibraryPage : Page,
             });
         }
 
-        var wrapPanel = new WrapPanel { HorizontalSpacing = _uiCustomizationService.CardPresentation.PosterSize == "large" ? 16 : 12, VerticalSpacing = _uiCustomizationService.CardPresentation.PosterSize == "large" ? 16 : 12 };
-        foreach (var collection in section.Collections)
-            wrapPanel.Children.Add(CreateCollectionCard(collection, cardWidth));
-
-        sectionPanel.Children.Add(wrapPanel);
+        // A slot per collection; CreateCollectionCard fills the ones near the viewport (LibraryPage.CollectionCards.cs).
+        sectionPanel.Children.Add(BuildCollectionCardGrid(section, cardWidth));
         return sectionPanel;
     }
 
-    private FrameworkElement CreateCollectionCard(LibraryTabCollectionDisplay collection, double cardWidth)
+    // The card's two text lines, also measured for the height of a slot whose card is not built (LibraryPage.CollectionCards.cs).
+    private static TextBlock CollectionCardTitle(string title) => new()
+    {
+        Text = title,
+        FontSize = 13,
+        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"],
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        MaxLines = 1,
+        Margin = new Thickness(2, 10, 2, 0)
+    };
+
+    private static TextBlock CollectionCardUserCaption() => new()
+    {
+        Text = "User collection",
+        FontSize = 12,
+        Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TertiaryTextBrush"],
+        Margin = new Thickness(2, 0, 2, 0)
+    };
+
+    // A write belongs to the collection, not to the card that happened to start it.
+    private readonly HashSet<(int LibraryId, string Id)> _pendingCollectionPins = [];
+
+    private static string CollectionPinTip(bool pinned) => AppStrings.Get(pinned
+        ? "web.collections.posterCard.unpinFromSidebar" : "web.collections.posterCard.pinToSidebar");
+
+    private async Task ToggleCollectionPinAsync(int libraryId, string id, Func<Task<bool>> write)
+    {
+        var key = (libraryId, id);
+        if (!_pendingCollectionPins.Add(key)) return;
+        IEnumerable<Button> Buttons() => _collectionCardGrids.SelectMany(grid => grid.Built.Values)
+            .Where(card => card.PinKey == key).Select(card => card.PinButton).OfType<Button>();
+
+        var apiClient = App.Services.GetRequiredService<SiloApiClient>();
+        var context = apiClient.CaptureContext();
+        bool? result = null;
+        try
+        {
+            foreach (var button in Buttons()) button.IsEnabled = false;
+            result = await write();
+        }
+        catch (OperationCanceledException) { } // The retired shell did not commit a result.
+        catch (Exception ex)
+        {
+            if (IsLoaded && apiClient.IsCurrentContext(context) && Buttons().Any(button => button.IsLoaded))
+                App.Services.GetRequiredService<ToastService>().Error(ex, MediaItemCardActions.Problem(ex, ex is InvalidDataException ? ex.Message : "Silo could not update sidebar pins."));
+        }
+        finally
+        {
+            _pendingCollectionPins.Remove(key);
+            var pinned = result ?? (App.MainWindowInstance?.IsSidebarPin(libraryId, "collection", id) == true);
+            foreach (var button in Buttons())
+            {
+                ((FontIcon)button.Content).Glyph = pinned ? "\uE841" : "\uE840";
+                button.Opacity = pinned ? 1 : 0;
+                ToolTipService.SetToolTip(button, CollectionPinTip(pinned));
+                button.IsEnabled = true;
+            }
+        }
+    }
+
+    private FrameworkElement CreateCollectionCard(LibraryTabCollectionDisplay collection, double cardWidth, CollectionCardRealization realization)
     {
         var posterHeight = cardWidth * 1.5;
         // Poster area
@@ -4423,7 +4484,7 @@ public sealed partial class LibraryPage : Page,
 
         if (!string.IsNullOrEmpty(collection.PosterUrl))
         {
-            _ = LoadCollectionPosterAsync(posterBorder, collection);
+            _ = LoadCollectionPosterAsync(posterBorder, collection, realization.Lifetime.Token);
         }
 
         var countBadge = new Border
@@ -4448,16 +4509,7 @@ public sealed partial class LibraryPage : Page,
         posterGrid.Children.Add(countBadge);
 
         // Title
-        var titleText = new TextBlock
-        {
-            Text = collection.Title,
-            FontSize = 13,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["PrimaryTextBrush"],
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 1,
-            Margin = new Thickness(2, 10, 2, 0)
-        };
+        var titleText = CollectionCardTitle(collection.Title);
 
         var content = new StackPanel
         {
@@ -4469,13 +4521,8 @@ public sealed partial class LibraryPage : Page,
 
         if (collection.IsUserCollection)
         {
-            content.Children.Add(SiloPlayer.Controls.MediaItemCardActions.Localize(new TextBlock
-            {
-                Text = "User collection",
-                FontSize = 12,
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TertiaryTextBrush"],
-                Margin = new Thickness(2, 0, 2, 0)
-            }, text: "web.collections.posterCard.userCollection"));
+            content.Children.Add(SiloPlayer.Controls.MediaItemCardActions.Localize(CollectionCardUserCaption(),
+                text: "web.collections.posterCard.userCollection"));
         }
 
         var card = new Grid
@@ -4496,13 +4543,14 @@ public sealed partial class LibraryPage : Page,
         card.Children.Add(openButton);
 
         Button? pinButton = null;
-        FontIcon? pinIcon = null;
         if (!collection.IsUserCollection && ViewModel.Library is { } ownerLibrary)
         {
             var pinned = App.MainWindowInstance?.IsSidebarPin(ownerLibrary.Id, "collection", collection.Id) == true;
-            pinIcon = new FontIcon { Glyph = pinned ? "\uE841" : "\uE840", FontSize = 14 };
-            pinButton = new Button
+            var key = (ownerLibrary.Id, collection.Id);
+            realization.PinKey = key;
+            realization.PinButton = pinButton = new Button
             {
+                IsEnabled = !_pendingCollectionPins.Contains(key),
                 Width = 30,
                 Height = 30,
                 Padding = new Thickness(0),
@@ -4511,36 +4559,17 @@ public sealed partial class LibraryPage : Page,
                 VerticalAlignment = VerticalAlignment.Top,
                 CornerRadius = new CornerRadius(8),
                 Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(170, 0, 0, 0)),
-                Content = pinIcon,
+                Content = new FontIcon { Glyph = pinned ? "\uE841" : "\uE840", FontSize = 14 },
                 Opacity = pinned ? 1 : 0,
             };
-            SiloPlayer.Controls.MediaItemCardActions.BindText(pinButton, "ToolTip", element => ToolTipService.SetToolTip(element, SiloPlayer.Core.Localization.AppStrings.Get(App.MainWindowInstance?.IsSidebarPin(ownerLibrary.Id, "collection", collection.Id) == true ? "web.collections.posterCard.unpinFromSidebar" : "web.collections.posterCard.pinToSidebar")));
+            MediaItemCardActions.BindText(pinButton, "ToolTip", element => ToolTipService.SetToolTip(element,
+                CollectionPinTip(App.MainWindowInstance?.IsSidebarPin(ownerLibrary.Id, "collection", collection.Id) == true)));
             pinButton.Tapped += (_, tapArgs) => tapArgs.Handled = true;
             pinButton.Click += async (_, args) =>
             {
                 if (App.MainWindowInstance is not MainWindow window) return;
-                var apiClient = App.Services.GetRequiredService<SiloApiClient>();
-                var context = apiClient.CaptureContext();
-                pinButton.IsEnabled = false;
-                try
-                {
-                    var nowPinned = await window.ToggleSidebarPinAsync(
-                        ownerLibrary.Id, "collection", collection.Id, collection.Title);
-                    pinIcon.Glyph = nowPinned ? "\uE841" : "\uE840";
-                    pinButton.Opacity = nowPinned ? 1 : 0;
-                    ToolTipService.SetToolTip(pinButton, SiloPlayer.Core.Localization.AppStrings.Get(nowPinned ? "web.collections.posterCard.unpinFromSidebar" : "web.collections.posterCard.pinToSidebar"));
-                }
-                catch (OperationCanceledException)
-                {
-                    // A retired shell did not commit this control's result.
-                    // Retain its previous presentation until normal refresh.
-                }
-                catch (Exception ex)
-                {
-                    if (IsLoaded && pinButton.IsLoaded && apiClient.IsCurrentContext(context))
-                        App.Services.GetRequiredService<ToastService>().Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex, ex is InvalidDataException ? ex.Message : "Silo could not update sidebar pins."));
-                }
-                finally { pinButton.IsEnabled = true; }
+                await ToggleCollectionPinAsync(ownerLibrary.Id, collection.Id, () =>
+                    window.ToggleSidebarPinAsync(ownerLibrary.Id, "collection", collection.Id, collection.Title));
             };
             card.Children.Add(pinButton);
         }
@@ -4635,7 +4664,7 @@ public sealed partial class LibraryPage : Page,
         }
     }
 
-    private async Task LoadCollectionPosterAsync(Border posterBorder, LibraryTabCollectionDisplay collection)
+    private async Task LoadCollectionPosterAsync(Border posterBorder, LibraryTabCollectionDisplay collection, CancellationToken lifetime)
     {
         try
         {
@@ -4647,9 +4676,9 @@ public sealed partial class LibraryPage : Page,
                 "collection_poster",
                 collection.PosterUrl!,
                 httpClient,
-                CancellationToken.None);
+                lifetime);
 
-            if (bytes == null) return;
+            if (bytes == null || lifetime.IsCancellationRequested) return;
 
             var bitmapImage = new BitmapImage
             {
@@ -4658,6 +4687,7 @@ public sealed partial class LibraryPage : Page,
             };
             using var stream = new MemoryStream(bytes);
             await bitmapImage.SetSourceAsync(stream.AsRandomAccessStream());
+            if (lifetime.IsCancellationRequested) return;
 
             posterBorder.Child = new Image { FlowDirection = FlowDirection.LeftToRight,
                 Source = bitmapImage,
