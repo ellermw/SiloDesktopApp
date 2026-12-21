@@ -63,16 +63,23 @@ public sealed class UpgradeAuthenticationRegressionTests
     {
         var mainWindow = ReadRepoFile("src", "SiloPlayer", "MainWindow.xaml.cs");
         var sidebarPublication = ReadRepoFile("src", "SiloPlayer", "MainWindow.SidebarPublication.cs");
+        var hideStart = mainWindow.IndexOf("public void HideMainNavigation()", StringComparison.Ordinal);
+        var hideEnd = mainWindow.IndexOf("private void NavView_PaneClosing", hideStart, StringComparison.Ordinal);
+        var retireStart = sidebarPublication.IndexOf("private void RetireSidebarNavigation(", StringComparison.Ordinal);
+        var retireEnd = sidebarPublication.IndexOf("private void PublishSidebar()", retireStart, StringComparison.Ordinal);
+        var retirement = sidebarPublication[retireStart..retireEnd];
 
         Assert.Contains("private bool CanExposeAuthenticatedNavigation", mainWindow);
         Assert.Contains("_authService.IsLoggedIn", mainWindow);
         Assert.Contains("!string.IsNullOrWhiteSpace(_authService.SelectedProfileId)", mainWindow);
         Assert.Contains("NavView.IsPaneOpen = false;", mainWindow);
-        Assert.Contains("RetireSidebarNavigation();", mainWindow);
-        Assert.Contains("RemoveDynamicLibraryNavItems();", sidebarPublication);
+        Assert.Contains("RetireSidebarNavigation();", mainWindow[hideStart..hideEnd]);
+        Assert.Contains("RemoveDynamicLibraryNavItems();", retirement);
         Assert.Contains("NavView.IsPaneVisible = CanExposeAuthenticatedNavigation;", mainWindow);
         Assert.Contains("if (!CanExposeAuthenticatedNavigation)", mainWindow);
-        Assert.Contains("BuildPluginApps([]);", mainWindow);
+        // Null retires the snapshot; an empty list is a successful plugin read.
+        Assert.Contains("BuildPluginApps(null);", retirement);
+        Assert.Contains("if (installations == null || !CanExposeAuthenticatedNavigation)", mainWindow);
     }
 
     [Fact]
