@@ -2130,6 +2130,7 @@ public sealed partial class MainWindow : Window
         _ = RunShellWorkAsync("access_library_navigation", () => LoadShellNavigationAsync(shellKey, token));
         _ = RunShellWorkAsync("access_navigation_capabilities", () => RefreshUserNavigationCapabilitiesAsync(shellKey, token));
         _ = RunShellWorkAsync("access_profile_display", () => UpdateProfileDisplayAsync(shellKey, token));
+        QueuePluginAppsIfNeeded(shellKey, token);
         // Foreground playback retains its surface and requests. Catch up the covered route when it becomes useful.
         // Box sets consume LibraryCacheInvalidated in place. Re-navigation would
         // retire the visit (and accepted playback still preparing in Idle/Minimized).
@@ -2197,12 +2198,7 @@ public sealed partial class MainWindow : Window
                 () => RefreshUserNavigationCapabilitiesAsync(shellKey, shellToken));
             _ = RunShellWorkAsync("theme_sync", () => SyncThemeAfterNavigationAsync(shellKey, shellToken));
             TryShellAction("theme_switcher", BuildThemeDots);
-            // Let the first page and library navigation issue their reads before optional plugins.
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-            {
-                if (IsCurrentShellHydration(shellKey, shellToken))
-                    _ = RunShellWorkAsync("plugin_navigation", () => RefreshPluginAppsAsync(shellKey, shellToken));
-            });
+            QueuePluginAppsIfNeeded(shellKey, shellToken);
             EnsureNotificationSubscription(shellKey);
 
             // Build the hidden native video host only after authentication and
@@ -3167,7 +3163,6 @@ public sealed partial class MainWindow : Window
         RestoreAppSidebar();
         ApplyMainNavigationHidden();
         RetireSidebarNavigation();
-        BuildPluginApps([]);
         _hydratedShellKey = null;
         _pendingDetailCatchUp = false;
         CancelShellHydration();
@@ -3946,15 +3941,25 @@ public sealed partial class MainWindow : Window
              && string.Equals(pin.Id, pinId, StringComparison.Ordinal));
     }
 
+    private bool _pluginAppsReady;
+
+    private void QueuePluginAppsIfNeeded(string shellKey, CancellationToken shellToken)
+    {
+        // A replacement hydration must take over an unpublished read, but keep
+        // an accepted snapshot (including an empty list) for the same shell.
+        if (_pluginAppsReady) return;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (!_pluginAppsReady && IsCurrentShellHydration(shellKey, shellToken))
+                _ = RunShellWorkAsync("plugin_navigation", () => RefreshPluginAppsAsync(shellKey, shellToken));
+        });
+    }
+
     private async Task RefreshPluginAppsAsync(
         string shellKey,
         CancellationToken cancellationToken)
     {
-        if (!IsCurrentShellHydration(shellKey, cancellationToken))
-        {
-            BuildPluginApps([]);
-            return;
-        }
+        if (!IsCurrentShellHydration(shellKey, cancellationToken)) return;
 
         try
         {
@@ -3973,14 +3978,15 @@ public sealed partial class MainWindow : Window
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (IsCurrentShellHydration(shellKey, cancellationToken))
-                    BuildPluginApps([]);
+                    BuildPluginApps(null);
             });
         }
     }
 
-    private void BuildPluginApps(IReadOnlyList<PluginSettingsSummary> installations)
+    private void BuildPluginApps(IReadOnlyList<PluginSettingsSummary>? installations)
     {
         var headerIndex = NavView.MenuItems.IndexOf(AppsHeader);
+        _pluginAppsReady = false;
         if (headerIndex < 0) return;
         while (NavView.MenuItems.Count > headerIndex + 1)
         {
@@ -3988,7 +3994,7 @@ public sealed partial class MainWindow : Window
             NavView.MenuItems.RemoveAt(headerIndex + 1);
         }
 
-        if (!CanExposeAuthenticatedNavigation)
+        if (installations == null || !CanExposeAuthenticatedNavigation)
         {
             AppsHeader.Visibility = Visibility.Collapsed;
             return;
@@ -4006,6 +4012,7 @@ public sealed partial class MainWindow : Window
                 }))
             .ToList();
         AppsHeader.Visibility = links.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _pluginAppsReady = true;
         if (links.Count == 0) return;
 
         var distinctCategories = links

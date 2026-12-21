@@ -49,7 +49,7 @@ public sealed partial class MainWindow
             HomeNavItem.Visibility = Visibility.Visible;
             RecommendationsNavItem.Visibility = Visibility.Visible;
             CalendarNavItem.Visibility = Visibility.Visible;
-            BuildPluginApps([]);
+            BuildPluginApps(null);
             AppsHeader.Visibility = Visibility.Collapsed;
         }
         _sidebarPins = [];

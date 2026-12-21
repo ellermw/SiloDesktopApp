@@ -29,6 +29,7 @@ internal static class SidebarPublicationNativeFixture
     private static bool LibraryRead, PinRead;
     private static int LibraryReadCount;
     private static int PinReadCount;
+    private static int PluginReadCount;
     private static string? LastWrite;
     private static object User = new { id = "fixture", username = "Fixture", role = "user" };
     private static Library Lib(int id, string name, string type = "movies") => new() { Id = id, Name = name, Type = type };
@@ -183,13 +184,14 @@ internal static class SidebarPublicationNativeFixture
         HeldLibraries = NewHeld(); LibraryRead = false;
         var accessApp = Nodes(nav).First(n => n.Tag?.GetType().Name == "PluginAppNavTag");
         var beforeAccessReads = LibraryReadCount;
+        var beforeAccessPlugins = PluginReadCount;
         var context = provider.GetRequiredService<SiloApiClient>().InvalidateAccessContext();
         typeof(MainWindow).GetMethod("OnAccessChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [context]);
         await Until(() => LibraryRead); await Drain();
         Check(LibraryReadCount == beforeAccessReads + 1, "access authority refresh starts exactly one library hydration");
         HeldLibraries.SetResult(Json(new { items = new[] { Lib(1, "After access refresh") } })); HeldLibraries = null;
         await Until(() => LibraryNodes(nav).Length > 0); await Drain();
-        Check(Nodes(nav).Contains(accessApp), "same-identity access refresh retains plugin route without requiring a plugin reload");
+        Check(Nodes(nav).Contains(accessApp) && PluginReadCount == beforeAccessPlugins, "same-identity access refresh retains plugin route without requiring a plugin reload");
         // A queued unpin belongs to the viewer that clicked it, including the
         // read/write boundary. A new profile's pins must never be overwritten.
         var outgoingLibrary = LibraryNodes(nav)[0];
@@ -253,6 +255,19 @@ internal static class SidebarPublicationNativeFixture
         window.HideMainNavigation();
         Check(LibraryNodes(nav).Length == 0 && PrimaryNodes(nav).Length == 0, "hide retires library and custom primary nodes");
         await Drain(); Check(LibraryNodes(nav).Length == 0 && PrimaryNodes(nav).Length == 0, "queued old publication cannot repopulate hidden shell");
+
+        // Stay on this dispatcher turn until access has replaced the startup token.
+        var beforeStartup = PluginReadCount;
+        window.ShowMainNavigation();
+        var startup = ((CancellationTokenSource)typeof(MainWindow).GetField("_shellHydrationCts", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!).Token;
+        context = provider.GetRequiredService<SiloApiClient>().InvalidateAccessContext();
+        typeof(MainWindow).GetMethod("OnAccessChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [context]);
+        Check(startup.IsCancellationRequested && PluginReadCount == beforeStartup, "access replaces startup hydration before deferred plugin discovery");
+        await Until(() => Nodes(nav).Any(n => n.Tag?.GetType().Name == "PluginAppNavTag"));
+        var apps = Nodes(nav).Where(n => n.Tag?.GetType().Name == "PluginAppNavTag").ToArray();
+        Check(PluginReadCount == beforeStartup + 1 && apps.Length == 1 && Equals(apps[0].Content, "Fixture App"),
+            "replacement hydration reads and publishes the current plugin link exactly once");
+        window.HideMainNavigation();
         if (Failures.Count > 0) throw new InvalidOperationException("Sidebar publication failures: " + string.Join("; ", Failures));
     }
     private static async Task CheckPinWriteRetiresReadAsync(MainWindow window, NavigationViewItem library)
@@ -478,7 +493,10 @@ internal static class SidebarPublicationNativeFixture
         if (path == "/api/v2/settings/contract/capabilities")
             return Json(new { api_version = 1, manifest_revision = 22, client_families = new[] { "desktop", "web" }, supports_batched_effective = true, supports_idempotent_writes = true });
         if (path == "/api/v2/settings/plugins")
+        {
+            Interlocked.Increment(ref PluginReadCount);
             return HeldPlugins != null ? await CloneHeldAsync(HeldPlugins.Task) : Json(PluginData("Fixture App"));
+        }
         return Json(new { items = Array.Empty<object>(), settings = Array.Empty<object>(), sections = Array.Empty<object>(), devices = Array.Empty<object>(), providers = Array.Empty<object>() });
     }
 }
