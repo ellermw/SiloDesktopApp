@@ -17,17 +17,39 @@ namespace SiloPlayer.Views;
 public sealed partial class LibraryPage
 {
     /// <summary>One section's poster grid: a slot per collection, in order, and the slots that hold a card.</summary>
-    private sealed class CollectionCardGrid(WrapPanel panel, double cardWidth)
+    private sealed class CollectionCardGrid(WrapPanel panel, double cardWidth, int start)
     {
         internal WrapPanel Panel { get; } = panel;
         internal double CardWidth { get; } = cardWidth;
-        internal HashSet<int> Built { get; } = [];
+        internal int Start { get; } = start;
+        internal Dictionary<int, CollectionCardRealization> Built { get; } = [];
         /// <summary>The page viewport in the panel's own coordinates, as the last layout pass reported it.</summary>
         internal Rect? Viewport { get; set; }
     }
 
+    private sealed class CollectionCardRealization : IDisposable
+    {
+        internal CancellationTokenSource Lifetime { get; } = new();
+        internal (int LibraryId, string Id)? PinKey;
+        internal Button? PinButton;
+
+        public void Dispose()
+        {
+            Lifetime.Cancel();
+            Lifetime.Dispose();
+        }
+    }
+
     private readonly List<CollectionCardGrid> _collectionCardGrids = [];
     private bool _collectionCardsQueued;
+
+    private void RetireCollectionCardGrids()
+    {
+        foreach (var grid in _collectionCardGrids)
+            foreach (var card in grid.Built.Values) card.Dispose();
+        _collectionCardGrids.Clear();
+    }
+
     // The tab was built before its first layout gave it a width, so its slots are one pixel wide. No card is
     // built for them: the resize pass that follows that layout builds the slots again at the real width.
     private bool CollectionSlotsAwaitWidth => CollectionsPanel.ActualWidth <= 0 || _collectionCardWidth <= 1;
@@ -52,8 +74,11 @@ public sealed partial class LibraryPage
         var heights = MeasureCollectionCardHeights(cardWidth);
         foreach (var collection in section.Collections)
             panel.Children.Add(new Grid { Width = cardWidth, MinHeight = collection.IsUserCollection ? heights.User : heights.Server, Tag = collection });
-        var grid = new CollectionCardGrid(panel, cardWidth);
+        var start = _collectionCardGrids.LastOrDefault() is { } previous ? previous.Start + previous.Panel.Children.Count : 0;
+        var grid = new CollectionCardGrid(panel, cardWidth, start);
         _collectionCardGrids.Add(grid);
+        panel.GotFocus += (_, _) => QueueCollectionCardsInView();
+        panel.LostFocus += (_, _) => QueueCollectionCardsInView();
         // Raised after layout whenever the visible part of the panel changes: first layout, scrolling,
         // a resize, the tab coming back. Cards are built on the next dispatcher turn, never inside layout.
         panel.EffectiveViewportChanged += (_, args) =>
@@ -69,6 +94,22 @@ public sealed partial class LibraryPage
     {
         if (CollectionSlotsAwaitWidth) return;
         var viewportHeight = CollectionsPanel.ViewportHeight > 0 ? CollectionsPanel.ViewportHeight : ActualHeight > 0 ? ActualHeight : 900;
+        if (CollectionsPanel.VerticalOffset > 0)
+        {
+            // A resize or same-library reload retains the offset, not necessarily the row breaks.
+            // Lay out just the slots so section headings, wrapping and extent clamping are exact.
+            CollectionsPanel.UpdateLayout();
+            // The scroll transform can still show the old offset until the next ViewChanged.
+            var overscroll = Math.Max(0, CollectionsPanel.VerticalOffset - CollectionsPanel.ScrollableHeight);
+            foreach (var grid in _collectionCardGrids)
+            {
+                if (grid.Panel.ActualHeight <= 0) continue;
+                var top = CollectionsPanel.TransformToVisual(grid.Panel).TransformPoint(new()).Y - overscroll;
+                var (first, end) = CollectionSlotsBetween(grid.Panel.Children, top, top + viewportHeight);
+                for (var index = first; index < end; index++) BuildCollectionCardAt(grid, index);
+            }
+            return;
+        }
         var columns = Math.Max(1, _uiCustomizationService.GetPosterColumnCount(WebUiViewport.Width(this, ActualWidth)));
         var budget = columns * ((int)Math.Ceiling(viewportHeight / Math.Max(60, _collectionCardWidth * 1.5)) + 1);
         foreach (var grid in _collectionCardGrids)
@@ -78,9 +119,11 @@ public sealed partial class LibraryPage
 
     private void BuildCollectionCardAt(CollectionCardGrid grid, int index)
     {
-        if (!grid.Built.Add(index)) return;
+        if (grid.Built.ContainsKey(index)) return;
+        var realization = new CollectionCardRealization();
+        grid.Built.Add(index, realization);
         var slot = (Grid)grid.Panel.Children[index];
-        var card = CreateCollectionCard((LibraryTabCollectionDisplay)slot.Tag, grid.CardWidth);
+        var card = CreateCollectionCard((LibraryTabCollectionDisplay)slot.Tag, grid.CardWidth, realization);
         card.VerticalAlignment = VerticalAlignment.Top;
         slot.Children.Add(card);
     }
@@ -103,28 +146,37 @@ public sealed partial class LibraryPage
             QueueCollectionResize();
             return;
         }
-        Grid? focusedSlot = null;
+        // Use tab order across sections, including when the wheel leaves focus far outside the viewport.
+        var focusedIndex = -2;
         if (XamlRoot != null)
             for (var node = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; node != null; node = VisualTreeHelper.GetParent(node))
-                if (node is Grid { Tag: LibraryTabCollectionDisplay, Parent: WrapPanel } slot) { focusedSlot = slot; break; }
+                if (node is Grid { Tag: LibraryTabCollectionDisplay, Parent: WrapPanel panel } slot &&
+                    _collectionCardGrids.FirstOrDefault(grid => grid.Panel == panel) is { } owner)
+                {
+                    focusedIndex = owner.Start + panel.Children.IndexOf(slot);
+                    break;
+                }
 
         foreach (var grid in _collectionCardGrids)
         {
-            if (grid.Viewport is not { IsEmpty: false, Height: > 0 } viewport || grid.Panel.ActualHeight <= 0) continue;
             var slots = grid.Panel.Children;
+            var focus = focusedIndex - grid.Start;
+            for (var index = Math.Max(0, focus - 1); index <= focus + 1 && index < slots.Count; index++)
+                BuildCollectionCardAt(grid, index);
+            if (grid.Viewport is not { IsEmpty: false, Height: > 0 } viewport || grid.Panel.ActualHeight <= 0) continue;
             // One viewport of cards is ready on each side before it scrolls in; a card is given up two away.
             var (first, end) = CollectionSlotsBetween(slots, viewport.Top - viewport.Height, viewport.Bottom + viewport.Height);
             var (keepFirst, keepEnd) = CollectionSlotsBetween(slots, viewport.Top - viewport.Height * 2, viewport.Bottom + viewport.Height * 2);
-            foreach (var index in grid.Built.Where(index => index < keepFirst || index >= keepEnd).ToArray())
+            foreach (var index in grid.Built.Keys.Where(index => index < keepFirst || index >= keepEnd).ToArray())
             {
-                if (index >= slots.Count) { grid.Built.Remove(index); continue; }
+                if (Math.Abs(index - focus) <= 1) continue;
+                grid.Built[index].Dispose();
+                grid.Built.Remove(index);
+                if (index >= slots.Count) continue;
                 var slot = (Grid)slots[index];
-                // Removing the focused card would move keyboard focus, and the page with it.
-                if (ReferenceEquals(slot, focusedSlot)) continue;
                 // A row never gets shorter than it was drawn, whatever its cards measured.
                 if (slot.ActualHeight > slot.MinHeight) slot.MinHeight = slot.ActualHeight;
                 slot.Children.Clear();
-                grid.Built.Remove(index);
             }
             for (var index = first; index < end; index++) BuildCollectionCardAt(grid, index);
         }

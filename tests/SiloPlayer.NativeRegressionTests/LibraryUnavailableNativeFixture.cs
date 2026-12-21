@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
@@ -343,6 +344,10 @@ internal static class LibraryUnavailableNativeFixture
                 if (wire.IncludedHidden) failures.Add("Library navigation used the visibility-management list");
 
                 // A library with 1,200 collections builds cards only near the viewport. Building them all froze the app for seconds.
+                // Keep all download slots occupied until three disjoint bands have been realized.
+                var blockers = Enumerable.Range(0, 16).Select(index => images.GetImageAsync($"busy-{index}", "collection_poster",
+                    $"https://library-unavailable.invalid/busy/{index}", http)).ToArray();
+                await Until(() => Volatile.Read(ref wire.HeldPosters) == blockers.Length);
                 var opening = System.Diagnostics.Stopwatch.StartNew();
                 routes.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(new Library { Id = 9, Name = "Large", Type = "movie" }, "Collections"));
                 // The slots are rebuilt once the tab has its width, so they are looked up each time.
@@ -378,9 +383,15 @@ internal static class LibraryUnavailableNativeFixture
                 if (Enumerable.Range(0, 100).Any(index => InView(index) && !Built(index))) failures.Add("A collection in view at the top has no card");
                 if (Math.Abs(Slot(0).ActualHeight - emptySlotHeight) > .6) failures.Add("A slot without its card is not as tall as one with it");
                 await MediaParityNativeFixture.CaptureAsync(routes, "library-collections-large-top.png");
+                panel.ChangeView(null, panel.ScrollableHeight / 2, null, true);
+                await Until(() => Built(600) && !Built(0));
                 panel.ChangeView(null, panel.ScrollableHeight, null, true);
                 await Until(() => panel.VerticalOffset >= panel.ScrollableHeight - 1 && Built(1199) && !Built(0));
                 await Task.Delay(300);
+                wire.PosterGate.TrySetResult();
+                await Task.WhenAll(blockers);
+                await Until(() => wire.PosterReads.Contains(1199));
+                if (wire.PosterReads.Any(index => !Built(index))) failures.Add("An abandoned poster stayed queued ahead of the final viewport");
                 collectionsPage.UpdateLayout();
                 var builtAtEnd = BuiltCount();
                 Program.Log($"OBSERVATION large library: {builtAtEnd} cards built at the end; extent {panel.ExtentHeight:F0}");
@@ -388,6 +399,70 @@ internal static class LibraryUnavailableNativeFixture
                 if (Enumerable.Range(1100, 100).Any(index => InView(index) && !Built(index))) failures.Add("A collection in view at the end has no card");
                 if (Math.Abs(panel.ExtentHeight - extent) > 1) failures.Add("Building cards while scrolling changed the length of the page");
                 await MediaParityNativeFixture.CaptureAsync(routes, "library-collections-large-end.png");
+
+                async Task CheckDeepRebuild(string reason, Action rebuild)
+                {
+                    var previousSlot = Slot(0);
+                    bool? seeded = null;
+                    bool DeepBandReady() => !Built(0) && Enumerable.Range(1100, 100).Any(InView) &&
+                        Enumerable.Range(1100, 100).Where(InView).All(Built);
+                    void FirstLayout(object? sender, object args)
+                    {
+                        if (host.Children.Count != 1 || ReferenceEquals(previousSlot, Slot(0))) return;
+                        host.LayoutUpdated -= FirstLayout;
+                        // Inspect after synchronous construction but before the normal-priority viewport pass.
+                        host.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () => seeded = DeepBandReady());
+                    }
+                    host.LayoutUpdated += FirstLayout;
+                    try
+                    {
+                        rebuild();
+                        await Until(() => seeded.HasValue);
+                        if (seeded != true) failures.Add($"{reason} did not initially build the retained band");
+                        await Until(DeepBandReady);
+                    }
+                    finally { host.LayoutUpdated -= FirstLayout; }
+                }
+                await CheckDeepRebuild("Deep resize", () => routes.Width = 1012);
+                routes.Navigate(typeof(Page));
+                await Until(() => !collectionsPage.IsLoaded);
+                await CheckDeepRebuild("Cached return", () => routes.GoBack());
+                panel.ChangeView(null, panel.ScrollableHeight, null, true);
+                await Until(() => Built(1199) && panel.VerticalOffset >= panel.ScrollableHeight - 1);
+
+                Button CardButton(int index, int child) => (Button)((Grid)Slot(index).Children.Single()).Children[child];
+                var originalPin = CardButton(1199, 1);
+                var pinGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var toggle = typeof(LibraryPage).GetMethod("ToggleCollectionPinAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .CreateDelegate<Func<int, string, Func<Task<bool>>, Task>>(collectionsPage);
+                var write = toggle(9, "many-1199", () => pinGate.Task);
+                if (originalPin.IsEnabled) failures.Add("The original pin stayed enabled during a write");
+
+                // Like wheel scrolling, ChangeView moves the viewport without transferring keyboard focus.
+                async Task CheckTraversal(int from, int child, double offset, int destination, FocusNavigationDirection direction)
+                {
+                    var focused = CardButton(from, child);
+                    await Until(() => focused.IsLoaded);
+                    if (!focused.Focus(FocusState.Keyboard)) throw new InvalidOperationException("Could not focus a collection button");
+                    await Task.Yield(); // Let the focus bring-into-view request run before scrolling away.
+                    panel.ChangeView(null, offset, null, true);
+                    await Until(() => Math.Abs(panel.VerticalOffset - offset) < 1 && Built(destination));
+                    var neighbor = direction == FocusNavigationDirection.Previous ? from - 1 : from + 1;
+                    if (!Built(neighbor) || !ReferenceEquals(FocusManager.GetFocusedElement(panel.XamlRoot), focused) ||
+                        !ReferenceEquals(FocusManager.FindNextElement(direction, new FindNextElementOptions { SearchRoot = panel }), CardButton(neighbor, 1 - child)))
+                        failures.Add($"{direction} skipped the adjacent collection after scrolling away");
+                }
+                await CheckTraversal(1195, 0, 0, 0, FocusNavigationDirection.Previous);
+                await Until(() => !Built(1199));
+                await CheckTraversal(1, 1, panel.ScrollableHeight, 1199, FocusNavigationDirection.Next);
+                var replacement = CardButton(1199, 1);
+                if (ReferenceEquals(originalPin, replacement) || replacement.IsEnabled) failures.Add("A replacement pin did not inherit the pending write");
+                await toggle(9, "many-1199", () => { failures.Add("The replacement started a second pin write"); return Task.FromResult(false); });
+                pinGate.SetResult(true);
+                await write;
+                if (!replacement.IsEnabled || replacement.Opacity != 1 || ((FontIcon)replacement.Content).Glyph != "\uE841" ||
+                    !Equals(ToolTipService.GetToolTip(replacement), SiloPlayer.Core.Localization.AppStrings.Get("web.collections.posterCard.unpinFromSidebar")))
+                    failures.Add("The replacement pin did not receive the completed write");
                 routes.Navigate(typeof(LibraryPage), otherLink);
                 await Until(() => model.Library?.Id == 8 && model.CollectionsLoaded && host.Children.Count == 1 &&
                     host.Children[0] is StackPanel next && next.Children.Last() is Panel { Children.Count: 1 } posters &&
@@ -397,6 +472,7 @@ internal static class LibraryUnavailableNativeFixture
             {
                 wire.StateGate?.TrySetResult();
                 wire.CollectionsGate?.TrySetResult();
+                wire.PosterGate.TrySetResult();
                 routes.Navigate(typeof(Page)); parent.Children.Remove(routes);
             }
             if (failures.Count > 0) throw new InvalidOperationException(string.Join("; ", failures));
@@ -419,9 +495,23 @@ internal static class LibraryUnavailableNativeFixture
         internal int CollectionReads;
         internal string? CollectionTitle;
         internal bool FailCollections;
+        internal readonly TaskCompletionSource PosterGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly System.Collections.Concurrent.ConcurrentQueue<int> PosterReads = new();
+        internal int HeldPosters;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri!;
+            if (uri.AbsolutePath.StartsWith("/busy/", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref HeldPosters);
+                await PosterGate.Task.WaitAsync(cancellationToken);
+                return new(HttpStatusCode.ServiceUnavailable);
+            }
+            if (uri.AbsolutePath.StartsWith("/posters/", StringComparison.Ordinal))
+            {
+                PosterReads.Enqueue(int.Parse(uri.Segments.Last()));
+                return new(HttpStatusCode.ServiceUnavailable);
+            }
             var json = "{\"items\":[]}";
             if (uri.AbsolutePath == "/api/v2/user/libraries")
             {
@@ -432,10 +522,11 @@ internal static class LibraryUnavailableNativeFixture
             }
             else if (uri.AbsolutePath == "/api/v2/library/9/collections")
             {
-                var many = Enumerable.Range(0, 1200).Select(index => new { id = "many-" + index, title = "Collection " + index }).ToArray();
+                var many = Enumerable.Range(0, 1200).Select(index => new { id = "many-" + index, title = "Collection " + index,
+                    poster_url = $"https://library-unavailable.invalid/posters/{index}" }).ToArray();
                 json = System.Text.Json.JsonSerializer.Serialize(new
                 {
-                    library_id = "9", collections = many.Select(entry => new { entry.id, library_id = "9", entry.title, group_id = "c" }),
+                    library_id = "9", collections = many.Select(entry => new { entry.id, library_id = "9", entry.title, entry.poster_url, group_id = "c" }),
                     groups = new[] { new { id = "c", name = "Large", kind = "admin", collections = many } }
                 });
             }
