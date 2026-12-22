@@ -48,6 +48,7 @@
              ItemsRepeater's fixed-height cells. -->
         <Grid
             Grid.Row="0"
+            FlowDirection="LeftToRight"
             CornerRadius="{StaticResource PosterCornerRadius}">
 
             <!-- Card background for hover -->
@@ -112,40 +113,40 @@
                  same position stack nicely. Populated by
                  PosterCard.UpdateBadges() using CardOverlayService prefs. -->
             <StackPanel
-                x:Name="OverlayTopLeft"
+                x:Name="OverlayTopLeft" x:DeferLoadStrategy="Lazy"
                 Orientation="Vertical"
                 Spacing="4"
                 VerticalAlignment="Top"
                 HorizontalAlignment="Left"
                 Margin="8" />
             <StackPanel
-                x:Name="OverlayTopRight"
+                x:Name="OverlayTopRight" x:DeferLoadStrategy="Lazy"
                 Orientation="Vertical"
                 Spacing="4"
                 VerticalAlignment="Top"
                 HorizontalAlignment="Right"
                 Margin="8" />
             <StackPanel
-                x:Name="OverlayBottomLeft"
+                x:Name="OverlayBottomLeft" x:DeferLoadStrategy="Lazy"
                 Orientation="Vertical"
                 Spacing="4"
                 VerticalAlignment="Bottom"
                 HorizontalAlignment="Left"
                 Margin="8,8,8,48" />
             <StackPanel
-                x:Name="OverlayBottomRight"
+                x:Name="OverlayBottomRight" x:DeferLoadStrategy="Lazy"
                 Orientation="Vertical"
                 Spacing="4"
                 VerticalAlignment="Bottom"
                 HorizontalAlignment="Right"
                 Margin="8,8,8,48" />
-            <StackPanel x:Name="OverlayLeftEdge" Spacing="4" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8" IsHitTestVisible="False" />
-            <StackPanel x:Name="OverlayRightEdge" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8" IsHitTestVisible="False" />
+            <StackPanel x:Name="OverlayLeftEdge" x:DeferLoadStrategy="Lazy" Spacing="4" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8" IsHitTestVisible="False" />
+            <StackPanel x:Name="OverlayRightEdge" x:DeferLoadStrategy="Lazy" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8" IsHitTestVisible="False" />
             <controls:CardWatchStatusIndicator x:Name="WatchStatus" />
 
             <!-- Selection remains above artwork and configured badges. -->
             <Border
-                x:Name="SelectionBadge"
+                x:Name="SelectionBadge" x:DeferLoadStrategy="Lazy"
                 Width="34"
                 Height="34"
                 Margin="10"

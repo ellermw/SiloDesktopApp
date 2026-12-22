@@ -7,7 +7,9 @@ namespace SiloPlayer.Helpers;
 /// <summary>Retains a small working set of visible artwork across native unload/reload.</summary>
 internal static class DecodedArtworkCache
 {
-    // A long grid scroll must not evict the Home posters needed on Back.
+    // A large Library row may borrow unused space from Home. The total limit
+    // stays 32 MiB, and Library never displaces a Home image needed on Back.
+    private const long MiB = 1024 * 1024;
     private sealed class WorkingSet(int count, long bytes)
     {
         internal readonly LinkedList<Entry> Recent = new();
@@ -25,11 +27,30 @@ internal static class DecodedArtworkCache
         string Url, int DecodeWidth, bool Hidden, long? AdminEpoch, int DecodeHeight, Surface Target, double Scale);
     private sealed record Entry(Key Key, BitmapImage Bitmap, long Bytes);
 
+    // A card can bind before it has a XamlRoot. Reuse the most recently
+    // displayed scale provisionally, then check the actual root on Loaded.
+    internal static double CardScale(FrameworkElement card) =>
+        card.XamlRoot?.RasterizationScale ?? _general?.Recent.Last?.Value.Key.Scale ?? 0;
+
     internal static Key? Capture(ImageService images, SiloApiClient? client, string url, int width, bool hidden,
         long? adminEpoch = null, int height = 0, Surface target = Surface.General, double scale = 0)
         => client == null ? null : new(images, client, client.CaptureIdentityContext(), url, width, hidden, adminEpoch, height, target, scale);
 
     internal static bool IsCurrent(Key? key) => key == null || key.Client.IsCurrentIdentityContext(key.Owner);
+
+    // Run on the owning UI thread. A token renewal for the same owner keeps its images.
+    internal static void RetirePreviousOwners()
+    {
+        if (_entries == null) return;
+        foreach (var (key, node) in _entries)
+        {
+            if (IsCurrent(key)) continue;
+            var set = key.Target == Surface.General ? _general! : _library!;
+            set.Recent.Remove(node);
+            set.Bytes -= node.Value.Bytes;
+            _entries.Remove(key);
+        }
+    }
 
     internal static bool TryGet(Key? key, out BitmapImage? bitmap)
     {
@@ -54,15 +75,22 @@ internal static class DecodedArtworkCache
         }
         var bytes = (long)bitmap.PixelWidth * bitmap.PixelHeight * 4;
         var set = key.Target == Surface.General
-            ? _general ??= new(32, 24L * 1024 * 1024)
-            : _library ??= new(16, 8L * 1024 * 1024);
+            ? _general ??= new(32, 24 * MiB)
+            : _library ??= new(16, 16 * MiB);
         if (!set.Fits(bytes)) return;
         _entries ??= new();
         if (_entries.Remove(key, out var previous)) { set.Recent.Remove(previous); set.Bytes -= previous.Value.Bytes; }
         var node = set.Recent.AddLast(new Entry(key, bitmap, bytes)); _entries.Add(key, node); set.Bytes += bytes;
-        while (set.OverBudget)
+        while (set.OverBudget) EvictOldest(set);
+        while (_library != null && _library.Bytes + (_general?.Bytes ?? 0) > 32 * MiB)
+            EvictOldest(_library);
+
+        static void EvictOldest(WorkingSet set)
         {
-            var oldest = set.Recent.First!; set.Recent.RemoveFirst(); _entries.Remove(oldest.Value.Key); set.Bytes -= oldest.Value.Bytes;
+            var oldest = set.Recent.First!;
+            set.Recent.RemoveFirst();
+            _entries!.Remove(oldest.Value.Key);
+            set.Bytes -= oldest.Value.Bytes;
         }
     }
 }

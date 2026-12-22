@@ -30,7 +30,7 @@
         <!-- Backdrop image area (16:9 aspect, rounded) —
              B32: image click starts playback (→ PlayerService.PlayAsync),
              text click (below) navigates to the detail page. -->
-        <Grid Grid.Row="0" CornerRadius="12" Tapped="OnImageTapped" Background="Transparent">
+        <Grid Grid.Row="0" FlowDirection="LeftToRight" CornerRadius="12" Tapped="OnImageTapped" Background="Transparent">
             <!-- Card background for hover -->
             <Border
                 x:Name="CardBackground"
@@ -115,12 +115,12 @@
 
             <!-- Hover overlays — MUST be last so they paint on top of image/gradient/progress/badges.
                  Z-order: background → image → gradient → progress → remaining badge → dim → play → border. -->
-            <StackPanel x:Name="OverlayTopLeft" Orientation="Vertical" Spacing="4" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="8" />
-            <StackPanel x:Name="OverlayTopRight" Orientation="Vertical" Spacing="4" VerticalAlignment="Top" HorizontalAlignment="Right" Margin="8" />
+            <StackPanel x:Name="OverlayTopLeft" x:DeferLoadStrategy="Lazy" Orientation="Vertical" Spacing="4" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="8" />
+            <StackPanel x:Name="OverlayTopRight" x:DeferLoadStrategy="Lazy" Orientation="Vertical" Spacing="4" VerticalAlignment="Top" HorizontalAlignment="Right" Margin="8" />
             <StackPanel x:Name="OverlayBottomLeft" Orientation="Vertical" Spacing="4" VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="8" IsHitTestVisible="False" />
             <StackPanel x:Name="OverlayBottomRight" Orientation="Vertical" Spacing="4" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="8" IsHitTestVisible="False" />
-            <StackPanel x:Name="OverlayLeftEdge" Spacing="4" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8" IsHitTestVisible="False" />
-            <StackPanel x:Name="OverlayRightEdge" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8" IsHitTestVisible="False" />
+            <StackPanel x:Name="OverlayLeftEdge" x:DeferLoadStrategy="Lazy" Spacing="4" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8" IsHitTestVisible="False" />
+            <StackPanel x:Name="OverlayRightEdge" x:DeferLoadStrategy="Lazy" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8" IsHitTestVisible="False" />
 
             <Border
                 x:Name="HoverDim"
@@ -280,7 +280,7 @@
                  Uses a rounded-full pill with emerald accent. Visible only when the server
                  attaches a badge string to the section item. -->
             <Border
-                x:Name="BadgePill"
+                x:Name="BadgePill" x:DeferLoadStrategy="Lazy"
                 HorizontalAlignment="Left"
                 Margin="0"
                 Height="16"

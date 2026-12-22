@@ -98,9 +98,8 @@ internal static class ScrollOffscreenImages
     }
 
     // A 1000x1500 JPEG with a gradient and noise (compresses like artwork; each image differs).
-    private static async Task<byte[]> EncodeAsync(int seed)
+    internal static async Task<byte[]> EncodeAsync(int seed, int w = 1000, int h = 1500)
     {
-        const int w = 1000, h = 1500;
         var pixels = new byte[w * h * 4];
         var random = new Random(seed);
         for (var y = 0; y < h; y++)
@@ -114,7 +113,7 @@ internal static class ScrollOffscreenImages
             }
         using var stream = new InMemoryRandomAccessStream();
         var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, stream);
-        encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, w, h, 96, 96, pixels);
+        encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)w, (uint)h, 96, 96, pixels);
         await encoder.FlushAsync();
         var bytes = new byte[stream.Size];
         stream.Seek(0);

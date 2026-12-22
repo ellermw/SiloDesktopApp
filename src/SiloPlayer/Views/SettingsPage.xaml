@@ -2410,6 +2410,8 @@
                                    loc:Localized.Text="native.settings.artworkCache.description" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
                         <Button x:Name="ReviewArtworkCacheButton" Content="Review old cache files" loc:Localized.Content="native.settings.artworkCache.review"
                                 Click="ReviewArtworkCache_Click" />
+                        <Button x:Name="ClearArtworkCacheButton" Content="Clear saved artwork" loc:Localized.Content="native.settings.artworkCache.clear"
+                                Click="ClearArtworkCache_Click" />
                         <TextBlock x:Name="ArtworkCacheReviewStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
                     </StackPanel>
                 </Border>

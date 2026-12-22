@@ -45,6 +45,12 @@ internal static partial class ArtworkMotionNativeFixture
         Frame? frame = null;
         try
         {
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "artwork-pressure")
+            {
+                await LibraryCachePressureAsync(parent, client, wire);
+                if (Failures.Count > 0) throw new InvalidOperationException(string.Join("; ", Failures));
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "artwork-first-mount")
             {
                 await FirstMountCasesAsync(parent, wire, client, spoilers);
@@ -184,7 +190,7 @@ internal static partial class ArtworkMotionNativeFixture
             frame.Navigate(typeof(Page)); parent.Children.Remove(frame); frame = null; await Task.Delay(300);
             foreach (var kind in new[] { "library", "poster", "landscape" })
                 await CardCasesAsync(parent, wire, client, kind);
-            await LibraryCachePressureAsync(parent);
+            await LibraryCachePressureAsync(parent, client, wire);
             await LibraryPlaceholderCasesAsync(parent, wire);
             await CardPlaceholderCasesAsync(parent, wire, "poster");
             await CardPlaceholderCasesAsync(parent, wire, "landscape");
@@ -223,7 +229,7 @@ internal static partial class ArtworkMotionNativeFixture
         var item = new MediaItem { ContentId = contentId ?? id, Title = id, Type = "movie", PosterUrl = "https://artwork-motion.invalid/art/" + id, BackdropUrl = "https://artwork-motion.invalid/art/" + id };
         switch (card) { case LibraryGridCard library: library.Bind(item, "title"); break; case PosterCard poster: poster.MediaItem = item; break; case LandscapeCard landscape: landscape.MediaItem = item; break; }
     }
-    private static async Task LibraryCachePressureAsync(StackPanel parent)
+    private static async Task LibraryCachePressureAsync(StackPanel parent, SiloApiClient client, Wire wire)
     {
         var card = new LibraryGridCard();
         var home = new PosterCard();
@@ -251,8 +257,54 @@ internal static partial class ArtworkMotionNativeFixture
             Check(ReferenceEquals(recent, CardImage(card).Source), "library keeps its recent decoded artwork");
             Bind(home, "home-before-library");
             Check(ReferenceEquals(original, CardImage(home).Source), "scrolling through 36 library posters preserves Home's decoded artwork");
+            var width = 400 / card.XamlRoot.RasterizationScale;
+            card.SetLayout(width, width * 1.5, width * 1.5 + 64);
+            foreach (var pixels in new[] { 1000, 500 })
+            {
+                wire.LargePoster = await ScrollOffscreenImages.EncodeAsync(31, pixels, pixels * 3 / 2);
+                var row = new List<BitmapImage>();
+                for (var index = 0; index < 8; index++)
+                {
+                    Bind(card, $"large-poster-{pixels}-{index}");
+                    await Until(() => CardImage(card).Source is BitmapImage { PixelWidth: > 0 });
+                    row.Add((BitmapImage)CardImage(card).Source);
+                }
+                var hits = 0;
+                for (var index = 0; index < row.Count; index++)
+                {
+                    Bind(card, $"large-poster-{pixels}-{index}");
+                    if (ReferenceEquals(row[index], CardImage(card).Source)) hits++;
+                }
+                Program.Log($"INFO library row return: {hits}/{row.Count} immediate hits at {row[0].PixelWidth}x{row[0].PixelHeight}");
+                // WinUI may report the source dimensions even when the requested decode is smaller.
+                var bytes = 4L * row[0].PixelWidth * row[0].PixelHeight;
+                Check(hits == Math.Min(row.Count, 16 * 1024 * 1024 / bytes), "large posters respect the Library byte limit");
+                if (pixels == 500) Check(hits == row.Count, "all eight 500x750 posters reuse spare capacity");
+            }
+            home.MediaItem = null;
+            Bind(home, "home-before-library");
+            Check(ReferenceEquals(original, CardImage(home).Source), "large library posters cannot displace Home");
+            var cache = typeof(PosterCard).Assembly.GetType("SiloPlayer.Helpers.DecodedArtworkCache")!;
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var retire = cache.GetMethod("RetirePreviousOwners", flags)!;
+            var entries = (System.Collections.IDictionary)cache.GetField("_entries", flags)!.GetValue(null)!;
+            retire.Invoke(null, null);
+            Check(entries.Count >= 2, "same-owner notification retains current artwork");
+            client.SetProfile("after-pressure");
+            retire.Invoke(null, null);
+            Check(entries.Count == 0, "profile change retires decoded artwork from both working sets");
         }
-        finally { parent.Children.Remove(host); }
+        finally
+        {
+            // IsLoaded changes before WinUI dispatches Unloaded. Let both cards
+            // detach from the fixture's overlay service before restoring the host.
+            var posterDetached = !home.IsLoaded;
+            var gridDetached = !card.IsLoaded;
+            home.Unloaded += (_, _) => posterDetached = true;
+            card.Unloaded += (_, _) => gridDetached = true;
+            parent.Children.Remove(host);
+            await Until(() => posterDetached && gridDetached);
+        }
     }
 
     private static async Task CardCasesAsync(StackPanel parent, Wire wire, SiloApiClient client, string kind)
@@ -445,6 +497,7 @@ internal static partial class ArtworkMotionNativeFixture
     {
         internal int InvalidCursors, LibraryId = 11;
         internal int ImageRequests, HeldLibraryStateReads, HeldLibraryFlagsReads;
+        internal byte[]? LargePoster;
         internal TaskCompletionSource? LibraryStateReadGate, LibraryFlagsReadGate;
         internal ConcurrentDictionary<string, int> Requests = new();
         internal ConcurrentDictionary<string, TaskCompletionSource> Gates = new();
@@ -457,8 +510,9 @@ internal static partial class ArtworkMotionNativeFixture
                 Interlocked.Increment(ref ImageRequests);
                 Requests.AddOrUpdate(path, 1, (_, count) => count + 1);
                 var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jT1sAAAAASUVORK5CYII=");
-                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
-                response.Content.Headers.ContentType = new("image/png");
+                var large = path.StartsWith("/art/large-poster-") ? LargePoster : null;
+                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(large ?? bytes) };
+                response.Content.Headers.ContentType = new(large == null ? "image/png" : "image/jpeg");
                 return Gates.TryGetValue(path, out var gate) ? CompleteImageAsync(response, gate) : Task.FromResult(response);
             }
             if (path == "/api/v2/user/libraries" && request.RequestUri.Query.Length == 0)

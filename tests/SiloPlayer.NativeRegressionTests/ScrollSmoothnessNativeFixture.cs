@@ -170,6 +170,28 @@ internal static class ScrollSmoothnessNativeFixture
             List<SiloPlayer.Controls.SectionRow> sectionRows = [];
             await Until(() => (sectionRows = ScrollArtworkCensus.Rows(root)).Count > 0 && ScrollArtworkCensus.RealizedCards(sectionRows.Take(1))[0] > 0, 15000, 50);
             var firstCards = opened.ElapsedMilliseconds;
+            if (Environment.GetEnvironmentVariable("SILO_SCROLL_EARLY") == "1")
+            {
+                Check(sectionRows.Count > 0, "first Home row appeared before early input");
+                var wheel = new Wheel(scroller);
+                using var early = new FrameRecorder(scroller, root);
+                await Task.Delay(300);
+                Program.Log($"INFO: early spin {opened.ElapsedMilliseconds - firstCards} ms after first cards, first cards {firstCards} ms");
+                await early.SegmentAsync("home-early", async () =>
+                {
+                    for (var i = 0; i < 10; i++) { wheel.Notch(+1); await Task.Delay(30); }
+                }, 10);
+                early.Analyze();
+                foreach (var line in early.Summary) Program.Log(line);
+                var spin = early.Segments.Single();
+                Check(spin.Moved > 0 && scroller.VerticalOffset > 0, "early wheel input moves Home");
+                Program.Log($"INFO: early spin peak cards per frame {spin.MostCardsInAFrame}");
+                Check(spin.MostCardsInAFrame < 10, "early scroll avoids a frame building a whole row");
+                await Until(() => ScrollArtworkCensus.RealizedCards(sectionRows).All(cards => cards >= 16), 15000, 100);
+                Check(ScrollArtworkCensus.RealizedCards(sectionRows).All(cards => cards >= 16),
+                    "all rows finish after early input");
+                return;
+            }
             bool InViewShown() => ScrollArtworkCensus.Take(sectionRows.Take(2)) is var rows && rows.Count == 2 && rows.All(r => r.Cards > 0 && r.Revealed == r.Cards);
             await Until(InViewShown, 20000, 50);
             var inViewArtwork = opened.ElapsedMilliseconds;
@@ -299,10 +321,17 @@ internal static class ScrollSmoothnessNativeFixture
                 await HandlesAfterFullGcAsync("after the live refreshes, again");
             }
             await CatalogRefreshDeadlinesAsync(vm, wire);
+            if (Environment.GetEnvironmentVariable("SILO_SCROLL_REFRESH_GC") == "1")
+                await HandlesAfterFullGcAsync("after catalog deadlines, before the second Home page");
             await AwayWhileBuildingAsync(window, root);
             if (Gc != null)
             {
                 await HandlesAfterFullGcAsync("after the live refreshes and a second Home page");
+                if (Environment.GetEnvironmentVariable("SILO_SCROLL_REFRESH_GC") == "1")
+                {
+                    await Task.Delay(3000);
+                    await HandlesAfterFullGcAsync("three seconds after returning to the first Home page");
+                }
                 ScrollHeapCensus.Take("after the live refreshes and a second Home page", Environment.GetEnvironmentVariable("SILO_SCROLL_ROOTS"));
                 Program.Log("INFO: scroll gc " + await ScrollCardHandles.MeasureAsync(root, vm.Sections[2].Items, landscape: false));
                 Program.Log("INFO: scroll gc " + await ScrollCardHandles.MeasureAsync(root, vm.Sections[4].Items, landscape: true));
@@ -778,6 +807,8 @@ internal static class ScrollSmoothnessNativeFixture
             var motionMs = firstMove < 0 ? 0 : (frames[lastMove + 1].Ticks - frames[firstMove].Ticks) * 1000.0 / Stopwatch.Frequency;
             // Frame timing statistics cover the motion window when there is one (what the eye follows), else the whole segment.
             var timed = firstMove < 0 ? intervals : intervals.Skip(firstMove).Take(motionFrames).ToList();
+            if (lastMove >= 0)
+                Summary.Add($"INFO: scroll {name} after movement worst={intervals.Skip(lastMove + 1).DefaultIfEmpty().Max():0.0}ms");
             var sorted = timed.OrderBy(v => v).ToList();
             double P(double q) => sorted.Count == 0 ? 0 : sorted[Math.Min(sorted.Count - 1, (int)Math.Ceiling(q * sorted.Count) - 1)];
             var layouts = frames.Count < 2 ? 0 : frames[^1].Layouts - frames[0].Layouts;

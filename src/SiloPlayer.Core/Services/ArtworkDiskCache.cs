@@ -471,6 +471,29 @@ internal sealed class ArtworkDiskCache : IDisposable
         finally { _maintenance.Release(); }
     }
 
+    // Explicit user action only. Do not scan for candidates or touch the legacy
+    // shared directory. The same handle, metadata and in-use checks as eviction
+    // apply, including the grace period for paths handed to a decoder.
+    internal async Task<(int Removed, int Remaining)> ClearIndexedAsync()
+    {
+        await _maintenance.WaitAsync(_stopping).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() =>
+            {
+                using var directory = OpenDirectory() ?? throw new IOException("Artwork cache unavailable.");
+                if (!_started && ReadFile(IndexName) != null && !LoadIndex(Now))
+                    throw new IOException("Artwork index unavailable.");
+                var removed = new Removals();
+                foreach (var pair in _entries.ToArray())
+                    Delete(directory, pair.Key, pair.Value, removed);
+                SaveIndex(directory);
+                return (removed.Count, _entries.Count);
+            }, _stopping).ConfigureAwait(false);
+        }
+        finally { _maintenance.Release(); }
+    }
+
     private MaintenanceResult Maintain()
     {
         var start = Stopwatch.GetTimestamp();

@@ -15,6 +15,33 @@ public sealed class ArtworkDiskCacheTests : IDisposable
     private string IndexPath => Path.Combine(DirectoryPath, ArtworkDiskCache.IndexName);
 
     [Fact]
+    public async Task ExplicitClearUsesTheSavedIndexAndPreservesActiveRecentReplacedAndUntrackedFiles()
+    {
+        string saved, active, replaced;
+        using (var initial = Open())
+        {
+            saved = await Download(initial, "saved");
+            active = await Download(initial, "active");
+            replaced = await Download(initial, "replaced");
+            await initial.DiskCache.MaintainAsync();
+        }
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        File.WriteAllText(replaced, "replacement");
+        var unrelated = Path.Combine(DirectoryPath, "123456789ABCDEF0.img");
+        File.Copy(saved, unrelated);
+        using var cache = Open();
+        var recent = await Download(cache, "recent");
+        using var lease = cache.DiskCache.BeginUse(active);
+        var result = await cache.DiskCache.ClearIndexedAsync();
+        Assert.Equal(1, result.Removed);
+        Assert.False(File.Exists(saved));
+        Assert.True(File.Exists(active));
+        Assert.True(File.Exists(recent));
+        Assert.True(File.Exists(unrelated));
+        Assert.Equal("replacement", File.ReadAllText(replaced));
+    }
+
+    [Fact]
     public async Task RecentlyRequestedArtworkSurvivesEqualWindowsAccessTimes()
     {
         using var cache = Open(90);

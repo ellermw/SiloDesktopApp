@@ -185,13 +185,22 @@ internal static class SidebarPublicationNativeFixture
         var accessApp = Nodes(nav).First(n => n.Tag?.GetType().Name == "PluginAppNavTag");
         var beforeAccessReads = LibraryReadCount;
         var beforeAccessPlugins = PluginReadCount;
+        HeldPlugins = NewHeld();
         var context = provider.GetRequiredService<SiloApiClient>().InvalidateAccessContext();
         typeof(MainWindow).GetMethod("OnAccessChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [context]);
+        Check(!Nodes(nav).Contains(accessApp), "access changes retire old plugin routes synchronously");
         await Until(() => LibraryRead); await Drain();
         Check(LibraryReadCount == beforeAccessReads + 1, "access authority refresh starts exactly one library hydration");
         HeldLibraries.SetResult(Json(new { items = new[] { Lib(1, "After access refresh") } })); HeldLibraries = null;
         await Until(() => LibraryNodes(nav).Length > 0); await Drain();
-        Check(Nodes(nav).Contains(accessApp) && PluginReadCount == beforeAccessPlugins, "same-identity access refresh retains plugin route without requiring a plugin reload");
+        await Until(() => PluginReadCount > beforeAccessPlugins);
+        Check(!Nodes(nav).Contains(accessApp), "library refresh cannot reinstate an unconfirmed route");
+        HeldPlugins.SetResult(Json(new { items = Array.Empty<object>() })); HeldPlugins = null;
+        await Drain();
+        window.ShowMainNavigation();
+        await Drain();
+        Check(!Nodes(nav).Any(n => n.Tag?.GetType().Name == "PluginAppNavTag") && PluginReadCount == beforeAccessPlugins + 1,
+            "same-owner navigation keeps the confirmed empty plugin snapshot without another read");
         // A queued unpin belongs to the viewer that clicked it, including the
         // read/write boundary. A new profile's pins must never be overwritten.
         var outgoingLibrary = LibraryNodes(nav)[0];
@@ -236,15 +245,18 @@ internal static class SidebarPublicationNativeFixture
         navigation.Navigate<HomePage>();
         await Until(() => navigation.Frame!.Content is HomePage home && home.IsLoaded && !home.ViewModel.IsLoading);
         var catchUpNode = LibraryNodes(nav)[0];
+        var beforeCatchUpPlugins = PluginReadCount;
         context = provider.GetRequiredService<SiloApiClient>().InvalidateAccessContext();
         typeof(MainWindow).GetMethod("OnReadCatchUpRequested", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [context]);
         await Drain(); Libraries = [Lib(1, "After Home catch-up")];
         await vm.ReloadLibrariesAsync(); await window.RefreshSidebarPinsAsync(); await Drain();
         Check(ReferenceEquals(LibraryNodes(nav)[0], catchUpNode) && (string)catchUpNode.Content == "After Home catch-up", "Home-only request catch-up permits next same-identity sidebar publication");
+        Check(PluginReadCount == beforeCatchUpPlugins, "transport-only catch-up keeps the accepted plugin snapshot");
         var catchUpPin = (NavigationViewItem)catchUpNode.MenuItems[0]; LastWrite = null;
         ((IInvokeProvider)new ButtonAutomationPeer(((Grid)catchUpPin.Content).Children.OfType<Button>().Single()).GetPattern(PatternInterface.Invoke)).Invoke();
         await Until(() => LastWrite != null); await Drain();
         Check(window.GetSidebarPins(1, "section").Count == 0, "retained unpin callback remains usable after request-only catch-up");
+        await CheckAccessBeforeReconnectAsync(window, nav, provider.GetRequiredService<SiloApiClient>());
         HeldLibraries = NewHeld(); LibraryRead = false; catalog.InvalidateLibraryCache();
         User = new { id = "new-owner", username = "New owner", role = "user" };
         auth.SetCurrentUser(new() { Id = "new-owner", Username = "New owner", Role = "user" });
@@ -267,9 +279,61 @@ internal static class SidebarPublicationNativeFixture
         var apps = Nodes(nav).Where(n => n.Tag?.GetType().Name == "PluginAppNavTag").ToArray();
         Check(PluginReadCount == beforeStartup + 1 && apps.Length == 1 && Equals(apps[0].Content, "Fixture App"),
             "replacement hydration reads and publishes the current plugin link exactly once");
+        await CheckPluginReadOrderAsync(window, nav);
         window.HideMainNavigation();
         if (Failures.Count > 0) throw new InvalidOperationException("Sidebar publication failures: " + string.Join("; ", Failures));
     }
+    private static async Task CheckAccessBeforeReconnectAsync(MainWindow window, NavigationView nav, SiloApiClient api)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var accessChanged = typeof(MainWindow).GetMethod("OnAccessChanged", flags)!;
+        var catchUp = typeof(MainWindow).GetMethod("OnReadCatchUpRequested", flags)!;
+        var previous = Nodes(nav).Single(n => n.Tag?.GetType().Name == "PluginAppNavTag");
+        var reads = PluginReadCount;
+        HeldPlugins = NewHeld();
+        var access = api.InvalidateAccessContext();
+        // Advance the transport before the UI can process the explicit revocation.
+        window.DispatcherQueue.TryEnqueue(() => accessChanged.Invoke(window, [access]));
+        Check(api.TryInvalidateAccessContext(access, out var reconnect, transportCatchUp: true), "transport follows explicit access change");
+        catchUp.Invoke(window, [reconnect]);
+        await Until(() => PluginReadCount > reads);
+        Check(!Nodes(nav).Contains(previous), "Home catch-up cannot swallow pending plugin retirement");
+        HeldPlugins.SetResult(Json(new { items = Array.Empty<object>() })); HeldPlugins = null;
+        await Drain();
+        Check(!Nodes(nav).Any(n => n.Tag?.GetType().Name == "PluginAppNavTag"), "reconnected shell honors revoked plugin access");
+    }
+
+    private static async Task CheckPluginReadOrderAsync(MainWindow window, NavigationView nav)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var refresh = typeof(MainWindow).GetMethod("RefreshPluginAppsAsync", flags)!;
+        var key = typeof(MainWindow).GetField("_hydratedShellKey", flags)!.GetValue(window);
+        var token = ((CancellationTokenSource)typeof(MainWindow).GetField("_shellHydrationCts", flags)!.GetValue(window)!).Token;
+        Task Read() => (Task)refresh.Invoke(window, [key, token])!;
+        NavigationViewItem? AppNode() => Nodes(nav).SingleOrDefault(n => n.Tag?.GetType().Name == "PluginAppNavTag");
+        foreach (var lateFailure in new[] { false, true })
+        {
+            var reads = PluginReadCount;
+            var older = HeldPlugins = NewHeld();
+            var first = Read();
+            await Until(() => PluginReadCount == reads + 1);
+            var newer = HeldPlugins = NewHeld();
+            var second = Read();
+            await Until(() => PluginReadCount == reads + 2);
+            HeldPlugins = null;
+            newer.SetResult(lateFailure ? Json(PluginData("Latest App")) : Json(new { items = Array.Empty<object>() }));
+            await second;
+            await Until(() => lateFailure ? Equals(AppNode()?.Content, "Latest App") : AppNode() == null);
+            var accepted = AppNode();
+            if (lateFailure) older.SetException(new IOException("Late plugin discovery failure"));
+            else older.SetResult(Json(PluginData("Retired App")));
+            await first; await Drain();
+            Check(ReferenceEquals(AppNode(), accepted), lateFailure
+                ? "late same-owner failure cannot clear the newer plugin node"
+                : "late same-owner success cannot replace a confirmed empty plugin list");
+        }
+    }
+
     private static async Task CheckPinWriteRetiresReadAsync(MainWindow window, NavigationViewItem library)
     {
         var ready = typeof(MainWindow).GetField("_sidebarPinsReady", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -424,8 +488,15 @@ internal static class SidebarPublicationNativeFixture
         window.ShowMainNavigation();
         await Until(() => Nodes(nav).Any(n => n.Tag?.GetType().Name == "PluginAppNavTag"));
         var navigation = provider.GetRequiredService<NavigationService>();
+        var originalApp = Nodes(nav).Single(n => n.Tag?.GetType().Name == "PluginAppNavTag");
+        var beforeRestore = PluginReadCount;
         navigation.Navigate<SettingsPage>();
         var savedSidebar = typeof(MainWindow).GetField("_appSidebarItems", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await Until(() => savedSidebar.GetValue(window) is object[]);
+        navigation.Navigate<Page>();
+        await Until(() => PluginReadCount > beforeRestore); await Drain();
+        Check(Nodes(nav).Contains(originalApp), "returning from Settings revalidates unchanged routes without replacing their nodes");
+        navigation.Navigate<SettingsPage>();
         await Until(() => savedSidebar.GetValue(window) is object[]);
         Check(((object[])savedSidebar.GetValue(window)!).OfType<NavigationViewItem>().Any(n => n.Tag?.GetType().Name == "PluginAppNavTag"), "fixture establishes actual plugin in detached Settings app tree");
         HeldLibraries = NewHeld(); HeldPlugins = NewHeld();
@@ -494,8 +565,9 @@ internal static class SidebarPublicationNativeFixture
             return Json(new { api_version = 1, manifest_revision = 22, client_families = new[] { "desktop", "web" }, supports_batched_effective = true, supports_idempotent_writes = true });
         if (path == "/api/v2/settings/plugins")
         {
+            var held = HeldPlugins;
             Interlocked.Increment(ref PluginReadCount);
-            return HeldPlugins != null ? await CloneHeldAsync(HeldPlugins.Task) : Json(PluginData("Fixture App"));
+            return held != null ? await CloneHeldAsync(held.Task) : Json(PluginData("Fixture App"));
         }
         return Json(new { items = Array.Empty<object>(), settings = Array.Empty<object>(), sections = Array.Empty<object>(), devices = Array.Empty<object>(), providers = Array.Empty<object>() });
     }

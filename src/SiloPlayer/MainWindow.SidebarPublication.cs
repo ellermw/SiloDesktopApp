@@ -49,9 +49,9 @@ public sealed partial class MainWindow
             HomeNavItem.Visibility = Visibility.Visible;
             RecommendationsNavItem.Visibility = Visibility.Visible;
             CalendarNavItem.Visibility = Visibility.Visible;
-            BuildPluginApps(null);
-            AppsHeader.Visibility = Visibility.Collapsed;
         }
+        // Plugin routes are authorized data even when the user's layout survives.
+        BuildPluginApps(null);
         _sidebarPins = [];
         _sidebarPinsReady = false;
         _viewModel.RetireLibraries();
@@ -66,11 +66,8 @@ public sealed partial class MainWindow
         if (_appSidebarItems != null)
         {
             foreach (var item in _appSidebarItems) RetainRemovedNavigationItem(item);
-            if (retireCustomization)
-            {
-                var apps = Array.IndexOf(_appSidebarItems, AppsHeader);
-                if (apps >= 0) _appSidebarItems = _appSidebarItems.Take(apps + 1).ToArray();
-            }
+            var apps = Array.IndexOf(_appSidebarItems, AppsHeader);
+            if (apps >= 0) _appSidebarItems = _appSidebarItems.Take(apps + 1).ToArray();
             _appSidebarItems = _appSidebarItems.Where(item => item is not NavigationViewItem { Tag: Library } &&
                 (item is not NavigationViewItem { Tag: PrimaryMenuNavTag tag } || (!retireCustomization && tag.Item.Type == "builtin"))).ToArray();
         }

@@ -7,9 +7,40 @@ namespace SiloPlayer.Views;
 
 public sealed partial class SettingsPage
 {
+    private async void ClearArtworkCache_Click(object sender, RoutedEventArgs e)
+    {
+        if (XamlRoot is not { } root) return;
+        ClearArtworkCacheButton.IsEnabled = ReviewArtworkCacheButton.IsEnabled = false;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = root,
+                Title = L("native.settings.artworkCache.clearTitle", "Clear saved artwork on this PC?"),
+                Content = L("native.settings.artworkCache.clearDetails",
+                    "This removes indexed artwork from Silo’s disk cache for all accounts on this PC. Recently used or open files may remain. Images can download again. Old shared folders and downloaded media are left alone."),
+                PrimaryButtonText = L("native.settings.artworkCache.clear", "Clear saved artwork"),
+                CloseButtonText = L("native.settings.artworkCache.cancel", "Cancel"),
+                DefaultButton = ContentDialogButton.Close
+            };
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary || !IsLoaded || DevicesPanel.Visibility != Visibility.Visible) return;
+            var (removed, remaining) = await App.Services.GetRequiredService<ImageService>().DiskCache.ClearIndexedAsync();
+            ArtworkCacheReviewStatus.Text = L("native.settings.artworkCache.clearResult",
+                $"Removed {removed} artwork files. {remaining} indexed files remain.",
+                Args(("removed", removed.ToString()), ("remaining", remaining.ToString())));
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            LocalLog.AppendException("errors.txt", error, "artwork_cache_clear");
+            ArtworkCacheReviewStatus.Text = L("native.settings.artworkCache.clearFailed", "Could not finish clearing saved artwork.");
+        }
+        finally { ClearArtworkCacheButton.IsEnabled = ReviewArtworkCacheButton.IsEnabled = true; }
+    }
+
     private async void ReviewArtworkCache_Click(object sender, RoutedEventArgs e)
     {
-        ReviewArtworkCacheButton.IsEnabled = false;
+        ClearArtworkCacheButton.IsEnabled = ReviewArtworkCacheButton.IsEnabled = false;
         ArtworkCacheReviewStatus.Text = L("native.settings.artworkCache.checking", "Checking for old cache files…");
         try
         {
@@ -53,6 +84,6 @@ public sealed partial class SettingsPage
         {
             ArtworkCacheReviewStatus.Text = L("native.settings.artworkCache.unavailable", "Could not review or open the linked artwork cache folder.");
         }
-        finally { ReviewArtworkCacheButton.IsEnabled = true; }
+        finally { ClearArtworkCacheButton.IsEnabled = ReviewArtworkCacheButton.IsEnabled = true; }
     }
 }

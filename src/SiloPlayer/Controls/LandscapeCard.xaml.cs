@@ -71,6 +71,12 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
         BackdropImage.ImageFailed += (_, _) => { BackdropImage.Source = null; _reveal.Hide(); ArtworkFallback.Visibility = Visibility.Visible; _ = ArtworkFallback.ShowThumbhashAsync(); };
         this.Loaded += (_, _) =>
         {
+            if (_decodedArtworkKey is { } key && (key.Scale != DecodedArtworkCache.CardScale(this) || !DecodedArtworkCache.IsCurrent(key)))
+            {
+                _decodedArtworkKey = null;
+                BackdropImage.Source = null;
+                _reveal.Hide();
+            }
             // A bind can precede first attachment long enough to reach a stage gate.
             // Loaded owns retrying that missing source with the original binding owner.
             if (BackdropImage.Source == null)
@@ -267,6 +273,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             var badgeLabel = isEpisodeCarousel ? null : GetBadgeLabel(item);
             if (badgeLabel != null)
             {
+                _ = FindName(nameof(BadgePill));
                 BadgeText.Text = badgeLabel;
                 BadgeText.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AccentBrush"];
                 var primary = ((Microsoft.UI.Xaml.Media.SolidColorBrush)BadgeText.Foreground).Color;
@@ -274,7 +281,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
                 BadgePill.BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(102, primary.R, primary.G, primary.B));
                 BadgePill.Visibility = Visibility.Visible;
             }
-            else
+            else if (BadgePill != null)
             {
                 BadgePill.Visibility = Visibility.Collapsed;
             }
@@ -447,8 +454,13 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
     private void UpdateBadges(MediaItem item)
     {
         var service = App.Services.GetRequiredService<Services.CardOverlayService>();
-        (_badges ??= new(OverlayTopLeft, OverlayTopRight, OverlayBottomLeft, OverlayBottomRight, OverlayLeftEdge, OverlayRightEdge))
-            .Show(CardBadgeHosts.For(item, service, scale: 1, statusAndManga: false, upcoming: false));
+        var badges = CardBadgeHosts.For(item, service, scale: 1, statusAndManga: false, upcoming: false);
+        if (_badges == null)
+        {
+            if (badges.Count == 0) return;
+            _badges = CardBadgeHosts.Load(this);
+        }
+        _badges.Show(badges);
     }
 
     private bool HideEpisodeArtwork(MediaItem item)
@@ -506,7 +518,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             if (identity is { } capturedIdentity && !imageClient!.IsCurrentIdentityContext(capturedIdentity)) return;
             var hidden = HideEpisodeArtwork(item);
             var decodeWidth = (int)Math.Ceiling(_cardWidth * 2);
-            var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, decodeWidth, hidden);
+            var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, decodeWidth, hidden, scale: DecodedArtworkCache.CardScale(this));
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem)) return;
             if (DecodedArtworkCache.TryGet(key, out var cached))
             {
@@ -553,7 +565,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             var bitmapImage = await EpisodeSpoilerArtwork.LoadAsync(artwork, decodeWidth, currentHidden, ct, gate);
             await ArtworkViewport.WaitAsync(this, ct);
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem) || !DecodedArtworkCache.IsCurrent(key)) return;
-            _decodedArtworkKey = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, decodeWidth, currentHidden);
+            _decodedArtworkKey = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, decodeWidth, currentHidden, scale: XamlRoot?.RasterizationScale ?? 0);
             _spoilerArtworkHidden = currentHidden;
             BackdropImage.Source = bitmapImage;
             DecodedArtworkCache.Remember(_decodedArtworkKey, bitmapImage, this);

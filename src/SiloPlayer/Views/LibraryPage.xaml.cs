@@ -197,6 +197,7 @@ public sealed partial class LibraryPage : Page,
         // Posters load and decode during steady wheel and slow touchpad scrolling;
         // touchpad flicks, flings and fast scrollbar drags wait for the grid to slow.
         _artworkMotion = ArtworkViewport.For(LibraryScroller, ArtworkMotionPolicy.GridDeferSpeed);
+        ArtworkViewport.For(CollectionsPanel, ArtworkMotionPolicy.GridDeferSpeed);
         _artworkReadAhead = new(workers: 4, capacity: 500, ReadAheadArtworkAsync);
         // Observe input even when the ScrollViewer or its scrollbar handles it.
         // ViewChanged also reports inertia and extent clamps, not just new intent.
@@ -3753,8 +3754,18 @@ public sealed partial class LibraryPage : Page,
             {
                 await Task.Yield();
                 projection = null;
-                if (version == _recommendationsVersion && _currentTab == "Recommended" && !cancellationToken.IsCancellationRequested)
-                    ApplyRecommendedProjection(libraryId);
+                if (version != _recommendationsVersion || _currentTab != "Recommended" || cancellationToken.IsCancellationRequested) return;
+                try { ApplyRecommendedProjection(libraryId); }
+                catch (Exception error)
+                {
+                    // One failed presentation must not fail every task sharing this
+                    // publication or prevent pinned collections from being loaded.
+                    LocalLog.AppendException("library_recommended_refresh.txt", error, "publish_rows");
+                    RecommendedHeroSkeleton.Visibility = Visibility.Collapsed;
+                    MediaItemCardActions.BindText(RecommendedError, "Text", element => element.Text =
+                        SiloPlayer.Core.Localization.AppStrings.Get("web.library.recommended.loadFailed"));
+                    RecommendedErrorPanel.Visibility = Visibility.Visible;
+                }
             }
             using var gate = new SemaphoreSlim(4, 4);
             var tasks = layoutResponse.Sections.Select(async layout =>
@@ -4694,6 +4705,9 @@ public sealed partial class LibraryPage : Page,
             var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloApiClient>(),
                 collection.PosterUrl!, width, false, target: DecodedArtworkCache.Surface.LibraryCollection,
                 scale: XamlRoot?.RasterizationScale ?? 0);
+            var motion = ArtworkViewport.For(CollectionsPanel);
+            await ArtworkViewport.WaitAsync(posterBorder, lifetime, motion);
+            if (!DecodedArtworkCache.IsCurrent(key)) return;
             if (DecodedArtworkCache.TryGet(key, out var cached))
             {
                 Show(cached!);
@@ -4709,6 +4723,8 @@ public sealed partial class LibraryPage : Page,
 
             if (bytes == null || lifetime.IsCancellationRequested || !DecodedArtworkCache.IsCurrent(key)) return;
 
+            await ArtworkViewport.WaitAsync(posterBorder, lifetime, motion);
+            if (!DecodedArtworkCache.IsCurrent(key)) return;
             var bitmapImage = new BitmapImage
             {
                 DecodePixelWidth = width,
@@ -4716,6 +4732,7 @@ public sealed partial class LibraryPage : Page,
             };
             using var stream = new MemoryStream(bytes);
             await bitmapImage.SetSourceAsync(stream.AsRandomAccessStream());
+            await ArtworkViewport.WaitAsync(posterBorder, lifetime, motion);
             if (lifetime.IsCancellationRequested || !DecodedArtworkCache.IsCurrent(key)) return;
             Show(bitmapImage);
             DecodedArtworkCache.Remember(key, bitmapImage, posterBorder);

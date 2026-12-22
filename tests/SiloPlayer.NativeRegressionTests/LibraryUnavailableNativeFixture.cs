@@ -484,9 +484,20 @@ internal static class LibraryUnavailableNativeFixture
                 await Until(() => model.Library?.Id == 8 && model.CollectionsLoaded && host.Children.Count == 1 &&
                     host.Children[0] is StackPanel next && next.Children.Last() is Panel { Children.Count: 1 } posters &&
                     posters.Children[0] is Grid { Tag: LibraryTabCollectionDisplay { Id: "other" }, Children.Count: 1 });
+                wire.ListGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                wire.VisibilityGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                wire.ListToken = wire.VisibilityToken = default;
+                routes.Navigate(typeof(LibraryPage), link);
+                await Until(() => wire.ListToken.CanBeCanceled && wire.VisibilityToken.CanBeCanceled);
+                routes.Navigate(typeof(Page));
+                await Until(() => wire.ListToken.IsCancellationRequested && wire.VisibilityToken.IsCancellationRequested);
+                if (!wire.ListToken.IsCancellationRequested || !wire.VisibilityToken.IsCancellationRequested)
+                    failures.Add("Leaving during visibility checks did not cancel both reads");
             }
             finally
             {
+                wire.ListGate?.TrySetResult();
+                wire.VisibilityGate?.TrySetResult();
                 wire.StateGate?.TrySetResult();
                 wire.CollectionsGate?.TrySetResult();
                 wire.PosterGate.TrySetResult();
@@ -509,6 +520,8 @@ internal static class LibraryUnavailableNativeFixture
         internal bool Hidden, Removed, IncludedHidden, FailPreferences, FailList, StateHeld;
         internal TaskCompletionSource? StateGate, CollectionsGate;
         internal TaskCompletionSource? ListGate;
+        internal TaskCompletionSource? VisibilityGate;
+        internal CancellationToken ListToken, VisibilityToken;
         internal volatile bool VisibilityStarted;
         internal volatile bool CollectionsHeld, CollectionsReturned, CollectionsCanceled;
         internal int CollectionReads;
@@ -534,7 +547,11 @@ internal static class LibraryUnavailableNativeFixture
             var json = "{\"items\":[]}";
             if (uri.AbsolutePath == "/api/v2/user/libraries")
             {
-                if (ListGate is { } list) await list.Task.WaitAsync(cancellationToken);
+                if (ListGate is { } list)
+                {
+                    ListToken = cancellationToken;
+                    await list.Task.WaitAsync(cancellationToken);
+                }
                 IncludedHidden |= uri.Query.Contains("include_hidden");
                 if (FailList) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
                 // An unrestricted profile still gets its hidden libraries, without an enabled field.
@@ -575,6 +592,11 @@ internal static class LibraryUnavailableNativeFixture
             else if (uri.AbsolutePath == "/api/v2/settings/values/effective" && uri.Query.Contains("ui.disabled_library_ids"))
             {
                 VisibilityStarted = true;
+                if (VisibilityGate is { } gate)
+                {
+                    VisibilityToken = cancellationToken;
+                    await gate.Task.WaitAsync(cancellationToken);
+                }
                 if (FailPreferences) return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
                 json = Hidden ? """{"items":[{"key":"ui.disabled_library_ids","value":[7]}]}"""
                     : """{"items":[{"key":"ui.disabled_library_ids","value":[]}]}""";

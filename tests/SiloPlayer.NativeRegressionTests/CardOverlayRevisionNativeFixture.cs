@@ -394,6 +394,30 @@ internal static class CardOverlayRevisionNativeFixture
                 await CheckMenuDirectionAsync(wide, (Button)wide.FindName("DismissButton"), item);
             }
 
+            page.Children.Clear();
+            var watched = new PosterCard
+            {
+                SuppressImageLoading = true,
+                MediaItem = new() { ContentId = "plain-rtl", Type = "movie", Title = "Plain", UserState = new() { Played = true } },
+                SelectionMode = true, IsSelected = true
+            };
+            var playing = new LandscapeCard
+            {
+                MediaItem = new() { ContentId = "progress-rtl", Type = "episode", Title = "Playing",
+                    ItemSource = "continue_watching", PositionSeconds = 20, DurationSeconds = 60 }
+            };
+            page.Children.Add(watched);
+            page.Children.Add(playing);
+            await Task.Delay(150);
+            page.UpdateLayout();
+            Check(Get(watched, "_badges") == null && Get(playing, "_badges") == null,
+                "plain cards have no overlay hosts loaded as a group");
+            Check(Status(watched).FlowDirection == FlowDirection.LeftToRight &&
+                ((FrameworkElement)watched.FindName("SelectionBadge")).FlowDirection == FlowDirection.LeftToRight,
+                "watched and selection indicators keep physical corners without overlays in Arabic");
+            Check(((FrameworkElement)playing.FindName("ProgressContainer")).FlowDirection == FlowDirection.LeftToRight,
+                "landscape progress advances from the left without overlays in Arabic");
+
             var detail = new ItemDetailPage();
             Set(detail, "_seasonCardWidth", 185d);
             var createCard = typeof(ItemDetailPage).GetMethod("CreateSeasonCard", BindingFlags.Instance | BindingFlags.NonPublic)!;
