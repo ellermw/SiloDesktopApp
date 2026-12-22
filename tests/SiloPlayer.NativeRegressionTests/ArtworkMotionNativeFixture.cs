@@ -257,23 +257,30 @@ internal static partial class ArtworkMotionNativeFixture
             Check(ReferenceEquals(recent, CardImage(card).Source), "library keeps its recent decoded artwork");
             Bind(home, "home-before-library");
             Check(ReferenceEquals(original, CardImage(home).Source), "scrolling through 36 library posters preserves Home's decoded artwork");
-            wire.LargePoster = await ScrollOffscreenImages.EncodeAsync(31);
             var width = 400 / card.XamlRoot.RasterizationScale;
             card.SetLayout(width, width * 1.5, width * 1.5 + 64);
-            var row = new List<BitmapImage>();
-            for (var index = 0; index < 8; index++)
+            foreach (var pixels in new[] { 1000, 500 })
             {
-                Bind(card, $"large-poster-{index}");
-                await Until(() => CardImage(card).Source is BitmapImage { PixelWidth: > 0 });
-                row.Add((BitmapImage)CardImage(card).Source);
+                wire.LargePoster = await ScrollOffscreenImages.EncodeAsync(31, pixels, pixels * 3 / 2);
+                var row = new List<BitmapImage>();
+                for (var index = 0; index < 8; index++)
+                {
+                    Bind(card, $"large-poster-{pixels}-{index}");
+                    await Until(() => CardImage(card).Source is BitmapImage { PixelWidth: > 0 });
+                    row.Add((BitmapImage)CardImage(card).Source);
+                }
+                var hits = 0;
+                for (var index = 0; index < row.Count; index++)
+                {
+                    Bind(card, $"large-poster-{pixels}-{index}");
+                    if (ReferenceEquals(row[index], CardImage(card).Source)) hits++;
+                }
+                Program.Log($"INFO library row return: {hits}/{row.Count} immediate hits at {row[0].PixelWidth}x{row[0].PixelHeight}");
+                // WinUI may report the source dimensions even when the requested decode is smaller.
+                var bytes = 4L * row[0].PixelWidth * row[0].PixelHeight;
+                Check(hits == Math.Min(row.Count, 16 * 1024 * 1024 / bytes), "large posters respect the Library byte limit");
+                if (pixels == 500) Check(hits == row.Count, "all eight 500x750 posters reuse spare capacity");
             }
-            var hits = 0;
-            for (var index = 0; index < row.Count; index++)
-            {
-                Bind(card, $"large-poster-{index}");
-                if (ReferenceEquals(row[index], CardImage(card).Source)) hits++;
-            }
-            Program.Log($"INFO library row return: {hits}/{row.Count} immediate hits at {row[0].PixelWidth}x{row[0].PixelHeight}");
             Check(hits == row.Count, "a large library row reuses spare capacity without evicting Home");
             home.MediaItem = null;
             Bind(home, "home-before-library");
@@ -288,7 +295,11 @@ internal static partial class ArtworkMotionNativeFixture
             retire.Invoke(null, null);
             Check(entries.Count == 0, "profile change retires decoded artwork from both working sets");
         }
-        finally { parent.Children.Remove(host); }
+        finally
+        {
+            parent.Children.Remove(host);
+            await Until(() => !home.IsLoaded && !card.IsLoaded);
+        }
     }
 
     private static async Task CardCasesAsync(StackPanel parent, Wire wire, SiloApiClient client, string kind)

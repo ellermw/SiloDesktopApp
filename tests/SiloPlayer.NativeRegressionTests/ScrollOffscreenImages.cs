@@ -98,9 +98,8 @@ internal static class ScrollOffscreenImages
     }
 
     // A 1000x1500 JPEG with a gradient and noise (compresses like artwork; each image differs).
-    internal static async Task<byte[]> EncodeAsync(int seed)
+    internal static async Task<byte[]> EncodeAsync(int seed, int w = 1000, int h = 1500)
     {
-        const int w = 1000, h = 1500;
         var pixels = new byte[w * h * 4];
         var random = new Random(seed);
         for (var y = 0; y < h; y++)
