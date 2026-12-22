@@ -302,7 +302,10 @@ public partial class PlaybackApi
                 .Select(entry => entry.Key).ToArray();
         }
         if (pending.Length == 0) return;
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // Own the deadline so its timer is disposed before a successor can
+        // continue, even when the completed summary resumes this wait inline.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(1), PlanSummaryWaitClock);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
         void RetireWait()
         {
             if (client.CaptureIdentityContext().AuthenticationGeneration == owner.AuthenticationGeneration) return;
@@ -312,11 +315,13 @@ public partial class PlaybackApi
         try
         {
             RetireWait();
-            await Task.WhenAll(pending).WaitAsync(TimeSpan.FromMilliseconds(1_000), PlanSummaryWaitClock, lifetime.Token)
-                .ConfigureAwait(false);
+            await Task.WhenAll(pending).WaitAsync(lifetime.Token).ConfigureAwait(false);
             lifetime.Token.ThrowIfCancellationRequested();
         }
-        catch (TimeoutException) { /* Diagnostics must not stall playback. */ }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            // Diagnostics must not stall playback. Caller and owner are checked below.
+        }
         finally { client.PlaybackConnectionAuthorityChanged -= RetireWait; }
         ct.ThrowIfCancellationRequested();
         EnsureAuthority(owner);
