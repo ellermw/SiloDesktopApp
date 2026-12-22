@@ -52,7 +52,6 @@ public sealed partial class MainWindow
         }
         // Plugin routes are authorized data even when the user's layout survives.
         BuildPluginApps(null);
-        AppsHeader.Visibility = Visibility.Collapsed;
         _sidebarPins = [];
         _sidebarPinsReady = false;
         _viewModel.RetireLibraries();

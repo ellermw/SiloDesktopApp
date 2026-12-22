@@ -3997,8 +3997,26 @@ public sealed partial class MainWindow : Window
     private void BuildPluginApps(IReadOnlyList<PluginSettingsSummary>? installations)
     {
         var headerIndex = NavView.MenuItems.IndexOf(AppsHeader);
-        var authorized = installations != null && CanExposeAuthenticatedNavigation && headerIndex >= 0;
-        var links = (authorized ? installations! : [])
+        void RemoveRoutes()
+        {
+            while (headerIndex >= 0 && NavView.MenuItems.Count > headerIndex + 1)
+            {
+                RetainRemovedNavigationItem(NavView.MenuItems[headerIndex + 1]);
+                NavView.MenuItems.RemoveAt(headerIndex + 1);
+            }
+        }
+
+        if (installations == null || !CanExposeAuthenticatedNavigation)
+        {
+            _pluginAppsReady = false;
+            _publishedPluginLinks = [];
+            RemoveRoutes();
+            AppsHeader.Visibility = Visibility.Collapsed;
+            return;
+        }
+        // Settings temporarily detaches the app tree and revalidates on return.
+        if (headerIndex < 0) return;
+        var links = installations
             .SelectMany(installation => installation.Routes
                 .Where(route => route.Navigable &&
                     route.NavigationKind.Equals("user", StringComparison.OrdinalIgnoreCase))
@@ -4010,15 +4028,10 @@ public sealed partial class MainWindow : Window
 
         // Settings may have changed plugin installations. Revalidate the data,
         // but keep existing WinUI nodes (and focus) for an identical snapshot.
-        if (authorized && _pluginAppsReady && links.SequenceEqual(_publishedPluginLinks)) return;
+        if (_pluginAppsReady && links.SequenceEqual(_publishedPluginLinks)) return;
         _publishedPluginLinks = links;
-        _pluginAppsReady = authorized;
-        if (headerIndex < 0) return;
-        while (NavView.MenuItems.Count > headerIndex + 1)
-        {
-            RetainRemovedNavigationItem(NavView.MenuItems[headerIndex + 1]);
-            NavView.MenuItems.RemoveAt(headerIndex + 1);
-        }
+        _pluginAppsReady = true;
+        RemoveRoutes();
 
         AppsHeader.Visibility = links.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (links.Length == 0) return;
