@@ -202,7 +202,8 @@ public sealed class SectionRowLayout : VirtualizingLayout
             // A moved centre is scrolling (page or row); the cache growing around it is not.
             var center = new Point(window.X + window.Width / 2, window.Y + window.Height / 2);
             // An already measured, clipped Home row may enter before idle prefetch has
-            // caught up. Keep initial layout and deliberate horizontal navigation immediate.
+            // caught up. Pace these rows even if only the anchor was measured.
+            // Never delay a new row's first measure or horizontal navigation.
             if (double.IsNaN(row.LastCenter.X))
                 row.Filling = row.Home && row.Previous.Count > 0 && repeater is { IsLoaded: true };
             else if (Math.Abs(center.X - row.LastCenter.X) > 0.5)

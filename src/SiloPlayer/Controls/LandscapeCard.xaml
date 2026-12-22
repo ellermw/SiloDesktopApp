@@ -30,7 +30,7 @@
         <!-- Backdrop image area (16:9 aspect, rounded) —
              B32: image click starts playback (→ PlayerService.PlayAsync),
              text click (below) navigates to the detail page. -->
-        <Grid Grid.Row="0" CornerRadius="12" Tapped="OnImageTapped" Background="Transparent">
+        <Grid Grid.Row="0" FlowDirection="LeftToRight" CornerRadius="12" Tapped="OnImageTapped" Background="Transparent">
             <!-- Card background for hover -->
             <Border
                 x:Name="CardBackground"

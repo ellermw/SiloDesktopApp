@@ -48,6 +48,7 @@
              ItemsRepeater's fixed-height cells. -->
         <Grid
             Grid.Row="0"
+            FlowDirection="LeftToRight"
             CornerRadius="{StaticResource PosterCornerRadius}">
 
             <!-- Card background for hover -->
