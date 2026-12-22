@@ -12,6 +12,7 @@ namespace SiloPlayer.Views;
 public sealed partial class LibraryPage
 {
     private long _libraryFlagsVisit;
+    private CancellationTokenSource? _libraryFlagsCancellation;
     private long _libraryFlagsRead;
     private long _libraryFlagsAttemptedVisit = -1;
     private bool _libraryFlagsDirty;
@@ -23,6 +24,9 @@ public sealed partial class LibraryPage
     private void AttachLibraryFlagsEvents()
     {
         _libraryFlagsVisit++;
+        _libraryFlagsCancellation?.Cancel();
+        _libraryFlagsCancellation?.Dispose();
+        _libraryFlagsCancellation = new();
         var catalog = App.Services.GetRequiredService<CatalogApi>();
         catalog.LibraryCacheInvalidated -= LibraryFlagsChanged;
         catalog.LibraryCacheInvalidated += LibraryFlagsChanged;
@@ -31,6 +35,9 @@ public sealed partial class LibraryPage
     private void DetachLibraryFlagsEvents()
     {
         _libraryFlagsVisit++; Interlocked.Increment(ref _libraryFlagsRead);
+        _libraryFlagsCancellation?.Cancel();
+        _libraryFlagsCancellation?.Dispose();
+        _libraryFlagsCancellation = null;
         App.Services.GetRequiredService<CatalogApi>().LibraryCacheInvalidated -= LibraryFlagsChanged;
     }
 
@@ -90,7 +97,8 @@ public sealed partial class LibraryPage
 
     private async Task<Library?> ReadVisibleLibraryAsync(CatalogApi catalog, ApiRequestContext context, int libraryId)
     {
-        var ct = _stateRestoreCancellation?.Token ?? default;
+        // Visibility precedes state restoration, even on a brand new page.
+        var ct = _libraryFlagsCancellation?.Token ?? new CancellationToken(canceled: true);
         using var timing = LibraryPerformanceTrace.Measure("library-visibility");
         var listing = catalog.GetLibrariesAsync(ct, forceRefresh: true);
         if (string.IsNullOrEmpty(context.ProfileId))

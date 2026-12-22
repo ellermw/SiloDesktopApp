@@ -184,7 +184,7 @@ internal static partial class ArtworkMotionNativeFixture
             frame.Navigate(typeof(Page)); parent.Children.Remove(frame); frame = null; await Task.Delay(300);
             foreach (var kind in new[] { "library", "poster", "landscape" })
                 await CardCasesAsync(parent, wire, client, kind);
-            await LibraryCachePressureAsync(parent);
+            await LibraryCachePressureAsync(parent, client);
             await LibraryPlaceholderCasesAsync(parent, wire);
             await CardPlaceholderCasesAsync(parent, wire, "poster");
             await CardPlaceholderCasesAsync(parent, wire, "landscape");
@@ -223,7 +223,7 @@ internal static partial class ArtworkMotionNativeFixture
         var item = new MediaItem { ContentId = contentId ?? id, Title = id, Type = "movie", PosterUrl = "https://artwork-motion.invalid/art/" + id, BackdropUrl = "https://artwork-motion.invalid/art/" + id };
         switch (card) { case LibraryGridCard library: library.Bind(item, "title"); break; case PosterCard poster: poster.MediaItem = item; break; case LandscapeCard landscape: landscape.MediaItem = item; break; }
     }
-    private static async Task LibraryCachePressureAsync(StackPanel parent)
+    private static async Task LibraryCachePressureAsync(StackPanel parent, SiloApiClient client)
     {
         var card = new LibraryGridCard();
         var home = new PosterCard();
@@ -251,6 +251,15 @@ internal static partial class ArtworkMotionNativeFixture
             Check(ReferenceEquals(recent, CardImage(card).Source), "library keeps its recent decoded artwork");
             Bind(home, "home-before-library");
             Check(ReferenceEquals(original, CardImage(home).Source), "scrolling through 36 library posters preserves Home's decoded artwork");
+            var cache = typeof(PosterCard).Assembly.GetType("SiloPlayer.Helpers.DecodedArtworkCache")!;
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+            var retire = cache.GetMethod("RetirePreviousOwners", flags)!;
+            var entries = (System.Collections.IDictionary)cache.GetField("_entries", flags)!.GetValue(null)!;
+            retire.Invoke(null, null);
+            Check(entries.Count >= 2, "same-owner notification retains current artwork");
+            client.SetProfile("after-pressure");
+            retire.Invoke(null, null);
+            Check(entries.Count == 0, "profile change retires decoded artwork from both working sets");
         }
         finally { parent.Children.Remove(host); }
     }

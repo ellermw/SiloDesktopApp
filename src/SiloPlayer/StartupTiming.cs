@@ -19,6 +19,8 @@ internal sealed class StartupTiming
     private Window? _window;
     private long _constructor, _created, _activated, _firstFrame, _restoreStart, _restoreEnd, _homeFrame;
     private bool _restoreResolved, _waitingForHome, _watchingHome;
+    private readonly TaskCompletionSource _presented = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Task Presented => _presented.Task;
 
     internal static StartupTiming? Current { get; private set; }
 
@@ -96,6 +98,7 @@ internal sealed class StartupTiming
     {
         if (!ReferenceEquals(Current, this)) return;
         Current = null;
+        _presented.TrySetResult();
         if (_firstFrame == 0) CompositionTarget.Rendered -= OnFirstFrame;
         if (_watchingHome) CompositionTarget.Rendered -= OnHomeFrame;
         if (_window is { } window) window.Closed -= OnWindowClosed;

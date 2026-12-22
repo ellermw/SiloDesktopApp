@@ -58,6 +58,25 @@ public sealed class LocalLogTests
     }
 
     [Fact]
+    public void ExceptionMessagesInSingleAndBatchedLogsRemoveUnknownSignedUrls()
+    {
+        var dir = CreateTempLogDir();
+        try
+        {
+            var failure = new IOException("GET https://private.invalid/poster?newSignature=opaque-value");
+            LocalLog.AppendLine("requests.txt", $"Home failed {failure.Message}", dir);
+            LocalLog.AppendLines("requests.txt", [$"Library failed {failure.Message}"], dir);
+            TestLogIsolation.Flush(dir);
+            var text = File.ReadAllText(Path.Combine(dir, "requests.txt"));
+            Assert.Contains("Home failed GET <url redacted>", text);
+            Assert.Contains("Library failed GET <url redacted>", text);
+            Assert.DoesNotContain("private.invalid", text);
+            Assert.DoesNotContain("opaque-value", text);
+        }
+        finally { DeleteTempLogDir(dir); }
+    }
+
+    [Fact]
     public void NestedDiagnosticFailure_RedactsRelativeSignedUrlsAndUnquotedStreamTokens()
     {
         var dir = CreateTempLogDir();

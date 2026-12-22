@@ -47,6 +47,9 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
 
     private void ApplyOverlayGeometry()
     {
+        var overlays = App.Services.GetRequiredService<CardOverlayService>();
+        WatchStatus.Update(MediaItem?.UserState, _overlayGeometry, showUnstarted: overlays.ShowUnstartedCountsFor(MediaItem));
+        if (_badges == null) return;
         foreach (var host in new[] { OverlayTopLeft, OverlayTopRight, OverlayBottomLeft, OverlayBottomRight, OverlayLeftEdge, OverlayRightEdge })
         {
             host.Spacing = _overlayGeometry.StackGap;
@@ -62,9 +65,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         OverlayBottomRight.Margin = new Thickness(edge);
         OverlayLeftEdge.Margin = OverlayRightEdge.Margin = new Thickness(edge);
         // Shown rail badges keep the inset their hosts chose; quick actions reset geometry without a rebind.
-        _badges?.UpdateRailInset();
-        var overlays = App.Services.GetRequiredService<CardOverlayService>();
-        WatchStatus.Update(MediaItem?.UserState, _overlayGeometry, showUnstarted: overlays.ShowUnstartedCountsFor(MediaItem));
+        _badges.UpdateRailInset();
         if (WatchStatus.Visibility == Visibility.Visible)
             OverlayTopLeft.MaxWidth = Math.Max(0, Width - 2 * edge - WatchStatus.ReservedWidth - _overlayGeometry.StackGap);
         if (overlays.ManifestRevision < 25 && WatchStatus.Visibility == Visibility.Visible)
@@ -140,9 +141,10 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     {
         if (d is PosterCard card)
         {
-            card.SelectionBadge.Visibility = card.SelectionMode && card.IsSelected
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+            if (card.SelectionMode && card.IsSelected)
+                ((Border)card.FindName(nameof(SelectionBadge))).Visibility = Visibility.Visible;
+            else if (card.SelectionBadge != null)
+                card.SelectionBadge.Visibility = Visibility.Collapsed;
             if (card.MediaItem is { } item)
                 card.UpdateQuickActionState(item);
         }
@@ -184,6 +186,12 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         SizeChanged += (_, _) => ApplyActionGeometry();
         this.Loaded += (_, _) =>
         {
+            if (_decodedArtworkKey is { } key && (key.Scale != DecodedArtworkCache.CardScale(this) || !DecodedArtworkCache.IsCurrent(key)))
+            {
+                _decodedArtworkKey = null;
+                PosterImage.Source = null;
+                _reveal.Hide();
+            }
             // A bind can precede first attachment long enough to reach a stage gate.
             // Loaded owns retrying that missing source with the original binding owner.
             if (PosterImage.Source == null)
@@ -356,14 +364,13 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         RevealCardActions(false);
         QuickWatchedButton.Visibility = Visibility.Collapsed;
         QuickFavoriteButton.Visibility = Visibility.Collapsed;
-        Badges.Clear();
+        _badges?.Clear();
         WatchStatus.Update(null, _overlayGeometry);
     }
 
     private CardBadgeHosts? _badges;
-    private CardBadgeHosts Badges => _badges ??= new(OverlayTopLeft, OverlayTopRight, OverlayBottomLeft, OverlayBottomRight, OverlayLeftEdge, OverlayRightEdge);
 
-    private void ClearOverlayPanels() => Badges.Hide();
+    private void ClearOverlayPanels() => _badges?.Hide();
 
     private UIElement? _ordinaryCardContent;
     private bool _preserveArtworkOnUpdate, _aggregateUnavailable;
@@ -527,8 +534,10 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     {
         var service = App.Services.GetRequiredService<Services.CardOverlayService>();
         _overlayGeometry = CardOverlayGeometry.ForPoster(Width - 2, service.Preset);
+        var badges = CardBadgeHosts.For(item, service, _overlayGeometry.Scale, statusAndManga: true, upcoming: true);
+        if (badges.Count > 0) _badges ??= CardBadgeHosts.Load(this);
         ApplyOverlayGeometry();
-        Badges.Show(CardBadgeHosts.For(item, service, _overlayGeometry.Scale, statusAndManga: true, upcoming: true));
+        _badges?.Show(badges);
     }
 
     /// <summary>
@@ -602,7 +611,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             if (item.Type == "episode" && _spoilerPreferences != null) await _spoilerPreferences.EnsureLoadedAsync(ct);
             if (identity is { } capturedIdentity && !imageClient!.IsCurrentIdentityContext(capturedIdentity)) return;
             var hidden = HideEpisodeArtwork(item);
-            var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, 200, hidden);
+            var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, 200, hidden, scale: DecodedArtworkCache.CardScale(this));
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem)) return;
             if (DecodedArtworkCache.TryGet(key, out var cached))
             {
@@ -656,7 +665,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
                     using var pipeline = await gate.EnterAsync(ct);
                     bitmapImage = await EpisodeSpoilerArtwork.LoadAsync(artwork, 200, currentHidden, ct, stages);
                     using var presentation = await stages.EnterAsync(ct);
-                    _decodedArtworkKey = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, 200, currentHidden);
+                    _decodedArtworkKey = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, 200, currentHidden, scale: XamlRoot?.RasterizationScale ?? 0);
                     _spoilerArtworkHidden = currentHidden;
                     PosterImage.Source = bitmapImage;
                     DecodedArtworkCache.Remember(_decodedArtworkKey, bitmapImage, this);

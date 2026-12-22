@@ -113,7 +113,7 @@ public static partial class LocalLog
             logDirectory ??= s_operationDirectory.Value ?? ResolveDefaultLogDirectory();
 
             var path = Path.Combine(logDirectory, fileName);
-            var line = $"[{DateTime.Now:HH:mm:ss.fff}] {RedactSensitiveData(message)}{Environment.NewLine}";
+            var line = $"[{DateTime.Now:HH:mm:ss.fff}] {RedactDiagnosticText(message)}{Environment.NewLine}";
 
             Write(path, maxBytes, archiveCount, line);
         }
@@ -173,7 +173,7 @@ public static partial class LocalLog
             var path = Path.Combine(logDirectory, fileName);
 
             var lines = entries
-                .Select(entry => $"[{entry.RecordedAt:HH:mm:ss.fff}] {RedactSensitiveData(entry.Message)}{Environment.NewLine}")
+                .Select(entry => $"[{entry.RecordedAt:HH:mm:ss.fff}] {RedactDiagnosticText(entry.Message)}{Environment.NewLine}")
                 .ToArray();
             if (lines.Length == 0)
                 return;

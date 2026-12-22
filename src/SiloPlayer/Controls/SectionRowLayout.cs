@@ -92,6 +92,24 @@ public sealed class SectionRowLayout : VirtualizingLayout
         public double MaxHeight;
         public Point LastCenter = new(double.NaN, double.NaN);
         public bool AwaitingLoad;
+        public bool Home;
+        public bool Filling;
+        private bool _queued;
+
+        // Visible work must keep advancing even while motion pauses the idle queue.
+        public void ContinueNextFrame()
+        {
+            if (_queued) return;
+            _queued = true;
+            CompositionTarget.Rendering += Continue;
+        }
+
+        private void Continue(object? sender, object e)
+        {
+            CompositionTarget.Rendering -= Continue;
+            _queued = false;
+            if (Filling) Remeasure();
+        }
         // Held weakly: the repeater holds this state.
         private WeakReference<ItemsRepeater>? _owner;
         private WeakReference<ScrollViewer>? _scroller;
@@ -104,8 +122,12 @@ public sealed class SectionRowLayout : VirtualizingLayout
             if (Owner != null && _scroller != null && _scroller.TryGetTarget(out _)) return;
             if (VisualTreeHelper.GetParent(card) is not ItemsRepeater owner) return;
             _owner = new(owner);
+            _scroller = null;
             for (var parent = VisualTreeHelper.GetParent(owner); parent != null; parent = VisualTreeHelper.GetParent(parent))
-                if (parent is ScrollViewer scroller) { _scroller = new(scroller); break; }
+            {
+                if (parent is ScrollViewer scroller && _scroller == null) _scroller = new(scroller);
+                if (parent is SectionRow section) { Home = section.IsHomeRow; break; }
+            }
         }
 
         /// <summary>The row's visible horizontal window in the repeater's coordinates (start, width).</summary>
@@ -179,12 +201,19 @@ public sealed class SectionRowLayout : VirtualizingLayout
             (start, width) = (window.X, window.Width);
             // A moved centre is scrolling (page or row); the cache growing around it is not.
             var center = new Point(window.X + window.Width / 2, window.Y + window.Height / 2);
+            // An already measured, clipped Home row may enter before idle prefetch has
+            // caught up. Keep initial layout and deliberate horizontal navigation immediate.
+            if (double.IsNaN(row.LastCenter.X))
+                row.Filling = row.Home && row.Previous.Count > 0 && repeater is { IsLoaded: true };
+            else if (Math.Abs(center.X - row.LastCenter.X) > 0.5)
+                row.Filling = false;
             if (!double.IsNaN(row.LastCenter.X) && (Math.Abs(center.X - row.LastCenter.X) > 0.5 || Math.Abs(center.Y - row.LastCenter.Y) > 0.5))
                 s_lastMotion = Stopwatch.GetTimestamp();
             row.LastCenter = center;
         }
         else
         {
+            row.Filling = false;
             (start, width) = row.VisibleWindow() ?? (0, 0);
             row.LastCenter = new(double.NaN, double.NaN);
         }
@@ -199,9 +228,8 @@ public sealed class SectionRowLayout : VirtualizingLayout
             if (high < low) low = high = anchor;
         }
 
-        // Cards inside the row's visible width are created at once in view. The rest of the window (the
-        // repeater's off-screen cache, or everything while the row is out of view) is built ahead instead,
-        // so a row entering the window during a scroll does not create cache cards in that frame.
+        // Visible cards take priority. The remainder of the realization window
+        // is an off-screen cache and can wait until motion stops.
         var (visibleLow, visibleHigh) = (-1, -1);
         if (inView && row.VisibleWindow() is { } visible && visible.Width > 0 && row.Pitch > 0)
             (visibleLow, visibleHigh) = (Math.Clamp((int)Math.Floor((visible.Start - cardWidth) / row.Pitch) + 1, 0, count - 1),
@@ -209,15 +237,24 @@ public sealed class SectionRowLayout : VirtualizingLayout
         else if (inView) (visibleLow, visibleHigh) = (low, high);
         bool? canBuildAhead = null;
         var pending = false;
+        var moreVisible = false;
+        var recommended = context.RecommendedAnchorIndex;
+        if (row.Filling) WatchFrames();
         for (var index = low; index <= high; index++)
         {
             if (index == anchor) continue;
-            if (index >= visibleLow && index <= visibleHigh || row.Previous.Contains(index) || repeater?.TryGetElement(index) != null)
+            var visibleCard = index >= visibleLow && index <= visibleHigh;
+            if (index == recommended || (visibleCard && !row.Filling) || row.Previous.Contains(index) || repeater?.TryGetElement(index) != null)
             {
                 Realize(context, row, index, availableSize);
                 continue;
             }
-            if (!(canBuildAhead ??= MayBuildAhead(row)) || s_budgetSpentMs >= FrameBudgetMs)
+            if (visibleCard && s_budgetSpentMs >= FrameBudgetMs)
+            {
+                moreVisible = true;
+                continue;
+            }
+            if (!visibleCard && (row.Filling || !(canBuildAhead ??= MayBuildAhead(row)) || s_budgetSpentMs >= FrameBudgetMs))
             {
                 pending = true;
                 continue;
@@ -225,10 +262,11 @@ public sealed class SectionRowLayout : VirtualizingLayout
             var started = Stopwatch.GetTimestamp();
             Realize(context, row, index, availableSize);
             s_budgetSpentMs += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            BuiltAhead++;
+            if (!visibleCard) BuiltAhead++;
         }
         // Keep a card the repeater was asked to bring into view (focus, BringIntoView).
-        var recommended = context.RecommendedAnchorIndex;
+        row.Filling = moreVisible;
+        if (moreVisible) row.ContinueNextFrame();
         if (recommended >= 0 && recommended < count && (recommended < low || recommended > high) && recommended != anchor)
             Realize(context, row, recommended, availableSize);
 

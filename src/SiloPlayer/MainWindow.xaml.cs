@@ -1913,6 +1913,21 @@ public sealed partial class MainWindow : Window
     private string? _hydratedShellKey;
     private bool _playerPrewarmed;
 
+    private async Task QueuePlayerPrewarmAsync()
+    {
+        // Let Home present its first content first. A slow or unavailable server
+        // must not indefinitely delay preparation for the first Play.
+        if (StartupTiming.Current is { } startup)
+            await Task.WhenAny(startup.Presented, Task.Delay(TimeSpan.FromSeconds(3)));
+        if (_windowClosed) return;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (_windowClosed || _playerPrewarmed || !CanExposeAuthenticatedNavigation) return;
+            _playerPrewarmed = true;
+            TryShellAction("player_prewarm", () => _playerService.Prewarm());
+        });
+    }
+
     private sealed record PluginAppNavTag(int InstallationId, string RoutePath, string Label);
 
     private bool CanExposeAuthenticatedNavigation =>
@@ -2061,6 +2076,7 @@ public sealed partial class MainWindow : Window
     {
         void Refresh()
         {
+            DecodedArtworkCache.RetirePreviousOwners();
             RefreshAppLanguageForOwner();
             // Finishing artwork loaded for one profile is not shown to the next.
             UpdatePlayingNextFinishingArt();
@@ -2206,13 +2222,7 @@ public sealed partial class MainWindow : Window
             // page paint responsive while removing libmpv cold-start work from the
             // user's first Play click.
             if (!_playerPrewarmed)
-            {
-                _playerPrewarmed = true;
-                TryShellAction("player_prewarm_queue", () =>
-                    DispatcherQueue.TryEnqueue(
-                        Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-                        () => TryShellAction("player_prewarm", () => _playerService.Prewarm())));
-            }
+                _ = RunShellWorkAsync("player_prewarm_queue", QueuePlayerPrewarmAsync);
         }
 
         if (!_navInitialized)
@@ -3942,6 +3952,7 @@ public sealed partial class MainWindow : Window
     }
 
     private bool _pluginAppsReady;
+    private (PluginAppNavTag Tag, string? Category)[] _publishedPluginLinks = [];
 
     private void QueuePluginAppsIfNeeded(string shellKey, CancellationToken shellToken)
     {
@@ -3986,7 +3997,22 @@ public sealed partial class MainWindow : Window
     private void BuildPluginApps(IReadOnlyList<PluginSettingsSummary>? installations)
     {
         var headerIndex = NavView.MenuItems.IndexOf(AppsHeader);
-        _pluginAppsReady = false;
+        var authorized = installations != null && CanExposeAuthenticatedNavigation && headerIndex >= 0;
+        var links = (authorized ? installations! : [])
+            .SelectMany(installation => installation.Routes
+                .Where(route => route.Navigable &&
+                    route.NavigationKind.Equals("user", StringComparison.OrdinalIgnoreCase))
+                .Select(route => (
+                    Tag: new PluginAppNavTag(installation.Id, route.Path,
+                        string.IsNullOrWhiteSpace(route.NavigationLabel) ? installation.PluginId : route.NavigationLabel),
+                    Category: installation.Category?.Split('/')[0].Trim())))
+            .ToArray();
+
+        // Settings may have changed plugin installations. Revalidate the data,
+        // but keep existing WinUI nodes (and focus) for an identical snapshot.
+        if (authorized && _pluginAppsReady && links.SequenceEqual(_publishedPluginLinks)) return;
+        _publishedPluginLinks = links;
+        _pluginAppsReady = authorized;
         if (headerIndex < 0) return;
         while (NavView.MenuItems.Count > headerIndex + 1)
         {
@@ -3994,26 +4020,8 @@ public sealed partial class MainWindow : Window
             NavView.MenuItems.RemoveAt(headerIndex + 1);
         }
 
-        if (installations == null || !CanExposeAuthenticatedNavigation)
-        {
-            AppsHeader.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        var links = installations
-            .SelectMany(installation => installation.Routes
-                .Where(route => route.Navigable &&
-                    route.NavigationKind.Equals("user", StringComparison.OrdinalIgnoreCase))
-                .Select(route => new
-                {
-                    Installation = installation,
-                    Route = route,
-                    Category = installation.Category?.Split('/')[0].Trim(),
-                }))
-            .ToList();
-        AppsHeader.Visibility = links.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        _pluginAppsReady = true;
-        if (links.Count == 0) return;
+        AppsHeader.Visibility = links.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (links.Length == 0) return;
 
         var distinctCategories = links
             .Select(link => string.IsNullOrWhiteSpace(link.Category) ? "Other" : link.Category!)
@@ -4033,13 +4041,10 @@ public sealed partial class MainWindow : Window
                 NavView.MenuItems.Insert(insertIndex++, new NavigationViewItemHeader { Content = group.Key.ToUpperInvariant() });
             foreach (var link in group)
             {
-                var label = string.IsNullOrWhiteSpace(link.Route.NavigationLabel)
-                    ? link.Installation.PluginId
-                    : link.Route.NavigationLabel;
                 NavView.MenuItems.Insert(insertIndex++, new NavigationViewItem
                 {
-                    Content = label,
-                    Tag = new PluginAppNavTag(link.Installation.Id, link.Route.Path, label),
+                    Content = link.Tag.Label,
+                    Tag = link.Tag,
                     Icon = SiloPlayer.Controls.WebUiIcon.Navigation("puzzle"),
                 });
             }
@@ -4564,6 +4569,7 @@ public sealed partial class MainWindow : Window
         RetireAppLanguageOwner();
         DispatcherQueue.TryEnqueue(async () =>
         {
+            DecodedArtworkCache.RetirePreviousOwners();
             TryShellAction("shared_appearance_logout", _themeService.ResetSharedAppearance);
             try
             {

@@ -185,13 +185,22 @@ internal static class SidebarPublicationNativeFixture
         var accessApp = Nodes(nav).First(n => n.Tag?.GetType().Name == "PluginAppNavTag");
         var beforeAccessReads = LibraryReadCount;
         var beforeAccessPlugins = PluginReadCount;
+        HeldPlugins = NewHeld();
         var context = provider.GetRequiredService<SiloApiClient>().InvalidateAccessContext();
         typeof(MainWindow).GetMethod("OnAccessChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [context]);
+        Check(!Nodes(nav).Contains(accessApp), "access changes retire old plugin routes synchronously");
         await Until(() => LibraryRead); await Drain();
         Check(LibraryReadCount == beforeAccessReads + 1, "access authority refresh starts exactly one library hydration");
         HeldLibraries.SetResult(Json(new { items = new[] { Lib(1, "After access refresh") } })); HeldLibraries = null;
         await Until(() => LibraryNodes(nav).Length > 0); await Drain();
-        Check(Nodes(nav).Contains(accessApp) && PluginReadCount == beforeAccessPlugins, "same-identity access refresh retains plugin route without requiring a plugin reload");
+        await Until(() => PluginReadCount > beforeAccessPlugins);
+        Check(!Nodes(nav).Contains(accessApp), "library refresh cannot reinstate an unconfirmed route");
+        HeldPlugins.SetResult(Json(new { items = Array.Empty<object>() })); HeldPlugins = null;
+        await Drain();
+        window.ShowMainNavigation();
+        await Drain();
+        Check(!Nodes(nav).Any(n => n.Tag?.GetType().Name == "PluginAppNavTag") && PluginReadCount == beforeAccessPlugins + 1,
+            "same-owner navigation keeps the confirmed empty plugin snapshot without another read");
         // A queued unpin belongs to the viewer that clicked it, including the
         // read/write boundary. A new profile's pins must never be overwritten.
         var outgoingLibrary = LibraryNodes(nav)[0];
@@ -236,11 +245,13 @@ internal static class SidebarPublicationNativeFixture
         navigation.Navigate<HomePage>();
         await Until(() => navigation.Frame!.Content is HomePage home && home.IsLoaded && !home.ViewModel.IsLoading);
         var catchUpNode = LibraryNodes(nav)[0];
+        var beforeCatchUpPlugins = PluginReadCount;
         context = provider.GetRequiredService<SiloApiClient>().InvalidateAccessContext();
         typeof(MainWindow).GetMethod("OnReadCatchUpRequested", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [context]);
         await Drain(); Libraries = [Lib(1, "After Home catch-up")];
         await vm.ReloadLibrariesAsync(); await window.RefreshSidebarPinsAsync(); await Drain();
         Check(ReferenceEquals(LibraryNodes(nav)[0], catchUpNode) && (string)catchUpNode.Content == "After Home catch-up", "Home-only request catch-up permits next same-identity sidebar publication");
+        Check(PluginReadCount == beforeCatchUpPlugins, "transport-only catch-up keeps the accepted plugin snapshot");
         var catchUpPin = (NavigationViewItem)catchUpNode.MenuItems[0]; LastWrite = null;
         ((IInvokeProvider)new ButtonAutomationPeer(((Grid)catchUpPin.Content).Children.OfType<Button>().Single()).GetPattern(PatternInterface.Invoke)).Invoke();
         await Until(() => LastWrite != null); await Drain();

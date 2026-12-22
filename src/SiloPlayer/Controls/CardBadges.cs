@@ -14,6 +14,12 @@ internal readonly record struct CardBadge(OverlayPosition Corner, string Text, s
 
 internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottomLeft, Panel bottomRight, Panel leftEdge, Panel rightEdge)
 {
+    // FindName materializes the deferred XAML hosts only for cards that have badges.
+    internal static CardBadgeHosts Load(FrameworkElement card) => new(
+        (Panel)card.FindName("OverlayTopLeft"), (Panel)card.FindName("OverlayTopRight"),
+        (Panel)card.FindName("OverlayBottomLeft"), (Panel)card.FindName("OverlayBottomRight"),
+        (Panel)card.FindName("OverlayLeftEdge"), (Panel)card.FindName("OverlayRightEdge"));
+
     private CardBadge[] _shown = [];
     private double _topLeftMaxWidth = double.NaN;
     private OverlayBottomRows? _bottomRows;
