@@ -281,7 +281,6 @@ internal static partial class ArtworkMotionNativeFixture
                 Check(hits == Math.Min(row.Count, 16 * 1024 * 1024 / bytes), "large posters respect the Library byte limit");
                 if (pixels == 500) Check(hits == row.Count, "all eight 500x750 posters reuse spare capacity");
             }
-            Check(hits == row.Count, "a large library row reuses spare capacity without evicting Home");
             home.MediaItem = null;
             Bind(home, "home-before-library");
             Check(ReferenceEquals(original, CardImage(home).Source), "large library posters cannot displace Home");
