@@ -296,8 +296,14 @@ internal static partial class ArtworkMotionNativeFixture
         }
         finally
         {
+            // IsLoaded changes before WinUI dispatches Unloaded. Let both cards
+            // detach from the fixture's overlay service before restoring the host.
+            var posterDetached = !home.IsLoaded;
+            var gridDetached = !card.IsLoaded;
+            home.Unloaded += (_, _) => posterDetached = true;
+            card.Unloaded += (_, _) => gridDetached = true;
             parent.Children.Remove(host);
-            await Until(() => !home.IsLoaded && !card.IsLoaded);
+            await Until(() => posterDetached && gridDetached);
         }
     }
 
