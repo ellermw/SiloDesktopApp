@@ -393,12 +393,9 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             && item.DurationSeconds is > 0;
         // Badges share the artwork's edge strip with progress. Hover actions
         // cover them; they do not reserve a permanent empty strip.
-        _badgeBottom = hasPartialProgress ? 16 : 8;
-        if (_badges != null)
-        {
-            OverlayBottomLeft.Margin = OverlayBottomRight.Margin = new Thickness(8, 8, 8, _badgeBottom);
-            _badges.UpdateGeometry();
-        }
+        var bottom = hasPartialProgress ? 16 : 8;
+        OverlayBottomLeft.Margin = OverlayBottomRight.Margin = new Thickness(8, 8, 8, bottom);
+        _badges?.UpdateGeometry();
         if (!hasPartialProgress)
         {
             ProgressContainer.Visibility = Visibility.Collapsed;
@@ -452,7 +449,6 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
     }
 
     private CardBadgeHosts? _badges;
-    private int _badgeBottom = 8;
 
     /// <summary>Shows the item's corner badges; unchanged badges are kept, so rebinding creates no XAML.</summary>
     private void UpdateBadges(MediaItem item)
@@ -463,7 +459,6 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
         {
             if (badges.Count == 0) return;
             _badges = CardBadgeHosts.Load(this);
-            OverlayBottomLeft.Margin = OverlayBottomRight.Margin = new Thickness(8, 8, 8, _badgeBottom);
         }
         _badges.Show(badges);
     }

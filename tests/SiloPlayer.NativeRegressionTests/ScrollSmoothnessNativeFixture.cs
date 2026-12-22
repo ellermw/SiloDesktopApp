@@ -321,10 +321,17 @@ internal static class ScrollSmoothnessNativeFixture
                 await HandlesAfterFullGcAsync("after the live refreshes, again");
             }
             await CatalogRefreshDeadlinesAsync(vm, wire);
+            if (Environment.GetEnvironmentVariable("SILO_SCROLL_REFRESH_GC") == "1")
+                await HandlesAfterFullGcAsync("after catalog deadlines, before the second Home page");
             await AwayWhileBuildingAsync(window, root);
             if (Gc != null)
             {
                 await HandlesAfterFullGcAsync("after the live refreshes and a second Home page");
+                if (Environment.GetEnvironmentVariable("SILO_SCROLL_REFRESH_GC") == "1")
+                {
+                    await Task.Delay(3000);
+                    await HandlesAfterFullGcAsync("three seconds after returning to the first Home page");
+                }
                 ScrollHeapCensus.Take("after the live refreshes and a second Home page", Environment.GetEnvironmentVariable("SILO_SCROLL_ROOTS"));
                 Program.Log("INFO: scroll gc " + await ScrollCardHandles.MeasureAsync(root, vm.Sections[2].Items, landscape: false));
                 Program.Log("INFO: scroll gc " + await ScrollCardHandles.MeasureAsync(root, vm.Sections[4].Items, landscape: true));

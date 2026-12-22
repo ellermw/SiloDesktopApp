@@ -117,8 +117,8 @@
                  Z-order: background → image → gradient → progress → remaining badge → dim → play → border. -->
             <StackPanel x:Name="OverlayTopLeft" x:DeferLoadStrategy="Lazy" Orientation="Vertical" Spacing="4" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="8" />
             <StackPanel x:Name="OverlayTopRight" x:DeferLoadStrategy="Lazy" Orientation="Vertical" Spacing="4" VerticalAlignment="Top" HorizontalAlignment="Right" Margin="8" />
-            <StackPanel x:Name="OverlayBottomLeft" x:DeferLoadStrategy="Lazy" Orientation="Vertical" Spacing="4" VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="8" IsHitTestVisible="False" />
-            <StackPanel x:Name="OverlayBottomRight" x:DeferLoadStrategy="Lazy" Orientation="Vertical" Spacing="4" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="8" IsHitTestVisible="False" />
+            <StackPanel x:Name="OverlayBottomLeft" Orientation="Vertical" Spacing="4" VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="8" IsHitTestVisible="False" />
+            <StackPanel x:Name="OverlayBottomRight" Orientation="Vertical" Spacing="4" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="8" IsHitTestVisible="False" />
             <StackPanel x:Name="OverlayLeftEdge" x:DeferLoadStrategy="Lazy" Spacing="4" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8" IsHitTestVisible="False" />
             <StackPanel x:Name="OverlayRightEdge" x:DeferLoadStrategy="Lazy" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8" IsHitTestVisible="False" />
 

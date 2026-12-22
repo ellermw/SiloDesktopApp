@@ -45,6 +45,12 @@ internal static partial class ArtworkMotionNativeFixture
         Frame? frame = null;
         try
         {
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "artwork-pressure")
+            {
+                await LibraryCachePressureAsync(parent, client, wire);
+                if (Failures.Count > 0) throw new InvalidOperationException(string.Join("; ", Failures));
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "artwork-first-mount")
             {
                 await FirstMountCasesAsync(parent, wire, client, spoilers);
@@ -184,7 +190,7 @@ internal static partial class ArtworkMotionNativeFixture
             frame.Navigate(typeof(Page)); parent.Children.Remove(frame); frame = null; await Task.Delay(300);
             foreach (var kind in new[] { "library", "poster", "landscape" })
                 await CardCasesAsync(parent, wire, client, kind);
-            await LibraryCachePressureAsync(parent, client);
+            await LibraryCachePressureAsync(parent, client, wire);
             await LibraryPlaceholderCasesAsync(parent, wire);
             await CardPlaceholderCasesAsync(parent, wire, "poster");
             await CardPlaceholderCasesAsync(parent, wire, "landscape");
@@ -223,7 +229,7 @@ internal static partial class ArtworkMotionNativeFixture
         var item = new MediaItem { ContentId = contentId ?? id, Title = id, Type = "movie", PosterUrl = "https://artwork-motion.invalid/art/" + id, BackdropUrl = "https://artwork-motion.invalid/art/" + id };
         switch (card) { case LibraryGridCard library: library.Bind(item, "title"); break; case PosterCard poster: poster.MediaItem = item; break; case LandscapeCard landscape: landscape.MediaItem = item; break; }
     }
-    private static async Task LibraryCachePressureAsync(StackPanel parent, SiloApiClient client)
+    private static async Task LibraryCachePressureAsync(StackPanel parent, SiloApiClient client, Wire wire)
     {
         var card = new LibraryGridCard();
         var home = new PosterCard();
@@ -251,6 +257,27 @@ internal static partial class ArtworkMotionNativeFixture
             Check(ReferenceEquals(recent, CardImage(card).Source), "library keeps its recent decoded artwork");
             Bind(home, "home-before-library");
             Check(ReferenceEquals(original, CardImage(home).Source), "scrolling through 36 library posters preserves Home's decoded artwork");
+            wire.LargePoster = await ScrollOffscreenImages.EncodeAsync(31);
+            var width = 400 / card.XamlRoot.RasterizationScale;
+            card.SetLayout(width, width * 1.5, width * 1.5 + 64);
+            var row = new List<BitmapImage>();
+            for (var index = 0; index < 8; index++)
+            {
+                Bind(card, $"large-poster-{index}");
+                await Until(() => CardImage(card).Source is BitmapImage { PixelWidth: > 0 });
+                row.Add((BitmapImage)CardImage(card).Source);
+            }
+            var hits = 0;
+            for (var index = 0; index < row.Count; index++)
+            {
+                Bind(card, $"large-poster-{index}");
+                if (ReferenceEquals(row[index], CardImage(card).Source)) hits++;
+            }
+            Program.Log($"INFO library row return: {hits}/{row.Count} immediate hits at {row[0].PixelWidth}x{row[0].PixelHeight}");
+            Check(hits == row.Count, "a large library row reuses spare capacity without evicting Home");
+            home.MediaItem = null;
+            Bind(home, "home-before-library");
+            Check(ReferenceEquals(original, CardImage(home).Source), "large library posters cannot displace Home");
             var cache = typeof(PosterCard).Assembly.GetType("SiloPlayer.Helpers.DecodedArtworkCache")!;
             const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
             var retire = cache.GetMethod("RetirePreviousOwners", flags)!;
@@ -454,6 +481,7 @@ internal static partial class ArtworkMotionNativeFixture
     {
         internal int InvalidCursors, LibraryId = 11;
         internal int ImageRequests, HeldLibraryStateReads, HeldLibraryFlagsReads;
+        internal byte[]? LargePoster;
         internal TaskCompletionSource? LibraryStateReadGate, LibraryFlagsReadGate;
         internal ConcurrentDictionary<string, int> Requests = new();
         internal ConcurrentDictionary<string, TaskCompletionSource> Gates = new();
@@ -466,8 +494,9 @@ internal static partial class ArtworkMotionNativeFixture
                 Interlocked.Increment(ref ImageRequests);
                 Requests.AddOrUpdate(path, 1, (_, count) => count + 1);
                 var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jT1sAAAAASUVORK5CYII=");
-                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
-                response.Content.Headers.ContentType = new("image/png");
+                var large = path.StartsWith("/art/large-poster-") ? LargePoster : null;
+                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(large ?? bytes) };
+                response.Content.Headers.ContentType = new(large == null ? "image/png" : "image/jpeg");
                 return Gates.TryGetValue(path, out var gate) ? CompleteImageAsync(response, gate) : Task.FromResult(response);
             }
             if (path == "/api/v2/user/libraries" && request.RequestUri.Query.Length == 0)

@@ -98,7 +98,7 @@ internal static class ScrollOffscreenImages
     }
 
     // A 1000x1500 JPEG with a gradient and noise (compresses like artwork; each image differs).
-    private static async Task<byte[]> EncodeAsync(int seed)
+    internal static async Task<byte[]> EncodeAsync(int seed)
     {
         const int w = 1000, h = 1500;
         var pixels = new byte[w * h * 4];

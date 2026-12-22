@@ -435,8 +435,15 @@ internal static class SidebarPublicationNativeFixture
         window.ShowMainNavigation();
         await Until(() => Nodes(nav).Any(n => n.Tag?.GetType().Name == "PluginAppNavTag"));
         var navigation = provider.GetRequiredService<NavigationService>();
+        var originalApp = Nodes(nav).Single(n => n.Tag?.GetType().Name == "PluginAppNavTag");
+        var beforeRestore = PluginReadCount;
         navigation.Navigate<SettingsPage>();
         var savedSidebar = typeof(MainWindow).GetField("_appSidebarItems", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await Until(() => savedSidebar.GetValue(window) is object[]);
+        navigation.Navigate<Page>();
+        await Until(() => PluginReadCount > beforeRestore); await Drain();
+        Check(Nodes(nav).Contains(originalApp), "returning from Settings revalidates unchanged routes without replacing their nodes");
+        navigation.Navigate<SettingsPage>();
         await Until(() => savedSidebar.GetValue(window) is object[]);
         Check(((object[])savedSidebar.GetValue(window)!).OfType<NavigationViewItem>().Any(n => n.Tag?.GetType().Name == "PluginAppNavTag"), "fixture establishes actual plugin in detached Settings app tree");
         HeldLibraries = NewHeld(); HeldPlugins = NewHeld();

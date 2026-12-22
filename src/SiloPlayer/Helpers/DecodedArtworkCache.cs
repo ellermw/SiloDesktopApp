@@ -7,7 +7,9 @@ namespace SiloPlayer.Helpers;
 /// <summary>Retains a small working set of visible artwork across native unload/reload.</summary>
 internal static class DecodedArtworkCache
 {
-    // A long grid scroll must not evict the Home posters needed on Back.
+    // A large Library row may borrow unused space from Home. The total limit
+    // stays 32 MiB, and Library never displaces a Home image needed on Back.
+    private const long MiB = 1024 * 1024;
     private sealed class WorkingSet(int count, long bytes)
     {
         internal readonly LinkedList<Entry> Recent = new();
@@ -73,15 +75,22 @@ internal static class DecodedArtworkCache
         }
         var bytes = (long)bitmap.PixelWidth * bitmap.PixelHeight * 4;
         var set = key.Target == Surface.General
-            ? _general ??= new(32, 24L * 1024 * 1024)
-            : _library ??= new(16, 8L * 1024 * 1024);
+            ? _general ??= new(32, 24 * MiB)
+            : _library ??= new(16, 16 * MiB);
         if (!set.Fits(bytes)) return;
         _entries ??= new();
         if (_entries.Remove(key, out var previous)) { set.Recent.Remove(previous); set.Bytes -= previous.Value.Bytes; }
         var node = set.Recent.AddLast(new Entry(key, bitmap, bytes)); _entries.Add(key, node); set.Bytes += bytes;
-        while (set.OverBudget)
+        while (set.OverBudget) EvictOldest(set);
+        while (_library != null && _library.Bytes + (_general?.Bytes ?? 0) > 32 * MiB)
+            EvictOldest(_library);
+
+        static void EvictOldest(WorkingSet set)
         {
-            var oldest = set.Recent.First!; set.Recent.RemoveFirst(); _entries.Remove(oldest.Value.Key); set.Bytes -= oldest.Value.Bytes;
+            var oldest = set.Recent.First!;
+            set.Recent.RemoveFirst();
+            _entries!.Remove(oldest.Value.Key);
+            set.Bytes -= oldest.Value.Bytes;
         }
     }
 }
