@@ -77,6 +77,36 @@ public sealed class LocalLogTests
     }
 
     [Fact]
+    public void DirectAndQueuedLogs_RedactEntireEscapedJsonCredentials()
+    {
+        const string body = """{"password":"private-prefix\"private-suffix\\","state":"ok"}""";
+        const string expected = """{"password":"<redacted>","state":"ok"}""";
+        var dir = CreateTempLogDir();
+        try
+        {
+            using (LocalLog.BeginWriteThrough())
+                LocalLog.AppendLine("errors.txt", "direct " + body, dir);
+            LocalLog.AppendTimestampedLines("errors.txt", [(DateTime.Now, "queued " + body)], dir);
+            TestLogIsolation.Flush(dir);
+            var log = File.ReadAllText(Path.Combine(dir, "errors.txt"));
+            Assert.Contains("direct " + expected, log);
+            Assert.Contains("queued " + expected, log);
+            Assert.DoesNotContain("private-prefix", log);
+            Assert.DoesNotContain("private-suffix", log);
+        }
+        finally { DeleteTempLogDir(dir); }
+    }
+
+    [Fact]
+    public void JsonCredentials_RedactThroughTruncationAndUrlEscapes()
+    {
+        Assert.Equal("{\"password\":\"<redacted>",
+            LocalLog.RedactSensitiveData("{\"password\":\"private-prefix\\\"private-suffix\\"));
+        Assert.Equal("""{"password":"<redacted>"}""",
+            LocalLog.RedactDiagnosticText("""{"password":"https://private.invalid/\"private-suffix"}"""));
+    }
+
+    [Fact]
     public void NestedDiagnosticFailure_RedactsRelativeSignedUrlsAndUnquotedStreamTokens()
     {
         var dir = CreateTempLogDir();

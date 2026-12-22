@@ -1937,10 +1937,19 @@ public sealed partial class MainWindow : Window
 
     private void OnAccessChanged(ApiRequestContext context)
     {
-        if (_apiClient.IsCurrentContext(context)) App.Services.GetRequiredService<SettingsApi>().LibraryPageState.Invalidate();
+        var owner = _apiClient.CaptureIdentityContext();
+        bool IsCurrentAccess()
+        {
+            // A reconnect can advance the request generation before retirement reaches the UI.
+            var current = _apiClient.CaptureContext();
+            return (context with { RequestContextGeneration = current.RequestContextGeneration }) == current &&
+                _apiClient.IsCurrentIdentityContext(owner);
+        }
+        if (!IsCurrentAccess()) return;
+        App.Services.GetRequiredService<SettingsApi>().LibraryPageState.Invalidate();
         void Refresh()
         {
-            if (!_apiClient.IsCurrentContext(context) || !CanExposeAuthenticatedNavigation) return;
+            if (!IsCurrentAccess() || !CanExposeAuthenticatedNavigation) return;
             using (UiStallLog.Shared.Measure("access-change", UiStallMonitor.LocationOf(ContentFrame.Content)))
             {
                 RefreshAppLanguageForOwner(catchUp: true);
@@ -3952,6 +3961,7 @@ public sealed partial class MainWindow : Window
     }
 
     private bool _pluginAppsReady;
+    private long _pluginAppsRevision;
     private (PluginAppNavTag Tag, string? Category)[] _publishedPluginLinks = [];
 
     private void QueuePluginAppsIfNeeded(string shellKey, CancellationToken shellToken)
@@ -3972,26 +3982,26 @@ public sealed partial class MainWindow : Window
     {
         if (!IsCurrentShellHydration(shellKey, cancellationToken)) return;
 
+        // Settings can start a newer discovery without replacing the shell owner.
+        var revision = ++_pluginAppsRevision;
+        IReadOnlyList<PluginSettingsSummary>? installations;
         try
         {
-            var response = await _settingsApi.GetPluginSettingsListAsync(cancellationToken);
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (IsCurrentShellHydration(shellKey, cancellationToken))
-                    BuildPluginApps(response.Installations);
-            });
+            installations = (await _settingsApi.GetPluginSettingsListAsync(cancellationToken)).Installations;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            return;
         }
         catch
         {
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (IsCurrentShellHydration(shellKey, cancellationToken))
-                    BuildPluginApps(null);
-            });
+            installations = null;
         }
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (revision == _pluginAppsRevision && IsCurrentShellHydration(shellKey, cancellationToken))
+                BuildPluginApps(installations);
+        });
     }
 
     private void BuildPluginApps(IReadOnlyList<PluginSettingsSummary>? installations)
@@ -4008,6 +4018,7 @@ public sealed partial class MainWindow : Window
 
         if (installations == null || !CanExposeAuthenticatedNavigation)
         {
+            ++_pluginAppsRevision;
             _pluginAppsReady = false;
             _publishedPluginLinks = [];
             RemoveRoutes();

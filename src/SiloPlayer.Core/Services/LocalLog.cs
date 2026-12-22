@@ -91,7 +91,7 @@ public static partial class LocalLog
     {
         // Exception messages may contain a complete URL with an unknown signing
         // parameter. Remove the entire URL rather than guessing its secret keys.
-        var text = RedactSensitiveData(DiagnosticUrlRegex().Replace(value ?? "", "<url redacted>"));
+        var text = RedactCredentials(value, redactUrls: true);
         text = DiagnosticAuthorizationRegex().Replace(text, "${prefix}<redacted>");
         text = DiagnosticSecretRegex().Replace(text, "${prefix}<redacted>");
         return text.Length > 32768 ? text[..32768] + " <truncated>" : text;
@@ -185,12 +185,17 @@ public static partial class LocalLog
         }
     }
 
-    public static string RedactSensitiveData(string? value)
+    public static string RedactSensitiveData(string? value) => RedactCredentials(value, redactUrls: false);
+
+    private static string RedactCredentials(string? value, bool redactUrls)
     {
         if (string.IsNullOrEmpty(value))
             return string.Empty;
 
-        var redacted = PlaybackUrlRedactor.RedactSignedCredentials(value);
+        // Match JSON before URL or header replacements can consume a quote's escape character.
+        var redacted = JsonSecretRegex().Replace(value, "${prefix}<redacted>${suffix}");
+        if (redactUrls) redacted = DiagnosticUrlRegex().Replace(redacted, "<url redacted>");
+        redacted = PlaybackUrlRedactor.RedactSignedCredentials(redacted);
         redacted = BearerTokenRegex().Replace(redacted, "$1<redacted>");
         redacted = QuerySecretRegex().Replace(redacted, match =>
         {
@@ -201,7 +206,6 @@ public static partial class LocalLog
                 "st" or "dt" or "jwt" or "password" or "secret" or "api_key" or "apikey" or "key"
                 ? match.Groups["prefix"].Value + "<redacted>" : match.Value;
         });
-        redacted = JsonSecretRegex().Replace(redacted, "${prefix}<redacted>${suffix}");
         return redacted;
     }
 
@@ -345,7 +349,8 @@ public static partial class LocalLog
     [GeneratedRegex(@"(?<prefix>[?&](?<name>[^=&\s]+)=)[^&\s]+", RegexOptions.CultureInvariant)]
     private static partial Regex QuerySecretRegex();
 
-    [GeneratedRegex(@"(?<prefix>""(?:access_token|refresh_token|profile_token|token|st|dt|jwt|password|secret|api_key|apikey|key)""\s*:\s*"")[^""]*(?<suffix>"")", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // Consume escapes in pairs. A truncated string, even one ending in a lone backslash, is sensitive to EOF.
+    [GeneratedRegex(@"(?<prefix>""(?:access_token|refresh_token|profile_token|token|st|dt|jwt|password|secret|api_key|apikey|key)""\s*:\s*"")(?:[^""\\]|\\[\s\S])*(?:(?<suffix>"")|\\?\z)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex JsonSecretRegex();
 
     [GeneratedRegex(@"https?://[^\s<>""']+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
