@@ -101,8 +101,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             client.SetBaseUrl("http://episode-order-native.invalid");
             page = await Navigate("series-http");
             Check(Entry(page) == null && !SummaryVisible(page), "An HTTP server shows Episode Order.");
-            auth.SetCurrentUser(new() { Id = "viewer", Role = "user" });
             client.SetBaseUrl("https://episode-order-native.invalid");
+            auth.SetCurrentUser(new() { Id = "viewer", Role = "user" });
             var beforeViewer = wire.OrderReads;
             page = await Navigate("series-viewer");
             var viewerMenu = Entry(page) != null;
@@ -656,7 +656,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 if (Curator) return Problem(403);
                 return CapabilitySupported ? Json(new { episode_ordering = true }) : Json(new { });
             }
-            if (path.EndsWith("/episode-order"))
+            if (path.StartsWith("/api/v2/admin/items/", StringComparison.Ordinal)
+                && path.EndsWith("/episode-order", StringComparison.Ordinal))
             {
                 LastOrderItem = path.Split('/')[^2];
                 OrderReads++;
@@ -721,6 +722,9 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 EpisodeReads++;
                 return Json(new { items = new[] { new { content_id = "episode-order", title = "First episode", season_number = 1, episode_number = 1 } } });
             }
+            if (path == "/api/v2/catalog/items/episode-order")
+                return Json(new MediaItemDetail { ContentId = "episode-order", Type = "episode", Title = "First episode",
+                    SeasonNumber = 1, EpisodeNumber = 1 });
             if (path.StartsWith("/api/v2/catalog/items/") && path.Count(c => c == '/') == 5)
             {
                 DetailReads++;
