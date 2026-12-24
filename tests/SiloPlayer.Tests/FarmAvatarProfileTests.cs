@@ -106,6 +106,38 @@ public sealed class FarmAvatarProfileTests
         Assert.Equal("https://silo.invalid/profile-avatars/farm-cow.png", cow.Url(server));
     }
 
+    private const string SignedLink = "/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png?exp=1767225600&sig=abc";
+
+    private static FarmAvatar CatalogCow(string imageUrl) => FarmAvatars.FromCatalog(JsonSerializer.Deserialize<JsonElement>(
+        """{"categories":[{"id":"animals","label":"Animals","presets":[{"id":"farm-cow","label":"Cow","url":"/profile-avatars/farm-cow.png" IMAGE}]}]}"""
+            .Replace(" IMAGE", imageUrl)))[0].Avatars.Single();
+
+    [Fact]
+    public void ACatalogsSignedLinkIsThePicture()
+        => Assert.Equal("https://silo.invalid" + SignedLink,
+            CatalogCow($",\"image_url\":\"{SignedLink}\"").Url("https://silo.invalid"));
+
+    [Theory]
+    [InlineData("")] // a server before signed links
+    [InlineData(",\"image_url\":\"\"")]
+    [InlineData(",\"image_url\":\"https://outside.invalid/api/v2/profile-avatars/farm-cow.a.png\"")]
+    [InlineData(",\"image_url\":\"//outside.invalid/farm-cow.png\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-hen.a.png?exp=1&sig=a\"")] // another preset's
+    [InlineData(",\"image_url\":7")]
+    public void WithoutItsOwnSignedLinkAPresetKeepsThePublicPicture(string imageUrl)
+        => Assert.Equal("https://silo.invalid/profile-avatars/farm-cow.png", CatalogCow(imageUrl).Url("https://silo.invalid"));
+
+    [Fact]
+    public void ARenewedSignedLinkIsTheSameCachedPicture()
+    {
+        const string picture = "https://silo.invalid/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png";
+        Assert.Equal(ImageService.NormalizeImageUrlForCache(picture + "?exp=1767225600&sig=abc"),
+            ImageService.NormalizeImageUrlForCache(picture + "?exp=1767312000&sig=def"));
+        // Another revision is another picture.
+        Assert.NotEqual(ImageService.NormalizeImageUrlForCache(picture + "?exp=1&sig=a"),
+            ImageService.NormalizeImageUrlForCache(picture.Replace("5d41", "ffff") + "?exp=1&sig=a"));
+    }
+
     [Theory]
     [InlineData("""{"items":[],"farm_avatars_supported":true}""", true)]
     [InlineData("""{"items":[],"farm_avatars_supported":false}""", false)]

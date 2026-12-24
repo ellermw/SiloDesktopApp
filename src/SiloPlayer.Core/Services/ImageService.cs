@@ -604,7 +604,10 @@ public class ImageService : IDisposable
         var builder = new UriBuilder(uri)
         {
             Fragment = "",
-            Query = BuildStableQuery(uri.Query)
+            // A signed preset picture's path already names its content, so its expiry and signature are only the
+            // permission to read it: a renewed link is the same picture.
+            Query = uri.AbsolutePath.Contains("/api/v2/profile-avatars/", StringComparison.Ordinal)
+                ? "" : BuildStableQuery(uri.Query)
         };
 
         return builder.Uri.GetComponents(

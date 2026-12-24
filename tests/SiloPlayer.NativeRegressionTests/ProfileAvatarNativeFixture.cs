@@ -88,6 +88,7 @@ internal static partial class ProfileAvatarNativeFixture
         internal string? Catalog { get; set; }
         internal Task? CatalogDelay { get; set; }
         internal List<string> CatalogReads { get; } = [];
+        internal System.Collections.Concurrent.ConcurrentBag<string> SignedPictures { get; } = [];
         internal JsonObject? LastWrite { get; set; }
         internal byte[]? Upload { get; set; }
         internal int Deletes { get; set; }
@@ -102,6 +103,12 @@ internal static partial class ProfileAvatarNativeFixture
                 CatalogReads.Add(uri.Query);
                 return Catalog == null ? new(HttpStatusCode.NotFound)
                     : new(HttpStatusCode.OK) { Content = new StringContent(Catalog, Encoding.UTF8, "application/json") };
+            }
+            if (uri.AbsolutePath.StartsWith("/api/v2/profile-avatars/", StringComparison.Ordinal) && uri.Query.Contains("sig=fixture", StringComparison.Ordinal))
+            {
+                var preset = uri.AbsolutePath.Split('/')[^1].Split('.')[0];
+                SignedPictures.Add(preset);
+                return preset == "farm-hen" ? new(HttpStatusCode.NotFound) : FarmAvatarArt.Response("/profile-avatars/" + preset + ".png");
             }
             // One picture the server cannot deliver, for the tile that falls back to its name.
             if (uri.AbsolutePath == "/profile-avatars/farm-hen.png") return new(HttpStatusCode.NotFound);

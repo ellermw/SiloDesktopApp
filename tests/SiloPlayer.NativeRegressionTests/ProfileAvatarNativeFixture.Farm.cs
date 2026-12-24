@@ -162,7 +162,8 @@ internal static partial class ProfileAvatarNativeFixture
                 id = group.Id, label = group.Label,
                 presets = group.Avatars.Select(icon => icon.Id)
                     .Concat((additions.GetValueOrDefault(group.Id) ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(icon => "farm-" + icon))
-                    .Select(id => new { id, label = "Catalog " + id, url = "/profile-avatars/" + id + ".png" }),
+                    .Select(id => new { id, label = "Catalog " + id, url = "/profile-avatars/" + id + ".png",
+                        image_url = "/api/v2/profile-avatars/" + id + ".0123456789abcdef0123456789abcdef.png?exp=4102444800&sig=fixture" }),
             }),
         });
         var tractor = new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-red-tractor", AvatarSource = "preset" };
@@ -202,6 +203,8 @@ internal static partial class ProfileAvatarNativeFixture
         }
         Check(total == 72, "The expanded catalog should offer all 72 choices");
         await CategoryAsync(dialog, "animals");
+        // Official #6775: with a catalog that signs them, the tiles read the signed pictures.
+        await UntilAsync(() => wire.SignedPictures.Contains("farm-skeptical-owl"), "The catalog's signed picture was not read");
         var owl = Tile(dialog, "farm-skeptical-owl");
         Check(AutomationProperties.GetName(owl) == "Catalog farm-skeptical-owl", "New preset's localized accessible name missing");
         Toggle(owl);
