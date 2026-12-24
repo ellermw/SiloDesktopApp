@@ -106,6 +106,22 @@ public sealed partial class ItemDetailPage
         SelectEpisodePart(selectedIndex);
     }
 
+    private void ClearEpisodeRangePresentation()
+    {
+        _episodeRangeRow = null;
+        _selectedEpisodePart = null;
+        _episodePartsContentId = null;
+        if (_episodeHeroRangeBadge is not null) HeroMetadataRow.Children.Remove(_episodeHeroRangeBadge);
+        _episodeHeroRangeBadge = null;
+        EpisodePartOfLink.Visibility = Visibility.Collapsed;
+        EpisodePartOfLink.Tag = null;
+        EpisodePartOfLink.Content = null;
+        AutomationProperties.SetLabeledBy(EpisodePartOfLink, null);
+        EpisodePartsTabs.Children.Clear();
+        EpisodePartsHeader.Visibility = Visibility.Collapsed;
+        UpdateEpisodePartTitles();
+    }
+
     private void EpisodePartOfLink_Click(object sender, RoutedEventArgs e)
     {
         if (EpisodePartOfLink.Tag is string id)

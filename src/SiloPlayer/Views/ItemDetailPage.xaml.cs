@@ -1336,9 +1336,6 @@ public sealed partial class ItemDetailPage : Page
         _trackSelectionFileId = null; _trackSelectionOwner = null;
         ++_versionQualityRevision;
         _siblingEpisodes.Clear();
-        UpdateEpisodeRangePresentation();
-        _selectedEpisodePart = null;
-        _episodePartsContentId = null;
         _selectedVersion = null;
         _selectedVersionWasExplicit = false;
         _selectedVersionOwner = null;
@@ -1401,6 +1398,7 @@ public sealed partial class ItemDetailPage : Page
             // Paint the item response immediately. Series enrichment and season
             // episode queries are companion requests in the WebUI and must not
             // hold the entire page behind another network round trip.
+            ClearEpisodeRangePresentation();
             UpdateUI();
             if (seriesSwitch != null) FinishSeriesSwitch(seriesSwitch);
             _serverMetadataWatch?.Resume();

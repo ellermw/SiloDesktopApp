@@ -110,6 +110,10 @@ internal static class SeriesScreenNativeFixture
             Invoke(back);
             await Until(() => page.ViewModel.Item?.ContentId == "series-long", "series hero restored");
             Check(page.ViewModel.LibraryId == 73, "Returning to the series lost its originating library.");
+            Check(((FrameworkElement)page.FindName("EpisodePartsHeader")).Visibility == Visibility.Collapsed
+                && ((Panel)page.FindName("EpisodePartsTabs")).Children.Count == 0
+                && Field<Border>(page, "_episodeHeroRangeBadge") == null,
+                "Returning to the series retained the episode's part tabs or range badge.");
 
             Invoke(Pills(page).Children.OfType<Button>().Single(button => Equals(button.Content, "Season 2")));
             await Until(() => fixture.Transport.SecondSeasonEntered.Task.IsCompleted, "the new season list is held");
