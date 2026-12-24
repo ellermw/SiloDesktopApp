@@ -67,6 +67,8 @@ internal static class ProfileMenuNavigationNativeFixture
             .AddTransient<CollectionEditorViewModel>();
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-history")
             serviceCollection.AddSingleton<PeopleApi>().AddSingleton(new AdminPageRegistration(AdminRoute.Users, typeof(Page)));
+        if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns")
+            serviceCollection.AddTransient<WatchlistViewModel>().AddTransient<FavoritesViewModel>();
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_UPDATES") == "1")
             AppUpdateNativeFixture.Configure(serviceCollection);
         await using var provider = serviceCollection.BuildServiceProvider();

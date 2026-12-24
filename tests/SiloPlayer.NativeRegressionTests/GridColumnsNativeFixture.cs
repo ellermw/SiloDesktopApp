@@ -121,7 +121,7 @@ internal static class GridColumnsNativeFixture
             var page = (FrameworkElement)frame.Content;
             var line = $"{kind} at a {root.XamlRoot.Size.Width:0}px window: {row.Length} columns (web {upstream}), card {(row.Length > 0 ? row[0].ActualWidth : 0):0.#}px, "
                 + $"page {page.ActualWidth:0}px beside a {(shell.IsPaneOpen ? shell.OpenPaneLength : shell.CompactPaneLength):0}px sidebar";
-            if (row.Length != upstream) failures.Add(line);
+            if (row.Length != upstream) Fail(failures, line);
             else Program.Log("PASS: " + line + ".");
         }
         Task Capture(string name) => MediaParityNativeFixture.CaptureAsync(root, name);
@@ -172,7 +172,7 @@ internal static class GridColumnsNativeFixture
             var (columns, rowHeight) = Layout();
             var first = (int)Math.Floor(scroller.VerticalOffset / rowHeight) * columns;
             var line = $"library at {width}px after scrolling to title {Anchor}: top row {first}..{first + columns - 1}";
-            if (Anchor < first || Anchor >= first + columns || width == 1280 && first != Anchor) failures.Add(line);
+            if (Anchor < first || Anchor >= first + columns || width == 1280 && first != Anchor) Fail(failures, line);
             else Program.Log("PASS: " + line + ".");
         }
 
@@ -204,7 +204,7 @@ internal static class GridColumnsNativeFixture
                 .GroupBy(card => Math.Round(card!.TransformToVisual(repeater).TransformPoint(new()).Y)).OrderBy(group => group.Key).FirstOrDefault()?.Count() ?? 0;
             await Until(() => Row() == upstream, null);
             await Task.Delay(300);
-            if (Row() != upstream) failures.Add($"external watchlist at {width}px: {Row()} columns (web {upstream})");
+            if (Row() != upstream) Fail(failures, $"external watchlist at {width}px: {Row()} columns (web {upstream})");
             else Program.Log($"PASS: external watchlist at {width}px: {upstream} columns.");
             await Capture($"grid-external-watchlist-{width}.png");
         }
@@ -246,7 +246,7 @@ internal static class GridColumnsNativeFixture
             && loading.Take(loaded.Length).Zip(loaded).All(pair =>
                 Math.Abs(pair.First.Width - pair.Second.ActualWidth) < 1.5
                 && Math.Abs(pair.First.X - pair.Second.TransformToVisual((UIElement)frame.Content).TransformPoint(new()).X) < 1.5);
-        if (!same) failures.Add($"collection loading row {string.Join(",", loading.Select(b => $"{b.X:0}:{b.Width:0}"))} differs from the loaded {loaded.Length} columns of {(loaded.Length > 0 ? loaded[0].ActualWidth : 0):0}px");
+        if (!same) Fail(failures, $"collection loading row {string.Join(",", loading.Select(b => $"{b.X:0}:{b.Width:0}"))} differs from the loaded {loaded.Length} columns of {(loaded.Length > 0 ? loaded[0].ActualWidth : 0):0}px");
         else Program.Log($"PASS: collection loading and loaded grids share {loaded.Length} columns of {loaded[0].ActualWidth:0.#}px.");
         await Capture("grid-collection-loaded-1024.png");
 
@@ -259,7 +259,7 @@ internal static class GridColumnsNativeFixture
     // middle reaches. The first card is shown hovered, the second holds keyboard focus.
     private static async Task ActionsAsync<T>(FrameworkElement root, T[] row, string scene, List<string> failures) where T : FrameworkElement
     {
-        if (row.Length < 2) { failures.Add(scene + ": fewer than two cards to check."); return; }
+        if (row.Length < 2) { Fail(failures, scene + ": fewer than two cards to check."); return; }
         const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
         Button[] Buttons(FrameworkElement card) => (card is PosterCard poster
                 ? new[] { "QuickWatchedButton", "QuickFavoriteButton", "MoreButton" }.Select(name => (Button)poster.FindName(name))
@@ -276,7 +276,7 @@ internal static class GridColumnsNativeFixture
             }
         }
         var focusTarget = Buttons(row[1]).FirstOrDefault();
-        if (focusTarget == null || !focusTarget.Focus(FocusState.Keyboard)) failures.Add(scene + ": no action took keyboard focus.");
+        if (focusTarget == null || !focusTarget.Focus(FocusState.Keyboard)) Fail(failures, scene + ": no action took keyboard focus.");
         Hover(row[0]);
         await Task.Delay(250); root.UpdateLayout();
         foreach (var (card, state) in new[] { (row[0], "hovered"), (row[1], "focused") })
@@ -286,23 +286,23 @@ internal static class GridColumnsNativeFixture
             var width = card.ActualWidth;
             Program.Log($"INFO: {scene} {state} card {width:0.#}px: " + string.Join(", ", buttons.Select(b => { var r = Bounds(b, card); return $"{r.X:0.#},{r.Y:0.#} {r.Width:0}px"; })));
             // Below about 62px only More fits; otherwise a movie with user state offers Watched and Favorite beside it.
-            if (buttons.Length != (width >= 62 ? 3 : 1)) failures.Add($"{scene} {state} {width:0.#}px: {buttons.Length} actions.");
+            if (buttons.Length != (width >= 62 ? 3 : 1)) Fail(failures, $"{scene} {state} {width:0.#}px: {buttons.Length} actions.");
             for (var i = 0; i < buttons.Length; i++)
             {
                 var a = Bounds(buttons[i], card);
                 var name = AutomationProperties.GetName(buttons[i]);
-                if (buttons[i].Opacity < 1 && ((FrameworkElement)buttons[i].Parent).Opacity < 1) failures.Add($"{scene} {state}: {name} is not revealed.");
-                if (a.Left < -.5 || a.Right > width + .5) failures.Add($"{scene} {state}: {name} leaves the card ({a.Left:0.#}..{a.Right:0.#} of {width:0.#}).");
+                if (buttons[i].Opacity < 1 && ((FrameworkElement)buttons[i].Parent).Opacity < 1) Fail(failures, $"{scene} {state}: {name} is not revealed.");
+                if (a.Left < -.5 || a.Right > width + .5) Fail(failures, $"{scene} {state}: {name} leaves the card ({a.Left:0.#}..{a.Right:0.#} of {width:0.#}).");
                 for (var j = i + 1; j < buttons.Length; j++)
                 {
                     var b = Bounds(buttons[j], card);
                     if (a.Left < b.Right - .5 && b.Left < a.Right - .5 && a.Top < b.Bottom - .5 && b.Top < a.Bottom - .5)
-                        failures.Add($"{scene} {state}: {name} lies under {AutomationProperties.GetName(buttons[j])}.");
+                        Fail(failures, $"{scene} {state}: {name} lies under {AutomationProperties.GetName(buttons[j])}.");
                 }
                 var onPage = Bounds(buttons[i], root);
                 var hit = VisualTreeHelper.FindElementsInHostCoordinates(new Point(onPage.X + onPage.Width / 2, onPage.Y + onPage.Height / 2), root).FirstOrDefault() as DependencyObject;
                 while (hit != null && hit is not Button) hit = VisualTreeHelper.GetParent(hit);
-                if (!ReferenceEquals(hit, buttons[i])) failures.Add($"{scene} {state}: a pointer on {name} reaches {(hit is Button other ? AutomationProperties.GetName(other) : "no button")}.");
+                if (!ReferenceEquals(hit, buttons[i])) Fail(failures, $"{scene} {state}: a pointer on {name} reaches {(hit is Button other ? AutomationProperties.GetName(other) : "no button")}.");
             }
         }
     }
@@ -333,10 +333,17 @@ internal static class GridColumnsNativeFixture
             Rect Bounds(FrameworkElement element) => element.TransformToVisual(card).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
             var a = Bounds(chip); var b = Bounds(badge);
             if (a.Right > width + .5 || b.Right > width + .5 || b.Left < -.5 || a.Left < b.Right && b.Left < a.Right && a.Top < b.Bottom && b.Top < a.Bottom)
-                failures.Add($"linked request at {width}px: chip {a.Left:0}..{a.Right:0} top {a.Top:0}, badge {b.Left:0}..{b.Right:0} top {b.Top:0}.");
+                Fail(failures, $"linked request at {width}px: chip {a.Left:0}..{a.Right:0} top {a.Top:0}, badge {b.Left:0}..{b.Right:0} top {b.Top:0}.");
             else Program.Log($"PASS: linked request at {width}px keeps its chip and badge apart and inside the card.");
         }
         await MediaParityNativeFixture.CaptureAsync(panel, "request-linked-narrow.png");
+    }
+
+    // Said at once as well, so a later crash does not hide what had already failed.
+    private static void Fail(List<string> failures, string what)
+    {
+        failures.Add(what);
+        Program.Log("NOT MET: " + what);
     }
 
     // Waits for the state; with no description it only gives the state time and leaves the judging to the caller.
