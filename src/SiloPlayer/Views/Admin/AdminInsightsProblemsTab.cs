@@ -441,7 +441,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
                 bucket => bucket.Last == bucket.First ? Date(bucket.First, year: true) : Date(bucket.First, year: true) + " – " + Date(bucket.Last, year: true));
             var chart = new DashboardStackedColumnChart
             {
-                Columns = buckets.Select(bucket => new DashboardChartColumn(Instant(bucket.First), bucket.Counts.Select(count => (double)count).ToArray(), bucket.Total)).ToArray(),
+                Columns = buckets.Select(bucket => new DashboardChartColumn(Instant(bucket.First), bucket.Counts.Select(count => (double)count).ToArray())).ToArray(),
                 SeriesLabels = labels, AccessibleLabel = title, Histogram = true, HideLegend = true, TotalLabel = "",
                 ScaleMaximum = Timeline.ScaleMax(buckets), HighlightedSeries = Timeline.Highlighted(selected, kinds), SeriesColor = SeriesColor,
                 FormatBucket = at => ranges.TryGetValue(at, out var range) ? range : Date(DateOnly.FromDateTime(at.UtcDateTime), year: true),
