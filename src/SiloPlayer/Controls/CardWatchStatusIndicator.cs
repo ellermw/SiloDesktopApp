@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Media;
@@ -11,7 +12,7 @@ namespace SiloPlayer.Controls;
 public sealed class CardWatchStatusIndicator : UserControl
 {
     private readonly Border _circle = new();
-    private (string? Name, CardOverlayGeometry Geometry, double BorderInset)? _shown;
+    private (string? Name, WatchStatusMetrics Metrics, double EdgeInset, double BorderInset)? _shown;
     public double ReservedWidth { get; private set; }
     /// <summary>
     /// The watched check is black on the emerald circle: white on that green is 2.5:1, below the 3:1 a graphic needs, and black is 8.5:1
@@ -41,8 +42,12 @@ public sealed class CardWatchStatusIndicator : UserControl
 
     public void Update(UserState? state, CardOverlayGeometry geometry, double borderInset = 1, bool showUnstarted = false)
     {
+        // A wide card shows only the watched check, never an episode count (official CardWatchStatus, #6456).
+        if (geometry.Wide && state?.Played != true) state = null;
+        var accessibility = App.Services?.GetService<SiloPlayer.Services.AccessibilityService>();
+        var metrics = geometry.WatchStatus(accessibility?.TextScaleFactor ?? 1);
         var name = CardWatchStatus.AccessibleName(state, showUnstarted);
-        var presentation = (name, geometry, borderInset);
+        var presentation = (name, metrics, geometry.EdgeInset, borderInset);
         if (_shown == presentation) return;
         var updateName = _shown?.Name != name;
         _shown = presentation;
@@ -53,21 +58,29 @@ public sealed class CardWatchStatusIndicator : UserControl
                 remaining is { } left ? AppStrings.Get("web.common.overlays.episodesLeft",
                     new Dictionary<string, object?> { ["count"] = left, ["count_text"] = left.ToString("N0", AppStrings.FormatCulture) })
                 : name is null ? "" : AppStrings.Get("web.common.overlays.watched")));
-        var scale = geometry.Scale;
-        var edge = borderInset + geometry.EdgeInset;
-        Margin = new Thickness(edge);
-        MinWidth = Height = geometry.WatchStatusSize;
-        _circle.CornerRadius = new CornerRadius(11 * scale);
-        _circle.Padding = new Thickness(4.4 * scale, 0, 4.4 * scale, 0);
-        _circle.BorderThickness = new Thickness(scale);
-        _circle.BorderBrush = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(state?.Played == true ? (byte)89 : (byte)51, 255, 255, 255));
-        _circle.Background = new SolidColorBrush(state?.Played == true
+        var played = state?.Played == true;
+        var height = played ? metrics.CheckDiameter : metrics.CountHeight;
+        Margin = new Thickness(borderInset + metrics.Inset);
+        MinWidth = Height = height;
+        _circle.Width = played ? height : double.NaN;
+        _circle.CornerRadius = new CornerRadius(height / 2);
+        _circle.Padding = new Thickness(played ? 0 : .4 * metrics.FontSize * metrics.TextFactor, 0, played ? 0 : .4 * metrics.FontSize * metrics.TextFactor, 0);
+        _circle.BorderThickness = new Thickness(1);
+        _circle.BorderBrush = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(played ? (byte)89 : (byte)51, 255, 255, 255));
+        _circle.Background = new SolidColorBrush(played
             ? Microsoft.UI.ColorHelper.FromArgb(255, 16, 185, 129)
             : Microsoft.UI.ColorHelper.FromArgb(166, 0, 0, 0));
-        _text.Foreground = new SolidColorBrush(state?.Played == true ? PlayedForeground : CountForeground);
-        _text.FontSize = (state?.Played == true ? 13 : 11) * scale;
-        _text.Text = state?.Played == true ? "\u2713" : remaining?.ToString() ?? "";
-        _text.Measure(new Windows.Foundation.Size(double.PositiveInfinity, Height));
-        ReservedWidth = Math.Max(MinWidth, _text.DesiredSize.Width + _circle.Padding.Left + _circle.Padding.Right + 2 * scale);
+        _text.Foreground = new SolidColorBrush(played ? PlayedForeground : CountForeground);
+        _text.Text = played ? "\u2713" : remaining?.ToString() ?? "";
+        // The tick is 70% of the disc, which already grew with the text size; the digits grow with it here.
+        var size = played ? .7 * height / metrics.TextFactor : metrics.FontSize;
+        var line = Math.Ceiling(size * 1.25);
+        _text.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        if (accessibility is null) { _text.FontSize = size; _text.LineHeight = line; }
+        else accessibility.SetLayoutTextSize(_text, size, line);
+        _text.Measure(new Windows.Foundation.Size(double.PositiveInfinity, height));
+        var width = played ? height : Math.Max(height, _text.DesiredSize.Width + _circle.Padding.Left + _circle.Padding.Right + 2);
+        // Callers leave "two corner insets plus this" free beside the badges; the mark has its own inset.
+        ReservedWidth = width + metrics.Inset - geometry.EdgeInset;
     }
 }

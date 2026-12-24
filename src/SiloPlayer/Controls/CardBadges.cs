@@ -10,7 +10,9 @@ using Windows.Foundation;
 namespace SiloPlayer.Controls;
 
 internal readonly record struct CardBadge(OverlayPosition Corner, string Text, string OverlayId, OverlayItemConfig Config, string Preset, double Scale,
-    OverlayStyle? Style = null, string? ValueKey = null, CardOverlayService? Images = null, Func<string>? DisplayText = null);
+    OverlayStyle? Style = null, string? ValueKey = null, CardOverlayService? Images = null, Func<string>? DisplayText = null,
+    // A combined format badge's lines, newline separated, when it may split beside the watch-status mark.
+    string? Lines = null);
 
 internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottomLeft, Panel bottomRight, Panel leftEdge, Panel rightEdge)
 {
@@ -21,6 +23,8 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
         (Panel)card.FindName("OverlayLeftEdge"), (Panel)card.FindName("OverlayRightEdge"));
 
     private CardBadge[] _shown = [];
+    // The top-left badges as they may give way to the watch-status mark (none in the band layout).
+    private readonly List<TopBadgeFitter> _fitters = [];
     private double _topLeftMaxWidth = double.NaN;
     private OverlayBottomRows? _bottomRows;
     private Border? _bottomBand;
@@ -38,6 +42,8 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
     internal static CardBadgeHosts Create(Grid parent, CardOverlayGeometry geometry, double progressClearance = 0, double bottomRightClearance = 0)
     {
         KeepLeftToRight(parent);
+        // Over a progress bar the bottom badges clear it by the card's own inset (official #6456).
+        if (progressClearance > 0) progressClearance = geometry.BadgeBottomInset(true) - geometry.EdgeInset;
         StackPanel Host(HorizontalAlignment horizontal, VerticalAlignment vertical)
         {
             var stack = new StackPanel { Spacing = geometry.StackGap, HorizontalAlignment = horizontal, VerticalAlignment = vertical,
@@ -54,7 +60,7 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
     internal void ReserveWatchStatus(double width, CardOverlayGeometry geometry, double reservedWidth)
     {
         var edge = geometry.EdgeInset;
-        topLeft.MaxWidth = Math.Max(0, width - 2 * edge - reservedWidth - geometry.StackGap);
+        topLeft.MaxWidth = Math.Max(0, width - 2 * edge - reservedWidth - CardOverlayGeometry.WatchStatusGap);
         topRight.Margin = new Thickness(edge, edge + geometry.WatchStatusSize + geometry.StackGap, edge, edge);
     }
 
@@ -130,6 +136,7 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             var element = Build(badge); var host = Host(badge.Corner);
             element.HorizontalAlignment = badge.Corner is OverlayPosition.TopRight or OverlayPosition.RightEdge ? HorizontalAlignment.Right : HorizontalAlignment.Left;
             host.Children.Add(element);
+            if (ReferenceEquals(host, topLeft) && element is Border built) _fitters.Add(new(badge, built));
         }
         var left = badges.Where(badge => badge.Corner == OverlayPosition.BottomLeft).ToArray();
         var right = badges.Where(badge => badge.Corner == OverlayPosition.BottomRight).ToArray();
@@ -195,6 +202,20 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             var rail = host == leftEdge || host == rightEdge;
             var maximum = Math.Min(host.MaxWidth, width > 0 ? width * (rail ? .6 : 1) - (rail ? 0 : host.Margin.Left + host.Margin.Right) : host.MaxWidth);
             if (!double.IsFinite(maximum)) continue;
+            if (host == topLeft && _fitters.Count > 0 && _fitters.Count == host.Children.Count)
+            {
+                // Beside a watch-status mark the badges give way to its real width (official TopFittedBadge).
+                var beside = (bottomLeft.Parent as Panel)?.Children.OfType<CardWatchStatusIndicator>()
+                    .Any(mark => mark.Visibility == Visibility.Visible) == true;
+                for (var index = 0; index < _fitters.Count; index++)
+                    if (beside) _fitters[index].Fit(host, index, maximum, _lifetime);
+                    else
+                    {
+                        _fitters[index].Restore(host, index);
+                        OverlayBadgeMeasure.Limit(_fitters[index].Original, maximum);
+                    }
+                continue;
+            }
             foreach (var child in host.Children.OfType<FrameworkElement>()) OverlayBadgeMeasure.Limit(child, maximum);
         }
         UpdateRailInset();
@@ -214,6 +235,7 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
     public void Clear()
     {
         _lifetime.Clear();
+        _fitters.Clear();
         foreach (var host in new[] { topLeft, topRight, bottomLeft, bottomRight, leftEdge, rightEdge }) host.Children.Clear();
         _bottomRows?.Children.Clear();
         if (_bottomBand is not null) _bottomBand.Child = null;
@@ -249,7 +271,9 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             var position = service.DisplayPosition(config.Position);
             var limit = position is OverlayPosition.LeftEdge or OverlayPosition.RightEdge ? 4 : 3;
             if (counts.GetValueOrDefault(position) >= limit) continue;
-            result.Add(new(position, value, definition.Id, config, document?.Preset ?? service.Preset, scale, document is null ? service.Style : document.Style, OverlayRegistry.ValueKey(definition.Id, data), service, definition.Id == "request_status" ? requestStatus : null));
+            var lines = OverlayRegistry.FormatLines(definition.Id, data);
+            result.Add(new(position, value, definition.Id, config, document?.Preset ?? service.Preset, scale, document is null ? service.Style : document.Style, OverlayRegistry.ValueKey(definition.Id, data), service, definition.Id == "request_status" ? requestStatus : null,
+                lines.Count > 1 ? string.Join('\n', lines) : null));
             counts[position] = counts.GetValueOrDefault(position) + 1;
         }
         return result;

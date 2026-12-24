@@ -56,6 +56,9 @@
                 </Image>
             </Grid>
 
+            <!-- A watched still's emerald check (official #6456); built only for watched cards. -->
+            <controls:CardWatchStatusIndicator x:Name="WatchStatus" x:DeferLoadStrategy="Lazy" />
+
             <!-- Progress bar at bottom -->
             <Grid
                 x:Name="ProgressContainer"
@@ -242,15 +245,6 @@
                         Foreground="{StaticResource PrimaryTextBrush}"
                         TextTrimming="CharacterEllipsis"
                         MaxLines="1" />
-                    <FontIcon
-                        x:Name="EpisodeWatchedInline"
-                        Grid.Column="1"
-                        Glyph="&#xE73E;"
-                        FontSize="14"
-                        Foreground="#4ADE80"
-                        VerticalAlignment="Center"
-                        Visibility="Collapsed"
-                        AutomationProperties.Name="Watched"  loc:Localized.Name="web.common.overlays.watched"/>
                 </Grid>
             </Button>
             <!-- Episode context: "Series Title · S1 E3" -->

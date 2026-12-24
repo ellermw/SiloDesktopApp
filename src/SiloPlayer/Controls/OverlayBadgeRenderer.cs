@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -78,15 +79,22 @@ internal static class OverlayBadgeRenderer
                 var radius = Math.Min(look.Radius * scale, Math.Min(badge.ActualWidth, badge.ActualHeight) / 2);
                 badge.CornerRadius = config.Position == OverlayPosition.LeftEdge ? new(0, radius, radius, 0) : new(radius, 0, 0, radius);
             };
-        TextBlock Label(string value, bool score = false) => new()
+        // Badges built while a card scrolls in take the Text Size too, not only those on screen when a page opens.
+        var accessibility = App.Services?.GetService<AccessibilityService>();
+        TextBlock Label(string value, bool score = false)
         {
-            Text = look.Uppercase ? value.ToUpperInvariant() : value,
-            FontSize = look.FontSize * scale, FontWeight = new Windows.UI.Text.FontWeight { Weight = (ushort)look.FontWeight },
-            CharacterSpacing = preset is "minimal" or "square" ? 100 : 25,
-            LineHeight = look.FontSize * scale, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
-            TextTrimming = score ? TextTrimming.None : TextTrimming.CharacterEllipsis,
-            Foreground = foreground, VerticalAlignment = VerticalAlignment.Center,
-        };
+            var label = new TextBlock
+            {
+                Text = look.Uppercase ? value.ToUpperInvariant() : value,
+                FontSize = look.FontSize * scale, FontWeight = new Windows.UI.Text.FontWeight { Weight = (ushort)look.FontWeight },
+                CharacterSpacing = preset is "minimal" or "square" ? 100 : 25,
+                LineHeight = look.FontSize * scale, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+                TextTrimming = score ? TextTrimming.None : TextTrimming.CharacterEllipsis,
+                Foreground = foreground, VerticalAlignment = VerticalAlignment.Center,
+            };
+            if (accessibility is { TextScaleFactor: > 1 }) accessibility.SetLayoutTextSize(label, look.FontSize * scale, look.FontSize * scale);
+            return label;
+        }
         string DisplayText()
         {
             if (display != null) return display();

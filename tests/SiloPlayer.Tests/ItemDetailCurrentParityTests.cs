@@ -593,7 +593,7 @@ public sealed class ItemDetailCurrentParityTests
         Assert.Contains("headingIsSeries ? MediaItem.SeriesId! : MediaItem.ContentId", landscape);
         Assert.Contains("private void OnMetadataClick", landscape);
         Assert.Contains("CurrentItemBorder.Visibility = CurrentItemBadge.Visibility", landscape);
-        Assert.Contains("EpisodeWatchedInline.Visibility", landscape);
+        Assert.Contains("UpdateWatchStatus(item)", landscape);
     }
 
     [Fact]

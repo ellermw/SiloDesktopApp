@@ -67,7 +67,7 @@ internal static class CardOverlayRevisionNativeFixture
             var row = (StackPanel)poster.FindName("OverlayTopLeft");
             Check(row.MaxWidth <= poster.Width - status.ActualWidth - 2 * status.Margin.Right, "top-left row reserves status corner");
             Check(AutomationProperties.GetName((FrameworkElement)Get(library, "_watchStatus")!) == "3 episodes left", "library poster exposes status");
-            Check(wide.FindName("WatchStatus") is null, "wide cards have no watch-status indicator");
+            Check(wide.FindName("WatchStatus") is not CardWatchStatusIndicator { Visibility: Visibility.Visible }, "wide cards show no episode count");
             // Official #5080: the watched check is black on the emerald circle (white is 2.5:1 there); the remaining-episodes count stays white.
             var playedItem = new MediaItem { ContentId = "overlay-played", Type = "movie", Title = "Watched check", Year = 2026, UserState = new() { Played = true } };
             var playedPoster = new PosterCard { SuppressImageLoading = true, MediaItem = playedItem };
@@ -75,6 +75,13 @@ internal static class CardOverlayRevisionNativeFixture
             surface.Children.Add(playedPoster);
             await Task.Delay(100); surface.UpdateLayout();
             Check(Foreground(Status(playedPoster)) == Microsoft.UI.Colors.Black, "a watched poster draws its check in black (was " + Foreground(Status(playedPoster)) + ")");
+            // Official #6456: a watched still carries the same check on its artwork.
+            var playedWide = new LandscapeCard { MediaItem = playedItem };
+            surface.Children.Add(playedWide);
+            await Task.Delay(100); surface.UpdateLayout();
+            var still = playedWide.FindName("WatchStatus") as CardWatchStatusIndicator;
+            Check(still is { Visibility: Visibility.Visible } && AutomationProperties.GetName(still) == "Watched", "a watched wide card shows the check");
+            surface.Children.Remove(playedWide);
             Check(Foreground(status) == Microsoft.UI.Colors.White, "the remaining-episodes count stays white");
             surface.Children.Remove(playedPoster);
             await MediaParityNativeFixture.CaptureAsync(surface, "overlay-revisions-rails.png");

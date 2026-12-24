@@ -77,12 +77,12 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         OverlayBottomLeft.Margin = new Thickness(edge);
         OverlayBottomRight.Margin = new Thickness(edge);
         OverlayLeftEdge.Margin = OverlayRightEdge.Margin = new Thickness(edge);
-        // Shown rail badges keep the inset their hosts chose; quick actions reset geometry without a rebind.
-        _badges.UpdateRailInset();
         if (WatchStatus.Visibility == Visibility.Visible)
-            OverlayTopLeft.MaxWidth = Math.Max(0, Width - 2 * edge - WatchStatus.ReservedWidth - _overlayGeometry.StackGap);
+            OverlayTopLeft.MaxWidth = Math.Max(0, Width - 2 * edge - WatchStatus.ReservedWidth - CardOverlayGeometry.WatchStatusGap);
         if (overlays.ManifestRevision < 25 && WatchStatus.Visibility == Visibility.Visible)
             OverlayTopRight.Margin = new Thickness(edge, edge + _overlayGeometry.WatchStatusSize + _overlayGeometry.StackGap, edge, edge);
+        // Shown badges refit beside the mark; rail badges keep the inset their hosts chose.
+        _badges.UpdateGeometry();
     }
 
     private void ApplyActionGeometry(MediaItem? item = null)
