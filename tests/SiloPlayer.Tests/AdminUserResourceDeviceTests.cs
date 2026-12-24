@@ -135,11 +135,30 @@ public sealed class AdminUserResourceDeviceTests
         var first = J("""{"user_id":"1"}"""); var second = J("""{"user_id":"2"}""");
         Assert.True(list.TryAppend(new([first], "two", null)));
         Assert.False(list.TryAppend(new([], "three", null)));
-        Assert.False(list.TryAppend(new([first], "three", null)));
+        Assert.False(list.TryAppend(new([first], "two", null)));
         Assert.False(list.TryAppend(new([second], "two", null)));
         Assert.Equal("two", list.NextCursor);
         Assert.True(list.TryAppend(new([second], null, null)));
         Assert.Equal(2, list.Rows.Count);
+    }
+
+    [Fact]
+    public void RenamedAccountsDoNotBlockNewRowsOrLaterPages()
+    {
+        var list = new AdminDeviceAccounts();
+        var alice = J("""{"user_id":"1","username":"alice"}""");
+        var renamed = J("""{"user_id":"1","username":"zoe"}""");
+        var bob = J("""{"user_id":"2","username":"bob"}""");
+        Assert.True(list.TryAppend(new([alice], "two", null)));
+        Assert.True(list.TryAppend(new([bob, renamed], "three", null)));
+        Assert.Equal("three", list.NextCursor);
+        Assert.Equal(["1", "2"], list.Rows.Select(row => row.Text("user_id")));
+        Assert.True(list.TryAppend(new([renamed], "four", null)));
+        Assert.Equal((3, "four"), (list.Pages, list.NextCursor));
+        Assert.False(list.TryAppend(new([bob], "two", null)));
+        Assert.Equal("four", list.NextCursor);
+        Assert.True(list.TryAppend(new([J("""{"user_id":"3"}""")], null, null)));
+        Assert.Equal(["1", "2", "3"], list.Rows.Select(row => row.Text("user_id")));
     }
 
     [Theory]

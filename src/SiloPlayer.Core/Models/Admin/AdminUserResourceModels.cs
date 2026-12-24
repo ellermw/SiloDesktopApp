@@ -36,11 +36,10 @@ public sealed class AdminDeviceAccounts
     public bool TryAppend(AdminDeviceAccountsPage page)
     {
         if (Truncated || Pages > 0 && NextCursor == null || _rows.Count + page.Items.Count > MaxRows ||
-            page.NextCursor is { } next && (page.Items.Count == 0 || _cursors.Contains(next)) ||
-            page.Items.Any(row => _users.Contains(row.Text("user_id")))) return false;
-        // Identities within the page have already been validated by DeviceAccountsAsync.
-        foreach (var row in page.Items) _users.Add(row.Text("user_id"));
-        _rows.AddRange(page.Items);
+            page.NextCursor is { } next && (page.Items.Count == 0 || _cursors.Contains(next))) return false;
+        // The cursor follows the current name, so a rename can move a known account onto a later page.
+        foreach (var row in page.Items)
+            if (_users.Add(row.Text("user_id"))) _rows.Add(row);
         Pages++;
         NextCursor = page.NextCursor;
         if (NextCursor != null) _cursors.Add(NextCursor);

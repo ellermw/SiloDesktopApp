@@ -106,11 +106,23 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         using var read = CancellationTokenSource.CreateLinkedTokenSource(token);
         read.CancelAfter(TimeSpan.FromSeconds(30));
         var revision = _detailRevision; var beforeWrite = _overrideRevision;
-        await Task.WhenAll(RefreshDeviceDetailCountsAsync(pageOwner, read.Token), RefreshListAsync(pageOwner, read.Token));
+        await Task.WhenAll(RefreshDeviceDetailCountsAsync(pageOwner, read.Token), RefreshTimedListAsync(pageOwner, token, read.Token));
         // Detail may have rendered before the refreshed account rows or fleet medians arrived.
         if (!read.IsCancellationRequested && Session.IsCurrent(pageOwner) && revision == _detailRevision && beforeWrite == _overrideRevision &&
             _device.ValueKind == JsonValueKind.Object && !Session.Busy && !Session.NeedsReview && !_subtitleBusy &&
             !HasSliderGesture(_rowsHost) && _renderedAnomaly != DeviceAnomaly) RenderDetailBody();
+    }
+
+    private async Task RefreshTimedListAsync(MonitorAuthorityLease? pageOwner, CancellationToken caller, CancellationToken read)
+    {
+        // Waiting for the accounts gate throws on cancellation; the reads themselves can return normally.
+        try { await RefreshListAsync(pageOwner, read); }
+        catch (OperationCanceledException) when (read.IsCancellationRequested) { }
+        if (read.IsCancellationRequested && !caller.IsCancellationRequested && Session.IsCurrent(pageOwner) && UsesAccounts)
+        {
+            _accountsStale = true;
+            RenderList();
+        }
     }
 
     private async Task RefreshDeviceDetailCountsAsync(MonitorAuthorityLease? pageOwner, CancellationToken token)

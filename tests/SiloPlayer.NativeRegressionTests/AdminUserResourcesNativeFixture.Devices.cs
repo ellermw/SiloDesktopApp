@@ -160,6 +160,7 @@ internal static partial class AdminUserResourcesNativeFixture
                 await Until(() => s.Count("GET", tvDevices) == 2, "the refresh superseded the first read");
                 stop.Cancel(); await refreshing;
                 await Until(() => Has(c.Devices, "Device_8_tv"), "the still-open group recovers from a cancelled refresh");
+                Check(!Has(c.Devices, "DeviceAccountsRefreshRetry"), "caller cancellation is not a refresh failure");
                 Click(Find<Button>(c.Devices, "DeviceGroup_u:8"));
             }
             finally { initial.TrySetResult(); replacement.TrySetResult(); }
@@ -170,6 +171,26 @@ internal static partial class AdminUserResourcesNativeFixture
             Check(c.Devices.Session.Error == null, "the group error stays local");
             Click(Find<Button>(c.Devices, "DeviceGroupRetry_7"));
             await Until(() => Has(c.Devices, "Device_7_phone"), "retry loads the group");
+            // Expire the page deadline with the caller still active, both before and after the counts arrive.
+            foreach (var path in new[] { accounts, devices })
+            {
+                using var caller = new CancellationTokenSource();
+                using var read = CancellationTokenSource.CreateLinkedTokenSource(caller.Token);
+                var reads = s.Count("GET", path);
+                var held = s.HoldAnswer("GET", path);
+                try
+                {
+                    var refresh = (Task)typeof(AdminDevicesPage).GetMethod("RefreshTimedListAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .Invoke(c.Devices, [c.Devices.Session.Owner, caller.Token, read.Token])!;
+                    await Until(() => s.Count("GET", path) == reads + 1, "the refresh is waiting for " + path);
+                    read.CancelAfter(TimeSpan.Zero);
+                    await refresh;
+                    Check(Has(c.Devices, "DeviceAccountsRefreshRetry") && Has(c.Devices, "Device_7_phone"), "a page deadline keeps the rows with a warning");
+                }
+                finally { held.TrySetResult(); }
+                Click(Find<Button>(c.Devices, "DeviceAccountsRefreshRetry"));
+                await Until(() => !Has(c.Devices, "DeviceAccountsRefreshRetry"), "retry clears the deadline warning");
+            }
             Click(Find<Button>(c.Devices, "Device_7_phone"));
             await Until(() => Has(c.Devices, "DeviceProfileTab_p7") && Flagged(), "the phone is flagged");
             s.Fail("GET", devices, 500);
