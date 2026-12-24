@@ -86,10 +86,11 @@ internal static partial class AdminMonitorShellNativeFixture
             await Resize(1440);
 
             // ── The first page of each list ──────────────────
+            var oldReads = Reads("/insights/problems?").Length;
             await Open(Request(("tab", "problems")));
             await Loaded();
             Check(Regex.IsMatch(LastPage(), @"/problems/page\?range=30d&tz=[^&]+&group_by=client&include_total=true&groups_limit=10&problems_limit=10&refusals_limit=10$") &&
-                Reads("/insights/problems?").Length == 0, $"pages: the first read asks for ten rows of each list: {LastPage()}");
+                Reads("/insights/problems?").Length == oldReads, $"pages: the first read asks for ten rows of each list: {LastPage()}");
             Check(Summary("Groups") == "Showing 1–10 of 14 items" && Summary("Problems") == "Showing 1–10 of 23 items" && Summary("Refusals") == "Showing 1–10 of 12 items",
                 $"pages: each pager says its range: {Summary("Groups")} | {Summary("Problems")} | {Summary("Refusals")}");
             Check(Pager("Problems", "Previous") is { IsEnabled: false } && Pager("Problems", "First") is { IsEnabled: false } && Pager("Problems", "Next") is { IsEnabled: true } &&
@@ -105,7 +106,7 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(Has(chartRoot, "Failed start") && Has(chartRoot, "Ended before picture"), "pages: a focused column reads out its counts");
             await CaptureAsync((FrameworkElement)Part("Recent")!, "insights-problems-pages-readout-1440.png");
             Check(Part("Legend_Problems_failed_start") is Button { } legend && AutomationProperties.GetItemStatus(legend) == "" &&
-                Part("Legend_Refusals_policy") != null && Has(Part("Recent"), "Sessions  23"), "pages: the legend and the total count the whole window");
+                Part("Legend_Refusals_policy") != null && Has(Part("Recent"), "Sessions  51"), "pages: the legend and the total count the whole window, not the list");
 
             // ── Turning one list leaves the rest alone ───────
             var groupsBefore = Part("Groups")!;
@@ -151,7 +152,7 @@ internal static partial class AdminMonitorShellNativeFixture
             await Press(() => (Button?)Part("Legend_Problems_heavy_buffering"), "pages: the heavy buffering legend");
             await Wait(() => shell.CurrentRequest.Get("problem_kind") == "heavy_buffering" && Summary("Problems") == "Showing 1–8 of 8 items");
             Check(LastPage().EndsWith("&problem_kind=heavy_buffering", StringComparison.Ordinal) && Part("Legend_Problems_heavy_buffering") is Button pressed &&
-                AutomationProperties.GetItemStatus(pressed) == "pressed" && Has(Part("Recent"), "Sessions  23"), $"pages: the legend filters the list and keeps the window's counts: {Summary("Problems")}");
+                AutomationProperties.GetItemStatus(pressed) == "pressed" && Has(Part("Recent"), "Sessions  51"), $"pages: the legend filters the list and keeps the window's counts: {Summary("Problems")}");
             await Press(() => (Button?)Part("Legend_Problems_heavy_buffering"), "pages: the pressed legend");
             await Wait(() => shell.CurrentRequest.Get("problem_kind") == null);
             Check(shell.CurrentRequest.Get("problem_kind") == null, "pages: a second press clears the filter");
@@ -162,7 +163,7 @@ internal static partial class AdminMonitorShellNativeFixture
             scroll.ChangeView(null, 0, null, true);
             await Task.Delay(200);
             await Press(() => (Button?)Part("Jump_failed"), "pages: the Failed starts card");
-            await Wait(() => shell.CurrentRequest.Get("problem_kind") == "failed_start" && FocusedId(insights) == "AdminInsightsProblemsRecentHeading");
+            await Wait(() => shell.CurrentRequest.Get("problem_kind") == "failed_start" && FocusedId(insights) == "AdminInsightsProblemsRecentHeading" && scroll.VerticalOffset > 0);
             Check(shell.CurrentRequest.Get("problem_kind") == "failed_start" && FocusedId(insights) == "AdminInsightsProblemsRecentHeading" && scroll.VerticalOffset > 0,
                 $"pages: the card filters, scrolls to its list and focuses the heading ({FocusedId(insights)}, {scroll.VerticalOffset:0})");
             scroll.ChangeView(null, 0, null, true);
@@ -195,6 +196,9 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(Find<Button>("AdminInsightsReset") is null or { Visibility: Visibility.Collapsed }, "pages: with nothing to clear, Reset goes");
 
             // ── A page that answers late ─────────────────────
+            // A view not read before, so its next page is not already at hand.
+            await Choose("AdminInsightsFilter_problemsPlayMethod", "Remux");
+            await Wait(() => LastPage().Contains("play_method=remux", StringComparison.Ordinal) && Pager("Problems", "Next") is { IsEnabled: true });
             var held = data.HoldProblemCursor = new TaskCompletionSource();
             await Press(() => Pager("Problems", "Next"), "pages: Next before a filter change");
             await Wait(() => LastPage().Contains("problems_cursor=", StringComparison.Ordinal));
@@ -208,7 +212,8 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(Summary("Problems") == "Showing 1–10 of 23 items" && Part("Session_page-1_failed_start") != null && Part("Session_page-11_heavy_buffering") == null,
                 $"pages: the late page does not replace the filtered one ({Summary("Problems")})");
             await Choose("AdminInsightsFilter_problemsReason", "All reasons");
-            await Wait(() => !LastPage().Contains("adaptation_reason", StringComparison.Ordinal));
+            await Choose("AdminInsightsFilter_problemsPlayMethod", "All methods");
+            await Wait(() => Summary("Problems") == "Showing 1–10 of 23 items" && shell.CurrentRequest.Get("play_method") == null);
 
             // ── A page whose rows are gone ───────────────────
             data.SweptProblemPages = true;
@@ -298,6 +303,8 @@ internal static partial class AdminMonitorShellNativeFixture
         public static string Page(DateTimeOffset now, string query, InsightsTabsState state)
         {
             string? Value(string name) => Regex.Match(query, "[?&]" + name + "=([^&]*)") is { Success: true } match ? Uri.UnescapeDataString(match.Groups[1].Value) : null;
+            // One report cutoff for the section, as continuation cursors give: a later page does not move the window.
+            now = state.ProblemCutoff ??= now;
             var body = JsonNode.Parse(InsightsProblemsData.Problems(now, query, state))!.AsObject();
             foreach (var key in new[] { "groups_truncated", "problems_truncated", "refusals_truncated" }) body.Remove(key);
             var groupSample = body["groups"]!.AsArray().First()!;
@@ -339,6 +346,9 @@ internal static partial class AdminMonitorShellNativeFixture
             body["as_of"] = Iso(now);
             var today = DateOnly.FromDateTime(now.UtcDateTime);
             body["tz"] = "UTC";
+            // Thirty whole days, the last one today.
+            body["from"] = Iso(new DateTimeOffset(today.AddDays(-29).ToDateTime(default), TimeSpan.Zero));
+            body["to"] = Iso(now);
             body["timeline"] = new JsonArray(Enumerable.Range(0, 30).Select(back => (JsonNode)new JsonObject
             {
                 ["date"] = today.AddDays(-back).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),

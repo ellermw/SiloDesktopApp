@@ -50,6 +50,9 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     private AdminInsightsProblemsSaved Saved => Page.ProblemsSaved;
 
     protected override object? OwnState => (View, Saved.Groups, Saved.Problems, Saved.Refusals);
+    protected override bool ShowsFetching => true;
+    /// <summary>Official <c>updating</c>: a read on its way, whether or not the rows on screen are the ones asked for.</summary>
+    private bool Updating => IsPlaceholder || IsFetching;
 
     private AdminInsightsProblemsPageRequest Pages(AdminInsightsWindow window, V view) =>
         _cursors.Request(AdminInsightsApi.ProblemsPath(window, view), view, Saved.Groups, Saved.Problems, Saved.Refusals);
@@ -120,8 +123,9 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
 
         Add(Part("status", [page == null, view.ProblemKind, view.RefusalKind], () => page == null && (view.ProblemKind ?? view.RefusalKind) != null ? Unsupported() : null));
         Add(Part("filters", [view], () => FilterRow(view)));
-        Add(Part("cards", [page != null, data.Totals, data.Coverage, data.NotSupportedReasons], () => Cards(data, page != null)));
-        Add(Part("notes", [page != null, data.Totals.RefusedStarts, data.Coverage, data.From], () => Notes(data, page != null)));
+        // Keyed by what each shows, so a response that differs only in its timestamps leaves them alone.
+        Add(Part("cards", [page != null, data.Totals, data.Coverage.Sessions, data.Coverage.UnverifiedWebSessions, data.NotSupportedReasons], () => Cards(data, page != null)));
+        Add(Part("notes", [page != null, data.Totals.RefusedStarts.Policy, P.Notes(data)], () => Notes(data, page != null)));
 
         _groupsCard ??= new ListCard("AdminInsightsProblemsGroups", null, FocusHeading);
         _groupsCard.Set(
@@ -133,7 +137,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         var noProblems = page != null && view.ProblemKind != null ? AppStrings.Get("web.search.noMatches", fallback: "No matches") : empty;
         _problemsCard ??= new ListCard("AdminInsightsProblemsRecent", I("web.admin.insights.problems.recentProblems"), FocusHeading);
         _problemsCard.Set(
-            page == null ? null : Part("problemsChart", [page.Timeline, page.From, page.To, page.Tz, view.ProblemKind], () => Distribution(page, refused: false, view.ProblemKind)),
+            page == null ? null : Part("problemsChart", [Timeline.Build(page, refused: false), view.ProblemKind], () => Distribution(page, refused: false, view.ProblemKind)),
             Part("problems", [data.Problems, data.Problems.Count == 0 ? noProblems : null, fixedLists?.ProblemsTruncated], () => ProblemList(data.Problems, noProblems, fixedLists?.ProblemsTruncated == true)),
             page == null ? null : Pager(L.Problems, page.ProblemsPage, page.ProblemsTotal, page.ProblemsBefore, page.Problems.Count, Saved.Problems));
         Add(_problemsCard.Root);
@@ -144,16 +148,16 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         {
             _refusalsCard ??= new ListCard("AdminInsightsProblemsRefused", I("web.admin.insights.problems.refusedStarts"), FocusHeading);
             _refusalsCard.Set(
-                !anyRefused || page == null ? null : Part("refusalsChart", [page.Timeline, page.From, page.To, page.Tz, view.RefusalKind], () => Distribution(page, refused: true, view.RefusalKind)),
+                !anyRefused || page == null ? null : Part("refusalsChart", [Timeline.Build(page, refused: true), view.RefusalKind], () => Distribution(page, refused: true, view.RefusalKind)),
                 Part("refusals", [data.Refusals, fixedLists?.RefusalsTruncated], () => RefusalList(data.Refusals, fixedLists?.RefusalsTruncated == true)),
                 page == null ? null : Pager(L.Refusals, page.RefusalsPage, page.RefusalsTotal, page.RefusalsBefore, page.Refusals.Count, Saved.Refusals));
             Add(_refusalsCard.Root);
         }
 
         AutoscanUi.SetChildren(_body, sections);
-        foreach (var card in new[] { _groupsCard, _problemsCard, _refusalsCard }) card?.SetUpdating(IsPlaceholder);
-        if (page != null && !IsPlaceholder) LeaveEmptyPages(page);
-        var settled = !IsPlaceholder;
+        foreach (var card in new[] { _groupsCard, _problemsCard, _refusalsCard }) card?.SetUpdating(Updating);
+        if (page != null && !Updating) LeaveEmptyPages(page);
+        var settled = !Updating;
         _body.DispatcherQueue.TryEnqueue(() => AfterRender(page != null && settled));
         return _body;
     }
@@ -180,7 +184,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
             control = Descendants(_body).OfType<Button>().FirstOrDefault(button => button.IsEnabled &&
                 AutomationProperties.GetAutomationId(button).StartsWith(id[..(id.LastIndexOf('_') + 1)], StringComparison.Ordinal));
         if (control is { IsEnabled: true }) control.Focus(FocusState.Programmatic);
-        if (settled && !IsPlaceholder) _focusId = null;
+        if (settled && !Updating) _focusId = null;
     }
 
     private static void FocusHeading(ContentControl heading) => heading.Focus(FocusState.Programmatic);
@@ -526,13 +530,13 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
             var next = info.NextCursor;
             var pager = AutoscanUi.Pagination(id, total.Value, page, size, target =>
                 {
-                    if (IsPlaceholder || !_cursors.Go(list, target, next)) return;
+                    if (Updating || !_cursors.Go(list, target, next)) return;
                     _focusId = id + (target == 0 ? "First" : target > page ? "Next" : "Previous");
                     Reload();
                 },
                 chosen =>
                 {
-                    if (IsPlaceholder) return;
+                    if (Updating) return;
                     _focusId = id + "Size";
                     Page.SetProblemsPageSize(list, chosen);
                 },

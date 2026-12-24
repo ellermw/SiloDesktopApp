@@ -22,7 +22,7 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
     private Task _currentRead = Task.CompletedTask;
     private int _navigation;
     private AdminInsightsFilterState? _filters;
-    private (object?, bool, bool, object?, object?, AdminInsightsFilterState?, object?) _rendered;
+    private (object?, bool, bool, object?, object?, AdminInsightsFilterState?, object?, bool) _rendered;
     private bool _renderQueued;
     private bool _disposed;
 
@@ -42,6 +42,12 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
 
     /// <summary>The result is a placeholder for another window, not the requested data.</summary>
     protected bool IsPlaceholder { get; private set; }
+
+    /// <summary>A read is on its way, a re-read of the result on screen included. Drawn again for it only where <see cref="ShowsFetching"/>.</summary>
+    protected bool IsFetching { get; private set; }
+
+    /// <summary>The body changes while a read is on its way (the Problems pagers take no press).</summary>
+    protected virtual bool ShowsFetching => false;
 
     /// <summary>Everything this read depends on except the authority: the same key is the same result.</summary>
     protected abstract string KeyFor(AdminInsightsFilterState filters);
@@ -150,10 +156,11 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
         if (_disposed || _filters == null) return;
         var filters = _filters;
         var view = _reader?.View ?? AdminInsightsReadView<T>.Idle;
-        var signature = ((object?)view.Data, view.IsPlaceholder, view.IsLoading, (object?)view.Error, (object?)view.RefreshError, (AdminInsightsFilterState?)filters, OwnState);
+        var signature = ((object?)view.Data, view.IsPlaceholder, view.IsLoading, (object?)view.Error, (object?)view.RefreshError, (AdminInsightsFilterState?)filters, OwnState, ShowsFetching && view.IsFetching);
         if (_rendered.Equals(signature)) return;
         _rendered = signature;
         IsPlaceholder = view.IsPlaceholder;
+        IsFetching = view.IsFetching;
         _refreshNotice.Child = view.RefreshError is { } refreshError
             ? AdminInsightsUi.Notice(AdminInsightsText.T("web.admin.insights.loadError") + " " + refreshError.Message)
             : null;

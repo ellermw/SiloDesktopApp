@@ -44,6 +44,7 @@ internal static partial class AdminMonitorShellNativeFixture
         /// <summary>Problems with the paged read (official #6431), a node that lacks its route, pages swept after their cursor, and a held next page.</summary>
         public bool HasProblemPages, ProblemPageMissing, SweptProblemPages;
         public TaskCompletionSource? HoldProblemCursor;
+        public DateTimeOffset? ProblemCutoff;
         /// <summary>Every Insights read and layout call in order, "GET /path?query" or "PUT /path".</summary>
         public readonly List<string> Calls = [];
         public int Saves;
