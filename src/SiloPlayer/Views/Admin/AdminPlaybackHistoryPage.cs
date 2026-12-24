@@ -489,7 +489,8 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
             _siloDirect.Visibility = state.CapabilitiesKnown && state.SupportsMediaTransport ? Visibility.Visible : Visibility.Collapsed;
             _siloDirect.IsChecked = filter.RequestMediaTransport != null;
             _siloDirect.Background = filter.RequestMediaTransport != null ? A.Solid(A.Foreground, 0.12) : Brush("AppBackgroundBrush");
-            _siloDirect.IsEnabled = richFilters;
+            // Transport is its own capability: it does not wait for the other filters.
+            _siloDirect.IsEnabled = state.IsOpen && state.SupportsMediaTransport;
             _burnIn.IsChecked = filter.SubtitleBurnIn;
             _burnIn.Background = filter.SubtitleBurnIn ? A.Solid(A.Foreground, 0.12) : Brush("AppBackgroundBrush");
             U.Select(_pageSize, state.PageSize.ToString(System.Globalization.CultureInfo.InvariantCulture));

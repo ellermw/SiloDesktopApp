@@ -116,6 +116,7 @@ internal static partial class AdminMonitorShellNativeFixture
         }
         var filters = (StackPanel)Field(page, "_filterHost")!;
         Button SiloSegment() => Descendants(filters).OfType<Button>().Single(b => Descendants(b).OfType<TextBlock>().Any(t => t.Text == "Silo Direct"));
+        Check(AutomationProperties.GetName(SiloSegment()) == "Silo Direct 1", "the Silo Direct segment's name carries its count: " + AutomationProperties.GetName(SiloSegment()));
         Invoke(SiloSegment());
         await Until(() => page.RenderedSessionIds.Count == 1);
         Check(page.RenderedSessionIds.SequenceEqual(["synthetic-1"]), "the Silo Direct segment keeps only the direct stream");

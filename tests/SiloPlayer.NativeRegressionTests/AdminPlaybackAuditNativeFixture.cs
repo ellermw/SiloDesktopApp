@@ -65,6 +65,8 @@ internal static class AdminPlaybackAuditNativeFixture
         public List<string> Requests { get; } = [];
         public bool Healed { get; set; }
         public bool FailCapabilities { get; set; }
+        /// <summary>A server that filters by transport and has none of the rich filters.</summary>
+        public bool BasicFiltersOnly { get; set; }
         public bool ChangeTitle { get; set; }
         internal readonly DateTimeOffset HistoryNow = DateTimeOffset.UtcNow;
 
@@ -101,7 +103,7 @@ internal static class AdminPlaybackAuditNativeFixture
                 {"allowed":true,"available":true,"client_identity":true,"client_ip":true,"device_identity":true,"end_reason":true,
                 "end_reason_values":["stopped"],"ended_before":true,"lifecycle_seq":true,"revision":"fixture","rich_filters":true,
                 "route_facts":true,"series_filter":true,"media_transport":true,"client_build":true,"session_detail":true,"state":"available","stream_decisions":true,"watch_measurement":true}
-                """;
+                """.Replace("\"rich_filters\":true", BasicFiltersOnly ? "\"rich_filters\":false" : "\"rich_filters\":true");
             else if (path == historyPath + "/session-0055abcd") body = HistoryEntry(55);
             else if (path == historyPath + "/failed-session")
             {
@@ -552,6 +554,20 @@ internal static class AdminPlaybackAuditNativeFixture
                 page.Controller?.State is { Rows.Count: > 0 } state && state.Rows.All(row => row.UserId == "8")),
                 "removing only Silo Direct loads the account's basic history while capabilities still fail");
             server.FailCapabilities = false;
+
+            // Transport is its own capability: without rich filters the Silo Direct toggle still works.
+            server.BasicFiltersOnly = true;
+            AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory, new Dictionary<string, string> { ["user_id"] = "7" }));
+            Check(await Until(() => inner.Content is AdminPlaybackHistoryPage page && page.Controller?.State is { CapabilitiesKnown: true, SupportsRichFilters: false, Rows.Count: > 0 } &&
+                Find<ToggleButton>(page, "AdminHistorySiloDirect") is { IsLoaded: true, Visibility: Visibility.Visible, IsEnabled: true } &&
+                Find<ToggleButton>(page, "AdminHistoryBurnIn") is { IsEnabled: false }),
+                "a server without rich filters offers Silo Direct beside its disabled filters");
+            var mixed = Find<ToggleButton>((AdminPlaybackHistoryPage)inner.Content, "AdminHistorySiloDirect")!;
+            ((IToggleProvider)new ToggleButtonAutomationPeer(mixed).GetPattern(PatternInterface.Toggle)!).Toggle();
+            Check(await Until(() => shell.CurrentRequest.Get("media_transport") == "direct" &&
+                inner.Content is AdminPlaybackHistoryPage page && page.Controller?.State is { Fetching: false, Rows.Count: > 0 } state && state.Rows.All(row => row.MediaTransport == "direct")),
+                "Silo Direct filters History on that server");
+            server.BasicFiltersOnly = false;
 
             // Error and retry through the item filter route (push, a new page instance).
             AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory, new Dictionary<string, string> { ["media_item_id"] = "broken" }));

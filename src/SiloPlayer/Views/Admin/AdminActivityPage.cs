@@ -610,7 +610,9 @@ public sealed partial class AdminActivityPage : UserControl
             var name = AdminText.T("web.player.routeBadge.siloDirect"); var selected = _list.SiloDirectOnly;
             var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
             content.Children.Add(SegmentLabel(name, selected)); content.Children.Add(A.Text(AdminText.FormatNumber(direct), 12, A.Muted));
-            var group = SegmentedGroup([(content, name, selected, AdminText.T("web.player.routeBadge.siloDirectTitle"), () => { _list.ToggleSiloDirect(); RefreshListViews(); })]);
+            // Named with its count, as the method filters are.
+            var spoken = AdminText.T("web.admin.activity.summary.methodFilter", new { method = name, count = direct });
+            var group = SegmentedGroup([(content, spoken, selected, AdminText.T("web.player.routeBadge.siloDirectTitle"), () => { _list.ToggleSiloDirect(); RefreshListViews(); })]);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(group, "AdminActivitySiloDirect");
             _filterRow.Children.Add(group);
         }
