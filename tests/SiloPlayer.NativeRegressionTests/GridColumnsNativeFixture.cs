@@ -162,9 +162,8 @@ internal static class GridColumnsNativeFixture
             return ((int)layout.GetType().GetProperty("Columns")!.GetValue(layout)!, (double)layout.GetType().GetProperty("RowHeight")!.GetValue(layout)!);
         }
         var scroller = (ScrollViewer)library.FindName("LibraryScroller");
-        const int Anchor = 304; // the first title of row 38 in eight columns
         typeof(LibraryPage).GetMethod("SetLibraryVerticalOffset", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(library, [Anchor / Layout().Columns * Layout().RowHeight + 4, true, null]);
+            .Invoke(library, [38 * Layout().RowHeight + 4, true, null]);
         await Until(() => scroller.VerticalOffset > 1000, "the deep scroll");
         await Task.Delay(400);
         string Position()
@@ -177,6 +176,9 @@ internal static class GridColumnsNativeFixture
                 + $"held {typeof(LibraryPage).GetField("_heldTopItem", field)!.GetValue(library) ?? "none"}";
         }
         Program.Log("INFO: before resizing: " + Position());
+        // Whatever is first on screen now; in seven columns it is not the first of its row, so drifting would show.
+        var anchor = (int)Math.Floor(scroller.VerticalOffset / Layout().RowHeight) * Layout().Columns;
+        if (anchor < 200 || anchor % 7 == 0) Fail(failures, $"the deep scroll left title {anchor} on top, which cannot show a drift.");
         foreach (var width in new[] { 1024, 1280, 1600, 1024, 1600, 1280 })
         {
             await ResizeAsync(width);
@@ -184,8 +186,8 @@ internal static class GridColumnsNativeFixture
             Program.Log($"INFO: at {width}px: " + Position());
             var (columns, rowHeight) = Layout();
             var first = (int)Math.Floor(scroller.VerticalOffset / rowHeight) * columns;
-            var line = $"library at {width}px after scrolling to title {Anchor}: top row {first}..{first + columns - 1}";
-            if (Anchor < first || Anchor >= first + columns || width == 1280 && first != Anchor) Fail(failures, line);
+            var line = $"library at {width}px with title {anchor} on top before resizing: top row {first}..{first + columns - 1}";
+            if (anchor < first || anchor >= first + columns || width == 1280 && first != anchor) Fail(failures, line);
             else Program.Log("PASS: " + line + ".");
         }
 
