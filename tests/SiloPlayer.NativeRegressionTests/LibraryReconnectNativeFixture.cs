@@ -328,7 +328,7 @@ internal static class LibraryReconnectNativeFixture
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path == "/api/v2/user/libraries") return Reply(new { items = new[] { new { id = 41, name = "Fixture movies", type = "movie" } } });
+            if (path == "/api/v2/user/libraries") return Reply(new { items = new[] { new { id = 41, name = "Fixture movies", type = "movie" }, new { id = 42, name = "Retry movies", type = "movie" } } });
             if (path == "/api/v2/settings/values/effective" && request.RequestUri.Query.Contains("ui.disabled_library_ids"))
                 return Reply(new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } });
             if (path == "/api/v2/catalog")
