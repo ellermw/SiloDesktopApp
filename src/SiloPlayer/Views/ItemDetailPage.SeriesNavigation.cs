@@ -612,10 +612,10 @@ public sealed partial class ItemDetailPage
                     _seriesPills.Children.Add(pill);
                 }
             }
-            for (var index = 0; index < _seriesPills.Children.Count; index++)
+            for (var pillIndex = 0; pillIndex < _seriesPills.Children.Count; pillIndex++)
             {
-                var pill = (Button)_seriesPills.Children[index];
-                var season = screen.Seasons[index];
+                var pill = (Button)_seriesPills.Children[pillIndex];
+                var season = screen.Seasons[pillIndex];
                 if (((Season)pill.Tag).SeasonNumber != season.SeasonNumber || ((Season)pill.Tag).IsSpecials != season.IsSpecials)
                 {
                     pill.Tag = season;
