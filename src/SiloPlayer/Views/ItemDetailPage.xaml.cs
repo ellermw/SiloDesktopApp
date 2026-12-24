@@ -3224,7 +3224,7 @@ public sealed partial class ItemDetailPage : Page
         var seasons = ViewModel.Seasons.ToArray();
         var seasonMembership = seasons.Select(season => (season.ContentId, season.SeasonNumber)).ToArray();
         (string ContentId, int EpisodeNumber)[]? episodeMembership = null;
-        bool Current() => client.IsCurrentContext(authority) && OwnsAction(owner)
+        bool Current() => client.IsCurrentContext(authority) && ReferenceEquals(_navigationCts, navigation) && OwnsAction(owner)
             && ReferenceEquals(ViewModel.Item, item) && ViewModel.LibraryId == libraryId && IsCurrentDetail(item.ContentId)
             && (item.Type != "series" || ViewModel.Seasons.Select(season => (season.ContentId, season.SeasonNumber)).SequenceEqual(seasonMembership))
             && (episodeMembership == null || ViewModel.Episodes.Select(episode => (episode.ContentId, episode.EpisodeNumber)).SequenceEqual(episodeMembership));
