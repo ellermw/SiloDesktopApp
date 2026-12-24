@@ -2290,7 +2290,17 @@ public partial class SettingsViewModel : ObservableObject
     public void AddHomeSection(SettingsSectionEntry section)
     {
         section.Position = HomeSections.Select(row => row.Position).DefaultIfEmpty(-1).Max() + 1;
+        TakeHeroFor(section);
         HomeSections.Add(section);
+    }
+
+    /// <summary>
+    /// Call before saving a row (official #6379): when it is the hero, the other rows lose it in the same save.
+    /// </summary>
+    public void TakeHeroFor(SettingsSectionEntry section)
+    {
+        foreach (var id in HomeSectionWritePolicy.TakeHero(HomeSections, section))
+            _homeTouchedIds.Add(id);
     }
 
     private (string Scope, string? LibraryId) GetSectionScope()

@@ -50,6 +50,15 @@ public static class HomeSectionWritePolicy
             row.Position = ordered ? listPosition : section.IsCustom ? section.Position : null;
             row.Hidden = section.Hidden; row.Title = section.Title; row.Featured = section.Featured;
             row.ItemLimit = section.ItemLimit; row.Config = section.Config; row.Removed = false;
+            var baseRow = baseById?.GetValueOrDefault(section.Id);
+            if (section.IsCustom)
+            {
+                if (bases != null)
+                {
+                    var own = raw.LastOrDefault(saved => string.IsNullOrEmpty(saved.SectionId) && saved.Id == section.Id);
+                    row.Featured = StoredHero(section, baseRow, own?.Featured) ?? section.Featured;
+                }
+            }
             if (section.IsCustom)
             { row.IsUserAdded = true; row.SectionType = section.SectionType; row.UserSectionType = section.SectionType; row.UserConfig = section.Config; row.UserTitle = section.Title; }
             else if (bases != null)
@@ -59,7 +68,7 @@ public static class HomeSectionWritePolicy
                 row.Title = before == null || section.Title != before.Title
                     ? section.Title == section.DefaultTitle ? null : section.Title
                     : string.IsNullOrEmpty(previous?.Title) ? null : previous.Title;
-                row.Featured = before == null || section.Featured != before.Featured ? section.Featured : previous?.Featured;
+                row.Featured = StoredHero(section, before, previous?.Featured);
                 row.ItemLimit = before == null || section.ItemLimit != before.ItemLimit ? section.ItemLimit : previous?.ItemLimit;
                 row.Config = before == null || !EqualConfig(section.Config, before.Config) ? section.Config : Config(previous?.Config ?? "");
                 if (!ordered && previous == null && !section.Hidden && row.Title == null && row.Featured == null && row.ItemLimit == null && row.Config == null) continue;
@@ -70,6 +79,35 @@ public static class HomeSectionWritePolicy
         foreach (var id in removedIds.Distinct())
             if (listed == null || listed.Contains(id)) result.Add(new() { Id = Id(id), SectionId = id, Removed = true });
         return result;
+    }
+
+    /// <summary>
+    /// The hero choice a save stores for a row, or null to store none (official #6379, web <c>storedHero</c>): the row's
+    /// value when the profile changed it since the page was read, else the saved choice stored again as the row shows it.
+    /// A page has one hero banner, so a row that lost it to another stores false. A row hidden now or when the page was
+    /// read is never shown as the hero, so it keeps its saved choice, also when this save shows it again.
+    /// </summary>
+    private static bool? StoredHero(SettingsSectionEntry section, SettingsSectionEntry? before, bool? saved)
+    {
+        if (before == null || section.Featured != before.Featured) return section.Featured;
+        if (saved == null) return null;
+        return section.Hidden || before.Hidden ? saved : section.Featured;
+    }
+
+    /// <summary>
+    /// A page has one hero banner (official #6379): saving a row as the hero makes every other row of the page a regular
+    /// row in the same save. Returns the ids of the rows that lost it, which the save must list too.
+    /// </summary>
+    public static List<string> TakeHero(IEnumerable<SettingsSectionEntry> rows, SettingsSectionEntry hero)
+    {
+        var lost = new List<string>();
+        if (!hero.Featured) return lost;
+        foreach (var row in rows.Where(row => row.Id != hero.Id && row.Featured))
+        {
+            row.Featured = false;
+            lost.Add(row.Id);
+        }
+        return lost;
     }
 
     /// <summary>
