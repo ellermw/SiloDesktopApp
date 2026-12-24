@@ -63,8 +63,8 @@ internal static class AutoscanUi
         {
             "chevron-left" => "m15 18-6-6 6-6",
             "chevron-right" => "m9 18 6-6-6-6",
-            "chevrons-left" => "m11 17-5-5 5-5 m18 17-5-5 5-5",
-            "chevrons-right" => "m6 17 5-5-5-5 m13 17 5-5-5-5",
+            "chevrons-left" => "m11 17-5-5 5-5 M18 17l-5-5 5-5",
+            "chevrons-right" => "m6 17 5-5-5-5 M13 17l5-5-5-5",
             "square" => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
             "scan-line" => "M3 7V5a2 2 0 0 1 2-2h2 M17 3h2a2 2 0 0 1 2 2v2 M21 17v2a2 2 0 0 1-2 2h-2 M7 21H5a2 2 0 0 1-2-2v-2 M7 12h10",
             "clock" => "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 6v6l4 2",
@@ -222,6 +222,8 @@ internal static class AutoscanUi
         var left = new WrapPanel { HorizontalSpacing = 16, VerticalSpacing = 8 };
         var summary = Text(A.T(summaryKey ?? "web.ui.pagination.summary", new { from, to, total, count = total }), 12, true);
         summary.Opacity = fetching ? 0.6 : 1; AutomationProperties.SetAutomationId(summary, id + "Summary"); left.Children.Add(summary);
+        // The row is as tall as the rows menu; a panel that does not centre its children would leave the sentence above that line.
+        if (sequential && setSize != null) summary.Margin = new(0, 8, 0, 0);
         if (setSize != null)
         {
             var rows = Inline(8); rows.Children.Add(Text(A.T("web.ui.pagination.rows"), 12, true));
