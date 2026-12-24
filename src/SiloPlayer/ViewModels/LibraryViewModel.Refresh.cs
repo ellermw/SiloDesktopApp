@@ -286,7 +286,10 @@ public partial class LibraryViewModel
             if (!Current()) return CatalogRefreshResult.Deferred;
             // Continued churn (no message) hands back the same way, without an error.
             if (message is not null && !_catalogRefreshRetainsRows)
+            {
+                ErrorFromRefresh = true;
                 SetLocalizedMessage(nameof(ErrorMessage), () => $"Failed to refresh catalog: {message}", value => ErrorMessage = value);
+            }
             if (_catalogRefreshRetainsRows)
             {
                 // Healthy content dirtiness is not lost authority. Hand back to

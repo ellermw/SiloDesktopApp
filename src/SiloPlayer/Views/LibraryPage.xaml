@@ -416,15 +416,31 @@
                           Data="M8,2 L13.6,7.6 L12.4,8.8 L8.9,5.3 L8.9,14 L7.1,14 L7.1,5.3 L3.6,8.8 L2.4,7.6 Z" />
             </Button>
 
-            <!-- Error message overlaid at bottom of viewport -->
-            <TextBlock
-                Text="{x:Bind ViewModel.ErrorMessage, Mode=OneWay}"
-                Visibility="{x:Bind ViewModel.ErrorMessage, Mode=OneWay, Converter={StaticResource NullToVis}}"
-                Foreground="{StaticResource ErrorBrush}"
-                Style="{StaticResource BodyTextStyle}"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Bottom"
-                Margin="0,0,0,8" />
+            <!-- A failed read (official LibraryBrowse). Nothing loaded is not an empty library; with cards
+                 on screen they stay, under a notice. Both offer Try again. -->
+            <StackPanel x:Name="LibraryLoadFailed" Visibility="Collapsed" Spacing="12" Margin="24,64,24,0"
+                        HorizontalAlignment="Center" VerticalAlignment="Top">
+                <TextBlock Text="Couldn't load this library" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" TextAlignment="Center"
+                           loc:Localized.Text="web.library.browse.loadFailed" />
+                <TextBlock Text="Something went wrong while loading it. Try again in a moment." FontSize="14" MaxWidth="448"
+                           Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" TextAlignment="Center"
+                           loc:Localized.Text="web.common.ui.loadError.generic" />
+                <Button x:Name="LibraryLoadRetry" Content="Try again" HorizontalAlignment="Center" Click="LibraryRetry_Click"
+                        loc:Localized.Content="common.tryAgain" />
+            </StackPanel>
+            <Border x:Name="LibraryPartialFailure" Visibility="Collapsed" HorizontalAlignment="Stretch" VerticalAlignment="Top"
+                    Margin="48,8,48,0" Padding="20,12" CornerRadius="22" Background="{StaticResource SurfaceRaisedBrush}">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="LibraryPartialFailureText" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="14"
+                               Foreground="{StaticResource SecondaryTextBrush}" AutomationProperties.LiveSetting="Assertive" />
+                    <Button x:Name="LibraryPartialRetry" Grid.Column="1" Content="Try again" Style="{StaticResource OutlineButtonStyle}"
+                            Height="32" MinHeight="0" Padding="12,0" Click="LibraryRetry_Click" loc:Localized.Content="common.tryAgain" />
+                </Grid>
+            </Border>
         </Grid>
 
         <ScrollViewer

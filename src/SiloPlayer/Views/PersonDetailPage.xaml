@@ -276,7 +276,7 @@
 
                     <StackPanel Spacing="8" Visibility="{x:Bind ViewModel.ErrorMessage, Mode=OneWay, Converter={StaticResource NullToVis}}">
                         <TextBlock Text="{x:Bind ViewModel.ErrorMessage, Mode=OneWay}" Foreground="{StaticResource ErrorBrush}" TextWrapping="Wrap" />
-                        <Button Content="Retry" HorizontalAlignment="Left" Click="RetryPerson_Click"  loc:Localized.Content="common.retry"/>
+                        <Button x:Name="FilmographyRetryButton" Content="Try again" HorizontalAlignment="Left" Click="RetryFilmography_Click"  loc:Localized.Content="common.tryAgain"/>
                     </StackPanel>
 
                     <!-- Loading-more spinner shown while the next filmography page is fetched -->

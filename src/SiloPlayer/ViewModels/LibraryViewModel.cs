@@ -75,6 +75,12 @@ public partial class LibraryViewModel : ObservableObject
 
     public VirtualCatalogItems Items { get; } = new(PageSize);
 
+    /// <summary>Whether the message is a failed background refresh rather than a failed read of the page.</summary>
+    public bool ErrorFromRefresh { get; private set; }
+
+    /// <summary>Clears the failure before its Try again, which may find the cards it needs already held.</summary>
+    public void DismissError() => SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
+
     /// <summary>Fired after each page is loaded so the UI can check if more content is needed to fill the viewport.</summary>
     public event Action? PageLoaded;
 
@@ -811,7 +817,11 @@ public partial class LibraryViewModel : ObservableObject
             if (!Current()) return CatalogRefreshResult.Deferred;
             // A timeout can throw OperationCanceledException without canceling this request owner.
             if (letterLoad is not null) letterLoad.Failed = true;
-            else SetLocalizedMessage(nameof(ErrorMessage), () => $"Failed to load catalog: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
+            else
+            {
+                ErrorFromRefresh = false;
+                SetLocalizedMessage(nameof(ErrorMessage), () => $"Failed to load catalog: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
+            }
             return CatalogRefreshResult.Failed;
         }
         finally
@@ -978,8 +988,9 @@ public partial class LibraryViewModel : ObservableObject
         catch (OperationCanceledException) when (ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration) { }
         catch (Exception ex)
         {
-            if (version == _queryVersion && language == _catalogApi.LocalizedReadGeneration)
-                SetLocalizedMessage(nameof(ErrorMessage), () => $"Failed to load catalog: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
+            if (version != _queryVersion || language != _catalogApi.LocalizedReadGeneration) return;
+            ErrorFromRefresh = false;
+            SetLocalizedMessage(nameof(ErrorMessage), () => $"Failed to load catalog: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
         }
         finally
         {

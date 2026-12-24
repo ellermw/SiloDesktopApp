@@ -1206,6 +1206,7 @@ public sealed class LibraryBackgroundRefreshTests
             Assert.Null(model.GetWindowItem(500));
             Assert.Null(model.GetWindowItem(0));
             Assert.Contains("Failed to refresh catalog:", model.ErrorMessage);
+            Assert.True(model.ErrorFromRefresh); // the notice says the library could not be refreshed
             Assert.False(model.RequiresCatalogRefresh);
         }
     }

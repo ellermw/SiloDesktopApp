@@ -279,6 +279,7 @@ public sealed partial class LibraryPage : Page,
                 {
                     // The count waits (progress ring) while the first window is read.
                     UpdateCountDisplay();
+                    UpdateLibraryFailure();
                     var showSkeletons = _isNavigated && _currentTab == "Library" &&
                         ViewModel.IsLoading && ViewModel.TotalCount == 0 && _currentAudiobookAxis == "books";
                     if (showSkeletons) BuildLibrarySkeletons();
@@ -3574,6 +3575,32 @@ public sealed partial class LibraryPage : Page,
             await EnsureLibraryCatalogLoadedAsync();
             await FillViewportAsync();
         }
+    }
+
+    private void UpdateLibraryFailure()
+    {
+        var failed = !string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
+        var nothingLoaded = ViewModel.WindowStartIndex < 0 && !ViewModel.Items.IsPageLoaded(0);
+        LibraryLoadFailed.Visibility = failed && nothingLoaded ? Visibility.Visible : Visibility.Collapsed;
+        LibraryPartialFailure.Visibility = failed && !nothingLoaded ? Visibility.Visible : Visibility.Collapsed;
+        if (!failed) return;
+        SiloPlayer.Controls.MediaItemCardActions.BindText(LibraryPartialFailureText, "Text", element => element.Text = ViewModel.ErrorFromRefresh
+            ? SiloPlayer.Core.Localization.AppStrings.Get("web.library.browse.refreshFailed", fallback: "Couldn't refresh this library.")
+            : SiloPlayer.Core.Localization.AppStrings.Get("web.library.browse.someItemsFailed", fallback: "Some items couldn't be loaded."));
+    }
+
+    private async void LibraryRetry_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_isNavigated || ViewModel.Library is null || _currentTab != "Library") return;
+        var nothingLoaded = LibraryLoadFailed.Visibility == Visibility.Visible;
+        ViewModel.DismissError();
+        if (nothingLoaded)
+        {
+            _libraryCatalogLoaded = false;
+            await EnsureLibraryCatalogLoadedAsync();
+            await FillViewportAsync();
+        }
+        else await EnsureVisibleRangeLoadedAsync(force: true);
     }
 
     private async Task EnsureLibraryCatalogLoadedAsync()

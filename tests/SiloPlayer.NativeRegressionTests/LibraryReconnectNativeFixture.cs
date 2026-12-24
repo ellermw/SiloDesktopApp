@@ -232,12 +232,70 @@ internal static class LibraryReconnectNativeFixture
             }
             finally { wire.RecommendedNoHero = false; }
             Program.Log("PASS: a successful non-confirming Recommended refresh clears an earlier load failure.");
+
+            frame.Navigate(typeof(Page)); parent.Children.Remove(frame); frame = null;
+            await RetryAsync(parent, navigation, wire);
         }
         finally
         {
             frame?.Navigate(typeof(Page)); if (frame is not null) parent.Children.Remove(frame);
             await Task.Delay(150); navigation.Frame = null; field.SetValue(null, previous);
         }
+    }
+
+    /// <summary>A failed read offers Try again (official LibraryBrowse): the whole tab when nothing loaded, and a
+    /// notice over the kept grid when a later window fails.</summary>
+    private static async Task RetryAsync(StackPanel parent, NavigationService navigation, Wire wire)
+    {
+        var frame = new Frame { Width = 1920, Height = 1080 }; parent.Children.Add(frame); navigation.Frame = frame;
+        try
+        {
+            frame.Navigate(typeof(LibraryPage), new Library { Id = 42, Name = "Retry movies", Type = "movie" });
+            var page = (LibraryPage)frame.Content;
+            await Until(() => page.IsLoaded && page.ViewModel.Library is not null);
+            var failed = (FrameworkElement)page.FindName("LibraryLoadFailed");
+            var partial = (FrameworkElement)page.FindName("LibraryPartialFailure");
+            var empty = (FrameworkElement)page.FindName("LibraryEmptyText");
+            void Press(string name) =>
+                ((IInvokeProvider)new ButtonAutomationPeer((Button)page.FindName(name)).GetPattern(PatternInterface.Invoke)).Invoke();
+            string State() => $"failed={failed.Visibility} partial={partial.Visibility} error={page.ViewModel.ErrorMessage} window={page.ViewModel.WindowStartIndex}";
+
+            wire.CatalogFails = true;
+            Press("LibraryTab");
+            await Until(() => failed.Visibility == Visibility.Visible && !page.ViewModel.IsLoading, State);
+            Check(partial.Visibility == Visibility.Collapsed && empty.Visibility == Visibility.Collapsed,
+                "a failed first load shows its own failed state, not the empty library or the partial notice");
+            await Task.Delay(150);
+            await MediaParityNativeFixture.CaptureAsync(page, "library-load-failed.png");
+            wire.CatalogFails = false;
+            Press("LibraryLoadRetry");
+            await Until(() => page.ViewModel.GetWindowItem(0) is not null && failed.Visibility == Visibility.Collapsed, State);
+
+            var scroll = (ScrollViewer)page.FindName("LibraryScroller");
+            const double far = 40000;
+            await Until(() => scroll.ScrollableHeight > far && !page.ViewModel.IsLoading, State);
+            var total = page.ViewModel.TotalCount;
+            wire.CatalogFails = true;
+            for (var attempt = 0; attempt < 20 && partial.Visibility != Visibility.Visible; attempt++)
+            {
+                scroll.ChangeView(null, far + attempt, null, true);
+                await Task.Delay(200);
+            }
+            await Until(() => partial.Visibility == Visibility.Visible && !page.ViewModel.IsLoading, State);
+            var text = ((TextBlock)page.FindName("LibraryPartialFailureText")).Text;
+            Check(failed.Visibility == Visibility.Collapsed && text == "Some items couldn't be loaded." && page.ViewModel.TotalCount == total,
+                $"a failed later window keeps the grid under its notice, not '{text}' with {page.ViewModel.TotalCount} of {total}");
+            await MediaParityNativeFixture.CaptureAsync(page, "library-partial-failure.png");
+            var offset = scroll.VerticalOffset;
+            wire.CatalogFails = false;
+            var reads = wire.WindowSeeks.Count;
+            Press("LibraryPartialRetry");
+            await Until(() => wire.WindowSeeks.Count > reads && !page.ViewModel.IsLoading && page.ViewModel.WindowStartIndex > 100, State);
+            Check(partial.Visibility == Visibility.Collapsed && Math.Abs(scroll.VerticalOffset - offset) < 2,
+                "Try again reads the failed window where the viewer is");
+            Program.Log("PASS: Library tab offers Try again after a failed first load and a failed later window.");
+        }
+        finally { frame.Navigate(typeof(Page)); parent.Children.Remove(frame); }
     }
 
     private static void Check(bool condition, string message)
@@ -258,7 +316,7 @@ internal static class LibraryReconnectNativeFixture
     {
         private const int BaseTotal = 3000;
         internal int Inserted = -1;
-        internal bool RecommendedEnabled, RecommendedRevoked, RecommendedNoHero;
+        internal bool RecommendedEnabled, RecommendedRevoked, RecommendedNoHero, CatalogFails;
         internal string RecommendedFailure = "none";
         internal readonly List<int> WindowSeeks = [];
         internal int RecommendedLayoutReads;
@@ -275,6 +333,7 @@ internal static class LibraryReconnectNativeFixture
                 return Reply(new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } });
             if (path == "/api/v2/catalog")
             {
+                if (CatalogFails) return Reply(new { detail = "Synthetic catalog failure" }, HttpStatusCode.ServiceUnavailable);
                 var query = request.RequestUri.Query.TrimStart('?').Split('&').Select(pair => pair.Split('=', 2))
                     .ToDictionary(pair => Uri.UnescapeDataString(pair[0]), pair => Uri.UnescapeDataString(pair[1]));
                 var limit = int.Parse(query["limit"]); var offset = query.TryGetValue("seek", out var seek) ? int.Parse(seek) : 0;

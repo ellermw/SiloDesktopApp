@@ -302,6 +302,12 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         await LoadCurrentPersonAsync();
     }
 
+    private async void RetryFilmography_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.FilmographyFailed) await ViewModel.RetryFilmographyCommand.ExecuteAsync(null);
+        else await LoadCurrentPersonAsync();
+    }
+
     private async void RefreshPerson_Click(object sender, RoutedEventArgs e)
     {
         if (ViewModel.Person == null) return;

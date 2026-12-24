@@ -81,6 +81,35 @@ public partial class PersonDetailViewModel : ObservableObject
     /// <summary>Page size for filmography pagination (matches webui 60).</summary>
     private const int FilmographyPageSize = 60;
 
+    /// <summary>Whether the message shown is a filmography read that failed. Try again then rereads only that,
+    /// keeping the person and the titles already loaded (official PersonDetail).</summary>
+    public bool FilmographyFailed { get; private set; }
+
+    private void ShowFilmographyFailure(bool partly)
+    {
+        FilmographyFailed = true;
+        SetLocalizedMessage(nameof(ErrorMessage), () => partly
+            ? SiloPlayer.Core.Localization.AppStrings.Get("web.library.browse.someItemsFailed", fallback: "Some items couldn't be loaded.")
+            : SiloPlayer.Core.Localization.AppStrings.Get("web.catalog.page.catalogFailed", fallback: "Could not load catalog results."),
+            value => ErrorMessage = value);
+    }
+
+    /// <summary>Rereads the filmography's failed page: the first one, or the one after the loaded titles.</summary>
+    [RelayCommand]
+    private async Task RetryFilmographyAsync()
+    {
+        if (Person is not { } person || IsLoadingFilmography || IsLoadingMoreFilmography) return;
+        if (Filmography.Count == 0)
+        {
+            await LoadFilmographyAsync(person.Id, SelectedTypeFilter);
+            return;
+        }
+        _filmographyPagingBlocked = false;
+        SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
+        OnPropertyChanged(nameof(FilmographyHasMore));
+        await LoadMoreFilmographyAsync();
+    }
+
     /// <summary>Whether there are more filmography items to fetch.</summary>
     public bool FilmographyHasMore => !_filmographyPagingBlocked && Filmography.Count < FilmographyTotal;
 
@@ -180,6 +209,7 @@ public partial class PersonDetailViewModel : ObservableObject
             {
                 Failure = DetailFailureKind.Transient;
                 Person = cachedPerson;
+                FilmographyFailed = false;
                 SetLocalizedMessage(nameof(ErrorMessage), () => $"Failed to load person: {(ex is ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
             }
         }
@@ -220,7 +250,10 @@ public partial class PersonDetailViewModel : ObservableObject
         catch (Exception ex)
         {
             if (!ct.IsCancellationRequested && _apiClient.IsCurrentContext(context) && Person?.Id == person.Id)
+            {
+                FilmographyFailed = false;
                 SetLocalizedMessage(nameof(ErrorMessage), () => $"Could not refresh person: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
+            }
         }
     }
 
@@ -391,6 +424,7 @@ public partial class PersonDetailViewModel : ObservableObject
         CancelRefreshRequest();
         var failure = DetailFailurePolicy.Classify(ex);
         Failure = failure;
+        FilmographyFailed = false;
         IsLoading = false;
         Person = null;
         FilmographyWindowLoaded = false;
@@ -453,7 +487,7 @@ public partial class PersonDetailViewModel : ObservableObject
                 _pageCts?.Cancel();
                 ShowUnavailable(ex);
             }
-            else SetLocalizedMessage(nameof(ErrorMessage), () => $"Could not load filmography: {(ex is ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
+            else ShowFilmographyFailure(partly: false);
         }
         finally
         {
@@ -502,7 +536,7 @@ public partial class PersonDetailViewModel : ObservableObject
             if (Filmography.Count == offset && Filmography.Count < FilmographyTotal)
             {
                 _filmographyPagingBlocked = true;
-                SetLocalizedMessage(nameof(ErrorMessage), () => "Could not load more filmography. Reload to try again.", value => ErrorMessage = value);
+                ShowFilmographyFailure(partly: true);
             }
             OnPropertyChanged(nameof(FilmographyHasMore));
         }
@@ -513,7 +547,7 @@ public partial class PersonDetailViewModel : ObservableObject
             {
                 if (Unavailable(ex)) { ShowUnavailable(ex); return; }
                 _filmographyPagingBlocked = true;
-                SetLocalizedMessage(nameof(ErrorMessage), () => $"Could not load more filmography: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
+                ShowFilmographyFailure(partly: true);
                 OnPropertyChanged(nameof(FilmographyHasMore));
             }
         }

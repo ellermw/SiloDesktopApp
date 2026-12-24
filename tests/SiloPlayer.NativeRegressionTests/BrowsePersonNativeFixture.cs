@@ -165,11 +165,13 @@ internal static class BrowsePersonNativeFixture
             Check(((ScrollViewer)retry.FindName("ContentScroll")).Visibility == Visibility.Visible, "Actual person Retry did not restore visible metadata.");
             wire.FilmographyStatus = HttpStatusCode.NotFound;
             var film = await Open("film-retry");
-            Check(film.ViewModel.Person?.Name == wire.Name && film.ViewModel.ErrorMessage?.Contains("filmography") == true && ((ScrollViewer)film.FindName("ContentScroll")).Visibility == Visibility.Visible,
+            Check(film.ViewModel.Person?.Name == wire.Name && film.ViewModel.ErrorMessage == "Could not load catalog results." && ((ScrollViewer)film.FindName("ContentScroll")).Visibility == Visibility.Visible,
                 "Filmography-only404 hid the successfully read person.");
-            var filmRetry = Descendants<Button>((ScrollViewer)film.FindName("ContentScroll")).Single(button => button.Content?.ToString() == "Retry");
+            var filmRetry = Descendants<Button>((ScrollViewer)film.FindName("ContentScroll")).Single(button => button.Content?.ToString() == "Try again");
+            var personReads = wire.PersonReads;
             wire.FilmographyStatus = HttpStatusCode.OK; Invoke(filmRetry);
             await Until(() => film.ViewModel.ErrorMessage == null && film.ViewModel.Filmography.Count == 1 && !film.ViewModel.IsLoading && ((ScrollViewer)film.FindName("ContentScroll")).Visibility == Visibility.Visible);
+            Check(wire.PersonReads == personReads, "Try again under the filmography must reread only the filmography.");
             Program.Log("PASS: actual person404 unavailable/person503 Retry/filmography-only404 Retry retaining visible metadata.");
 
             wire.RefreshGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
