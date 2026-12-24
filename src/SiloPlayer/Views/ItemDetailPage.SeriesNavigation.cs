@@ -95,6 +95,8 @@ public sealed partial class ItemDetailPage
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _seriesRefreshTimer;
     private ItemDetailNavigationArgs? _seriesRoute;
     private SeriesVisitState? _seriesRestore;
+    private double _seriesRestoreInitialOffset;
+    private bool _seriesRestoreScrolled;
 
     private async Task<MediaItemDetail?> ResolveSeriesRouteAsync(MediaItemDetail item, int? library, CancellationToken token)
     {
@@ -1023,6 +1025,7 @@ public sealed partial class ItemDetailPage
         screen.Page = prior.Range;
         screen.Offset = prior.RailOffset;
         RenderSeriesNavigation();
+        if (_seriesRestoreScrolled) return;
         var owner = _navigationCts;
         var originalOffset = ContentScroll.VerticalOffset;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>

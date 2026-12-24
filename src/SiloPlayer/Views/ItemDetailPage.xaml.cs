@@ -177,7 +177,12 @@ public sealed partial class ItemDetailPage : Page
         };
         Unloaded += (_, _) => { if (!IsLoaded && _episodeSpoilerPreferences != null) _episodeSpoilerPreferences.Changed -= EpisodeSpoilersChanged; };
         Unloaded += (_, _) => { SettingsViewModel.TitleArtPreferenceChanged -= OnTitleArtPreferenceChanged; ++_titleArtRevision; };
-        ContentScroll.ViewChanged += (_, _) => UpdateMangaStickyHeader();
+        ContentScroll.ViewChanged += (_, _) =>
+        {
+            if (_seriesRestore != null && Math.Abs(ContentScroll.VerticalOffset - _seriesRestoreInitialOffset) > 1)
+                _seriesRestoreScrolled = true;
+            UpdateMangaStickyHeader();
+        };
         MangaStickyHeader.SizeChanged += (_, _) => UpdateMangaStickyHeader();
         foreach (var section in new FrameworkElement[] { SeasonsSection, EpisodesSection, SiblingEpisodesSection })
             section.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => SizeTvViewport());
@@ -1285,6 +1290,8 @@ public sealed partial class ItemDetailPage : Page
         _seriesRoute = route;
         _seriesRestore = route?.SeriesVisit is { } prior &&
             App.Services.GetRequiredService<SiloApiClient>().IsCurrentIdentityContext(prior.Identity) ? prior : null;
+        _seriesRestoreInitialOffset = ContentScroll.VerticalOffset;
+        _seriesRestoreScrolled = false;
         if (_seriesRestore != null) contentId = _seriesRestore.ContentId;
         else if (e.NavigationMode == NavigationMode.Back && _retainedSeriesRoute != null)
             contentId = _retainedSeriesRoute;
@@ -1431,7 +1438,7 @@ public sealed partial class ItemDetailPage : Page
                 EpisodesPanel.Visibility = Visibility.Collapsed;
                 var episodesParentId = ViewModel.Item.SeriesId;
                 var episodesParentRevision = ViewModel.ParentPlaybackRevision;
-                var episodesLoaded = await LoadSeasonEpisodesAsync(
+                var episodesLoaded = await LoadSeasonEpisodesCoreAsync(
                     ViewModel.Item.ContentId,
                     ViewModel.Item.SeasonNumber ?? 0,
                     navigationToken, preparedSeasonEpisodes);
@@ -7094,11 +7101,14 @@ public sealed partial class ItemDetailPage : Page
         }
     }
 
-    private async Task<bool> LoadSeasonEpisodesAsync(
+    private Task<bool> LoadSeasonEpisodesAsync(string seasonContentId, int seasonNumber, CancellationToken ct = default)
+        => LoadSeasonEpisodesCoreAsync(seasonContentId, seasonNumber, ct, null);
+
+    private async Task<bool> LoadSeasonEpisodesCoreAsync(
         string seasonContentId,
         int seasonNumber,
-        CancellationToken ct = default,
-        IReadOnlyList<Episode>? preparedEpisodes = null)
+        CancellationToken ct,
+        IReadOnlyList<Episode>? preparedEpisodes)
     {
         ++_seasonEpisodesLoads;
         try
