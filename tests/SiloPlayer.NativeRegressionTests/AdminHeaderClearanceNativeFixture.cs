@@ -74,9 +74,17 @@ internal static class AdminHeaderClearanceNativeFixture
 
     private sealed class Server : HttpMessageHandler
     {
+        public bool ServeCollections { get; set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (ServeCollections)
+            {
+                if (path == "/api/v2/admin/collections/capabilities") return Json("""{"groups":true,"imports":false,"import_sources":[],"template_summaries":true}""");
+                if (path == "/api/v2/libraries") return Json("""{"items":[],"page":{"has_more":false}}""");
+                if (path == "/api/v2/admin/collections") return Json("""{"items":[],"groups":[],"page":{"has_more":false}}""");
+            }
             // Fourteen running tasks make the popover's list taller than a short window.
             if (path == "/api/v2/admin/tasks")
                 return Json("{\"items\":[" + string.Join(',', Enumerable.Range(1, 14).Select(index =>
@@ -92,7 +100,8 @@ internal static class AdminHeaderClearanceNativeFixture
 
     internal static async Task RunAsync(Window window)
     {
-        using var http = new HttpClient(new Server());
+        var server = new Server();
+        using var http = new HttpClient(server);
         var client = new SiloApiClient(http);
         client.SetBaseUrl("https://fixture.invalid");
         using var auth = new AuthService(client, new AuthApi(client));
@@ -170,6 +179,20 @@ internal static class AdminHeaderClearanceNativeFixture
                 // A page whose header arrives with its first read gets a moment; a missing one is reported by the check.
                 for (var waited = 0; waited < 3000 && Headers().Count == 0; waited += 50) await Task.Delay(50);
             }
+
+            // Measure the header itself: a correct shell margin can still be doubled up by a page's own inset.
+            await Resize(1280, 900);
+            AdminRoute[] headerRoutes = [AdminRoute.Dashboard, .. Integrations, AdminRoute.Collections];
+            foreach (var route in headerRoutes)
+            {
+                server.ServeCollections = route == AdminRoute.Collections;
+                await Open(route);
+                var scroll = Descendants((DependencyObject)inner.Content).OfType<ScrollViewer>().First();
+                Check(scroll.VerticalOffset == 0, $"1280px {route}: the page opens at scroll origin");
+                var top = Headers().First().TransformToVisual(shell).TransformPoint(default).Y;
+                Check(Math.Abs(top - 56) <= 1, $"1280px {route}: the first header starts at 56 DIP (got {top:0.#})");
+            }
+            server.ServeCollections = false; // Keep the refused-read checks below.
 
             // The legacy Activity location redirects to another page, so it is not a page of its own.
             var routes = Enum.GetValues<AdminRoute>().Where(route => shell.PageType(new AdminRouteRequest(route)) != null

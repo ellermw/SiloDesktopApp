@@ -69,6 +69,12 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
     }
 
     public FrameworkElement ScrollContent => ContentRoot;
+    internal void SetHeaderTopInset(double top)
+    {
+        var padding = ContentRoot.Padding;
+        ContentRoot.Padding = new(padding.Left, top, padding.Right, padding.Bottom);
+    }
+
     public bool RequiresLeaveConfirmation => _leave?.RequiresConfirmation == true;
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {

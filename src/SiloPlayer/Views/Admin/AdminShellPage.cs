@@ -954,7 +954,7 @@ public sealed partial class AdminShellPage : Page
         SetActivityButtonSuppressed(_activityButtonSuppressed);
         if (!narrow) CloseDrawer();
 
-        // Gutter: 1rem / 1.5rem (≥640) / 2rem (≥1024) / 2.5rem (≥1280); lg:pt-16 lg:pb-8; ms-[240px].
+        // Gutter: 1rem / 1.5rem (≥640) / 2rem (≥1024) / 2.5rem (≥1280); lg:pt-14 lg:pb-8; ms-[240px].
         _gutter = width >= 1280 ? 40 : width >= 1024 ? 32 : width >= 640 ? 24 : 16;
         _contentHost.Margin = narrow ? new Thickness(0) : new Thickness(SidebarWidth, 0, 0, 0);
         ApplyContentGutter();
@@ -989,6 +989,9 @@ public sealed partial class AdminShellPage : Page
         // lg:pt-14: level with the end of the activity control (top-5, h-9).
         var top = _narrow ? 16 : 56;
         var bottom = _narrow ? 16 : 32;
+        // Only narrow layouts keep the extra inset above these page headers. Editors have their own layout.
+        if (_frame.Content is AdminIntegrationsPage integrations) integrations.SetHeaderTopInset(_narrow ? 24 : 0);
+        if (_frame.Content is AdminCollectionsPage collections && _request.Segments.Count == 0) collections.SetListTopInset(_narrow ? 24 : 0);
         if (_frame.Content is IAdminGutterScrollPage page)
         {
             _contentColumn.MaxWidth = double.PositiveInfinity;
