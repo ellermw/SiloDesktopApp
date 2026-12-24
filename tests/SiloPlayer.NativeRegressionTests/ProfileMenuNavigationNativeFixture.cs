@@ -88,6 +88,11 @@ internal static class ProfileMenuNavigationNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TRANSPARENT_ON_MONITOR") == "1") TransparentFixtureWindow.Configure(window);
             window.AppWindow.Move(new(x, y)); window.AppWindow.ResizeClient(new(width, height)); window.AppWindow.Show(false);
             await Task.Delay(160); window.RestoreMainPane(); navigation.Navigate<Page>();
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-history")
+            {
+                await HistoryAsync(window, auth, navigation);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_PROFILE_MENU_CASE") == "header-picture")
             {
                 await HeaderPictureAsync(window, auth, wire);
@@ -348,6 +353,84 @@ internal static class ProfileMenuNavigationNativeFixture
             foreach (var next in Descendants<T>(child)) yield return next;
         }
     }
+    /// <summary>Official #6668: Back and Forward belong to the person the pages were shown to. Drives the real
+    /// shell through a same-person refresh, a profile switch, an account switch, a cleared profile and sign-out.</summary>
+    private static async Task HistoryAsync(MainWindow window, AuthService auth, NavigationService navigation)
+    {
+        var frame = (Frame)((FrameworkElement)window.Content).FindName("ContentFrame");
+        string Stacks() => $"back=[{string.Join(",", frame.BackStack.Select(entry => entry.SourcePageType.Name))}] forward={frame.ForwardStack.Count} on {frame.Content?.GetType().Name}";
+        void Require(bool condition, string message)
+        {
+            if (!condition) throw new InvalidOperationException($"Profile history: {message}; {Stacks()}");
+        }
+        bool ShellBack() => (bool)typeof(MainWindow).GetMethod("TryHandleShellBack", Instance)!.Invoke(window, null)!;
+        async Task Enter()
+        {
+            Require(window.TryEnterAuthenticatedPage(typeof(HomePage), null, out var failure), "Home must open: " + failure?.Message);
+            await Task.Delay(200);
+        }
+        async Task Visit<TPage>(object? parameter = null) where TPage : Page
+        {
+            Require(navigation.Navigate<TPage>(parameter), typeof(TPage).Name + " must open");
+            await Task.Delay(200);
+        }
+
+        await Enter();
+        var firstHome = frame.Content;
+        await Visit<SettingsPage>();
+        Require(navigation.CanGoBack && frame.BackStack.Count > 0, "the first profile must have history");
+        var held = frame.BackStack.Count;
+
+        // The same person again (a renewed PIN grant, a re-read account): nothing is dropped.
+        auth.SelectProfile("first", profile: new() { Id = "first", Name = "First", IsPrimary = true });
+        auth.SetCurrentUser(new() { Id = "fixture", Username = "Fixture renamed", Role = "user" });
+        await Task.Delay(200);
+        Require(frame.BackStack.Count == held && navigation.CanGoBack, "a refresh of the same person must keep the history");
+
+        // The picker, then another profile, as ProfileSelectPage does it.
+        await Visit<ProfileSelectPage>("switch");
+        Require(navigation.CanGoBack, "opening the picker must not drop anything by itself");
+        auth.SelectProfile("second", profile: new() { Id = "second", Name = "Second" });
+        await Enter();
+        Require(frame.BackStack.Count == 0 && frame.ForwardStack.Count == 0 && !navigation.CanGoBack && !ShellBack(),
+            "Back must be empty after a profile switch");
+        Require(!ReferenceEquals(frame.Content, firstHome), "the first profile's kept Home must be dropped");
+        Program.Log("PASS: a profile switch leaves nothing behind Back and no kept page of the last profile.");
+
+        // Another account on the same page stack.
+        var secondHome = frame.Content;
+        await Visit<SettingsPage>();
+        await Visit<HomePage>();
+        Require(ReferenceEquals(frame.Content, secondHome) || navigation.CanGoBack, "the second profile has its own history");
+        await Visit<SettingsPage>();
+        auth.SetCurrentUser(new() { Id = "other", Username = "Other", Role = "user" });
+        await Task.Delay(200);
+        Require(frame.BackStack.Count == 0 && !navigation.CanGoBack, "Back must be empty after an account switch");
+        await Visit<HomePage>();
+        Require(!ReferenceEquals(frame.Content, secondHome), "the previous account's kept Home must be dropped");
+        Program.Log("PASS: an account switch drops the history and kept pages.");
+
+        // The profile is cleared (PIN verification required): Back waits, and the same person gets it back.
+        await Visit<SettingsPage>();
+        auth.ClearSelectedProfile();
+        await Task.Delay(400);
+        Require(!navigation.CanGoBack && !ShellBack(), "Back must wait while no profile is chosen");
+        auth.SelectProfile("second", profile: new() { Id = "second", Name = "Second" });
+        await Task.Delay(200);
+        Require(navigation.CanGoBack && frame.BackStack.Count > 0, "the same person must get the history back");
+        Program.Log("PASS: with no profile chosen Back waits, and the same person gets the history back.");
+
+        // Signing out: nothing of theirs stays behind the sign-in pages.
+        await Enter();
+        await Visit<SettingsPage>();
+        await auth.LogoutAsync();
+        for (var i = 0; i < 100 && frame.Content is not ServerSelectPage; i++) await Task.Delay(30);
+        await Task.Delay(200);
+        Require(frame.Content is ServerSelectPage && frame.BackStack.Count == 0 && !navigation.CanGoBack && !ShellBack(),
+            "Back must be empty after signing out");
+        Program.Log("PASS: signing out drops the history.");
+    }
+
     private sealed class Wire : HttpMessageHandler
     {
         internal int Logouts, ProfileCount = 2;

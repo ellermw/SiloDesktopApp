@@ -163,6 +163,9 @@ public sealed partial class MainWindow : Window
         UpdateSidebarPanePresentation(NavView.IsPaneOpen);
 
         _navigationService.Frame = ContentFrame;
+        // Back and Forward belong to the person the pages were shown to (official #6668).
+        _navigationService.CurrentPerson = () => (_authService.IsLoggedIn,
+            HistoryOwner.Person(_authService.ConfiguredServerUrl, _authService.CurrentUser, _authService.SelectedProfileId));
 
         // F7: update window title on every navigation.
         _navigationService.Navigated += OnNavigated_UpdateWindowTitle;
@@ -2085,6 +2088,8 @@ public sealed partial class MainWindow : Window
     {
         void Refresh()
         {
+            // A switch in place (Settings) has no navigation of its own to drop the last person's history.
+            _navigationService.ReconcileHistory();
             DecodedArtworkCache.RetirePreviousOwners();
             RefreshAppLanguageForOwner();
             // Finishing artwork loaded for one profile is not shown to the next.
