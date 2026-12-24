@@ -31,6 +31,8 @@ public sealed class CardWatchStatusIndicator : UserControl
 
     public CardWatchStatusIndicator()
     {
+        // The implicit style's font only arrives in the tree; cards measure the mark before that, so name it here.
+        if (Application.Current.Resources.TryGetValue("ThemeFontFamily", out var font) && font is FontFamily family) _text.FontFamily = family;
         IsHitTestVisible = false;
         HorizontalAlignment = HorizontalAlignment.Right;
         VerticalAlignment = VerticalAlignment.Top;

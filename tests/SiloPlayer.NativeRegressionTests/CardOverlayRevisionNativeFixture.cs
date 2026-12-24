@@ -112,7 +112,8 @@ internal static class CardOverlayRevisionNativeFixture
             {
                 poster.SetCatalogGridLayout(width);
                 await Task.Delay(40); surface.UpdateLayout();
-                Check(Math.Abs(status.ActualHeight - 22 * (width - 2) / 185) < 1, "status scales with poster width " + width);
+                // Official #6456: the count pill is 14% of the artwork's width, held between 20 and 24.
+                Check(Math.Abs(status.ActualHeight - Math.Clamp(.14 * (width - 2), 20, 24)) < 1, "status follows the poster width within its bounds " + width);
             }
             item.UserState.UnplayedCount = 1234;
             poster.RefreshState();
