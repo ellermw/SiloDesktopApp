@@ -48,6 +48,23 @@ public sealed class HomeOneHeroTests
         Assert.True(draft[0].Featured);
     }
 
+    // Home never shows a row of collections as the banner, so flagging one must not leave the page without a hero.
+    [Fact]
+    public void ARowOfCollectionsTakesTheHeroFromNobody()
+    {
+        var baseline = new[] { Server("a", featured: true), Own("shelf", position: 1) };
+        baseline[1].SectionType = HomeRowCollections.SectionType;
+        var draft = Draft(baseline);
+        draft[1].Featured = true;
+
+        var lost = HomeSectionWritePolicy.TakeHero(draft, draft[1]);
+        var body = HomeSectionWritePolicy.Build(draft, [new() { Id = "ov-a", SectionId = "a", Featured = true }], [], [], baseline: baseline);
+
+        Assert.Empty(lost);
+        Assert.True(draft[0].Featured);
+        Assert.True(Featured(body, "a"));
+    }
+
     [Fact]
     public void AHeroTakesEveryOtherHeroAnOlderServerLeftAndKeepsItsOwn()
     {

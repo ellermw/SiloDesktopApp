@@ -3445,7 +3445,9 @@ _webhookPlexAuthCts?.Cancel();
         if (!section.IsCustom && !string.IsNullOrEmpty(section.DefaultTitle) && section.Title != section.DefaultTitle)
             Action(L("web.settings.homeScreen.useOriginalName", "Use the original name"), async () => { RestoreDefaultTitle(section); ViewModel.TakeHeroFor(section); RebuildHomeSectionItems(); await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(section.Id); });
         Action(section.Featured ? L("web.settings.homeScreen.stopHero", "Stop using as hero banner") : L("web.settings.homeScreen.useHero", "Use as hero banner"), async () =>
-        { section.Featured = !section.Featured; ViewModel.TakeHeroFor(section); RebuildHomeSectionItems(); await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(section.Id); });
+        { section.Featured = !section.Featured; ViewModel.TakeHeroFor(section); RebuildHomeSectionItems(); await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(section.Id); },
+            // Official: a row of collections cannot become the hero; a flag it already has can still be cleared.
+            section.Featured || !SiloPlayer.Core.Services.HomeRowCollections.Holds(section.SectionType));
         Action(L("web.home.rows.page.moveToTop", "Move to top"), async () => { ViewModel.HomeSections.Move(ViewModel.HomeSections.IndexOf(section), 0); await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(section.Id); }, ViewModel.HomeSections.FirstOrDefault() != section);
         Action(L("web.home.rows.page.moveToBottom", "Move to bottom"), async () => { ViewModel.HomeSections.Move(ViewModel.HomeSections.IndexOf(section), ViewModel.HomeSections.Count - 1); await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(section.Id); }, ViewModel.HomeSections.LastOrDefault() != section);
         menu.Items.Add(new MenuFlyoutSeparator());

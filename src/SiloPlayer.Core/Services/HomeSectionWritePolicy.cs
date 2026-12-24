@@ -96,12 +96,13 @@ public static class HomeSectionWritePolicy
 
     /// <summary>
     /// A page has one hero banner (official #6379): saving a row as the hero makes every other row of the page a regular
-    /// row in the same save. Returns the ids of the rows that lost it, which the save must list too.
+    /// row in the same save. Returns the ids of the rows that lost it, which the save must list too. A row of
+    /// collections has no title to show as the hero (Home never draws one as the banner), so it takes it from nobody.
     /// </summary>
     public static List<string> TakeHero(IEnumerable<SettingsSectionEntry> rows, SettingsSectionEntry hero)
     {
         var lost = new List<string>();
-        if (!hero.Featured) return lost;
+        if (!hero.Featured || HomeRowCollections.Holds(hero.SectionType)) return lost;
         foreach (var row in rows.Where(row => row.Id != hero.Id && row.Featured))
         {
             row.Featured = false;

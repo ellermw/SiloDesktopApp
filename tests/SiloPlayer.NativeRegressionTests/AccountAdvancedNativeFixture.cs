@@ -233,6 +233,33 @@ internal static partial class AccountAdvancedNativeFixture
             await CaptureRowsAsync("home-one-hero-480.png");
             frame.Width = 900; await Layout(frame);
 
+            // A row of collections cannot be the hero: its menu does not offer it, and the hero stays where it is.
+            static SettingsSectionEntry Shelf(string id, string title, bool featured) => new()
+            { Id = id, Title = title, SectionType = SiloPlayer.Core.Services.HomeRowCollections.SectionType, Featured = featured, ItemLimit = 20, IsCustom = true, Customized = true };
+            MenuFlyoutItem HeroAction(string title)
+            {
+                var button = All<Button>(page).Last(candidate => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(candidate) == "More actions for " + title);
+                return ((MenuFlyout)button.Flyout).Items.OfType<MenuFlyoutItem>().Single(item => item.Text is "Use as hero banner" or "Stop using as hero banner");
+            }
+            vm.AddHomeSection(Shelf("home-shelf", "Fixture shelf", featured: false));
+            await Layout(frame);
+            var shelfAction = HeroAction("Fixture shelf");
+            Check(shelfAction.Text == "Use as hero banner" && !shelfAction.IsEnabled, "A row of collections still offers to be the hero banner");
+            Check(HeroAction("First fixture row").IsEnabled && HeroAction("Second fixture row") is { IsEnabled: true, Text: "Stop using as hero banner" },
+                "The other rows lost their hero actions");
+            writes = wire.HomeWrites;
+            vm.AddHomeSection(Shelf("home-flagged-shelf", "Flagged shelf", featured: true));
+            await Layout(frame);
+            Check(vm.HomeSections.Single(row => row.Id == "home-second").Featured, "A flagged row of collections took the hero");
+            Check(HeroAction("Flagged shelf") is { IsEnabled: true, Text: "Stop using as hero banner" }, "A stored flag on a row of collections cannot be cleared");
+            await vm.SaveHomeSectionsCommand.ExecuteAsync(null);
+            await Until(() => wire.HomeWrites == writes + 1 && !vm.IsSavingHomeSections && vm.CanEditHomeSections);
+            Check(Sent("home-second") == true, "Adding a flagged row of collections changed the hero in the save: " + wire.HomePayload);
+            await vm.LoadHomeSectionsCommand.ExecuteAsync(null);
+            await Until(() => vm.CanEditHomeSections && vm.HomeSections.Count == 2);
+            await Layout(frame);
+            Check(vm.HomeSections.Single(row => row.Id == "home-second").Featured, "The hero did not survive the row of collections");
+
             writes = wire.HomeWrites;
             vm.AddHomeSection(new SettingsSectionEntry { Id = "home-third", Title = "Third fixture row", SectionType = "recently_added", Featured = true, ItemLimit = 20, IsCustom = true, Customized = true });
             await Layout(frame);
