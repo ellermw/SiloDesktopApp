@@ -47,7 +47,9 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
     {
         var settings = settingsService.Load();
         root ??= App.MainWindowInstance?.Content;
-        if (root == null || !NeedsApplySaved) return;
+        if (root == null || !AccessibilityTypographyPolicy.RequiresTreeWalk(
+                settings.UiTextScale, settings.UiTextWeight, _typographyModified))
+            return;
         ApplyTypography(root, TextScaleFactor, settings.UiTextWeight == "strong");
     }
 

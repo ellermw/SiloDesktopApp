@@ -534,7 +534,7 @@ internal static partial class AdminDashboardNativeFixture
                 var value = Descendants(egress).OfType<TextBlock>().Single(text => text.FontSize >= 27);
                 var kept = value.Text;
                 Check(!value.IsTextTrimmed && ToolTipService.GetToolTip(value) == null, $"{width}px step{resizeStep} gives a value that fits no tooltip");
-                const string longValue = "123,456,789,012,345,678,901,234,567,890.5 Mbps";
+                const string longValue = "123,456,789,012,345,678,901,234,567,890,123,456,789,012,345,678,901,234,567,890.5 Mbps";
                 value.Text = longValue;
                 await Task.Delay(200);
                 var origin = value.TransformToVisual(egress).TransformPoint(default);
