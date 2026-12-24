@@ -492,6 +492,7 @@ internal static class AdminHeaderClearanceNativeFixture
             design[route] = (title.Text, title.FontSize, body.Text, body.FontSize, Sizes());
             Check(Shown((DependencyObject)inner.Content).All(text => text.GetValue(walked) == null), $"{route}: at the default size nothing is walked");
         }
+        Check(shell.TextSizeWalks == 0, $"at the default size the shell never walks a page ({shell.TextSizeWalks})");
 
         try
         {
@@ -532,6 +533,16 @@ internal static class AdminHeaderClearanceNativeFixture
             await Task.Delay(600);
             await Measure(AdminRoute.Dashboard, "back");
             Program.Log("TRACE text drawn after the page was walked: " + (late.Count == 0 ? "none" : string.Join("; ", late)));
+            Check(late.Count == 0, "every text of every visited page takes the largest size, what its first reads bring included");
+
+            // A page that has stopped changing is left alone, and after the settle window nothing watches it.
+            await Visit(AdminRoute.GeneralSettings);
+            await Task.Delay(1500);
+            var walks = shell.TextSizeWalks;
+            await Task.Delay(2000);
+            Check(walks > 0 && shell.TextSizeWalks == walks, $"a still page is not walked again ({walks} then {shell.TextSizeWalks})");
+            await Task.Delay(8000);
+            Check(typeof(AdminShellPage).GetField("_textSizePage", Private)!.GetValue(shell) == null, "the watch ends with the settle window");
 
             Scale("default");
             await Visit(AdminRoute.GeneralSettings);

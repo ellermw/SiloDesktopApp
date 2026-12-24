@@ -643,27 +643,62 @@ public sealed partial class AdminShellPage : Page
         if (_lease != null) _ = LoadServerStatusAsync(_lease, force: false);
     }
 
+    // How long after a navigation a page is still drawing what its first reads bring, and how often it is looked at meanwhile.
+    private static readonly TimeSpan TextSizeSettle = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan TextSizeInterval = TimeSpan.FromMilliseconds(100);
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _textSizeTimer;
+    private FrameworkElement? _textSizePage;
+    private bool _textSizeStale;
+    private DateTimeOffset _textSizeUntil;
+    /// <summary>How many times a page in the frame has been walked for the app's text size (the fixtures).</summary>
+    internal int TextSizeWalks { get; private set; }
+
     /// <summary>
     /// The app's text size for a page shown in the shell's frame. Only the outer frame's navigation walks a new page, so without this a
-    /// page reached from another admin page is drawn at the default size. Nothing is walked while the text is at its default.
+    /// page reached from another admin page is drawn at the default size. The page is walked once it has loaded, and again only after
+    /// its layout changes while its first content is still arriving. Nothing is walked or watched while the text is at its default.
     /// </summary>
     private void ApplyTextSize()
     {
-        if (_frame.Content is not FrameworkElement page || _accessibility is not { NeedsApplySaved: true } accessibility) return;
-        void Apply()
+        StopTextSize();
+        if (_frame.Content is not FrameworkElement page || _accessibility is not { NeedsApplySaved: true }) return;
+        _textSizePage = page;
+        _textSizeStale = true;
+        _textSizeUntil = DateTimeOffset.UtcNow + TextSizeSettle;
+        page.LayoutUpdated += OnTextSizeLayout;
+        if (_textSizeTimer == null)
         {
-            if (!ReferenceEquals(_frame.Content, page)) return;
+            _textSizeTimer = DispatcherQueue.CreateTimer();
+            _textSizeTimer.Interval = TextSizeInterval;
+            _textSizeTimer.Tick += (_, _) => WalkTextSize();
+        }
+        _textSizeTimer.Start();
+        if (page.IsLoaded) WalkTextSize();
+    }
+
+    private void OnTextSizeLayout(object? sender, object args) => _textSizeStale = true;
+
+    private void WalkTextSize()
+    {
+        if (_textSizePage is not { } page || !ReferenceEquals(_frame.Content, page)) { StopTextSize(); return; }
+        if (page.IsLoaded && _textSizeStale)
+        {
             // Templates are applied first, so a control's text is sized from its own value and not from an already scaled parent.
             page.UpdateLayout();
-            accessibility.ApplySaved(page);
+            TextSizeWalks++;
+            _accessibility?.ApplySaved(page);
+            // The layout this walk itself changed is settled here, so only what the page draws next asks for another.
+            page.UpdateLayout();
+            _textSizeStale = false;
         }
-        if (page.IsLoaded) Apply();
-        else
-        {
-            RoutedEventHandler? loaded = null;
-            loaded = (_, _) => { page.Loaded -= loaded; Apply(); };
-            page.Loaded += loaded;
-        }
+        if (DateTimeOffset.UtcNow >= _textSizeUntil) StopTextSize();
+    }
+
+    private void StopTextSize()
+    {
+        _textSizeTimer?.Stop();
+        if (_textSizePage != null) _textSizePage.LayoutUpdated -= OnTextSizeLayout;
+        _textSizePage = null;
     }
 
     private AdminRouteRequest? _shownParameter;
