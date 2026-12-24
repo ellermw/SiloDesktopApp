@@ -291,8 +291,9 @@ internal static class LibraryReconnectNativeFixture
             var reads = wire.WindowSeeks.Count;
             Press("LibraryPartialRetry");
             await Until(() => wire.WindowSeeks.Count > reads && !page.ViewModel.IsLoading && page.ViewModel.WindowStartIndex > 100, State);
+            await Task.Delay(300);
             Check(partial.Visibility == Visibility.Collapsed && Math.Abs(scroll.VerticalOffset - offset) < 2,
-                "Try again reads the failed window where the viewer is");
+                $"Try again reads the failed window where the viewer is; {State()}, offset {offset:0} -> {scroll.VerticalOffset:0}");
             Program.Log("PASS: Library tab offers Try again after a failed first load and a failed later window.");
         }
         finally { frame.Navigate(typeof(Page)); parent.Children.Remove(frame); }
