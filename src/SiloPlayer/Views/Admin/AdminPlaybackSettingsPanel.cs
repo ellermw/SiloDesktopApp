@@ -153,7 +153,8 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
         if (_resumeRow == null) return;
         var offered = current && R.ResumeUnitOffered(state.Values);
         _resumeRow.Visibility = offered ? Visibility.Visible : Visibility.Collapsed;
-        if (!offered) return;
+        // Retired authority or an older server: the hidden row keeps no value.
+        if (!offered) { _resumeValue.Text = ""; return; }
         var key = R.ResumeValueKey(state.Values);
         var raw = state.Values.GetValueOrDefault(key, "");
         if (_resumeValue.Text != raw) _resumeValue.Text = raw;
@@ -343,5 +344,5 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
         "playback.chapter_thumbnail_hdr_policy" => P(value == "best_effort" ? "previews.hdrBestEffort" : "previews.hdrDisabled"),
         _ => P(value == "local" ? "execution.thisServer" : value == "prefer_transcode_nodes" ? "execution.nodesWhenAvailable" : "execution.nodesOnly"),
     };
-    public void Dispose() { if (_disposed) return; _disposed = true; _controller.Changed -= QueueRender; _dialog?.Hide(); _dialog = null; _support = null; _nodeWindow = null; foreach (var box in _editors.Values.OfType<TextBox>()) box.Text = ""; _devices.Children.Clear(); _tasks.Children.Clear(); RunTask = null; RefreshSupport = null; ReviewSupport = null; }
+    public void Dispose() { if (_disposed) return; _disposed = true; _controller.Changed -= QueueRender; _dialog?.Hide(); _dialog = null; _support = null; _nodeWindow = null; foreach (var box in _editors.Values.OfType<TextBox>()) box.Text = ""; _resumeValue.Text = ""; _devices.Children.Clear(); _tasks.Children.Clear(); RunTask = null; RefreshSupport = null; ReviewSupport = null; }
 }
