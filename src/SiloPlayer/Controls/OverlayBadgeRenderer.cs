@@ -51,7 +51,7 @@ internal static class OverlayBadgeRenderer
     private static readonly SemaphoreSlim ImageDecodes = new(2, 2);
     /// <param name="lifetime">A card's badges live while it is attached (and refresh their caption then); without it a badge follows its own Loaded and Unloaded.</param>
     internal static Border Build(string text, string id, OverlayItemConfig config, string preset, double scale,
-        OverlayStyle? style = null, string? valueKey = null, CardOverlayService? images = null, Func<string>? display = null, BadgeLifetime? lifetime = null)
+        OverlayStyle? style = null, string? valueKey = null, CardOverlayService? images = null, Func<string>? display = null, BadgeLifetime? lifetime = null, Action? changed = null)
     {
         scale = double.IsFinite(scale) && scale > 0 ? Math.Clamp(scale, .1, 8) : 1;
         var accent = config.AccentColor ?? DefaultAccent(id) ?? OverlayRegistry.DataAccent(id, text);
@@ -131,6 +131,7 @@ internal static class OverlayBadgeRenderer
             else if (source is null && (config.ShowIcon ?? look.PreferIcon) && Glyph(id, text) is { } glyph)
                 content.Children.Add(new FontIcon { Glyph = glyph, FontSize = look.IconSize * scale, Width = look.IconSize * scale, Height = look.IconSize * scale, Foreground = foreground });
             content.Children.Add(Label(source is not null ? look.SourceChips ? score! : source + " " + score : DisplayText(), look.SourceChips && score is not null));
+            changed?.Invoke();
         }
         void Caption()
         {
@@ -189,6 +190,7 @@ internal static class OverlayBadgeRenderer
                 badge.Child = new Image { FlowDirection = FlowDirection.LeftToRight, Source = bitmap, Height = (look.FontSize + 2 * look.PaddingBlock) * scale * 1.6, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left };
                 badge.Background = null; badge.BorderThickness = new(0); badge.Padding = new(0); badge.Shadow = null;
                 RoundedBadge.SetRadius(badge, 0); badge.CornerRadius = new(0);
+                changed?.Invoke();
                 return;
             }
             bitmap = await DecodeAsync(config.Image, owner, context);
@@ -197,6 +199,7 @@ internal static class OverlayBadgeRenderer
             content.Children.Add(new Image { FlowDirection = FlowDirection.LeftToRight, Source = bitmap, Height = look.IconSize * scale, Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center });
             content.Children.Add(Label(score ?? DisplayText(), score is not null));
             badge.InvalidateMeasure();
+            changed?.Invoke();
         }
         void Reset()
         {

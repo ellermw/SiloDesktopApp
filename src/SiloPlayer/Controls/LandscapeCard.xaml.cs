@@ -157,7 +157,8 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
 
     private CardWatchStatusIndicator? _watchStatus;
 
-    private void UpdateWatchStatus(MediaItem item)
+    // refit: false where the badges are about to be shown anyway, so the outgoing ones are not fitted first.
+    private void UpdateWatchStatus(MediaItem item, bool refit = true)
     {
         if (_watchStatus is null && item.UserState?.Played != true) return;
         _watchStatus ??= (CardWatchStatusIndicator)FindName("WatchStatus");
@@ -167,12 +168,12 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             ? CardOverlayGeometry.ForPoster(_cardWidth, service.Preset)
             : CardOverlayGeometry.ForWideCard(_cardWidth, height > 0 ? height : _cardWidth * 9d / 16d);
         _watchStatus.Update(item.UserState, geometry, borderInset: 0);
-        PlaceBadgesBesideStatus();
+        PlaceBadgesBesideStatus(refit);
     }
 
     // The top badges share the artwork's top edge with the check: the left ones get the room it leaves, and
     // older overlay manifests' right-hand badges go under it.
-    private void PlaceBadgesBesideStatus()
+    private void PlaceBadgesBesideStatus(bool refit = true)
     {
         if (_badges is null || _watchStatus is null) return;
         var shown = _watchStatus.Visibility == Visibility.Visible;
@@ -183,7 +184,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             : double.PositiveInfinity;
         var under = shown && service.ManifestRevision < 25 ? CardOverlayGeometry.ForWideCard().WatchStatusSize + 4 : 0;
         ((FrameworkElement)FindName("OverlayTopRight")).Margin = new Thickness(8, 8 + under, 8, 8);
-        _badges.UpdateGeometry();
+        if (refit) _badges.UpdateGeometry();
     }
 
     private static void OnMediaItemChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -271,7 +272,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             CurrentItemBorder.Visibility = CurrentItemBadge.Visibility;
-            UpdateWatchStatus(item);
+            UpdateWatchStatus(item, refit: false);
 
             // B31: Match the webui ContinueWatchingCard hierarchy. For episodes,
             // the series title is the primary heading and the episode context

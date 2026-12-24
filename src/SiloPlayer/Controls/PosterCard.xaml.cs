@@ -52,13 +52,14 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         if (geometry != _overlayGeometry)
         {
             _overlayGeometry = geometry;
-            ApplyOverlayGeometry();
+            ApplyOverlayGeometry(refit: MediaItem is null);
             if (MediaItem is { } item)
                 UpdateBadges(item);
         }
     }
 
-    private void ApplyOverlayGeometry()
+    // refit: false where the badges are about to be replaced, so the outgoing ones are not fitted first.
+    private void ApplyOverlayGeometry(bool refit = true)
     {
         var overlays = App.Services.GetRequiredService<CardOverlayService>();
         WatchStatus.Update(MediaItem?.UserState, _overlayGeometry, showUnstarted: overlays.ShowUnstartedCountsFor(MediaItem));
@@ -82,7 +83,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         if (overlays.ManifestRevision < 25 && WatchStatus.Visibility == Visibility.Visible)
             OverlayTopRight.Margin = new Thickness(edge, edge + _overlayGeometry.WatchStatusSize + _overlayGeometry.StackGap, edge, edge);
         // Shown badges refit beside the mark; rail badges keep the inset their hosts chose.
-        _badges.UpdateGeometry();
+        if (refit) _badges.UpdateGeometry();
     }
 
     private void ApplyActionGeometry(MediaItem? item = null)
@@ -549,7 +550,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         _overlayGeometry = CardOverlayGeometry.ForPoster(Width - 2, service.Preset);
         var badges = CardBadgeHosts.For(item, service, _overlayGeometry.Scale, statusAndManga: true, upcoming: true);
         if (badges.Count > 0) _badges ??= CardBadgeHosts.Load(this);
-        ApplyOverlayGeometry();
+        ApplyOverlayGeometry(refit: false);
         _badges?.Show(badges);
     }
 

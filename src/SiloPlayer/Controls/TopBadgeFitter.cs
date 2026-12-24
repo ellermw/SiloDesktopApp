@@ -14,22 +14,55 @@ namespace SiloPlayer.Controls;
 /// #6456), following <see cref="TopBadgeFit"/>. The badge's other forms (the combined format on two pills, a
 /// rating's source over its score) are built once, when first needed, and swapped into the badge's place.
 /// </summary>
-internal sealed class TopBadgeFitter(CardBadge badge, Border original)
+internal sealed class TopBadgeFitter(CardBadge badge, Border original, Action partChanged)
 {
+    /// <summary>Fits that measured, for the native count of work per bound card.</summary>
+    internal static int Fits;
+
     private StackPanel? _split;
-    private Border? _stacked;
+    private StackedRating? _stacked;
+    private int _content;
+    private (double Available, int Content, double TextFactor, bool Beside, string? Words)? _fitted;
+    private FrameworkElement? _placed;
 
-    /// <summary>The element this badge was built as.</summary>
-    internal Border Original => original;
+    private sealed record StackedRating(Border Pill, TextBlock Score, TextBlock? Mark, Image? Picture, Image? Source, Border? Chip, Thickness ChipPadding);
 
-    /// <summary>Puts the badge back as built, with nothing beside it to give way to.</summary>
-    internal void Restore(Panel host, int index)
+    /// <summary>The badge changed under the fitter. A new whole badge also retires the other forms built from the old one.</summary>
+    internal void Invalidate(bool part)
     {
+        _content++;
+        if (!part) { _split = null; _stacked = null; }
+    }
+
+    // The same room, content and typography give the same result, so the badge is left as it is.
+    private bool Unchanged(Panel host, int index, (double, int, double, bool, string?) inputs)
+        => _fitted == inputs && ReferenceEquals(host.Children[index], _placed);
+
+    private (double, int, double, bool, string?) Inputs(double available, bool beside)
+        => (available, _content, App.Services?.GetService<AccessibilityService>()?.TextScaleFactor ?? 1, beside,
+            (original.Child as StackPanel)?.Children.LastOrDefault() is TextBlock words ? words.Text : null);
+
+    /// <summary>Puts the badge back as built, held to the room offered, with no watch mark to give way to.</summary>
+    internal void Restore(Panel host, int index, double available)
+    {
+        var inputs = Inputs(available, beside: false);
+        if (Unchanged(host, index, inputs)) return;
         Swap(host, index, original);
         Reset(original, badge);
+        OverlayBadgeMeasure.Limit(original, available);
+        (_fitted, _placed) = (inputs, original);
     }
 
     internal void Fit(Panel host, int index, double available, BadgeLifetime lifetime)
+    {
+        if (Unchanged(host, index, Inputs(available, beside: true))) return;
+        Fits++;
+        Measure(host, index, available, lifetime);
+        // Read again: building another form may itself have counted as a change.
+        (_fitted, _placed) = (Inputs(available, beside: true), (FrameworkElement)host.Children[index]);
+    }
+
+    private void Measure(Panel host, int index, double available, BadgeLifetime lifetime)
     {
         Reset(original, badge);
         // A picture of the whole value keeps its shape and only shrinks.
@@ -192,7 +225,7 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
             var text = lines[index];
             var config = badge.Config with { Position = OverlayPosition.TopLeft, ShowIcon = index == 0 ? badge.Config.ShowIcon : false, Image = index == 0 ? badge.Config.Image : null };
             var part = OverlayBadgeRenderer.Build(text, badge.OverlayId, config, badge.Preset, badge.Scale, badge.Style, null,
-                index == 0 ? badge.Images : null, () => text, lifetime);
+                index == 0 ? badge.Images : null, () => text, lifetime, partChanged);
             panel.Children.Add(part);
         }
         return panel;
@@ -206,17 +239,9 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
         var scale = Scale(badge);
         var inline = Compact(badge).Padding;
         var chrome = 2 * inline + original.BorderThickness.Left + original.BorderThickness.Right;
-        var label = (TextBlock)content.Children[^1];
-        var chip = content.Children.OfType<Border>().FirstOrDefault(child => child.Child is TextBlock);
-        var picture = content.Children.OfType<Image>().FirstOrDefault();
+        var parts = _stacked ??= BuildStack(rating, content, look, inline, scale);
         var accessibility = App.Services?.GetService<AccessibilityService>();
         var textFactor = accessibility?.TextScaleFactor ?? 1;
-
-        TextBlock Line(string value) => new()
-        {
-            Text = look.Uppercase ? value.ToUpperInvariant() : value, FontWeight = label.FontWeight, CharacterSpacing = label.CharacterSpacing,
-            Foreground = label.Foreground, HorizontalAlignment = HorizontalAlignment.Center, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
-        };
         void Size(TextBlock line, double ratio)
         {
             var size = look.FontSize * scale * ratio;
@@ -224,41 +249,57 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
             else accessibility.SetLayoutTextSize(line, size, size);
         }
 
-        var score = Line(rating.Score);
-        var mark = picture is null ? Line(rating.Mark) : null;
-        if (mark is not null && chip?.Child is TextBlock chipText) mark.Foreground = chipText.Foreground;
-        Size(score, 1);
-        if (mark is not null) Size(mark, 1);
-        score.Measure(Unbounded);
+        Size(parts.Score, 1);
+        if (parts.Mark is not null) Size(parts.Mark, 1);
+        parts.Score.Measure(Unbounded);
         double markWidth;
-        if (picture is not null) { picture.Measure(Unbounded); markWidth = picture.DesiredSize.Width; }
+        if (parts.Source is { } source) { source.Measure(Unbounded); markWidth = source.DesiredSize.Width; }
         else
         {
-            mark!.Measure(Unbounded);
-            markWidth = mark.DesiredSize.Width + (chip is null ? 0 : chip.Padding.Left + chip.Padding.Right);
+            parts.Mark!.Measure(Unbounded);
+            markWidth = parts.Mark.DesiredSize.Width + (parts.Chip is null ? 0 : parts.ChipPadding.Left + parts.ChipPadding.Right);
         }
-        if (TopBadgeFit.StackedRatingScale(available, chrome, Math.Max(markWidth, score.DesiredSize.Width)) is not { } fit) return null;
-        Size(score, fit);
-        if (mark is not null) Size(mark, fit);
+        if (TopBadgeFit.StackedRatingScale(available, chrome, Math.Max(markWidth, parts.Score.DesiredSize.Width)) is not { } fit) return null;
+        Size(parts.Score, fit);
+        if (parts.Mark is not null) Size(parts.Mark, fit);
+        if (parts.Picture is not null) parts.Picture.Height = parts.Source!.Height * fit;
+        if (parts.Chip is not null)
+            parts.Chip.Padding = new Thickness(parts.ChipPadding.Left * fit, parts.ChipPadding.Top * fit, parts.ChipPadding.Right * fit, parts.ChipPadding.Bottom * fit);
+        return parts.Pill;
+    }
 
+    private StackedRating BuildStack((string Mark, string Score) rating, StackPanel content, OverlayAppearance look, double inline, double scale)
+    {
+        var label = (TextBlock)content.Children[^1];
+        var chip = content.Children.OfType<Border>().FirstOrDefault(child => child.Child is TextBlock);
+        var source = content.Children.OfType<Image>().FirstOrDefault();
+        TextBlock Line(string value) => new()
+        {
+            Text = look.Uppercase ? value.ToUpperInvariant() : value, FontWeight = label.FontWeight, CharacterSpacing = label.CharacterSpacing,
+            Foreground = label.Foreground, HorizontalAlignment = HorizontalAlignment.Center, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+        };
+
+        var score = Line(rating.Score);
+        var mark = source is null ? Line(rating.Mark) : null;
+        if (mark is not null && chip?.Child is TextBlock chipText) mark.Foreground = chipText.Foreground;
         var lines = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
-        if (picture is not null)
-            lines.Children.Add(new Image { FlowDirection = FlowDirection.LeftToRight, Source = picture.Source, Height = picture.Height * fit, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center });
+        Image? picture = null;
+        Border? marked = null;
+        if (source is not null)
+            lines.Children.Add(picture = new Image { FlowDirection = FlowDirection.LeftToRight, Source = source.Source, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center });
         else if (chip is not null)
-            lines.Children.Add(new Border { Background = chip.Background, CornerRadius = chip.CornerRadius, HorizontalAlignment = HorizontalAlignment.Center,
-                Padding = new Thickness(chip.Padding.Left * fit, chip.Padding.Top * fit, chip.Padding.Right * fit, chip.Padding.Bottom * fit), Child = mark });
+            lines.Children.Add(marked = new Border { Background = chip.Background, CornerRadius = chip.CornerRadius, HorizontalAlignment = HorizontalAlignment.Center, Child = mark });
         else lines.Children.Add(mark!);
         lines.Children.Add(score);
 
-        _stacked ??= new Border { Tag = badge.OverlayId, HorizontalAlignment = HorizontalAlignment.Left, IsHitTestVisible = false };
-        _stacked.Background = original.Background;
-        _stacked.BorderBrush = original.BorderBrush;
-        _stacked.BorderThickness = original.BorderThickness;
-        _stacked.CornerRadius = original.CornerRadius;
-        _stacked.Padding = new Thickness(inline, look.PaddingBlock * scale, inline, look.PaddingBlock * scale);
-        _stacked.Child = lines;
-        AutomationProperties.SetName(_stacked, rating.Mark + " " + rating.Score);
-        return _stacked;
+        var pill = new Border
+        {
+            Tag = badge.OverlayId, HorizontalAlignment = HorizontalAlignment.Left, IsHitTestVisible = false,
+            Background = original.Background, BorderBrush = original.BorderBrush, BorderThickness = original.BorderThickness, CornerRadius = original.CornerRadius,
+            Padding = new Thickness(inline, look.PaddingBlock * scale, inline, look.PaddingBlock * scale), Child = lines,
+        };
+        AutomationProperties.SetName(pill, rating.Mark + " " + rating.Score);
+        return new(pill, score, mark, picture, source, marked, chip?.Padding ?? default);
     }
 
     private static void Swap(Panel host, int index, FrameworkElement element)
