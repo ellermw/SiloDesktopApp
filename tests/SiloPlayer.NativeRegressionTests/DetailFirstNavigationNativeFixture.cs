@@ -12,7 +12,7 @@ using SiloPlayer.Views;
 
 internal static class DetailFirstNavigationNativeFixture
 {
-    internal static async Task RunAsync(StackPanel parent)
+    internal static async Task RunAsync(StackPanel parent, bool seriesLoading = false)
     {
         var servicesField = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
         var original = (IServiceProvider)servicesField.GetValue(null)!;
@@ -20,7 +20,7 @@ internal static class DetailFirstNavigationNativeFixture
         servicesField.SetValue(null, fixture);
         try
         {
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_MEDIA_ACTION_CASE") == "series-loading")
+            if (seriesLoading || Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_MEDIA_ACTION_CASE") == "series-loading")
             {
                 foreach (var scenario in new (int? Metadata, int Returned)[] { (1, 1), (null, 1), (1, 2), (1, 0) })
                 {
@@ -62,7 +62,15 @@ internal static class DetailFirstNavigationNativeFixture
                     var overview = (FrameworkElement)page.FindName("OverviewText");
                     if (title.ActualHeight <= 0 || overview.ActualHeight <= 0)
                         throw new InvalidOperationException("Loaded detail is blank despite successful item/playback resolution.");
-                    if (type is "series" or "season" or "episode")
+                    if (type == "series")
+                    {
+                        var navigation = (FrameworkElement)typeof(ItemDetailPage).GetField("_seriesNavigationPanel",
+                            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+                        await UntilAsync(() => page.ViewModel.Seasons.Count == 1 && navigation.ActualHeight > 0);
+                        if (navigation.ActualHeight <= 0 || ((FrameworkElement)page.FindName("HeroPosterContainer")).Visibility != Visibility.Collapsed)
+                            throw new InvalidOperationException("The shared series layout did not mount under the posterless hero.");
+                    }
+                    else if (type is "season" or "episode")
                     {
                         var viewport = (Grid)typeof(ItemDetailPage).GetField("_tvViewport", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
                         if (viewport.ActualHeight <= 0 || width < 1024 && !double.IsNaN(viewport.Height))
@@ -108,35 +116,47 @@ internal static class DetailFirstNavigationNativeFixture
             var page = (ItemDetailPage)frame.Content;
             await UntilAsync(() => page.ActualHeight > 0 && fixture.Transport.SeasonsStarted);
             page.UpdateLayout(); await Task.Delay(100);
-            var viewport = (Grid)typeof(ItemDetailPage).GetField("_tvViewport", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+            var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var viewport = (FrameworkElement)page.FindName("BackdropContainer");
+            var skeleton = (FrameworkElement)typeof(ItemDetailPage).GetField("_seriesSkeleton", flags)!.GetValue(page)!;
+            var toolbar = (FrameworkElement)typeof(ItemDetailPage).GetField("_seriesToolbarLayout", flags)!.GetValue(page)!;
+            var pills = (ScrollViewer)typeof(ItemDetailPage).GetField("_seriesPillsScroll", flags)!.GetValue(page)!;
+            var repeater = (ItemsRepeater)typeof(ItemDetailPage).GetField("_seriesRepeater", flags)!.GetValue(page)!;
             var title = (FrameworkElement)page.FindName("TitleText");
             var poster = (FrameworkElement)page.FindName("HeroPosterContainer");
             var initialTitle = title.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point());
-            var initialPoster = poster.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point());
-            var initialHeight = viewport.Height;
-            Program.Log($"TRACE: metadata={metadataCount}, returned={returnedCount}, pending seasons: viewport={initialHeight}, titleY={initialTitle.Y}, posterY={initialPoster.Y}.");
+            var initialHeight = viewport.ActualHeight;
+            if (skeleton.Visibility != Visibility.Visible || poster.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("Pending seasons did not show the rail skeleton beneath the series hero.");
+            Program.Log($"TRACE: metadata={metadataCount}, returned={returnedCount}, pending seasons: hero={initialHeight}, titleY={initialTitle.Y}.");
             await MediaParityNativeFixture.CaptureAsync(frame, $"series-loading-{metadataCount}-{returnedCount}-before.png");
             fixture.Transport.SeasonsRelease.TrySetResult();
             await UntilAsync(() => !page.ViewModel.IsSeasonsLoading && page.ViewModel.Seasons.Count == returnedCount
-                && (returnedCount != 1 || ((Grid)page.FindName("EpisodesPanel")).Children.Count > 0));
+                && skeleton.Visibility == Visibility.Collapsed
+                && (returnedCount == 0 || repeater.ItemsSource is Array { Length: > 0 }));
             page.UpdateLayout(); await Task.Delay(100);
             var resolvedTitle = title.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point());
-            var resolvedPoster = poster.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point());
-            if (double.IsNaN(viewport.Height) != (returnedCount != 1))
-                throw new InvalidOperationException("Authoritative season result did not update the TV layout without an unrelated response.");
+            if ((pills.Visibility == Visibility.Visible) != (returnedCount > 1))
+                throw new InvalidOperationException("Authoritative season results did not control season-pill visibility.");
+            if ((toolbar.Visibility == Visibility.Visible) != (returnedCount > 0))
+                throw new InvalidOperationException("The shared series toolbar must be hidden when no seasons are returned.");
             // A later unrelated recommendations response currently forces the
             // missing responsive update, producing the visible snap.
             fixture.Transport.SimilarRelease.TrySetResult();
             await UntilAsync(() => ((Panel)page.FindName("SimilarPanel")).Children.Count > 0);
             page.UpdateLayout(); await Task.Delay(150);
             var finalTitle = title.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point());
-            var finalPoster = poster.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point());
-            Program.Log($"TRACE: completed seasons/similar: viewport={viewport.Height}, titleY={finalTitle.Y}, posterY={finalPoster.Y}.");
+            Program.Log($"TRACE: completed seasons/similar: hero={viewport.ActualHeight}, titleY={finalTitle.Y}.");
             await MediaParityNativeFixture.CaptureAsync(frame, $"series-loading-{metadataCount}-{returnedCount}-after.png");
-            if (Math.Abs(resolvedTitle.Y - finalTitle.Y) > 2 || Math.Abs(resolvedPoster.Y - finalPoster.Y) > 2)
+            if (Math.Abs(resolvedTitle.Y - finalTitle.Y) > 2 || poster.Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("Unrelated recommendations response changed the resolved series hero composition.");
-            if (metadataCount == 1 && returnedCount == 1 && (double.IsNaN(initialHeight) || Math.Abs(initialTitle.Y - finalTitle.Y) > 2 || Math.Abs(initialPoster.Y - finalPoster.Y) > 2))
+            if (Math.Abs(initialHeight - viewport.ActualHeight) > 2 || Math.Abs(initialTitle.Y - finalTitle.Y) > 2)
                 throw new InvalidOperationException("Known single-season detail first uses a different hero composition, then snaps when companion results repaint it.");
+            // An authoritative empty season list removes the preliminary count badges.
+            // It still keeps the hero's full height and changes its content only when the count resolves.
+            if (returnedCount == 0 && (((FrameworkElement)page.FindName("SeasonCountBadge")).Visibility != Visibility.Collapsed
+                || ((FrameworkElement)page.FindName("EpisodeCountBadge")).Visibility != Visibility.Collapsed))
+                throw new InvalidOperationException("The authoritative empty season list left stale count badges in the hero.");
             Program.Log($"PASS: metadata={metadataCount}, returned={returnedCount}: season result owns layout; recommendations preserve it; known single-season first paint stays stable.");
         }
         finally
@@ -194,6 +214,8 @@ internal static class DetailFirstNavigationNativeFixture
                 SeasonsStarted = true; await SeasonsRelease.Task.WaitAsync(ct);
                 return Reply(System.Text.Json.JsonSerializer.Serialize(new { items = Enumerable.Range(1, ReturnedSeasons).Select(n => new { content_id = "single-season-" + n, title = "Season " + n, season_number = n, episode_count = 1 }) }));
             }
+            if (path.StartsWith("/api/v2/catalog/series/series-", StringComparison.Ordinal) && path.EndsWith("/seasons", StringComparison.Ordinal))
+                return Reply("{\"items\":[{\"content_id\":\"first-season\",\"title\":\"Season 1\",\"season_number\":1,\"episode_count\":1}]}");
             if (HoldSeries && path.Contains("/similar/"))
             {
                 await SimilarRelease.Task.WaitAsync(ct);

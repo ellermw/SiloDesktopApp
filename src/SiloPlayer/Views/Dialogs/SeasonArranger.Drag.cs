@@ -89,7 +89,12 @@ internal sealed partial class EpisodeOrderDialog
                 _owner.ArrangerPointerModeChanged += update;
                 update(_owner._coarsePointer);
             };
-            element.Unloaded += (_, _) => _owner.ArrangerPointerModeChanged -= update;
+            element.Unloaded += (_, _) =>
+            {
+                // The dialog re-seats its content after the first layout. When the arrangement arrived
+                // before that, WinUI reports these rows unloaded only once they are loaded again.
+                if (!element.IsLoaded) _owner.ArrangerPointerModeChanged -= update;
+            };
         }
 
         private bool BeginPointerDrag(Button handle, string key, bool season, PointerRoutedEventArgs args)
