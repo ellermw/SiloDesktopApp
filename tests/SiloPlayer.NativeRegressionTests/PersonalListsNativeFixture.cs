@@ -384,6 +384,16 @@ internal static class PersonalListsNativeFixture
                 if (empty.Visibility != Visibility.Visible || empty.Text != "No items found." || Math.Abs(empty.Margin.Top - 48) > .1 || empty.FontSize != 16)
                     failures.Add($"Personal {source}/{width} empty state differs from current WebUI font/py-12 spacing.");
                 await MediaParityNativeFixture.CaptureAsync(viewport, $"personal-{source}-empty-{width:0}.png");
+                // Official #6752: while there is no exact count for the current query, its line is held empty.
+                var countLine = (TextBlock)page.FindName("PageSubtitleText");
+                var countHeight = countLine.ActualHeight;
+                void RequireHeldCountLine(string state)
+                {
+                    page.UpdateLayout();
+                    if (countLine.Visibility != Visibility.Visible || countLine.Text != "" || Math.Abs(countLine.ActualHeight - countHeight) > .6)
+                        failures.Add($"Personal {source}/{width} {state} state must hold an empty count line {countHeight:F1} high, not '{countLine.Text}' {countLine.ActualHeight:F1} ({countLine.Visibility}).");
+                }
+                if (countLine.Text != "0 results" || countHeight < 22) failures.Add($"Personal {source}/{width} empty list lost its exact count: '{countLine.Text}' {countHeight:F1}.");
                 wire.CatalogState = "error";
                 await ReloadCatalogAsync(page);
                 await Task.Delay(30); page.UpdateLayout();
@@ -397,6 +407,7 @@ internal static class PersonalListsNativeFixture
                     || page.FindName("CatalogErrorPanel") is not Border { Padding.Top: 64, Padding.Left: 16, CornerRadius.TopLeft: 20 })
                     failures.Add($"Personal {source}/{width} error/retry paint differs from the actual current WebUI.");
                 await MediaParityNativeFixture.CaptureAsync(viewport, $"personal-{source}-error-{width:0}.png");
+                RequireHeldCountLine("error");
                 wire.CatalogState = "loaded";
                 Invoke((Button)page.FindName("CatalogRetryButton"));
                 await UntilAsync(() => repeater.TryGetElement(0) is FrameworkElement && ((FrameworkElement)page.FindName("CatalogErrorPanel")).Visibility == Visibility.Collapsed);
@@ -404,6 +415,7 @@ internal static class PersonalListsNativeFixture
                 var pending = ReloadCatalogAsync(page);
                 await UntilAsync(() => ((FrameworkElement)page.FindName("CatalogLoadingRepeater")).Visibility == Visibility.Visible);
                 await MediaParityNativeFixture.CaptureAsync(viewport, $"personal-{source}-loading-{width:0}.png");
+                RequireHeldCountLine("loading");
                 wire.CatalogState = "loaded"; wire.CatalogHold.SetResult(Wire.CatalogResponse("loaded")); await pending;
                 wire.CatalogHold = null;
                 if (source == "favorites" && width == 1280)

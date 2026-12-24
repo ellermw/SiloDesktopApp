@@ -838,6 +838,10 @@ public sealed partial class CatalogPage : Page,
                 _items.Clear();
                 _selectedIds.Clear();
                 UpdateSelectionUi();
+                // A new query's count is not known yet: the header holds its line empty until it is (a retained
+                // reread of the same results keeps its count).
+                _totalExact = false;
+                ShowResultCount();
             }
         }
         if (_loadCts == null) _loadCts = new CancellationTokenSource();
