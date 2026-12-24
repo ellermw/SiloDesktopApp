@@ -429,6 +429,26 @@ public sealed class AdminCollectionsReviewTests
         Assert.False(write.ContainsKey("hide_watched"));
     }
 
+    [Fact]
+    public async Task ReloadingANewDraftReadsAgainWhetherTheServerTakesHideWatched()
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var supported = true;
+        kit.Http.Respond = (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/v2/admin/collections/capabilities")
+                return Task.FromResult(Tagged("{\"state\":\"available\",\"groups\":false,\"imports\":false,\"import_sources\":[],\"hide_watched\":" + (supported ? "true" : "false") + "}"));
+            return Task.FromResult(Tagged("{\"items\":[],\"page\":{\"has_more\":false}}"));
+        };
+        using var controller = new AdminCollectionsController(new(kit.Client), new(kit.Client), authority); controller.Open();
+        await controller.LoadAsync("1", false);
+        await controller.EditAsync(null, "manual", "1");
+        Assert.True(controller.Draft!.ContainsKey("hide_watched"));
+        supported = false;
+        await controller.ReloadEditorAsync("manual", "1");
+        Assert.False(controller.Draft!.ContainsKey("hide_watched"));
+    }
+
     // ── Third review (November 20) ─────────────────────────────────────────
 
     // 1 - Removing the rows moves the collection's own counters and revision. Only a changed definition needs new consent.

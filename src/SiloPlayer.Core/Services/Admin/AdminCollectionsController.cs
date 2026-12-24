@@ -111,7 +111,8 @@ public sealed class AdminCollectionsController : IDisposable
         var owner = Owner ?? throw new MonitorAuthorityRetiredException(); var (generation, reads) = BeginRead(owner);
         try
         {
-        if (refreshCapabilities)
+        // Only what the page has already read can be stale.
+        if (refreshCapabilities && Capabilities != null)
         {
             var capabilities = await _api.CapabilitiesAsync(owner, reads.Token).ConfigureAwait(false);
             lock (_stateGate) { owner.ThrowIfRetired(); if (generation != _readGeneration) return; Capabilities = capabilities; }
