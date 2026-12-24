@@ -57,6 +57,7 @@ public sealed partial class ItemDetailPage
     private StackPanel? _seriesPillsHost;
     private Button? _seriesPreviousPills;
     private Button? _seriesNextPills;
+    private bool _seasonArrowsQueued;
     private ScrollViewer? _seriesRail;
     private ItemsRepeater? _seriesRepeater;
     private StackPanel? _seriesFooter;
@@ -167,7 +168,8 @@ public sealed partial class ItemDetailPage
             FontWeight = Microsoft.UI.Text.FontWeights.Bold };
         Localized.SetText(title, "web.detail.episodes.heading");
         _seriesToolbar.Children.Add(title);
-        _seriesPills = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        _seriesPills = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Left };
         _seriesPillsScroll = new ScrollViewer
         {
             Name = "SeriesSeasonPills", Content = _seriesPills,
@@ -182,8 +184,8 @@ public sealed partial class ItemDetailPage
             Orientation = Orientation.Horizontal, Spacing = 2,
             Children = { _seriesPreviousPills, _seriesPillsScroll, _seriesNextPills },
         };
-        _seriesPillsScroll.ViewChanged += (_, _) => UpdateSeasonPillArrows();
-        _seriesPills.SizeChanged += (_, _) => UpdateSeasonPillArrows();
+        _seriesPillsScroll.ViewChanged += (_, _) => QueueSeasonPillArrows();
+        _seriesPills.SizeChanged += (_, _) => QueueSeasonPillArrows();
         _seriesToolbar.Children.Add(_seriesPillsHost);
         _seriesRange = SeriesButton("web.detail.episodes.heading", () => _ = ShowSeriesPickerAsync(false));
         _seriesRange.Name = "SeriesEpisodeRange";
@@ -605,7 +607,7 @@ public sealed partial class ItemDetailPage
     {
         if (_seriesScreen is not { } screen || _seriesPillsScroll == null || width <= 0) return;
         _seriesPillsHost!.MaxWidth = width < 768 ? Math.Max(0, width - 32) : Math.Clamp(width * .32, 180, 500);
-        UpdateSeasonPillArrows();
+        QueueSeasonPillArrows();
         var cardWidth = width < 1024 ? Math.Min(width * .64, 272) : Math.Clamp(width * .20, 224, 352);
         if (_seriesEpisodeWidth != cardWidth)
         {
@@ -620,7 +622,8 @@ public sealed partial class ItemDetailPage
             child.Height = cardWidth * 9 / 16;
         }
         _seriesSkeleton.Children[1].Visibility = width < 640 ? Visibility.Collapsed : Visibility.Visible;
-        _seriesPreviousCards!.Visibility = _seriesNextCards!.Visibility = width >= 640 ? Visibility.Visible : Visibility.Collapsed;
+        _seriesPreviousCards!.Visibility = _seriesNextCards!.Visibility =
+            width >= 640 && screen.Cards.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         _seriesWatchedProgress!.Visibility = width >= 1024 && screen.Selected != null ? Visibility.Visible : Visibility.Collapsed;
         if (screen.Selected is { } selected)
             _seriesWatchedProgress.Text = AppStrings.Get("web.detail.seasons.watchedProgress", new Dictionary<string, object?>
@@ -645,14 +648,28 @@ public sealed partial class ItemDetailPage
         _seriesNextCards!.IsEnabled = _seriesRail.HorizontalOffset + 1 < _seriesRail.ScrollableWidth;
     }
 
+    private void QueueSeasonPillArrows()
+    {
+        if (_seasonArrowsQueued) return;
+        _seasonArrowsQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _seasonArrowsQueued = false;
+            UpdateSeasonPillArrows();
+        });
+    }
+
     private void UpdateSeasonPillArrows()
     {
         if (_seriesPillsScroll == null || _seriesPillsHost == null || _seriesPillsHost.MaxWidth <= 0
             || !double.IsFinite(_seriesPillsHost.MaxWidth)) return;
         var available = _seriesPillsHost.MaxWidth;
-        var needsArrows = _seriesPills!.ActualWidth > available + 1;
-        var width = needsArrows ? Math.Max(0, available - 84) : Math.Min(available, _seriesPills.ActualWidth + 2);
-        if (_seriesPillsScroll.Width != width) _seriesPillsScroll.Width = width;
+        // Arranged content can stretch to the scrollport. Size from the pill strip's
+        // unconstrained measurement so the scrollport cannot grow on every layout pass.
+        var desired = _seriesPills!.DesiredSize.Width;
+        var needsArrows = desired > available + 1;
+        var width = needsArrows ? Math.Max(0, available - 84) : desired > 0 ? Math.Min(available, desired) : available;
+        if (double.IsNaN(_seriesPillsScroll.Width) || Math.Abs(_seriesPillsScroll.Width - width) > .5)
+            _seriesPillsScroll.Width = width;
         _seriesPreviousPills!.Visibility = _seriesNextPills!.Visibility = needsArrows ? Visibility.Visible : Visibility.Collapsed;
         _seriesPreviousPills.IsEnabled = _seriesPillsScroll.HorizontalOffset > 1;
         _seriesNextPills.IsEnabled = _seriesPillsScroll.HorizontalOffset + 1 < _seriesPillsScroll.ScrollableWidth;

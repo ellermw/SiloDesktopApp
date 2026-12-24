@@ -151,8 +151,8 @@ public sealed class ShellNavigationReentrancySourceTests
         Assert.Contains("var restoreControls = ControlsCurrent()", translate);
         Assert.Contains("if (!api.IsCurrentContext(context) || api.LocalizedReadGeneration != language) _overviewTranslationInterrupted = true", translate);
         Assert.Contains("_overviewTranslationInterrupted = true", translate);
-        var navigation = MethodBody(page, "protected override void OnNavigatedFrom(");
-        Assert.Contains("DetachDetailVisit();", navigation);
+        var onDeparted = MethodBody(page, "protected override void OnNavigatedFrom(");
+        Assert.Contains("DetachDetailVisit();", onDeparted);
         var departed = MethodBody(page, "private void DetachDetailVisit()");
         Assert.Contains("_translationCts?.Cancel();", departed);
         Assert.Contains("_translationCts = null;", departed);
