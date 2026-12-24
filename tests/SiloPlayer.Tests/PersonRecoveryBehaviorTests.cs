@@ -55,6 +55,57 @@ public sealed class PersonRecoveryBehaviorTests
     }
 
     [Fact]
+    public async Task FailedAutomaticRefreshDoesNotReplaceFirstFilmographyFailure()
+    {
+        using var wire = new Wire { FilmographyStatus = HttpStatusCode.ServiceUnavailable, RefreshResponse = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var vm = wire.Model();
+        var load = vm.LoadCommand.ExecuteAsync("person-fixture");
+        await wire.RefreshStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        wire.RefreshResponse.SetResult(new(HttpStatusCode.ServiceUnavailable));
+        await load;
+        Assert.True(vm.FilmographyFailed);
+        Assert.Equal("Could not load catalog results.", vm.ErrorMessage);
+        vm.Cancel();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AutomaticRefreshFailureLeavesTheFailedContinuationRetryable(bool metadataLast)
+    {
+        using var wire = new Wire { Paged = true, RefreshResponse = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var vm = wire.Model();
+        var load = vm.LoadCommand.ExecuteAsync("person-fixture");
+        await wire.RefreshStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.FilterCommand.ExecuteAsync("movie");
+        var person = vm.Person;
+        var held = Assert.Single(vm.Filmography);
+        if (!metadataLast)
+        {
+            wire.RefreshResponse.SetResult(new(HttpStatusCode.ServiceUnavailable));
+            await load;
+        }
+        wire.FilmographyStatus = HttpStatusCode.ServiceUnavailable;
+        await vm.LoadMoreFilmographyCommand.ExecuteAsync(null);
+        if (metadataLast)
+        {
+            wire.RefreshResponse.SetResult(new(HttpStatusCode.ServiceUnavailable));
+            await load;
+        }
+        Assert.True(vm.FilmographyFailed);
+        Assert.Equal("Some items couldn't be loaded.", vm.ErrorMessage);
+        wire.FilmographyStatus = HttpStatusCode.OK;
+        await vm.RetryFilmographyCommand.ExecuteAsync(null);
+        Assert.Null(vm.ErrorMessage);
+        Assert.Same(person, vm.Person);
+        Assert.Equal(1, wire.PersonReads);
+        Assert.Equal("movie", vm.SelectedTypeFilter);
+        Assert.Same(held, vm.Filmography[0]);
+        Assert.Equal("second", vm.Filmography[1].ContentId);
+        vm.Cancel();
+    }
+
+    [Fact]
     public async Task TemporaryPersonReadFailureKeepsCachedPersonAndRetryRecovers()
     {
         using var wire = new Wire { PersonStatus = HttpStatusCode.ServiceUnavailable }; var vm = wire.Model();
@@ -83,7 +134,9 @@ public sealed class PersonRecoveryBehaviorTests
         public HttpStatusCode PersonStatus = HttpStatusCode.OK;
         public HttpStatusCode FilmographyStatus = HttpStatusCode.OK;
         public int PersonReads;
-        public bool Photo;
+        public bool Photo, Paged;
+        public TaskCompletionSource RefreshStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<HttpResponseMessage>? RefreshResponse;
         public PersonDetailViewModel Model() => Model(out _);
         public PersonDetailViewModel Model(out SiloApiClient api)
         {
@@ -93,11 +146,18 @@ public sealed class PersonRecoveryBehaviorTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var person = request.RequestUri!.AbsolutePath.StartsWith("/api/v2/catalog/people/");
+            if (person && request.Method == HttpMethod.Post && RefreshResponse is not null)
+            {
+                RefreshStarted.TrySetResult();
+                return RefreshResponse.Task.WaitAsync(ct);
+            }
             if (person) PersonReads++;
             var status = person ? PersonStatus : FilmographyStatus;
             var body = status != HttpStatusCode.OK ? "{\"message\":\"Fixture unavailable\"}" : person
                 ? "{\"id\":\"person-fixture\",\"photo_url\":" + (Photo ? "\"https://person-recovery.invalid/p.jpg\"" : "null") + ",\"name\":\"Fixture person\",\"bio\":\"Complete biography\",\"birth_date\":\"1980-01-01\",\"birthplace\":\"Fixture\"}"
-                : "{\"items\":[],\"page\":{\"has_more\":false}}";
+                : !Paged ? "{\"items\":[],\"page\":{\"has_more\":false}}"
+                : request.RequestUri.Query.Contains("seek=0") ? "{\"items\":[{\"content_id\":\"first\"}],\"total\":2}"
+                : "{\"items\":[{\"content_id\":\"second\"}],\"total\":2}";
             return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
         }
     }

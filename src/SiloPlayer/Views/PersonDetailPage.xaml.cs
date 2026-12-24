@@ -314,13 +314,17 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
 
     private async void RetryFilmography_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewModel.ErrorMessage == null) return;
         if (!ViewModel.FilmographyFailed) { await LoadCurrentPersonAsync(); return; }
         if (!_isActive || _requestedPersonId is not { } personId) return;
         var visit = _visit;
         var context = _apiClient.CaptureContext();
-        var revision = _changes.Revision;
-        await ViewModel.RetryFilmographyCommand.ExecuteAsync(null);
-        if (CurrentVisit(visit, context)) KeepIfComplete(personId, context, revision);
+        var revision = await ViewModel.RetryFilmographyWindowAsync(_changes.Revision);
+        if (revision.HasValue && CurrentVisit(visit, context))
+        {
+            _resumePaging = false;
+            KeepIfComplete(personId, context, revision.Value);
+        }
     }
 
     // A failed read says so under the grid's place; a failed later page keeps the titles and pins its notice to the

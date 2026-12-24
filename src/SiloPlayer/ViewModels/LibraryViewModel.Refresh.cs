@@ -61,7 +61,8 @@ public partial class LibraryViewModel
     /// <summary>Whether the grid still has cards to show: held rows, or the viewport a failed refresh had confirmed.</summary>
     public bool HasRenderableContent => _catalogContext == _catalogApi.CaptureContext() &&
         (RenderableViewport is { Response.Items.Count: > 0 } ||
-            !RequiresCatalogConfirmation && (WindowStartIndex >= 0 || Items.IsPageLoaded(0)));
+            !RequiresCatalogConfirmation && (WindowStartIndex >= 0 || Items.IsPageLoaded(0) ||
+                _recentWindows.Any(window => window.Start < TotalCount && window.Response.Items.Count > 0)));
 
     /// <summary>Content rereads retain authorized rows; transport recovery paints only confirmed rows.</summary>
     public MediaItem? GetRenderableWindowItem(int index)

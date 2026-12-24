@@ -46,6 +46,44 @@ public sealed class PersonFilmographyPagingBehaviorTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task RetryKeepsTheBlockedContinuationWhenRetainedRefreshFails(bool inFlight)
+    {
+        using var wire = new Wire(); var vm = wire.Model();
+        await vm.FilterCommand.ExecuteAsync("movie");
+        wire.Fail = true;
+        await vm.LoadMoreFilmographyCommand.ExecuteAsync(null);
+        var held = Assert.Single(vm.Filmography);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refresh = vm.RefreshInPlaceAsync(ct => gate.Task.WaitAsync(ct), () => 7);
+        if (!inFlight)
+        {
+            gate.SetResult();
+            Assert.Null(await refresh);
+        }
+
+        var reads = wire.Reads;
+        var retry = vm.RetryFilmographyCommand.ExecuteAsync(null);
+        if (inFlight)
+        {
+            Assert.False(retry.IsCompleted);
+            gate.SetResult();
+            Assert.Null(await refresh);
+        }
+        await retry;
+        Assert.True(wire.Reads > reads);
+        Assert.True(vm.FilmographyFailed);
+        Assert.Equal("Some items couldn't be loaded.", vm.ErrorMessage);
+        Assert.False(vm.FilmographyHasMore);
+        Assert.Same(held, Assert.Single(vm.Filmography));
+        reads = wire.Reads;
+        await vm.LoadMoreFilmographyCommand.ExecuteAsync(null);
+        Assert.Equal(reads, wire.Reads);
+        vm.Cancel();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task TryAgainRereadsOnlyTheFailedFilmographyPage(bool later)
     {
         using var wire = new Wire { Fail = !later, SecondPage = true }; var vm = wire.Model();
@@ -63,6 +101,7 @@ public sealed class PersonFilmographyPagingBehaviorTests
         Assert.Contains(later ? "seek=1" : "seek=0", wire.LastQuery);
         Assert.Equal(later ? new[] { "first", "second" } : new[] { "first" }, vm.Filmography.Select(item => item.ContentId));
         Assert.Null(vm.ErrorMessage);
+        Assert.False(vm.FilmographyFailed);
         vm.Cancel();
     }
 

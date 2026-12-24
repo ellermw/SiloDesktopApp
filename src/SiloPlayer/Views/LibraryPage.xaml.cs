@@ -2132,6 +2132,9 @@ public sealed partial class LibraryPage : Page,
             if (!_isNavigated)
                 return;
 
+            // A filter or viewport recovery can publish the first result instead of LoadCommand.
+            if (!_libraryCatalogLoaded && ViewModel.HasCatalogResult && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
+                _libraryCatalogLoaded = true;
             UpdateVirtualGridMetrics();
             // An empty recovery seek can be followed by a smaller exact count.
             // Clamp and load the new viewport even if native scrolling hasn't caught up.
@@ -3582,6 +3585,8 @@ public sealed partial class LibraryPage : Page,
         var failed = !string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
         var nothingLoaded = !ViewModel.HasRenderableContent;
         LibraryLoadFailed.Visibility = failed && nothingLoaded ? Visibility.Visible : Visibility.Collapsed;
+        // Hide placeholders without collapsing the scroll extent retained for recovery.
+        VirtualGridCanvas.Opacity = failed && nothingLoaded ? 0 : 1;
         LibraryPartialFailure.Visibility = failed && !nothingLoaded ? Visibility.Visible : Visibility.Collapsed;
         if (!failed) return;
         SiloPlayer.Controls.MediaItemCardActions.BindText(LibraryPartialFailureText, "Text", element => element.Text = ViewModel.ErrorFromRefresh
@@ -3594,19 +3599,31 @@ public sealed partial class LibraryPage : Page,
     private async void LibraryRetry_Click(object sender, RoutedEventArgs e)
     {
         // One press, one read.
-        if (_libraryRetrying || !_isNavigated || ViewModel.Library is null || _currentTab != "Library") return;
+        if (_libraryRetrying || !_isNavigated || ViewModel.Library is not { } library || _currentTab != "Library" ||
+            string.IsNullOrWhiteSpace(ViewModel.ErrorMessage)) return;
+        var visit = _libraryVisit;
+        var context = _stateSettings.CaptureContext();
+        bool Current() => _isNavigated && visit == _libraryVisit && _stateSettings.IsCurrentContext(context) &&
+            ViewModel.Library?.Id == library.Id && _currentTab == "Library" && _currentAudiobookAxis == "books";
         _libraryRetrying = true;
         try
         {
-            var nothingLoaded = LibraryLoadFailed.Visibility == Visibility.Visible;
-            ViewModel.DismissError();
-            if (nothingLoaded)
+            if (ViewModel.TotalCount <= 0)
             {
                 _libraryCatalogLoaded = false;
-                await EnsureLibraryCatalogLoadedAsync();
-                await FillViewportAsync();
+                var initialLoad = EnsureLibraryCatalogLoadedAsync();
+                var initialQuery = ViewModel.QueryVersion;
+                await initialLoad;
+                if (Current() && initialQuery == ViewModel.QueryVersion && _libraryCatalogLoaded && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
+                    await FillViewportAsync();
+                return;
             }
-            else await EnsureVisibleRangeLoadedAsync(force: true);
+
+            var query = ViewModel.QueryVersion;
+            ViewModel.DismissError();
+            await EnsureVisibleRangeLoadedAsync(force: true);
+            // Read-ahead can satisfy this range without raising WindowLoaded.
+            if (Current() && query == ViewModel.QueryVersion) QueueRenderVirtualGrid(force: true);
         }
         finally { _libraryRetrying = false; }
     }
@@ -3634,9 +3651,13 @@ public sealed partial class LibraryPage : Page,
         var overlayWarmup = App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>().EnsureLoadedAsync();
         try
         {
-            await ViewModel.LoadCommand.ExecuteAsync(null);
+            var visit = _libraryVisit;
+            var load = ViewModel.LoadCommand.ExecuteAsync(null);
+            var query = ViewModel.QueryVersion;
+            await load;
             try { await overlayWarmup; } catch { }
-            _libraryCatalogLoaded = _isNavigated && ViewModel.Library is not null && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
+            if (_isNavigated && visit == _libraryVisit && query == ViewModel.QueryVersion)
+                _libraryCatalogLoaded = ViewModel.HasCatalogResult && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
         }
         finally
         {

@@ -90,6 +90,11 @@ public partial class LibraryViewModel : ObservableObject
     public int WindowStartIndex { get; private set; } = -1;
     public int WindowEndIndex => WindowStartIndex < 0 || _windowItems.Count == 0 ? -1 : WindowStartIndex + _windowItems.Count - 1;
 
+    // RememberWindow also records a successful empty read. A reset clears these
+    // windows even when it keeps a provisional extent or an earlier count.
+    internal bool HasCatalogResult => _catalogContext == _catalogApi.CaptureContext() &&
+        (WindowStartIndex >= 0 || _recentWindows.Count > 0);
+
     [ObservableProperty]
     private Library? _library;
 
@@ -390,7 +395,8 @@ public partial class LibraryViewModel : ObservableObject
             // Retiring a jump after a context reset can leave no extent yet.
             // Bootstrap ordinary browsing, but never re-read a known empty result
             // or bypass the scoped Retry that still owns a failed reset load.
-            if (!_hasExactTotal && _catalogEndTotal is null && !IsLetterJumpViewportBlocked)
+            if (!_hasExactTotal && _catalogEndTotal is null && !IsLetterJumpViewportBlocked &&
+                !IsLoading && string.IsNullOrWhiteSpace(ErrorMessage))
                 await LoadWindowAsync(0, PageSize);
             return;
         }

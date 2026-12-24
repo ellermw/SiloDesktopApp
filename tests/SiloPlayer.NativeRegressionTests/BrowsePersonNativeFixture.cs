@@ -1,6 +1,7 @@
 using System.Net;
 using System.Reflection;
 using System.Text.Json;
+using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -11,6 +12,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
+using SiloPlayer.Messaging;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
@@ -204,6 +206,33 @@ internal static class BrowsePersonNativeFixture
             wire.FailLaterPage = false;
             Invoke((Button)paged.FindName("FilmographyPartialRetry"));
             await Until(() => paged.ViewModel.Filmography.Count == 90 && notice.Visibility == Visibility.Collapsed);
+
+            // Neither a failed Back refresh nor a failed retry may acknowledge the mutation.
+            wire.FailLaterPage = true;
+            await paged.ViewModel.FilterCommand.ExecuteAsync("movie");
+            await paged.ViewModel.LoadMoreFilmographyCommand.ExecuteAsync(null);
+            await Until(() => notice.Visibility == Visibility.Visible && !paged.ViewModel.IsLoadingMoreFilmography);
+            var keptRefresh = typeof(PersonDetailViewModel).GetField("_keptRefresh", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            wire.FilmographyStatus = HttpStatusCode.ServiceUnavailable;
+            navigation.Navigate<Page>();
+            WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.WatchedMarked, "film-0", context: client.CaptureContext()));
+            retryReads = wire.FilmographyReads;
+            navigation.GoBack();
+            await Until(() => ReferenceEquals(frame.Content, paged) && wire.FilmographyReads > retryReads && keptRefresh.GetValue(paged.ViewModel) == null);
+            retryReads = wire.FilmographyReads;
+            Invoke((Button)paged.FindName("FilmographyPartialRetry"));
+            await Until(() => wire.FilmographyReads > retryReads && keptRefresh.GetValue(paged.ViewModel) == null);
+            Check(paged.ViewModel.FilmographyFailed && paged.ViewModel.ErrorMessage != null && notice.Visibility == Visibility.Visible,
+                "A failed reconciliation must keep the continuation notice retryable.");
+            navigation.Navigate<Page>();
+            retryReads = wire.FilmographyReads;
+            navigation.GoBack();
+            await Until(() => ReferenceEquals(frame.Content, paged) && wire.FilmographyReads > retryReads && keptRefresh.GetValue(paged.ViewModel) == null);
+            wire.FilmographyStatus = HttpStatusCode.OK;
+            wire.FailLaterPage = false;
+            Invoke((Button)paged.FindName("FilmographyPartialRetry"));
+            await Until(() => paged.ViewModel.Filmography.Count == 90 && notice.Visibility == Visibility.Collapsed);
+            Check(paged.ViewModel.SelectedTypeFilter == "movie", "Retained retry must preserve the selected filter.");
             wire.PagedFilmography = false;
             navigation.Navigate<PersonDetailPage>("film-retry");
             await Until(() => frame.Content is PersonDetailPage { ViewModel.Person.Id: "film-retry", ViewModel.IsLoading: false });

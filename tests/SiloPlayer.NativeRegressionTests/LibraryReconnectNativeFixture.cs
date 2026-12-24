@@ -267,6 +267,11 @@ internal static class LibraryReconnectNativeFixture
                 "a failed first load shows its own failed state, not the empty library or the partial notice");
             await Task.Delay(150);
             await MediaParityNativeFixture.CaptureAsync(page, "library-load-failed.png");
+            var failedReads = wire.WindowSeeks.Count;
+            Press("LibraryLoadRetry");
+            await Until(() => wire.WindowSeeks.Count > failedReads && failed.Visibility == Visibility.Visible && !page.ViewModel.IsLoading, State);
+            await Task.Delay(150);
+            Check(wire.WindowSeeks.Count == failedReads + 1, "a failed first-window retry must not bootstrap a second read");
             wire.CatalogFails = false;
             Press("LibraryLoadRetry");
             await Until(() => page.ViewModel.GetWindowItem(0) is not null && failed.Visibility == Visibility.Collapsed, State);
@@ -330,6 +335,47 @@ internal static class LibraryReconnectNativeFixture
             Check(retried.All(seek => seek > 0) && retried.Count(seek => seek == retried[0]) == 1 && Math.Abs(scroll.VerticalOffset - near) < 2,
                 $"Try again reads the current viewport once, not the top; reads {string.Join(",", retried)}, offset {scroll.VerticalOffset:0}");
             Program.Log("PASS: a failed background refresh keeps the grid and position, and Try again reads the viewport once.");
+
+            // This time not even the first chunk is confirmed. Only the extent survives.
+            wire.CatalogFails = true;
+            reads = wire.WindowSeeks.Count;
+            Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true), "reconnect before first-chunk failure");
+            await page.CatchUpAfterReconnectAsync();
+            await Until(() => wire.WindowSeeks.Count >= reads + 2 && failed.Visibility == Visibility.Visible && !page.ViewModel.IsLoading, State);
+            var canvas = (Canvas)page.FindName("VirtualGridCanvas");
+            Check(canvas.Opacity == 0 && page.ViewModel.TotalCount == total && !page.ViewModel.HasRenderableContent,
+                "unconfirmed placeholders must not show through the failure panel");
+            wire.CatalogFails = false;
+            reads = wire.WindowSeeks.Count;
+            Press("LibraryLoadRetry");
+            await Until(() => wire.WindowSeeks.Count > reads && page.ViewModel.WindowStartIndex > 0 && failed.Visibility == Visibility.Collapsed, State);
+            await Task.Delay(300);
+            Check(wire.WindowSeeks[reads] > 0 && canvas.Opacity == 1 && Math.Abs(scroll.VerticalOffset - near) < 2,
+                "a failed first chunk must retry at the retained offset, not at the top");
+
+            // Repopulate the failed range through read-ahead, which doesn't publish WindowLoaded.
+            var cards = (Dictionary<int, LibraryGridCard>)typeof(LibraryPage)
+                .GetField("_visibleLibraryCards", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+            wire.CatalogFails = true;
+            scroll.ChangeView(null, far, null, true);
+            await Until(() => partial.Visibility == Visibility.Visible && !page.ViewModel.IsLoading &&
+                Math.Abs(scroll.VerticalOffset - far) < 2 && cards.Count > 0 && cards.Values.All(card => card.MediaItem is null), State);
+            wire.CatalogFails = false;
+            await page.ViewModel.PrefetchAroundAsync(cards.Keys.Min(), cards.Keys.Max(), forward: true);
+            Check(cards.Keys.All(index => page.ViewModel.GetRenderableWindowItem(index) != null), "read-ahead filled the failed viewport");
+            Press("LibraryPartialRetry");
+            await Until(() => partial.Visibility == Visibility.Collapsed && cards.Count > 0 &&
+                cards.All(pair => pair.Value.MediaItem != null && ReferenceEquals(pair.Value.MediaItem, page.ViewModel.GetRenderableWindowItem(pair.Key))), State);
+            Check(Math.Abs(scroll.VerticalOffset - far) < 2, "retry binds cached cards without another scroll");
+
+            wire.CatalogFails = true;
+            await page.ViewModel.ApplyFilterCommand.ExecuteAsync(null);
+            await Until(() => failed.Visibility == Visibility.Visible && !page.ViewModel.IsLoading, State);
+            wire.CatalogFails = false;
+            wire.EmptyCatalog = true;
+            Press("LibraryLoadRetry");
+            await Until(() => empty.Visibility == Visibility.Visible && failed.Visibility == Visibility.Collapsed && !page.ViewModel.IsLoading, State);
+            Check(page.ViewModel.TotalCount == 0, "a successful empty retry is a loaded library");
         }
         finally { frame.Navigate(typeof(Page)); parent.Children.Remove(frame); }
     }
@@ -352,7 +398,7 @@ internal static class LibraryReconnectNativeFixture
     {
         private const int BaseTotal = 3000;
         internal int Inserted = -1;
-        internal bool RecommendedEnabled, RecommendedRevoked, RecommendedNoHero, CatalogFails;
+        internal bool RecommendedEnabled, RecommendedRevoked, RecommendedNoHero, CatalogFails, EmptyCatalog;
         internal int? FailAfterWindowReads;
         internal string RecommendedFailure = "none";
         internal readonly List<int> WindowSeeks = [];
@@ -370,15 +416,15 @@ internal static class LibraryReconnectNativeFixture
                 return Reply(new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } });
             if (path == "/api/v2/catalog")
             {
-                if (CatalogFails) return Reply(new { detail = "Synthetic catalog failure" }, HttpStatusCode.ServiceUnavailable);
                 var query = request.RequestUri.Query.TrimStart('?').Split('&').Select(pair => pair.Split('=', 2))
                     .ToDictionary(pair => Uri.UnescapeDataString(pair[0]), pair => Uri.UnescapeDataString(pair[1]));
                 var limit = int.Parse(query["limit"]); var offset = query.TryGetValue("seek", out var seek) ? int.Parse(seek) : 0;
                 if (query.TryGetValue("cursor", out var cursor) && !query.ContainsKey("seek") && cursor.StartsWith("next:", StringComparison.Ordinal))
                     offset = int.Parse(cursor[5..]);
                 if (query.ContainsKey("skip_total")) WindowSeeks.Add(offset);
+                if (CatalogFails) return Reply(new { detail = "Synthetic catalog failure" }, HttpStatusCode.ServiceUnavailable);
                 if (FailAfterWindowReads is { } allowed && WindowSeeks.Count > allowed) return Reply(new { detail = "Synthetic chunk failure" }, HttpStatusCode.ServiceUnavailable);
-                var total = Total;
+                var total = EmptyCatalog ? 0 : Total;
                 var count = Math.Max(0, Math.Min(limit, total - offset));
                 return Reply(new { items = Enumerable.Range(offset, count).Select(index => new { content_id = Id(index), title = "Fixture " + Id(index), type = "movie" }),
                     total, total_exact = !query.ContainsKey("skip_total"), window_cursor = "window",
