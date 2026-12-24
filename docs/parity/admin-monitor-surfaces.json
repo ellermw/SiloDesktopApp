@@ -627,6 +627,7 @@
     "src/SiloPlayer.Core/Services/Admin/AdminSelectionLook.cs",
     "src/SiloPlayer/Views/Admin/AdminUserResourceUi.cs",
     "src/SiloPlayer/Views/Admin/AdminUserResourcesRegistration.cs",
+    "src/SiloPlayer/Views/Admin/AdminDevicesPage.Accounts.cs",
     "src/SiloPlayer/Views/Admin/AdminAccessGroupsPage.cs",
     "src/SiloPlayer/Views/Admin/AdminAccessGroupsPage.xaml",
     "src/SiloPlayer/Views/Admin/AdminDevicesPage.cs",
