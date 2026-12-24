@@ -58,7 +58,11 @@ public sealed partial class AdminRequestsPage
         var choices = RouterTypes().ToArray();
         var add = Button(S("web.admin.settings.requests.servers.addServer"), "AdminRequestServerAdd", () => EditServerAsync(null), true); add.IsEnabled = choices.Length > 0;
         _settingsServers.Children.Add(add);
-        if (choices.Length == 0) _settingsServers.Children.Add(NoRequestPlugin());
+        if (choices.Length == 0)
+        {
+            _settingsServers.Children.Add(NoRequestPlugin());
+            return;
+        }
         if (_servers.Count == 0) _settingsServers.Children.Add(U.Text(S("web.admin.settings.requests.servers.empty"), 14, true));
         foreach (var document in _servers)
         {
