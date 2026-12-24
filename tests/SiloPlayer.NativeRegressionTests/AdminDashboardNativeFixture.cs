@@ -509,6 +509,24 @@ internal static partial class AdminDashboardNativeFixture
             Check(heading.ActualWidth >= natural.DesiredSize.Width - 2, $"{width}px step{resizeStep} retains the full Dashboard title");
             var subtitle = Descendants(frame).OfType<TextBlock>().Single(text => text.Text == DashboardText.T("web.admin.dashboard.page.subtitle"));
             Check(subtitle.ActualWidth >= 300 && subtitle.ActualHeight <= 50, $"{width}px step{resizeStep} keeps a readable subtitle");
+            // A stat tile is one grid row tall: its label, wrapped or not, stays inside it, and its value stays on one line.
+            var tiles = Descendants(page).OfType<FrameworkElement>().Where(element => element.GetType().Name == "DashboardWidgetFrame")
+                .Select(element => (Element: element, Id: (string)element.GetType().GetProperty("Id")!.GetValue(element)!))
+                .Where(tile => tile.Id.StartsWith("stat-", StringComparison.Ordinal)).ToArray();
+            var clipped = new List<string>();
+            foreach (var (element, id) in tiles)
+            {
+                var texts = Descendants(element).OfType<TextBlock>().Where(text => text.Visibility == Visibility.Visible && text.ActualHeight > 0).ToArray();
+                if (texts.Length == 0) continue;
+                var label = texts[0];
+                var top = label.TransformToVisual(element).TransformPoint(default).Y;
+                var value = texts.FirstOrDefault(text => text.FontSize >= 27);
+                if (top < -.5 || top + label.ActualHeight > element.ActualHeight + .5 || value != null && value.ActualHeight > value.FontSize * 1.5)
+                    clipped.Add($"{id}: '{label.Text}' at {top:0.#}+{label.ActualHeight:0.#} in {element.ActualHeight:0.#}, value {value?.ActualHeight:0.#}");
+            }
+            Check(tiles.Length >= 6 && clipped.Count == 0, $"{width}px step{resizeStep} shows every stat tile label inside its tile ({tiles.Length} tiles) " + string.Join("; ", clipped));
+            if (width == 1024 && tiles.FirstOrDefault(tile => tile.Id == "stat-egress-now").Element is { } egress)
+                await CaptureAsync(egress, $"stat-egress-now-{width}x{height}-step{resizeStep}.png");
             // The header's actions, hidden-notices chip to Scan All Libraries, stay inside the header; its end inset is the activity button's.
             var pageHeader = (FrameworkElement)((ContentControl)typeof(AdminDashboardPage).GetField("_header", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!).Content;
             var headerActions = Descendants(pageHeader).OfType<Button>().Where(button => button.Visibility == Visibility.Visible)

@@ -968,7 +968,7 @@ public static class AdminText
         ["web.admin.common.emailTest.sent"] = "Test email sent",
         // Official 2972dc63c3291868ed5d452c9e95ad602d9ed022 en.json (server #4466): the switch for serving a credential-less stream from the same address, and its warning.
         ["web.admin.settings.compatibilityProxies.advanced.addressStreamGrant"] = "Allow playback without sign-in from the same IP address",
-        ["web.admin.settings.compatibilityProxies.advanced.addressStreamGrantDescription"] = "For apps like Findroid that open direct-play and download links without signing in. Allows access for 2 hours after a signed-in app at the same IP address requests playback of that file. Anyone sharing that IP (same home network, mobile carrier, or VPN) can play it too — turn this on only if you use one of those apps.",
+        ["web.admin.settings.compatibilityProxies.advanced.addressStreamGrantDescription"] = "For apps like Findroid that open direct-play and download links without signing in, and older Rivulet versions that load subtitles that way. Allows access for 2 hours after a signed-in app at the same IP address requests playback of that file. Anyone sharing that IP (same home network, mobile carrier, or VPN) can play it too — turn this on only if you use one of those apps.",
         ["web.admin.settings.email.enabled"] = "Send email from this server",
         ["web.admin.settings.email.encryption"] = "Encryption",
         ["web.admin.settings.email.encryptionDescription"] = "Use whatever your mail provider documents.",
@@ -1570,7 +1570,7 @@ public static class AdminText
         ["web.admin.settings.search.playback.setting.watchBehavior"] = "Watch behavior",
         ["web.admin.settings.search.issues.description"] = "Turn issues on or off and connect an issue tracker.",
         ["web.admin.settings.search.issues.label"] = "Issues",
-        ["web.admin.settings.search.requests.description"] = "Approval, request limits, Sonarr and Radarr servers, and request routing.",
+        ["web.admin.settings.search.requests.description"] = "Approval, request limits, servers, and routing.",
         ["web.admin.settings.search.requests.label"] = "Requests",
         ["web.admin.settings.search.requests.setting.4kServer"] = "4K server",
         ["web.admin.settings.search.requests.setting.addRule"] = "Add rule",
