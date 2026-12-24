@@ -81,6 +81,7 @@ internal static class AdminCollectionsNativeFixture
         public Func<string, string, Task<HttpResponseMessage?>>? Intercept;
         public TaskCompletionSource? Hold;
         public bool EmptyList, MdbListSearch = true, JobTerminal, ServeActiveJob, AccountLists, AccountListsFail;
+        public bool HideWatched = true, Artwork = true;
         public string AccountListsJson = """{"configured":true,"items":[{"name":"Weekend picks","url":"https://mdblist.com/lists/owner/weekend","media_types":["movie"],"items":42,"private":true,"dynamic":false,"owned":true},{"name":"Shows the owner liked from somebody else, a public list whose name keeps going well past one line","url":"https://mdblist.com/lists/someone/shows","media_types":["show"],"items":7,"private":false,"dynamic":true,"owned":false}]}""";
         /// <summary>Collections no row shows: their rows read is empty.</summary>
         public readonly HashSet<string> NoRows = [];
@@ -122,7 +123,7 @@ internal static class AdminCollectionsNativeFixture
             {
                 if (Hold != null) { var hold = Hold; Hold = null; await hold.Task; }
                 var capabilities = JsonNode.Parse("""{"state":"available","groups":true,"imports":true,"import_sources":["mdblist","tmdb","tmdb_list"],"artwork":true,"item_reorder":true,"section_references":true,"template_summaries":true,"mdblist_search":false}""")!.AsObject();
-                capabilities["mdblist_search"] = MdbListSearch; capabilities["mdblist_account_lists"] = AccountLists; return Reply(capabilities);
+                capabilities["artwork"] = Artwork; capabilities["mdblist_search"] = MdbListSearch; capabilities["mdblist_account_lists"] = AccountLists; capabilities["hide_watched"] = HideWatched; return Reply(capabilities);
             }
             if (path == "/api/v2/admin/collections")
             {
@@ -949,7 +950,18 @@ internal static class AdminCollectionsNativeFixture
             {
                 Check(AdminShellPage.Open(AdminRouteRequest.CollectionNew().WithQuery("libraryId", "1").WithQuery("type", "manual").WithQuery("view", "list")), "manual create descendant opens");
                 await Until(() => inner.Content is AdminCollectionsPage p && p != page && Find<TextBox>(p, "CollectionName") != null, "manual create editor");
-                page = Current(); await SetText(Find<TextBox>(page, "CollectionName")!, "Created fixture");
+                page = Current();
+                var hold = server.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                try
+                {
+                    await Click(Find<Button>(page, "CollectionEditorReload"));
+                    await Until(() => server.Hold == null, "new draft reload is waiting for capabilities");
+                    Check(Find<TextBox>(page, "CollectionName")?.IsEnabled == false && Find<ToggleSwitch>(page, "CollectionEditorHideWatched")?.IsEnabled == false &&
+                        Find<Button>(page, "CollectionEditorSave")?.IsEnabled == false, "reload blocks editing and Save while capabilities are pending");
+                }
+                finally { hold.TrySetResult(); }
+                await Until(() => Find<TextBox>(page, "CollectionName") is { IsEnabled: true, IsLoaded: true } && Find<Button>(page, "CollectionEditorSave")?.IsEnabled == true, "new draft is editable after reload");
+                await SetText(Find<TextBox>(page, "CollectionName")!, "Created fixture");
                 Check(page.RequiresLeaveConfirmation && shell.RequiresLeaveConfirmation, "editor draft reaches shell departure guard");
                 // Lost reply: unknown outcome, no replay, Save disabled until the list is checked.
                 server.Intercept = (method, target) => method == "POST" && target == "/api/v2/admin/collections" ? throw new HttpRequestException("Synthetic lost reply") : Task.FromResult<HttpResponseMessage?>(null);
@@ -981,8 +993,55 @@ internal static class AdminCollectionsNativeFixture
                 await Until(() => page.Controller.Editor?.Value["id"]?.ToString() == created, "Reload loads the confirmed collection by identity");
                 Check(shell.CurrentRequest.Segment(0) == created, "reloading a confirmed create replaces /new with its identity");
                 Check(server.Requests.Count(r => r == "POST /api/v2/admin/collections") == posts, "Reload after a failed canonical read never creates the collection again");
+                // Official #5322: the saved collection's switch is off, turns on and is sent with the save.
+                var hideWatched = Find<ToggleSwitch>(page, "CollectionEditorHideWatched");
+                Check(hideWatched is { IsOn: false } && Texts(page).Any(t => t.StartsWith("Each profile sees this collection without the titles it has watched", StringComparison.Ordinal)),
+                    "the editor offers Hide watched titles with its help");
+                hideWatched!.IsOn = true;
+                var patches = server.Requests.Count(r => r == "PATCH /api/v2/admin/collections/" + created);
+                await Click(Find<Button>(page, "CollectionEditorSave"));
+                await Until(() => server.Requests.Count(r => r == "PATCH /api/v2/admin/collections/" + created) == patches + 1, "the switch is saved");
+                Check(JsonNode.Parse(server.Sent("PATCH", "/api/v2/admin/collections/" + created).Last().Body)!["hide_watched"]!.GetValue<bool>(), "the save carries hide_watched");
+                await Until(() => Find<ToggleSwitch>(Current(), "CollectionEditorHideWatched") is { IsOn: true, IsLoaded: true } && Find<Button>(Current(), "CollectionEditorSave")?.IsEnabled == true, "the saved switch is read back");
+                page = Current();
                 await CaptureAsync(shell, "admin-collections-manual-editor-1440.png");
                 await CaptureWidthsAsync(shell, "admin-collections-manual-editor");
+                // The server stops taking the switch while the editor is open: the conflict review reads that again.
+                var createdPath = "/api/v2/admin/collections/" + created;
+                Find<ToggleSwitch>(page, "CollectionEditorHideWatched")!.IsOn = false;
+                await SetText(Find<TextBox>(page, "CollectionDescription")!, "Kept description");
+                server.HideWatched = false;
+                typeof(Server).GetField("_revision", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(server, 60);
+                // The capability downgrade applies even if the canonical read fails. The next stale PATCH must already omit the switch.
+                server.Intercept = (method, target) => Task.FromResult<HttpResponseMessage?>(method == "GET" && target == createdPath
+                    ? Server.Plain(new() { ["status"] = 409 }, HttpStatusCode.Conflict) : null);
+                await Click(Find<Button>(page, "CollectionEditorSave"));
+                await Until(() => page.IsEnabled && page.IsHitTestVisible && Find<ToggleSwitch>(page, "CollectionEditorHideWatched") == null, "failed conflict read still removes the unsupported switch");
+                Check(!page.Controller.Draft!.ContainsKey("hide_watched") && page.Controller.Draft["description"]?.ToString() == "Kept description", "failed review drops only the unsupported edit");
+                server.Intercept = null;
+                await Click(Find<Button>(page, "CollectionArtworkRemove_poster"));
+                server.Artwork = false;
+                var staleWrites = server.Sent("PATCH", createdPath).Count();
+                await Click(Find<Button>(page, "CollectionEditorSave"));
+                await Until(() => Dialog(page) is { } open && Find<CheckBox>(open, "CollectionConflict_description") != null, "conflict review after the server changed");
+                Check(!JsonNode.Parse(server.Sent("PATCH", createdPath).Last().Body)!.AsObject().ContainsKey("hide_watched"), "the retry after a failed conflict read omits hide_watched");
+                var reviewed = Dialog(page)!;
+                Check(Find<CheckBox>(reviewed, "CollectionConflict_hide_watched") == null, "a field the server no longer takes is not offered for keeping");
+                Toggle(Find<CheckBox>(reviewed, "CollectionConflict_description")!);
+                await Click(Tree(reviewed).OfType<Button>().First(b => b.Content?.ToString() == "Review selected changes"));
+                await Until(() => Dialog(page) == null && Find<TextBox>(page, "CollectionDescription") is { IsLoaded: true, Text: "Kept description" }, "the reviewed editor");
+                Check(Find<ToggleSwitch>(page, "CollectionEditorHideWatched") == null, "the reviewed editor no longer offers the switch");
+                Check(Find<Button>(page, "CollectionArtworkRemove_poster") == null && Texts(page).Any(t => t.Contains("keep them staged without sending them")), "the reviewed editor explains why artwork cannot be applied");
+                await Click(Find<Button>(page, "CollectionEditorSave"));
+                await Until(() => server.Sent("PATCH", createdPath).Count() == staleWrites + 2, "the reviewed draft is saved");
+                Check(!JsonNode.Parse(server.Sent("PATCH", createdPath).Last().Body)!.AsObject().ContainsKey("hide_watched"), "the save after the review carries no hide_watched");
+                await Until(() => Texts(page).Contains("Collection saved"), "metadata save finishes without artwork");
+                Check(!server.Sent("DELETE", createdPath + "/image").Any() && page.RequiresLeaveConfirmation, "unsupported poster removal stays staged and is never sent");
+                await Click(Find<Button>(page, "CollectionDiscardArtwork"));
+                Check(!page.RequiresLeaveConfirmation, "staged artwork can be discarded separately");
+                server.HideWatched = server.Artwork = true;
+                await Until(() => Find<Button>(Current(), "CollectionEditorSave")?.IsEnabled == true && Find<Button>(Current(), "CollectionAddTitles") != null, "the saved editor");
+                page = Current();
                 // Titles dialog on the created collection.
                 await Click(Find<Button>(page, "CollectionAddTitles"));
                 await Until(() => Dialog(page) is { } dialog && Find<TextBox>(dialog, "CollectionTitleSearch") is { IsLoaded: true }, "title picker search loaded");
@@ -1022,6 +1081,16 @@ internal static class AdminCollectionsNativeFixture
                 page = Current();
                 Check(Find<TextBox>(page, "CollectionMdbListSearch") == null && Texts(page).Any(t => t.StartsWith("Searching MDBList needs an API key")), "without the capability the search box is replaced by its explanation");
                 server.MdbListSearch = true;
+                Check(Find<ToggleSwitch>(page, "CollectionEditorHideWatched") == null, "a new synced list has no Hide watched switch");
+                page.Controller.Discard(); await Click(Find<Button>(page, "CollectionEditorBack"));
+                await Until(() => inner.Content is AdminCollectionsPage p && p != page && Find<Button>(p, "CollectionsNew") != null, "back to list");
+                page = Current();
+                server.HideWatched = false;
+                Check(AdminShellPage.Open(AdminRouteRequest.CollectionNew().WithQuery("libraryId", "1").WithQuery("type", "manual")), "an older server's manual create opens");
+                await Until(() => inner.Content is AdminCollectionsPage p && p != page && Find<TextBox>(p, "CollectionName") != null, "older server manual editor");
+                page = Current();
+                Check(Find<ToggleSwitch>(page, "CollectionEditorHideWatched") == null, "an older server offers no Hide watched switch");
+                server.HideWatched = true;
                 page.Controller.Discard(); await Click(Find<Button>(page, "CollectionEditorBack"));
                 await Until(() => inner.Content is AdminCollectionsPage p && p != page && Find<Button>(p, "CollectionsNew") != null, "back to list");
                 page = Current();

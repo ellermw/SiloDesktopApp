@@ -69,7 +69,8 @@ public sealed partial class AdminCollectionsApi
         await WriteAsync(lease, HttpMethod.Delete, observed.Path, observed: observed).ConfigureAwait(false);
     }
 
-    /// <summary>What the confirmation was given for. Row and title counters, sync state, timestamps and artwork URLs are the server's own and move with this run's row changes.</summary>
-    private static readonly string[] DefinitionFields = ["title", "description", "slug", "library_id", "library_ids", "collection_type", "visibility", "query_definition", "sort_config", "source_config", "source_url", "sync_schedule"];
-    private static bool SameDefinition(JsonObject first, JsonObject second) => DefinitionFields.All(key => JsonNode.DeepEquals(first[key], second[key]));
+    internal static IReadOnlyList<string> EditableFields { get; } = ["title", "description", "slug", "library_ids", "collection_type", "visibility", "query_definition", "sort_config", "source_config", "source_url", "sync_schedule", "hide_watched"];
+    /// <summary>Consent covers the editor fields and the legacy library identity, not server-maintained counters, sync state, timestamps or artwork URLs.</summary>
+    private static bool SameDefinition(JsonObject first, JsonObject second) => JsonNode.DeepEquals(first["library_id"], second["library_id"]) &&
+        EditableFields.All(key => JsonNode.DeepEquals(first[key], second[key]));
 }
