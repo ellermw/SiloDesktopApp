@@ -184,7 +184,7 @@ public sealed partial class AdminDevicesPage
             // Official LoadMoreOnScroll: the next page is read when the end of the list comes into view. The button also answers the keyboard.
             var more = Button(T("admin.native.userResources.showMoreUsers"), "DeviceMoreAccounts", () => _ = LoadMoreAccountsAsync());
             more.HorizontalAlignment = HorizontalAlignment.Center; more.IsEnabled = !_accountsLoading;
-            more.EffectiveViewportChanged += (_, args) => { if (args.BringIntoViewDistanceY < 1 && args.EffectiveViewport.Height > 0) _ = LoadMoreAccountsAsync(); };
+            more.EffectiveViewportChanged += (sender, args) => { if (args.BringIntoViewDistanceY < 1 && args.EffectiveViewport.Height > 0) _ = LoadMoreAccountsAsync(); };
             _list.Children.Add(more);
         }
     }
