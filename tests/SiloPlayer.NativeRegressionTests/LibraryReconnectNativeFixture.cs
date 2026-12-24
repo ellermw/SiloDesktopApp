@@ -297,7 +297,7 @@ internal static class LibraryReconnectNativeFixture
             Program.Log("PASS: Library tab offers Try again after a failed first load and a failed later window.");
 
             // A background refresh that confirms the viewport and then fails on a distant chunk keeps the grid.
-            await page.ViewModel.LoadWindowAsync(0, 600, force: true);
+            // The window read far down above is still held, so the refresh has to reread it after the viewport.
             const double near = 8000;
             for (var attempt = 0; attempt < 20 && Math.Abs(scroll.VerticalOffset - near) > 2; attempt++)
             {
@@ -307,8 +307,10 @@ internal static class LibraryReconnectNativeFixture
             await Task.Delay(300); await Until(() => !page.ViewModel.IsLoading, State);
             Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true), "reconnect before the failing refresh");
             wire.FailFromSeek = 400;
+            var beforeRefresh = wire.WindowSeeks.Count;
             await page.CatchUpAfterReconnectAsync();
-            await Until(() => partial.Visibility == Visibility.Visible && !page.ViewModel.IsLoading, State);
+            await Until(() => partial.Visibility == Visibility.Visible && !page.ViewModel.IsLoading,
+                () => State() + " refresh reads " + string.Join(",", wire.WindowSeeks.Skip(beforeRefresh)));
             await Task.Delay(200);
             text = ((TextBlock)page.FindName("LibraryPartialFailureText")).Text;
             Check(failed.Visibility == Visibility.Collapsed && text == "Couldn't refresh this library." &&

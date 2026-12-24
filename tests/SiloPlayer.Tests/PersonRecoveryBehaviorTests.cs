@@ -40,7 +40,8 @@ public sealed class PersonRecoveryBehaviorTests
     [Fact]
     public async Task TryingTheFilmographyAgainKeepsThePersonThroughAnotherNotFound()
     {
-        using var wire = new Wire { FilmographyStatus = HttpStatusCode.NotFound }; var vm = wire.Model();
+        // Complete metadata: the first load then has no queued refresh of its own to read the person again.
+        using var wire = new Wire { FilmographyStatus = HttpStatusCode.NotFound, Photo = true }; var vm = wire.Model();
         await vm.LoadCommand.ExecuteAsync("person-fixture");
         await vm.RetryFilmographyCommand.ExecuteAsync(null);
         Assert.Equal("Fixture person", vm.Person?.Name);
@@ -82,6 +83,7 @@ public sealed class PersonRecoveryBehaviorTests
         public HttpStatusCode PersonStatus = HttpStatusCode.OK;
         public HttpStatusCode FilmographyStatus = HttpStatusCode.OK;
         public int PersonReads;
+        public bool Photo;
         public PersonDetailViewModel Model() => Model(out _);
         public PersonDetailViewModel Model(out SiloApiClient api)
         {
@@ -94,7 +96,7 @@ public sealed class PersonRecoveryBehaviorTests
             if (person) PersonReads++;
             var status = person ? PersonStatus : FilmographyStatus;
             var body = status != HttpStatusCode.OK ? "{\"message\":\"Fixture unavailable\"}" : person
-                ? "{\"id\":\"person-fixture\",\"name\":\"Fixture person\",\"bio\":\"Complete biography\",\"birth_date\":\"1980-01-01\",\"birthplace\":\"Fixture\"}"
+                ? "{\"id\":\"person-fixture\",\"photo_url\":" + (Photo ? "\"https://person-recovery.invalid/p.jpg\"" : "null") + ",\"name\":\"Fixture person\",\"bio\":\"Complete biography\",\"birth_date\":\"1980-01-01\",\"birthplace\":\"Fixture\"}"
                 : "{\"items\":[],\"page\":{\"has_more\":false}}";
             return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
         }
