@@ -445,7 +445,7 @@ internal static class AdminMaintenanceNativeFixture
         await Until(() => banner.Visibility == Visibility.Visible && banner.IsLoaded, "restart banner shown");
         static string[] Labels(StackPanel host) => Descendants(host).OfType<Button>()
             .Select(button => Descendants(button).OfType<TextBlock>().Select(text => text.Text).FirstOrDefault() ?? "").ToArray();
-        foreach (var width in new[] { 1440, 1100, 800, 500 })
+        foreach (var width in new[] { 1920, 1440, 1100, 800, 500 })
         {
             window.AppWindow.ResizeClient(new(width, 900)); await Task.Delay(350);
             var narrow = shell.ActualWidth < AdminShellPage.DesktopBreakpoint;
@@ -462,6 +462,8 @@ internal static class AdminMaintenanceNativeFixture
             var subtitle = Descendants(panel).OfType<TextBlock>().Single(text => text.Text.StartsWith("Operational tools", StringComparison.Ordinal));
             var fits = subtitle.MaxWidth + 24 + header.ActualWidth <= panel.ActualWidth + 1;
             var level = origin.Y < titleTop + title.ActualHeight;
+            var column = page.ScrollContent.TransformToVisual(shell).TransformPoint(default).X;
+            Check(column + page.ScrollContent.ActualWidth <= shell.ActualWidth + 1, $"the Maintenance column stays inside the window at {width}px ({column:0} + {page.ScrollContent.ActualWidth:0})");
             Check(subtitle.MaxWidth is > 450 and < 750, $"the subtitle stops at 72ch ({subtitle.MaxWidth:0})");
             Check(level == fits, $"Restart Server is {(fits ? "level with" : "under")} the title at {width}px");
             Program.Log($"TRACE restart header {width}: shell={shell.ActualWidth}, header={panel.ActualWidth}x{panel.ActualHeight}, button=({origin.X},{origin.Y}) {header.ActualWidth}x{header.ActualHeight}");
