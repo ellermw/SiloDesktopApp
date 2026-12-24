@@ -691,16 +691,30 @@ public sealed partial class CatalogPage : Page,
         var visit = _navigationCts;
         var owner = message.Identity ?? _api.CaptureIdentityContext();
         if (!_api.IsCurrentIdentityContext(owner)) return;
-        DispatcherQueue.TryEnqueue(() =>
+        DispatcherQueue.TryEnqueue(async () =>
         {
-            if (visit == null || visit.IsCancellationRequested || visit != _navigationCts
-                || !_api.IsCurrentIdentityContext(owner)) return;
+            if (visit == null) return;
+            var libraryId = SelectedLibrary();
+            bool Current() => !visit.IsCancellationRequested && visit == _navigationCts &&
+                SelectedLibrary() == libraryId && _api.IsCurrentIdentityContext(owner);
+            if (!Current()) return;
             _cardMutationRevision++;
             _pendingProgressSaves.Track(message.Persisted);
-            if (message.RefreshServerProgress) return;
             var item = _items.FirstOrDefault(candidate =>
                 string.Equals(candidate.ContentId, message.ContentId, StringComparison.OrdinalIgnoreCase));
             if (item == null) return;
+            if (message.RefreshServerProgress)
+            {
+                var data = await message.ReadServerProgressAsync(_api, owner, libraryId, Current, visit.Token);
+                item = _items.FirstOrDefault(candidate =>
+                    string.Equals(candidate.ContentId, message.ContentId, StringComparison.OrdinalIgnoreCase));
+                if (data != null && item != null && MediaItemStateUpdater.ApplyPlaybackProgress(item, data, message.UpdatedAt))
+                {
+                    _cardMutationRevision++;
+                    RefreshRealizedItemState(message.ContentId);
+                }
+                return;
+            }
             if (MediaItemStateUpdater.SetPlaybackProgress(
                 item,
                 message.PositionSeconds,

@@ -6,6 +6,7 @@ using CommunityToolkit.Mvvm.Messaging;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Messaging;
 using SiloPlayer.ViewModels;
 
 /// <summary>
@@ -44,8 +45,36 @@ internal static class HomeLeaveReturnNativeFixture
         await Case("2 leave in the middle of the row batch", 14, LeaveInMiddleOfBatchAsync);
         await Case("3 leave a loaded Home and return inside the cache window", 12, ReturnWithinCacheAsync);
         await Case("4 two quick round trips while rows are held", 14, QuickRoundTripsAsync);
+        await Case("5 multipart progress waits for the settled whole-item row", 1, MultipartProgressAsync);
 
         if (failures.Count > 0) throw new InvalidOperationException(string.Join("\n", failures));
+    }
+
+    private static async Task<string> MultipartProgressAsync(Rig rig)
+    {
+        rig.Wire.MultipartRow = true;
+        rig.Wire.Position = 120;
+        await rig.Arrive().WaitAsync(TimeSpan.FromSeconds(5));
+        await Until(rig.AllLoaded, "the Continue Watching row to load", rig.Describe, 10000);
+        var rowId = rig.RowIds[0];
+        var card = rig.Row(rowId)!.Items[0];
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            rig.Vm.Receive(new PlaybackProgressUpdated(card.ContentId, 30, 100, false)
+                { RefreshServerProgress = true, Persisted = settled.Task });
+            await Task.Delay(100);
+            Require(card.PositionSeconds == 120 && card.DurationSeconds == 200,
+                () => "The pending multipart save patched the item card with a file position.");
+            rig.Wire.Position = 130;
+            settled.SetResult();
+            await Until(() => rig.Row(rowId)?.Items[0].PositionSeconds == 130,
+                "the server's whole-item position to appear", rig.Describe, 10000);
+            Require(rig.Row(rowId)!.Items[0].DurationSeconds == 200,
+                () => "The refreshed item card lost the whole-item duration.");
+            return "position 120/200 stayed visible through settlement and refreshed to 130/200";
+        }
+        finally { settled.TrySetResult(); }
     }
 
     // Case 1: the layout response is held, Home is left, the response is released.
@@ -325,6 +354,8 @@ internal static class HomeLeaveReturnNativeFixture
         private readonly List<Req> _log = [];
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         public volatile bool HoldLayout, HoldItems;
+        public bool MultipartRow;
+        public volatile int Position;
 
         public Wire(IReadOnlyList<string> rowIds) => _rowIds = rowIds;
 
@@ -381,14 +412,20 @@ internal static class HomeLeaveReturnNativeFixture
                 if (kind == "layout")
                     response = Json(JsonSerializer.Serialize(new
                     {
-                        sections = _rowIds.Select(id => new { id, title = "Row " + id, section_type = "recently_added", item_limit = 10 }),
+                        sections = _rowIds.Select(id => new { id, title = "Row " + id,
+                            section_type = MultipartRow ? "continue_watching" : "recently_added", item_limit = 10 }),
                     }));
                 else if (kind == "items")
                     response = Json(JsonSerializer.Serialize(new
                     {
-                        id = entry.RowId, title = "Row " + entry.RowId, section_type = "recently_added", item_limit = 10,
+                        id = entry.RowId, title = "Row " + entry.RowId,
+                        section_type = MultipartRow ? "continue_watching" : "recently_added", item_limit = 10,
                         total_count = ItemsPerRow, has_more = false,
-                        items = Enumerable.Range(1, ItemsPerRow).Select(i => new { content_id = $"{entry.RowId}-{i}", title = $"{entry.RowId} card {i}", type = "movie" }),
+                        items = Enumerable.Range(1, ItemsPerRow).Select(i => new
+                        {
+                            content_id = $"{entry.RowId}-{i}", title = $"{entry.RowId} card {i}", type = "movie",
+                            position_seconds = MultipartRow ? Position : 0, duration_seconds = MultipartRow ? 200 : 0,
+                        }),
                     }));
                 else response = new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
                 entry.Answered = true;

@@ -37,6 +37,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("solo confirmation during autoplay", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.Autoplay)),
             ("solo confirmation during multipart EOF", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.VideoPart)),
             ("multipart resume, stop and completion", () => VerifyMultipartTimelineAsync(scope)),
+            ("multipart version switching and session recovery", () => VerifyMultipartSwitchAndRecoveryAsync(scope)),
+            ("multipart feature stays out of room and temporary starts", () => VerifyMultipartAuthorityExclusionsAsync(scope)),
             ("solo confirmation during room adoption", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.Room)),
             ("primary play interrupted by lobby adoption", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.PrimaryLobby)),
             ("shuffle interrupted by lobby adoption", () => VerifySoloConfirmationOrderAsync(scope, SoloRace.ShuffleLobby)),
@@ -129,13 +131,79 @@ internal static partial class EpisodeQuickPlayNativeFixture
         Check(wire.MultipartPlayed && wire.MultipartPosition == 0, "The last part did not complete the item.");
 
         wire.MultipartPosition = 1320;
-        await player.PlayAsync("multipart-video", fileId: 42, sourceVersionPinned: false);
-        Check(player.ActiveMediaFileId == 44 && player.Manager?.CurrentSession?.Position == 120,
-            "A completed item lost its active rewatch resume point.");
+        await player.PlayAsync("multipart-video", fileId: 43);
+        Check(!wire.Starts[^1].TryGetProperty("start_position", out _) && player.ActiveMediaFileId == 44 &&
+            player.Manager?.CurrentSession?.Position == 120,
+            "A later filename without a position discarded the active rewatch bookmark.");
         scope.Auth.SelectProfile("replacement", profile: new() { Id = "replacement", Name = "Replacement fixture" });
         await player.CloseAsync();
         CheckNoPlaybackRequests(scope, "replacement", "Multipart stop used the successor profile.");
         Check(wire.MultipartStops.Count == 4, "Retired multipart authority sent a stop.");
+    }
+
+    private static async Task VerifyMultipartSwitchAndRecoveryAsync(LifecycleScope scope)
+    {
+        var wire = scope.Wire;
+        var player = scope.Player;
+        wire.MultipartTimeline = wire.AcceptStart = true;
+
+        void SetFilePosition(double position)
+        {
+            typeof(PlayerService).GetMethod("CompleteMpvLoadBusy", Private)!.Invoke(player, [GetField(player, "_mpvLoadBusyRevision")]);
+            SetField(player, "_transportHasFirstOutput", true);
+            SetField(player, "_timelineOffsetSeconds", position);
+        }
+        void CheckStart(int fileId, double position)
+        {
+            var start = wire.Starts[^1];
+            Check(start.GetProperty("file_id").GetString() == fileId.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
+                start.GetProperty("start_position").GetDouble() == position &&
+                start.GetProperty("client_features").EnumerateArray().Any(value => value.GetString() == "multipart_item_timeline_v1") &&
+                player.ActiveMediaFileId == fileId, "Replacement did not start the expected file and position with the multipart feature.");
+        }
+
+        await player.PlayAsync("multipart-video", fileId: 42);
+        SetFilePosition(120);
+        await player.SwitchVersionAsync(player.Versions.Single(file => file.FileId == 45));
+        CheckStart(45, 1320);
+
+        SetFilePosition(1320);
+        await player.SwitchVersionAsync(player.Versions.Single(file => file.FileId == 42));
+        CheckStart(44, 120);
+
+        SetFilePosition(122);
+        var expired = player.Manager?.CurrentSession;
+        wire.MissingNextMultipartProgress = true;
+        var recover = typeof(PlayerService).GetMethod("RecoverInterruptedStreamCoreAsync", Private)!;
+        await (Task)recover.Invoke(player, [122d, "viewer-retry", expired, (Func<bool>)(() => true)])!;
+        Check(!wire.MissingNextMultipartProgress && player.Manager?.CurrentSession?.SessionId != expired?.SessionId,
+            "Recovery did not replace the expired multipart session.");
+        CheckStart(44, 120);
+    }
+
+    private static async Task VerifyMultipartAuthorityExclusionsAsync(LifecycleScope scope)
+    {
+        var wire = scope.Wire;
+        var player = scope.Player;
+        wire.MultipartTimeline = wire.AcceptStart = true;
+        void CheckStart()
+        {
+            var start = wire.Starts[^1];
+            Check(start.GetProperty("file_id").GetString() == "43" && start.GetProperty("start_position").GetDouble() == 29 &&
+                !start.GetProperty("client_features").EnumerateArray().Any(value => value.GetString() == "multipart_item_timeline_v1"),
+                "A room or temporary playback start opted into the ordinary profile's multipart timeline.");
+        }
+        player.SetWatchTogetherPlayback(true);
+        await player.PlayAsync("multipart-video", fileId: 43, startPositionOverride: 29, roomPlayback: true);
+        CheckStart();
+        await player.CloseAsync();
+        player.SetWatchTogetherPlayback(false);
+
+        var temporary = new PlaybackAuthorityScope(scope.Client, scope.Auth);
+        await player.PlayAsync("multipart-video", fileId: 43, startPositionOverride: 29, authority: temporary);
+        Check(player.HasRemoteAuthority, "The temporary playback authority was not adopted.");
+        CheckStart();
+        await player.CloseAsync();
     }
 
     private static async Task VerifyTransportOwnerAsync(LifecycleScope scope)
@@ -1656,7 +1724,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
             await Player.CloseAsync();
             Wire.HoldWatch = null; Wire.HoldCapability = Wire.HoldSettings = Wire.HoldStart = Wire.HoldStage = Wire.HoldAdvance = Wire.AcceptStart = false;
             Wire.ResumePosition = 91; Wire.WatchFailuresRemaining = 0;
-            Wire.MultipartTimeline = false;
+            Wire.MultipartTimeline = Wire.MultipartPlayed = Wire.MissingNextMultipartProgress = false;
+            Wire.MultipartPosition = 1320;
+            Wire.MultipartStops.Clear();
             Wire.WatchStarted = new(TaskCreationOptions.RunContinuationsAsynchronously); Wire.ReleaseWatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Wire.BoundaryStarted = new(TaskCreationOptions.RunContinuationsAsynchronously); Wire.ReleaseBoundary = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Wire.Watches.Clear(); Wire.Starts.Clear(); Wire.Stages.Clear(); Wire.Requests.Clear(); Wire.DeletedShuffles.Clear(); Wire.Stops = Wire.Suggestions = 0;

@@ -3626,13 +3626,6 @@ public partial class PlayerService : IDisposable
                     videoStartIntent = VideoStartIntent.FilePosition;
                 else if (fromStart)
                     videoStartIntent = VideoStartIntent.FromStart;
-                else if (fileId.HasValue && sourceVersionPinned != false &&
-                    PlaybackPartSequence.PartOf(watchDetail, candidateVersion.FileId) is { Index: > 0 })
-                {
-                    // A selected later part starts at its own zero. Keep the
-                    // legacy numeric resume value for a server without the feature.
-                    videoStartIntent = VideoStartIntent.FilePosition;
-                }
             }
 
             // A canceled start may already have reached the server. Only the
@@ -6951,10 +6944,10 @@ public partial class PlayerService : IDisposable
             var previousSession = manager.CurrentSession;
             var multipartTimeline = manager.SupportsMultipartTimeline &&
                 (manager.UsesMultipartTimeline || PlaybackPartSequence.IsMultipart(WatchDetail, version.FileId));
-            var replacingPart = multipartTimeline &&
-                PlaybackPartSequence.PartOf(WatchDetail, previousSession?.MediaFileId)?.Index !=
-                PlaybackPartSequence.PartOf(WatchDetail, version.FileId)?.Index;
-            var replacementPosition = replacingPart ? 0 : currentPos;
+            var (replacementFile, replacementPosition) = multipartTimeline && WatchDetail is { } detail &&
+                previousSession is { } previous
+                ? PlaybackPartSequence.ResolveVersionSwitch(detail, previous.MediaFileId, version, currentPos)
+                : (version, currentPos);
             var replacementAccepted = false;
             var survivingSession = manager.CurrentSession;
             var reconcileSubtitles = false;
@@ -6974,7 +6967,7 @@ public partial class PlayerService : IDisposable
             {
                 manager.SourceVersionPinned = true;
                 var session = await manager.StartOwnedReplacementSessionAsync(
-                    version.FileId,
+                    replacementFile.FileId,
                     replacementPosition,
                     adopted =>
                     {
@@ -6998,6 +6991,8 @@ public partial class PlayerService : IDisposable
 
                 var effectiveVersion = multipartTimeline
                     ? Versions.FirstOrDefault(candidate => candidate.FileId == session.MediaFileId)
+                        ?? WatchDetail?.PlaybackVariants.SelectMany(variant => variant.Parts)
+                            .SelectMany(part => part.Versions).FirstOrDefault(candidate => candidate.FileId == session.MediaFileId)
                         ?? throw new InvalidOperationException("The accepted playback source is missing from the version inventory.")
                     : version;
                 var prepared = await PreparePlaybackTransportAsync(

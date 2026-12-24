@@ -297,9 +297,11 @@ internal static partial class EpisodeQuickPlayNativeFixture
         internal List<(string Path, string? Profile)> DeletedShuffles = [];
         internal bool AcceptStart, BoxSetsEnabled, HoldBoxSet;
         internal bool MultipartTimeline, MultipartPlayed;
+        internal bool MissingNextMultipartProgress;
         internal double MultipartPosition = 1320;
         internal List<JsonElement> MultipartStops { get; } = [];
         private readonly Dictionary<string, int> _multipartFiles = [];
+        private int _multipartSessionCount;
         internal int Stops, Suggestions, BoxSetReads, MembershipReads;
         internal bool HoldStop, BoxSetPlayed, HoldMembership;
         internal TaskCompletionSource StopStarted = new(TaskCreationOptions.RunContinuationsAsynchronously), ReleaseStop = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -407,9 +409,10 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 }
                 if (path.EndsWith("/multipart-video") && MultipartTimeline) return Json($$$$"""
                     {"content_id":"multipart-video","type":"movie","title":"Fixture movie",
-                     "versions":[{"file_id":42,"duration":1200,"codec_video":"h264"},{"file_id":43,"duration":70,"codec_video":"h264"}],
+                     "versions":[{"file_id":42,"duration":1200,"codec_video":"h264"},{"file_id":43,"duration":70,"codec_video":"h264"},{"file_id":45,"duration":2100,"codec_video":"h264"}],
                      "user_data":{"position_seconds":{{{{MultipartPosition.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}},"duration_seconds":2100,"played":{{{{(MultipartPlayed ? "true" : "false")}}}}},
-                     "playback_variants":[{"part_count":2,"parts":[{"part_index":2,"default_file_id":43,"versions":[{"file_id":43,"duration":70},{"file_id":44,"duration":900,"codec_video":"h264"}]},{"part_index":1,"versions":[{"file_id":42,"duration":1200}]}]}]}
+                     "playback_variants":[{"part_count":2,"parts":[{"part_index":2,"total_duration":900,"default_file_id":43,"versions":[{"file_id":43,"duration":70},{"file_id":44,"duration":900,"codec_video":"h264"}]},{"part_index":1,"total_duration":1200,"versions":[{"file_id":42,"duration":1200}]}]},
+                     {"part_count":1,"parts":[{"part_index":0,"total_duration":2100,"versions":[{"file_id":45,"duration":2100}]}]}]}
                     """);
                 if (path.EndsWith("/multipart-video")) return Json("""
                     {"content_id":"multipart-video","type":"movie","title":"Fixture movie",
@@ -430,9 +433,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
                     var explicitPosition = start.TryGetProperty("start_position", out var positionElement);
                     var position = explicitPosition ? positionElement.GetDouble() : MultipartPosition;
                     if (!explicitPosition && position >= 1200) { file = 44; position -= 1200; }
-                    var session = "fixture-multipart-" + Starts.Count;
+                    var session = "fixture-multipart-" + ++_multipartSessionCount;
                     _multipartFiles[session] = file;
-                    var duration = file switch { 42 => 1200, 43 => 70, _ => 900 };
+                    var duration = file switch { 42 => 1200, 43 => 70, 45 => 2100, _ => 900 };
                     return Json($$$$"""
                         {"protocol_version":3,"outcome":"playable","session_id":"{{{{session}}}}","playback_plan":{
                         "plan_id":"{{{{session}}}}-plan","plan_attempt_key":"{{{{session}}}}-key","session_id":"{{{{session}}}}",
@@ -459,14 +462,24 @@ internal static partial class EpisodeQuickPlayNativeFixture
                     if (body.TryGetProperty("position", out var position))
                     {
                         var sample = position.GetDouble();
-                        MultipartPlayed |= file != 42 && sample >= (file == 43 ? 70 : 900);
-                        MultipartPosition = MultipartPlayed ? 0 : (file == 42 ? 0 : 1200) + sample;
+                        var completed = file != 42 && sample >= (file == 43 ? 70 : file == 45 ? 2100 : 900);
+                        MultipartPlayed |= completed;
+                        MultipartPosition = completed ? 0 : (file is 42 or 45 ? 0 : 1200) + sample;
                     }
                 }
                 if (HoldStop) { StopStarted.TrySetResult(); await ReleaseStop.Task.WaitAsync(ct); BoxSetPlayed = true; }
                 return Json("""{"outcome":"stopped"}""");
             }
-            if (MultipartTimeline && path.EndsWith("/progress")) return Json("""{"outcome":"applied"}""");
+            if (MultipartTimeline && path.EndsWith("/progress"))
+            {
+                if (MissingNextMultipartProgress)
+                {
+                    MissingNextMultipartProgress = false;
+                    _multipartFiles.Remove(path.Split('/')[^2]);
+                    return new(HttpStatusCode.NotFound);
+                }
+                return Json("""{"outcome":"applied"}""");
+            }
             if (path.Contains("/suggestions") && request.Method == HttpMethod.Post) { ++Suggestions; return Json("""{"suggestions":[]}"""); }
             if (path.EndsWith("/staged-selection"))
             {

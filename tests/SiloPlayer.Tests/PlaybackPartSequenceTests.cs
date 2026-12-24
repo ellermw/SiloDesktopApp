@@ -5,6 +5,47 @@ namespace SiloPlayer.Tests;
 
 public sealed class PlaybackPartSequenceTests
 {
+    [Theory]
+    [InlineData(1, 2, 4200, 3, 600)]
+    [InlineData(3, 1, 600, 1, 4200)]
+    [InlineData(3, 2, 600, 2, 0)]
+    public void VersionSwitchUsesThePointInTheItemAcrossEditions(int from, int to, double position,
+        int expectedFile, double expectedPosition)
+    {
+        var detail = SplitAndSingle();
+        var result = PlaybackPartSequence.ResolveVersionSwitch(detail, from,
+            detail.Versions.Single(file => file.FileId == to), position);
+        Assert.Equal(expectedFile, result.File.FileId);
+        Assert.Equal(expectedPosition, result.Position);
+    }
+
+    [Fact]
+    public void VersionSwitchKeepsTheLegacyRequestWhenThePartDurationIsUnknown()
+    {
+        var detail = SplitAndSingle();
+        detail.PlaybackVariants[0].Parts[1].TotalDuration = null;
+        var result = PlaybackPartSequence.ResolveVersionSwitch(detail, 1, detail.Versions[1], 4200);
+        Assert.Equal((detail.Versions[1], 4200d), result);
+    }
+
+    private static WatchDetailResponse SplitAndSingle()
+    {
+        var single = new FileVersion { FileId = 1, Duration = 5400 };
+        var first = new FileVersion { FileId = 2, Duration = 3600 };
+        var second = new FileVersion { FileId = 3, Duration = 1800 };
+        return new()
+        {
+            Versions = [single, first, second],
+            PlaybackVariants =
+            [
+                new() { PartCount = 2, Parts =
+                    [new() { PartIndex = 2, TotalDuration = 1800, Versions = [second] },
+                     new() { PartIndex = 1, TotalDuration = 3600, Versions = [first] }] },
+                new() { PartCount = 1, Parts = [new() { TotalDuration = 5400, Versions = [single] }] },
+            ],
+        };
+    }
+
     [Fact]
     public void PartsFollowDeclaredOrderInsideTheMatchingEditionAndPreferItsDefaultVersion()
     {

@@ -1033,13 +1033,23 @@ public sealed partial class LibraryPage : Page,
         var owner = message.Identity ?? catalog.CaptureIdentityContext();
         var visit = _libraryVisit;
         if (!catalog.IsCurrentIdentityContext(owner)) return;
-        DispatcherQueue.TryEnqueue(() =>
+        DispatcherQueue.TryEnqueue(async () =>
         {
-            if (!_isNavigated || visit != _libraryVisit || !catalog.IsCurrentIdentityContext(owner)) return;
+            var query = ViewModel.QueryVersion;
+            bool Current() => _isNavigated && visit == _libraryVisit && query == ViewModel.QueryVersion &&
+                catalog.IsCurrentIdentityContext(owner);
+            if (!Current()) return;
             ViewModel.TrackPendingProgressSave(message.Persisted);
             if (message.RefreshServerProgress)
             {
-                QueueRecommendedRefresh();
+                if (ViewModel.HasCachedItem(message.ContentId))
+                {
+                    var data = await message.ReadServerProgressAsync(catalog, owner, ViewModel.Library?.Id, Current);
+                    if (data != null && ViewModel.UpdateCachedItems(message.ContentId,
+                        item => MediaItemStateUpdater.ApplyPlaybackProgress(item, data, message.UpdatedAt)) > 0)
+                        RefreshVisibleItemState(message.ContentId);
+                }
+                if (Current()) QueueRecommendedRefresh();
                 return;
             }
             var changed = ViewModel.UpdateCachedItems(message.ContentId, item =>

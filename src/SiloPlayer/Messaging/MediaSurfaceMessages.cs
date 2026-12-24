@@ -118,6 +118,24 @@ public sealed class PlaybackProgressUpdated
     /// </summary>
     public Task Persisted { get; init; } = Task.CompletedTask;
 
+    internal async Task<SiloPlayer.Core.Models.Catalog.ItemDetailUserData?> ReadServerProgressAsync(
+        SiloPlayer.Core.Api.CatalogApi catalog, SiloPlayer.Core.Api.ApiIdentityContext owner, int? libraryId,
+        Func<bool> isCurrent, CancellationToken ct = default)
+    {
+        try
+        {
+            try { await Persisted.WaitAsync(ct); }
+            catch (Exception) when (!ct.IsCancellationRequested) { /* Read the server's current row after an unsuccessful save too. */ }
+            if (!isCurrent()) return null;
+            var item = await catalog.GetItemDetailAsync(owner, ContentId, libraryId, ct);
+            return isCurrent() ? item.UserData : null;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or SiloPlayer.Core.Api.ApiException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
     public PlaybackProgressUpdated(string contentId, double position, double duration, bool completed)
     {
         ContentId = contentId;

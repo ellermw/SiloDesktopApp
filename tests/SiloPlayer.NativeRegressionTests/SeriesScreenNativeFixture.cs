@@ -122,10 +122,15 @@ internal static class SeriesScreenNativeFixture
             await Until(() => page.ViewModel.Item?.ContentId == "e1-part" && LaterTabSelected()
                 && overview.Text == "A different chapter.", "later part wins rapid selection and shows its resolved detail");
             var selectPart = typeof(ItemDetailPage).GetMethod("SelectEpisodePart", Private)!;
+            var resolvePlayback = typeof(ItemDetailPage).GetMethod("ResolvePlayableContentIdForPlaybackAsync", Private)!;
             selectPart.Invoke(page, [0]);
             Check(overview.Text == firstEpisode.Overview && !LaterTabSelected(), "The first tab showed the linked part's overview.");
+            Check(await (Task<string?>)resolvePlayback.Invoke(page, null)! == "e1",
+                "Play from the first tab used the mounted linked episode.");
             selectPart.Invoke(page, [1]);
             Check(LaterTabSelected() && overview.Text == "A different chapter.", "The linked tab showed the list overview instead of the detail.");
+            Check(await (Task<string?>)resolvePlayback.Invoke(page, null)! == "e1-part",
+                "Play from the linked tab used the first episode.");
             Invoke((HyperlinkButton)page.FindName("EpisodePartOfLink"));
             await Until(() => page.ViewModel.Item?.ContentId == "e1"
                 && Field<SpannedEpisode>(page, "_selectedEpisodePart") == null

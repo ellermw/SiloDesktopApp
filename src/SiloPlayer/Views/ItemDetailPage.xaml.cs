@@ -3161,7 +3161,7 @@ public sealed partial class ItemDetailPage : Page
         var contentId = await ResolvePlayableContentIdForPlaybackAsync();
         if (contentId == null || !client.IsCurrentContext(authority) || ViewModel.Item != item || !OwnsAction(owner)) return;
         // The version shown with this title, even if the page moves on before it is sent.
-        var fileId = _selectedVersion?.FileId;
+        var fileId = contentId == item.ContentId ? _selectedVersion?.FileId : null;
         try
         {
             if (suggest.HasValue)
@@ -3365,11 +3365,11 @@ public sealed partial class ItemDetailPage : Page
                         return;
                     }
                     // Confirmed together with this title: creating the room takes requests the page can move on during.
-                    var confirmedFileId = item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null;
                     var pickedChoice = targetChoice.SelectedItem as ComboBoxItem;
                     var pickedEpisode = pickedChoice?.Tag as Episode;
                     target = defaultChoice is not null && ReferenceEquals(pickedChoice, defaultChoice)
                         ? defaultTarget : pickedEpisode?.ContentId ?? defaultTarget;
+                    var confirmedFileId = target == item.ContentId && item.Type is ("movie" or "episode") ? _selectedVersion?.FileId : null;
                     var response = await api.CreateWatchTogetherRoomAsync(mode.SelectedIndex == 1 ? "vote" : "host_pick");
                     if (!client.IsCurrentContext(authority) || response.RoomAccessToken == null) return;
                     var share = capabilities.PartyUpgrades && controls.SelectedIndex == 2;
@@ -5117,6 +5117,8 @@ public sealed partial class ItemDetailPage : Page
     {
         var item = ViewModel.Item;
         if (item == null) return null;
+        if (item.Type == "episode" && _selectedEpisodePart is { } selectedPart)
+            return selectedPart.ContentId;
         if ((item.Type is "series" or "season") && item.HasAuthoritativePlayTarget)
             return string.IsNullOrWhiteSpace(item.PlayContentId) ? null : item.PlayContentId;
         if (item.Type == "series")
@@ -5182,10 +5184,11 @@ public sealed partial class ItemDetailPage : Page
     /// for a read, and the viewer's newest choice wins: another page, episode or season chosen meanwhile replaces the
     /// action, also when that choice is still loading or then fails to open.
     /// </summary>
-    private readonly record struct DetailActionOwner(CancellationTokenSource? Visit, long Selection);
-    private DetailActionOwner CaptureActionOwner() => new(_navigationCts, _seriesSelectionRevision);
+    private readonly record struct DetailActionOwner(CancellationTokenSource? Visit, long Selection, string? EpisodePartId);
+    private DetailActionOwner CaptureActionOwner() => new(_navigationCts, _seriesSelectionRevision, _selectedEpisodePart?.ContentId);
     private bool OwnsAction(DetailActionOwner owner) => ReferenceEquals(_navigationCts, owner.Visit)
         && owner.Selection == _seriesSelectionRevision && !_seriesSwitchCommitting
+        && owner.EpisodePartId == _selectedEpisodePart?.ContentId
         && _seriesSelectionRead is not { IsCancellationRequested: false };
 
     private static void ShowNoPlayableEpisodeToast(string? itemType)
@@ -5513,7 +5516,7 @@ public sealed partial class ItemDetailPage : Page
             ?? ViewModel.Item?.PlaybackVariants?.Count
             ?? 0;
 
-        return type is "movie" or "episode"
+        return _selectedEpisodePart == null && type is ("movie" or "episode")
             && position > 0
             && versionCount <= 1
             && variantCount <= 1;
