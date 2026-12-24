@@ -65,15 +65,7 @@ public static partial class MediaItemCardActions
     }
 
     internal static string UpcomingSubtitle(SectionItemUpcomingEvent upcoming)
-    {
-        if ((upcoming.Type is "episode" or "season_premiere") && upcoming.SeasonNumber.HasValue)
-        {
-            var label = upcoming.EpisodeNumber.HasValue ? $"S{upcoming.SeasonNumber} · E{upcoming.EpisodeNumber}"
-                : AppStrings.Get("web.detail.seasons.numbered", new Dictionary<string, object?> { ["season"] = upcoming.SeasonNumber });
-            return label + (string.IsNullOrWhiteSpace(upcoming.EpisodeTitle) ? "" : " · " + upcoming.EpisodeTitle);
-        }
-        return upcoming.Type == "movie" ? AppStrings.Get("web.search.typeMovie") : "";
-    }
+        => SiloPlayer.Core.Services.MediaItemDisplayText.FormatUpcomingSubtitle(upcoming);
 
     internal static string UpcomingSchedule(SectionItemUpcomingEvent upcoming)
     {

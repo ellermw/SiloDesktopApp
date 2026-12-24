@@ -75,20 +75,21 @@ public sealed class AdminTasksRefreshTextTests
         Assert.Equal("77", AdminTasksText.SampleTitle(Sample("", "", id: "77")));
     }
 
+    // Official #6350: the task detail names a season by its number, whatever title the server stored.
     [Theory]
     [InlineData("Season 2", "Synthetic Show", 2, "Synthetic Show - Season 2")]
     [InlineData("", "Synthetic Show", 2, "Synthetic Show - Season 2")]
     [InlineData("Specials", "Synthetic Show", 0, "Synthetic Show - Specials")]
     [InlineData("", "Synthetic Show", 0, "Synthetic Show - Specials")]
-    [InlineData("The Final Act", "Synthetic Show", 3, "Synthetic Show - The Final Act")]
-    [InlineData("Season 5", "Synthetic Show", 3, "Synthetic Show - Season 5")]
+    [InlineData("The Final Act", "Synthetic Show", 3, "Synthetic Show - Season 3")]
+    [InlineData("Season 5", "Synthetic Show", 3, "Synthetic Show - Season 3")]
     [InlineData("Season 4", "", 4, "Season 4")]
     [InlineData("", "", 0, "Specials")]
-    [InlineData("The Final Act", "", 3, "The Final Act")]
-    [InlineData("Extras", "Synthetic Show", 0, "Synthetic Show - Extras")]
-    [InlineData("Extras", "", 0, "Extras")]
-    [InlineData("Season 0", "Synthetic Show", 0, "Synthetic Show - Season 0")]
-    public void ASeasonKeepsItsOwnNameAndAStoredEnglishDefaultBecomesTheCatalogName(string title, string series, int season, string expected) =>
+    [InlineData("The Final Act", "", 3, "Season 3")]
+    [InlineData("Extras", "Synthetic Show", 0, "Synthetic Show - Specials")]
+    [InlineData("Extras", "", 0, "Specials")]
+    [InlineData("Season 0", "Synthetic Show", 0, "Synthetic Show - Specials")]
+    public void ASeasonIsNamedByItsNumberWhateverItsStoredTitle(string title, string series, int season, string expected) =>
         Assert.Equal(expected, AdminTasksText.SampleTitle(Sample(title, "season", series, season)));
 
     [Theory]
@@ -115,7 +116,7 @@ public sealed class AdminTasksRefreshTextTests
     public void ServerTitlesAreInsertedAsPlainTextNeverAsMessageSyntax()
     {
         Assert.Equal("{code} - S01E02 {title} <b>x</b>", AdminTasksText.SampleTitle(Sample("{title} <b>x</b>", "episode", "{code}", 1, 2)));
-        Assert.Equal("{series} - {name} - Season 9", AdminTasksText.SampleTitle(Sample("{name} - Season 9", "season", "{series}", 1)));
+        Assert.Equal("{series} - Season 1", AdminTasksText.SampleTitle(Sample("{name} - Season 9", "season", "{series}", 1)));
     }
 
     [Fact]

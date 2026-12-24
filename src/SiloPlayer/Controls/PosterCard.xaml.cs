@@ -194,7 +194,9 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         ApplyActionGeometry();
         AppLocalization.Register(this, () =>
         {
-            if (MediaItem is { } item) UpdateQuickActionState(item, refreshArtwork: false);
+            if (MediaItem is not { } item) return;
+            if (item.UpcomingEvent is not null) UpdateEpisodeTitle(item);
+            UpdateQuickActionState(item, refreshArtwork: false);
         });
         SizeChanged += (_, _) => ApplyActionGeometry();
         this.Loaded += (_, _) =>
@@ -397,6 +399,18 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         try { MediaItem = item; }
         finally { _preserveArtworkOnUpdate = false; }
     }
+
+    private void UpdateEpisodeTitle(MediaItem item)
+    {
+        var secondaryTitle = item.UpcomingEvent is { } upcoming
+            ? MediaItemCardActions.UpcomingSubtitle(upcoming)
+            : MediaItemDisplayText.BuildEpisodeTitle(item);
+        EpisodeTitleText.Text = secondaryTitle ?? "";
+        EpisodeTitleText.Visibility = string.IsNullOrWhiteSpace(secondaryTitle)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
     private void UpdateContent(MediaItem item)
     {
         CancelOverlayLoad();
@@ -432,13 +446,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
 
         TitleText.Text = MediaItemDisplayText.BuildTitle(item);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, TitleText.Text);
-        var secondaryTitle = item.UpcomingEvent is { } upcoming
-            ? MediaItemCardActions.UpcomingSubtitle(upcoming)
-            : MediaItemDisplayText.BuildEpisodeTitle(item);
-        EpisodeTitleText.Text = secondaryTitle ?? "";
-        EpisodeTitleText.Visibility = string.IsNullOrWhiteSpace(secondaryTitle)
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        UpdateEpisodeTitle(item);
 
         // Build subtitle line — sort-driven. When the hosting surface (Library,
         // Search, etc.) has sorted by a specific key, surface that key's value

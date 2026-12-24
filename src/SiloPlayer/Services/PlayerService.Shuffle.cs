@@ -20,7 +20,7 @@ public partial class PlayerService
     internal Shuffle? PendingShuffleHandoff => ContentId is { } outgoing && ActiveShuffle is { } shuffle &&
         shuffle.Current.ContentId != outgoing ? shuffle : null;
     public MediaItem? ShuffleNext => PendingShuffleHandoff?.Current ?? _shuffleController?.NextFor(ContentId);
-    public string? ShuffleScopeLabel => ActiveShuffle?.Scope.Label;
+    public string? ShuffleScopeLabel => ActiveShuffle?.ScopeLabel;
     public event Action? ShuffleChanged;
     public event Action<string>? ShuffleFailed;
 

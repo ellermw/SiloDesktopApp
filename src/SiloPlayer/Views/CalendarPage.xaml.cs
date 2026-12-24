@@ -789,20 +789,7 @@ public sealed partial class CalendarPage : Page
     /// <c>web/src/lib/upcomingEventPresentation.ts</c>.
     /// </summary>
     private static string FormatSubtitle(CalendarEvent ev)
-    {
-        if ((ev.Type == "episode" || ev.Type == "season_premiere") && ev.SeasonNumber.HasValue)
-        {
-            if (ev.EpisodeNumber.HasValue)
-            {
-                var title = !string.IsNullOrEmpty(ev.EpisodeTitle) ? $" - {ev.EpisodeTitle}" : "";
-                return $"S{ev.SeasonNumber} \u00B7 E{ev.EpisodeNumber}{title}";
-            }
-            var extra = !string.IsNullOrEmpty(ev.EpisodeTitle) ? $" \u00B7 {ev.EpisodeTitle}" : "";
-            return $"Season {ev.SeasonNumber}{extra}";
-        }
-        if (ev.Type == "movie") return "Movie";
-        return "";
-    }
+        => SiloPlayer.Core.Services.MediaItemDisplayText.FormatUpcomingSubtitle(ev.Type, ev.SeasonNumber, ev.EpisodeNumber, ev.EpisodeTitle);
 
     /// <summary>Mirrors <c>formatUpcomingTime</c> — HH:MM[:SS] → localized h:mm.</summary>
     private static string? FormatAirTime(string? airTime, string? airAt)

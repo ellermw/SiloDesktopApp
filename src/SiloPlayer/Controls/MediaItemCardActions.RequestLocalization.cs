@@ -86,7 +86,7 @@ public static partial class MediaItemCardActions
             ? AppStrings.Get("web.library.watchlist.statusNotRequestedReason", new Dictionary<string, object?> { ["reason"] = RequestReason(title.Request.Reason) })
             : upcoming ? AppStrings.Get("web.library.watchlist.statusNotRequestedOut", args) : AppStrings.Get("web.library.watchlist.statusNotRequested"));
     }
-    internal static string SeasonName(RequestMediaSeason season) => AppStrings.Get("web.requests.seasons.season", new Dictionary<string, object?> { ["number"] = season.SeasonNumber });
+    internal static string SeasonName(RequestMediaSeason season) => SiloPlayer.Core.Services.SeasonLabels.DisplayName(season.SeasonNumber);
     internal static string? SeasonStatus(RequestMediaSeason season, DateOnly today)
     {
         var key = season.Availability == "available" ? "web.requests.seasons.inLibrary" : season.Requested ? "web.requests.seasons.requested"
