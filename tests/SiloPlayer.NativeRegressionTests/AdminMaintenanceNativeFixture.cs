@@ -69,7 +69,7 @@ internal static class AdminMaintenanceNativeFixture
         internal readonly ConcurrentQueue<string> Bodies = new();
         internal volatile bool LinkPublished, SyncLost, EmptyCatalog;
         internal volatile bool EmptyLocalSources = true, RestartRequired;
-        internal TaskCompletionSource? QueuedGate, RestartGate;
+        internal TaskCompletionSource? QueuedGate, RestartGate, StatusGate;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -87,6 +87,10 @@ internal static class AdminMaintenanceNativeFixture
                     var accepted = Json(Job("i-new", "catalog_import", "queued"), HttpStatusCode.Accepted);
                     accepted.Headers.Location = new Uri("/api/v2/admin/jobs/i-new", UriKind.Relative);
                     return accepted;
+                case "GET /api/v2/admin/server/status":
+                    var required = RestartRequired;
+                    if (Interlocked.Exchange(ref StatusGate, null) is { } statusGate) await statusGate.Task.WaitAsync(cancellationToken);
+                    return Json("{\"restart_required\":" + (required ? "true" : "false") + ",\"restart_mark_count\":1,\"restart_requested\":false}");
                 case "POST /api/v2/admin/server/restart":
                     if (RestartGate is { } held) await held.Task.WaitAsync(cancellationToken);
                     return Json("""{"status":"restart_requested","message":"synthetic","notified_sessions":0}""");
@@ -114,7 +118,6 @@ internal static class AdminMaintenanceNativeFixture
                 "/api/v2/admin/catalog/local-import-sources?limit=50" => Json(EmptyLocalSources ? Page(null) : Page(null, """{"key":"/catalog-seeds/a.json.gz","size_bytes":10}""")),
                 "/api/v2/admin/catalog/import-sources?limit=50" => Json(Page("bucket-2", """{"key":"catalog-seeds/one.json.gz","size_bytes":10,"last_modified":"2026-11-15T10:00:00Z"}""")),
                 "/api/v2/admin/catalog/import-sources?limit=50&cursor=bucket-2" => Json(Page(null, """{"key":"catalog-seeds/two.json.gz","size_bytes":10}""")),
-                "/api/v2/admin/server/status" => Json("{\"restart_required\":" + (RestartRequired ? "true" : "false") + ",\"restart_mark_count\":1,\"restart_requested\":false}"),
                 "/api/v2/admin/system/build" => Json("""{"display":"synthetic","available":true,"build_number":1}"""),
                 _ => Json("{}"),
             };
@@ -393,7 +396,7 @@ internal static class AdminMaintenanceNativeFixture
             await closed.Task.WaitAsync(TimeSpan.FromSeconds(6));
 
             // Before authority retirement: the shell leaves the admin area for good once the role is lost.
-            page = await VerifyRestartAsync(window, outer, shell, inner, page, server);
+            page = await VerifyRestartAsync(window, outer, shell, inner, page, server, services.GetRequiredService<ToastService>());
             page.Launcher = uri => { launched.Enqueue(uri); return Task.FromResult(true); };
             page.CopyText = text => { copied.Enqueue(text); return true; };
             await Until(() => page.Controller?.State is { Exports.Loaded: true, Imports.Loaded: true, History.Loaded: true }
@@ -430,7 +433,7 @@ internal static class AdminMaintenanceNativeFixture
 
     /// <summary>Official Restart Server: the header action, the banner without its own Restart on this route, the destructive
     /// confirmation, and one in-flight guard shared with the banner on every other admin page.</summary>
-    private static async Task<AdminMaintenancePage> VerifyRestartAsync(Window window, Frame outer, AdminShellPage shell, Frame inner, AdminMaintenancePage page, Server server)
+    private static async Task<AdminMaintenancePage> VerifyRestartAsync(Window window, Frame outer, AdminShellPage shell, Frame inner, AdminMaintenancePage page, Server server, ToastService toasts)
     {
         const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
         int Sent() => server.Requests.Count(sent => sent == "POST /api/v2/admin/server/restart");
@@ -440,7 +443,8 @@ internal static class AdminMaintenanceNativeFixture
 
         server.RestartRequired = true;
         var lease = typeof(AdminShellPage).GetField("_lease", Private)!.GetValue(shell)!;
-        await (Task)typeof(AdminShellPage).GetMethod("LoadServerStatusAsync", Private)!.Invoke(shell, [lease, true])!;
+        Task RefreshStatusAsync() => (Task)typeof(AdminShellPage).GetMethod("LoadServerStatusAsync", Private)!.Invoke(shell, [lease, true])!;
+        await RefreshStatusAsync();
         var banner = (StackPanel)typeof(AdminShellPage).GetField("_restartBannerHost", Private)!.GetValue(shell)!;
         await Until(() => banner.Visibility == Visibility.Visible && banner.IsLoaded, "restart banner shown");
         static string[] Labels(StackPanel host) => Descendants(host).OfType<Button>()
@@ -516,12 +520,41 @@ internal static class AdminMaintenanceNativeFixture
         page = (AdminMaintenancePage)inner.Content;
         var returned = Find<Button>(page, "MaintenanceRestartServer")!;
         Check(!returned.IsEnabled, "a returning Maintenance page starts with the pending restart");
+        // Hold the old process's snapshot until the restart's own refresh has cleared the banner.
+        var staleGate = server.StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var staleRead = RefreshStatusAsync();
+        await Until(() => server.StatusGate == null, "old status captured");
+        server.RestartRequired = false;
         server.RestartGate.SetResult();
         await Until(() => returned.IsEnabled, "restart settled");
         Check(Sent() == 1, "one restart was sent");
-        server.RestartRequired = false;
-        await (Task)typeof(AdminShellPage).GetMethod("LoadServerStatusAsync", Private)!.Invoke(shell, [lease, true])!;
         await Until(() => banner.Visibility == Visibility.Collapsed, "restart banner cleared");
+        staleGate.SetResult();
+        await staleRead.WaitAsync(TimeSpan.FromSeconds(6));
+        Check(banner.Visibility == Visibility.Collapsed, "an older response cannot restore the restart banner");
+
+        var container = new SiloPlayer.Controls.ToastContainer();
+        var host = (Grid)shell.Content;
+        toasts.Register(container, shell.DispatcherQueue);
+        host.Children.Add(container);
+        try
+        {
+            var timeoutGate = server.RestartGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var third = await ConfirmAsync(returned);
+            await CloseAsync(third.Dialog, third.Primary);
+            await Until(() => Sent() == 2 && !returned.IsEnabled, "restart awaiting a response");
+            server.RestartRequired = true;
+            timeoutGate.SetException(new TaskCanceledException("Synthetic response deadline", new TimeoutException()));
+            var failure = AdminText.T("web.admin.common.restartServer.failed");
+            await Until(() => Descendants(container).OfType<TextBlock>().Any(text => text.Text == failure), "restart timeout error toast");
+            await Until(() => returned.IsEnabled && banner.Visibility == Visibility.Visible, "timeout releases the action and refreshes status");
+            Check(Sent() == 2, "the timed-out restart was not replayed");
+        }
+        finally
+        {
+            toasts.Unregister();
+            host.Children.Remove(container);
+        }
         return page;
     }
 

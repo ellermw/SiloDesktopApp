@@ -85,6 +85,7 @@ public sealed partial class AdminShellPage : Page
     private bool _buildLoading = true;
     private bool _buildFailed;
     private AdminIndicatorServerStatus? _serverStatus;
+    private long _serverStatusGeneration;
     private DateTimeOffset _serverStatusReadAt = DateTimeOffset.MinValue;
     private string? _restartDismissedSignature;
     private int _sessionCount;
@@ -725,10 +726,11 @@ public sealed partial class AdminShellPage : Page
     {
         if (_api == null || (!force && DateTimeOffset.UtcNow - _serverStatusReadAt < ServerStatusStaleAfter)) return;
         _serverStatusReadAt = DateTimeOffset.UtcNow;
+        var generation = ++_serverStatusGeneration;
         try
         {
             var status = await _api.GetIndicatorServerStatusAsync(lease);
-            if (!ReferenceEquals(lease, _lease) || !lease.IsCurrent) return;
+            if (generation != _serverStatusGeneration || !ReferenceEquals(lease, _lease) || !lease.IsCurrent) return;
             // The flag latches for the process; a dismissal holds until the mark count changes,
             // and is forgotten once nothing is owed.
             if (!status.RestartRequired) _restartDismissedSignature = null;
@@ -1518,11 +1520,12 @@ public sealed partial class AdminShellPage : Page
             App.Services.GetService<SiloPlayer.Services.ToastService>()?.Success(AdminText.T(result.Status == "already_requested"
                 ? "web.admin.common.restartServer.alreadyRequested" : "web.admin.common.restartServer.shuttingDown"));
         }
-        catch (OperationCanceledException) { }
         catch (Exception)
         {
-            if (_active && ReferenceEquals(_lease, lease) && lease.IsCurrent)
-                App.Services.GetService<SiloPlayer.Services.ToastService>()?.Error(AdminText.T("web.admin.common.restartServer.failed"));
+            // A response timeout is also a cancellation, but the restart may have been accepted.
+            bool IsCurrent() => _active && ReferenceEquals(_lease, lease) && lease.IsCurrent;
+            if (IsCurrent())
+                App.Services.GetService<SiloPlayer.Services.ToastService>()?.Error(AdminText.T("web.admin.common.restartServer.failed"), isCurrent: IsCurrent);
         }
         finally
         {
