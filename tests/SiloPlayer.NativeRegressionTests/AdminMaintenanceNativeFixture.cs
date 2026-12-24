@@ -392,6 +392,13 @@ internal static class AdminMaintenanceNativeFixture
             dialog.Hide();
             await closed.Task.WaitAsync(TimeSpan.FromSeconds(6));
 
+            // Before authority retirement: the shell leaves the admin area for good once the role is lost.
+            page = await VerifyRestartAsync(window, outer, shell, inner, page, server);
+            page.Launcher = uri => { launched.Enqueue(uri); return Task.FromResult(true); };
+            page.CopyText = text => { copied.Enqueue(text); return true; };
+            await Until(() => page.Controller?.State is { Exports.Loaded: true, Imports.Loaded: true, History.Loaded: true }
+                && Find<Button>(page, "MaintenanceDownload_e-done") is { IsLoaded: true }, "page reloaded after the restart checks");
+
             // Authority retirement clears rows; a retained Download cannot act for a replacement admin.
             var retained = Find<Button>(page, "MaintenanceDownload_e-done")!;
             auth.SetCurrentUser(new UserInfo { Id = "1", Role = "user", Username = "synthetic-admin" });
@@ -404,8 +411,6 @@ internal static class AdminMaintenanceNativeFixture
             Invoke(retained);
             await Task.Delay(200);
             Check(launched.Count == before, "a retained Download from the retired owner does not launch for the replacement admin");
-
-            await VerifyRestartAsync(window, outer, shell, inner, page, server);
         }
         finally
         {
@@ -425,7 +430,7 @@ internal static class AdminMaintenanceNativeFixture
 
     /// <summary>Official Restart Server: the header action, the banner without its own Restart on this route, the destructive
     /// confirmation, and one in-flight guard shared with the banner on every other admin page.</summary>
-    private static async Task VerifyRestartAsync(Window window, Frame outer, AdminShellPage shell, Frame inner, AdminMaintenancePage page, Server server)
+    private static async Task<AdminMaintenancePage> VerifyRestartAsync(Window window, Frame outer, AdminShellPage shell, Frame inner, AdminMaintenancePage page, Server server)
     {
         const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
         int Sent() => server.Requests.Count(sent => sent == "POST /api/v2/admin/server/restart");
@@ -505,6 +510,10 @@ internal static class AdminMaintenanceNativeFixture
         server.RestartGate.SetResult();
         await Until(() => returned.IsEnabled, "restart settled");
         Check(Sent() == 1, "one restart was sent");
+        server.RestartRequired = false;
+        await (Task)typeof(AdminShellPage).GetMethod("LoadServerStatusAsync", Private)!.Invoke(shell, [lease, true])!;
+        await Until(() => banner.Visibility == Visibility.Collapsed, "restart banner cleared");
+        return page;
     }
 
     /// <summary>Opens Import Catalog through its button and returns the shown dialog once its content is loaded.</summary>
