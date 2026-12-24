@@ -202,7 +202,8 @@ internal static partial class AdminMonitorShellNativeFixture
             var held = data.HoldProblemCursor = new TaskCompletionSource();
             await Press(() => Pager("Problems", "Next"), "pages: Next before a filter change");
             await Wait(() => LastPage().Contains("problems_cursor=", StringComparison.Ordinal));
-            Check(Pager("Problems", "Next") is { } waiting && !PagerEnabled(waiting),
+            await Wait(() => Has(Part("Pager_Problems"), "Page 2") && Pager("Problems", "Next") is { } drawn && !PagerEnabled(drawn));
+            Check(Has(Part("Pager_Problems"), "Page 2") && Pager("Problems", "Next") is { } waiting && !PagerEnabled(waiting),
                 "pages: while the next page loads, the pager takes no press");
             await Choose("AdminInsightsFilter_problemsReason", "Connection too slow");
             await Wait(() => LastPage().Contains("adaptation_reason=bandwidth_limit", StringComparison.Ordinal) && Summary("Problems") == "Showing 1–10 of 23 items");
