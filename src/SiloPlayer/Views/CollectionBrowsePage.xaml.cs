@@ -660,15 +660,39 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
         var columns = _uiCustomizationService.GetPosterColumnCount(SiloPlayer.Helpers.WebUiViewport.Width(this, viewportWidth));
         var gap = _uiCustomizationService.CardPresentation.PosterSize == "large" ? 16d : 12d;
         PosterGridLayout.MinColumnSpacing = PosterGridLayout.MinRowSpacing = gap;
-        if (LoadingPosterRepeater.Layout is UniformGridLayout skeletonLayout) skeletonLayout.MinColumnSpacing = skeletonLayout.MinRowSpacing = gap;
         _catalogCardWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, (contentWidth - (gap * (columns - 1))) / columns);
         PosterGridLayout.MaximumRowsOrColumns = columns;
         PosterGridLayout.MinItemWidth = _catalogCardWidth;
         PosterGridLayout.MinItemHeight = (_catalogCardWidth * 1.5) + _uiCustomizationService.CardCaptionHeight;
+        // The loading grid is the loaded one's shape, so nothing jumps when the titles arrive (upstream ItemGrid).
+        if (LoadingPosterRepeater.Layout is UniformGridLayout skeletonLayout)
+        {
+            skeletonLayout.MinColumnSpacing = skeletonLayout.MinRowSpacing = gap;
+            skeletonLayout.MaximumRowsOrColumns = columns;
+            skeletonLayout.MinItemWidth = _catalogCardWidth;
+            skeletonLayout.MinItemHeight = PosterGridLayout.MinItemHeight;
+        }
+        for (var index = 0; index < ((int[])LoadingPosterRepeater.ItemsSource).Length; index++)
+            if (LoadingPosterRepeater.TryGetElement(index) is StackPanel skeleton) SizeSkeleton(skeleton);
 
         for (var index = 0; index < _items.Count; index++)
             if (PosterRepeater.TryGetElement(index) is SiloPlayer.Controls.PosterCard card)
                 card.SetCatalogGridLayout(_catalogCardWidth);
+    }
+
+    private void LoadingPosterRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+    {
+        if (args.Element is StackPanel skeleton) SizeSkeleton(skeleton);
+    }
+
+    private void SizeSkeleton(StackPanel skeleton)
+    {
+        if (_catalogCardWidth <= 0) return;
+        skeleton.Width = _catalogCardWidth;
+        var bars = skeleton.Children.OfType<Border>().ToArray();
+        bars[0].Width = _catalogCardWidth;
+        bars[0].Height = _catalogCardWidth * 1.5;
+        bars[1].Width = _catalogCardWidth * .75;
     }
 
     private void PosterRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
