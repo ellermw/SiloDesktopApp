@@ -273,6 +273,8 @@ internal static class SeriesScreenNativeFixture
             Program.Log("PASS: a postponed date-labelled episode uses the chronological stack endpoints.");
             await VerifyReconnectAndSeasonPanelAsync(frame, fixture);
             await VerifyNewestChoiceWinsAsync(frame, fixture);
+            await VerifyOwnedHistoryAsync(host, frame, fixture);
+            await VerifyTextSizeAsync(frame, fixture);
             await VerifyPartyFollowsNewestChoiceAsync(frame, fixture);
             Program.Log("PASS: shared series screen, season deep link, virtualized 50-card ranges, in-place episode, single season, missing stack, upcoming card and narrow season details.");
         }
@@ -349,7 +351,9 @@ internal static class SeriesScreenNativeFixture
             var chosen = wire.HoldChosenEpisode();
             frame.Navigate(typeof(ItemDetailPage), "series-legacy", PageTransitionHelper.ForPageChange());
             var page = (ItemDetailPage)frame.Content;
-            await Until(() => episodes.Entered.Task.IsCompleted && page.ViewModel.Seasons.Count == 2, "legacy episode list is held");
+            await Until(() => episodes.Entered.Task.IsCompleted && page.ViewModel.Seasons.Count == 3, "legacy episode list is held");
+            Check(Pills(page).Children.OfType<Button>().Select(button => button.Content).SequenceEqual(new object[] { "Season 1", "Season 2", "Specials" }),
+                "A season the server marks as specials is named by its number.");
             var starts = await PlaybackStartsAsync();
             var writes = Volatile.Read(ref wire.RoomWrites);
             foreach (var action in new[] { "PlayButton_Click", "PlayFromStart_Click" })
@@ -390,6 +394,94 @@ internal static class SeriesScreenNativeFixture
             Check(await target == "legacy-e1", "The series lost its play target after a replaced Play.");
         }
         Program.Log("PASS: an episode or season chosen while Play or Send to room waits replaces it, also when it fails first.");
+    }
+
+    /// <summary>A series visit is one history entry of one person, with episodes, seasons and the return pill switching inside it.</summary>
+    private static async Task VerifyOwnedHistoryAsync(StackPanel host, Frame previous, Services fixture)
+    {
+        string? person = "one";
+        var frame = new Frame { Width = 1200, Height = 850 };
+        var navigation = new NavigationService { CurrentPerson = () => (true, person), Frame = frame };
+        previous.Navigate(typeof(Page), null, PageTransitionHelper.ForPageChange());
+        previous.Visibility = Visibility.Collapsed;
+        host.Children.Add(frame);
+        try
+        {
+            navigation.Navigate(typeof(Page), "start");
+            navigation.Navigate<ItemDetailPage>(new ItemDetailNavigationArgs("series-long", 73));
+            var page = (ItemDetailPage)frame.Content;
+            await Until(() => RailItems(page) == 50, "series rail under an owned history");
+            await (Task)typeof(ItemDetailPage).GetMethod("SwitchSeriesDetailAsync", Private)!.Invoke(page, ["e1", null, null])!;
+            await Until(() => page.ViewModel.Item?.ContentId == "e1" && page.ViewModel.LibraryId == null, "unscoped episode under an owned history");
+            Check(ReferenceEquals(frame.Content, page) && frame.BackStackDepth == 1 && navigation.CanGoBack
+                && !navigation.Navigate<ItemDetailPage>(new ItemDetailNavigationArgs("e1")),
+                "An in-place episode added a history entry, closed Back, or was opened twice.");
+            await Task.Delay(50);
+            navigation.Navigate(typeof(Page), "elsewhere");
+            navigation.GoBack();
+            page = (ItemDetailPage)frame.Content;
+            await Until(() => page.ViewModel.Item?.ContentId == "e1" && page.ViewModel.LibraryId == null && RailItems(page) == 50,
+                "Back restores the unscoped episode with its rail");
+            Invoke(Field<Button>(page, "_seriesBackToSeries"));
+            await Until(() => page.ViewModel.Item?.ContentId == "series-long" && page.ViewModel.LibraryId == 73, "return pill after Back");
+            Check(frame.BackStackDepth == 1, "The return pill added a history entry.");
+            await Task.Delay(50);
+            navigation.GoBack();
+            Check(frame.Content is not ItemDetailPage, "Back stopped inside the series instead of leaving it.");
+            navigation.GoForwardImmediately();
+            page = (ItemDetailPage)frame.Content;
+            await Until(() => page.ViewModel.Item?.ContentId == "series-long" && RailItems(page) == 50, "Forward returns to the series");
+
+            // No profile is chosen: Back is closed, but the page on screen still works.
+            person = null;
+            Check(!navigation.CanGoBack, "Back stayed open without a profile.");
+            navigation.GoBack();
+            frame.GoBack();
+            Check(ReferenceEquals(frame.Content, page), "A closed Back left the series.");
+            Invoke(Pills(page).Children.OfType<Button>().Single(button => Equals(button.Content, "Season 2")));
+            await Until(() => RailItems(page) == 3, "season choice while Back is closed");
+            person = "two";
+            navigation.Navigate(typeof(Page), "another person");
+            Check(frame.BackStackDepth == 0 && frame.ForwardStack.Count == 0 && !navigation.CanGoBack,
+                "Another person can go back to the first person's series.");
+            Program.Log("PASS: in-place episodes, the return pill and Back keep one owned history entry, and another person cannot reach it.");
+        }
+        finally
+        {
+            navigation.Frame = null;
+            host.Children.Remove(frame);
+            previous.Visibility = Visibility.Visible;
+        }
+    }
+
+    private static async Task VerifyTextSizeAsync(Frame frame, Services fixture)
+    {
+        var style = fixture.Settings.Load();
+        var saved = style.UiTextScale;
+        try
+        {
+            style.UiTextScale = "x-large";
+            fixture.Settings.Save(style);
+            frame.Width = 1200;
+            frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long", 73), PageTransitionHelper.ForPageChange());
+            var page = (ItemDetailPage)frame.Content;
+            await Until(() => RailItems(page) == 50, "series rail at Extra Large text");
+            await (Task)typeof(ItemDetailPage).GetMethod("SwitchSeriesDetailAsync", Private)!.Invoke(page, ["e1", null, null])!;
+            var title = (TextBlock)page.FindName("TitleText");
+            await Until(() => Math.Abs(title.FontSize - 45) < .1, "Extra Large episode title");
+            frame.Width = 390;
+            await Until(() => page.ActualWidth < 640 && Math.Abs(title.FontSize - 30) < .1, "Extra Large episode title after the window narrows");
+            frame.Width = 1200;
+            await Until(() => page.ActualWidth > 1024 && Math.Abs(title.FontSize - 45) < .1, "Extra Large episode title after the window widens");
+            Check(Math.Abs(Find<TextBlock>(page, "SeriesEpisodesHeading")!.FontSize - 25) < .1, "The episodes heading ignores the text size.");
+            await MediaParityNativeFixture.CaptureAsync(frame, "series-episode-extra-large-text-wide.png");
+            Program.Log("PASS: the series hero title keeps the profile's text size when the window changes.");
+        }
+        finally
+        {
+            style.UiTextScale = saved;
+            fixture.Settings.Save(style);
+        }
     }
 
     private static async Task VerifyPartyFollowsNewestChoiceAsync(Frame frame, Services fixture)
@@ -528,6 +620,7 @@ internal static class SeriesScreenNativeFixture
         private readonly SiloApiClient _api;
         private readonly CatalogApi _catalog;
         private readonly SettingsApi _settings;
+        private readonly AccessibilityService _accessibility;
         private readonly RequestsApi _requests;
         private readonly PlaybackApi _playback;
         private readonly AuthService _auth;
@@ -540,6 +633,7 @@ internal static class SeriesScreenNativeFixture
         private readonly object _orderActivity;
         internal Wire Transport { get; } = new();
         internal PlayerService Player => _player;
+        internal SettingsService Settings { get; } = new(Path.Combine(Program.ResultDirectory, "series-screen-settings"));
         internal ItemDetailPrefetchCache Cache => _cache;
         internal DetailMetadataChangeHub Metadata => _metadata;
         internal Action? ToastRequested { get; set; }
@@ -563,7 +657,8 @@ internal static class SeriesScreenNativeFixture
             _order = new(_api, new MediaMaintenanceApi(_api));
             _orderActivity = Activator.CreateInstance(_orderActivityType, nonPublic: true)!;
             _player = new(_playback, _catalog, _auth, _api,
-                new SettingsService(Path.Combine(Program.ResultDirectory, "series-screen-settings")), _settings);
+                Settings, _settings);
+            _accessibility = new(Settings, new ThemeService(Settings, _settings));
             _spoilers = new(_settings);
             _cache = new((id, _) => _catalog.GetItemDetailAsync(id));
             _metadata = new(_cache, coalesceWindow: TimeSpan.FromMilliseconds(40));
@@ -576,6 +671,7 @@ internal static class SeriesScreenNativeFixture
             if (type == typeof(HttpClient)) return _http;
             if (type == typeof(CatalogApi)) return _catalog;
             if (type == typeof(SettingsApi)) return _settings;
+            if (type == typeof(AccessibilityService)) return _accessibility;
             if (type == typeof(AuthService)) return _auth;
             if (type == typeof(RequestsApi)) return _requests;
             if (type == typeof(EpisodeOrderApi)) return _order;
@@ -747,7 +843,7 @@ internal static class SeriesScreenNativeFixture
                 "/api/v2/catalog/series/series-long/seasons" => new { items = new[] { Season("season-1", 1, 55), Season("season-2", 2, 1) } },
                 "/api/v2/catalog/series/series-single/seasons" => new { items = SingleSeasonChanged
                     ? new[] { Season("season-single", 1, 1), Season("season-single-2", 2, 1) } : new[] { Season("season-single", 1, 1) } },
-                "/api/v2/catalog/series/series-legacy/seasons" => new { items = new[] { UnwatchedSeason("season-legacy", 1), UnwatchedSeason("season-legacy-2", 2) } },
+                "/api/v2/catalog/series/series-legacy/seasons" => new { items = new[] { UnwatchedSeason("season-legacy", 1), UnwatchedSeason("season-legacy-2", 2), UnwatchedSeason("season-legacy-extras", 3, specials: true) } },
                 Catalog + "season-legacy/episodes" or "/api/v2/catalog/series/series-legacy/seasons/1/episodes"
                     => new { items = new[] { Episode("legacy-e1", 1, 1, past, false) } },
                 Catalog + "season-legacy-2/episodes" or "/api/v2/catalog/series/series-legacy/seasons/2/episodes"
@@ -795,7 +891,7 @@ internal static class SeriesScreenNativeFixture
                 backdrop_url = "https://series-native-fixture.invalid/art/series.png", logo_url = "https://series-native-fixture.invalid/art/series.png" };
         private static object Season(string id, int number, int count) => new { content_id = id, season_number = number,
             episode_count = count, title = "Provider season title", user_data = new { watched_count = id == "season-1" ? 1 : 0 } };
-        private static object UnwatchedSeason(string id, int number) => new { content_id = id, season_number = number,
+        private static object UnwatchedSeason(string id, int number, bool specials = false) => new { content_id = id, season_number = number, is_specials = specials,
             episode_count = 1, title = "Provider season title", user_data = new { watched_count = 0, unplayed_count = 1 } };
         private static object SeasonDetail(string id, string seriesId, int number, string overview, string? pending = null) => new { content_id = id, type = "season", pending_translation_language = pending,
             series_id = seriesId, title = "Provider season title", season_number = number, overview,

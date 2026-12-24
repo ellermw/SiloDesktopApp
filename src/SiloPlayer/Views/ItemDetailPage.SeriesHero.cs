@@ -65,9 +65,16 @@ public sealed partial class ItemDetailPage
             ? new Thickness(16, Math.Clamp(width * .32, 96, 256), 16, 12)
             : new Thickness(40, 64, 40, 20);
         HeroInfoPanel.MaxWidth = _isEmbeddedSeason ? 704 : narrow ? width - 32 : Math.Min(704, width * .56);
-        TitleText.FontSize = _isEmbeddedSeason ? 18 : episode ? (narrow ? 24 : 36)
+        // The window chooses this size again on every resize; the profile's text size stays on top of it.
+        var titleSize = _isEmbeddedSeason ? 18 : episode ? (narrow ? 24 : 36)
             : narrow ? Math.Clamp(width * .06, 20, 30) : 56;
-        TitleText.LineHeight = TitleText.FontSize * 1.15;
+        if (App.Services.GetService<AccessibilityService>() is { } accessibility)
+            accessibility.SetLayoutTextSize(TitleText, titleSize, titleSize * 1.15);
+        else
+        {
+            TitleText.FontSize = titleSize;
+            TitleText.LineHeight = titleSize * 1.15;
+        }
         TitleText.MaxLines = 2;
         HeroLogoImage.Height = HeroLogoImage.MaxHeight = TitleArtPending.Height = narrow ? 56 : 80;
         HeroLogoImage.MaxWidth = TitleArtPending.MaxWidth = narrow ? Math.Min(width * .78, 320) : 480;

@@ -209,6 +209,7 @@ public sealed partial class ItemDetailPage
         var title = new TextBlock { Name = "SeriesEpisodesHeading", FontSize = 20, VerticalAlignment = VerticalAlignment.Center,
             FontWeight = Microsoft.UI.Text.FontWeights.Bold };
         Localized.SetText(title, "web.detail.episodes.heading");
+        App.Services.GetService<AccessibilityService>()?.ApplySaved(title);
         _seriesToolbarLayout.Children.Add(title);
         _seriesPills = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
             HorizontalAlignment = HorizontalAlignment.Left };
@@ -369,10 +370,10 @@ public sealed partial class ItemDetailPage
     private static string SeriesSeasonTitle(Season season)
         => SeriesSeasonTitle(season.SeasonNumber, season.IsSpecials);
 
+    // The shared season name; the server's specials mark decides before the number, which can be any.
     private static string SeriesSeasonTitle(int? number, bool specials)
-        => specials || number == 0 ? AppStrings.Get("web.detail.seasons.specials")
-            : number.HasValue ? AppStrings.Get("web.detail.seasons.numbered", new Dictionary<string, object?> { ["season"] = number })
-            : AppStrings.Get("web.detail.seasons.seasonFallback");
+        => specials ? SeasonLabels.DisplayName(0)
+            : number is { } season ? SeasonLabels.DisplayName(season) : AppStrings.Get("web.detail.seasons.seasonFallback");
 
     private async Task LoadSeriesNavigationAsync(bool reload)
     {
