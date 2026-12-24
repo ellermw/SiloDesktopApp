@@ -18,6 +18,7 @@ public sealed partial class ItemDetailPage
     private Image? _episodeSeriesLogoImage;
     private string? _seriesPlayLabelId;
     private string? _seriesPlayLabelCode;
+    private string? _seriesPlayLabelMode;
     private CancellationTokenSource? _seriesPlayLabelRead;
     private StackPanel? _seriesCastSection;
     private StackPanel? _seriesCastCards;
@@ -74,7 +75,7 @@ public sealed partial class ItemDetailPage
         if (_episodeSeriesLogoImage != null) _episodeSeriesLogoImage.Height = narrow ? 36 : 56;
         if (_seriesBackToSeries != null)
         {
-            _seriesBackToSeries.Margin = new Thickness(48, width < 640 ? 16 : 24, 16, 0);
+            _seriesBackToSeries.Margin = new Thickness(48, 24, 16, 0);
             _seriesBackToSeries.Visibility = episode ? Visibility.Visible : Visibility.Collapsed;
         }
         if (_seriesScreen != null)
@@ -137,10 +138,7 @@ public sealed partial class ItemDetailPage
         };
         BreadcrumbPanel.Children.Add(_episodeSeriesLogoImage);
         BreadcrumbPanel.Children.Add(_episodeSeriesName);
-        var label = DateTimeDisplay.EpisodeAirDate(screen.Series?.EpisodeLabels ?? item.EpisodeLabels, item.AirDate)
-            ?? (item.SeasonNumber is int season && item.EpisodeNumber is int episode ? EpisodeLabels.Code(season, episode) : null);
-        TitleText.Text = string.IsNullOrEmpty(label) || string.IsNullOrWhiteSpace(item.Title) ? label ?? item.Title
-            : $"\u200E{label}\u200E · {item.Title}";
+        UpdateSeriesEpisodeTitle(item);
         TitleText.Visibility = Visibility.Visible;
         if (_imageCts is { } image)
         {
@@ -148,6 +146,21 @@ public sealed partial class ItemDetailPage
                 _ = LoadEpisodeSeriesLogoAsync(item, screen, logo, _episodeSeriesLogoImage, _episodeSeriesName, image.Token);
             LoadSeriesHeroBackdrop(item, image.Token);
         }
+    }
+
+    private void UpdateSeriesEpisodeTitle(MediaItemDetail item)
+    {
+        if (_seriesScreen is not { } screen || item.Type != "episode") return;
+        var date = DateTimeDisplay.EpisodeAirDate(screen.Series?.EpisodeLabels ?? item.EpisodeLabels, item.AirDate);
+        if (date != null)
+        {
+            TitleText.Text = string.IsNullOrWhiteSpace(item.Title) ? date : item.Title;
+            return;
+        }
+        var code = _episodeRangeRow is { } row && row.ContentId == item.ContentId ? EpisodeRange.Code(row)
+            : item.SeasonNumber is int season && item.EpisodeNumber is int episode ? EpisodeLabels.Code(season, episode) : null;
+        TitleText.Text = string.IsNullOrEmpty(code) || string.IsNullOrWhiteSpace(item.Title) ? code ?? item.Title
+            : $"\u200E{code}\u200E · {item.Title}";
     }
 
     private void RenderSeriesSections(MediaItemDetail series)
@@ -196,20 +209,31 @@ public sealed partial class ItemDetailPage
     private async Task LoadEpisodeSeriesLogoAsync(MediaItemDetail item, SeriesScreen screen, string url,
         Image image, TextBlock name, CancellationToken token)
     {
+        var revision = _titleArtRevision;
         await ReadDetailCompanionAsync(item, token, async current =>
         {
-            var settings = App.Services.GetRequiredService<SettingsApi>();
-            var preference = await settings.GetEffectiveSettingsAsync(["ui.title_art"], token);
-            if (!current()) return false;
-            if (preference.Settings.FirstOrDefault(setting => setting.Key == "ui.title_art")?.EffectiveValue == "false")
-                return true;
+            var show = await ReadTitleArtPreferenceAsync(screen, token);
+            if (!current() || revision != _titleArtRevision) return false;
+            if (!show) return true;
             var bitmap = await ReadSeriesArtAsync(screen.Id, "logo", url, 400, token);
-            if (!current() || !ReferenceEquals(image, _episodeSeriesLogoImage) || bitmap == null) return false;
+            if (!current() || revision != _titleArtRevision || !ReferenceEquals(image, _episodeSeriesLogoImage) || bitmap == null) return false;
             image.Source = bitmap;
             image.Visibility = Visibility.Visible;
             name.Visibility = Visibility.Collapsed;
             return true;
         });
+    }
+
+    private async Task<bool> ReadTitleArtPreferenceAsync(SeriesScreen? screen, CancellationToken token)
+    {
+        if (screen?.TitleArtEnabled is { } cached) return cached;
+        var revision = _titleArtRevision;
+        var preference = await App.Services.GetRequiredService<SettingsApi>().GetEffectiveSettingsAsync(["ui.title_art"], token);
+        var value = preference.Settings.FirstOrDefault(setting => setting.Key == "ui.title_art")?.EffectiveValue;
+        var show = !bool.TryParse(value, out var choice) || choice;
+        if (screen != null && ReferenceEquals(screen, _seriesScreen) && revision == _titleArtRevision
+            && !token.IsCancellationRequested) screen.TitleArtEnabled = show;
+        return show;
     }
 
     private void LoadSeriesHeroBackdrop(MediaItemDetail item, CancellationToken token)
@@ -285,14 +309,21 @@ public sealed partial class ItemDetailPage
                 ? "playNext" : "play";
         void Display(string code) => MediaItemCardActions.BindText(PlayButtonText, "Text",
             element => element.Text = $"{AppStrings.Get($"web.detail.actions.{mode}")} \u200E{code}\u200E");
-        if (_seriesPlayLabelId == targetId && _seriesPlayLabelCode != null)
-        {
-            Display(_seriesPlayLabelCode);
-            return;
-        }
         if (row != null && (!EpisodeLabels.UsesAirDate(labels) || row.ContentId == targetId && row.AirDate != null))
         {
-            if (SeriesEpisodeCode(row, targetId) is { } code) Display(code);
+            if (SeriesEpisodeCode(row, targetId) is { } code)
+            {
+                _seriesPlayLabelId = targetId;
+                _seriesPlayLabelCode = code;
+                _seriesPlayLabelMode = mode;
+                Display(code);
+            }
+            return;
+        }
+        if (_seriesPlayLabelId == targetId && _seriesPlayLabelCode != null)
+        {
+            if (!item.HasAuthoritativePlayTarget && mode == "play") mode = _seriesPlayLabelMode ?? mode;
+            Display(_seriesPlayLabelCode);
             return;
         }
         if (!screen.Loaded && !screen.Failed) return;
@@ -315,6 +346,7 @@ public sealed partial class ItemDetailPage
                     || !ReferenceEquals(ViewModel.Item, item) || targetId != _playableContentId
                     || target is not { SeasonNumber: int season, EpisodeNumber: int episode }) return;
                 _seriesPlayLabelCode = DateTimeDisplay.EpisodeAirDate(labels, target.AirDate) ?? EpisodeLabels.Code(season, episode);
+                _seriesPlayLabelMode = mode;
                 Display(_seriesPlayLabelCode);
             }
             catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException) { }

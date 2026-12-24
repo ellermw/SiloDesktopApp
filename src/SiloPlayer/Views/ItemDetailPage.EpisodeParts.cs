@@ -44,6 +44,7 @@ public sealed partial class ItemDetailPage
         }
         _episodeRangeRow = row is not null && (_seriesScreen != null || row.ContentId == item?.ContentId) && EpisodeRange.Count(row) > 1
             ? row : null;
+        if (item != null) UpdateSeriesEpisodeTitle(item);
         if (item?.EpisodeNumber is { } episode && _episodeBreadcrumb is { } breadcrumb)
             breadcrumb.Text = EpisodeBreadcrumbLabel(item, episode);
 

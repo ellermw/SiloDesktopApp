@@ -281,7 +281,8 @@ public class NavigationService
         if (pageType == typeof(ItemDetailPage))
         {
             static (string? Id, int? Library) DetailRoute(object? value) => value is ItemDetailNavigationArgs args
-                ? (args.SeriesVisit?.ContentId ?? args.ContentId, args.LibraryId) : (value as string, null);
+                ? args.SeriesVisit is { } visit ? (visit.ContentId, visit.DetailLibraryId) : (args.ContentId, args.LibraryId)
+                : (value as string, null);
             return DetailRoute(left) == DetailRoute(right);
         }
         return ParametersEqual(left, right) || (pageType == typeof(PersonDetailPage) && PersonDetailPage.PersonKey(left) is { } personId

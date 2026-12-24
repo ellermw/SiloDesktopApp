@@ -1305,6 +1305,8 @@ public sealed partial class ItemDetailPage : Page
     {
         var seriesSwitch = _seriesSwitchCommitting ? _seriesSelectionRead : null;
         var ownsCollectionsAtLoad = ViewModel.OwnsSeriesEpisodeSelection;
+        ViewModel.HasSeriesCollectionsLibrary = seriesSwitch != null && _seriesScreen != null || _seriesRestore != null;
+        ViewModel.SeriesCollectionsLibraryId = _seriesRestore is { } restore ? restore.SeriesLibraryId : _seriesScreen?.Library;
         if (seriesSwitch != null) _pendingDetailChanges = 0;
         // Navigation away removes this subscription; cached revisits need it too.
         ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
@@ -1354,7 +1356,7 @@ public sealed partial class ItemDetailPage : Page
         ContentScroll.Visibility = Visibility.Visible;
 
         // Subscribe to player state changes to refresh play button after playback ends
-        if (!_subscribedToStateChanged)
+        if (!_isEmbeddedSeason && !_subscribedToStateChanged)
         {
             _subscribedToStateChanged = true;
             _playerService = App.Services.GetRequiredService<Services.PlayerService>();
@@ -1367,7 +1369,7 @@ public sealed partial class ItemDetailPage : Page
         {
             _currentContentId = contentId;
             // Watch before the first read, so a change that lands during it is not lost.
-            BeginServerMetadataWatch(contentId);
+            if (!_isEmbeddedSeason) BeginServerMetadataWatch(contentId);
             if (preparedItem == null) ShowBookSkeleton(libraryId);
             await ViewModel.LoadRouteInLibraryAsync(contentId, libraryId,
                 _playerService?.PendingProgressSave ?? Task.CompletedTask, preparedItem, navigationToken);
@@ -1478,11 +1480,14 @@ public sealed partial class ItemDetailPage : Page
             // Current WebUI shows "More Like This" only on movie and series pages.
             if (ViewModel.Item?.Type is "movie" or "series" || _seriesScreen != null && ViewModel.Item?.Type == "episode")
             {
-                SimilarSection.Visibility = Visibility.Visible;
-                SimilarLoadingSkeleton.Visibility = Visibility.Visible;
-                SimilarLoadError.Visibility = Visibility.Collapsed;
-                SimilarPanel.Visibility = Visibility.Collapsed;
-                _ = LoadSimilarItemsAsync();
+                if (!ViewModel.HasLoadedSeriesRecommendations)
+                {
+                    SimilarSection.Visibility = Visibility.Visible;
+                    SimilarLoadingSkeleton.Visibility = Visibility.Visible;
+                    SimilarLoadError.Visibility = Visibility.Collapsed;
+                    SimilarPanel.Visibility = Visibility.Collapsed;
+                    _ = LoadSimilarItemsAsync();
+                }
                 if (ViewModel.Item?.Type == "episode" && !ownsCollectionsAtLoad) _ = ViewModel.RefreshItemCollectionsAsync();
             }
 
@@ -2016,7 +2021,7 @@ public sealed partial class ItemDetailPage : Page
             : Visibility.Visible;
 
         // F7: set dynamic window title to the item's name
-        if (App.MainWindowInstance is MainWindow mw)
+        if (!_isEmbeddedSeason && App.MainWindowInstance is MainWindow mw)
             mw.SetDynamicTitle(item.Title);
 
         // Content rating in pill badge
@@ -5088,10 +5093,18 @@ public sealed partial class ItemDetailPage : Page
         {
             var parentId = item.SeriesId;
             var navigation = _navigationCts;
+            var targetSeason = SeriesPrimaryActionResolver.Resolve(ViewModel.Seasons).TargetSeasonId;
+            if (navigation != null && _seriesScreen is { Loaded: false, PrimaryReady: { } ready } pending
+                && pending.Selected?.ContentId == targetSeason && targetSeason != null)
+            {
+                try { await ready.WaitAsync(navigation.Token); }
+                catch (OperationCanceledException) when (navigation.IsCancellationRequested) { return null; }
+                if (!ReferenceEquals(ViewModel.Item, item) || !ReferenceEquals(_navigationCts, navigation)) return null;
+            }
             await ApplySeriesActionAsync();
             if (!ReferenceEquals(ViewModel.Item, item) || item.SeriesId != parentId
                 || !ReferenceEquals(_navigationCts, navigation) || navigation?.IsCancellationRequested == true) return null;
-            var targetSeason = SeriesPrimaryActionResolver.Resolve(ViewModel.Seasons).TargetSeasonId;
+            targetSeason = SeriesPrimaryActionResolver.Resolve(ViewModel.Seasons).TargetSeasonId;
             if (!item.HasAuthoritativePlayTarget && ViewModel.EpisodesSeasonContentId != targetSeason
                 && !(_seriesScreen is { Loaded: true, Failed: false } screen && screen.Selected?.ContentId == targetSeason)) return null;
             return _playableContentId;
@@ -7450,10 +7463,15 @@ public sealed partial class ItemDetailPage : Page
         {
             if (!IsLoaded || !client.IsCurrentContext(authority) || ViewModel.Item is not { } item || _imageCts == null) return;
             if (_isEmbeddedSeason) return;
-            if (_seriesScreen != null && item.Type == "episode")
+            if (_seriesScreen is { } screen)
             {
-                RenderSeriesEpisodeHero(item);
-                return;
+                screen.TitleArtEnabled = null;
+                ++_titleArtRevision;
+                if (item.Type == "episode")
+                {
+                    RenderSeriesEpisodeHero(item);
+                    return;
+                }
             }
             _ = LoadTitleArtPreferenceAsync(item, _imageCts.Token);
         });
@@ -7473,9 +7491,7 @@ public sealed partial class ItemDetailPage : Page
             var show = true;
             try
             {
-                var result = await App.Services.GetRequiredService<SiloPlayer.Core.Api.SettingsApi>().GetEffectiveSettingsAsync(["ui.title_art"], ct);
-                var value = result.Settings.FirstOrDefault(setting => setting.Key == "ui.title_art")?.EffectiveValue;
-                if (bool.TryParse(value, out var choice)) show = choice;
+                show = await ReadTitleArtPreferenceAsync(_seriesScreen, ct);
             }
             catch (OperationCanceledException) { return; }
             catch { /* Missing or failed reads resolve to the published contract default. */ }

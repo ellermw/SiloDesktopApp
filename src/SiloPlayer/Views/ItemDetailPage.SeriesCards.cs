@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Media;
@@ -16,10 +17,10 @@ namespace SiloPlayer.Views;
 
 public sealed partial class ItemDetailPage
 {
-    private static readonly ConcurrentDictionary<(ApiIdentityContext Owner, string Series), string> SeriesWrites = new();
+    private sealed record SeriesRequestWrite(string SeasonId, SeasonRequestOffer Offer, string Label);
+    private sealed record SeriesRequestChanged(ApiIdentityContext Owner, string Series, bool Settled, string? RefusedBody = null);
+    private static readonly ConcurrentDictionary<(ApiIdentityContext Owner, string Series), SeriesRequestWrite> SeriesWrites = new();
     private CancellationTokenSource? _seriesRequestRead;
-    private string? _seriesPendingRequestLabel;
-    private SeasonRequestOffer _seriesPendingOffer;
 
     private FrameworkElement BuildSeriesRailCard(SeriesEpisodeCard card)
     {
@@ -91,12 +92,7 @@ public sealed partial class ItemDetailPage
         artworkLayout.Children.Add(aspect);
         var image = new Image { Stretch = Stretch.UniformToFill, Opacity = upcoming ? .25 : .4 };
         var blur = new Image { Stretch = Stretch.UniformToFill, Opacity = upcoming ? .13 : .22 };
-        var calendar = new FontIcon
-        {
-            Glyph = "\uE787", FontSize = 28, Opacity = .55,
-            Foreground = upcoming ? SeriesBrush("AccentBrush") : amber,
-        };
-        var still = new Grid { Children = { blur, image, calendar } };
+        var still = new Grid { Children = { blur, image } };
         var border = new Border
         {
             CornerRadius = new CornerRadius(12), Background = SeriesBrush("CardBackgroundBrush"),
@@ -164,8 +160,10 @@ public sealed partial class ItemDetailPage
         };
         if (stack)
         {
-            var date = new TextBlock { Text = AppStrings.Get(dateKey, dateArgs), HorizontalAlignment = HorizontalAlignment.Center, FontSize = 11 };
-            var badges = new StackPanel { Children = { pill, date },
+            var date = new Grid { HorizontalAlignment = HorizontalAlignment.Center };
+            date.Children.Add(new Border { Background = SeriesBrush("AppBackgroundBrush"), Opacity = .8, CornerRadius = new CornerRadius(12) });
+            date.Children.Add(new TextBlock { Text = AppStrings.Get(dateKey, dateArgs), Margin = new Thickness(8, 2, 8, 2), FontSize = 11 });
+            var badges = new StackPanel { Spacing = 4, Children = { pill, date },
                 VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
             var expand = new Button { Name = "SeriesMissingStackStill", Content = badges, Padding = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
@@ -218,10 +216,21 @@ public sealed partial class ItemDetailPage
         if (card.Run is { Count: > 0 } run && (stack || ReferenceEquals(episode, run[0]) || ReferenceEquals(episode, run[^1])))
         {
             var button = SeriesButton(stack ? "web.detail.missing.showAll" : "web.detail.missing.fold",
-                () => _ = ToggleMissingStackAsync(screen, card));
+                () => _ = ToggleMissingStackAsync(screen, card), text: false);
             button.Name = "SeriesMissingStackToggle";
-            button.Padding = new Thickness(5, 1, 5, 1);
-            button.MinHeight = 24;
+            button.Style = (Style)Application.Current.Resources["GhostButtonStyle"];
+            button.Padding = new Thickness(0);
+            button.MinHeight = 20;
+            button.BorderThickness = new Thickness(0);
+            var key = stack ? "web.detail.missing.showAll" : "web.detail.missing.fold";
+            var linkText = new TextBlock { FontSize = 12 };
+            Localized.SetText(linkText, key);
+            Localized.SetName(button, key);
+            button.Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 4,
+                Children = { linkText, new FontIcon { FontSize = 10, Glyph = stack ? "\uE70D" : "\uE70E" } },
+            };
             details.Children.Add(button);
         }
         var result = new StackPanel { Name = upcoming ? "SeriesUpcomingEpisode" : stack ? "SeriesMissingStack" : "SeriesMissingEpisode" };
@@ -239,14 +248,14 @@ public sealed partial class ItemDetailPage
             artwork?.Cancel();
             artwork?.Dispose();
             artwork = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
-            _ = LoadUnavailableSeriesArtAsync(screen, episode, image, blur, calendar, artwork.Token);
+            _ = LoadUnavailableSeriesArtAsync(screen, episode, image, blur, artwork.Token);
         };
         result.Unloaded += (_, _) => { artwork?.Cancel(); artwork?.Dispose(); artwork = null; };
         return result;
     }
 
     private async Task LoadUnavailableSeriesArtAsync(SeriesScreen screen, Episode episode, Image image, Image blur,
-        FrameworkElement fallback, CancellationToken token)
+        CancellationToken token)
     {
         var api = App.Services.GetRequiredService<SiloApiClient>();
         var owner = api.CaptureContext();
@@ -261,31 +270,47 @@ public sealed partial class ItemDetailPage
             {
                 var resolved = new Uri(new Uri(api.BaseUrl.TrimEnd('/') + "/"), url);
                 if (resolved.Scheme is not ("https" or "http")) continue;
-                var bytes = await App.Services.GetRequiredService<ImageService>().GetImageAsync(episode.ContentId,
-                    poster ? "poster" : "still", resolved.AbsoluteUri, App.Services.GetRequiredService<HttpClient>(), token);
-                if (!Current()) return;
-                if (bytes is not { Length: > 0 }) continue;
-                var grey = await ArtworkEffects.TransformAsync(bytes, blur: false, token);
-                var bitmap = new BitmapImage { DecodePixelWidth = 480 };
-                using var stream = new MemoryStream(grey);
-                await bitmap.SetSourceAsync(stream.AsRandomAccessStream());
-                if (!Current()) return;
-                image.Stretch = poster ? Stretch.Uniform : Stretch.UniformToFill;
-                image.Source = bitmap;
-                fallback.Visibility = Visibility.Collapsed;
+                Task<(BitmapImage Image, BitmapImage? Blur)?> read;
                 if (poster)
                 {
-                    var softened = await ArtworkEffects.BlurEpisodeStillAsync(grey, token);
-                    var blurred = new BitmapImage { DecodePixelWidth = 480 };
-                    using var blurStream = new MemoryStream(softened);
-                    await blurred.SetSourceAsync(blurStream.AsRandomAccessStream());
-                    if (Current()) blur.Source = blurred;
+                    var id = season != null && url == season.PosterUrl ? season.ContentId : screen.Id;
+                    var key = (id, resolved.AbsoluteUri);
+                    if (!screen.UnavailablePosters.TryGetValue(key, out read!) || read.IsCanceled || read.IsFaulted)
+                    {
+                        var visitToken = _navigationCts?.Token ?? token;
+                        screen.UnavailablePosters[key] = read = ReadUnavailableArtAsync(id, resolved, poster: true, visitToken);
+                    }
                 }
+                else read = ReadUnavailableArtAsync(episode.ContentId, resolved, poster: false, token);
+                var art = await read.WaitAsync(token);
+                if (!Current()) return;
+                if (art == null) continue;
+                image.Stretch = poster ? Stretch.Uniform : Stretch.UniformToFill;
+                image.Source = art.Value.Image;
+                blur.Source = art.Value.Blur;
                 return;
             }
             catch (OperationCanceledException) { return; }
             catch { /* Try the next artwork offered by the catalog. */ }
         }
+    }
+
+    private static async Task<(BitmapImage Image, BitmapImage? Blur)?> ReadUnavailableArtAsync(string id, Uri uri, bool poster,
+        CancellationToken token)
+    {
+        var bytes = await App.Services.GetRequiredService<ImageService>().GetImageAsync(id,
+            poster ? "poster" : "still", uri.AbsoluteUri, App.Services.GetRequiredService<HttpClient>(), token);
+        if (bytes is not { Length: > 0 }) return null;
+        var grey = await ArtworkEffects.TransformAsync(bytes, blur: false, token);
+        var bitmap = new BitmapImage { DecodePixelWidth = 480 };
+        using var stream = new MemoryStream(grey);
+        await bitmap.SetSourceAsync(stream.AsRandomAccessStream());
+        if (!poster) return (bitmap, null);
+        var softened = await ArtworkEffects.BlurEpisodeStillAsync(grey, token);
+        var blurred = new BitmapImage { DecodePixelWidth = 480 };
+        using var blurStream = new MemoryStream(softened);
+        await blurred.SetSourceAsync(blurStream.AsRandomAccessStream());
+        return (bitmap, blurred);
     }
 
     private async Task ToggleMissingStackAsync(SeriesScreen screen, SeriesEpisodeCard card)
@@ -338,11 +363,11 @@ public sealed partial class ItemDetailPage
         var requests = App.Services.GetRequiredService<RequestsApi>();
         var owner = requests.CaptureIdentityContext();
         var busy = SeriesWrites.TryGetValue((owner, screen.Id), out var sendingFor);
-        var pending = busy && sendingFor == season.ContentId ? _seriesPendingRequestLabel : null;
-        var offer = busy ? _seriesPendingOffer : SeriesEpisodeNavigation.RequestOffer(screen.RequestState,
+        var pending = sendingFor?.SeasonId == season.ContentId ? sendingFor : null;
+        var offer = pending?.Offer ?? SeriesEpisodeNavigation.RequestOffer(screen.RequestState,
             season.ContentId, season.SeasonNumber, screen.RefusedRequests);
         if (pending == null && (busy || offer == SeasonRequestOffer.None)) return null;
-        var key = pending ?? (offer switch
+        var key = pending?.Label ?? (offer switch
         {
             SeasonRequestOffer.Request => "web.detail.missing.request",
             SeasonRequestOffer.Follow => "web.detail.missing.notifyMe",
@@ -406,11 +431,11 @@ public sealed partial class ItemDetailPage
         var api = App.Services.GetRequiredService<SiloApiClient>();
         var identity = requests.CaptureIdentityContext();
         var key = (identity, screen.Id);
-        if (!SeriesWrites.TryAdd(key, season.ContentId)) return;
-        _seriesPendingOffer = offer;
-        _seriesPendingRequestLabel = offer == SeasonRequestOffer.Request ? "web.detail.missing.requesting"
+        var label = offer == SeasonRequestOffer.Request ? "web.detail.missing.requesting"
             : offer == SeasonRequestOffer.Follow ? "web.detail.missing.notifyMe" : "web.detail.missing.notifying";
-        RefreshRealizedSeriesCards();
+        if (!SeriesWrites.TryAdd(key, new(season.ContentId, offer, label))) return;
+        WeakReferenceMessenger.Default.Send(new SeriesRequestChanged(identity, screen.Id, Settled: false));
+        string? refusedBody = null;
         try
         {
             if (offer == SeasonRequestOffer.Request)
@@ -425,7 +450,10 @@ public sealed partial class ItemDetailPage
         catch (Exception ex)
         {
             if (offer == SeasonRequestOffer.Request && ex is ApiException refusal && SeriesEpisodeNavigation.IsRequestRefusal(refusal.StatusCode))
-                screen.RefusedRequests.Add(SeriesEpisodeNavigation.RequestKey(season.ContentId, state.Request));
+            {
+                refusedBody = SeriesEpisodeNavigation.RequestKey(season.ContentId, state.Request);
+                screen.RefusedRequests.Add(refusedBody);
+            }
             if (ReferenceEquals(_seriesScreen, screen) && ReferenceEquals(_navigationCts, visit)
                 && !visit.IsCancellationRequested && api.IsCurrentIdentityContext(identity))
                 App.Services.GetRequiredService<ToastService>().Error(ex, MediaItemCardActions.Problem(ex));
@@ -434,14 +462,20 @@ public sealed partial class ItemDetailPage
         {
             // State is only cached for the visible season. Any other season starts a fresh read when opened.
             SeriesWrites.TryRemove(key, out _);
-            if (ReferenceEquals(_seriesScreen, screen))
-            {
-                _seriesPendingRequestLabel = null;
-                if (_navigationCts is { IsCancellationRequested: false } && api.IsCurrentIdentityContext(identity))
-                    await RefreshSeriesRequestStateAsync(screen);
-            }
+            WeakReferenceMessenger.Default.Send(new SeriesRequestChanged(identity, screen.Id, Settled: true, refusedBody));
         }
     }
+
+    private void OnSeriesRequestChanged(SeriesRequestChanged change)
+        => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_seriesScreen is not { } screen || screen.Id != change.Series
+                || _navigationCts is not { IsCancellationRequested: false }
+                || !App.Services.GetRequiredService<SiloApiClient>().IsCurrentIdentityContext(change.Owner)) return;
+            if (change.RefusedBody != null) screen.RefusedRequests.Add(change.RefusedBody);
+            if (change.Settled && screen.Rail.HasMissingEpisodes) _ = RefreshSeriesRequestStateAsync(screen);
+            else RefreshRealizedSeriesCards();
+        });
 
     private void StartSeriesDayWatch(SeriesScreen screen)
     {

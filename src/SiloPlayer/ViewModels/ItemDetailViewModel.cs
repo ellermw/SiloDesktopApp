@@ -1114,6 +1114,10 @@ public partial class ItemDetailViewModel : ObservableObject,
     public ObservableCollection<Episode> Episodes { get; } = [];
     public ObservableCollection<MediaItem> SimilarItems { get; } = [];
     private bool _similarLoaded;
+    private (string SeriesId, ApiRequestContext Context, long Language)? _seriesSimilarOwner;
+    internal bool HasLoadedSeriesRecommendations => _seriesSimilarOwner is { } owner
+        && Item is { } item && owner.SeriesId == (item.Type == "series" ? item.ContentId : item.SeriesId)
+        && _catalogApi.IsCurrentContext(owner.Context) && owner.Language == _catalogApi.MetadataLanguageGeneration;
     private bool _seasonsLoaded;
 
     public string RuntimeDisplay => Item?.Runtime > 0
@@ -1180,7 +1184,16 @@ public partial class ItemDetailViewModel : ObservableObject,
         // visible membership row or detach focused controls below that row.
         if (!CanPreserveBoxSet(contentId)) RetireBoxSet();
         else CancelBoxSetRead();
-        if (_alsoInContentId != contentId) RetireItemCollections();
+        var seriesId = OwnsSeriesEpisodeSelection ? preparedItem?.Type switch
+        {
+            "series" => preparedItem.ContentId,
+            "episode" => preparedItem.SeriesId,
+            _ => null,
+        } : null;
+        var collectionsLibrary = HasSeriesCollectionsLibrary ? SeriesCollectionsLibraryId : LibraryId;
+        var keepSeriesCollections = seriesId != null && CanKeepAlsoIn(seriesId, collectionsLibrary);
+        var keepSeriesSimilar = seriesId != null && HasLoadedSeriesRecommendations && _seriesSimilarOwner?.SeriesId == seriesId;
+        if (_alsoInContentId != contentId && !keepSeriesCollections) RetireItemCollections();
         else CancelItemCollectionsRead();
         CancelDetailLoad();
         _stateRefreshActive = true;
@@ -1210,8 +1223,12 @@ public partial class ItemDetailViewModel : ObservableObject,
         IsEpisodesLoading = false;
         Seasons.Clear();
         Episodes.Clear();
-        SimilarItems.Clear();
-        _similarLoaded = false;
+        if (!keepSeriesSimilar)
+        {
+            SimilarItems.Clear();
+            _similarLoaded = false;
+            _seriesSimilarOwner = null;
+        }
         _seasonsLoaded = false;
         SeasonsLoadFailed = false;
         EpisodesLoadFailed = false;
@@ -1301,7 +1318,7 @@ public partial class ItemDetailViewModel : ObservableObject,
                 _initialProgressSaves.Clear();
             }
             _ = RefreshBoxSetAsync();
-            _ = RefreshItemCollectionsAsync();
+            if (!keepSeriesCollections) _ = RefreshItemCollectionsAsync();
 
             // Server commit 4172a16 inlines favorite/watchlist/rating on the item
             // detail response via `user_state` + `user_rating`. Prefer those over
@@ -1696,6 +1713,7 @@ public partial class ItemDetailViewModel : ObservableObject,
         var seriesScope = OwnsSeriesEpisodeSelection && Item.Type == "episode" ? Item.SeriesId : null;
         var generation = Interlocked.Increment(ref _similarLoadGeneration);
         var context = _catalogApi.CaptureContext();
+        var language = _catalogApi.MetadataLanguageGeneration;
         SimilarLoadFailed = false;
         _similarLoaded = true;
         try
@@ -1703,9 +1721,11 @@ public partial class ItemDetailViewModel : ObservableObject,
             var response = await _catalogApi.GetSimilarAsync(seriesScope ?? contentId, ct);
             if (ct.IsCancellationRequested || generation != Volatile.Read(ref _similarLoadGeneration)
                 || Item?.ContentId != contentId || (seriesScope != null && Item.SeriesId != seriesScope)
-                || !_catalogApi.IsCurrentContext(context)) return;
+                || !_catalogApi.IsCurrentContext(context) || language != _catalogApi.MetadataLanguageGeneration) return;
 
             _similarLoaded = true;
+            if (OwnsSeriesEpisodeSelection && (seriesScope ?? (Item.Type == "series" ? contentId : null)) is { } series)
+                _seriesSimilarOwner = (series, context, language);
             MediaItemCollectionReconciler.Apply(SimilarItems,
                 response.Items.Where(item => item.UserState?.NotInterested != true).Take(12).ToArray());
         }
@@ -1780,9 +1800,12 @@ public partial class ItemDetailViewModel : ObservableObject,
 
     internal void AdoptSeriesSeasons(IReadOnlyList<Season> seasons)
     {
+        Interlocked.Increment(ref _seasonsLoadGeneration);
         Seasons.Clear();
         foreach (var season in seasons) Seasons.Add(season);
         _seasonsLoaded = true;
+        SeasonsLoadFailed = false;
+        IsSeasonsLoading = false;
     }
 
     [RelayCommand]

@@ -14,13 +14,17 @@ public partial class ItemDetailViewModel
     private string? _alsoInContentId;
     private int? _alsoInLibrary;
     private SiloPlayer.Core.Api.ApiIdentityContext _alsoInOwner;
+    private SiloPlayer.Core.Api.ApiRequestContext _alsoInContext;
     private long _alsoInLanguage;
+    internal int? SeriesCollectionsLibraryId { get; set; }
+    internal bool HasSeriesCollectionsLibrary { get; set; }
 
     /// <summary>The collections holding the shown title; null until a read answers, and for a title that is not a movie or series.</summary>
     public ItemCollections? AlsoIn { get => _alsoIn; private set => SetProperty(ref _alsoIn, value); }
 
-    private bool CanKeepAlsoIn(string contentId) => _alsoIn != null && _alsoInContentId == contentId && _alsoInLibrary == LibraryId
-        && _catalogApi.IsCurrentIdentityContext(_alsoInOwner) && _alsoInLanguage == _catalogApi.MetadataLanguageGeneration;
+    private bool CanKeepAlsoIn(string contentId, int? library) => _alsoInContentId == contentId && _alsoInLibrary == library
+        && _catalogApi.IsCurrentIdentityContext(_alsoInOwner) && _catalogApi.IsCurrentContext(_alsoInContext)
+        && _alsoInLanguage == _catalogApi.MetadataLanguageGeneration;
 
     private void CancelItemCollectionsRead()
     {
@@ -45,18 +49,21 @@ public partial class ItemDetailViewModel
         };
         if (string.IsNullOrWhiteSpace(contentId))
         { _alsoInContentId = null; AlsoIn = null; return; }
-        if (!CanKeepAlsoIn(contentId)) AlsoIn = null;
-        var library = LibraryId; var identity = _catalogApi.CaptureIdentityContext();
+        var detailLibrary = LibraryId;
+        var library = OwnsSeriesEpisodeSelection && HasSeriesCollectionsLibrary ? SeriesCollectionsLibraryId : detailLibrary;
+        if (!CanKeepAlsoIn(contentId, library)) AlsoIn = null;
+        var identity = _catalogApi.CaptureIdentityContext();
         var context = _catalogApi.CaptureContext(); var language = _catalogApi.MetadataLanguageGeneration;
         var pending = _itemCollectionsCts = new(); var ct = pending.Token;
         bool Current() => ReferenceEquals(_itemCollectionsCts, pending) && !ct.IsCancellationRequested && ReferenceEquals(Item, item)
-            && LibraryId == library && _catalogApi.IsCurrentIdentityContext(identity)
+            && LibraryId == detailLibrary && _catalogApi.IsCurrentIdentityContext(identity)
             && _catalogApi.IsCurrentContext(context) && _catalogApi.MetadataLanguageGeneration == language;
         try
         {
             var answer = await _catalogApi.GetItemCollectionsAsync(contentId, library is > 0 ? library : null, ct);
             if (!Current()) return;
-            _alsoInContentId = contentId; _alsoInLibrary = library; _alsoInOwner = identity; _alsoInLanguage = language;
+            _alsoInContentId = contentId; _alsoInLibrary = library; _alsoInOwner = identity;
+            _alsoInContext = context; _alsoInLanguage = language;
             AlsoIn = answer.Mode == ItemCollectionsRowMode.None ? null : answer;
         }
         catch (OperationCanceledException) { }
