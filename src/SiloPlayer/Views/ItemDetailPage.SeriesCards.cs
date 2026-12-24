@@ -37,6 +37,8 @@ public sealed partial class ItemDetailPage
         result.Loaded += (_, _) =>
         {
             if (_seriesFocusKey == card.Key) FocusSeriesCard(result);
+            else if (card.Kind == SeriesEpisodeKind.Playable && _seriesKeyboardFocusEpisode == episode.ContentId)
+                RestoreSeriesCardFocus(result, episode.ContentId);
         };
         return result;
     }
@@ -321,6 +323,13 @@ public sealed partial class ItemDetailPage
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(node); index++)
             if (FindSeriesCardButton(VisualTreeHelper.GetChild(node, index), match) is { } found) return found;
         return null;
+    }
+
+    private void RestoreSeriesCardFocus(UIElement card, string? episodeId)
+    {
+        if (episodeId != null && episodeId == _seriesKeyboardFocusEpisode
+            && FindSeriesCardButton(card, button => Equals(button.Tag, episodeId)) is { } target
+            && target.Focus(FocusState.Keyboard)) _seriesKeyboardFocusEpisode = null;
     }
 
     private Button? CreateSeriesRequestChip(SeriesScreen screen)

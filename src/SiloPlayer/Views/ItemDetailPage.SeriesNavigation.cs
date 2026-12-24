@@ -54,7 +54,7 @@ public sealed partial class ItemDetailPage
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _seriesDayTimer;
     private StackPanel? _seriesNavigationPanel;
     private Grid? _seriesToolbarLayout;
-    private WrapPanel? _seriesToolbar;
+    private Grid? _seriesToolbar;
     private StackPanel? _seriesPills;
     private ScrollViewer? _seriesPillsScroll;
     private StackPanel? _seriesPillsHost;
@@ -86,6 +86,7 @@ public sealed partial class ItemDetailPage
     private double _seriesEpisodeWidth = 240;
     private string? _seriesRevealKey;
     private string? _seriesFocusKey;
+    private string? _seriesKeyboardFocusEpisode;
     private string? _retainedSeriesRoute;
     private IReadOnlyList<SeriesEpisodeCard>? _renderedSeriesCards;
     private int _renderedSeriesPage = -1;
@@ -173,8 +174,15 @@ public sealed partial class ItemDetailPage
         _seriesToolbarLayout.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         _seriesToolbarLayout.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         _seriesToolbarLayout.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        _seriesToolbar = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8, VerticalAlignment = VerticalAlignment.Center,
+        _seriesToolbar = new Grid { ColumnSpacing = 8 };
+        _seriesToolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _seriesToolbar.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        var filters = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        var actions = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8, VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Right };
+        Grid.SetColumn(actions, 1);
+        _seriesToolbar.Children.Add(filters);
+        _seriesToolbar.Children.Add(actions);
         Grid.SetColumn(_seriesToolbar, 2);
         var title = new TextBlock { Name = "SeriesEpisodesHeading", FontSize = 20, VerticalAlignment = VerticalAlignment.Center,
             FontWeight = Microsoft.UI.Text.FontWeights.Bold };
@@ -202,18 +210,18 @@ public sealed partial class ItemDetailPage
         _seriesToolbarLayout.Children.Add(_seriesPillsHost);
         _seriesRange = SeriesButton("web.detail.episodes.heading", () => _ = ShowSeriesPickerAsync(false), text: false);
         _seriesRange.Name = "SeriesEpisodeRange";
-        _seriesToolbar.Children.Add(_seriesRange);
+        filters.Children.Add(_seriesRange);
         _seriesSearch = SeriesIconButton("\uE721", "web.search.label", () => _ = ShowSeriesPickerAsync(true));
-        _seriesToolbar.Children.Add(_seriesSearch);
+        filters.Children.Add(_seriesSearch);
         _seriesWatchedProgress = new TextBlock { VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
-        _seriesToolbar.Children.Add(_seriesWatchedProgress);
+        actions.Children.Add(_seriesWatchedProgress);
         _seriesMore = SeriesIconButton("\uE712", "web.detail.actions.more", ToggleSeasonPanel);
         _seriesMore.Name = "SeriesSeasonDetailsButton";
-        _seriesToolbar.Children.Add(_seriesMore);
+        actions.Children.Add(_seriesMore);
         _seriesPreviousCards = SeriesIconButton("\uE76B", "web.detail.carousel.scrollLeft", () => ScrollSeriesRail(-1));
         _seriesNextCards = SeriesIconButton("\uE76C", "web.detail.carousel.scrollRight", () => ScrollSeriesRail(1));
-        _seriesToolbar.Children.Add(_seriesPreviousCards);
-        _seriesToolbar.Children.Add(_seriesNextCards);
+        actions.Children.Add(_seriesPreviousCards);
+        actions.Children.Add(_seriesNextCards);
         _seriesToolbarLayout.Children.Add(_seriesToolbar);
         _seriesNavigationPanel.Children.Add(_seriesToolbarLayout);
         _seriesTranslateEpisodes = new Button
@@ -578,6 +586,7 @@ public sealed partial class ItemDetailPage
         _seriesPillsHost!.Visibility = _seriesPillsScroll!.Visibility = screen.Seasons.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         _seriesSkeleton!.Visibility = screen.Loading && screen.Cards.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         _seriesMore!.Visibility = screen.Selected != null ? Visibility.Visible : Visibility.Collapsed;
+        _seriesMore.IsEnabled = screen.Loaded && !screen.Failed;
         _seriesSeasonPanel!.Visibility = screen.ShowSeason && screen.Selected != null ? Visibility.Visible : Visibility.Collapsed;
         _seriesRetry!.Visibility = screen.Failed || screen.SeasonMissing ? Visibility.Visible : Visibility.Collapsed;
         var showStatus = !screen.Loading && (screen.Failed || screen.SeasonMissing || screen.Loaded && screen.Cards.Count == 0);
@@ -611,6 +620,7 @@ public sealed partial class ItemDetailPage
         var changed = !ReferenceEquals(_renderedSeriesCards, screen.Cards) || _renderedSeriesPage != screen.Page
             || _renderedSeriesItem != active || _seriesRepeater!.ItemsSource is not SeriesEpisodeCard[];
         var focusId = changed ? FocusedSeriesEpisodeId() : null;
+        if (focusId != null) _seriesKeyboardFocusEpisode = focusId;
         if (changed)
         {
             _seriesRepeater!.ItemsSource = screen.Rail.Slice(screen.Page);
@@ -633,7 +643,7 @@ public sealed partial class ItemDetailPage
             if (_seriesFocusKey != null && index >= 0 && repeated.TryGetElement(index) is SlicedContent cell)
                 cell.WhenBuilt(element => { if (element is FrameworkElement card) FocusSeriesCard(card); });
             else if (focusIndex >= 0 && focusIndex < slice.Length && repeated.TryGetElement(focusIndex) is SlicedContent focusedSlot)
-                focusedSlot.WhenBuilt(element => FindSeriesCardButton(element, button => Equals(button.Tag, focusId))?.Focus(FocusState.Keyboard));
+                focusedSlot.WhenBuilt(element => RestoreSeriesCardFocus(element, focusId));
         });
         UpdateSeriesNavigationSize(ActualWidth);
         UpdateSeriesArrowState();
@@ -935,6 +945,7 @@ public sealed partial class ItemDetailPage
         _seriesScreen = null;
         _retainedSeriesRoute = null;
         _renderedSeriesBackdrop = null;
+        _seriesKeyboardFocusEpisode = null;
         HeroMetadataRow.MinHeight = 0;
         if (_seriesBackToSeries != null) _seriesBackToSeries.Visibility = Visibility.Collapsed;
         if (_originalSeriesScrim != null)

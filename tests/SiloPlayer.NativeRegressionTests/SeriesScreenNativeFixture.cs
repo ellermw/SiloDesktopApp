@@ -108,6 +108,13 @@ internal static class SeriesScreenNativeFixture
             Check(page.ViewModel.LibraryId == 73, "Returning to the series lost its originating library.");
 
             Invoke(Pills(page).Children.OfType<Button>().Single(button => Equals(button.Content, "Season 2")));
+            await Until(() => fixture.Transport.SecondSeasonEntered.Task.IsCompleted, "the new season list is held");
+            Check(Field<StackPanel>(page, "_seriesSkeleton").Visibility == Visibility.Visible && RailItems(page) == 0,
+                "Selecting a new season with a pending list must show a skeleton.");
+            Invoke(Pills(page).Children.OfType<Button>().Single(button => Equals(button.Content, "Season 1")));
+            await Until(() => RailItems(page) == 50, "the newer season selection wins");
+            Invoke(Pills(page).Children.OfType<Button>().Single(button => Equals(button.Content, "Season 2")));
+            fixture.Transport.SecondSeasonRelease.TrySetResult();
             await Until(() => RailItems(page) == 3 && Find<StackPanel>(repeater, "SeriesMissingStack") != null,
                 "second season with a folded missing run and upcoming episode");
             await Until(() => Find<Button>(repeater, "SeriesSeasonRequest") is { IsEnabled: true }, "season-scoped request offer");
@@ -157,6 +164,17 @@ internal static class SeriesScreenNativeFixture
             Program.Log("Series screen fixture is capturing the mounted single-season screen.");
             await MediaParityNativeFixture.CaptureAsync(frame, "series-single-season-narrow.png");
             await VerifyLegacyPlaybackAsync(page, fixture.Transport);
+            frame.Navigate(typeof(ItemDetailPage), "series-dates", PageTransitionHelper.ForPageChange());
+            page = (ItemDetailPage)frame.Content;
+            StackPanel? datedStack = null;
+            await Until(() => (datedStack = Find<StackPanel>(page, "SeriesMissingStack")) != null, "air-date series folded run");
+            var dates = new[] { DateTime.Today.AddDays(-8), DateTime.Today.AddDays(-2) };
+            var expected = dates.Select(date => DateTimeDisplay.EpisodeAirDate("air_date",
+                date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))!).ToArray();
+            Check(Descendants<TextBlock>(datedStack!).Any(text => text.Text.Contains('\u2013')
+                && expected.All(day => text.Text.Contains(day, StringComparison.Ordinal))),
+                "The air-date stack caption should span its earliest and latest dates.");
+            Program.Log("PASS: a postponed date-labelled episode uses the chronological stack endpoints.");
             Program.Log("PASS: shared series screen, season deep link, virtualized 50-card ranges, in-place episode, single season, missing stack, upcoming card and narrow season details.");
         }
         finally
@@ -286,6 +304,8 @@ internal static class SeriesScreenNativeFixture
         internal readonly TaskCompletionSource UnavailableRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource SecondEpisodeEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource SecondEpisodeRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource SecondSeasonEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource SecondSeasonRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource RequestRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int RequestPosts;
         internal int FirstSeasonEpisodeReads, FirstSeasonUnavailableReads, LegacyWatchReads;
@@ -308,6 +328,11 @@ internal static class SeriesScreenNativeFixture
             {
                 SecondEpisodeEntered.TrySetResult();
                 await SecondEpisodeRelease.Task.WaitAsync(ct);
+            }
+            if (path == Catalog + "season-2/episodes")
+            {
+                SecondSeasonEntered.TrySetResult();
+                await SecondSeasonRelease.Task.WaitAsync(ct);
             }
             if (path is "/art/series.png" or "/art/episode.png")
             {
@@ -334,6 +359,8 @@ internal static class SeriesScreenNativeFixture
                 Catalog + "series-single" => new { content_id = "series-single", type = "series", title = "A Single Season",
                     season_count = 1, episode_count = 1, overview = "A series about the discoveries that change an expedition.",
                     first_air_date = "2024-05-01", backdrop_url = "https://series-native-fixture.invalid/art/series.png", user_rating = 3 },
+                Catalog + "series-dates" => new { content_id = "series-dates", type = "series", title = "By Air Date",
+                    season_count = 1, episode_count = 0, episode_labels = "air_date", user_rating = 3 },
                 Catalog + "season-2" => SeasonDetail("season-2", "series-long", 2),
                 Catalog + "season-single" => SeasonDetail("season-single", "series-single", 1),
                 Catalog + "e1" => new { content_id = "e1", type = "episode", title = "The first episode", series_id = "series-long",
@@ -345,6 +372,7 @@ internal static class SeriesScreenNativeFixture
                     series_title = "The Long Series", season_number = 2, episode_number = 1, user_rating = 3 },
                 "/api/v2/catalog/series/series-long/seasons" => new { items = new[] { Season("season-1", 1, 55), Season("season-2", 2, 1) } },
                 "/api/v2/catalog/series/series-single/seasons" => new { items = new[] { Season("season-single", 1, 1) } },
+                "/api/v2/catalog/series/series-dates/seasons" => new { items = new[] { Season("season-dates", 1, 0) } },
                 Catalog + "season-1/episodes" => new { items = Enumerable.Range(1, 55)
                     .Select(number => Episode($"e{number}", 1, number, past, number == 1, playable: number != 1)) },
                 Catalog + "season-2/episodes" => new { items = new[] { Episode("e2x1", 2, 1, past, false) } },
@@ -353,6 +381,8 @@ internal static class SeriesScreenNativeFixture
                 "/api/v2/watch-together/capabilities" => new { state = "available", allowed = true, staged_selection = true },
                 Catalog + "season-2/unavailable-episodes" => new { items = Enumerable.Range(2, 5)
                     .Select(number => Episode($"unavailable{number}", 2, number, number == 6 ? future : past, false, playable: false)) },
+                Catalog + "season-dates/unavailable-episodes" => new { items = new[] { 4, 8, 2, 5 }
+                    .Select((days, index) => Episode($"date-missing-{index}", 1, index + 1, today.AddDays(-days).ToString("yyyy-MM-dd"), false, playable: false)) },
                 Catalog + "season-2/request-state" when RequestPosts > 0 => new { state = "requested", season_number = 2, requested_by_viewer = true },
                 Catalog + "season-2/request-state" => new { state = "requestable", season_number = 2,
                     request = new { catalog_season_id = "season-2", media_type = "series", tmdb_id = 42, title = "The Long Series", seasons = new[] { 2 } } },

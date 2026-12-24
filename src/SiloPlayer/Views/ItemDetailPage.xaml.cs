@@ -3108,11 +3108,7 @@ public sealed partial class ItemDetailPage : Page
 
     private Episode? PartyRow(string id)
     {
-        if (_seriesScreen is { } screen)
-        {
-            var railIndex = EpisodeRange.IndexOfRow(screen.Episodes, id);
-            if (railIndex >= 0) return screen.Episodes[railIndex];
-        }
+        if (_seriesScreen?.Rail.EpisodeById(id) is { } railRow) return railRow;
         var episodes = ViewModel.Episodes.ToArray();
         var index = EpisodeRange.IndexOfRow(episodes, id);
         if (index >= 0) return episodes[index];
@@ -3273,9 +3269,11 @@ public sealed partial class ItemDetailPage : Page
                 {
                     foreach (var season in seasons)
                     {
-                        var episodes = await App.Services.GetRequiredService<CatalogApi>().GetEpisodesAsync(item.ContentId, season.SeasonNumber, libraryId);
+                        var episodes = _seriesScreen is { Loaded: true, Failed: false } screen && screen.Selected?.ContentId == season.ContentId
+                            ? screen.Episodes
+                            : (await App.Services.GetRequiredService<CatalogApi>().GetEpisodesAsync(item.ContentId, season.SeasonNumber, libraryId)).Episodes;
                         if (!Current()) return;
-                        foreach (var ep in episodes.Episodes)
+                        foreach (var ep in episodes)
                             AddPartyEpisode(ep, $"S{season.SeasonNumber} E{EpisodeRange.Number(ep)}");
                     }
                 }
