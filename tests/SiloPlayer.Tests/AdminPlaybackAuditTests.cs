@@ -355,7 +355,7 @@ public sealed class AdminPlaybackAuditTests
         using var h = new Harness();
         const string history = "/api/v2/admin/playback-history";
         h.Server.Respond = path => path.StartsWith(history + "/capabilities")
-            ? AdminMonitorKit.Json(supported ? AdminInsightsWire.HistoryCapabilities.Replace("\"rich_filters\":true", "\"rich_filters\":true,\"media_transport\":true") : AdminInsightsWire.HistoryCapabilities)
+            ? AdminMonitorKit.Json(supported ? AdminInsightsWire.HistoryCapabilities : AdminInsightsWire.HistoryCapabilities.Replace("\"media_transport\":true,", ""))
             : path.StartsWith(history + "?") ? AdminMonitorKit.Json(HistoryPage(1)) : null;
         h.History.Open(new AdminPlaybackHistoryFilter(MediaTransport: "direct"));
         await Until(() => h.History.State is { CapabilitiesKnown: true, Fetching: false } state && (state.Window != null || state.Error != null));

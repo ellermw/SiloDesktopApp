@@ -392,6 +392,8 @@ public sealed class AdminPlaybackHistoryCapabilities
     [JsonRequired, JsonPropertyName("allowed")] public bool Allowed { get; set; }
     [JsonRequired, JsonPropertyName("available")] public bool Available { get; set; }
     [JsonRequired, JsonPropertyName("client_identity")] public bool ClientIdentity { get; set; }
+    /// <summary>Entries carry client_build (official #6691). The build is shown whenever an entry has one.</summary>
+    [JsonPropertyName("client_build")] public bool ClientBuild { get; set; }
     [JsonRequired, JsonPropertyName("client_ip")] public bool ClientIp { get; set; }
     [JsonRequired, JsonPropertyName("device_identity")] public bool DeviceIdentity { get; set; }
     [JsonRequired, JsonPropertyName("end_reason")] public bool EndReason { get; set; }

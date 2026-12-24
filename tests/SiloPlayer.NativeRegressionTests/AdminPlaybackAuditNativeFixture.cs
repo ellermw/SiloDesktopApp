@@ -493,7 +493,7 @@ internal static class AdminPlaybackAuditNativeFixture
 
             var offPage = new AdminRouteRequest(AdminRoute.PlaybackHistory).WithQuery("session", "session-0055abcd");
             shell.Navigate(offPage);
-            Check(await Until(() => TextShown(root, "session-0055abcd") && TextShown(root, "Silo Desktop 1.2")),
+            Check(await Until(() => TextShown(root, "session-0055abcd") && TextShown(root, "Silo Desktop 1.2 (7)")),
                 "a session outside the page loads its detail by ID");
             Check(server.Count("/api/v2/admin/playback-history/session-0055abcd") == 1 &&
                 Find<Button>(root, "AdminHistoryDetailNext") is { IsEnabled: false }, "off-page detail has no in-page neighbors");
