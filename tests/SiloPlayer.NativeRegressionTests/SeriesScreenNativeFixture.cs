@@ -455,7 +455,7 @@ internal static class SeriesScreenNativeFixture
         Invoke(Field<Button>(page, "_seriesMore"));
 
         Invoke(Field<Button>(page, "_seriesSearch"));
-        await Until(() => Field<ContentDialog>(page, "_seriesPicker") is { IsLoaded: true }, "picker before rail reload");
+        await Until(() => NativeDialogs.IsRealized(Field<ContentDialog>(page, "_seriesPicker")), "picker before rail reload");
         var picker = Field<ContentDialog>(page, "_seriesPicker");
         var late = wire.LateMissing = new Wire.Held();
         typeof(ItemDetailPage).GetMethod("OnSeriesEvent", Private)!.Invoke(page,
@@ -716,7 +716,7 @@ internal static class SeriesScreenNativeFixture
         var creating = wire.HoldRoomCreation();
         var starting = StartParty();
         ContentDialog? dialog = null;
-        await Until(() => (dialog = Dialog()) != null, "Start Party opens for the current episode");
+        await Until(() => NativeDialogs.IsRealized(dialog = Dialog()), "Start Party opens for the current episode");
         Invoke(Descendants<Button>(dialog!).Single(button => button.Name == "PrimaryButton"));
         await Until(() => creating.Entered.Task.IsCompleted, "party room is being created");
         await (Task)switchDetail.Invoke(page, ["e1-part", null, null])!;
@@ -774,8 +774,8 @@ internal static class SeriesScreenNativeFixture
     {
         var opening = (Task)typeof(ItemDetailPage).GetMethod("ShowStartPartyAsync", Private)!.Invoke(page, null)!;
         ContentDialog? dialog = null;
-        await Until(() => (dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child)
-            .OfType<DependencyObject>().SelectMany(Descendants<ContentDialog>).FirstOrDefault()) != null, "legacy Start Party dialog");
+        await Until(() => NativeDialogs.IsRealized(dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child)
+            .OfType<DependencyObject>().SelectMany(Descendants<ContentDialog>).FirstOrDefault()), "legacy Start Party dialog");
         var choice = Descendants<ComboBox>(dialog!).First().SelectedItem as ComboBoxItem;
         Check(choice?.Tag is Episode episode && episode.ContentId == target, "Legacy Start Party did not select the current playback episode.");
         dialog!.Hide();

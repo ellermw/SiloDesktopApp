@@ -120,9 +120,11 @@ internal static class PausedPlaybackTimeoutNativeFixture
         if (minimized) await Capture(root, name + "-before-1280.png");
 
         // The server's sweep ends the paused session: its next periodic report answers 410 with the paused timeout's type.
-        var starts = wire.Starts; var stops = wire.Stops;
+        // Reports leave one second after the start and then every seven, and the capture above can outlast the first one:
+        // wait for this session's own answer, not for the previous case's.
+        var starts = wire.Starts; var stops = wire.Stops; var answered = wire.TimeoutAnswers;
         wire.PausedTimeout = true;
-        await Until(() => wire.TimeoutAnswers > 0, 10, name + ": no progress report reached the ended session.");
+        await Until(() => wire.TimeoutAnswers > answered, 10, name + ": no progress report reached the ended session.");
         await Until(() => service.State == PlayerState.Idle, 5, name + ": the paused timeout's 410 did not leave the player.");
         var toast = (FrameworkElement)root.FindName("ToastHost");
         await Until(() => Descendants(toast).OfType<TextBlock>().Any(text => text.Text == Notice), 3, name + ": the paused timeout's notice was not shown.");

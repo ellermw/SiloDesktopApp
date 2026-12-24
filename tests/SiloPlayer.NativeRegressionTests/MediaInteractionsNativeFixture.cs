@@ -83,7 +83,7 @@ internal static class MediaInteractionsNativeFixture
                 Set(page, "_navigationCts", navigation); Set(page, "_currentContentId", "fixture-movie"); Set(page, "_playableContentId", "fixture-movie");
                 await LayoutAsync(page);
                 var opening = (Task)Invoke(page, "ShowStartPartyAsync")!;
-                ContentDialog? dialog = null; await UntilAsync(() => (dialog = OpenDialog(parent)) != null);
+                ContentDialog? dialog = null; await UntilAsync(() => NativeDialogs.IsRealized(dialog = OpenDialog(parent)));
                 var pause = Descendants(dialog!).OfType<ToggleSwitch>().Single();
                 if (pause.IsOn != (test.Item2 == "guest_play_pause")) throw new InvalidOperationException(test.Item1 + ": switch did not show freshly read policy.");
                 if (test.Item4.HasValue) pause.IsOn = test.Item4.Value;
@@ -137,7 +137,7 @@ internal static class MediaInteractionsNativeFixture
                 Set(page, "_playableContentId", "fixture-episode-1");
                 await LayoutAsync(page);
                 opening = (Task)Invoke(page, "ShowStartPartyAsync")!;
-                await UntilAsync(() => (dialog = OpenDialog(parent)) != null);
+                await UntilAsync(() => NativeDialogs.IsRealized(dialog = OpenDialog(parent)));
                 var choices = Descendants(dialog!).OfType<ComboBox>().Single(control => Equals(control.Header, "Episode"));
                 var expected = mode is null ? "S1 E1 · First" : "2026-11-20 •\u00a0First";
                 if (choices.Items.Count != 2 || ((ComboBoxItem)choices.Items[0]).Content as string != expected
@@ -167,7 +167,7 @@ internal static class MediaInteractionsNativeFixture
             Set(page, "_navigationCts", navigation); Set(page, "_currentContentId", "fixture-series"); Set(page, "_playableContentId", "fixture-episode-1");
             await LayoutAsync(page);
             var task = (Task)Invoke(page, "ShowStartPartyAsync")!;
-            ContentDialog? dialog = null; await UntilAsync(() => (dialog = OpenDialog(parent)) != null);
+            ContentDialog? dialog = null; await UntilAsync(() => NativeDialogs.IsRealized(dialog = OpenDialog(parent)));
             var episode = Descendants(dialog!).OfType<ComboBox>().Single(control => Equals(control.Header, "Episode"));
             if (episode.Items.Count != 2) throw new InvalidOperationException("Actual Start Party dialog does not load playable episode choices.");
             episode.SelectedIndex = 1;
@@ -220,7 +220,7 @@ internal static class MediaInteractionsNativeFixture
                     host.Children.Add(page);
                     await LayoutAsync(page);
                     opening = (Task)Invoke(page, "ShowStartPartyAsync")!;
-                    await UntilAsync(() => (dialog = OpenDialog(host)) != null);
+                    await UntilAsync(() => NativeDialogs.IsRealized(dialog = OpenDialog(host)));
                     if (Math.Abs(host.XamlRoot.Size.Width - width) > 2 ||
                         !Descendants(dialog!).OfType<TextBlock>().Any(text => text.Text == "S1 E4–E5"))
                         throw new InvalidOperationException("Start Party did not display the video range at the requested width.");
@@ -260,7 +260,7 @@ internal static class MediaInteractionsNativeFixture
             Set(page, "_selectedVersion", new FileVersion { FileId = 11 });
             await LayoutAsync(page);
             opening = (Task)Invoke(page, "ShowStartPartyAsync")!;
-            await UntilAsync(() => (dialog = OpenDialog(parent)) != null);
+            await UntilAsync(() => NativeDialogs.IsRealized(dialog = OpenDialog(parent)));
             ClickPrimary(dialog!);
             await handler.RoomEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Set(page, "_selectedVersion", new FileVersion { FileId = 22 });
@@ -369,12 +369,12 @@ internal static class MediaInteractionsNativeFixture
             if (!((TextBlock)room.FindName("CandidateMemberState")).Text.Contains("Riley Guest hasn't seen E")) throw new InvalidOperationException("Unseen earlier guest episode does not expose spoiler warning.");
             var stages = handler.Stages;
             Invoke(room, "CandidatePlay_Click", action, new RoutedEventArgs());
-            ContentDialog? dialog = null; await UntilAsync(() => (dialog = OpenDialog(parent)) != null);
+            ContentDialog? dialog = null; await UntilAsync(() => NativeDialogs.IsRealized(dialog = OpenDialog(parent)));
             await MediaParityNativeFixture.CaptureAsync(dialog!, "media-party-spoiler-confirmation.png");
             dialog!.Hide(); await Task.Delay(100);
             if (handler.Stages != stages) throw new InvalidOperationException("Cancelling spoiler confirmation stages the episode.");
             handler.FailStage = true;
-            Invoke(room, "CandidatePlay_Click", action, new RoutedEventArgs()); await UntilAsync(() => (dialog = OpenDialog(parent)) != null); ClickPrimary(dialog!);
+            Invoke(room, "CandidatePlay_Click", action, new RoutedEventArgs()); await UntilAsync(() => NativeDialogs.IsRealized(dialog = OpenDialog(parent))); ClickPrimary(dialog!);
             await UntilAsync(() => !room.ViewModel.IsBusy && room.ViewModel.ErrorMessage?.Contains("Could not stage") == true);
             if (((FrameworkElement)room.FindName("CandidateSpotlight")).Visibility != Visibility.Visible || !action.IsEnabled)
                 throw new InvalidOperationException("Rejected staging loses candidate or prevents retry.");
