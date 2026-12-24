@@ -42,10 +42,37 @@ public sealed class CardWatchStatusIndicator : UserControl
         _circle.Child = _text;
         Content = _circle;
         AutomationProperties.SetAccessibilityView(this, AccessibilityView.Content);
+        Loaded += (_, _) => { Observe(true); Refresh(); };
+        // WinUI can deliver a queued Unloaded after the card is back in the tree.
+        Unloaded += (_, _) => { if (!IsLoaded) Observe(false); };
+    }
+
+    private (UserState? State, CardOverlayGeometry Geometry, double BorderInset, bool ShowUnstarted)? _asked;
+    private SiloPlayer.Services.AccessibilityService? _textSizes;
+    /// <summary>Raised when a text-size change altered the mark, so its card reserves room for it again.</summary>
+    internal event Action? Resized;
+
+    private void Observe(bool attached)
+    {
+        if (_textSizes != null) _textSizes.TextScaleChanged -= TextScaleChanged;
+        _textSizes = attached ? App.Services?.GetService<SiloPlayer.Services.AccessibilityService>() : null;
+        if (_textSizes != null) _textSizes.TextScaleChanged += TextScaleChanged;
+    }
+
+    // Queued: the page's typography is applied after the announcement.
+    private void TextScaleChanged() => DispatcherQueue.TryEnqueue(Refresh);
+
+    private void Refresh()
+    {
+        if (_asked is not { } asked) return;
+        var before = _shown;
+        Update(asked.State, asked.Geometry, asked.BorderInset, asked.ShowUnstarted);
+        if (before != _shown) Resized?.Invoke();
     }
 
     public void Update(UserState? state, CardOverlayGeometry geometry, double borderInset = 1, bool showUnstarted = false)
     {
+        _asked = (state, geometry, borderInset, showUnstarted);
         // A wide card shows only the watched check, never an episode count (official CardWatchStatus, #6456).
         if (geometry.Wide && state?.Played != true) state = null;
         var accessibility = App.Services?.GetService<SiloPlayer.Services.AccessibilityService>();

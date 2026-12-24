@@ -149,6 +149,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         posterHost.Children.Add(_overlayLeftEdge);
         posterHost.Children.Add(_overlayRightEdge);
         posterHost.Children.Add(_watchStatus);
+        _watchStatus.Resized += () => ApplyOverlayHostGeometry();
 
         _posterBackground = new Border
         {

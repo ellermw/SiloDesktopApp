@@ -162,7 +162,11 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
     private void UpdateWatchStatus(MediaItem item, bool refit = true)
     {
         if (_watchStatus is null && item.UserState?.Played != true) return;
-        _watchStatus ??= (CardWatchStatusIndicator)FindName("WatchStatus");
+        if (_watchStatus is null)
+        {
+            _watchStatus = (CardWatchStatusIndicator)FindName("WatchStatus");
+            _watchStatus.Resized += () => PlaceBadgesBesideStatus();
+        }
         var height = RootGrid.RowDefinitions[0].Height.Value;
         var service = App.Services.GetRequiredService<Services.CardOverlayService>();
         var geometry = UsePosterAspect

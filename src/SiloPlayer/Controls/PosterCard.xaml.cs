@@ -193,6 +193,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         _uiCustomizationService = App.Services.GetRequiredService<UICustomizationService>();
         ApplyOverlayGeometry();
         ApplyActionGeometry();
+        WatchStatus.Resized += () => ApplyOverlayGeometry();
         AppLocalization.Register(this, () =>
         {
             if (MediaItem is { } item) UpdateQuickActionState(item, refreshArtwork: false);
