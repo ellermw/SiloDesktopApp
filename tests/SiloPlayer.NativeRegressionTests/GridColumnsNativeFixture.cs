@@ -11,6 +11,7 @@ using SiloPlayer;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Requests;
+using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.Views;
 using Windows.Foundation;
@@ -97,7 +98,7 @@ internal static class GridColumnsNativeFixture
             root.UpdateLayout();
         }
         void SetPosterSize(string size) => typeof(UICustomizationService).GetProperty(nameof(UICustomizationService.CardPresentation))!
-            .SetValue(customization, customization.CardPresentation with { PosterSize = size });
+            .SetValue(customization, new SiloPlayer.Core.Models.Settings.CardPresentation { PosterSize = size, Caption = customization.CardPresentation.Caption });
         void Enter(Type type, object? parameter)
         {
             if (!window.TryEnterAuthenticatedPage(type, parameter, out var failure))
