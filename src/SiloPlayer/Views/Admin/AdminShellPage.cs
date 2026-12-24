@@ -801,6 +801,7 @@ public sealed partial class AdminShellPage : Page
         Grid.SetRowSpan(_desktopActivity, 2);
         Canvas.SetZIndex(_desktopActivity, 40);
         _root.Children.Add(_desktopActivity);
+        _desktopActivity.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => ActivityButtonVisibilityChanged?.Invoke());
 
         // Drawer overlay (narrow): scrim + 320px panel.
         var scrim = new Border { Background = A.Solid(Microsoft.UI.Colors.Black, 0.5) };
@@ -890,18 +891,35 @@ public sealed partial class AdminShellPage : Page
         return button;
     }
 
-    /// <summary>
-    /// Official <c>--activity-inset</c>: how far a page header's column ends from the window's end, or null while no activity button floats over
-    /// the content. It is read from layout widths and the header's place within the page's column, never from window coordinates: a ScrollViewer
-    /// centres its content outside the layout pass, so those can be stale when the layout is updated.
-    /// </summary>
-    internal double? ActivityHeaderInset(FrameworkElement header, double startMargin, double offeredWidth)
+    /// <summary>Raised when the floating desktop activity button shows or goes.</summary>
+    internal event Action? ActivityButtonVisibilityChanged;
+
+    /// <summary>The column on show (a page's own scroll content, or the shell's) when the header sits in it; otherwise null.</summary>
+    internal FrameworkElement? ActivityColumn(FrameworkElement header)
     {
-        if (_narrow || !_desktopActivity.IsTriggerShown) return null;
+        // During a navigation the frame already names the incoming page while the outgoing header is still there.
         var column = (_frame.Content as IAdminGutterScrollPage)?.ScrollContent ?? _contentColumn;
+        if (!column.IsLoaded) return null;
+        for (DependencyObject? node = header; node != null; node = VisualTreeHelper.GetParent(node))
+            if (ReferenceEquals(node, column)) return column;
+        return null;
+    }
+
+    /// <summary>
+    /// The end padding a page header needs for the official <c>--activity-inset</c>: how far its column ends from the window's end while
+    /// the activity button floats over the content. Null when the header is not in the column on show. It is read from layout widths and
+    /// the header's place within the page's column, never from window coordinates: a ScrollViewer centres its content outside the layout
+    /// pass, so those can be stale when the layout is updated.
+    /// </summary>
+    internal double? ActivityHeaderPadding(FrameworkElement header, double startMargin, double offeredWidth)
+    {
+        if (ActivityColumn(header) is not { } column) return null;
+        if (_narrow || !_desktopActivity.IsTriggerShown) return 0;
         var area = ActualWidth - SidebarWidth;
-        var start = Math.Max(_gutter, (area - ContentMaxWidth) / 2) + header.TransformToVisual(column).TransformPoint(new(-startMargin, 0)).X;
-        return area - start - offeredWidth;
+        // A left-aligned column (Home Sections) starts at the gutter; the others are centred once the area outgrows them.
+        var columnStart = column.HorizontalAlignment == HorizontalAlignment.Left ? _gutter : Math.Max(_gutter, (area - ContentMaxWidth) / 2);
+        var start = columnStart + header.TransformToVisual(column).TransformPoint(new(-startMargin, 0)).X;
+        return ServerActivityPresentation.HeaderEndPadding(area - start - offeredWidth);
     }
 
     internal void SetActivityButtonSuppressed(bool suppressed)

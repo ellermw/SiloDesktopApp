@@ -199,6 +199,15 @@ public sealed class ServerActivityPresentationTests
     public void ThePopoverIsNeverWiderThanTheWindowAllows(double windowWidth, double popoverWidth) =>
         Assert.Equal(popoverWidth, ServerActivityPresentation.PopoverWidth(windowWidth));
 
+    [Theory]
+    [InlineData(0, 306, 330, 12)]
+    [InlineData(24, 306, 330, 12)]
+    [InlineData(1100, 320, 1440, 1100)]
+    [InlineData(1115, 320, 1440, 1108)]
+    [InlineData(-8, 320, 100, 12)]
+    public void ThePopoverKeepsTheOfficialGapToBothSides(double left, double width, double windowWidth, double placed) =>
+        Assert.Equal(placed, ServerActivityPresentation.PopoverLeft(left, width, windowWidth));
+
     /// <summary>A page that draws the settings title must also keep that header clear of the activity button.</summary>
     [Fact]
     public void EveryAdminPageTitleLeavesRoomForTheActivityButton()
@@ -216,6 +225,9 @@ public sealed class ServerActivityPresentationTests
             .Where(path => File.ReadAllText(path).Contains("ClearActivityButton(", StringComparison.Ordinal)).Select(Page).ToHashSet();
         Assert.Empty(titled.Select(Page).Where(page => !cleared.Contains(page)));
         Assert.Contains("ClearActivityButton(this)", File.ReadAllText(Path.Combine(views, "LogsNativeUi.cs")));
+        // Official puts the class on PageHeader only: a heading inside a page (SectionTitle) takes no room for the button.
+        Assert.DoesNotContain(Directory.EnumerateFiles(views, "*.cs", SearchOption.AllDirectories),
+            path => System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(path), @"ClearActivityButton\(\w+\.SectionTitle\("));
     }
 
     [Fact]

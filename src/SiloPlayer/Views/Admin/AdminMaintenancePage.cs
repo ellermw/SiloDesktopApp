@@ -110,10 +110,20 @@ public sealed partial class AdminMaintenancePage : Page, IAdminGutterScrollPage,
         _body.Children.Add(_sections);
 
         _scrollContent.Children.Add(_body); _scroller.Content = _scrollContent; Content = _scroller;
+        // The column asks for the width it is offered. One that asks only for its content's width (a failed load) is centred on that
+        // and then runs off a wide window.
+        _scrollContent.Children.Add(new OfferedWidth());
         AdminSettingsUi.ClearActivityButton((FrameworkElement)_body.Children[0]);
         Loaded += (_, _) => Activate();
         Unloaded += (_, _) => Close();
         SizeChanged += (_, args) => { var wide = args.NewSize.Width >= WideWidth; if (wide != _wide) { _wide = wide; Layout(); QueueRender(); } };
+    }
+
+    /// <summary>No height, and as wide as it is offered.</summary>
+    private sealed partial class OfferedWidth : Panel
+    {
+        protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size available) =>
+            new(double.IsFinite(available.Width) ? available.Width : 0, 0);
     }
 
     private static string T(string key, params (string Name, object? Value)[] values) => AdminMaintenanceText.T(key, values);

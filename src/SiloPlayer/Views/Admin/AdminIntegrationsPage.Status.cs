@@ -79,7 +79,7 @@ public sealed partial class AdminIntegrationsPage
     {
         var status = _recommendations;
         var panel = new StackPanel { Spacing = 12 };
-        panel.Children.Add(AdminSettingsUi.ClearActivityButton(AdminSettingsUi.Title("Recommendation jobs")));
+        panel.Children.Add(AdminSettingsUi.SectionTitle("Recommendation jobs"));
         if (status?.LockConflict is { Length: > 0 }) panel.Children.Add(AdminSettingsUi.Alert("Embedding configuration needs review", AdminRecommendationLockConflict.Text(status)));
         foreach (var (label, kind, job) in new[]
         {
@@ -146,7 +146,7 @@ public sealed partial class AdminIntegrationsPage
     {
         var status = _jellyfinWeb;
         var panel = new StackPanel { Spacing = 12 };
-        panel.Children.Add(AdminSettingsUi.ClearActivityButton(AdminSettingsUi.Title("Jellyfin Web")));
+        panel.Children.Add(AdminSettingsUi.SectionTitle("Jellyfin Web"));
         panel.Children.Add(AdminSettingsUi.Text(status == null ? "Loading managed web player status…" :
             $"Jellyfin API: {status.ApiState} · Web player: {status.WebState}" + (status.Installed ? " · Installed " + status.Version : " · Not installed"), 14));
         if (status != null)

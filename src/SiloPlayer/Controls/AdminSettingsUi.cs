@@ -29,44 +29,61 @@ internal static class AdminSettingsUi
     private static readonly DependencyProperty ClearsActivityButtonProperty =
         DependencyProperty.RegisterAttached("ClearsActivityButton", typeof(bool), typeof(AdminSettingsUi), new PropertyMetadata(false));
 
+    /// <summary>How often a header has been fitted; the Dashboard fixture reads it to see that an idle page does no fitting.</summary>
+    internal static int ActivityFitCount { get; private set; }
+
     /// <summary>
     /// The official <c>clear-activity-button</c> class (#6559, #6752) for a page header: while the Admin shell's floating activity
     /// button shows, the header ends far enough short that its title and actions stay clear of it. The column's end is the header's
     /// place in the page's column plus the width its parent offers it, so full-width, 1120px settings and centred columns follow
-    /// the one rule, and the result never depends on the header's own content (no layout feedback). Outside the Admin shell it
-    /// does nothing.
+    /// the one rule, and the result never depends on the header's own content (no layout feedback). It is fitted again only when
+    /// the window, the column, the header or the button's visibility changes. Outside the Admin shell it does nothing.
     /// </summary>
     internal static T ClearActivityButton<T>(T header) where T : FrameworkElement
     {
         if (header.GetValue(ClearsActivityButtonProperty) is true) return header;
         header.SetValue(ClearsActivityButtonProperty, true);
         SiloPlayer.Views.Admin.AdminShellPage? shell = null;
-        var listening = false;
+        FrameworkElement? column = null;
+        var waiting = false;
         void Fit()
         {
             if (shell == null || !header.IsLoaded) return;
+            ActivityFitCount++;
+            // Null while the header is not in the column on show (its page is leaving or arriving): its margin stays as it is.
+            if (column == null && (column = shell.ActivityColumn(header)) != null) column.SizeChanged += Resized;
             var margin = header.Margin;
             var offered = Microsoft.UI.Xaml.Controls.Primitives.LayoutInformation.GetAvailableSize(header).Width;
-            var padding = double.IsFinite(offered) && offered > 0 && shell.ActivityHeaderInset(header, margin.Left, offered) is { } inset
-                ? ServerActivityPresentation.HeaderEndPadding(inset) : 0;
+            if (!double.IsFinite(offered) || offered <= 0 || shell.ActivityHeaderPadding(header, margin.Left, offered) is not { } padding) return;
             if (Math.Abs(margin.Right - padding) > 0.5) header.Margin = new(margin.Left, margin.Top, padding, margin.Bottom);
         }
-        void Follow(object? sender, object args) => Fit();
-        header.Loaded += (_, _) =>
+        // Widths are final only after the layout pass that follows a change, so each change asks for one fit at the end of it.
+        void AfterLayout(object? sender, object args) { header.LayoutUpdated -= AfterLayout; waiting = false; Fit(); }
+        void Request() { if (shell == null || waiting) return; waiting = true; header.LayoutUpdated += AfterLayout; }
+        void Resized(object sender, SizeChangedEventArgs args) => Request();
+        void Attach()
         {
-            for (DependencyObject? node = header; node != null; node = VisualTreeHelper.GetParent(node))
-                if (node is SiloPlayer.Views.Admin.AdminShellPage found) { shell = found; break; }
-            if (shell == null) return;
-            // LayoutUpdated follows every later cause: window size, the narrow layout, and the button showing or going.
-            if (!listening) { listening = true; header.LayoutUpdated += Follow; }
+            if (shell == null)
+            {
+                for (DependencyObject? node = header; node != null; node = VisualTreeHelper.GetParent(node))
+                    if (node is SiloPlayer.Views.Admin.AdminShellPage found) { shell = found; break; }
+                if (shell == null) return;
+                shell.SizeChanged += Resized; header.SizeChanged += Resized; shell.ActivityButtonVisibilityChanged += Request;
+            }
             // A page that is already at rest may have no further layout pass, so measure once now.
             header.DispatcherQueue.TryEnqueue(Fit);
-        };
+        }
+        header.Loaded += (_, _) => Attach();
         header.Unloaded += (_, _) =>
         {
-            if (header.IsLoaded || !listening) return;
-            listening = false; header.LayoutUpdated -= Follow; shell = null;
+            if (header.IsLoaded || shell == null) return;
+            shell.SizeChanged -= Resized; header.SizeChanged -= Resized; shell.ActivityButtonVisibilityChanged -= Request;
+            if (column != null) column.SizeChanged -= Resized;
+            header.LayoutUpdated -= AfterLayout;
+            waiting = false; shell = null; column = null;
         };
+        // A header that is filled after its page showed it gets no Loaded event of its own any more.
+        if (header.IsLoaded) Attach();
         return header;
     }
 
@@ -112,6 +129,14 @@ internal static class AdminSettingsUi
             text.FontSize = next ? 28 : 32;
             text.LineHeight = text.FontSize * 1.15;
         }
+        return text;
+    }
+
+    /// <summary>A heading inside a page, with the title's look. It is not a page header, so it takes no room for the activity button.</summary>
+    internal static TextBlock SectionTitle(string title)
+    {
+        var text = Title(title);
+        AutomationProperties.SetHeadingLevel(text, AutomationHeadingLevel.Level2);
         return text;
     }
 

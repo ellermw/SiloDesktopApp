@@ -61,17 +61,21 @@ public sealed class ServerActivityButton : UserControl
             FontSize = 10, FontWeight = FontWeights.Bold, Foreground = A.Brush("AppBackgroundBrush"),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
         };
+        // Minimum sizes, not fixed ones: the count follows the Windows text size, and the pill grows with it and stays round.
+        var count = new Border
+        {
+            MinHeight = 18, MinWidth = 18, Padding = new Thickness(4, 0, 4, 0),
+            Background = A.Brush("PrimaryTextBrush"), Child = _badgeText,
+        };
         _badge = new Border
         {
-            Padding = new Thickness(2), CornerRadius = new CornerRadius(11), Background = A.Brush("AppBackgroundBrush"),
+            Padding = new Thickness(2), Background = A.Brush("AppBackgroundBrush"),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, -4, -4, 0), Visibility = Visibility.Collapsed, IsHitTestVisible = false,
-            Child = new Border
-            {
-                Height = 18, MinWidth = 18, Padding = new Thickness(4, 0, 4, 0), CornerRadius = new CornerRadius(9),
-                Background = A.Brush("PrimaryTextBrush"), Child = _badgeText,
-            },
+            Child = count,
         };
+        count.SizeChanged += (_, e) => count.CornerRadius = new CornerRadius(e.NewSize.Height / 2);
+        _badge.SizeChanged += (_, e) => _badge.CornerRadius = new CornerRadius(e.NewSize.Height / 2);
         _problemDot = new Border
         {
             Width = 10, Height = 10, CornerRadius = new CornerRadius(5), Background = A.Solid(A.Red500),
@@ -119,6 +123,7 @@ public sealed class ServerActivityButton : UserControl
             FlyoutPresenterStyle = PresenterStyle(320),
         };
         _flyout.Opening += (_, _) => { _open = true; _flyout.FlyoutPresenterStyle = PresenterStyle(PopoverWidth()); RenderPopover(); };
+        _flyout.Opened += (_, _) => KeepClearOfWindowEdges();
         _flyout.Closed += (_, _) => { _open = false; ApplyVisibility(); };
         _trigger.Flyout = _flyout;
         AppLocalization.Register(this, () => { if (_open) RenderPopover(); });
@@ -154,10 +159,8 @@ public sealed class ServerActivityButton : UserControl
             foreach (var icon in new[] { _idleIcon, _activeIcon }) icon.Width = icon.Height = value ? 20 : 18;
             // The margin is the outer edge of the 2px ring around the badge.
             _badge.Margin = value ? new Thickness(0) : new Thickness(0, -4, -4, 0);
-            _badge.CornerRadius = new CornerRadius(value ? 10 : 11);
             var count = (Border)_badge.Child;
-            count.Height = count.MinWidth = value ? 16 : 18;
-            count.CornerRadius = new CornerRadius(value ? 8 : 9);
+            count.MinHeight = count.MinWidth = value ? 16 : 18;
         }
     }
 
@@ -268,6 +271,23 @@ public sealed class ServerActivityButton : UserControl
     }
 
     private double PopoverWidth() => XamlRoot is { } root ? ServerActivityPresentation.PopoverWidth(root.Size.Width) : 320;
+
+    /// <summary>
+    /// Official <c>collisionPadding={12}</c>. A flyout is only kept inside the window, so an edge-aligned popover that does not fit lands
+    /// flush against the window's edge; this moves its popup to leave the official gap on both sides.
+    /// </summary>
+    private void KeepClearOfWindowEdges()
+    {
+        if (XamlRoot is not { } root) return;
+        for (DependencyObject? node = _popover; node != null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is not FlyoutPresenter presenter) continue;
+            if (VisualTreeHelper.GetOpenPopupsForXamlRoot(root).FirstOrDefault(popup => ReferenceEquals(popup.Child, presenter)) is not { } popup) return;
+            var left = presenter.TransformToVisual(null).TransformPoint(default).X;
+            popup.HorizontalOffset += ServerActivityPresentation.PopoverLeft(left, presenter.ActualWidth, root.Size.Width) - left;
+            return;
+        }
+    }
 
     private static Style PresenterStyle(double width)
     {

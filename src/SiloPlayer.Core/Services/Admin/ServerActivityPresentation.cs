@@ -70,6 +70,10 @@ public static class ServerActivityPresentation
     /// <summary>The official popover: 320px wide, and never closer than 12px to either side of the window.</summary>
     public static double PopoverWidth(double windowWidth) => Math.Clamp(windowWidth - 24, 0, 320);
 
+    /// <summary>Where the popover starts, keeping 12px to each side of the window where its width allows.</summary>
+    public static double PopoverLeft(double left, double popoverWidth, double windowWidth) =>
+        Math.Clamp(left, 12, Math.Max(12, windowWidth - 12 - popoverWidth));
+
     public static bool IsActiveScan(AdminIndicatorScanRun scan) => scan.Status is "accepted" or "running";
 
     public static long ActivePreparationCount(AdminIndicatorPreparationCounts? counts) =>

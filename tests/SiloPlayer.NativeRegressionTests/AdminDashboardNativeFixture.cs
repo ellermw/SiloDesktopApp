@@ -414,6 +414,20 @@ internal static partial class AdminDashboardNativeFixture
         // Official lg:pt-14 (#6752): the title starts 56px down, level with the end of the activity control.
         Check(headingTop >= 55.5 && headingTop < 92, "desktop header uses the WebUI top gutter without decorative layout space");
         Check(page.PlacedWidgets().Count == 34, "all 34 widgets can be placed");
+        {
+            // The header is fitted when something that moves it changes, not on every layout pass of a live page.
+            var fits = typeof(AdminShellPage).Assembly.GetType("SiloPlayer.Controls.AdminSettingsUi")!.GetProperty("ActivityFitCount", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var first = (int)fits.GetValue(null)!; await Task.Delay(10000);
+            var idle = (int)fits.GetValue(null)! - first;
+            Program.Log($"FITS all widgets, three sessions: {idle} in 10 s");
+            Check(idle <= 2, $"ten idle seconds on the Dashboard fit the header at most twice ({idle})");
+            var shellElement = (FrameworkElement)frame.Content;
+            first = (int)fits.GetValue(null)!;
+            for (var pass = 0; pass < 20; pass++) { shellElement.InvalidateArrange(); shellElement.UpdateLayout(); await Task.Delay(50); }
+            var unrelated = (int)fits.GetValue(null)! - first;
+            Program.Log($"FITS 20 unrelated layout passes: {unrelated}");
+            Check(unrelated <= 2, $"a layout pass that moves no header does not fit it ({unrelated} in 20 passes)");
+        }
         foreach (var key in new[]
                  {
                      DashboardDataStore.Stats, DashboardDataStore.Timeseries(24), DashboardDataStore.Timeseries(1), DashboardDataStore.Playback(24),

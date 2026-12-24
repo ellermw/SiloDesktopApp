@@ -39,6 +39,16 @@ internal static class AdminHeaderClearanceNativeFixture
         AdminRoute.Users, AdminRoute.AccessGroups, AdminRoute.Devices, AdminRoute.HistoryImport,
     ];
 
+    // The width each page gives its header. Every route not listed uses the full 1560px column.
+    private static readonly AdminRoute[] SettingsColumn =
+    [
+        AdminRoute.LoggingSettings, AdminRoute.LibrarySettings, AdminRoute.AutoscanSettings, AdminRoute.DownloadSettings, AdminRoute.GeneralSettings,
+        AdminRoute.AppearanceSettings, AdminRoute.StorageSettings, AdminRoute.SearchSettings, AdminRoute.NetworkAccessSettings, AdminRoute.Backups,
+        AdminRoute.SignInSettings, AdminRoute.SecuritySettings, AdminRoute.ProviderSettings, AdminRoute.EmailSettings, AdminRoute.NotificationSettings,
+        AdminRoute.IssueSettings,
+    ];
+    private static readonly AdminRoute[] Integrations = [AdminRoute.AiSettings, AdminRoute.Recommendations, AdminRoute.CompatibilitySettings];
+
     private static void Check(bool condition, string label)
     {
         Program.Log((condition ? "PASS: " : "FAIL: ") + label);
@@ -172,8 +182,16 @@ internal static class AdminHeaderClearanceNativeFixture
                 await Resize(width, 900);
                 var gutter = width >= 1280 ? 40d : 32d;
                 var area = width - 240;
-                var start = Math.Max(gutter, (area - 1560) / 2);
-                double Padding(double columnWidth) => Math.Max(0, 74 - (area - start - Math.Min(columnWidth, area - 2 * start)));
+                double Padding(AdminRoute route)
+                {
+                    // Home Sections is left-aligned, so it starts at the gutter; the others are centred once the area outgrows 1560px.
+                    var start = route == AdminRoute.HomeSections ? gutter : Math.Max(gutter, (area - 1560) / 2);
+                    var full = Math.Min(1560, area - 2 * Math.Max(gutter, (area - 1560) / 2));
+                    // Integrations pads its own 960px-less column by 32px on each side.
+                    if (Integrations.Contains(route)) return Math.Max(0, 74 - (area - start - 32 - (full - 64)));
+                    var width = SettingsColumn.Contains(route) ? 1120 : route == AdminRoute.ScheduledTasks ? 1280 : 1560;
+                    return Math.Max(0, 74 - (area - start - Math.Min(width, full)));
+                }
                 Check(column.Margin.Top == 56, $"{width}px: the content starts 56px down");
                 foreach (var route in routes)
                 {
@@ -192,17 +210,12 @@ internal static class AdminHeaderClearanceNativeFixture
                         var origin = header.TransformToVisual(shell).TransformPoint(default);
                         var end = origin.X + header.ActualWidth;
                         var clear = end <= shell.ActualWidth - 74 + 1;
-                        var expected = header.Margin.Right;
-                        // Full-width and 1120px settings columns follow the report's formula exactly.
-                        var exact = Math.Abs(expected - Padding(1560)) <= 1 || Math.Abs(expected - Padding(1120)) <= 1
-                            || route is AdminRoute.AiSettings or AdminRoute.Recommendations or AdminRoute.CompatibilitySettings;
+                        var expected = Padding(route);
+                        var exact = Math.Abs(header.Margin.Right - expected) <= 1;
                         if (!clear || !exact)
-                            Program.Log($"TRACE header {width} {route}: {header.GetType().Name} x={origin.X} w={header.ActualWidth} margin={header.Margin.Right} expected={Padding(1560)}/{Padding(1120)}");
-                        // Already so before this change: at 1920px the Maintenance column is placed by its content's desired width and
-                        // runs off the window, so its header cannot be measured against the button there. Its inset is still checked.
-                        if (!(route == AdminRoute.Maintenance && width == 1920))
-                            Check(clear, $"{width}px {route}: the header ends clear of the button (gap {shell.ActualWidth - end:0.#})");
-                        Check(exact, $"{width}px {route}: the end inset is max(0, 74 - inset) ({header.Margin.Right:0.#})");
+                            Program.Log($"TRACE header {width} {route}: {header.GetType().Name} x={origin.X} w={header.ActualWidth} margin={header.Margin.Right} expected={expected}");
+                        Check(clear, $"{width}px {route}: the header ends clear of the button (gap {shell.ActualWidth - end:0.#})");
+                        Check(exact, $"{width}px {route}: the end inset is {expected:0.#} ({header.Margin.Right:0.#})");
                     }
                     if (captured.Contains(route) && width != 1920) await CaptureAsync(outer, $"header-{route}-{width}.png");
                 }
@@ -224,11 +237,41 @@ internal static class AdminHeaderClearanceNativeFixture
             var glyph = (FrameworkElement)typeof(ServerActivityButton).GetField("_activeIcon", Private)!.GetValue(narrow)!;
             await Until(() => narrow.IsTriggerShown && badge.Visibility == Visibility.Visible, "narrow badge");
             Check(glyph.Width == 20 && glyph.Height == 20, "800px: the activity glyph is 20px");
-            Check(badge.Margin == new Thickness(0) && ((Border)badge.Child).Height == 16, "800px: the count badge sits 2px inside the corner, 16px high");
+            Check(badge.Margin == new Thickness(0) && ((Border)badge.Child).ActualHeight == 16, "800px: the count badge sits 2px inside the corner, 16px high");
             await CaptureAsync(narrow, "header-narrow-activity.png");
             var wideBadge = (Border)typeof(ServerActivityButton).GetField("_badge", Private)!.GetValue(desktop)!;
             var wideGlyph = (FrameworkElement)typeof(ServerActivityButton).GetField("_activeIcon", Private)!.GetValue(desktop)!;
-            Check(wideGlyph.Width == 18 && wideBadge.Margin == new Thickness(0, -4, -4, 0) && ((Border)wideBadge.Child).Height == 18, "the desktop button keeps its sizes");
+            Check(wideGlyph.Width == 18 && wideBadge.Margin == new Thickness(0, -4, -4, 0) && ((Border)wideBadge.Child).ActualHeight == 18, "the desktop button keeps its sizes");
+            // Windows text size at 200%, simulated by doubling the count's font: the pill grows with it.
+            var countText = (TextBlock)typeof(ServerActivityButton).GetField("_badgeText", Private)!.GetValue(narrow)!;
+            countText.FontSize = 20; narrow.UpdateLayout(); await Task.Delay(200);
+            var pill = (Border)badge.Child;
+            Check(countText.ActualHeight > 16 && pill.ActualHeight >= countText.ActualHeight - .5 && badge.ActualHeight >= pill.ActualHeight + 3.5,
+                $"at 200% text the count is not clipped (text {countText.ActualHeight:0.#}, pill {pill.ActualHeight:0.#})");
+            await CaptureAsync(narrow, "header-narrow-activity-200-text.png");
+            countText.FontSize = 10;
+
+            // A header filled after its page showed it gets no Loaded event any more, and is fitted all the same.
+            await Resize(1440, 900);
+            await Open(AdminRoute.Maintenance);
+            var fit = app.GetType("SiloPlayer.Controls.AdminSettingsUi")!.GetMethod("ClearActivityButton", BindingFlags.Static | BindingFlags.NonPublic)!
+                .MakeGenericMethod(typeof(StackPanel));
+            var late = new StackPanel { Height = 4 };
+            var sections = (StackPanel)typeof(AdminMaintenancePage).GetField("_body", Private)!.GetValue(inner.Content)!;
+            sections.Children.Add(late);
+            await Until(() => late.IsLoaded, "late header loaded");
+            fit.Invoke(null, [late]);
+            await Until(() => late.Margin.Right > 0, "the late header is fitted", 2000);
+            Check(Math.Abs(late.Margin.Right - 34) <= 1, $"a header wired after it loaded gets its inset ({late.Margin.Right:0.#})");
+            sections.Children.Remove(late);
+
+            // A header that is not in the column on show (its page is leaving) is left alone, and nothing throws.
+            var gone = Headers()[0];
+            var padding = typeof(AdminShellPage).GetMethod("ActivityHeaderPadding", Private)!;
+            Check(padding.Invoke(shell, [gone, 0d, 1000d]) != null, "the header on show has a padding");
+            await Open(AdminRoute.GeneralSettings);
+            Check(padding.Invoke(shell, [gone, 0d, 1000d]) == null && padding.Invoke(shell, [new StackPanel(), 0d, 1000d]) == null,
+                "a header of the page that left, or one in no tree, is left alone");
 
             foreach (var height in new[] { 900d, 420d })
             {
@@ -281,14 +324,20 @@ internal static class AdminHeaderClearanceNativeFixture
             var frame = Presenter(small);
             var left = frame.TransformToVisual(null).TransformPoint(default).X;
             Program.Log($"TRACE popover at 330px: presenter={frame.ActualWidth}, x={left}, content={small.ActualWidth}");
-            Check(Math.Abs(frame.ActualWidth - 306) <= .5 && left >= -.5 && left + frame.ActualWidth <= 330.5,
-                $"330px window: the popover is the window less 24px and inside it ({frame.ActualWidth:0.#} at {left:0.#})");
+            Check(Math.Abs(frame.ActualWidth - 306) <= .5 && Math.Abs(left - 12) <= .5,
+                $"330px window: the popover is the window less 24px, 12px from each side ({frame.ActualWidth:0.#} at {left:0.#})");
             await CaptureAsync(small, "header-popover-330.png");
+            narrow.ClosePopover();
+            await Task.Delay(300);
+            var again = Presenter(await OpenPopover(narrow));
+            Check(Math.Abs(again.TransformToVisual(null).TransformPoint(default).X - 12) <= .5, "opened a second time it keeps the same gap");
             narrow.ClosePopover();
             await Task.Delay(300);
             await Resize(700, 700);
             var wider = Presenter(await OpenPopover(narrow));
-            Check(Math.Abs(wider.ActualWidth - 320) <= .5, $"in a wider window it opens at 320px again ({wider.ActualWidth:0.#})");
+            var widerLeft = wider.TransformToVisual(null).TransformPoint(default).X;
+            Check(Math.Abs(wider.ActualWidth - 320) <= .5 && widerLeft >= 11.5 && widerLeft + wider.ActualWidth <= 688.5,
+                $"in a wider window it opens at 320px again, inside the gaps ({wider.ActualWidth:0.#} at {widerLeft:0.#})");
             narrow.ClosePopover();
             await Task.Delay(300);
 

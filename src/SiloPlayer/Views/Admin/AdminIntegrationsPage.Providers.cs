@@ -23,7 +23,7 @@ public sealed partial class AdminIntegrationsPage
     private void BuildProviders()
     {
         var panel = new StackPanel { Spacing = 12 };
-        panel.Children.Add(AdminSettingsUi.ClearActivityButton(AdminSettingsUi.Title("AI providers")));
+        panel.Children.Add(AdminSettingsUi.SectionTitle("AI providers"));
         panel.Children.Add(AdminSettingsUi.Text("Connect providers once, then choose which jobs use them. API keys are write-only.", 13, true));
         var chatGptRow = _route == AdminRoute.AiSettings
             ? AdminIntegrationPolicy.ChatGptProviderRow(Value("ai.auth_mode"), _capabilities?.ChatGptSignIn == true, _connection)
