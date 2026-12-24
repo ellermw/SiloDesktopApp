@@ -16,6 +16,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.Views.Admin;
 using Windows.Graphics.Imaging;
@@ -141,7 +142,8 @@ internal static class AdminHeaderClearanceNativeFixture
                 shell.Navigate(new AdminRouteRequest(route));
                 await Until(() => inner.Content is Page page && page.GetType() == type && page.IsLoaded && shell.CurrentRoute == route, route + " loaded");
                 await Task.Delay(350);
-                await Until(() => Headers().Count > 0, route + " header", 3000).ContinueWith(_ => { }, TaskScheduler.FromCurrentSynchronizationContext());
+                // A page whose header arrives with its first read gets a moment; a missing one is reported by the check.
+                for (var waited = 0; waited < 3000 && Headers().Count == 0; waited += 50) await Task.Delay(50);
             }
 
             var routes = Enum.GetValues<AdminRoute>().Where(route => shell.PageType(new AdminRouteRequest(route)) != null).ToArray();
