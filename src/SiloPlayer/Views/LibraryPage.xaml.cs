@@ -3580,7 +3580,7 @@ public sealed partial class LibraryPage : Page,
     private void UpdateLibraryFailure()
     {
         var failed = !string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
-        var nothingLoaded = ViewModel.WindowStartIndex < 0 && !ViewModel.Items.IsPageLoaded(0);
+        var nothingLoaded = !ViewModel.HasRenderableContent;
         LibraryLoadFailed.Visibility = failed && nothingLoaded ? Visibility.Visible : Visibility.Collapsed;
         LibraryPartialFailure.Visibility = failed && !nothingLoaded ? Visibility.Visible : Visibility.Collapsed;
         if (!failed) return;
@@ -3589,18 +3589,26 @@ public sealed partial class LibraryPage : Page,
             : SiloPlayer.Core.Localization.AppStrings.Get("web.library.browse.someItemsFailed", fallback: "Some items couldn't be loaded."));
     }
 
+    private bool _libraryRetrying;
+
     private async void LibraryRetry_Click(object sender, RoutedEventArgs e)
     {
-        if (!_isNavigated || ViewModel.Library is null || _currentTab != "Library") return;
-        var nothingLoaded = LibraryLoadFailed.Visibility == Visibility.Visible;
-        ViewModel.DismissError();
-        if (nothingLoaded)
+        // One press, one read.
+        if (_libraryRetrying || !_isNavigated || ViewModel.Library is null || _currentTab != "Library") return;
+        _libraryRetrying = true;
+        try
         {
-            _libraryCatalogLoaded = false;
-            await EnsureLibraryCatalogLoadedAsync();
-            await FillViewportAsync();
+            var nothingLoaded = LibraryLoadFailed.Visibility == Visibility.Visible;
+            ViewModel.DismissError();
+            if (nothingLoaded)
+            {
+                _libraryCatalogLoaded = false;
+                await EnsureLibraryCatalogLoadedAsync();
+                await FillViewportAsync();
+            }
+            else await EnsureVisibleRangeLoadedAsync(force: true);
         }
-        else await EnsureVisibleRangeLoadedAsync(force: true);
+        finally { _libraryRetrying = false; }
     }
 
     private async Task EnsureLibraryCatalogLoadedAsync()

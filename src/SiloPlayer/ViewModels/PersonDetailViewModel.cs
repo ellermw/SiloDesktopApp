@@ -101,7 +101,8 @@ public partial class PersonDetailViewModel : ObservableObject
         if (Person is not { } person || IsLoadingFilmography || IsLoadingMoreFilmography) return;
         if (Filmography.Count == 0)
         {
-            await LoadFilmographyAsync(person.Id, SelectedTypeFilter);
+            // As on the first load: only the person read establishes that the person is missing.
+            await LoadFilmographyAsync(person.Id, SelectedTypeFilter, personStandsOnNotFound: true);
             return;
         }
         _filmographyPagingBlocked = false;
@@ -192,7 +193,7 @@ public partial class PersonDetailViewModel : ObservableObject
             var personTask = _peopleApi.GetPersonAsync(personId, cts.Token);
             // Filmography owns its loading/error state independently. Its
             // handler observes failures even if the person request fails first.
-            var filmographyTask = LoadFilmographyAsync(personId, "all", initialPersonLoad: true);
+            var filmographyTask = LoadFilmographyAsync(personId, "all", personStandsOnNotFound: true);
             var person = await personTask;
             if (!ReferenceEquals(_pageCts, cts) || cts.IsCancellationRequested || !_apiClient.IsCurrentContext(context)) return;
             IsLoading = false;
@@ -459,7 +460,7 @@ public partial class PersonDetailViewModel : ObservableObject
         await LoadFilmographyAsync(person.Id, type);
     }
 
-    private async Task LoadFilmographyAsync(string personId, string typeFilter, bool initialPersonLoad = false)
+    private async Task LoadFilmographyAsync(string personId, string typeFilter, bool personStandsOnNotFound = false)
     {
         var cts = new CancellationTokenSource();
         var context = _apiClient.CaptureContext();
@@ -481,8 +482,8 @@ public partial class PersonDetailViewModel : ObservableObject
         catch (Exception ex)
         {
             if (!ReferenceEquals(_filmographyCts, cts) || !_apiClient.IsCurrentContext(context)) return;
-            // On initial load, only the person read can establish that the person is missing.
-            if (Unavailable(ex) && !(initialPersonLoad && ex is ApiException { StatusCode: 404 }))
+            // Beside the person read (the first load and its Try again), only that read can say the person is missing.
+            if (Unavailable(ex) && !(personStandsOnNotFound && ex is ApiException { StatusCode: 404 }))
             {
                 _pageCts?.Cancel();
                 ShowUnavailable(ex);

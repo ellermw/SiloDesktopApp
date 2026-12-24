@@ -38,6 +38,22 @@ public sealed class PersonRecoveryBehaviorTests
     }
 
     [Fact]
+    public async Task TryingTheFilmographyAgainKeepsThePersonThroughAnotherNotFound()
+    {
+        using var wire = new Wire { FilmographyStatus = HttpStatusCode.NotFound }; var vm = wire.Model();
+        await vm.LoadCommand.ExecuteAsync("person-fixture");
+        await vm.RetryFilmographyCommand.ExecuteAsync(null);
+        Assert.Equal("Fixture person", vm.Person?.Name);
+        Assert.True(vm.FilmographyFailed); Assert.NotNull(vm.ErrorMessage);
+        wire.FilmographyStatus = HttpStatusCode.OK;
+        await vm.RetryFilmographyCommand.ExecuteAsync(null);
+        Assert.Equal("Fixture person", vm.Person?.Name);
+        Assert.Null(vm.ErrorMessage); Assert.True(vm.FilmographyWindowLoaded);
+        Assert.Equal(1, wire.PersonReads);
+        vm.Cancel();
+    }
+
+    [Fact]
     public async Task TemporaryPersonReadFailureKeepsCachedPersonAndRetryRecovers()
     {
         using var wire = new Wire { PersonStatus = HttpStatusCode.ServiceUnavailable }; var vm = wire.Model();
@@ -65,6 +81,7 @@ public sealed class PersonRecoveryBehaviorTests
     {
         public HttpStatusCode PersonStatus = HttpStatusCode.OK;
         public HttpStatusCode FilmographyStatus = HttpStatusCode.OK;
+        public int PersonReads;
         public PersonDetailViewModel Model() => Model(out _);
         public PersonDetailViewModel Model(out SiloApiClient api)
         {
@@ -74,6 +91,7 @@ public sealed class PersonRecoveryBehaviorTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var person = request.RequestUri!.AbsolutePath.StartsWith("/api/v2/catalog/people/");
+            if (person) PersonReads++;
             var status = person ? PersonStatus : FilmographyStatus;
             var body = status != HttpStatusCode.OK ? "{\"message\":\"Fixture unavailable\"}" : person
                 ? "{\"id\":\"person-fixture\",\"name\":\"Fixture person\",\"bio\":\"Complete biography\",\"birth_date\":\"1980-01-01\",\"birthplace\":\"Fixture\"}"

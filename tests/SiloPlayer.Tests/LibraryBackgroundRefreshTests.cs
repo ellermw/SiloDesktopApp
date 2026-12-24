@@ -1296,6 +1296,7 @@ public sealed class LibraryBackgroundRefreshTests
             Assert.Equal("item-499", model.GetRenderableWindowItem(500)?.ContentId);
             Assert.Null(model.GetRenderableWindowItem(0));
             Assert.NotNull(model.ErrorMessage);
+            Assert.True(model.HasRenderableContent); // the page keeps its grid and says the refresh failed
             Assert.Equal(1000, model.TotalCount);
             var reads = wire.Requests.Count;
             Assert.Empty(await model.PrefetchAroundAsync(700, 759, true));

@@ -52,12 +52,22 @@ public partial class LibraryViewModel
     private (long Card, long Progress) CatalogMutationRevision =>
         (_cardMutationRevision, _detailPrefetchCache?.ProgressSaveRevision ?? 0);
 
+    // The viewport a refresh confirmed, while it may still be painted.
+    private (int Start, CatalogResponse Response)? RenderableViewport =>
+        _confirmedRefreshViewportVersion == _queryVersion && _confirmedRefreshViewport is { } viewport &&
+        (_catalogRefreshPending || _catalogRefreshReleasedVersion == _queryVersion || _snapshot is null || _snapshot == viewport.Response.Snapshot)
+            ? viewport : null;
+
+    /// <summary>Whether the grid still has cards to show: held rows, or the viewport a failed refresh had confirmed.</summary>
+    public bool HasRenderableContent => _catalogContext == _catalogApi.CaptureContext() &&
+        (RenderableViewport is { Response.Items.Count: > 0 } ||
+            !RequiresCatalogConfirmation && (WindowStartIndex >= 0 || Items.IsPageLoaded(0)));
+
     /// <summary>Content rereads retain authorized rows; transport recovery paints only confirmed rows.</summary>
     public MediaItem? GetRenderableWindowItem(int index)
     {
         if (_catalogContext != _catalogApi.CaptureContext()) return null;
-        if (_confirmedRefreshViewportVersion == _queryVersion && _confirmedRefreshViewport is { } viewport &&
-            (_catalogRefreshPending || _catalogRefreshReleasedVersion == _queryVersion || _snapshot is null || _snapshot == viewport.Response.Snapshot))
+        if (RenderableViewport is { } viewport)
         {
             var relative = index - viewport.Start;
             if (relative >= 0 && relative < viewport.Response.Items.Count && index < TotalCount)

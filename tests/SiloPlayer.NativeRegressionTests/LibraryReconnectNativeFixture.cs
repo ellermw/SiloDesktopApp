@@ -234,7 +234,7 @@ internal static class LibraryReconnectNativeFixture
             Program.Log("PASS: a successful non-confirming Recommended refresh clears an earlier load failure.");
 
             frame.Navigate(typeof(Page)); parent.Children.Remove(frame); frame = null;
-            await RetryAsync(parent, navigation, wire);
+            await RetryAsync(parent, navigation, wire, client);
         }
         finally
         {
@@ -245,7 +245,7 @@ internal static class LibraryReconnectNativeFixture
 
     /// <summary>A failed read offers Try again (official LibraryBrowse): the whole tab when nothing loaded, and a
     /// notice over the kept grid when a later window fails.</summary>
-    private static async Task RetryAsync(StackPanel parent, NavigationService navigation, Wire wire)
+    private static async Task RetryAsync(StackPanel parent, NavigationService navigation, Wire wire, SiloApiClient client)
     {
         var frame = new Frame { Width = 1920, Height = 1080 }; parent.Children.Add(frame); navigation.Frame = frame;
         try
@@ -295,6 +295,36 @@ internal static class LibraryReconnectNativeFixture
             Check(partial.Visibility == Visibility.Collapsed && Math.Abs(scroll.VerticalOffset - offset) < 2,
                 $"Try again reads the failed window where the viewer is; {State()}, offset {offset:0} -> {scroll.VerticalOffset:0}");
             Program.Log("PASS: Library tab offers Try again after a failed first load and a failed later window.");
+
+            // A background refresh that confirms the viewport and then fails on a distant chunk keeps the grid.
+            await page.ViewModel.LoadWindowAsync(0, 600, force: true);
+            const double near = 8000;
+            for (var attempt = 0; attempt < 20 && Math.Abs(scroll.VerticalOffset - near) > 2; attempt++)
+            {
+                scroll.ChangeView(null, near, null, true);
+                await Task.Delay(150);
+            }
+            await Task.Delay(300); await Until(() => !page.ViewModel.IsLoading, State);
+            Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true), "reconnect before the failing refresh");
+            wire.FailFromSeek = 400;
+            await page.CatchUpAfterReconnectAsync();
+            await Until(() => partial.Visibility == Visibility.Visible && !page.ViewModel.IsLoading, State);
+            await Task.Delay(200);
+            text = ((TextBlock)page.FindName("LibraryPartialFailureText")).Text;
+            Check(failed.Visibility == Visibility.Collapsed && text == "Couldn't refresh this library." &&
+                page.ViewModel.HasRenderableContent && Math.Abs(scroll.VerticalOffset - near) < 2,
+                $"a failed refresh keeps the confirmed viewport under its notice; {State()} text '{text}' offset {scroll.VerticalOffset:0}");
+            await MediaParityNativeFixture.CaptureAsync(page, "library-refresh-failure.png");
+            wire.FailFromSeek = null;
+            reads = wire.WindowSeeks.Count;
+            Press("LibraryPartialRetry");
+            Press("LibraryPartialRetry");
+            await Until(() => wire.WindowSeeks.Count > reads && partial.Visibility == Visibility.Collapsed && !page.ViewModel.IsLoading, State);
+            await Task.Delay(300);
+            var retried = wire.WindowSeeks.Skip(reads).ToList();
+            Check(retried.All(seek => seek > 0) && retried.Count(seek => seek == retried[0]) == 1 && Math.Abs(scroll.VerticalOffset - near) < 2,
+                $"Try again reads the current viewport once, not the top; reads {string.Join(",", retried)}, offset {scroll.VerticalOffset:0}");
+            Program.Log("PASS: a failed background refresh keeps the grid and position, and Try again reads the viewport once.");
         }
         finally { frame.Navigate(typeof(Page)); parent.Children.Remove(frame); }
     }
@@ -318,6 +348,7 @@ internal static class LibraryReconnectNativeFixture
         private const int BaseTotal = 3000;
         internal int Inserted = -1;
         internal bool RecommendedEnabled, RecommendedRevoked, RecommendedNoHero, CatalogFails;
+        internal int? FailFromSeek;
         internal string RecommendedFailure = "none";
         internal readonly List<int> WindowSeeks = [];
         internal int RecommendedLayoutReads;
@@ -341,6 +372,7 @@ internal static class LibraryReconnectNativeFixture
                 if (query.TryGetValue("cursor", out var cursor) && !query.ContainsKey("seek") && cursor.StartsWith("next:", StringComparison.Ordinal))
                     offset = int.Parse(cursor[5..]);
                 if (query.ContainsKey("skip_total")) WindowSeeks.Add(offset);
+                if (FailFromSeek is { } from && offset >= from) return Reply(new { detail = "Synthetic chunk failure" }, HttpStatusCode.ServiceUnavailable);
                 var total = Total;
                 var count = Math.Max(0, Math.Min(limit, total - offset));
                 return Reply(new { items = Enumerable.Range(offset, count).Select(index => new { content_id = Id(index), title = "Fixture " + Id(index), type = "movie" }),
