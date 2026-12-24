@@ -124,6 +124,14 @@ public sealed class FarmAvatarProfileTests
     [InlineData(",\"image_url\":\"//outside.invalid/farm-cow.png\"")]
     [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-hen.a.png?exp=1&sig=a\"")] // another preset's
     [InlineData(",\"image_url\":7")]
+    // Not the one file the route serves: further segments, traversal, or a malformed revision or extension.
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow./../../../admin/x.png\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png/../../x\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png/extra\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow.%2e%2e/x.png\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76.png\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow.5D41402ABC4B2A76B9719D911017C592.png\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.jpg\"")]
     public void WithoutItsOwnSignedLinkAPresetKeepsThePublicPicture(string imageUrl)
         => Assert.Equal("https://silo.invalid/profile-avatars/farm-cow.png", CatalogCow(imageUrl).Url("https://silo.invalid"));
 
@@ -136,6 +144,25 @@ public sealed class FarmAvatarProfileTests
         // Another revision is another picture.
         Assert.NotEqual(ImageService.NormalizeImageUrlForCache(picture + "?exp=1&sig=a"),
             ImageService.NormalizeImageUrlForCache(picture.Replace("5d41", "ffff") + "?exp=1&sig=a"));
+    }
+
+    [Theory]
+    [InlineData("/api/v2/profile-avatars/nested/farm-cow.5d41402abc4b2a76b9719d911017c592.png")]
+    [InlineData("/media/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png")]
+    [InlineData("/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png/thumb")]
+    [InlineData("/api/v2/profile-avatars/portrait.png")]
+    public void OnlyThePresetRouteItselfIgnoresTheExpiry(string path)
+        => Assert.NotEqual(ImageService.NormalizeImageUrlForCache("https://silo.invalid" + path + "?exp=1&sig=a"),
+            ImageService.NormalizeImageUrlForCache("https://silo.invalid" + path + "?exp=2&sig=a"));
+
+    [Fact]
+    public void OtherQueryParametersStillTellPicturesApart()
+    {
+        const string picture = "https://silo.invalid/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png";
+        Assert.NotEqual(ImageService.NormalizeImageUrlForCache(picture + "?size=small&exp=1&sig=a"),
+            ImageService.NormalizeImageUrlForCache(picture + "?size=large&exp=1&sig=a"));
+        Assert.Equal(ImageService.NormalizeImageUrlForCache(picture + "?size=small&exp=1&sig=a"),
+            ImageService.NormalizeImageUrlForCache(picture + "?size=small&exp=2&sig=b"));
     }
 
     [Theory]

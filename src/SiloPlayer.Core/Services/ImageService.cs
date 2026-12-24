@@ -604,10 +604,9 @@ public class ImageService : IDisposable
         var builder = new UriBuilder(uri)
         {
             Fragment = "",
-            // A signed preset picture's path already names its content, so its expiry and signature are only the
+            // A signed preset picture's path names its content, so its expiry (and signature) are only the
             // permission to read it: a renewed link is the same picture.
-            Query = uri.AbsolutePath.Contains("/api/v2/profile-avatars/", StringComparison.Ordinal)
-                ? "" : BuildStableQuery(uri.Query)
+            Query = BuildStableQuery(uri.Query, alsoVolatile: FarmAvatars.SignedPresetId(uri.AbsolutePath) is null ? null : "exp")
         };
 
         return builder.Uri.GetComponents(
@@ -615,7 +614,7 @@ public class ImageService : IDisposable
             UriFormat.UriEscaped);
     }
 
-    private static string BuildStableQuery(string query)
+    private static string BuildStableQuery(string query, string? alsoVolatile = null)
     {
         if (string.IsNullOrWhiteSpace(query))
             return "";
@@ -626,7 +625,7 @@ public class ImageService : IDisposable
             var separatorIndex = pair.IndexOf('=');
             var rawName = separatorIndex >= 0 ? pair[..separatorIndex] : pair;
             var name = Uri.UnescapeDataString(rawName.Replace("+", " "));
-            if (IsVolatileImageQueryParameter(name))
+            if (IsVolatileImageQueryParameter(name) || string.Equals(name, alsoVolatile, StringComparison.Ordinal))
                 continue;
 
             stablePairs.Add((name, pair));

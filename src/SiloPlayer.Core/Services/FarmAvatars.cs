@@ -60,6 +60,15 @@ public static class FarmAvatars
         return id != null && PresetId.IsMatch(id) ? id : "";
     }
 
+    // The server's signed preset route serves one file: the preset id and a 32-digit hexadecimal revision
+    // (official apiv2/preset_avatars.go). Anything longer or different is another route.
+    private static readonly Regex SignedPresetRoute = new(
+        @"\A/api/v2/profile-avatars/(farm-[a-z0-9-]+)\.[0-9a-f]{32}\.png\z", RegexOptions.NonBacktracking);
+
+    /// <summary>The preset whose signed picture this server path (without its query) is; null for any other path.</summary>
+    internal static string? SignedPresetId(string path)
+        => SignedPresetRoute.Match(path) is { Success: true } match ? match.Groups[1].Value : null;
+
     /// <summary>Accept the whole localized inventory or none. The only address followed from a catalog is this server's
     /// own signed link for the preset it names.</summary>
     public static IReadOnlyList<FarmAvatarCategory> FromCatalog(JsonElement catalog)
@@ -85,10 +94,9 @@ public static class FarmAvatars
                 if (Text(preset, "id") is not { } id || !PresetId.IsMatch(id) || !presetIds.Add(id) ||
                     Text(preset, "label") is not { } label || Text(preset, "url") != $"/profile-avatars/{id}.png")
                     return Categories;
-                // A signed link must be this preset's, under this server's own route; anything else is ignored, so a
-                // response cannot name another origin (official profile-avatars.ts pictureURL).
-                var signed = Text(preset, "image_url") is { } link &&
-                    link.StartsWith($"/api/v2/profile-avatars/{id}.", StringComparison.Ordinal) ? link : null;
+                // A signed link must be exactly this preset's file on this server's route; anything else is ignored,
+                // so a response cannot name another origin or walk to another route.
+                var signed = Text(preset, "image_url") is { } link && SignedPresetId(link.Split('?', 2)[0]) == id ? link : null;
                 icons.Add(new(id, "", label, signed));
             }
             result.Add(new(key, "", title, icons));
