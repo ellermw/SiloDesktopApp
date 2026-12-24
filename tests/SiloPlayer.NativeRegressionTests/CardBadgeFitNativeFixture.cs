@@ -12,7 +12,9 @@ using SiloPlayer.Services;
 /// <summary>
 /// Official #6456: top-left badges share their edge with the watch-status mark and give way to its real width; a
 /// watched still carries the check; bottom badges clear a progress bar. Every combination on poster, square and
-/// wide cards at the smallest, default and largest size, at default and Extra Large text.
+/// wide cards at the smallest, default and largest size, at default and Extra Large text, and on real library
+/// cards at the narrowest grid widths. Also a late badge picture, a live text-size change, an older overlay
+/// manifest and the fits a recycled library card costs.
 /// </summary>
 internal static class CardBadgeFitNativeFixture
 {
@@ -36,6 +38,7 @@ internal static class CardBadgeFitNativeFixture
         var accessibility = new AccessibilityService(local, new ThemeService(local, new SettingsApi(client)));
         field.SetValue(null, new Services(previous, overlays, accessibility));
         var failures = new List<string>();
+        var stacked = new List<string>();
         var page = new StackPanel { Spacing = 24, Padding = new Thickness(16), HorizontalAlignment = HorizontalAlignment.Left };
         parent.Children.Insert(0, page);
         try
@@ -88,15 +91,28 @@ internal static class CardBadgeFitNativeFixture
                             posters.Children.Add(card);
                             cards.Add(($"wide {width} {state}", card, width));
                         }
+                        // The window-width grid goes down to about 85 px at ordinary sizes and 48 px at its floor.
+                        foreach (var width in new[] { 48d, 85 })
+                        {
+                            var card = Library(Item(state, userState), width);
+                            posters.Children.Add(card);
+                            cards.Add(($"library {width} {state}", card, width));
+                        }
                     }
                     await Task.Delay(200); page.UpdateLayout();
                     accessibility.ApplySaved(page);
                     await Task.Delay(250); page.UpdateLayout();
-                    foreach (var (label, card, width) in cards) Check(card, $"{text} {scene} {label}", width, failures);
+                    foreach (var (label, card, width) in cards) Check(card, $"{text} {scene} {label}", width, top, failures, stacked);
                     await MediaParityNativeFixture.CaptureAsync(page, $"card-badges-{scene}-{text}.png");
                     Program.Log($"INFO: badge fit {text} {scene}: {cards.Count} cards checked.");
                 }
             }
+            if (stacked.Count == 0) failures.Add("no card showed a rating's source over its score.");
+            else Program.Log($"INFO: badge fit stacked ratings: {stacked.Count}, first {stacked[0]}.");
+            await LiveTextSizeAsync(page, accessibility, overlays, local, failures);
+            await OlderManifestAsync(page, accessibility, overlays, local, failures);
+            await FitsPerBindAsync(page, overlays);
+            await LatePictureAsync(page, field, previous, accessibility, failures);
             if (failures.Count > 0) throw new InvalidOperationException("Card badge fit: " + string.Join(Environment.NewLine, failures.Take(40)));
             Program.Log("PASS: top badges give way to the watch mark, stills carry the check and bottom badges clear progress at every size.");
         }
@@ -115,31 +131,66 @@ internal static class CardBadgeFitNativeFixture
         UserState = userState, PositionSeconds = progress ? 600 : null, DurationSeconds = progress ? 1800 : 0,
     };
 
-    private static void Check(FrameworkElement card, string label, double width, List<string> failures)
+    private static LibraryGridCard Library(MediaItem item, double width)
+    {
+        var card = new LibraryGridCard();
+        card.SetLayout(width, width * 1.5, width * 1.5 + 64);
+        card.Bind(item, null);
+        return card;
+    }
+
+    private static readonly BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    private static Panel? Corner(FrameworkElement card, string name) => card is LibraryGridCard
+        ? typeof(LibraryGridCard).GetField("_overlay" + name, Hidden)!.GetValue(card) as Panel
+        : card.FindName("Overlay" + name) as Panel;
+
+    private static CardWatchStatusIndicator? Mark(FrameworkElement card) => card is LibraryGridCard
+        ? typeof(LibraryGridCard).GetField("_watchStatus", Hidden)!.GetValue(card) as CardWatchStatusIndicator
+        : card.FindName("WatchStatus") as CardWatchStatusIndicator;
+
+    private static Windows.Foundation.Rect Within(FrameworkElement card, FrameworkElement element)
+        => element.TransformToVisual(card).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+
+    private static void Check(FrameworkElement card, string label, double width, string[] ids, List<string> failures, List<string> stacked)
     {
         var wide = card is LandscapeCard;
-        var status = card.FindName("WatchStatus") as CardWatchStatusIndicator;
+        var narrow = card is LibraryGridCard;
+        var status = Mark(card);
         var shown = status is { Visibility: Visibility.Visible, ActualWidth: > 0 };
-        var item = card is PosterCard poster ? poster.MediaItem! : ((LandscapeCard)card).MediaItem!;
+        var item = card is PosterCard poster ? poster.MediaItem! : card is LibraryGridCard library ? library.MediaItem! : ((LandscapeCard)card).MediaItem!;
         var expected = item.UserState?.Played == true || !wide && item.UserState is { UnplayedCount: > 0, WatchedCount: > 0 };
         if (shown != expected) failures.Add($"{label}: watch mark shown={shown}, expected {expected}.");
-        var top = card.FindName("OverlayTopLeft") as Panel;
-        if (top is null || top.Children.Count == 0) { failures.Add($"{label}: no top-left badges."); return; }
-        Windows.Foundation.Rect Bounds(FrameworkElement element)
-            => element.TransformToVisual(card).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
-        foreach (var badge in Leaves(top))
+        if (shown)
         {
-            var bounds = Bounds(badge);
+            // Against the right whatever its width: a count too wide for a 48 px card loses its left side, not its digits.
+            var mark = Within(card, status!);
+            if (mark.Right > width + .5 || mark.Right < width - 14) failures.Add($"{label}: the watch mark ends at {mark.Right:0.#} of {width}.");
+        }
+        var top = Corner(card, "TopLeft");
+        if (top is null || top.Children.Count == 0) { failures.Add($"{label}: no top-left badges."); return; }
+        var leaves = Leaves(top).ToArray();
+        // At 48 px a mark can leave no room at all; everywhere else every configured badge stays on the card.
+        if (width >= 85)
+            foreach (var id in ids)
+                if (!leaves.Any(badge => badge.Tag as string == id && badge.ActualWidth > 0))
+                    failures.Add($"{label}: the {id} badge is gone.");
+        foreach (var badge in leaves)
+        {
+            var bounds = Within(card, badge);
+            if (badge is Border { Child: StackPanel { Orientation: Orientation.Vertical } }) stacked.Add(label);
+            if (badge.ActualWidth <= 0) continue;
             if (bounds.Left < -.5 || bounds.Right > width + .5) failures.Add($"{label}: a badge leaves the card ({bounds.Left:0.#}..{bounds.Right:0.#}).");
-            if (shown && badge.ActualWidth > 0)
+            if (shown)
             {
-                var mark = Bounds(status!);
+                var mark = Within(card, status!);
                 if (bounds.Right > mark.Left - 2.5 && bounds.Top < mark.Bottom && bounds.Bottom > mark.Top)
                     failures.Add($"{label}: a badge reaches {bounds.Right:0.#} beside a mark starting at {mark.Left:0.#}.");
             }
-            // Every value here has a form that fits whole at these sizes, down to the four-digit count at Extra Large text.
-            foreach (var line in Descendants<TextBlock>(badge).Where(line => line.IsTextTrimmed))
-                failures.Add($"{label}: badge text \"{line.Text}\" is cut.");
+            // From the ordinary card sizes up every value has a form that fits whole; a library card this narrow may shorten one.
+            if (!narrow)
+                foreach (var line in Descendants<TextBlock>(badge).Where(line => line.IsTextTrimmed))
+                    failures.Add($"{label}: badge text \"{line.Text}\" is cut.");
         }
         if (wide && item.PositionSeconds > 0 && card.FindName("ProgressContainer") is FrameworkElement { Visibility: Visibility.Visible } bar)
         {
@@ -148,7 +199,178 @@ internal static class CardBadgeFitNativeFixture
                 .Where(badge => badge.ActualHeight > 0 && badge.Tag is "year" or "content_rating").ToArray();
             if (rows.Length == 0) failures.Add($"{label}: no bottom badges to clear the progress bar.");
             foreach (var badge in rows)
-                if (Bounds(badge).Bottom > Bounds(bar).Top + .5) failures.Add($"{label}: a bottom badge covers the progress bar.");
+                if (Within(card, badge).Bottom > Within(card, bar).Top + .5) failures.Add($"{label}: a bottom badge covers the progress bar.");
+        }
+    }
+
+    private static CardOverlayPrefs Prefs(params (string Id, OverlayPosition Position)[] enabled)
+    {
+        var prefs = OverlayRegistry.DefaultPrefs;
+        foreach (var key in prefs.Keys.ToArray()) prefs[key] = prefs[key] with { Enabled = false };
+        foreach (var (id, position) in enabled) prefs[id] = new(true, position);
+        return new CardOverlayPrefs(2, "classic", [], prefs);
+    }
+
+    private static void TextSize(SettingsService local, string size)
+    {
+        var settings = local.Load(); settings.UiTextScale = size; local.Save(settings);
+    }
+
+    // The same realized cards, through a text-size change: the mark grows and the badges give way again.
+    private static async Task LiveTextSizeAsync(StackPanel page, AccessibilityService accessibility, CardOverlayService overlays, SettingsService local, List<string> failures)
+    {
+        TextSize(local, "default");
+        Set(overlays, "_document", Prefs(("resolution_hdr_audio", OverlayPosition.TopLeft)));
+        page.Children.Clear();
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
+        page.Children.Add(row);
+        var poster = new PosterCard { SuppressImageLoading = true, MediaItem = Item("long-count", States[2].State) };
+        poster.SetCatalogGridLayout(185);
+        var library = Library(Item("long-count", States[2].State), 120);
+        row.Children.Add(poster); row.Children.Add(library);
+        await Task.Delay(300); page.UpdateLayout();
+        var before = new[] { Mark(poster)!.ActualHeight, Mark(library)!.ActualHeight };
+        accessibility.Apply("x-large", "default", false, page);
+        await Task.Delay(400); page.UpdateLayout();
+        foreach (var (card, height) in new FrameworkElement[] { poster, library }.Zip(before))
+        {
+            var label = "live text size " + card.GetType().Name;
+            if (Mark(card)!.ActualHeight <= height + 1) failures.Add($"{label}: the mark stayed {Mark(card)!.ActualHeight:0.#} high.");
+            Check(card, label, card.Width, ["resolution_hdr_audio"], failures, []);
+        }
+        accessibility.Apply("default", "default", false, page);
+        await Task.Delay(300);
+        Program.Log("INFO: badge fit live text size checked on the same cards.");
+    }
+
+    // Manifest 24 keeps a top-right badge under the mark; it must start below the text-sized mark.
+    private static async Task OlderManifestAsync(StackPanel page, AccessibilityService accessibility, CardOverlayService overlays, SettingsService local, List<string> failures)
+    {
+        TextSize(local, "x-large");
+        var revision = typeof(CardOverlayService).GetProperty("ManifestRevision")!;
+        revision.SetValue(overlays, 24);
+        try
+        {
+            Set(overlays, "_document", Prefs(("resolution", OverlayPosition.TopLeft), ("content_rating", OverlayPosition.TopRight)));
+            page.Children.Clear();
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
+            page.Children.Add(row);
+            var cards = new List<FrameworkElement>();
+            foreach (var (state, userState) in new[] { States[2], States[0] })
+            {
+                var poster = new PosterCard { SuppressImageLoading = true, MediaItem = Item(state, userState) };
+                poster.SetCatalogGridLayout(185);
+                cards.Add(poster); cards.Add(Library(Item(state, userState), 185));
+            }
+            var still = new LandscapeCard { MediaItem = Item("watched", States[0].State) };
+            still.SetCardWidth(315); cards.Add(still);
+            foreach (var card in cards) row.Children.Add(card);
+            await Task.Delay(300); accessibility.ApplySaved(page); await Task.Delay(300); page.UpdateLayout();
+            foreach (var card in cards)
+            {
+                var badge = Corner(card, "TopRight")?.Children.OfType<FrameworkElement>().FirstOrDefault(child => child.ActualHeight > 0);
+                var mark = Mark(card)!;
+                if (badge is null) failures.Add($"older manifest {card.GetType().Name}: no top-right badge.");
+                else if (Within(card, badge).Top < Within(card, mark).Bottom - .5)
+                    failures.Add($"older manifest {card.GetType().Name}: the badge starts at {Within(card, badge).Top:0.#}, the mark ends at {Within(card, mark).Bottom:0.#}.");
+            }
+            await MediaParityNativeFixture.CaptureAsync(page, "card-badges-older-manifest-x-large.png");
+            Program.Log("INFO: badge fit older manifest checked.");
+        }
+        finally { revision.SetValue(overlays, 26); TextSize(local, "default"); }
+    }
+
+    // What the virtual grid does while it scrolls: the same cards laid out and bound to other titles.
+    private static async Task FitsPerBindAsync(StackPanel page, CardOverlayService overlays)
+    {
+        var counter = typeof(PosterCard).Assembly.GetType("SiloPlayer.Controls.TopBadgeFitter")!.GetField("Fits", BindingFlags.Static | BindingFlags.NonPublic)!;
+        Set(overlays, "_document", Prefs(("resolution", OverlayPosition.TopLeft), ("rating_imdb", OverlayPosition.TopLeft)));
+        page.Children.Clear();
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        page.Children.Add(row);
+        var cards = Enumerable.Range(0, 8).Select(i => Library(Item(States[i % 4].Name, States[i % 4].State), 140)).ToArray();
+        foreach (var card in cards) row.Children.Add(card);
+        await Task.Delay(400); page.UpdateLayout();
+        var start = (int)counter.GetValue(null)!;
+        const int Rounds = 5;
+        for (var round = 1; round <= Rounds; round++)
+        {
+            for (var index = 0; index < cards.Length; index++)
+            {
+                var state = States[(index + round) % 4];
+                cards[index].SetLayout(140, 210, 274);
+                var item = Item(state.Name, state.State);
+                item.ContentId += "-" + round + "-" + index;
+                item.RatingImdb = 6 + (round + index) % 3;
+                cards[index].Bind(item, null);
+            }
+            await Task.Delay(150); page.UpdateLayout();
+        }
+        var fits = (int)counter.GetValue(null)! - start;
+        Program.Log($"INFO: badge fit work: {fits} fits for {Rounds * cards.Length} recycled binds of two badges ({fits / (double)(Rounds * cards.Length):0.##} a card).");
+    }
+
+    // A combined format that split while its uploaded picture was still on the way shows the picture when it arrives.
+    private static async Task LatePictureAsync(StackPanel page, FieldInfo servicesField, IServiceProvider previous, AccessibilityService accessibility, List<string> failures)
+    {
+        using var wire = new PictureWire();
+        using var http = new HttpClient(wire);
+        var client = new SiloApiClient(http); client.SetBaseUrl("https://fixture.invalid"); client.SetProfile("picture-fixture", "synthetic-profile-token");
+        var overlays = new CardOverlayService(new SettingsApi(client));
+        await overlays.EnsureLoadedAsync();
+        var current = (IServiceProvider)servicesField.GetValue(null)!;
+        servicesField.SetValue(null, new Services(previous, overlays, accessibility));
+        try
+        {
+            var document = Prefs(("resolution_hdr_audio", OverlayPosition.TopLeft));
+            document.Items["resolution_hdr_audio"] = document.Items["resolution_hdr_audio"] with { ValueImages = new() { ["2160p DV HDR10 Atmos"] = wire.Ref } };
+            Set(overlays, "_document", document);
+            page.Children.Clear();
+            var card = new PosterCard { SuppressImageLoading = true, MediaItem = Item("long-count", States[2].State) };
+            card.SetCatalogGridLayout(73);
+            page.Children.Add(card);
+            Panel Top() => (Panel)card.FindName("OverlayTopLeft");
+            bool Split() => Top()?.Children.OfType<StackPanel>().Any(column => column.Orientation == Orientation.Vertical && column.Visibility == Visibility.Visible) == true;
+            bool Picture() => Top() is { } top && Descendants<Image>(top).Any(image => image.ActualWidth > 0);
+            for (var attempt = 0; attempt < 100 && !(Split() && wire.Reads > 0); attempt++) await Task.Delay(50);
+            if (!Split() || wire.Reads == 0) failures.Add($"late picture: the badge was not split with the picture pending (split={Split()}, reads={wire.Reads}).");
+            wire.Release.TrySetResult();
+            for (var attempt = 0; attempt < 100 && !(Picture() && !Split()); attempt++) await Task.Delay(50);
+            if (!Picture() || Split()) failures.Add($"late picture: after it arrived, picture={Picture()}, split still shown={Split()}.");
+            else Program.Log("INFO: badge fit late picture replaced the two pills.");
+        }
+        finally
+        {
+            wire.Release.TrySetResult();
+            page.Children.Clear();
+            await Task.Delay(100);
+            servicesField.SetValue(null, current);
+        }
+    }
+
+    private sealed class PictureWire : HttpMessageHandler
+    {
+        private static readonly byte[] Bytes = Convert.FromBase64String("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA");
+        internal readonly string Ref = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Bytes)).ToLowerInvariant() + ".webp";
+        internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Reads;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.StartsWith("/api/v2/overlay-images/", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref Reads);
+                await Release.Task;
+                var picture = new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(Bytes) };
+                picture.Content.Headers.ContentType = new("image/webp");
+                return picture;
+            }
+            object body = path.EndsWith("/contract/capabilities") ? new { api_version = 1, manifest_revision = 26, supports_overlay_images = true, supports_batched_effective = true }
+                : path.EndsWith("/overlay-config") ? new { enabled = true, images = new[] { new { @ref = Ref, name = "Synthetic image", width = 1, height = 1, url = "https://outside.invalid/not-used" } } }
+                : path.EndsWith("/values/ui.card_overlays") ? new { key = "ui.card_overlays", value = new { version = 2, preset = "classic", items = new { } }, scope = "profile" }
+                : path.EndsWith("/effective") ? new { items = Array.Empty<object>() } : new { };
+            return new(System.Net.HttpStatusCode.OK) { Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json") };
         }
     }
 
