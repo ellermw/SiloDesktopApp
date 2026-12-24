@@ -78,6 +78,9 @@ public sealed partial class ItemDetailPage
 
         var selectedId = _selectedEpisodePart?.ContentId;
         _selectedEpisodePart = null;
+        // A refresh of the rows rebuilds the tabs; a keyboard viewer stays on the selected one.
+        var focus = EpisodePartsTabs.Children.OfType<ToggleButton>().Select(tab => tab.FocusState)
+            .FirstOrDefault(state => state != FocusState.Unfocused);
         EpisodePartsTabs.Children.Clear();
         EpisodePartsHeader.Visibility = Visibility.Collapsed;
         if (_episodeRangeRow is not { SpannedEpisodes: { } parts } first || !EpisodeRange.PartsDiffer(first))
@@ -108,6 +111,7 @@ public sealed partial class ItemDetailPage
         _episodePartsContentId = first.ContentId;
         EpisodePartsHeader.Visibility = Visibility.Visible;
         SelectEpisodePart(selectedIndex);
+        if (focus != FocusState.Unfocused) ((Control)EpisodePartsTabs.Children[selectedIndex]).Focus(focus);
     }
 
     private void ClearEpisodeRangePresentation()

@@ -578,13 +578,17 @@ public sealed partial class ItemDetailPage
     {
         _seriesPlaybackRead?.Cancel();
         _seriesPlaybackRead = null;
-        screen.PlaybackEpisodes = null;
         screen.PlaybackFailed = false;
         if (screen.Library == null || screen.Selected is not { } season || _seriesSeasonLifetime == null
-            || !screen.Episodes.Any(row => row.Files is not { Count: > 0 })) return;
+            || !screen.Episodes.Any(row => row.Files is not { Count: > 0 }))
+        {
+            screen.PlaybackEpisodes = null;
+            return;
+        }
+        // Until the new answer arrives, cards keep the last one: a refresh must not take Play away.
         using var read = CancellationTokenSource.CreateLinkedTokenSource(_seriesSeasonLifetime.Token);
         _seriesPlaybackRead = read;
-        _seriesRetry!.Visibility = Visibility.Collapsed;
+        _seriesRetry!.Visibility = _seriesRailStatus!.Visibility = Visibility.Collapsed;
         var api = App.Services.GetRequiredService<CatalogApi>();
         var context = api.CaptureContext();
         bool Current() => !read.IsCancellationRequested && ReferenceEquals(_seriesPlaybackRead, read)
@@ -602,7 +606,9 @@ public sealed partial class ItemDetailPage
         catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
         {
             if (!Current()) return;
-            screen.PlaybackFailed = true;
+            screen.PlaybackFailed = screen.PlaybackEpisodes == null;
+            RenderSeriesNavigation();
+            return;
         }
         finally
         {
@@ -718,13 +724,16 @@ public sealed partial class ItemDetailPage
         _seriesMore!.Visibility = screen.Selected != null ? Visibility.Visible : Visibility.Collapsed;
         _seriesMore.IsEnabled = screen.Loaded && !screen.Failed;
         _seriesSeasonPanel!.Visibility = screen.ShowSeason && screen.Selected != null ? Visibility.Visible : Visibility.Collapsed;
-        _seriesRetry!.Visibility = screen.Failed || screen.SeasonMissing || screen.PlaybackFailed ? Visibility.Visible : Visibility.Collapsed;
-        var showStatus = !screen.Loading && (screen.Failed || screen.SeasonMissing
+        // As on the web page, a failed playback answer belongs to the open season panel, with its reason.
+        var playbackFailed = screen.PlaybackFailed && screen.ShowSeason;
+        _seriesRetry!.Visibility = screen.Failed || screen.SeasonMissing || playbackFailed ? Visibility.Visible : Visibility.Collapsed;
+        var showStatus = !screen.Loading && (screen.Failed || screen.SeasonMissing || playbackFailed
             || screen.Loaded && screen.Selected != null && screen.Cards.Count == 0);
         _seriesRailStatus!.Visibility = showStatus ? Visibility.Visible : Visibility.Collapsed;
         if (showStatus)
             _seriesRailStatus.Text = AppStrings.Get(screen.Failed ? "detail.error.loadEpisodes"
-                : screen.SeasonMissing ? "web.detail.seasons.notFound" : "web.detail.seasons.noEpisodes");
+                : screen.SeasonMissing ? "web.detail.seasons.notFound"
+                : playbackFailed ? "web.detail.page.itemLoadFailed" : "web.detail.seasons.noEpisodes");
 
         var pages = SeriesEpisodeNavigation.PageCount(screen.Cards.Count);
         screen.Page = Math.Clamp(screen.Page, 0, Math.Max(0, pages - 1));

@@ -370,7 +370,7 @@ public sealed partial class ItemDetailPage
     {
         if (_seriesScreen is not { Selected: { } selected } screen) return;
         screen.ShowSeason = !screen.ShowSeason;
-        _seriesSeasonPanel!.Visibility = screen.ShowSeason ? Visibility.Visible : Visibility.Collapsed;
+        RenderSeriesNavigation();
         if (screen.ShowSeason) _ = LoadEmbeddedSeasonAsync(screen, selected);
         else RetireEmbeddedSeason();
     }
