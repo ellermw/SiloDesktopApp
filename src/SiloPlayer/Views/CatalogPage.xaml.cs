@@ -333,13 +333,16 @@ public sealed partial class CatalogPage : Page,
                 return;
             }
 
+            var remove = (_source == "favorites" && message.Kind == MediaSurfaceChangeKind.FavoriteRemoved)
+                || (_source == "watchlist" && message.Kind == MediaSurfaceChangeKind.WatchlistRemoved)
+                || (_source == "history" && message.Kind == MediaSurfaceChangeKind.WatchedCleared);
+            // A removal shifts seek boundaries, even if the card is only in the pending window.
+            // Reconcile through the requested page before accepting this or the next continuation.
+            if (remove) _retainedSectionWindowSize ??= _offset + PageSize;
+
             var item = _items.FirstOrDefault(candidate =>
                 string.Equals(candidate.ContentId, message.ContentId, StringComparison.OrdinalIgnoreCase));
             if (item == null) return;
-
-            var remove =(_source == "favorites" && message.Kind == MediaSurfaceChangeKind.FavoriteRemoved)
-                || (_source == "watchlist" && message.Kind == MediaSurfaceChangeKind.WatchlistRemoved)
-                || (_source == "history" && message.Kind == MediaSurfaceChangeKind.WatchedCleared);
             if (remove)
             {
                 _items.Remove(item);
@@ -814,7 +817,7 @@ public sealed partial class CatalogPage : Page,
             refreshMetadata |= _retainedMetadataRefresh;
             if (refreshMetadata) retainedWindowSize ??= Math.Max(PageSize, _items.Count);
         }
-        // A failed in-place refresh must be retried before any continuation can append.
+        // A membership change or failed in-place refresh requires a fresh prefix before appending.
         if (!reset && _retainedSectionWindowSize != null)
         {
             reset = true;
@@ -902,10 +905,16 @@ public sealed partial class CatalogPage : Page,
             }
             var response = retainedWindowSize is { } windowSize
                 ? await RetainedCatalogRead.ReadAsync(ReadWindowAsync, windowSize, PageSize,
-                    () => refreshMetadata ? _cardMutationRevision + ProgressSaves.ProgressSaveRevision : 0, loadToken,
+                    () => _cardMutationRevision + (refreshMetadata ? ProgressSaves.ProgressSaveRevision : 0), loadToken,
                     refreshMetadata ? WaitForCatalogWritesAsync : null)
                 : await ReadWindowAsync(_offset, PageSize, _snapshot);
             if (generation != Volatile.Read(ref _loadGeneration) || !_api.IsCurrentContext(context)) return;
+            if (retainedWindowSize == null && _retainedSectionWindowSize is { } target)
+            {
+                // A removal landed during the ordinary read. Discard both its cards and its total.
+                await LoadCatalogAsync(true, target);
+                return;
+            }
             using var stall = _source == "favorites"
                 ? UiStallLog.Shared.Measure("page-load-apply", new(nameof(CatalogPage) + "/Favorites")) : default;
             foreach (var item in response.Items)

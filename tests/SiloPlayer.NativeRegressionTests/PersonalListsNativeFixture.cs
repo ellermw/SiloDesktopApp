@@ -7,9 +7,11 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Models.Notifications;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
+using SiloPlayer.Messaging;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
@@ -432,6 +434,7 @@ internal static class PersonalListsNativeFixture
                     partialMenu.Hide(); wire.CatalogTotal = 1;
                     Program.Log("PASS: removal retains total count for a partially loaded personal catalog.");
                 }
+                if (width == 1280) await AssertDelayedContinuationAsync(page, repeater, wire, source);
                 Program.Log($"Checked native {source}/{width} loaded, real menu removal, empty, error/retry and held-loading transition.");
             }
             finally
@@ -445,8 +448,51 @@ internal static class PersonalListsNativeFixture
         if (failures.Count > 0) throw new InvalidOperationException(string.Join(" ", failures));
     }
 
-    private static Task ReloadCatalogAsync(CatalogPage page) =>
-        (Task)typeof(CatalogPage).GetMethod("LoadAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page, new object[] { true })!;
+    private static Task ReloadCatalogAsync(CatalogPage page, bool reset = true) =>
+        (Task)typeof(CatalogPage).GetMethod("LoadAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page, new object[] { reset })!;
+
+    private static async Task AssertDelayedContinuationAsync(CatalogPage page, ItemsRepeater repeater, Wire wire, string source)
+    {
+        static HttpResponseMessage Window(int first, int count, int total) => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                items = Enumerable.Range(first, count).Select(i => new { content_id = $"card-{i}", title = $"Movie {i}", type = "movie" }),
+                total, total_exact = true, window_cursor = $"window-{total}", page = new { has_more = first + count <= 61 }
+            }))
+        };
+
+        var held = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requested = false;
+        var refreshed = false;
+        wire.CatalogRead = uri =>
+        {
+            var query = uri.Query.TrimStart('?').Split('&');
+            if (query.Contains("seek=60")) { requested = true; return held.Task; }
+            if (!requested) return Task.FromResult(Window(1, 60, 61));
+            refreshed = query.Contains("seek=0") && !query.Any(part => part.StartsWith("cursor=", StringComparison.Ordinal));
+            return Task.FromResult(Window(2, 60, 60));
+        };
+        try
+        {
+            await ReloadCatalogAsync(page);
+            var items = (IList<MediaItem>)repeater.ItemsSource;
+            var retained = items.Skip(1).ToArray();
+            var line = (TextBlock)page.FindName("PageSubtitleText");
+            if (retained.Length != 59 || line.Text != "61 results") throw new InvalidOperationException($"{source}: missing initial prefix.");
+            var continuation = ReloadCatalogAsync(page, reset: false);
+            await UntilAsync(() => requested);
+            page.Receive(new MediaSurfaceChanged(source == "favorites" ? MediaSurfaceChangeKind.FavoriteRemoved
+                : MediaSurfaceChangeKind.WatchlistRemoved, "card-1"));
+            await UntilAsync(() => items.Count == 59 && line.Text == "60 results");
+            held.SetResult(Window(61, 1, 61));
+            await continuation;
+            if (!refreshed || line.Text != "60 results" || !items.Select(item => item.ContentId).SequenceEqual(Enumerable.Range(2, 60).Select(i => $"card-{i}"))
+                || retained.Where((item, i) => !ReferenceEquals(item, items[i])).Any())
+                throw new InvalidOperationException($"{source}: delayed continuation corrupted the count or retained cards.");
+        }
+        finally { wire.CatalogRead = null; held.TrySetCanceled(); }
+    }
 
     private static async Task PhysicalPersonalPagesAsync(NavigationService navigation, Wire wire)
     {
@@ -509,6 +555,7 @@ internal static class PersonalListsNativeFixture
         internal string CatalogState = "empty";
         internal int CatalogTotal = 1;
         internal TaskCompletionSource<HttpResponseMessage>? CatalogHold;
+        internal Func<Uri, Task<HttpResponseMessage>>? CatalogRead;
         internal HashSet<string> RemovedSources = new();
         private string _physicalPreferences = "{\"enabled\":true,\"notify_next_up\":true}";
         private bool _allRead;
@@ -532,6 +579,7 @@ internal static class PersonalListsNativeFixture
                 return SavePhysicalPreferencesAsync(request, ct);
             if (path == "/api/v2/notifications/read-all" && request.Method == HttpMethod.Post)
                 return MarkAllPhysicalAsync(request, ct);
+            if (path == "/api/v2/catalog" && CatalogRead != null) return CatalogRead(request.RequestUri);
             if (path == "/api/v2/catalog")
                 return CatalogState == "loading" ? CatalogHold!.Task : Task.FromResult(CatalogState == "error"
                     ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) : CatalogResponse(CatalogState, CatalogTotal));
