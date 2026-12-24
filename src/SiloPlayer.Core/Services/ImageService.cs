@@ -207,10 +207,9 @@ public class ImageService : IDisposable
     /// One shared download per exact URL. <see cref="Waiters"/> counts the callers still waiting for it;
     /// the state is guarded by a lock on the instance.
     /// </summary>
-    private sealed class InflightDownload(string key, string? serverBaseUrl)
+    private sealed class InflightDownload(string key)
     {
         public readonly string Key = key;
-        public readonly string? ServerBaseUrl = serverBaseUrl;
         public bool PresetRejected;
         public Task<(string? Path, byte[]? Bytes)>? Completion;
         public CancellationTokenSource? SlotWait;
@@ -258,7 +257,7 @@ public class ImageService : IDisposable
         var inflightKey = negativeCacheKey;
         while (true)
         {
-            var download = _inflightDownloads.GetOrAdd(inflightKey, static (key, server) => new InflightDownload(key, server), serverBaseUrl);
+            var download = _inflightDownloads.GetOrAdd(inflightKey, static key => new InflightDownload(key));
             lock (download)
             {
                 if (!download.Closed)
@@ -273,7 +272,8 @@ public class ImageService : IDisposable
                             fileName,
                             url,
                             http,
-                            negativeCacheKey);
+                            negativeCacheKey,
+                            serverBaseUrl);
                         download.Completion.ContinueWith(
                             _ => CloseInflightDownload(download),
                             CancellationToken.None,
@@ -334,7 +334,8 @@ public class ImageService : IDisposable
         string fileName,
         string url,
         HttpClient http,
-        string negativeCacheKey)
+        string negativeCacheKey,
+        string? serverBaseUrl)
     {
         // The slot wait has no deadline: a download queued behind a full poster grid or a slow server must still run while a
         // caller waits for it, so the deadline bounds only the transfer and starts once the slot is held. The wait ends early
@@ -372,10 +373,9 @@ public class ImageService : IDisposable
             {
                 // A rejected preset link says nothing about the availability of the picture itself.
                 if (response.StatusCode == System.Net.HttpStatusCode.NotFound && Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
-                    FarmAvatars.SignedPresetId(uri, download.ServerBaseUrl) != null)
+                    FarmAvatars.SignedPresetId(uri, serverBaseUrl) != null)
                     download.PresetRejected = true;
-                else if (response.Headers.CacheControl?.NoStore != true &&
-                    response.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone)
+                else if (response.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone)
                     SetNegativeCache(negativeCacheKey, missing: true);
                 return default;
             }
