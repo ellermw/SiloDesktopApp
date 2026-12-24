@@ -211,11 +211,8 @@ public sealed partial class AdminNodesPage
         finally { controller.Changed -= NodesChanged; pane?.Close(); pane = null; kinds?.Detach(); }
         syncing = true; foreach (var box in fields.Values.OfType<TextBox>()) box.Text = ""; picker.Children.Clear(); mappings?.Clear(); dialogRef = null;
         editor.Name = editor.Url = editor.PublicUrl = editor.Group = editor.HwDeviceOverride = "";
-        if (saved && target == null && controller.State.Capabilities is { Available: true, NodeKeys: true } && controller.State.CreatedNode is { } created && owner.IsCurrent)
-        {
-            // Let the saved row's captured config validator own the follow-up, after the editor fully closes.
-            var current = controller.State.Window.Items.FirstOrDefault(node => node.Id == created.Id); if (current != null) await ShowKey(current);
-        }
+        if (saved && target == null && controller.State.CreatedKeyTarget is { } current && owner.IsCurrent)
+            await ShowKey(current);
         void RenderDevices()
         {
             picker.Children.Clear(); var gpuLabel = T("web.admin.nodes.form.gpuDevices"); picker.Children.Add(U.Text(gpuLabel));
@@ -292,7 +289,9 @@ public sealed partial class AdminNodesPage
         // The key lives in this dialog only: it is never put in state, a property, a tooltip or a log, and is erased when the dialog closes.
         var rotate = target.KeyIssued == true; var name = P(target.Name);
         var body = new StackPanel { Spacing = 12 }; var pending = false; var readAgain = false; string? issued = null;
-        var description = U.Text(T(rotate ? "web.admin.nodes.key.rotateDescription" : "web.admin.nodes.key.offer", new { name })); body.Children.Add(description);
+        var description = U.Text(!rotate && target.Type == "proxy" && !target.Enabled
+            ? "Issue a key now to get the settings this proxy starts with."
+            : T(rotate ? "web.admin.nodes.key.rotateDescription" : "web.admin.nodes.key.offer", new { name })); body.Children.Add(description);
         TextBlock? drainHint = null;
         if (rotate && target.Type == "transcode") { drainHint = U.Text(T("web.admin.nodes.key.rotateDrainHint"), 14); body.Children.Add(drainHint); }
         var error = U.Text("", 13); error.Foreground = new SolidColorBrush(Danger); AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Polite); body.Children.Add(error);

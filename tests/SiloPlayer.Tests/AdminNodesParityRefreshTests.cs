@@ -143,9 +143,11 @@ public sealed class AdminNodesParityRefreshTests
     [InlineData("proxy", false, false, true)]
     [InlineData("proxy", false, true, false)] // an older server's working proxy: it reports no key and needs none
     [InlineData("proxy", null, false, false)]
-    public void TheKeyLineShowsWhereAKeyMatters(string type, bool? issued, bool healthy, bool shown)
+    [InlineData("proxy", false, true, true, false)] // disabled before the upgrade, still showing its last healthy sample
+    [InlineData("proxy", null, true, false, false)]
+    public void TheKeyLineShowsWhereAKeyMatters(string type, bool? issued, bool healthy, bool shown, bool enabled = true)
     {
-        var node = Node(type); node.KeyIssued = issued; node.Healthy = healthy;
+        var node = Node(type); node.KeyIssued = issued; node.Healthy = healthy; node.Enabled = enabled;
         Assert.Equal(shown, AdminPlaybackNodePresentation.ShowsKeyLine(node));
     }
 
@@ -164,6 +166,75 @@ public sealed class AdminNodesParityRefreshTests
 
     private static Task<HttpResponseMessage> Reads(HttpRequestMessage request, string row) => Task.FromResult(request.RequestUri!.AbsolutePath.EndsWith("capabilities")
         ? AdminMonitorKit.Json("{\"allowed\":true,\"state\":\"available\",\"node_keys\":true,\"drain\":true}") : AdminMonitorKit.Json("{\"items\":[" + row + "]}"));
+
+    [Fact]
+    public async Task AcknowledgedProxyKeySurvivesAFailedRefreshAndRejectsTheOldOffer()
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var keys = 0;
+        kit.Http.Respond = (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/key"))
+            {
+                keys++;
+                return Task.FromResult(AdminMonitorKit.Json("{\"node_key\":\"synthetic-key\"}", HttpStatusCode.Created));
+            }
+            if (keys > 0 && request.RequestUri.AbsolutePath.EndsWith("/nodes")) throw new HttpRequestException("refresh failed");
+            return Reads(request, Row(",\"key_issued\":false").Replace("transcode", "proxy"));
+        };
+        using var controller = new AdminPlaybackNodesController(new(kit.Client), authority); await controller.OpenAsync();
+        var offer = Assert.Single(controller.State.Window.Items);
+        Assert.True(await controller.IssueKeyAsync(offer, key => Assert.Equal("synthetic-key", key)));
+        Assert.NotNull(controller.State.Error); Assert.True(controller.State.CanWrite);
+        Assert.True(Assert.Single(controller.State.Window.Items).KeyIssued);
+        Assert.False(offer.KeyIssued);
+        Assert.Equal(AdminPlaybackNodeOutcome.NotSent, await controller.IssueKeyOutcomeAsync(offer, _ => throw new InvalidOperationException()));
+        Assert.Equal(1, keys);
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    public async Task OnlyTheImmediateCreateOfferCanIssueOutsideATruncatedWindow(bool more, bool reload, bool allowed)
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var pages = 0; var keys = 0;
+        kit.Http.Respond = (request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/capabilities")) return Reads(request, "");
+            if (path.EndsWith("/check")) return Task.FromResult(AdminMonitorKit.Json("{\"healthy\":false,\"health_persisted\":true,\"active_jobs\":0,\"egress_kbps\":0}"));
+            if (path.EndsWith("/synthetic-node/key"))
+            {
+                keys++;
+                return Task.FromResult(AdminMonitorKit.Json("{\"node_key\":\"synthetic-key\"}", HttpStatusCode.Created));
+            }
+            if (request.Method == HttpMethod.Post)
+            {
+                var response = AdminMonitorKit.Json(Row(",\"key_issued\":false").Replace("transcode", "proxy"), HttpStatusCode.Created);
+                response.Headers.ETag = new("\"one\""); return Task.FromResult(response);
+            }
+            if (!more) return Reads(request, "");
+            var page = ++pages;
+            var row = Row().Replace("synthetic-node", "earlier-" + page).Replace("transcode", "proxy");
+            return Task.FromResult(AdminMonitorKit.Json("{\"items\":[" + row + "],\"page\":{\"next_cursor\":\"next-" + page + "\"}}"));
+        };
+        using var controller = new AdminPlaybackNodesController(new(kit.Client), authority); await controller.OpenAsync();
+        Assert.True(await controller.CreateAsync(new Dictionary<string, object?> { ["name"] = "Node", ["url"] = "https://worker.invalid", ["type"] = "proxy" }));
+        var created = Assert.IsType<AdminPlaybackNode>(controller.State.CreatedNode);
+        Assert.Equal(more, controller.State.Window.HasMore);
+        Assert.DoesNotContain(controller.State.Window.Items, row => row.Id == created.Id);
+        if (reload) await controller.ReloadAsync();
+        if (allowed) Assert.Same(created, controller.State.CreatedKeyTarget); else Assert.Null(controller.State.CreatedKeyTarget);
+        var before = kit.Http.Requests.Count;
+        Assert.False(await controller.DeleteAsync(created));
+        Assert.False(await controller.IssueKeyAsync(Node("proxy"), _ => throw new InvalidOperationException()));
+        Assert.Equal(before, kit.Http.Requests.Count);
+        Assert.Equal(allowed, await controller.IssueKeyAsync(created, _ => { }));
+        Assert.False(await controller.IssueKeyAsync(created, _ => throw new InvalidOperationException()));
+        Assert.Equal(allowed ? 1 : 0, keys);
+    }
 
     [Fact]
     public async Task DeletingADeploymentManagedNodeShowsTheOfficialNoteAndSendsNothing()

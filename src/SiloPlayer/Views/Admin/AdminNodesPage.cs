@@ -427,7 +427,9 @@ public sealed partial class AdminNodesPage : Page, IAdminGutterScrollPage, IAdmi
         var color = issued ? U.Brush("SecondaryTextBrush") : new SolidColorBrush(Warning);
         var icon = AdminPlaybackNodeIcons.Icon("key-round", 12, color); icon.VerticalAlignment = VerticalAlignment.Center; row.Children.Add(icon);
         // A deployment-managed node's key comes from the server's deployment configuration: that is all the line says, and it offers no Issue or Rotate.
-        var text = U.Text(T(node.IsDeploymentManaged ? "web.admin.nodes.key.deploymentManaged" : issued ? "web.admin.nodes.key.issued" : "web.admin.nodes.key.missing"), 12, issued); if (!issued) { text.Foreground = color; text.FontWeight = Microsoft.UI.Text.FontWeights.Medium; }
+        var status = node.IsDeploymentManaged ? T("web.admin.nodes.key.deploymentManaged") : issued ? T("web.admin.nodes.key.issued")
+            : node.Type == "proxy" && !node.Enabled ? "No key issued" : T("web.admin.nodes.key.missing");
+        var text = U.Text(status, 12, issued); if (!issued) { text.Foreground = color; text.FontWeight = Microsoft.UI.Text.FontWeights.Medium; }
         row.Children.Add(text);
         if (!node.IsDeploymentManaged && _controller!.State.Capabilities is { Available: true, NodeKeys: true })
         {
