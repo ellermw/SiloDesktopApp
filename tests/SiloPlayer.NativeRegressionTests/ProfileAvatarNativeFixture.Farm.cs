@@ -116,7 +116,7 @@ internal static partial class ProfileAvatarNativeFixture
         Program.Log("PASS: farm picker save bodies: unrelated edit omits, chosen and new send preset:farm-*, unknown reference is kept.");
 
         await PendingUploadAsync(owner, wire);
-        await AdminPreviewAsync();
+        await AdminPreviewAsync(owner);
 
         await ResizeAsync(window, owner, 460, 900);
         (dialog, closed) = await OpenAsync(owner, wire, bea);
@@ -147,6 +147,10 @@ internal static partial class ProfileAvatarNativeFixture
         wire.Farm = true;
         Program.Log("PASS: farm picker wraps in a narrow window and is absent without farm_avatars_supported.");
 
+        Check(wire.PublicPictures.Contains("/profile-avatars/farm-bea.png"), "The server without a catalog lost its public fallback");
+        // A different origin keeps the legacy editor's warm pictures from masking premature public reads.
+        client.SetBaseUrl("https://signed.avatars.invalid");
+        wire.PublicPictures.Clear();
         // Official #6326. The names come from the response, including icons not in the bundled catalog.
         var additions = new Dictionary<string, string>
         {
@@ -166,18 +170,30 @@ internal static partial class ProfileAvatarNativeFixture
                         image_url = "/api/v2/profile-avatars/" + id + ".0123456789abcdef0123456789abcdef.png?exp=4102444800&sig=fixture" }),
             }),
         });
-        var tractor = new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-red-tractor", AvatarSource = "preset" };
+        var tractor = new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-red-tractor", AvatarSource = "preset",
+            AvatarUrl = client.ResolveServerUrl("/api/v2/profile-avatars/farm-red-tractor.0123456789abcdef0123456789abcdef.png?exp=4102444800&sig=fixture") };
+        var catalog = wire.Catalog;
+        wire.Catalog = catalog.Replace("sig=fixture", "sig=fixture-expired");
+        reads = wire.CatalogReads.Count;
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         wire.CatalogDelay = release.Task;
         (dialog, closed) = await OpenAsync(owner, wire, tractor);
+        await UntilAsync(() => Loaded(Preview(dialog)), "The saved signed preview was not used during discovery");
+        Check(wire.PublicPictures.IsEmpty, "Public pictures were read before discovery finished");
         Check(Tile(dialog, "farm-cow").Focus(FocusState.Keyboard), "Could not focus the fallback cow");
+        wire.Catalog = catalog;
         release.SetResult();
         await UntilAsync(() => Status(dialog) == "Catalog farm-red-tractor", "Delayed discovery did not finish");
+        await UntilAsync(() => wire.ExpiredPictures.Count >= 2 && wire.SignedPictures.Contains("farm-cow") &&
+            All<Ellipse>(Tile(dialog, "farm-cow")).Any(Loaded) && Fallback(Tile(dialog, "farm-hen"))?.Visibility == Visibility.Visible,
+            "Rejected cold pictures were not retried with the refreshed catalog");
+        Check(wire.CatalogReads.Count == reads + 2 && wire.SignedPictures.Count(id => id == "farm-hen") == 1,
+            "Rejected pictures did not share one bounded refresh");
+        Check(wire.PublicPictures.IsEmpty, "Signed discovery or renewal fell back to public pictures");
         Check(Selected(dialog) == "animals" && FocusedTile(dialog) == "farm-cow", "Discovery moved focus to the stored preset's category");
         wire.CatalogDelay = null;
         var locales = LocaleService.Shared;
         var original = locales.Current.Resolution;
-        var catalog = wire.Catalog;
         try
         {
             wire.Catalog = catalog!.Replace("Catalog farm-red-tractor", "Roter Traktor");
@@ -243,8 +259,13 @@ internal static partial class ProfileAvatarNativeFixture
 
     private static async Task AdminCatalogAsync(Panel owner, SiloApiClient client, Wire wire)
     {
+        client.SetBaseUrl("https://signed.avatars.invalid:8443");
+        wire.PublicPictures.Clear();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.CatalogDelay = release.Task;
         var type = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Views.Admin.AdminUsersProfileForm", true)!;
-        var saved = new JsonObject { ["id"] = "p2", ["name"] = "Avery", ["avatar"] = "preset:farm-red-tractor", ["avatar_source"] = "preset" };
+        var saved = new JsonObject { ["id"] = "p2", ["name"] = "Avery", ["avatar"] = "preset:farm-red-tractor", ["avatar_source"] = "preset",
+            ["avatar_url"] = "/profile-avatars/farm-red-tractor.png" };
         using var form = (IDisposable)type.GetConstructors(Hidden).Single().Invoke([saved, false, Array.Empty<JsonObject>(), new AdminProfileSupport(false, false, false, true), client, null]);
         var content = (FrameworkElement)type.GetProperty("Content", Hidden)!.GetValue(form)!;
         owner.Children.Add(content);
@@ -253,7 +274,13 @@ internal static partial class ProfileAvatarNativeFixture
         try
         {
             ToggleButton? TileById(string id) => All<ToggleButton>(content).FirstOrDefault(tile => Id(tile) == id);
+            await UntilAsync(() => TileById("farm-cow") != null, "The pending admin picker was not accessible");
+            Check(wire.PublicPictures.IsEmpty, "Admin requested public pictures before discovery");
+            release.SetResult();
+            wire.CatalogDelay = null;
             await UntilAsync(() => TileById("farm-red-tractor")?.IsChecked == true, "Admin form did not mark a discovered avatar");
+            await UntilAsync(() => All<Ellipse>(TileById("farm-red-tractor")!).Any(Loaded), "Signed admin tile did not load");
+            Check(wire.PublicPictures.IsEmpty, "Admin requested public pictures despite signed discovery");
             Check(All<TextBlock>(content).Any(label => label.Text == "Catalog farm-red-tractor"), "Admin form lost the catalog caption");
             Toggle(TileById("farm-milk-tanker")!);
             var reads = wire.CatalogReads.Count;
@@ -274,6 +301,7 @@ internal static partial class ProfileAvatarNativeFixture
         }
         finally
         {
+            wire.CatalogDelay = null;
             owner.Children.Remove(content);
             wire.Catalog = catalog;
             LocaleService.Shared.Apply(LocaleService.Shared.Create(original));
@@ -395,7 +423,7 @@ internal static partial class ProfileAvatarNativeFixture
     }
 
     /// <summary>The administrator's preview: the same initials rule, and the web's caption for an upload it cannot address.</summary>
-    private static async Task AdminPreviewAsync()
+    private static async Task AdminPreviewAsync(Panel owner)
     {
         var type = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Views.Admin.AdminUsersProfileForm", true)!;
         var client = (SiloApiClient)SiloPlayer.App.Services.GetService(typeof(SiloApiClient))!;
@@ -410,6 +438,8 @@ internal static partial class ProfileAvatarNativeFixture
         {
             var saved = new JsonObject { ["id"] = "p2", ["name"] = "Avery", ["avatar"] = avatar, ["avatar_source"] = source, ["avatar_url"] = url };
             var form = (IDisposable)type.GetConstructors(Hidden).Single().Invoke([saved, false, Array.Empty<JsonObject>(), new AdminProfileSupport(false, false, false, true), client, null]);
+            var content = (FrameworkElement)type.GetProperty("Content", Hidden)!.GetValue(form)!;
+            owner.Children.Add(content);
             object Part(string name) => type.GetField(name, Hidden)!.GetValue(form)!;
             var circle = (Ellipse)Part("_previewImage");
             var initial = (TextBlock)Part("_initial");
@@ -420,6 +450,7 @@ internal static partial class ProfileAvatarNativeFixture
             for (var wait = 0; wait < 100 && !Right(); wait++) await Task.Delay(50);
             Check(Right(), $"Admin preview of {avatar} ({url ?? "no address"}) is wrong: caption={((TextBlock)Part("_previewLabel")).Text}, picture={circle.Visibility}, "
                 + $"initials={initial.Visibility}, decoded={(circle.Fill as ImageBrush)?.ImageSource is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: > 0 }}");
+            owner.Children.Remove(content);
             form.Dispose();
         }
         Program.Log("PASS: admin profile preview shows initials until a picture opens and captions an unaddressable upload as initials.");

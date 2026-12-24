@@ -29,6 +29,7 @@ internal sealed partial class FarmAvatarPicker
     private readonly ApiIdentityContext _owner;
     private IReadOnlyList<FarmAvatarCategory> _catalog = FarmAvatars.Categories;
     private CancellationTokenSource? _read;
+    private bool _catalogReady, _renewed;
     private string? _language;
     private string? _categoryChoice;
     private readonly TextBlock _title = new() { FontSize = 14, LineHeight = 20, FontWeight = FontWeights.Medium };
@@ -77,6 +78,8 @@ internal sealed partial class FarmAvatarPicker
         {
             if (Root.IsLoaded) return;
             _read?.Cancel();
+            _read = null;
+            _catalogReady = false;
             _language = null;
         };
         Root.SizeChanged += (_, _) => Reflow();
@@ -104,18 +107,34 @@ internal sealed partial class FarmAvatarPicker
         }
     }
 
+    // A profile can already carry a signed picture while discovery is pending. Never substitute
+    // a bundled public URL for it, or start a public download before discovery settles.
+    internal static string? PreviewUrl(FarmAvatarPicker? picker, string server, string id, FarmAvatar? chosen, string? stored)
+    {
+        if (chosen?.SignedPath != null) return chosen.Url(server);
+        if (id.Length == 0) return stored;
+        if (Uri.TryCreate(stored, UriKind.Absolute, out var picture) && FarmAvatars.SignedPresetId(picture, server) == id)
+            return stored;
+        return picker is { _catalogReady: false } ? null : chosen?.Url(server) ?? stored;
+    }
+
     /// <summary>
     /// The preview circle of both editors, as the web's avatar draws it: the initials stay until the picture has opened, and
     /// stay if it cannot be had.
     /// </summary>
-    internal static async void ShowPreview(Ellipse circle, ImageSource? source, UIElement initials)
+    internal static async void ShowPreview(Ellipse circle, ImageSource? source, UIElement initials, FarmAvatarPicker? picker = null)
     {
         if (!ReferenceEquals((circle.Fill as ImageBrush)?.ImageSource, source))
             circle.Fill = source == null ? null : new ImageBrush { ImageSource = source, Stretch = Stretch.UniformToFill };
         Draw(picture: false);
         if (source == null) return;
         // A chosen file's picture is already open and reports no outcome.
-        if (UrlToImageSourceConverter.GetLoadOutcome(source) is { } outcome && !await outcome) return;
+        var catalog = picker?._catalog;
+        if (UrlToImageSourceConverter.GetLoadOutcome(source) is { } outcome && !await outcome)
+        {
+            if (ReferenceEquals((circle.Fill as ImageBrush)?.ImageSource, source)) picker?.RenewIfRejected(source, catalog!);
+            return;
+        }
         // Another picture may have taken its place meanwhile.
         if (ReferenceEquals((circle.Fill as ImageBrush)?.ImageSource, source)) Draw(picture: true);
 
@@ -154,6 +173,7 @@ internal sealed partial class FarmAvatarPicker
         {
             _language = AppStrings.Language;
             _read?.Cancel();
+            _catalogReady = _renewed = false;
             SetCatalog(FarmAvatars.Categories);
             CatalogChanged?.Invoke();
             _ = LoadCatalogAsync(_language);
@@ -163,21 +183,38 @@ internal sealed partial class FarmAvatarPicker
         BuildTiles();
     }
 
-    private async Task LoadCatalogAsync(string language)
+    private void RenewIfRejected(ImageSource source, IReadOnlyList<FarmAvatarCategory> catalog)
+    {
+        // All tiles and the preview settle on the UI thread. Claim the one retry before starting
+        // the read, so simultaneous rejections and a rejected replacement cannot start a loop.
+        if (!_catalogReady || _renewed || !ReferenceEquals(catalog, _catalog) || !Root.IsLoaded ||
+            _language == null || _language != AppStrings.Language || !_client.IsCurrentIdentityContext(_owner) ||
+            !UrlToImageSourceConverter.WasPresetRejected(source)) return;
+        _renewed = true;
+        _ = LoadCatalogAsync(_language, refresh: true);
+    }
+
+    private async Task LoadCatalogAsync(string language, bool refresh = false)
     {
         using var read = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         _read = read;
+        bool current;
         IReadOnlyList<FarmAvatarCategory> catalog;
-        try { catalog = await _client.GetAvatarCatalogAsync(_owner, language, read.Token); }
+        try { catalog = await _client.GetAvatarCatalogAsync(_owner, language, read.Token, refresh); }
         catch (Exception error) when (error is ApiException or HttpRequestException or OperationCanceledException
             or System.Text.Json.JsonException or IOException or InvalidOperationException)
         {
             // Older servers with farm avatars do not have the optional catalog.
-            return;
+            catalog = FarmAvatars.Categories;
         }
-        finally { if (_read == read) _read = null; }
-        if (read.IsCancellationRequested || !Root.IsLoaded || _language != language ||
-            !_client.IsCurrentIdentityContext(_owner) || ReferenceEquals(_catalog, catalog)) return;
+        finally
+        {
+            current = _read == read;
+            if (current) _read = null;
+        }
+        if (!current || !Root.IsLoaded || _language != language || !_client.IsCurrentIdentityContext(_owner) ||
+            (refresh && ReferenceEquals(catalog, FarmAvatars.Categories))) return;
+        _catalogReady = true;
         SetCatalog(catalog);
         CatalogChanged?.Invoke();
     }
@@ -250,7 +287,8 @@ internal sealed partial class FarmAvatarPicker
             TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.WrapWholeWords, TextTrimming = TextTrimming.CharacterEllipsis,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("PrimaryTextBrush"),
         };
-        var source = Images.Convert(avatar.Url(_owner.BaseUrl)!, typeof(ImageSource), Picture, "") as ImageSource;
+        var source = _catalogReady || avatar.SignedPath != null
+            ? Images.Convert(avatar.Url(_owner.BaseUrl)!, typeof(ImageSource), Picture, "") as ImageSource : null;
         var picture = new Ellipse { Margin = new(Ring), Fill = new ImageBrush { ImageSource = source, Stretch = Stretch.UniformToFill } };
         var ring = new Ellipse { Stroke = Brush("AccentMarkBrush"), StrokeThickness = 2 };
         var badge = new Border
@@ -290,15 +328,20 @@ internal sealed partial class FarmAvatarPicker
         tile.Unchecked += (_, _) => Toggled();
         _paint.Add(Paint);
         Paint();
-        _ = SettleAsync(source, backdrop, fallback);
+        _ = SettleAsync(source, tile, backdrop, fallback);
         return tile;
     }
 
-    private static async Task SettleAsync(ImageSource? source, UIElement backdrop, UIElement fallback)
+    private async Task SettleAsync(ImageSource? source, ToggleButton tile, UIElement backdrop, UIElement fallback)
     {
+        var catalog = _catalog;
         var outcome = UrlToImageSourceConverter.GetLoadOutcome(source);
         if (outcome != null && await outcome) backdrop.Visibility = Visibility.Collapsed;
-        else fallback.Visibility = Visibility.Visible;
+        else
+        {
+            fallback.Visibility = Visibility.Visible;
+            if (source != null && tile.Parent == _tiles) RenewIfRejected(source, catalog);
+        }
     }
 
     /// <summary>Four columns, eight from the official <c>sm</c> width on.</summary>

@@ -12,11 +12,11 @@ public partial class SiloApiClient
 
     /// <summary>Discovery is optional even on servers that accept farm avatar writes.</summary>
     public async Task<IReadOnlyList<FarmAvatarCategory>> GetAvatarCatalogAsync(
-        ApiIdentityContext owner, string locale, CancellationToken ct = default)
+        ApiIdentityContext owner, string locale, CancellationToken ct = default, bool refresh = false)
     {
         ct.ThrowIfCancellationRequested();
         if (!IsCurrentIdentityContext(owner)) throw new OperationCanceledException(ct);
-        if (_avatarCatalog is { } cached && cached.Owner == owner && cached.Locale == locale &&
+        if (!refresh && _avatarCatalog is { } cached && cached.Owner == owner && cached.Locale == locale &&
             cached.Expires > DateTimeOffset.UtcNow) return cached.Categories;
 
         var response = await SendIdentityBoundRequestAsync<JsonElement>(owner, HttpMethod.Get,

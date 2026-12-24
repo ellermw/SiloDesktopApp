@@ -69,6 +69,22 @@ public static class FarmAvatars
     internal static string? SignedPresetId(string path)
         => SignedPresetRoute.Match(path) is { Success: true } match ? match.Groups[1].Value : null;
 
+    private static readonly Regex PublicPresetRoute = new(
+        @"\A/profile-avatars/farm-[a-z0-9-]+\.png\z", RegexOptions.NonBacktracking);
+
+    internal static bool IsPresetPath(string path) => SignedPresetId(path) != null || PublicPresetRoute.IsMatch(path);
+
+    // Match only the configured deployment, not an arbitrary path ending in the same route.
+    public static string? SignedPresetId(Uri picture, string? serverBaseUrl)
+    {
+        if (string.IsNullOrEmpty(serverBaseUrl)) return SignedPresetId(picture.AbsolutePath);
+        if (!Uri.TryCreate(serverBaseUrl, UriKind.Absolute, out var server) ||
+            picture.Scheme != server.Scheme || picture.IdnHost != server.IdnHost || picture.Port != server.Port) return null;
+        var prefix = server.AbsolutePath.TrimEnd('/');
+        return picture.AbsolutePath.StartsWith(prefix, StringComparison.Ordinal)
+            ? SignedPresetId(picture.AbsolutePath[prefix.Length..]) : null;
+    }
+
     /// <summary>Accept the whole localized inventory or none. The only address followed from a catalog is this server's
     /// own signed link for the preset it names.</summary>
     public static IReadOnlyList<FarmAvatarCategory> FromCatalog(JsonElement catalog)

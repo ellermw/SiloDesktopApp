@@ -117,6 +117,65 @@ public sealed class FarmAvatarProfileTests
         => Assert.Equal("https://silo.invalid" + SignedLink,
             CatalogCow($",\"image_url\":\"{SignedLink}\"").Url("https://silo.invalid"));
 
+    [Fact]
+    public async Task ProfileAndCatalogPicturesStayUnderTheConfiguredDeployment()
+    {
+        const string server = "https://silo.invalid/silo";
+        var link = SignedLink.Replace("sig=abc", "sig=a%2Bb%3D");
+        var cow = CatalogCow($",\"image_url\":\"{link}\"");
+        Assert.Equal(server + link, cow.Url(server + "/"));
+        Assert.Equal(server + cow.Path, FarmAvatars.Find(cow.Id)!.Url(server));
+        using var wire = new Wire(JsonSerializer.Serialize(new { items = new[] { new { id = "p1", name = "Alex", avatar = cow.Reference, avatar_url = link } } }));
+        using var http = new HttpClient(wire);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl(server);
+        client.SetAccessToken("fixture");
+        Assert.Equal(server + link, (await new AuthApi(client).GetProfilesAsync()).Profiles.Single().AvatarUrl);
+
+        var renewed = link.Replace("1767225600", "1767312000").Replace("a%2Bb%3D", "def");
+        var key = ImageService.NormalizeImageUrlForCache(server + link, server);
+        Assert.Equal(key, ImageService.NormalizeImageUrlForCache(server + renewed, server + "/"));
+        const string other = "https://silo.invalid/other";
+        Assert.NotEqual(key, ImageService.NormalizeImageUrlForCache(other + link, other));
+        foreach (var unrelated in new[] { other, server + "/media", "https://another.invalid/silo", server + "2" })
+            Assert.NotEqual(ImageService.NormalizeImageUrlForCache(unrelated + link, server),
+                ImageService.NormalizeImageUrlForCache(unrelated + renewed, server));
+    }
+
+    [Fact]
+    public async Task ARejectedPresetCanBeRetriedImmediatelyEvenWithTheSameLink()
+    {
+        const string server = "https://silo.invalid/silo";
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var images = new ImageService(directory, TimeProvider.System, automaticMaintenance: false);
+            using var http = new HttpClient(new RejectOnce());
+            var rejected = 0;
+            Task<byte[]?> Load(string link) => images.GetImageAsync("cow", "converted", server + link, http,
+                serverBaseUrl: server, onPresetRejected: () => rejected++);
+            Assert.Null(await Load(SignedLink));
+            Assert.Equal(1, rejected);
+            Assert.False(images.IsKnownUnavailable("cow", "converted", server + SignedLink, server));
+            Assert.Equal(new byte[] { 1, 2, 3 }, await Load(SignedLink));
+            Assert.Equal(new byte[] { 1, 2, 3 }, await Load(SignedLink.Replace("1767225600", "1767312000")));
+            Assert.Equal(1, rejected);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    private sealed class RejectOnce : HttpMessageHandler
+    {
+        private int _reads;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            if (++_reads == 2) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) });
+            var response = new HttpResponseMessage(HttpStatusCode.NotFound);
+            response.Headers.CacheControl = new() { NoStore = true };
+            return Task.FromResult(response);
+        }
+    }
+
     [Theory]
     [InlineData("")] // a server before signed links
     [InlineData(",\"image_url\":\"\"")]
