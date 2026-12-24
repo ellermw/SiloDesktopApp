@@ -12,6 +12,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
+using SiloPlayer.Player;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
@@ -166,7 +167,7 @@ internal static class SeriesScreenNativeFixture
                 && Find<EpisodeCardCaption>(page, "EpisodeCardCaption") != null, "single-season hero and episode card");
             Program.Log("Series screen fixture is capturing the mounted single-season screen.");
             await MediaParityNativeFixture.CaptureAsync(frame, "series-single-season-narrow.png");
-            await VerifyLegacyPlaybackAsync(page, fixture.Transport);
+            await VerifyLegacyPlaybackAsync(page, fixture);
             frame.Navigate(typeof(ItemDetailPage), "series-dates", PageTransitionHelper.ForPageChange());
             page = (ItemDetailPage)frame.Content;
             StackPanel? datedStack = null;
@@ -191,7 +192,7 @@ internal static class SeriesScreenNativeFixture
         }
     }
 
-    private static async Task VerifyLegacyPlaybackAsync(ItemDetailPage page, Wire wire)
+    private static async Task VerifyLegacyPlaybackAsync(ItemDetailPage page, Services fixture)
     {
         await Until(() => ((Button)page.FindName("PrimaryPlayButton")).IsEnabled
             && ((TextBlock)page.FindName("PlayButtonText")).Text.Contains("S01E01"), "legacy series play action");
@@ -199,12 +200,26 @@ internal static class SeriesScreenNativeFixture
             "Legacy playback fixture must resolve through the routed rail.");
         var target = (Task<string?>)typeof(ItemDetailPage).GetMethod("ResolvePlayableContentIdForPlaybackAsync", Private)!.Invoke(page, null)!;
         Check(await target == "single-e1", "A routed legacy series did not resolve its first playable episode.");
-        foreach (var action in new[] { "PlayButton_Click", "PlayFromStart_Click" })
+        EpisodeQuickPlayNativeFixture.EnsureNativeResolver();
+        using var mpv = new MpvPlayer();
+        mpv.Initialize(16, 16);
+        mpv.SetProperty("ao", "null");
+        var nativePlayer = typeof(PlayerService).GetField("_mpv", Private)!;
+        nativePlayer.SetValue(fixture.Player, mpv);
+        var wire = fixture.Transport;
+        try
         {
-            var reads = wire.LegacyWatchReads;
-            typeof(ItemDetailPage).GetMethod(action, Private)!.Invoke(page, [page, new RoutedEventArgs()]);
-            await Until(() => Volatile.Read(ref wire.LegacyWatchReads) > reads, action + " reaches the selected episode's watch endpoint");
+            foreach (var (action, restart) in new[] { ("PlayButton_Click", false), ("PlayFromStart_Click", true) })
+            {
+                var reads = wire.LegacyWatchReads;
+                typeof(ItemDetailPage).GetMethod(action, Private)!.Invoke(page, [page, new RoutedEventArgs()]);
+                await Until(() => Volatile.Read(ref wire.LegacyWatchReads) > reads, action + " reaches the selected episode's watch endpoint");
+                var trace = File.ReadAllText(Path.Combine(Program.ResultDirectory, "state_trace.txt"));
+                Check(trace.Contains($"PlayAsync called: contentId=single-e1 fromStart={restart}", StringComparison.Ordinal),
+                    action + " did not preserve whether to restart the selected episode.");
+            }
         }
+        finally { nativePlayer.SetValue(fixture.Player, null); }
         var opening = (Task)typeof(ItemDetailPage).GetMethod("ShowStartPartyAsync", Private)!.Invoke(page, null)!;
         ContentDialog? dialog = null;
         await Until(() => (dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child)
@@ -258,6 +273,7 @@ internal static class SeriesScreenNativeFixture
         private readonly EpisodeSpoilerPreferences _spoilers;
         private readonly ItemDetailPrefetchCache _cache;
         internal Wire Transport { get; } = new();
+        internal PlayerService Player => _player;
 
         public Services(IServiceProvider original)
         {
