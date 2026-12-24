@@ -65,7 +65,8 @@ public static class AdminDevicePresentation
     public static string Platform(string value)
     {
         var p = value.ToLowerInvariant();
-        if (new[] { "tvos", "apple tv", "androidtv", "android tv", "roku", "firetv", "fire tv", "webos", "tizen" }.Any(p.Contains) || Regex.IsMatch(p, "\\btv\\b")) return "tv";
+        // The server's Go regexp treats only ASCII letters, digits and '_' as word characters.
+        if (new[] { "tvos", "apple tv", "androidtv", "android tv", "roku", "firetv", "fire tv", "webos", "tizen" }.Any(p.Contains) || Regex.IsMatch(p, "(?<![a-z0-9_])tv(?![a-z0-9_])")) return "tv";
         if (p.Contains("ipad") || p.Contains("tablet")) return "tablet";
         if (new[] { "ios", "iphone", "android", "mobile", "phone" }.Any(p.Contains)) return "mobile";
         if (new[] { "mac", "win", "linux", "desktop", "chrome", "safari", "firefox", "edge", "web", "browser" }.Any(p.Contains)) return "desktop";

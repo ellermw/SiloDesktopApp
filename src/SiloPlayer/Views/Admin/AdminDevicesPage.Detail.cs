@@ -20,6 +20,7 @@ public sealed partial class AdminDevicesPage
     private int? _contractRevision;
     private bool Supports(string key) => _contractRevision is { } revision && AdminDevicePresentation.Supported(key, revision);
     private JsonElement _device;
+    private AdminDeviceAnomaly? _renderedAnomaly;
     private string _profile = "";
     private bool _showAll = true;
     private long _detailRevision;
@@ -145,6 +146,7 @@ public sealed partial class AdminDevicesPage
         var slot = 0; void Put(UIElement element) => _detail.Children.Insert(slot++, element);
         if (_device.ValueKind != JsonValueKind.Object) return;
         var tabs = Tabs(); var overrides = SupportedOverrides; var kind = AdminDevicePresentation.Platform(_device.Text("device_platform")); var anomaly = DeviceAnomaly;
+        _renderedAnomaly = anomaly;
         // Official: the header wraps, so the actions move under the device when both do not fit on one line.
         var header = new Grid { ColumnSpacing = 16, RowSpacing = 0, Margin = new(24, 16, 24, 16) }; header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); header.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); header.RowDefinitions.Add(new() { Height = GridLength.Auto }); header.RowDefinitions.Add(new() { Height = GridLength.Auto });
         var identity = Stack(4); var titleRow = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4 };

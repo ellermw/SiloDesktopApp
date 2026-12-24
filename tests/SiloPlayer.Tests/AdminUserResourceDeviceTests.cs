@@ -47,6 +47,16 @@ public sealed class AdminUserResourceDeviceTests
     }
 
     [Fact]
+    public void UnicodeNextToTvUsesTheServersAsciiWordBoundaryAndMedian()
+    {
+        var row = J("""{"user_id":"7","device_id":"a","device_platform":"スマートTV","override_count":4,"last_updated":"2026-11-19T00:00:00Z"}""");
+        var medians = AdminDevicePresentation.Medians(J("""{"platform_kinds":[{"kind":"tv","median_overrides":1}]}"""));
+        Assert.Equal("tv", AdminDevicePresentation.Platform(row.Text("device_platform")));
+        Assert.Equal("unknown", AdminDevicePresentation.Platform("smartTV"));
+        Assert.True(AdminDevicePresentation.Anomalies([row], Now, medians)["7/a"].Outlier);
+    }
+
+    [Fact]
     public void SummaryTotalsHoldForAFleetLargerThanAnyList()
     {
         var fleet = AdminDevicePresentation.Fleet(J("""{"accounts":3,"devices":300001,"override_counts":[{"overrides":1,"devices":200000},{"overrides":7,"devices":1},{"overrides":4,"devices":100000}]}"""));
@@ -79,6 +89,74 @@ public sealed class AdminUserResourceDeviceTests
         Assert.Null(second.NextCursor); Assert.Null(second.Summary);
         Assert.Equal(2, (await api.UserDevicesAsync(owner, "7")).Count);
         Assert.Equal(["/api/v2/admin/devices/accounts?limit=100&summary=true", "/api/v2/admin/devices/accounts?limit=100&cursor=two", "/api/v2/admin/users/7/devices"], paths);
+    }
+
+    [Theory]
+    [InlineData(2000)]
+    [InlineData(2001)]
+    [InlineData(10000)]
+    [InlineData(10001)]
+    public async Task AnUnpagedAccountUsesTheDeviceLimit(int count)
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var owner = authority.Capture();
+        var body = JsonSerializer.Serialize(new { items = Enumerable.Range(1, count).Select(id => new { device_id = $"device-{id}" }), page = new { has_more = false } });
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json(body));
+        var api = new AdminUserResourcesApi(kit.Client);
+        if (count > 10_000) await Assert.ThrowsAsync<AdminResourceTooManyException>(() => api.UserDevicesAsync(owner, "7"));
+        else Assert.Equal(count, (await api.UserDevicesAsync(owner, "7")).Count);
+    }
+
+    [Fact]
+    public async Task AnAccountOverTheTransportByteLimitFallsBackToOnlyItsOwnFleetRows()
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var owner = authority.Capture();
+        kit.Http.Respond = (request, _) => Task.FromResult(AdminMonitorKit.Json(request.RequestUri!.AbsolutePath.EndsWith("/users/7/devices", StringComparison.Ordinal)
+            ? new string(' ', 2 * 1024 * 1024) + """{"items":[]}"""
+            : """{"items":[{"user_id":"7","device_id":"a"},{"user_id":"8","device_id":"b"}],"page":{"has_more":false}}"""));
+        var rows = await new AdminUserResourcesApi(kit.Client).UserDevicesAsync(owner, "7");
+        Assert.Equal("a", Assert.Single(rows).Text("device_id"));
+    }
+
+    [Fact]
+    public async Task PartialDevicesAndEmptyAccountContinuationsAreRejected()
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var owner = authority.Capture();
+        var api = new AdminUserResourcesApi(kit.Client);
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json("""{"items":[{"device_id":"a"}],"page":{"has_more":true,"next_cursor":"two"}}"""));
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.UserDevicesAsync(owner, "7"));
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json("""{"items":[],"page":{"has_more":true,"next_cursor":"three"}}"""));
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.DeviceAccountsAsync(owner, "two"));
+    }
+
+    [Fact]
+    public void AccountPagesRejectCyclesAndNonProgressWithoutChangingTheRetryCursor()
+    {
+        var list = new AdminDeviceAccounts();
+        var first = J("""{"user_id":"1"}"""); var second = J("""{"user_id":"2"}""");
+        Assert.True(list.TryAppend(new([first], "two", null)));
+        Assert.False(list.TryAppend(new([], "three", null)));
+        Assert.False(list.TryAppend(new([first], "three", null)));
+        Assert.False(list.TryAppend(new([second], "two", null)));
+        Assert.Equal("two", list.NextCursor);
+        Assert.True(list.TryAppend(new([second], null, null)));
+        Assert.Equal(2, list.Rows.Count);
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(100, true)]
+    [InlineData(100, false)]
+    public void AccountPageAndRowLimitsDistinguishTruncationFromAnExactFit(int pageSize, bool more)
+    {
+        var list = new AdminDeviceAccounts();
+        for (var page = 1; page <= AdminDeviceAccounts.MaxPages; page++)
+        {
+            var rows = Enumerable.Range(list.Rows.Count + 1, pageSize).Select(id => JsonSerializer.SerializeToElement(new { user_id = $"{id}" })).ToArray();
+            Assert.True(list.TryAppend(new(rows, more || page < AdminDeviceAccounts.MaxPages ? $"cursor-{page}" : null, null)));
+        }
+        Assert.Equal(more, list.Truncated);
+        Assert.False(list.TryAppend(new([J("""{"user_id":"10001"}""")], null, null)));
+        Assert.Equal(pageSize == 100 ? AdminDeviceAccounts.MaxRows : AdminDeviceAccounts.MaxPages, list.Rows.Count);
     }
 
     [Theory]

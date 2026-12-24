@@ -126,6 +126,80 @@ internal static partial class AdminUserResourcesNativeFixture
             await c.OpenAsync(new AdminRouteRequest(AdminRoute.Devices), "Devices (accounts unavailable)");
             await Until(() => All(c.Frame).OfType<AdminDevicesPage>().Any() && Has(c.Devices, "DeviceGroup_u:7"), "the full list stands in");
             Check(FullReads() == 1 && !Has(c.Devices, "DeviceRetry") && c.Devices.Session.Error == null, "a failed accounts read reads the devices instead, with no error shown");
+
+            s.Reset(); s.ByAccount = true;
+            s.HoldAnswer("GET", "/api/v2/admin/devices/accounts").TrySetException(new TaskCanceledException());
+            await c.OpenAsync(new AdminRouteRequest(AdminRoute.Devices), "Devices (accounts deadline)");
+            await Until(() => All(c.Frame).OfType<AdminDevicesPage>().Any() && FullReads() == 1 && Has(c.Devices, "DeviceGroup_u:7"), "a timed-out first page falls back to the fleet");
+            Check(c.Devices.Session.Error == null, "the transport deadline leaves no error over the fallback");
+        });
+
+        await ScenarioAsync(c, "devices: account deadlines, retries and realtime flags", async () =>
+        {
+            const string accounts = "/api/v2/admin/devices/accounts", devices = "/api/v2/admin/users/7/devices";
+            Task Refresh(CancellationToken token = default) => (Task)typeof(AdminDevicesPage).GetMethod("RefreshFleetAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(c.Devices, [c.Devices.Session.Owner, token])!;
+            bool Flagged() => HasText(c.Devices, AppStrings.Uppercase(T("web.admin.devices.detail.anomalyBadge")));
+            s.Reset(); s.ByAccount = true; s.AccountPageSize = 1;
+            // Fail the transport without cancelling the page's token.
+            s.HoldAnswer("GET", accounts, "cursor=").TrySetException(new TaskCanceledException());
+            await c.OpenAsync(new AdminRouteRequest(AdminRoute.Devices), "Devices (next page deadline)");
+            await Until(() => All(c.Frame).OfType<AdminDevicesPage>().Any() && Has(c.Devices, "DeviceAccountsRetry"), "a timed-out continuation offers Retry");
+            await Task.Delay(300);
+            Check(s.Count("GET", accounts) == 2 && !Has(c.Devices, "DeviceMoreAccounts") && c.Devices.Session.Error == null, "no automatic request after a timeout");
+            Click(Find<Button>(c.Devices, "DeviceAccountsRetry"));
+            await Until(() => Has(c.Devices, "DeviceGroup_u:8"), "retry resumes at the timed-out page");
+
+            const string tvDevices = "/api/v2/admin/users/8/devices";
+            var initial = s.HoldAnswer("GET", tvDevices); var replacement = s.HoldAnswer("GET", tvDevices);
+            try
+            {
+                using var stop = new CancellationTokenSource();
+                Click(Find<Button>(c.Devices, "DeviceGroup_u:8"));
+                await Until(() => s.Count("GET", tvDevices) == 1, "the group's first read is pending");
+                var refreshing = Refresh(stop.Token);
+                await Until(() => s.Count("GET", tvDevices) == 2, "the refresh superseded the first read");
+                stop.Cancel(); await refreshing;
+                await Until(() => Has(c.Devices, "Device_8_tv"), "the still-open group recovers from a cancelled refresh");
+                Click(Find<Button>(c.Devices, "DeviceGroup_u:8"));
+            }
+            finally { initial.TrySetResult(); replacement.TrySetResult(); }
+
+            s.HoldAnswer("GET", devices).TrySetException(new TaskCanceledException());
+            Click(Find<Button>(c.Devices, "DeviceGroup_u:7"));
+            await Until(() => Has(c.Devices, "DeviceGroupRetry_7"), "a timed-out group replaces its placeholders with Retry");
+            Check(c.Devices.Session.Error == null, "the group error stays local");
+            Click(Find<Button>(c.Devices, "DeviceGroupRetry_7"));
+            await Until(() => Has(c.Devices, "Device_7_phone"), "retry loads the group");
+            Click(Find<Button>(c.Devices, "Device_7_phone"));
+            await Until(() => Has(c.Devices, "DeviceProfileTab_p7") && Flagged(), "the phone is flagged");
+            s.Fail("GET", devices, 500);
+            await Refresh();
+            Check(Has(c.Devices, "Device_7_phone") && Has(c.Devices, "Device_7_desktop") && Flagged(), "a failed refetch keeps the rows and the open device flag");
+
+            var phone = s.Devices.OfType<JsonObject>().Single(row => row["device_id"]!.GetValue<string>() == "phone");
+            foreach (var count in new[] { 5, 6 })
+            {
+                var version = $"1.0.{count}";
+                phone["override_count"] = count; phone["client_version"] = version;
+                var held = s.HoldAnswer("GET", devices);
+                var reads = s.Count("GET", devices);
+                var refresh = Refresh();
+                try
+                {
+                    await Until(() => s.Count("GET", devices) == reads + 1 && HasText(c.Devices, version), "detail arrived before the account rows");
+                }
+                finally { held.TrySetResult(); }
+                await refresh;
+                Check(Flagged() == (count == 6), "the detail follows the late account flag in both directions");
+            }
+
+            var added = (JsonObject)phone.DeepClone(); added["device_id"] = "new-phone"; s.Devices.Add(added);
+            s.Fail("GET", accounts, 500);
+            await Refresh();
+            Check(Has(c.Devices, "DeviceAccountsRefreshRetry") && Has(c.Devices, "Device_7_phone") && !Has(c.Devices, "Device_7_new-phone"), "a failed counts refresh keeps the previous list with a warning");
+            Click(Find<Button>(c.Devices, "DeviceAccountsRefreshRetry"));
+            await Until(() => !Has(c.Devices, "DeviceAccountsRefreshRetry") && Has(c.Devices, "Device_7_new-phone") &&
+                HasText(c.Devices, T("web.admin.devices.list.count", ("count", 4), ("count_text", 4))), "retry updates totals and rows together");
         });
 
         await ScenarioAsync(c, "devices: account pages, a refresh beside them, and what stays open", async () =>

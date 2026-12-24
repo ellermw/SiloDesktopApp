@@ -63,7 +63,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     {
         _deviceCountObservation?.Dispose();
         _deviceCountObservation = null;
-        _detailRevision++; _subtitleDialog?.Hide(); _subtitleDialog = null; _fleet = []; _values = []; _contractRevision = null; _anomalies = new Dictionary<string, AdminDeviceAnomaly>(); _device = default;
+        _detailRevision++; _subtitleDialog?.Hide(); _subtitleDialog = null; _fleet = []; _values = []; _contractRevision = null; _anomalies = new Dictionary<string, AdminDeviceAnomaly>(); _device = default; _renderedAnomaly = null;
         _search = _saved = ""; _platforms.Clear(); _ranges.Clear(); _recency.Clear(); _groupState.Clear(); _overridesOnly = false; _visibleDevices = 100;
         _list.Children.Clear(); _detail.Children.Clear(); _rail.Children.Clear(); _panes = null; _pulse = null;
         ClearAccounts();
@@ -105,9 +105,12 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         if (!Session.IsCurrent(pageOwner)) return;
         using var read = CancellationTokenSource.CreateLinkedTokenSource(token);
         read.CancelAfter(TimeSpan.FromSeconds(30));
-        var detailRefresh = RefreshDeviceDetailCountsAsync(pageOwner, read.Token);
-        await RefreshListAsync(pageOwner, read.Token);
-        await detailRefresh;
+        var revision = _detailRevision; var beforeWrite = _overrideRevision;
+        await Task.WhenAll(RefreshDeviceDetailCountsAsync(pageOwner, read.Token), RefreshListAsync(pageOwner, read.Token));
+        // Detail may have rendered before the refreshed account rows or fleet medians arrived.
+        if (!read.IsCancellationRequested && Session.IsCurrent(pageOwner) && revision == _detailRevision && beforeWrite == _overrideRevision &&
+            _device.ValueKind == JsonValueKind.Object && !Session.Busy && !Session.NeedsReview && !_subtitleBusy &&
+            !HasSliderGesture(_rowsHost) && _renderedAnomaly != DeviceAnomaly) RenderDetailBody();
     }
 
     private async Task RefreshDeviceDetailCountsAsync(MonitorAuthorityLease? pageOwner, CancellationToken token)
@@ -334,6 +337,8 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     private void RenderList()
     {
         _list.Children.Clear();
+        if (_accountsStale)
+            _list.Children.Add(Problem(T("admin.native.userResources.accountsStale"), "DeviceAccountsRefreshRetry", () => _ = RefreshFleetAsync(Session.Owner, CancellationToken.None)));
         // The account list and the filtered list are different views: neither keeps the other's open groups.
         if (_listByAccount != ByAccount) { _listByAccount = ByAccount; _groupState.Clear(); }
         if (ByAccount) { RenderAccounts(); return; }
