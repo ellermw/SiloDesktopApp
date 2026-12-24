@@ -452,6 +452,9 @@ internal static class SeriesScreenNativeFixture
             if (path == "/api/v2/capabilities/unavailable-episodes") Interlocked.Increment(ref CapabilityReads);
             if (path == "/api/v2/catalog/series/series-single/seasons" && Interlocked.Increment(ref SingleSeasonReads) == 1)
                 return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
+            if (path.StartsWith("/api/v2/admin/items/", StringComparison.Ordinal) && path.EndsWith("/episode-order", StringComparison.Ordinal)
+                && path != "/api/v2/admin/items/series-single/episode-order")
+                return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
             if (path == Catalog + "season-single/episodes")
             {
                 SingleEpisodesEntered.TrySetResult();
@@ -532,7 +535,11 @@ internal static class SeriesScreenNativeFixture
                 "/api/v2/catalog/series/series-single/seasons/1/episodes" => new { items = new[] { Episode("single-e1", 1, 1, past, false) } },
                 "/api/v2/watch-together/capabilities" => new { state = "available", allowed = true, staged_selection = true },
                 "/api/v2/libraries/capabilities" => new { episode_ordering = true },
-                "/api/v2/admin/items/series-single/episode-order" => new AdminEpisodeOrder(new EpisodeOrderChoice(), true, "tvdb", "", []),
+                "/api/v2/admin/items/series-single/episode-order" => new
+                {
+                    choice = new { provider = "", order_id = "", file_order = "", layout = "seasons" },
+                    inherited = true, library_provider = "tvdb", order_name = "", providers = Array.Empty<object>(),
+                },
                 Catalog + "series-long/collections" => new { items = new[] { new { id = "fixture-collection", source = "library", title = "Fixture Collection" } } },
                 "/api/v2/recommendations/similar/series-long" => new { items = new[] { new { content_id = "similar", type = "series", title = "Similar Series" } } },
                 "/api/v2/settings/values/effective" => new { settings = new[] { new { key = "ui.title_art", value = false } } },
