@@ -56,6 +56,8 @@ internal static class AdminBackupsNativeFixture
         internal bool Encrypted, KeyConfirmed = true, Unauthenticated, JobTerminal, StaleRestoreList;
         /// <summary>A restore preview with change codes, hostile names and an account labeled by its email.</summary>
         internal bool Rich;
+        /// <summary>The restore preview adds a settings page kept back for two reasons; the report names its settings.</summary>
+        internal bool Explain;
         /// <summary>The list answers with no backups (Empty) or because the destination cannot be read (DestinationDown).</summary>
         internal bool Empty, DestinationDown;
         /// <summary>Answers the list with this status instead of the list while it is not 0; the time the backup task's daily trigger holds.</summary>
@@ -147,6 +149,7 @@ internal static class AdminBackupsNativeFixture
                 if ((Unauthenticated || upload) && !request.RequestUri.Query.Contains("accept_unauthenticated=true"))
                     return Json("""{"type":"https://silo.dev/problems/backup_unauthenticated","title":"Backup not authenticated","status":409,"detail":"Not verified."}""", HttpStatusCode.Conflict);
                 if (Rich && !upload) return Json(RichSet());
+                if (Explain && !upload) return Json(ExplainedSet());
                 var source = upload ? "\"upload_id\":\"" + UploadId + "\"" : "\"backup_id\":\"" + BackupId + "\"";
                 return Json($$"""{{{source}},"digest":"{{Digest}}","format_version":1,"server_id":"server-1","server_name":"Synthetic","silo_version":"1.0.0","created_at":"2026-11-15T04:00:00.000Z","same_server":true,"key_matches":true,"authenticated":{{(upload || Unauthenticated ? "false" : "true")}},"missing_blobs":[],"omitted":[],"never_restored_settings":["server.id"],"library_map":[],"sections":[{"id":"settings","count":1,"items":[{"id":"general","kind":"settings_page","label":"General","status":"differs","selectable":true,"requires":[],"restart_required":false,"external_service":false,"missing_blobs":[],"settings":[{"key":"server.name","class":"portable","status":"differs","masked":false,"backup_value":"Old","current_value":"New","restart_required":false}]}]}]}""");
             }
@@ -204,6 +207,18 @@ internal static class AdminBackupsNativeFixture
 
         private static Dictionary<string, object?> Part(string id, params Dictionary<string, object?>[] items) => new() { ["id"] = id, ["count"] = items.Length, ["items"] = items };
 
+        private static string ExplainedSet()
+        {
+            static string Setting(string key, string status) =>
+                $$"""{"key":"{{key}}","class":"external_service","status":"{{status}}","masked":true,"backup_value":"","current_value":"","restart_required":false}""";
+            static string Page(string id, string label, string status, bool selectable, string extra) =>
+                $$"""{"id":"{{id}}","kind":"settings_page","label":"{{label}}","status":"{{status}}","selectable":{{(selectable ? "true" : "false")}},"requires":[],"restart_required":false,"external_service":true,"missing_blobs":[],{{extra}}}""";
+            var general = Page("general", "General", "differs", true, "\"settings\":[" + Setting("server.name", "differs") + "]");
+            var email = Page("email", "Email", "needs_another_key", false,
+                "\"reason\":\"config_needs_another_key\",\"message\":\"Server words.\",\"settings\":[" + Setting("smtp.password", "needs_another_key") + "," + Setting("smtp.allow_insecure", "kept_stricter") + "]");
+            return $$"""{"backup_id":"{{BackupId}}","digest":"{{Digest}}","format_version":1,"server_id":"server-1","server_name":"Synthetic","silo_version":"1.0.0","created_at":"2026-11-15T04:00:00.000Z","same_server":true,"key_matches":true,"authenticated":true,"missing_blobs":[],"omitted":[],"never_restored_settings":["server.id"],"library_map":[],"sections":[{"id":"settings","count":2,"items":[{{general}},{{email}}]}]}""";
+        }
+
         private string RichSet()
         {
             Dictionary<string, object?> Template(string id, string[] changes) => Row(id, "template_collection", "Starter " + id, "differs", ("collection", new Dictionary<string, object?>
@@ -245,7 +260,7 @@ internal static class AdminBackupsNativeFixture
             $$"""{"id":"{{UploadId}}","status":"{{status}}","size_bytes":3145728,"part_size":1048576,"part_count":3,"received_parts":{{received}},"received_bytes":{{received * 1048576}},"created_at":"2026-11-15T04:00:00.000Z","updated_at":"2026-11-15T04:00:00.000Z","location":"uploads/x"{{extra}}}""";
 
         private static string Job(string state, bool terminal) =>
-            $$"""{"id":"job-1","kind":"backup_restore","state":"{{state}}","terminal":{{(terminal ? "true" : "false")}},"cancelable":{{(terminal ? "false" : "true")}},"created_at":"2026-11-16T12:00:00.000Z","library_ids":[],"artifact_size_bytes":0,"public_link_supported":false,"backup_restore_source":{"backup_id":"{{BackupId}}"}{{(terminal ? ",\"finished_at\":\"2026-11-16T12:01:00.000Z\",\"backup_restore_result\":{\"backup_id\":\"" + BackupId + "\",\"before_restore_backup_id\":\"20261116T120000Z-before-restore\",\"library_map\":[],\"items\":[{\"section\":\"settings\",\"id\":\"general\",\"kind\":\"settings_page\",\"label\":\"General\",\"outcome\":\"restored\",\"restart_required\":true,\"restart_keys\":[\"server.port\"],\"notes\":[],\"missing_blobs\":[]}],\"counts\":{\"restored\":1,\"unchanged\":0,\"left_out\":0,\"failed\":0},\"interrupted\":false}" : "")}}}""";
+            $$"""{"id":"job-1","kind":"backup_restore","state":"{{state}}","terminal":{{(terminal ? "true" : "false")}},"cancelable":{{(terminal ? "false" : "true")}},"created_at":"2026-11-16T12:00:00.000Z","library_ids":[],"artifact_size_bytes":0,"public_link_supported":false,"backup_restore_source":{"backup_id":"{{BackupId}}"}{{(terminal ? ",\"finished_at\":\"2026-11-16T12:01:00.000Z\",\"backup_restore_result\":{\"backup_id\":\"" + BackupId + "\",\"before_restore_backup_id\":\"20261116T120000Z-before-restore\",\"library_map\":[],\"items\":[{\"section\":\"settings\",\"id\":\"general\",\"kind\":\"settings_page\",\"label\":\"General\",\"outcome\":\"restored\",\"restart_required\":true,\"restart_keys\":[\"server.port\"],\"settings\":[{\"key\":\"server.port\",\"status\":\"restored\"},{\"key\":\"smtp.password\",\"status\":\"cleared\"},{\"key\":\"s3.secret_key\",\"status\":\"needs_another_key\"}],\"notes\":[],\"missing_blobs\":[]}],\"counts\":{\"restored\":1,\"unchanged\":0,\"left_out\":0,\"failed\":0},\"interrupted\":false}" : "")}}}""";
 
         private HttpResponseMessage Json(string body, HttpStatusCode status = HttpStatusCode.OK, string? location = null, bool etag = false)
         {
@@ -455,6 +470,34 @@ internal static class AdminBackupsNativeFixture
             Invoke(Find<Button>(page, "BackupsSave")!);
             await Until(() => server.LastPut != null && controller.State.DirtyKeys.Count == 0, "settings saved");
             Check(server.LastPut!.Contains("\"backup.keep\":\"14\"", StringComparison.Ordinal) && server.LastIfMatch == "\"backups-fixture-v1\"", "Save sends the edited key under the read validator");
+
+            // Official #6502: Back up before upgrades, only where the server reports the setting.
+            FrameworkElement UpgradeRow() => (FrameworkElement)((System.Collections.IDictionary)Field(page, "_rows")!)["backup.before_upgrade"]!;
+            var schedule = (FrameworkElement)Field(page, "_scheduleGroup")!;
+            Check(UpgradeRow().Visibility == Visibility.Collapsed, "a server without the setting shows no Back up before upgrades row");
+            double Rule(string key) => ((Grid)((System.Collections.IDictionary)Field(page, "_rows")!)[key]!).BorderThickness.Bottom;
+            Check(Rule("backup.keep") == 0, "Copies to keep is then the last row, with no rule under it");
+            await CaptureElement(schedule, "backups-before-upgrade-older-server");
+            server.Values["backup.before_upgrade"] = "true";
+            await controller.ReloadSettingsAsync(preserveDraft: false);
+            await Until(() => UpgradeRow().Visibility == Visibility.Visible && Find<ToggleSwitch>(page, "Backups-backup.before_upgrade") is { IsLoaded: true, IsOn: true, IsEnabled: true }, "upgrade toggle shown");
+            var upgrade = Find<ToggleSwitch>(page, "Backups-backup.before_upgrade")!;
+            bool Says(string key) => Descendants(UpgradeRow()).OfType<TextBlock>().Any(text => text.Text == AdminText.T(key));
+            Check(Says("web.admin.backups.schedule.beforeUpgrade") && Says("web.admin.backups.schedule.beforeUpgradeDescription"), "the toggle carries the official words");
+            Check(Rule("backup.keep") == 1 && Rule("backup.before_upgrade") == 0, "with the toggle on show the rule moves to the row above it");
+            foreach (var width in new[] { 1440, 560 })
+            {
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900)); await Task.Delay(400);
+                await CaptureElement(schedule, "backups-before-upgrade-" + width);
+            }
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900)); await Task.Delay(400);
+            controller.Set("backup.enabled", "false");
+            await Until(() => !upgrade.IsEnabled && Says("web.admin.backups.schedule.beforeUpgradeNightlyOff"), "nightly off disables the upgrade backup");
+            Check(upgrade.IsOn && AutomationProperties.GetHelpText(upgrade) == AdminText.T("web.admin.backups.schedule.beforeUpgradeNightlyOff"),
+                "with nightly backups off the toggle keeps its value and says why it is disabled");
+            await CaptureElement(schedule, "backups-before-upgrade-nightly-off");
+            controller.Discard();
+            await Until(() => upgrade.IsEnabled && Says("web.admin.backups.schedule.beforeUpgradeDescription"), "discard restores the toggle");
 
             // Key confirmation when encrypted backups are paused.
             server.Encrypted = true; server.KeyConfirmed = false;
@@ -781,6 +824,22 @@ internal static class AdminBackupsNativeFixture
             Check(restorePosts() == postsBefore + 3, "checking the outcome never sends the restore again");
             server.RestoreMode = "ok"; server.Rich = false;
 
+            // ── Restore: a settings page's reasons, one sentence per status (official #6574) ──
+            server.Explain = true;
+            var explainPage = await OpenAsync(outer, "/admin/backups/" + BackupId + "/restore");
+            lastPage = explainPage;
+            await Until(() => explainPage.RestoreController!.State.Preview != null && Find<Button>(explainPage, "RestoreBlocked-settings-mixed") is { IsLoaded: true }, "blocked settings page listed");
+            Check(Descendants(explainPage).OfType<TextBlock>().Any(text => text.Text == "1 can't be restored — this server can't take it"), "several reasons go under the general heading");
+            Invoke(Find<Button>(explainPage, "RestoreBlocked-settings-mixed")!);
+            await Until(() => Find<Button>(explainPage, "RestoreDetails-settings-email") is { IsLoaded: true }, "blocked row shown");
+            Invoke(Find<Button>(explainPage, "RestoreDetails-settings-email")!);
+            await Until(() => Descendants(explainPage).OfType<TextBlock>().Any(text => text.Text.StartsWith("1 encrypted setting saved with a different SECRET_KEY", StringComparison.Ordinal)), "the reasons");
+            var reasons = Descendants(explainPage).OfType<TextBlock>().Select(text => text.Text).ToArray();
+            Check(reasons.Contains("1 setting would widen access, so this server keeps its stricter current value.") && !reasons.Contains("Server words."),
+                "each status has its own sentence in place of the server's message");
+            await CaptureWidths(outer, "restore-reasons");
+            server.Explain = false;
+
             // ── List states: unreadable destination, failed read with Retry, empty, paused, saved Start time ──
             var listPage = await OpenAsync(outer, "/admin/backups");
             lastPage = listPage;
@@ -1015,6 +1074,23 @@ internal static class AdminBackupsNativeFixture
     }
 
     /// <summary>The page at 1440, 1024, 800 and 560 px wide, saved next to the results; the window goes back to 1440.</summary>
+    private static async Task CaptureElement(FrameworkElement element, string name)
+    {
+        element.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
+        await Task.Delay(300);
+        element.UpdateLayout();
+        var bitmap = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+        await bitmap.RenderAsync(element);
+        Check(bitmap.PixelWidth > 0, name + " rendered");
+        var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(Path.GetFullPath(Program.ResultDirectory));
+        var file = await folder.CreateFileAsync(name + ".png", Windows.Storage.CreationCollisionOption.ReplaceExisting);
+        using var stream = await file.OpenAsync(Windows.Storage.FileAccessMode.ReadWrite);
+        var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, stream);
+        encoder.SetPixelData(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied,
+            (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(await bitmap.GetPixelsAsync()));
+        await encoder.FlushAsync();
+    }
+
     private static async Task CaptureWidths(Frame outer, string name)
     {
         var window = App_Window;

@@ -147,13 +147,15 @@ public static class AdminBackupPresentation
     public const string EnabledKey = "backup.enabled";
     public const string TimeKey = "backup.time";
     public const string KeepKey = "backup.keep";
+    /// <summary>The database backup a server takes before startup migrations; absent from a server without it.</summary>
+    public const string BeforeUpgradeKey = "backup.before_upgrade";
     public const string IntroKey = "backup.include_intro_fingerprints";
     public const string SubtitlesKey = "backup.include_subtitles";
     public const string DestinationKey = "backup.destination";
     public const string PrivateBucketKey = "s3.private_bucket";
-    public static readonly IReadOnlyList<string> ScheduleKeys = [EnabledKey, TimeKey, KeepKey];
+    public static readonly IReadOnlyList<string> ScheduleKeys = [EnabledKey, TimeKey, KeepKey, BeforeUpgradeKey];
     public static readonly IReadOnlyList<string> ContentKeys = [IntroKey, SubtitlesKey];
-    public static readonly IReadOnlyList<string> SettingKeys = [EnabledKey, TimeKey, KeepKey, IntroKey, SubtitlesKey, DestinationKey];
+    public static readonly IReadOnlyList<string> SettingKeys = [EnabledKey, TimeKey, KeepKey, BeforeUpgradeKey, IntroKey, SubtitlesKey, DestinationKey];
     public const string S3Endpoint = "backup.s3.endpoint", S3Region = "backup.s3.region", S3Bucket = "backup.s3.bucket", S3KeyPrefix = "backup.s3.key_prefix",
         S3AccessKey = "backup.s3.access_key", S3SecretKey = "backup.s3.secret_key", S3PathStyle = "backup.s3.path_style";
     public static readonly IReadOnlyList<string> S3Keys = [S3Endpoint, S3Region, S3Bucket, S3KeyPrefix, S3AccessKey, S3SecretKey, S3PathStyle];
