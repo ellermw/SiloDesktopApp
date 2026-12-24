@@ -874,7 +874,8 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         var edge = _overlayGeometry.EdgeInset;
         _overlayTopLeft.Margin = new Thickness(edge);
         _overlayTopRight.Margin = new Thickness(edge);
-        var bottom = _overlayGeometry.BadgeBottomInset(ListeningRatio(MediaItem) != null);
+        var bottom = _overlayGeometry.BadgeBottomInset(ListeningRatio(MediaItem) != null,
+            App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1);
         _overlayBottomLeft.Margin = new Thickness(edge, edge, edge, bottom);
         _overlayBottomRight.Margin = new Thickness(edge, edge, edge, bottom);
         _overlayLeftEdge.Margin = _overlayRightEdge.Margin = new Thickness(edge);
@@ -882,7 +883,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         _watchStatus.Update(MediaItem?.Type == "manga" ? null : MediaItem?.UserState, _overlayGeometry, borderInset: 0,
             showUnstarted: overlays.ShowUnstartedCountsFor(MediaItem));
         if (_watchStatus.Visibility == Visibility.Visible)
-            _overlayTopLeft.MaxWidth = Math.Max(0, Width - 2 - 2 * edge - _watchStatus.ReservedWidth - CardOverlayGeometry.WatchStatusGap);
+            _overlayTopLeft.MaxWidth = Math.Max(0, Width - 2 - 2 * edge - _watchStatus.ReservedWidth - _overlayGeometry.WatchGap);
         if (overlays.ManifestRevision < 25 && _watchStatus.Visibility == Visibility.Visible)
             _overlayTopRight.Margin = new Thickness(edge, Math.Max(edge, _watchStatus.BottomEdge + _overlayGeometry.StackGap), edge, edge);
         // Shown badges refit beside the mark; quick actions reset geometry after the bind.

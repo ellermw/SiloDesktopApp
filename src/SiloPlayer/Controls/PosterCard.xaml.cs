@@ -79,7 +79,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         OverlayBottomRight.Margin = new Thickness(edge);
         OverlayLeftEdge.Margin = OverlayRightEdge.Margin = new Thickness(edge);
         if (WatchStatus.Visibility == Visibility.Visible)
-            OverlayTopLeft.MaxWidth = Math.Max(0, Width - 2 * edge - WatchStatus.ReservedWidth - CardOverlayGeometry.WatchStatusGap);
+            OverlayTopLeft.MaxWidth = Math.Max(0, Width - 2 * edge - WatchStatus.ReservedWidth - _overlayGeometry.WatchGap);
         if (overlays.ManifestRevision < 25 && WatchStatus.Visibility == Visibility.Visible)
             OverlayTopRight.Margin = new Thickness(edge, Math.Max(edge, WatchStatus.BottomEdge + _overlayGeometry.StackGap), edge, edge);
         // Shown badges refit beside the mark; rail badges keep the inset their hosts chose.

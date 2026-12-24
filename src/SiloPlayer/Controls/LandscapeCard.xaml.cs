@@ -156,6 +156,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
     }
 
     private CardWatchStatusIndicator? _watchStatus;
+    private CardOverlayGeometry _statusGeometry = CardOverlayGeometry.ForWideCard();
 
     // refit: false where the badges are about to be shown anyway, so the outgoing ones are not fitted first.
     private void UpdateWatchStatus(MediaItem item, bool refit = true)
@@ -166,7 +167,8 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
         var service = App.Services.GetRequiredService<Services.CardOverlayService>();
         var geometry = UsePosterAspect
             ? CardOverlayGeometry.ForPoster(_cardWidth, service.Preset)
-            : CardOverlayGeometry.ForWideCard(_cardWidth, height > 0 ? height : _cardWidth * 9d / 16d);
+            : CardOverlayGeometry.ForWideCard(_cardWidth, height > 0 ? height : _cardWidth * 9d / 16d, service.Preset);
+        _statusGeometry = geometry;
         _watchStatus.Update(item.UserState, geometry, borderInset: 0);
         PlaceBadgesBesideStatus(refit);
     }
@@ -180,7 +182,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
         var service = App.Services.GetRequiredService<Services.CardOverlayService>();
         var left = (FrameworkElement)FindName("OverlayTopLeft");
         left.MaxWidth = shown
-            ? Math.Max(0, _cardWidth - 2 * 8 - _watchStatus.ReservedWidth - CardOverlayGeometry.WatchStatusGap)
+            ? Math.Max(0, _cardWidth - 2 * 8 - _watchStatus.ReservedWidth - _statusGeometry.WatchGap)
             : double.PositiveInfinity;
         var below = shown && service.ManifestRevision < 25 ? Math.Max(8, _watchStatus.BottomEdge + 4) : 8;
         ((FrameworkElement)FindName("OverlayTopRight")).Margin = new Thickness(8, below, 8, 8);

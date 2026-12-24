@@ -119,4 +119,20 @@ public class CardBadgeFitTests
         Assert.Equal(TopBadgeForm.Single, decision.Form);
         Assert.Equal(fitsWithoutCondensing, decision.ScaleX == 1 && !decision.Truncate);
     }
+
+    [Theory]
+    // The floor is half a text-scaled line plus 6; a card's own doubled inset still wins when it is larger.
+    [InlineData(96, 1, 14)]
+    [InlineData(96, 1.25, 16)]
+    [InlineData(260, 1.25, 22.486486486486488)]
+    public void TheProgressBarFloorFollowsTheTextSize(double width, double textFactor, double expected)
+        => Assert.Equal(expected, CardOverlayGeometry.ForPoster(width).BadgeBottomInset(true, textFactor), precision: 6);
+
+    [Theory]
+    [InlineData("classic", 370, 3)]
+    [InlineData("minimal", 370, 3)]
+    [InlineData("band", 370, 16)]   // the band keeps its corner inset, scaled with the card
+    [InlineData("band", 92.5, 4)]
+    public void TheWatchGapFollowsThePreset(string preset, double width, double gap)
+        => Assert.Equal(gap, CardOverlayGeometry.ForPoster(width, preset).WatchGap, precision: 6);
 }

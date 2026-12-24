@@ -45,7 +45,7 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
     {
         KeepLeftToRight(parent);
         // Over a progress bar the bottom badges clear it by the card's own inset (official #6456).
-        if (progressClearance > 0) progressClearance = geometry.BadgeBottomInset(true) - geometry.EdgeInset;
+        if (progressClearance > 0) progressClearance = geometry.BadgeBottomInset(true, TextFactor) - geometry.EdgeInset;
         StackPanel Host(HorizontalAlignment horizontal, VerticalAlignment vertical)
         {
             var stack = new StackPanel { Spacing = geometry.StackGap, HorizontalAlignment = horizontal, VerticalAlignment = vertical,
@@ -59,12 +59,32 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             { _bottomRightClearance = bottomRightClearance };
     }
 
+    private static double TextFactor => App.Services?.GetService<AccessibilityService>()?.TextScaleFactor ?? 1;
+
+    /// <summary>
+    /// Lays a settings preview out as a card lays out: the same corner inset, progress-bar floor and room beside the
+    /// watch mark. <paramref name="corners"/>: top left and right, bottom left and right, left and right edge.
+    /// </summary>
+    internal static void ArrangePreview(Panel[] corners, CardWatchStatusIndicator mark, CardOverlayGeometry geometry, double width, bool progress, bool legacyTopRight)
+    {
+        var edge = geometry.EdgeInset;
+        var bottom = geometry.BadgeBottomInset(progress, TextFactor);
+        foreach (var corner in corners)
+        {
+            corner.Margin = new Thickness(edge, edge, edge, corner.VerticalAlignment == VerticalAlignment.Bottom ? bottom : edge);
+            corner.MaxWidth = Math.Max(0, width - 2 * edge);
+        }
+        if (mark.Visibility != Visibility.Visible) return;
+        corners[0].MaxWidth = Math.Max(0, width - 2 * edge - mark.ReservedWidth - geometry.WatchGap);
+        if (legacyTopRight) corners[1].Margin = new Thickness(edge, Math.Max(edge, mark.BottomEdge + geometry.StackGap), edge, edge);
+    }
+
     internal void ReserveWatchStatus(double width, CardOverlayGeometry geometry, double reservedWidth)
     {
         var edge = geometry.EdgeInset;
-        topLeft.MaxWidth = Math.Max(0, width - 2 * edge - reservedWidth - CardOverlayGeometry.WatchStatusGap);
+        topLeft.MaxWidth = Math.Max(0, width - 2 * edge - reservedWidth - geometry.WatchGap);
         // Older manifests' right-hand badges go under the mark as drawn: it grows with the text size.
-        var mark = geometry.WatchStatus(App.Services?.GetService<AccessibilityService>()?.TextScaleFactor ?? 1);
+        var mark = geometry.WatchStatus(TextFactor);
         topRight.Margin = new Thickness(edge, Math.Max(edge, 1 + mark.Inset + mark.CountHeight) + geometry.StackGap, edge, edge);
     }
 

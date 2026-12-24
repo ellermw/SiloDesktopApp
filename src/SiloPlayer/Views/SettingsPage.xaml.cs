@@ -2523,13 +2523,15 @@ _webhookPlexAuthCts?.Cancel();
             // The WebUI's show sample: two of three seasons complete.
             AvailabilityHave = _cardOverlayPreviewVariant == "show" ? 2 : null, AvailabilityTotal = _cardOverlayPreviewVariant == "show" ? 3 : null,
         };
-        if (_cardOverlayPreviewVariant == "requested") data = new OverlayData { RequestStatus = "Requested", Year = 2026 };
+        // The download sample, with its bar, as both of the web's previews show it.
+        if (_cardOverlayPreviewVariant == "requested") data = global::SiloPlayer.Controls.AdminAppearanceOverlayEditor.Sample("requested");
         var geometry = SiloPlayer.Core.Services.CardOverlayGeometry.ForPoster(NavigationPreviewPoster.Width - 2);
-        foreach (var host in new[] { OverlayPreviewTopLeft, OverlayPreviewTopRight, OverlayPreviewBottomLeft, OverlayPreviewBottomRight, OverlayPreviewLeftEdge, OverlayPreviewRightEdge })
-        {
-            host.Margin = new Thickness(geometry.EdgeInset);
-            host.MaxWidth = Math.Max(0, NavigationPreviewPoster.Width - 2 - 2 * geometry.EdgeInset);
-        }
+        OverlayPreviewWatch.Update(global::SiloPlayer.Controls.AdminAppearanceOverlayEditor.PreviewWatchState(_cardOverlayPreviewVariant), geometry, borderInset: 0);
+        var downloading = _cardOverlayPreviewVariant == "requested" && _cardOverlayDraft.Items.TryGetValue("request_status", out var status) && status.Enabled;
+        OverlayPreviewDownload.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
+        global::SiloPlayer.Controls.CardBadgeHosts.ArrangePreview(
+            [OverlayPreviewTopLeft, OverlayPreviewTopRight, OverlayPreviewBottomLeft, OverlayPreviewBottomRight, OverlayPreviewLeftEdge, OverlayPreviewRightEdge],
+            OverlayPreviewWatch, geometry, NavigationPreviewPoster.Width - 2, downloading, _cardOverlayService.ManifestRevision < 25);
         var scale = geometry.Scale;
         _cardPreviewHosts.Show(global::SiloPlayer.Controls.CardBadgeHosts.ForData(data, _cardOverlayService, scale, _cardOverlayDraft)
             .Where(badge => OverlayOffered(badge.OverlayId)).ToArray());

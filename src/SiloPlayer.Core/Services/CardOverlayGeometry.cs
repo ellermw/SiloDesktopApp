@@ -20,6 +20,10 @@ public readonly record struct CardOverlayGeometry(
     /// <summary>The clear space between the top-left badges and the watch-status mark.</summary>
     public const double WatchStatusGap = 3;
 
+    /// <summary>The band preset, whose marks keep the corner's own distance from the watch mark.</summary>
+    public bool Band { get; init; }
+    /// <summary>The room between the top-left badges and the watch mark: the band's scaled corner inset, else 3.</summary>
+    public double WatchGap => Band ? 8 * Scale : WatchStatusGap;
     /// <summary>A wide still or backdrop: it shows the watched check, never an episode count.</summary>
     public bool Wide { get; init; }
     /// <summary>The wide artwork's size; a poster's follows from <see cref="Scale"/>.</summary>
@@ -43,9 +47,10 @@ public readonly record struct CardOverlayGeometry(
 
     public static double ProgressClearance(bool progressBarVisible) => progressBarVisible ? ProgressBarClearance : 0;
 
-    /// <summary>The room bottom badges keep above a progress bar: twice the corner inset, and never under 14
-    /// from the edge, so a small card's badges still clear the bar.</summary>
-    public double BadgeBottomInset(bool progressBarVisible) => progressBarVisible ? Math.Max(2 * EdgeInset, 14) : EdgeInset;
+    /// <summary>The room bottom badges keep above a progress bar: twice the corner inset, and never under half a
+    /// text-scaled line plus 6 (14 at default text), so a small card's badges still clear the bar.</summary>
+    public double BadgeBottomInset(bool progressBarVisible, double textFactor = 1)
+        => progressBarVisible ? Math.Max(2 * EdgeInset, 8 * Math.Max(1, textFactor) + 6) : EdgeInset;
 
     public static CardOverlayGeometry ForPoster(double cardWidth, string preset = "classic")
     {
@@ -53,11 +58,11 @@ public readonly record struct CardOverlayGeometry(
             ? cardWidth
             : PosterReferenceWidth;
         var scale = width / PosterReferenceWidth;
-        return new CardOverlayGeometry(scale, 8 * scale, (preset is "minimal" or "square" ? 2 : 4) * scale);
+        return new CardOverlayGeometry(scale, 8 * scale, (preset is "minimal" or "square" ? 2 : 4) * scale) { Band = preset == "band" };
     }
 
-    public static CardOverlayGeometry ForWideCard(double width = 315, double height = 177)
-        => new(1, 8, 4) { Wide = true, WideWidth = width, WideHeight = height };
+    public static CardOverlayGeometry ForWideCard(double width = 315, double height = 177, string preset = "classic")
+        => new(1, 8, 4) { Wide = true, WideWidth = width, WideHeight = height, Band = preset == "band" };
 }
 
 /// <summary>Sizes of the watch-status corner: the check's disc, the count's height, its digits before the text
