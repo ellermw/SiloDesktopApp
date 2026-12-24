@@ -26,6 +26,9 @@ public class AppSettings
     public List<ServerEntry> Servers { get; set; } = [];
     public string? DeviceId { get; set; }
     public string? LastProfileId { get; set; }
+    /// <summary>The profiles (server and profile) whose Home showed a banner the last time it loaded
+    /// (<see cref="Services.HomeBannerHint"/>). Display only.</summary>
+    public List<string> HomeBannerProfiles { get; set; } = [];
     /// <summary>The last explicit interface language a profile applied, used before a profile's settings load
     /// (launch, sign-in, profile picker). Cleared when a profile follows the device. Display only.</summary>
     public string? LastAppLanguageOverride { get; set; }

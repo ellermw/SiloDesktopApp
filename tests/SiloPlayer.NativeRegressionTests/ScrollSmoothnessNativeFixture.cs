@@ -187,9 +187,8 @@ internal static class ScrollSmoothnessNativeFixture
                 Check(spin.Moved > 0 && scroller.VerticalOffset > 0, "early wheel input moves Home");
                 Program.Log($"INFO: early spin peak cards per frame {spin.MostCardsInAFrame}");
                 Check(spin.MostCardsInAFrame < 10, "early scroll avoids a frame building a whole row");
-                await Until(() => ScrollArtworkCensus.RealizedCards(sectionRows).All(cards => cards >= 16), 15000, 100);
-                Check(ScrollArtworkCensus.RealizedCards(sectionRows).All(cards => cards >= 16),
-                    "all rows finish after early input");
+                await Until(() => EveryRowBuilt(sectionRows), 15000, 100);
+                Check(EveryRowBuilt(sectionRows), "all rows finish after early input");
                 return;
             }
             bool InViewShown() => ScrollArtworkCensus.Take(sectionRows.Take(2)) is var rows && rows.Count == 2 && rows.All(r => r.Cards > 0 && r.Revealed == r.Cards);
@@ -207,7 +206,7 @@ internal static class ScrollSmoothnessNativeFixture
                 await load.SegmentAsync("home-load", async () =>
                 {
                     await Until(() => ScrollArtworkCensus.Rows(root) is var all && all.Count == HomeWire.RowCount && (sectionRows = all) != null, 10000, 100);
-                    await Until(() => ScrollArtworkCensus.RealizedCards(sectionRows).All(cards => cards >= 16), 10000, 100);
+                    await Until(() => EveryRowBuilt(sectionRows), 10000, 100);
                 }, 0);
                 allRows = opened.ElapsedMilliseconds;
                 load.Analyze();
@@ -218,9 +217,9 @@ internal static class ScrollSmoothnessNativeFixture
             LogMemory("after Home built its rows");
             var builtAhead = typeof(SiloPlayer.App).Assembly.GetType("SiloPlayer.Controls.SectionRowLayout")?
                 .GetProperty("BuiltAhead", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
-            Check(ScrollArtworkCensus.RealizedCards(sectionRows).All(cards => cards >= 16), "every Home row is built before it is scrolled to ("
+            Check(EveryRowBuilt(sectionRows), "every Home row is built before it is scrolled to ("
                 + string.Join(",", ScrollArtworkCensus.RealizedCards(sectionRows)) + " cards per row)");
-            Program.Log($"INFO: scroll home every row built at {(ScrollArtworkCensus.RealizedCards(sectionRows).All(cards => cards >= 16) ? allRows + " ms" : "never (rows below the window keep one card)")}; "
+            Program.Log($"INFO: scroll home every row built at {(EveryRowBuilt(sectionRows) ? allRows + " ms" : "never (rows below the window keep one card)")}; "
                 + $"frames after first content: worst {loadIntervals.DefaultIfEmpty(0).Max():0.0} ms, over33.3={loadIntervals.Count(v => v > 33.3)}, over16.7={loadIntervals.Count(v => v > 16.7)} of {loadIntervals.Count}; cards built ahead={builtAhead ?? "n/a"}");
             await Until(() => vm.Sections.Count == HomeWire.RowCount && vm.Sections.All(s => s.LoadCompleted && s.Items.Count > 0)
                 && vm.FeaturedSections.Count == 1, 15000);
@@ -410,12 +409,17 @@ internal static class ScrollSmoothnessNativeFixture
         var kicksAway = Read("Kicks") - kicks;
         Check(kicksAway <= 1 && Read("Waiting") == 0, $"Home out of the window runs nothing for its rows ({kicksAway} queue runs in 1.5 s, {Read("Waiting")} rows held)");
         window.Content = host;
-        await Until(() => ScrollArtworkCensus.RealizedCards(ScrollArtworkCensus.Rows(host)).All(cards => cards >= 16), 15000, 100);
+        await Until(() => EveryRowBuilt(ScrollArtworkCensus.Rows(host)), 15000, 100);
         var after = ScrollArtworkCensus.RealizedCards(ScrollArtworkCensus.Rows(host));
-        Check(after.All(cards => cards >= 16), $"Home back in the window finishes building its rows ({string.Join(",", after)} cards per row)");
+        Check(EveryRowBuilt(ScrollArtworkCensus.Rows(host)), $"Home back in the window finishes building its rows ({string.Join(",", after)} cards per row)");
         window.Content = root;
         await Task.Delay(200);
     }
+
+    /// <summary>A row builds the cards within a pixel distance of its viewport: 16 or more posters, or 11 or more
+    /// of the wider Continue Watching cards (a row of movies is wide, as the WebUI draws it).</summary>
+    private static bool EveryRowBuilt(IEnumerable<SiloPlayer.Controls.SectionRow> rows) => rows.All(row =>
+        ScrollArtworkCensus.RealizedCards([row])[0] >= (row.Section?.SectionType == "continue_watching" ? 11 : 16));
 
     private static async Task CollapseWhileBuildingAsync(Window window, Grid root)
     {
@@ -442,7 +446,7 @@ internal static class ScrollSmoothnessNativeFixture
             Check(first != null, "collapsed the first waiting Home row while other rows were queued");
             if (first == null) return;
 
-            bool OtherRowsBuilt() => ScrollArtworkCensus.RealizedCards(rows.Where(row => row != first)).All(cards => cards >= 16);
+            bool OtherRowsBuilt() => EveryRowBuilt(rows.Where(row => row != first));
             await Until(() => waiting.Count == 0 && OtherRowsBuilt(), 15000, 50);
             Check(first.Visibility == Visibility.Collapsed && waiting.Count == 0 && OtherRowsBuilt(),
                 "a collapsed waiting row leaves the queue and other rows finish building");
