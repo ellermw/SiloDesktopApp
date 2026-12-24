@@ -36,7 +36,6 @@ public sealed partial class NotificationsPage : Page
         DataContext = ViewModel;
         InitializeComponent();
         AppLocalization.Register(this, () => { AppLocalization.ApplyDirection(this); ViewModel.RefreshLocalizedText(); UpdateVisuals(); RefreshNotificationRows(); });
-        ((StackPanel)HeaderGrid.Children[0]).Children[0] = WebUiIcon.Create("bell", 24);
         ((StackPanel)MarkAllButton.Content).Children[0] = WebUiIcon.Create("check-check", 16);
         ((StackPanel)PreferencesButton.Content).Children[0] = WebUiIcon.Create("settings-2", 16);
         NavigationCacheMode = NavigationCacheMode.Required;
@@ -328,34 +327,22 @@ public sealed partial class NotificationsPage : Page
     {
         var width = e.NewSize.Width;
         if (width <= 0) return;
-        // The WebUI combines the shared shell's 16/32px vertical gutter
-        // with the inbox's own 32px padding; its 1024px column uses
-        // 16px side gutters, widening to 24px from the 640px breakpoint.
+        // Official Notifications: the shared header across the page, then the inbox in max-w-5xl from the same gutter.
         var viewport = WebUiViewport.Width(this, width);
-        var gutter = viewport >= 640 ? 24 : 16;
-        // The list fills the page, so its scrollbar sits at the window edge like the WebUI's page scroll,
-        // not at the edge of the centred column where it covered the timestamps. The column and its
-        // gutters are kept by padding the list instead of narrowing it.
-        var column = Math.Min(width, 1024);
-        var side = (width - column) / 2 + gutter;
-        NotificationsList.Padding = new Thickness(side, viewport >= 1024 ? 64 : 48, side, 100);
-        InboxHeader.Width = Math.Max(0, column - 2 * gutter);
-        var narrowToolbar = InboxHeader.Width < 640;
+        var gutter = PageHeaderMetrics.Gutter(viewport);
+        // The list fills the page, so its scrollbar sits at the window edge like the WebUI's page scroll. The gutters
+        // are kept by padding the list instead of narrowing it.
+        NotificationsList.Padding = new Thickness(gutter, PageHeaderMetrics.PaddedTop(viewport), gutter, 100);
+        var content = Math.Max(0, width - 2 * gutter);
+        InboxHeader.Width = content;
+        InboxBody.Width = Math.Min(content, 1024);
+        LoadMoreFooter.Width = InboxBody.Width;
+        Controls.PageHeaderPanel.SizeTitle(InboxTitleText, viewport);
+        var narrowToolbar = InboxBody.Width < 640;
         Grid.SetRow(InboxFilters, narrowToolbar ? 1 : 0);
         Grid.SetColumn(InboxFilters, narrowToolbar ? 0 : 1);
         Grid.SetColumnSpan(InboxFilters, narrowToolbar ? 2 : 1);
 
         if (IsLoaded && !_showSeries) RenderInbox();
-        var compact = width < 480;
-        HeaderGrid.RowSpacing = compact ? 12 : 0;
-        if (HeaderGrid.Children[0] is FrameworkElement title)
-        {
-            Grid.SetRow(title, 0);
-            Grid.SetColumnSpan(title, compact ? 3 : 1);
-        }
-        Grid.SetRow(MarkAllButton, compact ? 1 : 0);
-        Grid.SetRow(PreferencesButton, compact ? 1 : 0);
-        Grid.SetColumn(MarkAllButton, compact ? 1 : 1);
-        Grid.SetColumn(PreferencesButton, compact ? 2 : 2);
     }
 }

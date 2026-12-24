@@ -353,12 +353,109 @@ public sealed class AdminCollectionsReviewTests
         Assert.DoesNotContain("poster_url", kit.Http.Bodies.First(b => b.Length > 0));
     }
 
+    // Official #5322: hide_watched goes on create and update only where the server has it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HideWatchedIsSentOnlyToAServerThatHasIt(bool supported)
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        kit.Http.Respond = (request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v2/admin/collections/capabilities")
+                return Task.FromResult(Tagged("{\"state\":\"available\",\"groups\":false,\"imports\":true,\"import_sources\":[\"mdblist\"],\"hide_watched\":" + (supported ? "true" : "false") + "}"));
+            if (path == "/api/v2/libraries" || path == "/api/v2/admin/collections" && request.Method == HttpMethod.Get)
+                return Task.FromResult(Tagged("{\"items\":[],\"page\":{\"has_more\":false}}"));
+            return Task.FromResult(Tagged("{\"id\":\"c\",\"title\":\"Test\",\"library_ids\":[\"1\"],\"collection_type\":\"manual\",\"hide_watched\":true}"));
+        };
+        using var controller = new AdminCollectionsController(new(kit.Client), new(kit.Client), authority); controller.Open();
+        await controller.LoadAsync("1", false);
+        await controller.EditAsync(null, "manual", "1");
+        Assert.Equal(supported, controller.Draft!.ContainsKey("hide_watched"));
+        controller.Draft["title"] = "Test"; controller.Draft["hide_watched"] = true;
+        await controller.SaveAsync();
+        // The saved collection is read back with its switch, and an update carries what the admin set.
+        Assert.True(controller.Draft!["hide_watched"]!.GetValue<bool>());
+        controller.Draft["hide_watched"] = false;
+        await controller.SaveAsync();
+        var writes = kit.Http.Bodies.Where(body => body.Length > 0).Select(body => JsonNode.Parse(body)!.AsObject()).ToArray();
+        Assert.Equal(2, writes.Length);
+        if (supported)
+        {
+            Assert.True(writes[0]["hide_watched"]!.GetValue<bool>());
+            Assert.False(writes[1]["hide_watched"]!.GetValue<bool>());
+        }
+        else Assert.All(writes, write => Assert.False(write.ContainsKey("hide_watched")));
+    }
+
+    // The server stops taking hide_watched while the editor is open: the conflict review and the explicit reload read that again.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AServerThatStopsTakingHideWatchedIsNotSentIt(bool explicitReload)
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var supported = true;
+        kit.Http.Respond = (request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v2/admin/collections/capabilities")
+                return Task.FromResult(Tagged("{\"state\":\"available\",\"groups\":false,\"imports\":false,\"import_sources\":[],\"hide_watched\":" + (supported ? "true" : "false") + "}"));
+            if (path == "/api/v2/libraries" || path == "/api/v2/admin/collections" && request.Method == HttpMethod.Get)
+                return Task.FromResult(Tagged("{\"items\":[],\"page\":{\"has_more\":false}}"));
+            return Task.FromResult(Tagged("{\"id\":\"c\",\"title\":\"Test\",\"library_ids\":[\"1\"],\"collection_type\":\"manual\"" + (supported ? ",\"hide_watched\":false" : "") + "}"));
+        };
+        using var controller = new AdminCollectionsController(new(kit.Client), new(kit.Client), authority); controller.Open();
+        await controller.LoadAsync("1", false);
+        await controller.EditAsync("c");
+        controller.Draft!["title"] = "Mine"; controller.Draft["hide_watched"] = true;
+        supported = false;
+        if (explicitReload)
+        {
+            await controller.ReloadEditorAsync();
+            controller.Draft!["title"] = "Mine";
+        }
+        else
+        {
+            var latest = await controller.ReadForReviewAsync("c");
+            Assert.Equal(["title"], controller.ChangedDraftFields());
+            controller.Rebase(latest, new HashSet<string> { "title", "hide_watched" });
+        }
+        Assert.False(controller.Draft!.ContainsKey("hide_watched"));
+        await controller.SaveAsync();
+        var write = JsonNode.Parse(kit.Http.Bodies.Single(body => body.Length > 0))!.AsObject();
+        Assert.Equal("Mine", write["title"]!.GetValue<string>());
+        Assert.False(write.ContainsKey("hide_watched"));
+    }
+
+    [Fact]
+    public async Task ReloadingANewDraftReadsAgainWhetherTheServerTakesHideWatched()
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var supported = true;
+        kit.Http.Respond = (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/v2/admin/collections/capabilities")
+                return Task.FromResult(Tagged("{\"state\":\"available\",\"groups\":false,\"imports\":false,\"import_sources\":[],\"hide_watched\":" + (supported ? "true" : "false") + "}"));
+            return Task.FromResult(Tagged("{\"items\":[],\"page\":{\"has_more\":false}}"));
+        };
+        using var controller = new AdminCollectionsController(new(kit.Client), new(kit.Client), authority); controller.Open();
+        await controller.LoadAsync("1", false);
+        await controller.EditAsync(null, "manual", "1");
+        Assert.True(controller.Draft!.ContainsKey("hide_watched"));
+        supported = false;
+        await controller.ReloadEditorAsync("manual", "1");
+        Assert.False(controller.Draft!.ContainsKey("hide_watched"));
+    }
+
     // ── Third review (November 20) ─────────────────────────────────────────
 
     // 1 - Removing the rows moves the collection's own counters and revision. Only a changed definition needs new consent.
     [Theory]
-    [InlineData("{\"id\":\"c\",\"title\":\"Test\",\"visibility\":\"visible\",\"row_count\":0,\"home_row_count\":0,\"item_count\":4,\"updated_at\":\"2026-11-20T10:00:01Z\",\"last_sync_status\":\"success\"}", true)]
-    [InlineData("{\"id\":\"c\",\"title\":\"Renamed elsewhere\",\"visibility\":\"visible\",\"row_count\":0,\"home_row_count\":0,\"item_count\":3,\"updated_at\":\"2026-11-20T10:00:01Z\",\"last_sync_status\":\"running\"}", false)]
+    [InlineData("{\"id\":\"c\",\"title\":\"Test\",\"visibility\":\"visible\",\"hide_watched\":false,\"row_count\":0,\"home_row_count\":0,\"item_count\":4,\"updated_at\":\"2026-11-20T10:00:01Z\",\"last_sync_status\":\"success\"}", true)]
+    [InlineData("{\"id\":\"c\",\"title\":\"Renamed elsewhere\",\"visibility\":\"visible\",\"hide_watched\":false,\"row_count\":0,\"home_row_count\":0,\"item_count\":3,\"updated_at\":\"2026-11-20T10:00:01Z\",\"last_sync_status\":\"running\"}", false)]
+    [InlineData("{\"id\":\"c\",\"title\":\"Test\",\"visibility\":\"visible\",\"hide_watched\":true,\"row_count\":0,\"home_row_count\":0,\"item_count\":4,\"updated_at\":\"2026-11-20T10:00:01Z\",\"last_sync_status\":\"success\"}", false)]
     public async Task DeleteWithRowsIgnoresServerCountersButNotAChangedDefinition(string afterRows, bool deleted)
     {
         using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var owner = authority.Capture();
@@ -374,7 +471,7 @@ public sealed class AdminCollectionsReviewTests
             if (path.EndsWith("/sections")) return Task.FromResult(Tagged("{\"items\":[{\"id\":\"s\",\"title\":\"Row\"}]}"));
             if (path.Contains("/sections/")) return Task.FromResult(Tagged("{\"id\":\"s\",\"section_type\":\"collection\",\"config\":{\"library_collection_id\":\"c\"}}", "\"s1\""));
             return Task.FromResult(rowRemoved ? Tagged(afterRows, "\"r2\"")
-                : Tagged("{\"id\":\"c\",\"title\":\"Test\",\"visibility\":\"visible\",\"row_count\":1,\"home_row_count\":1,\"item_count\":3,\"updated_at\":\"2026-11-20T10:00:00Z\",\"last_sync_status\":\"running\"}"));
+                : Tagged("{\"id\":\"c\",\"title\":\"Test\",\"visibility\":\"visible\",\"hide_watched\":false,\"row_count\":1,\"home_row_count\":1,\"item_count\":3,\"updated_at\":\"2026-11-20T10:00:00Z\",\"last_sync_status\":\"running\"}"));
         };
         var api = new AdminCollectionsApi(kit.Client); var plan = await api.PrepareDeleteAsync(owner, "c", true);
         if (deleted) await api.DeleteAsync(owner, plan, true);

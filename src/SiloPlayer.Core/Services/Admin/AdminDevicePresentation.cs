@@ -15,6 +15,11 @@ public sealed record AdminSettingAnomaly(string Kind, string Reason);
 /// <summary>Where a device row's inherited value comes from. <paramref name="ProfileName"/> is null for the app default.</summary>
 public sealed record AdminInheritedValue(string? ProfileName, string? Varies, string Display, string Raw);
 
+/// <summary>The counts around the list: the stats bar and the filter rail (official FleetStats).</summary>
+public sealed record AdminDeviceFleet(int Users, int Devices, int Profiles, int Overrides, int WithOverrides, IReadOnlyList<int> OverrideCounts,
+    IReadOnlyDictionary<string, int> Platforms, IReadOnlyDictionary<string, int> Ranges, IReadOnlyDictionary<string, int> Recency,
+    IReadOnlyDictionary<string, int> SavedViews);
+
 /// <summary>Official 217ff25 admin devices rules: <c>AdminDevices.tsx</c>, <c>deviceOverrides.tsx</c>, <c>settingsDisplay.ts</c>, <c>inheritedSettingValue.ts</c>.</summary>
 public static class AdminDevicePresentation
 {
@@ -60,7 +65,8 @@ public static class AdminDevicePresentation
     public static string Platform(string value)
     {
         var p = value.ToLowerInvariant();
-        if (new[] { "tvos", "apple tv", "androidtv", "android tv", "roku", "firetv", "fire tv", "webos", "tizen" }.Any(p.Contains) || Regex.IsMatch(p, "\\btv\\b")) return "tv";
+        // The server's Go regexp treats only ASCII letters, digits and '_' as word characters.
+        if (new[] { "tvos", "apple tv", "androidtv", "android tv", "roku", "firetv", "fire tv", "webos", "tizen" }.Any(p.Contains) || Regex.IsMatch(p, "(?<![a-z0-9_])tv(?![a-z0-9_])")) return "tv";
         if (p.Contains("ipad") || p.Contains("tablet")) return "tablet";
         if (new[] { "ios", "iphone", "android", "mobile", "phone" }.Any(p.Contains)) return "mobile";
         if (new[] { "mac", "win", "linux", "desktop", "chrome", "safari", "firefox", "edge", "web", "browser" }.Any(p.Contains)) return "desktop";
@@ -82,16 +88,98 @@ public static class AdminDevicePresentation
         return text.EndsWith('.') ? text[..^1] : text;
     }
 
-    /// <summary>Flags devices whose override pattern is unusual among their platform peers: far above the median, or dormant for 30+ days yet still overriding.</summary>
-    public static IReadOnlyDictionary<string, AdminDeviceAnomaly> Anomalies(IReadOnlyList<JsonElement> devices, DateTimeOffset now)
+    /// <summary>The counts over devices that are loaded.</summary>
+    public static AdminDeviceFleet Fleet(IReadOnlyList<JsonElement> devices, IReadOnlySet<string> anomalies, DateTimeOffset now)
+    {
+        var counts = devices.Select(row => row.Number("override_count")).OrderDescending().ToArray();
+        Dictionary<string, int> Tally(IEnumerable<string> keys) => keys.GroupBy(key => key).ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+        return new(devices.Select(row => row.Text("user_id")).Distinct().Count(), devices.Count, devices.Sum(ProfileCount), counts.Sum(), counts.Count(count => count > 0), counts,
+            Tally(devices.Select(row => Platform(row.Text("device_platform")))), Tally(devices.Select(OverrideRange)), Tally(devices.Select(row => Recency(row, now))),
+            new[] { "anomalies", "recent", "hdr", "subtitle", "dormant" }.ToDictionary(view => view, view => devices.Count(row => SavedView(row, view, anomalies, now)), StringComparer.Ordinal));
+    }
+
+    /// <summary>The same counts from the server's summary, before the devices themselves are loaded (official fleetStatsOfSummary).</summary>
+    public static AdminDeviceFleet Fleet(JsonElement summary)
+    {
+        // Totals come from the (overrides, devices) buckets themselves, so they hold for a fleet of any size.
+        var buckets = summary.Rows("override_counts")
+            .Select(row => (Overrides: Math.Max(0, row.Number("overrides")), Devices: Math.Max(0, row.Number("devices"))))
+            .Where(bucket => bucket.Devices > 0).OrderByDescending(bucket => bucket.Overrides).ToArray();
+        static int Capped(long value) => (int)Math.Min(value, int.MaxValue);
+        int Devices(Func<int, bool> which) => Capped(buckets.Where(bucket => which(bucket.Overrides)).Sum(bucket => (long)bucket.Devices));
+        var ranges = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var bucket in buckets)
+        {
+            var range = bucket.Overrides switch { 0 => "none", <= 2 => "1-2", <= 5 => "3-5", _ => "6+" };
+            ranges[range] = Capped((long)ranges.GetValueOrDefault(range) + bucket.Devices);
+        }
+        var activity = summary.Member("activity") ?? default;
+        int day = activity.Number("day"), week = activity.Number("week"), month = activity.Number("month"), older = activity.Number("older");
+        var platforms = summary.Rows("platform_kinds").GroupBy(row => row.Text("kind")).ToDictionary(group => group.Key, group => group.Sum(row => row.Number("devices")), StringComparer.Ordinal);
+        return new(summary.Number("accounts"), summary.Number("devices"), summary.Number("profiles"),
+            Capped(buckets.Sum(bucket => (long)bucket.Overrides * bucket.Devices)), Devices(count => count > 0), new BucketedCounts(buckets), platforms, ranges,
+            new Dictionary<string, int>(StringComparer.Ordinal) { ["<24h"] = day, ["<7d"] = week, ["<30d"] = month, [">30d"] = older + activity.Number("unknown") },
+            new Dictionary<string, int>(StringComparer.Ordinal)
+            {
+                ["anomalies"] = summary.Number("flagged_devices"), ["recent"] = day + week, ["hdr"] = summary.Number("hdr_capable"),
+                ["subtitle"] = Devices(count => count >= 3), ["dormant"] = older,
+            });
+    }
+
+    /// <summary>The buckets read as one list of per-device counts, highest first, without writing it out: the histogram samples a few of them.</summary>
+    private sealed class BucketedCounts : IReadOnlyList<int>
+    {
+        private readonly (int Overrides, int Devices)[] _buckets;
+        private readonly long[] _ends;
+        public BucketedCounts((int Overrides, int Devices)[] buckets)
+        {
+            _buckets = buckets; _ends = new long[buckets.Length]; long end = 0;
+            for (var i = 0; i < buckets.Length; i++) _ends[i] = end += buckets[i].Devices;
+        }
+        public int Count => _ends.Length == 0 ? 0 : (int)Math.Min(_ends[^1], int.MaxValue);
+        public int this[int index]
+        {
+            get
+            {
+                ArgumentOutOfRangeException.ThrowIfNegative(index);
+                ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Count);
+                var found = Array.BinarySearch(_ends, index + 1L);
+                return _buckets[found >= 0 ? found : ~found].Overrides;
+            }
+        }
+        public IEnumerator<int> GetEnumerator()
+        {
+            foreach (var bucket in _buckets)
+                for (var i = 0; i < bucket.Devices; i++) yield return bucket.Overrides;
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>The server's median overrides per device family, over every device.</summary>
+    public static IReadOnlyDictionary<string, int> Medians(JsonElement summary) =>
+        summary.Rows("platform_kinds").GroupBy(row => row.Text("kind")).ToDictionary(group => group.Key, group => group.First().Number("median_overrides"), StringComparer.Ordinal);
+
+    /// <summary>An account's devices as the full list has them: each row with its owner.</summary>
+    public static IReadOnlyList<JsonElement> OwnedBy(IReadOnlyList<JsonElement> devices, string userId, string username, string email) => devices.Select(device =>
+    {
+        var row = JsonNode.Parse(device.GetRawText())!.AsObject();
+        row["user_id"] = userId; row["username"] = username; row["email"] = email;
+        return JsonSerializer.SerializeToElement(row);
+    }).OrderByDescending(row => row.Text("last_updated"), StringComparer.Ordinal).ToArray();
+
+    /// <summary>
+    /// Flags devices whose override pattern is unusual among their platform peers: far above the median, or dormant for 30+ days yet still overriding.
+    /// <paramref name="medians"/> covers every device; pass it when <paramref name="devices"/> is only some of them.
+    /// </summary>
+    public static IReadOnlyDictionary<string, AdminDeviceAnomaly> Anomalies(IReadOnlyList<JsonElement> devices, DateTimeOffset now, IReadOnlyDictionary<string, int>? medians = null)
     {
         var result = new Dictionary<string, AdminDeviceAnomaly>(StringComparer.Ordinal);
         if (devices.Count == 0) return result;
-        var medians = devices.GroupBy(row => Platform(row.Text("device_platform"))).ToDictionary(group => group.Key,
+        medians ??= devices.GroupBy(row => Platform(row.Text("device_platform"))).ToDictionary(group => group.Key,
             group => { var counts = group.Select(row => row.Number("override_count")).Order().ToArray(); return counts[counts.Length / 2]; });
         foreach (var row in devices)
         {
-            var platform = Platform(row.Text("device_platform")); var count = row.Number("override_count"); var median = medians[platform];
+            var platform = Platform(row.Text("device_platform")); var count = row.Number("override_count"); var median = medians.GetValueOrDefault(platform);
             var outlier = count >= 6 || median > 0 && count >= median * 2 && count >= 4;
             var days = Age(row, now); var stale = (days ?? 0) > 30 && count > 0;
             if (!outlier && !stale) continue;

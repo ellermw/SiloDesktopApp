@@ -35,6 +35,7 @@ internal static partial class AdminRequestsManagementNativeFixture
         internal bool StoredPluginSecret, FractionalNumbers, PreviewOverrides, RulesForReorder, LoseReorder, FailConfigurationReads, QueuedProgress, ProgressOnTarget;
         internal bool ConditionalPluginSecret, OverlapPreviews, HoldPreviewOptions, LoseCreate, CreateWithoutIdentity, FailEarlierPreview;
         internal bool FailQueueReads, RejectLayoutWrites, PagedQueue, RetiredServerType;
+        internal bool NoPlugins, NoIntegrations;
         internal HttpStatusCode? DeleteRejection;
         internal readonly TaskCompletionSource<bool> PreviewReadStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource<bool> ReleasePreviewRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -51,6 +52,7 @@ internal static partial class AdminRequestsManagementNativeFixture
         {
             var path = request.RequestUri!.AbsolutePath;
             Calls.Add(request.Method + " " + path);
+            if (NoPlugins && path == "/api/v2/admin/plugins/installations") return Json("{\"items\":[],\"page\":{\"has_more\":false}}");
             if (Corrections)
             {
                 if (path == "/api/v2/admin/requests") QueueReads++;
@@ -176,6 +178,7 @@ internal static partial class AdminRequestsManagementNativeFixture
                     ? """{"categories":[{"category":"library_staples","recipes":[{"type":"requested_by_you","presets":[]},{"type":"recently_requested","presets":[]}]}]}"""
                     : """{"categories":[{"category":"library_staples","recipes":[]}]}""",
                 "/api/v2/admin/request-routing" => _routing.ToJsonString(),
+                "/api/v2/admin/request-integrations" when NoIntegrations => "{\"items\":[],\"page\":{\"has_more\":false}}",
                 "/api/v2/admin/request-integrations" => "{\"items\":[{\"id\":\"integration-1\"}],\"page\":{\"has_more\":false}}",
                 "/api/v2/admin/request-integrations/integration-1" => Integration,
                 "/api/v2/admin/request-integrations/integration-1/options" => "{\"options\":{\"service_kind\":[{\"value\":\"radarr\",\"label\":\"Radarr\"}],\"quality_profile_id\":[{\"value\":\"1\",\"label\":\"Synthetic HD\"}],\"root_folder\":[{\"value\":\"/media/movies\",\"label\":\"Movies\"}]}}",
@@ -211,7 +214,8 @@ internal static partial class AdminRequestsManagementNativeFixture
         var navigation = new NavigationService();
         var collection = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authority)
             .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory))
-            .AddSingleton(new HomeApi(client)).AddSingleton(new SettingsApi(client));
+            .AddSingleton(new HomeApi(client)).AddSingleton(new SettingsApi(client))
+            .AddAdminPlugins(); // The same production registration as App, so the no-plugin notice links to it.
         var registration = typeof(AdminShellPage).Assembly.GetType("SiloPlayer.Views.Admin.AdminRequestsRegistration");
         if (registration == null) throw new InvalidOperationException("Admin Requests registration is missing.");
         registration.GetMethod("AddAdminRequests")!.Invoke(null, [collection]);
@@ -374,6 +378,41 @@ internal static partial class AdminRequestsManagementNativeFixture
             shell.Navigate(new AdminRouteRequest(AdminRoute.RequestDiscover));
             await Until(() => Find(frame, "AdminRequestsNotice") is TextBlock message && message.Text.Contains("Discover", StringComparison.OrdinalIgnoreCase));
             Check(Find(frame, "AdminDiscoverAdd") == null && server.Calls.Count(call => call.EndsWith("request-discover/layout")) == layoutsBefore, "Discover capability absence performs no layout reads and offers no writes");
+
+            // Official RequestServers.tsx: with no request plugin the section says so, naming Plugins inside the sentence.
+            server.NoPlugins = true;
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
+            shell.Navigate(new AdminRouteRequest(AdminRoute.RequestSettings));
+            await Until(() => Find(frame, "AdminRequestNoPlugin") is TextBlock { IsLoaded: true });
+            var hint = (TextBlock)Find(frame, "AdminRequestNoPlugin")!;
+            void CheckNoPluginState()
+            {
+                Check(hint.Text == "To connect a request server, install a request plugin in Plugins.", "the official no-plugin sentence: " + hint.Text);
+                Check(Find(frame, "AdminRequestServerAdd") is Button { IsEnabled: false }, "Add server stays disabled without a request plugin");
+                Check(Find(frame, "AdminRequestServerEdit-integration-1") == null && !Walk(frame).OfType<TextBlock>().Any(text =>
+                    text.Text == "Synthetic Radarr" || text.Text.StartsWith("No servers yet.", StringComparison.Ordinal)),
+                    "the no-plugin notice replaces both server cards and the ordinary empty state");
+            }
+            CheckNoPluginState();
+            Check(hint.Inlines.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Count() == 1, "with the Plugins page registered, its name is a link");
+            foreach (var (width, name) in new[] { (1440, "wide"), (760, "compact") })
+            {
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900)); await Task.Delay(250);
+                hint = (TextBlock)Find(frame, "AdminRequestNoPlugin")!; hint.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); await Task.Delay(250);
+                await CaptureAsync(frame, $"admin-requests-no-plugin-{name}.png");
+            }
+            server.NoIntegrations = true;
+            Click(Find(frame, "AdminRequestsGeneralReload")!);
+            await Until(() => Find(frame, "AdminRequestNoPlugin") is TextBlock { IsLoaded: true } current && !ReferenceEquals(current, hint));
+            hint = (TextBlock)Find(frame, "AdminRequestNoPlugin")!;
+            CheckNoPluginState();
+            // The link is followed as UI Automation reports it, and opens the Plugins page.
+            var invoke = FrameworkElementAutomationPeer.CreatePeerForElement(hint).GetChildren()?
+                .Select(child => child.GetPattern(PatternInterface.Invoke)).OfType<IInvokeProvider>().SingleOrDefault();
+            Check(invoke != null, "the Plugins link can be invoked");
+            invoke!.Invoke();
+            await Until(() => shell.CurrentRequest.Route == AdminRoute.Plugins && CurrentPage(shell) is AdminPluginsPage);
+            Check(true, "the Plugins link opens the Plugins page");
         }
         finally
         {

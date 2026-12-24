@@ -98,7 +98,7 @@ public sealed partial class AdminDownloadSettingsPage : Page, IAdminGutterScroll
         _header.Children.Add(_titleRow);
         _subtitle = U.Text(T("web.admin.settings.search.downloads.description"), 14, true);
         _subtitle.MaxWidth = 800; _subtitle.LineHeight = 22.75; _subtitle.HorizontalAlignment = HorizontalAlignment.Left;
-        _header.Children.Add(_subtitle); _body.Children.Add(_header);
+        _header.Children.Add(_subtitle); _body.Children.Add(U.ClearActivityButton(_header));
 
         AutomationProperties.SetName(_loading, T("web.admin.settings.fields.loadingSettings"));
         AutomationProperties.SetLiveSetting(_loading, AutomationLiveSetting.Polite);

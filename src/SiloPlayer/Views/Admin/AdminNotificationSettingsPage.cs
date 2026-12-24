@@ -73,7 +73,7 @@ public sealed partial class AdminNotificationSettingsPage : Page, IAdminGutterSc
         _authority = App.Services.GetRequiredService<AdminMonitorAuthority>();
         AutomationProperties.SetAutomationId(this, "AdminNotificationSettingsPage");
         AutomationProperties.SetName(_scroll, N("title"));
-        _body.Children.Add(_title);
+        _body.Children.Add(U.ClearActivityButton(_title));
         _loading.Children.Add(U.Skeleton(28, 176)); for (var i = 0; i < 4; i++) _loading.Children.Add(U.Skeleton(72));
         _body.Children.Add(_loading);
         AutomationProperties.SetAutomationId(_error, "NotificationsError"); _errorAlert = U.Alert(_error); _errorAlert.CornerRadius = new(20); _errorAlert.Visibility = Visibility.Collapsed; _body.Children.Add(_errorAlert);

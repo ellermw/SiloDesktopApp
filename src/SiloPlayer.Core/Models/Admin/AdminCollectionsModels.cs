@@ -60,6 +60,8 @@ public sealed class AdminCollectionsCapabilities
     public bool MdblistSearch { get; set; }
     /// <summary>GET /api/v2/admin/collections/mdblist/lists lists the lists of the account that owns the server's MDBList API key.</summary>
     public bool MdblistAccountLists { get; set; }
+    /// <summary>Collections take and answer <c>hide_watched</c> (official #5322).</summary>
+    public bool HideWatched { get; set; }
 }
 
 public sealed record AdminCollectionSnapshot(JsonObject Value, string ETag, MonitorAuthorityLease Owner, string Path);

@@ -572,7 +572,7 @@ public sealed partial class AdminActivityPage
         var method = new Grid { ColumnSpacing = 4 };
         method.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         method.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        method.Children.Add(MethodLine(s, state));
+        method.Children.Add(MethodLine(s, state, silo: true));
         var expand = ExpandButton(s, state); Grid.SetColumn(expand, 1); method.Children.Add(expand); body.Children.Add(method);
         if (BitrateLine(s) is { } bitrate) body.Children.Add(bitrate);
         body.Children.Add(ProgressLine(s, state));
@@ -582,7 +582,8 @@ public sealed partial class AdminActivityPage
     }
 
 
-    private FrameworkElement MethodLine(AdminActivitySession s, RowState state, Action<Button>? openDetails = null)
+    /// <param name="silo">Mark a Silo Direct stream beside the method, where no route column says so.</param>
+    private FrameworkElement MethodLine(AdminActivitySession s, RowState state, Action<Button>? openDetails = null, bool silo = false)
     {
         var reasons = AdminActivityReasons.Get(s);
         var top = new Grid { ColumnSpacing = 8 };
@@ -593,7 +594,12 @@ public sealed partial class AdminActivityPage
         var badge = A.Badge(meta.Label, A.ToneColor(meta.Tone), fontSize: 10, foreground: A.LabelColor(meta.Tone));
         ToolTipService.SetToolTip(badge, meta.Description);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(badge, AdminText.T("web.admin.activity.row.methodBadge", new { method = meta.Label }));
-        top.Children.Add(badge);
+        if (silo && P.IsSiloDirect(s.MediaTransport))
+        {
+            var pair = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            pair.Children.Add(badge); pair.Children.Add(SiloDirectBadge()); top.Children.Add(pair);
+        }
+        else top.Children.Add(badge);
         if (reasons.Count > 0)
         {
             var reason = A.Text(reasons[0].Label, 12, A.Foreground);
@@ -622,7 +628,7 @@ public sealed partial class AdminActivityPage
     private FrameworkElement PlaybackCell(AdminActivitySession s, RowState state, Action<Button>? openDetails = null, double spacing = 2)
     {
         var cell = new StackPanel { Spacing = spacing };
-        cell.Children.Add(MethodLine(s, state, openDetails));
+        cell.Children.Add(MethodLine(s, state, openDetails, silo: !ShowRoute));
         foreach (var video in new[] { true, false })
         {
             var conversion = video ? P.GetVideoConversion(s) : P.GetAudioConversion(s);
@@ -672,6 +678,16 @@ public sealed partial class AdminActivityPage
         if (reference.Length > 0) row.Children.Add(A.Text(reference, 11, A.Muted, trim: false));
         return row;
     }
+    /// <summary>Official <c>SiloDirectBadge</c>.</summary>
+    private static FrameworkElement SiloDirectBadge()
+    {
+        var badge = A.Badge(AdminText.T("web.player.routeBadge.siloDirect"), A.Primary, fontSize: 10, backgroundAlpha: 0.10, borderAlpha: 0.20);
+        ToolTipService.SetToolTip(badge, AdminText.T("web.player.routeBadge.siloDirectTitle"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(badge, "SiloDirectBadge");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(badge, AdminText.T("web.player.routeBadge.siloDirect"));
+        return badge;
+    }
+
     private static FrameworkElement RouteBadges(AdminActivitySession s, bool showLocation = true)
     {
         var panel = new LogsWrapPanel { Spacing = 4, RowSpacing = 4 };
@@ -687,10 +703,15 @@ public sealed partial class AdminActivityPage
             : provider == "" ? AdminText.T("web.player.routeBadge.defaultNetwork") : AdminText.T("web.player.routeBadge.unknownNetwork");
         var networkTitle = !string.IsNullOrEmpty(provider) ? AdminText.T("web.player.routeBadge.networkTitle", new { name = provider })
             : provider == "" ? AdminText.T("web.player.routeBadge.defaultNetworkTitle") : AdminText.T("web.player.routeBadge.unknownNetworkTitle");
-        var network = A.Badge($"{AdminText.T("web.player.routeBadge.network")} · {networkName}", A.Primary, backgroundAlpha: 0.10, borderAlpha: 0.20);
-        ToolTipService.SetToolTip(network, networkTitle);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(network, AdminText.T("web.player.routeBadge.networkAria", new { name = networkName }));
-        panel.Children.Add(network);
+        // A direct connection takes the place of the network it would otherwise have named.
+        if (P.IsSiloDirect(s.MediaTransport)) panel.Children.Add(SiloDirectBadge());
+        else
+        {
+            var network = A.Badge($"{AdminText.T("web.player.routeBadge.network")} · {networkName}", A.Primary, backgroundAlpha: 0.10, borderAlpha: 0.20);
+            ToolTipService.SetToolTip(network, networkTitle);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(network, AdminText.T("web.player.routeBadge.networkAria", new { name = networkName }));
+            panel.Children.Add(network);
+        }
         var nodes = panel;
         foreach (var node in P.GetSessionRouteNodes(s))
         {

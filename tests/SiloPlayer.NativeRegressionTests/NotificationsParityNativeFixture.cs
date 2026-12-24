@@ -62,12 +62,15 @@ internal static class NotificationsParityNativeFixture
                 // The list is the page's scroller. It spans the page, so its scrollbar sits at the window edge and
                 // not at the edge of the centred column, where it covered the timestamps (owner report, 2026-11-30).
                 var list = (ListView)page.FindName("NotificationsList"); var header = (FrameworkElement)page.FindName("InboxHeader");
-                var column = Math.Min(width, 1024d); var gutter = width >= 640 ? 24d : 16d;
+                var gutter = PageHeaderMetrics.Gutter(width);
+                var body = (FrameworkElement)page.FindName("InboxBody");
                 var headerLeft = header.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point()).X;
                 var rowsRight = rows.Max(row => row.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(row.ActualWidth, 0)).X);
                 Require(Math.Abs(list.ActualWidth - page.ActualWidth) < 1, $"the notifications scroller spans the page: {list.ActualWidth} of {page.ActualWidth}");
-                Require(Math.Abs(header.ActualWidth - (column - 2 * gutter)) < 1 && Math.Abs(headerLeft - ((page.ActualWidth - column) / 2 + gutter)) < 1,
-                    $"the inbox keeps its centred 1024px column and gutters: left {headerLeft}, width {header.ActualWidth}");
+                // Official #6752: the header spans the page inside its gutter; the inbox keeps 1024px from the same left edge.
+                Require(Math.Abs(header.ActualWidth - (page.ActualWidth - 2 * gutter)) < 1 && Math.Abs(headerLeft - gutter) < 1
+                    && Math.Abs(body.ActualWidth - Math.Min(page.ActualWidth - 2 * gutter, 1024)) < 1,
+                    $"the inbox keeps the shared gutter and its 1024px column: left {headerLeft}, header {header.ActualWidth}, inbox {body.ActualWidth}");
                 Require(rowsRight <= page.ActualWidth - gutter + 1, $"rows end {gutter}px short of the scrollbar's edge: {rowsRight} of {page.ActualWidth}");
                 await MediaParityNativeFixture.CaptureAsync(frame, $"notifications-inbox-{width}.png");
                 // A short window makes the same inbox scroll; with the bar expanded it must still clear every row.

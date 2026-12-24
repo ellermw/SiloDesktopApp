@@ -387,8 +387,10 @@ public sealed class ImageServiceTests
         finally { DeleteTempCacheDir(cacheDir); }
     }
 
-    [Fact]
-    public async Task GetImageDiskPathAsync_DoesNotRepeatMissingImageRequestWithinNegativeCacheWindow()
+    [Theory]
+    [InlineData("https://cdn.example.test/posters/missing.jpg?X-Amz-Signature=aaa", false)]
+    [InlineData("https://silo.invalid/api/v2/artwork/posters/missing.jpg?exp=1767225600&sig=abc", true)]
+    public async Task GetImageDiskPathAsync_DoesNotRepeatMissingImageRequestWithinNegativeCacheWindow(string url, bool noStore)
     {
         var cacheDir = CreateTempCacheDir();
         try
@@ -398,11 +400,13 @@ public sealed class ImageServiceTests
             using var http = new HttpClient(new DelegateHandler((_, _) =>
             {
                 Interlocked.Increment(ref requestCount);
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+                var response = new HttpResponseMessage(HttpStatusCode.NotFound);
+                if (noStore) response.Headers.CacheControl = new() { NoStore = true };
+                return Task.FromResult(response);
             }));
-            const string url = "https://cdn.example.test/posters/missing.jpg?X-Amz-Signature=aaa";
 
             var firstPath = await service.GetImageDiskPathAsync("missing-movie", "poster", url, http);
+            Assert.True(service.IsKnownUnavailable("missing-movie", "poster", url));
             var secondPath = await service.GetImageDiskPathAsync("missing-movie", "poster", url, http);
 
             Assert.Null(firstPath);

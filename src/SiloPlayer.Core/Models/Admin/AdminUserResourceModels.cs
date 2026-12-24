@@ -19,6 +19,34 @@ public sealed record AdminResourceDocument(JsonElement Value, string? ETag, stri
 }
 
 public sealed record AdminResourcePage(IReadOnlyList<JsonElement> Items, string? NextCursor, int? Revision = null);
+/// <summary>One page of the accounts that have devices; the first carries the counts over every device.</summary>
+public sealed record AdminDeviceAccountsPage(IReadOnlyList<JsonElement> Items, string? NextCursor, JsonElement? Summary);
+
+/// <summary>Account pages retained for display. A refresh builds a new list before replacing the visible one.</summary>
+public sealed class AdminDeviceAccounts
+{
+    public const int MaxPages = 100, MaxRows = 10_000;
+    private readonly List<JsonElement> _rows = [];
+    private readonly HashSet<string> _users = new(StringComparer.Ordinal), _cursors = new(StringComparer.Ordinal);
+    public IReadOnlyList<JsonElement> Rows => _rows;
+    public int Pages { get; private set; }
+    public string? NextCursor { get; private set; }
+    public bool Truncated => NextCursor != null && (Pages >= MaxPages || _rows.Count >= MaxRows);
+
+    public bool TryAppend(AdminDeviceAccountsPage page)
+    {
+        if (Truncated || Pages > 0 && NextCursor == null || _rows.Count + page.Items.Count > MaxRows ||
+            page.NextCursor is { } next && (page.Items.Count == 0 || _cursors.Contains(next))) return false;
+        // The cursor follows the current name, so a rename can move a known account onto a later page.
+        foreach (var row in page.Items)
+            if (_users.Add(row.Text("user_id"))) _rows.Add(row);
+        Pages++;
+        NextCursor = page.NextCursor;
+        if (NextCursor != null) _cursors.Add(NextCursor);
+        return true;
+    }
+}
+
 public sealed record AdminDeviceValues(IReadOnlyList<JsonElement> Items, int Revision);
 public sealed record AdminImportReceipt(JsonElement Value, string Location, TimeSpan RetryAfter);
 public sealed record AdminDeviceResetResult(int Completed, bool OutcomeUnknown, int? FailureStatus = null);

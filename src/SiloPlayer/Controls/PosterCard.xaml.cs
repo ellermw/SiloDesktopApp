@@ -21,10 +21,23 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     private bool? _spoilerArtworkHidden;
     private CardOverlayGeometry _overlayGeometry = CardOverlayGeometry.ForPoster(176);
 
+    /// <summary>Square artwork, as the WebUI draws audiobook covers, instead of the upright 2:3 poster.</summary>
+    public bool SquareArtwork
+    {
+        get => _squareArtwork;
+        set
+        {
+            if (_squareArtwork == value) return;
+            _squareArtwork = value;
+            if (Width > 0) SetCatalogGridLayout(Width);
+        }
+    }
+    private bool _squareArtwork;
+
     public void SetCatalogGridLayout(double width)
     {
         var safeWidth = Math.Max(96, width);
-        var posterHeight = safeWidth * 1.5;
+        var posterHeight = SquareArtwork ? safeWidth : safeWidth * 1.5;
         // Repeater rows and cards must reserve the same caption space;
         // a shorter row clips the year/type line even when the card is taller.
         var captionHeight = _uiCustomizationService.CardCaptionHeight;
@@ -181,7 +194,9 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         ApplyActionGeometry();
         AppLocalization.Register(this, () =>
         {
-            if (MediaItem is { } item) UpdateQuickActionState(item, refreshArtwork: false);
+            if (MediaItem is not { } item) return;
+            if (item.UpcomingEvent is not null) UpdateEpisodeTitle(item);
+            UpdateQuickActionState(item, refreshArtwork: false);
         });
         SizeChanged += (_, _) => ApplyActionGeometry();
         this.Loaded += (_, _) =>
@@ -384,6 +399,18 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         try { MediaItem = item; }
         finally { _preserveArtworkOnUpdate = false; }
     }
+
+    private void UpdateEpisodeTitle(MediaItem item)
+    {
+        var secondaryTitle = item.UpcomingEvent is { } upcoming
+            ? MediaItemCardActions.UpcomingSubtitle(upcoming)
+            : MediaItemDisplayText.BuildEpisodeTitle(item);
+        EpisodeTitleText.Text = secondaryTitle ?? "";
+        EpisodeTitleText.Visibility = string.IsNullOrWhiteSpace(secondaryTitle)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
     private void UpdateContent(MediaItem item)
     {
         CancelOverlayLoad();
@@ -419,13 +446,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
 
         TitleText.Text = MediaItemDisplayText.BuildTitle(item);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, TitleText.Text);
-        var secondaryTitle = item.UpcomingEvent is { } upcoming
-            ? MediaItemCardActions.UpcomingSubtitle(upcoming)
-            : MediaItemDisplayText.BuildEpisodeTitle(item);
-        EpisodeTitleText.Text = secondaryTitle ?? "";
-        EpisodeTitleText.Visibility = string.IsNullOrWhiteSpace(secondaryTitle)
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        UpdateEpisodeTitle(item);
 
         // Build subtitle line — sort-driven. When the hosting surface (Library,
         // Search, etc.) has sorted by a specific key, surface that key's value

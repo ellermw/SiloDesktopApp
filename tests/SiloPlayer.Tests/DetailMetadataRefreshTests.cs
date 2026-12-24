@@ -860,7 +860,8 @@ public sealed class DetailMetadataRefreshTests
         Assert.Contains("CatalogWindowReconciler.Apply(_items, response.Items, refreshMetadata);", catalog);
         Assert.Contains("if (replaceMatched) items[index] = item;", Read("src", "SiloPlayer.Core", "Services", "CatalogWindowReconciler.cs"));
         Assert.Contains("RetainedCatalogRead.ReadAsync(ReadWindowAsync, windowSize, PageSize,", catalog);
-        Assert.Contains("() => refreshMetadata ? _cardMutationRevision + ProgressSaves.ProgressSaveRevision : 0, loadToken,\n                    refreshMetadata ? WaitForCatalogWritesAsync : null)", catalog);
+        // Removals invalidate every retained window; only metadata refreshes also track and await progress saves.
+        Assert.Contains("() => _cardMutationRevision + (refreshMetadata ? ProgressSaves.ProgressSaveRevision : 0), loadToken,\n                    refreshMetadata ? WaitForCatalogWritesAsync : null)", catalog);
         Assert.Contains("await _pendingProgressSaves.WaitAsync(ct);", catalog);
         Assert.Contains("await ProgressSaves.WaitForProgressSettlementAsync(ct);", catalog);
         Assert.Contains("_cardMutationRevision++;", catalogReceiver);

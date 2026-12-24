@@ -26,14 +26,13 @@
 
     <ScrollViewer x:Name="PageScrollViewer" VerticalScrollBarVisibility="Auto">
         <StackPanel x:Name="PageContent" Padding="40,24,40,40" Spacing="16">
-            <Grid x:Name="RequestsHeader" ColumnSpacing="24" RowSpacing="16">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="288"/></Grid.ColumnDefinitions>
-                <StackPanel Spacing="4">
-                    <TextBlock x:Name="PageTitleText" Text="Requests" FontSize="30" FontWeight="Bold" CharacterSpacing="-25" loc:Localized.Text="web.requests.title"/>
-                    <TextBlock x:Name="HubIntroText" Text="Ask for movies and series that aren’t in the library yet, and follow your requests." FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" loc:Localized.Text="web.requests.hub.intro"/>
+            <!-- The shared page header; the search box is its action. 8 plus the column's 16 puts the tabs 24 below. -->
+            <controls:PageHeaderPanel x:Name="RequestsHeader" Margin="0,0,0,8">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="PageTitleText" Text="Requests" Style="{StaticResource PageHeaderTitleStyle}" loc:Localized.Text="web.requests.title"/>
+                    <TextBlock x:Name="HubIntroText" Text="Ask for movies and series that aren’t in the library yet, and follow your requests." Style="{StaticResource PageHeaderSubtitleStyle}" loc:Localized.Text="web.requests.hub.intro"/>
                 </StackPanel>
-                <Grid x:Name="SearchBarGrid" Grid.Column="1" VerticalAlignment="Bottom">
+                <Grid x:Name="SearchBarGrid" Width="288">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <Grid.ColumnDefinitions><ColumnDefinition Width="0"/><ColumnDefinition Width="*"/><ColumnDefinition Width="0"/></Grid.ColumnDefinitions>
                     <ComboBox x:Name="MediaTypeComboBox" Visibility="Collapsed" SelectionChanged="MediaType_Changed"><ComboBoxItem Tag="all" IsSelected="True"/></ComboBox>
@@ -44,7 +43,7 @@
                     </Grid>
                     <Button x:Name="SearchButton" Visibility="Collapsed" Click="Search_Click"/>
                 </Grid>
-            </Grid>
+            </controls:PageHeaderPanel>
             <TextBlock x:Name="ErrorText" FontSize="13" Foreground="{StaticResource ErrorBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
 
             <!-- Intrinsic-width tabs aligned at the left edge, matching current WebUI. -->

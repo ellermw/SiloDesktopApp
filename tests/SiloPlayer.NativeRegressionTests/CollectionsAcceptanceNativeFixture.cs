@@ -202,6 +202,7 @@ internal static class CollectionsAcceptanceNativeFixture
             await Case("synced sort direction and discard", () => SyncedSortDirectionAsync(frame, window));
             await Case("synced default sort capability guards", () => SyncedSortCapabilitiesAsync(frame, window, wire));
             await Case("artwork draft preview and Delete Cancel", () => ArtworkAsync(frame, window, wire));
+            await Case("synced creation survives reconnect during reload", () => SyncedReconnectAsync(frame, wire, client));
             if (Failures.Count != 0) throw new InvalidOperationException(string.Join("; ", Failures));
             Program.Log("PASS: finite collection template, discovery, mutation, imported Save and artwork acceptance.");
         }
@@ -1043,6 +1044,33 @@ internal static class CollectionsAcceptanceNativeFixture
         Check(((Image)page.FindName("ImportedPosterPreview")).Source == null && wire.PosterCalls == 2, "Discard retained selected artwork or wrote another poster");
         frame.Content = null;
     }
+    private static async Task SyncedReconnectAsync(Frame frame, Wire wire, SiloApiClient client)
+    {
+        var page = new CollectionEditorPage(); frame.Content = page; Set(page, "_editorActive", true);
+        await (Task)Call(page, "InitializeNewEditorAsync", "synced")!;
+        ((TextBox)Read(page, "_syncedLink")!).Text = wire.ImportedSourceUrl;
+        await Layout();
+        var editor = page.ViewModel;
+        editor.Name = wire.ImportedName;
+        editor.IncludeInServerCollections = true;
+        editor.SetPosterFile("poster.png", ArtworkAsset.Bytes, "image/png");
+        var imports = wire.ImportCalls;
+        var posters = wire.PosterCalls;
+        var saves = wire.SaveCalls;
+        var reconnected = false;
+        editor.PropertyChanged += (sender, args) =>
+        {
+            // The collection and ETag have arrived, but LoadEditorAsync has not finished yet.
+            if (!reconnected && args.PropertyName == nameof(editor.IsLoading) && !editor.IsLoading && editor.LoadedCollection != null)
+                reconnected = client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true);
+        };
+        await (Task)Call(page, "SaveSyncedCreationAsync")!;
+        Check(reconnected && wire.ImportCalls == imports + 1 && editor.CollectionId == "imported", "Reconnect must not lose or repeat the import.");
+        Check(wire.SaveCalls == saves + 1 && wire.SavedVisibility && wire.PosterCalls == posters + 1 && editor.ErrorMessage == null,
+            "Reconnect lost the server collections preference or poster: " + editor.ErrorMessage);
+        await Layout(); frame.Content = null;
+    }
+
     private static async Task SyncedSortDirectionAsync(Frame frame, Window window)
     {
         foreach (var create in new[] { false, true })
@@ -1360,6 +1388,7 @@ internal static class CollectionsAcceptanceNativeFixture
         internal string[] ImportSources = ["tmdb", "mdblist", "tmdb_list"]; internal bool RejectCapabilities;
         internal bool AccountLists, Connectable, RejectMine; internal object[] MineItems = [];
         internal bool? CollectionDefaultSort = true; internal bool RejectSortWrites; internal JsonElement? SortWriteBody;
+        internal int ImportCalls; internal bool SavedVisibility;
         internal int PreviewCalls; internal string? PreviewBody; internal bool RejectPreview;
         internal string SmartSortField = "added_at", SmartSortOrder = "desc";
         internal string SmartQueryMatch = "all"; internal QueryGroup[] SmartQueryGroups = [];
@@ -1380,6 +1409,11 @@ internal static class CollectionsAcceptanceNativeFixture
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)); SortWriteBody = body.RootElement.Clone();
                 // Keep the draft open; these cases inspect writes, not creation/navigation.
                 return Reply(new { message = "Fixture sort write rejected" }, HttpStatusCode.UnprocessableEntity);
+            }
+            if (path == "/api/v2/collections/import/mdblist" && request.Method == HttpMethod.Post)
+            {
+                ImportCalls++;
+                return Reply(new { collection = Collection("imported") }, HttpStatusCode.Created);
             }
             if (path == "/api/v2/collections/imported/poster")
             {
@@ -1410,7 +1444,13 @@ internal static class CollectionsAcceptanceNativeFixture
             if (path is "/api/v2/collections/manual" or "/api/v2/collections/imported" or "/api/v2/collections/discover" or "/api/v2/collections/converted" or "/api/v2/collections/smart")
             {
                 if (request.Method == HttpMethod.Delete) Deletes++;
-                if (request.Method == HttpMethod.Patch) { SaveCalls++; using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)); if (body.RootElement.TryGetProperty("name", out var name)) ImportedName = name.GetString()!; }
+                if (request.Method == HttpMethod.Patch)
+                {
+                    SaveCalls++;
+                    using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                    if (body.RootElement.TryGetProperty("name", out var name)) ImportedName = name.GetString()!;
+                    SavedVisibility = body.RootElement.TryGetProperty("include_in_server_collections", out var visible) && visible.ValueKind == JsonValueKind.True;
+                }
                 return Reply(Collection(path.Split('/')[^1]));
             }
             if (path == "/api/v2/catalog")

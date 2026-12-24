@@ -430,6 +430,9 @@ public partial class SiloApiClient
 
         if (!Uri.TryCreate(baseUrl.TrimEnd('/') + "/", UriKind.Absolute, out var origin))
             return null;
+        // Farm image_url and avatar_url are relative to the Silo deployment, not the host root.
+        if (trimmed.StartsWith('/') && Services.FarmAvatars.IsPresetPath(trimmed.Split('?', 2)[0]))
+            return Uri.TryCreate(origin, trimmed[1..], out var preset) ? preset.AbsoluteUri : null;
         return Uri.TryCreate(origin, trimmed, out var resolved) ? resolved.ToString() : null;
     }
 

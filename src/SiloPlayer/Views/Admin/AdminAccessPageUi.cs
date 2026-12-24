@@ -30,7 +30,7 @@ internal sealed class AdminAccessPageUi
     internal AdminAccessPageUi(Page page, AdminAccessController controller, string title, string subtitle, Action render)
     {
         _page = page; _controller = controller; _render = render;
-        Body.Children.Add(U.Title(title)); if (subtitle.Length > 0) Body.Children.Add(U.Text(subtitle, 14, true));
+        Body.Children.Add(U.ClearActivityButton(U.Title(title))); if (subtitle.Length > 0) Body.Children.Add(U.ClearActivityButton(U.Text(subtitle, 14, true)));
         Body.Children.Add(Actions); Body.Children.Add(Feedback); Body.Children.Add(Reload); Body.Children.Add(Fields);
         AutomationProperties.SetLiveSetting(Feedback, AutomationLiveSetting.Polite);
         AutomationProperties.SetName(Scroller, title); Body.Margin = new(0, 0, 0, 32);

@@ -82,6 +82,8 @@ internal static partial class AdminMonitorShellNativeFixture
         public bool UniformRoutes;
         /// <summary>Every session transcodes on the same node (gpu-1), so the routes do not vary but each uses a node (official #5605).</summary>
         public bool SameTranscodeNode;
+        /// <summary>The second session travels over Silo Direct from a client that names itself, with its build.</summary>
+        public bool DirectSession;
         public bool SessionsFail;
         public byte[]? InsightsPoster;
         public bool InsightsPickerPages;
@@ -145,7 +147,7 @@ internal static partial class AdminMonitorShellNativeFixture
             string body = path switch
             {
                 "/api/v2/admin/sessions" when LivePositionRows != null => "{\"items\":[" + LivePositionRows + "],\"page\":{\"has_more\":false}}",
-                "/api/v2/admin/sessions" => "{\"items\":[" + string.Join(",", TitleCases ? TitleSessions() : Enumerable.Range(0, SessionCount).Select(i => SameTranscodeNode ? Session(i, true, InsightsPoster != null).Replace("\"routing_execution\":\"api\"", "\"routing_execution\":\"transcode\"", StringComparison.Ordinal) : Session(i, UniformRoutes, InsightsPoster != null))) + "],\"page\":{\"has_more\":false}}",
+                "/api/v2/admin/sessions" => "{\"items\":[" + string.Join(",", TitleCases ? TitleSessions() : Enumerable.Range(0, SessionCount).Select(i => DirectSession && i == 1 ? Session(i).Replace("\"client_label\":\"Synthetic Client\"", "\"client_label\":\"Synthetic Client\",\"media_transport\":\"direct\",\"client_name\":\"Silo for Android TV\",\"client_version\":\"1.3.0\",\"client_build\":\"31\"", StringComparison.Ordinal).Replace("\"client_label_full\":\"Synthetic Client 1.0 (build 42, Beta)\",", "", StringComparison.Ordinal) : SameTranscodeNode ? Session(i, true, InsightsPoster != null).Replace("\"routing_execution\":\"api\"", "\"routing_execution\":\"transcode\"", StringComparison.Ordinal) : Session(i, UniformRoutes, InsightsPoster != null))) + "],\"page\":{\"has_more\":false}}",
                 "/api/v2/admin/tasks" => "{\"items\":[{\"key\":\"scan\",\"name\":\"Scan libraries\",\"description\":\"\",\"category\":\"library\",\"state\":\"running\",\"progress\":42.5}]}",
                 "/api/v2/libraries" when InsightsPickerPages && query.Contains("cursor=library-next", StringComparison.Ordinal) =>
                     """{"items":[{"id":"2","name":"Shows","type":"series"}],"page":{"has_more":false}}""",

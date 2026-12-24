@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Media.Imaging;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Converters;
@@ -17,7 +18,11 @@ public sealed class UrlToImageSourceConverter : IValueConverter
 {
     private const int PruneInterval = 64;
     private static readonly ConcurrentDictionary<string, WeakReference<BitmapImage>> Sources = new();
-    private static readonly ConditionalWeakTable<Microsoft.UI.Xaml.Media.ImageSource, TaskCompletionSource<bool>> Outcomes = new();
+    private sealed class LoadOutcome() : TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)
+    {
+        public bool PresetRejected;
+    }
+    private static readonly ConditionalWeakTable<Microsoft.UI.Xaml.Media.ImageSource, LoadOutcome> Outcomes = new();
     private static int _lookupCount;
 
     public object Convert(object value, Type targetType, object parameter, string language)
@@ -35,7 +40,7 @@ public sealed class UrlToImageSourceConverter : IValueConverter
         {
             // BitmapImage cannot decode SVG profile avatars.
             var svg = new SvgImageSource();
-            var svgOutcome = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var svgOutcome = new LoadOutcome();
             Outcomes.Add(svg, svgOutcome);
             _ = PopulateSvgAsync(svg, svg.DispatcherQueue, cacheKey, url, svgOutcome);
             return svg;
@@ -60,7 +65,7 @@ public sealed class UrlToImageSourceConverter : IValueConverter
         }
 
         var bitmap = new BitmapImage { DecodePixelWidth = decodeWidth, DecodePixelType = decodeType };
-        var outcome = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var outcome = new LoadOutcome();
         Outcomes.Add(bitmap, outcome);
         Sources[sourceKey] = new WeakReference<BitmapImage>(bitmap);
         _ = PopulateAsync(bitmap, bitmap.DispatcherQueue, cacheKey, sourceKey, url, dimRequestPoster, outcome);
@@ -73,14 +78,20 @@ public sealed class UrlToImageSourceConverter : IValueConverter
     public static Task<bool>? GetLoadOutcome(Microsoft.UI.Xaml.Media.ImageSource? source)
         => source != null && Outcomes.TryGetValue(source, out var outcome) ? outcome.Task : null;
 
-    private static async Task PopulateAsync(BitmapImage bitmap, DispatcherQueue owner, string cacheKey, string sourceKey, string url, bool dimRequestPoster, TaskCompletionSource<bool> outcome)
+    internal static bool WasPresetRejected(Microsoft.UI.Xaml.Media.ImageSource source)
+        => Outcomes.TryGetValue(source, out var outcome) && outcome.PresetRejected;
+
+    private static async Task PopulateAsync(BitmapImage bitmap, DispatcherQueue owner, string cacheKey, string sourceKey, string url, bool dimRequestPoster, LoadOutcome outcome)
     {
         var loaded = false;
         try
         {
             var imageService = App.Services.GetRequiredService<ImageService>();
             var httpClient = App.Services.GetRequiredService<HttpClient>();
-            var bytes = await imageService.GetImageAsync(cacheKey, "converted", url, httpClient);
+            var bytes = url.Contains("/api/v2/profile-avatars/", StringComparison.Ordinal)
+                ? await imageService.GetImageAsync(cacheKey, "converted", url, httpClient,
+                    serverBaseUrl: App.Services.GetService<SiloApiClient>()?.BaseUrl, onPresetRejected: () => outcome.PresetRejected = true)
+                : await imageService.GetImageAsync(cacheKey, "converted", url, httpClient);
             if (bytes == null || bytes.Length == 0) return;
             if (dimRequestPoster) bytes = await SiloPlayer.Helpers.ArtworkEffects.DimRequestPosterAsync(bytes);
 

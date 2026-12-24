@@ -538,6 +538,8 @@
   "web.admin.historyImport.tokenDialog.tokenLabel": "API key / Token",
   "web.admin.historyImport.tokenDialog.tokenPlaceholder": "Paste token here…",
   "web.admin.historyImport.userFallback": "User {id}",
+  "web.admin.users.detail.activity.devices.failed": "Couldn't load devices.",
+  "web.admin.users.list.loadFailed": "Could not load users.",
   "web.common.devicePlatform.kind.desktop": "Desktop",
   "web.common.devicePlatform.kind.mobile": "Mobile",
   "web.common.devicePlatform.kind.tablet": "Tablet",

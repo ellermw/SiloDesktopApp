@@ -52,7 +52,7 @@ public sealed partial class AdminNodesPage : Page, IAdminGutterScrollPage, IAdmi
         _authority = App.Services.GetRequiredService<AdminMonitorAuthority>();
         AutomationProperties.SetAutomationId(this, "AdminNodesPage");
         // Official PageHeader: the title and its subtitle sit 8 px apart; the sections below are 32 px apart.
-        var header = new StackPanel { Spacing = 8 }; header.Children.Add(U.Title(T("web.admin.nodes.page.title"))); header.Children.Add(U.Text(T("web.admin.nodes.page.subtitle"), 14, true)); _body.Children.Add(header);
+        var header = new StackPanel { Spacing = 8 }; header.Children.Add(U.Title(T("web.admin.nodes.page.title"))); header.Children.Add(U.Text(T("web.admin.nodes.page.subtitle"), 14, true)); _body.Children.Add(U.ClearActivityButton(header));
         _status.Visibility = Visibility.Collapsed; _groups.Visibility = Visibility.Collapsed;
         _body.Children.Add(_status); _body.Children.Add(_reload); _body.Children.Add(_groups); _body.Children.Add(_cards);
         _scroll.Content = _body; _root.Children.Add(_scroll); Content = _root;
@@ -320,7 +320,7 @@ public sealed partial class AdminNodesPage : Page, IAdminGutterScrollPage, IAdmi
         details.Children.Add(heading);
         var url = Mono(P(node.Url, 2000)); ToolTipService.SetToolTip(url, P(node.Url, 2000)); url.Margin = new(0, 4, 0, 0); details.Children.Add(url);
         if (!string.IsNullOrEmpty(node.PublicUrl)) details.Children.Add(PublicUrl(node));
-        if (node.Type == "transcode" && node.KeyIssued != null) details.Children.Add(KeyLine(node));
+        if (AdminPlaybackNodePresentation.ShowsKeyLine(node)) details.Children.Add(KeyLine(node));
         AddFolderLines(details, node);
         // ---- actions ----
         var actions = new LogsWrapPanel { Spacing = 4 }; var enabled = new ToggleSwitch { IsOn = node.Enabled, OffContent = "", OnContent = "", MinWidth = 0 };
@@ -423,11 +423,13 @@ public sealed partial class AdminNodesPage : Page, IAdminGutterScrollPage, IAdmi
     }
     private FrameworkElement KeyLine(AdminPlaybackNode node)
     {
-        var issued = node.KeyIssued == true; var row = new LogsWrapPanel { Spacing = 8, RowSpacing = 4 };
+        var issued = node.KeyIssued == true; var row = new LogsWrapPanel { Spacing = 8, RowSpacing = 4, CenterItemsVertically = true };
         var color = issued ? U.Brush("SecondaryTextBrush") : new SolidColorBrush(Warning);
         var icon = AdminPlaybackNodeIcons.Icon("key-round", 12, color); icon.VerticalAlignment = VerticalAlignment.Center; row.Children.Add(icon);
         // A deployment-managed node's key comes from the server's deployment configuration: that is all the line says, and it offers no Issue or Rotate.
-        var text = U.Text(T(node.IsDeploymentManaged ? "web.admin.nodes.key.deploymentManaged" : issued ? "web.admin.nodes.key.issued" : "web.admin.nodes.key.missing"), 12, issued); if (!issued) { text.Foreground = color; text.FontWeight = Microsoft.UI.Text.FontWeights.Medium; }
+        var status = node.IsDeploymentManaged ? T("web.admin.nodes.key.deploymentManaged") : issued ? T("web.admin.nodes.key.issued")
+            : node.Type == "proxy" && !node.Enabled ? "No key issued" : T("web.admin.nodes.key.missing");
+        var text = U.Text(status, 12, issued); if (!issued) { text.Foreground = color; text.FontWeight = Microsoft.UI.Text.FontWeights.Medium; }
         row.Children.Add(text);
         if (!node.IsDeploymentManaged && _controller!.State.Capabilities is { Available: true, NodeKeys: true })
         {

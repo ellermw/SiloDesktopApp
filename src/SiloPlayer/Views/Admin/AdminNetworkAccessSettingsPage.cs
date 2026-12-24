@@ -87,7 +87,7 @@ public sealed partial class AdminNetworkAccessSettingsPage : Page, IAdminGutterS
         var subtitle = U.Text(X.T("web.admin.settings.search.networkAccess.description"), 14, true);
         subtitle.MaxWidth = 800; subtitle.LineHeight = 22.75; subtitle.HorizontalAlignment = HorizontalAlignment.Left;
         _header.Children.Add(subtitle);
-        _body.Children.Add(_header);
+        _body.Children.Add(U.ClearActivityButton(_header));
         // max-w-prose, text-sm muted, then the space-y-6 gap before the providers.
         _intro.MaxWidth = 722; _intro.LineHeight = 20; _intro.HorizontalAlignment = HorizontalAlignment.Left; _intro.Margin = new(0, 0, 0, 24);
         AutomationProperties.SetAutomationId(_intro, "NetworkAccessIntro");

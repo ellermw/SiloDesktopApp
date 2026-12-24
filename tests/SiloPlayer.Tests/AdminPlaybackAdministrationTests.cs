@@ -38,15 +38,17 @@ public sealed class AdminPlaybackAdministrationTests
     }
 
     [Fact]
-    public void PlaybackOwnsExactlyTheOfficialThirtySixKeysAndRoutingOwnsFiveSeparateKeys()
+    public void PlaybackOwnsExactlyTheOfficialThirtyEightKeysAndRoutingOwnsFiveSeparateKeys()
     {
         var rules = Service("AdminPlaybackSettingsRules");
         var keys = (IReadOnlyList<string>)rules.GetProperty("Keys")!.GetValue(null)!;
-        Assert.Equal(36, keys.Count);
-        Assert.Equal(36, keys.Distinct().Count());
+        Assert.Equal(38, keys.Count);
+        Assert.Equal(38, keys.Distinct().Count());
         Assert.Contains("playback.new_profile_subtitles", keys);
         Assert.Contains("playback.paused_session_timeout_minutes", keys);
         Assert.Contains("playback.transcode_preset", keys);
+        Assert.Contains("playback.min_resume_unit", keys);
+        Assert.Contains("playback.min_resume_minutes", keys);
         Assert.DoesNotContain(keys, key => key.StartsWith("download.") || key.StartsWith("playback.routing."));
         Assert.DoesNotContain("playback.chapter_thumbnail_node_capacity", keys);
         Assert.Contains("playback.copy_keyframe_playlist", keys);

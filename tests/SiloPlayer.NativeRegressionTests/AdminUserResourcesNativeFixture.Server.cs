@@ -14,6 +14,8 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
     {
         internal required string Method { get; init; }
         internal required string Path { get; init; }
+        /// <summary>Only a request whose query contains this.</summary>
+        internal string? Query { get; init; }
         internal int Status { get; init; }
         internal string Body { get; init; } = "{}";
         /// <summary>The write reached the server and changed its state, but the answer was lost.</summary>
@@ -33,6 +35,10 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
     private readonly Dictionary<string, int> _etags = new(StringComparer.Ordinal);
     private int _runPolls, _runSeq;
     internal bool EmptyFleet, EmptyGroups, NoToken, GuardedRuns, GuardedProfileEdits;
+    /// <summary>A server whose device capabilities name the accounts list (official #6730).</summary>
+    internal bool ByAccount;
+    /// <summary>Accounts to a page; 0 serves them all at once.</summary>
+    internal int AccountPageSize;
     internal string OtherProfileName = "Sam";
     /// <summary>The settings contract revision the values route reports (29 after <see cref="Reset"/>).</summary>
     internal int Revision { get => _revision; set => _revision = value; }
@@ -43,6 +49,8 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
     {
         GuardedRuns = GuardedProfileEdits = false;
         OtherProfileName = "Sam";
+        ByAccount = false;
+        AccountPageSize = 0;
         Calls.Clear(); Scripts.Clear(); _etags.Clear(); _runPolls = 0; _runSeq = 1; EmptyFleet = EmptyGroups = NoToken = false; _nextGroup = 4; _revision = 29;
         _groups = Arr("""
             [{"id":"2","name":"Family","description":"Synthetic household","library_ids":null,"max_playback_quality":"","download_allowed":true,"download_transcode_allowed":true,"transcode_allowed":true,"audio_transcode_allowed":true,
@@ -102,9 +110,9 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
     internal void Fail(string method, string path, int status, string body = "{}", int times = 1) => Scripts.Add(new() { Method = method, Path = path, Status = status, Body = body, Times = times });
     internal void LoseAnswer(string method, string path) => Scripts.Add(new() { Method = method, Path = path, ApplyThenDrop = true });
     internal void DropRequest(string method, string path, int times = 1) => Scripts.Add(new() { Method = method, Path = path, Drop = true, Times = times });
-    internal TaskCompletionSource HoldAnswer(string method, string path)
+    internal TaskCompletionSource HoldAnswer(string method, string path, string? query = null)
     {
-        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); Scripts.Add(new() { Method = method, Path = path, Hold = gate }); return gate;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); Scripts.Add(new() { Method = method, Path = path, Query = query, Hold = gate }); return gate;
     }
 
     private string Tag(string key) { _etags.TryGetValue(key, out var n); return "\"" + key + "-" + n + "\""; }
@@ -122,12 +130,37 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
     private static JsonObject Page(JsonArray items, int? revision = null) { var result = new JsonObject { ["items"] = items, ["page"] = new JsonObject { ["has_more"] = false } }; if (revision != null) result["revision"] = revision; return result; }
     private static JsonObject Clone(JsonObject value) => (JsonObject)value.DeepClone();
 
+    private JsonObject Accounts(string? cursor)
+    {
+        var rows = _devices.OfType<JsonObject>().ToArray();
+        int Overrides(JsonObject row) => row["override_count"]!.GetValue<int>();
+        var accounts = new JsonArray(rows.GroupBy(row => row["user_id"]!.GetValue<string>()).Select(group => (JsonNode?)new JsonObject
+        {
+            ["user_id"] = group.Key, ["username"] = group.First()["username"]!.DeepClone(), ["email"] = group.First()["email"]!.DeepClone(), ["device_count"] = group.Count(),
+            ["profile_count"] = group.Sum(row => row["profile_count"]!.GetValue<int>()), ["override_count"] = group.Sum(Overrides), ["flagged_count"] = 1,
+        }).ToArray());
+        var summary = new JsonObject
+        {
+            ["accounts"] = accounts.Count, ["devices"] = rows.Length, ["profiles"] = rows.Sum(row => row["profile_count"]!.GetValue<int>()), ["flagged_devices"] = 2, ["hdr_capable"] = 1,
+            ["override_counts"] = new JsonArray(rows.GroupBy(Overrides).OrderByDescending(g => g.Key).Select(g => (JsonNode?)new JsonObject { ["overrides"] = g.Key, ["devices"] = g.Count() }).ToArray()),
+            ["platform_kinds"] = Arr("""[{"kind":"tv","devices":1,"median_overrides":1},{"kind":"mobile","devices":1,"median_overrides":6},{"kind":"desktop","devices":1,"median_overrides":3}]"""),
+            ["activity"] = Obj("""{"day":2,"week":0,"month":0,"older":1,"unknown":0}"""),
+        };
+        if (AccountPageSize <= 0) return new JsonObject { ["items"] = accounts, ["page"] = new JsonObject { ["has_more"] = false }, ["summary"] = summary };
+        var start = int.TryParse(cursor, out var at) ? at : 0; var end = Math.Min(start + AccountPageSize, accounts.Count);
+        var info = new JsonObject { ["has_more"] = end < accounts.Count };
+        if (end < accounts.Count) info["next_cursor"] = end.ToString();
+        var result = new JsonObject { ["items"] = new JsonArray(accounts.Skip(start).Take(end - start).Select(account => account!.DeepClone()).ToArray()), ["page"] = info };
+        if (start == 0) result["summary"] = summary;
+        return result;
+    }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
         var path = request.RequestUri!.AbsolutePath; var query = request.RequestUri.Query;
         var call = new Call(request.Method.Method, path, query, body, request.Headers.IfMatch.FirstOrDefault()?.ToString()); Calls.Add(call);
-        var script = Scripts.FirstOrDefault(x => x.Method == call.Method && path.StartsWith(x.Path, StringComparison.Ordinal) && x.Times > 0);
+        var script = Scripts.FirstOrDefault(x => x.Method == call.Method && path.StartsWith(x.Path, StringComparison.Ordinal) && x.Times > 0 && (x.Query == null || query.Contains(x.Query, StringComparison.Ordinal)));
         if (script != null)
         {
             script.Times--;
@@ -201,7 +234,13 @@ internal sealed class AdminUserResourcesFakeServer : HttpMessageHandler
         }
 
         // ----- devices -----
-        if (Is("GET", "admin", "devices", "capabilities")) return Json(Obj("""{"available":true}"""));
+        if (Is("GET", "admin", "devices", "capabilities")) return Json(Obj(ByAccount ? """{"available":true,"accounts":true,"client_version":true}""" : """{"available":true}"""));
+        if (ByAccount && Is("GET", "admin", "devices", "accounts")) return Json(Accounts(q["cursor"]));
+        if (ByAccount && Is("GET", "admin", "users", "*", "devices"))
+            return Json(new JsonObject { ["items"] = new JsonArray(_devices.OfType<JsonObject>().Where(x => x["user_id"]!.GetValue<string>() == Id(2)).Select(device =>
+            {
+                var row = Clone(device); foreach (var key in new[] { "user_id", "username", "email", "profile_count", "connections", "settings" }) row.Remove(key); return (JsonNode?)row;
+            }).ToArray()) });
         if (Is("GET", "admin", "devices")) return Json(EmptyFleet ? Page([]) : Page(Clone2(_devices)));
         if (Is("GET", "admin", "devices", "*", "*"))
         {

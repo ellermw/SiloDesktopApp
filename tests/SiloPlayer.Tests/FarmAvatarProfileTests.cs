@@ -106,6 +106,124 @@ public sealed class FarmAvatarProfileTests
         Assert.Equal("https://silo.invalid/profile-avatars/farm-cow.png", cow.Url(server));
     }
 
+    private const string SignedLink = "/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png?exp=1767225600&sig=abc";
+
+    private static FarmAvatar CatalogCow(string imageUrl) => FarmAvatars.FromCatalog(JsonSerializer.Deserialize<JsonElement>(
+        """{"categories":[{"id":"animals","label":"Animals","presets":[{"id":"farm-cow","label":"Cow","url":"/profile-avatars/farm-cow.png" IMAGE}]}]}"""
+            .Replace(" IMAGE", imageUrl)))[0].Avatars.Single();
+
+    [Fact]
+    public void ACatalogsSignedLinkIsThePicture()
+        => Assert.Equal("https://silo.invalid" + SignedLink,
+            CatalogCow($",\"image_url\":\"{SignedLink}\"").Url("https://silo.invalid"));
+
+    [Fact]
+    public async Task ProfileAndCatalogPicturesStayUnderTheConfiguredDeployment()
+    {
+        const string server = "https://silo.invalid/silo";
+        var link = SignedLink.Replace("sig=abc", "sig=a%2Bb%3D");
+        var cow = CatalogCow($",\"image_url\":\"{link}\"");
+        Assert.Equal(server + link, cow.Url(server + "/"));
+        Assert.Equal(server + cow.Path, FarmAvatars.Find(cow.Id)!.Url(server));
+        using var wire = new Wire(JsonSerializer.Serialize(new { items = new[] { new { id = "p1", name = "Alex", avatar = cow.Reference, avatar_url = link } } }));
+        using var http = new HttpClient(wire);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl(server);
+        client.SetAccessToken("fixture");
+        Assert.Equal(server + link, (await new AuthApi(client).GetProfilesAsync()).Profiles.Single().AvatarUrl);
+
+        var renewed = link.Replace("1767225600", "1767312000").Replace("a%2Bb%3D", "def");
+        var key = ImageService.NormalizeImageUrlForCache(server + link, server);
+        Assert.Equal(key, ImageService.NormalizeImageUrlForCache(server + renewed, server + "/"));
+        const string other = "https://silo.invalid/other";
+        Assert.NotEqual(key, ImageService.NormalizeImageUrlForCache(other + link, other));
+        foreach (var unrelated in new[] { other, server + "/media", "https://another.invalid/silo", server + "2" })
+            Assert.NotEqual(ImageService.NormalizeImageUrlForCache(unrelated + link, server),
+                ImageService.NormalizeImageUrlForCache(unrelated + renewed, server));
+    }
+
+    [Fact]
+    public async Task ARejectedPresetCanBeRetriedImmediatelyEvenWithTheSameLink()
+    {
+        const string server = "https://silo.invalid/silo";
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var images = new ImageService(directory, TimeProvider.System, automaticMaintenance: false);
+            using var http = new HttpClient(new RejectOnce());
+            var rejected = 0;
+            Task<byte[]?> Load(string link) => images.GetImageAsync("cow", "converted", server + link, http,
+                serverBaseUrl: server, onPresetRejected: () => rejected++);
+            Assert.Null(await Load(SignedLink));
+            Assert.Equal(1, rejected);
+            Assert.False(images.IsKnownUnavailable("cow", "converted", server + SignedLink, server));
+            Assert.Equal(new byte[] { 1, 2, 3 }, await Load(SignedLink));
+            Assert.Equal(new byte[] { 1, 2, 3 }, await Load(SignedLink.Replace("1767225600", "1767312000")));
+            Assert.Equal(1, rejected);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    private sealed class RejectOnce : HttpMessageHandler
+    {
+        private int _reads;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            if (++_reads == 2) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) });
+            var response = new HttpResponseMessage(HttpStatusCode.NotFound);
+            response.Headers.CacheControl = new() { NoStore = true };
+            return Task.FromResult(response);
+        }
+    }
+
+    [Theory]
+    [InlineData("")] // a server before signed links
+    [InlineData(",\"image_url\":\"\"")]
+    [InlineData(",\"image_url\":\"https://outside.invalid/api/v2/profile-avatars/farm-cow.a.png\"")]
+    [InlineData(",\"image_url\":\"//outside.invalid/farm-cow.png\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-hen.a.png?exp=1&sig=a\"")] // another preset's
+    [InlineData(",\"image_url\":7")]
+    // Not the one file the route serves: further segments, traversal, or a malformed revision or extension.
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow./../../../admin/x.png\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png/../../x\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png/extra\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow.%2e%2e/x.png\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76.png\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow.5D41402ABC4B2A76B9719D911017C592.png\"")]
+    [InlineData(",\"image_url\":\"/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.jpg\"")]
+    public void WithoutItsOwnSignedLinkAPresetKeepsThePublicPicture(string imageUrl)
+        => Assert.Equal("https://silo.invalid/profile-avatars/farm-cow.png", CatalogCow(imageUrl).Url("https://silo.invalid"));
+
+    [Fact]
+    public void ARenewedSignedLinkIsTheSameCachedPicture()
+    {
+        const string picture = "https://silo.invalid/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png";
+        Assert.Equal(ImageService.NormalizeImageUrlForCache(picture + "?exp=1767225600&sig=abc"),
+            ImageService.NormalizeImageUrlForCache(picture + "?exp=1767312000&sig=def"));
+        // Another revision is another picture.
+        Assert.NotEqual(ImageService.NormalizeImageUrlForCache(picture + "?exp=1&sig=a"),
+            ImageService.NormalizeImageUrlForCache(picture.Replace("5d41", "ffff") + "?exp=1&sig=a"));
+    }
+
+    [Theory]
+    [InlineData("/api/v2/profile-avatars/nested/farm-cow.5d41402abc4b2a76b9719d911017c592.png")]
+    [InlineData("/media/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png")]
+    [InlineData("/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png/thumb")]
+    [InlineData("/api/v2/profile-avatars/portrait.png")]
+    public void OnlyThePresetRouteItselfIgnoresTheExpiry(string path)
+        => Assert.NotEqual(ImageService.NormalizeImageUrlForCache("https://silo.invalid" + path + "?exp=1&sig=a"),
+            ImageService.NormalizeImageUrlForCache("https://silo.invalid" + path + "?exp=2&sig=a"));
+
+    [Fact]
+    public void OtherQueryParametersStillTellPicturesApart()
+    {
+        const string picture = "https://silo.invalid/api/v2/profile-avatars/farm-cow.5d41402abc4b2a76b9719d911017c592.png";
+        Assert.NotEqual(ImageService.NormalizeImageUrlForCache(picture + "?size=small&exp=1&sig=a"),
+            ImageService.NormalizeImageUrlForCache(picture + "?size=large&exp=1&sig=a"));
+        Assert.Equal(ImageService.NormalizeImageUrlForCache(picture + "?size=small&exp=1&sig=a"),
+            ImageService.NormalizeImageUrlForCache(picture + "?size=small&exp=2&sig=b"));
+    }
+
     [Theory]
     [InlineData("""{"items":[],"farm_avatars_supported":true}""", true)]
     [InlineData("""{"items":[],"farm_avatars_supported":false}""", false)]

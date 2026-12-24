@@ -50,52 +50,26 @@
             </StackPanel>
         </Border>
 
-        <!-- Skeleton loading — approximates the real layout (hero + 3 section rows)
-             so first paint feels instant instead of a long spinner. -->
+        <!-- Loading skeleton, before the layout arrives: the banner only when this profile's Home had one last
+             time, and three rows with the card width and caption of the rows that replace them (official #6555). -->
         <ScrollViewer
             x:Name="LoadingSkeleton"
             VerticalScrollBarVisibility="Disabled"
             Visibility="{x:Bind ViewModel.IsLoading, Mode=OneWay, Converter={StaticResource BoolToVis}}">
-            <StackPanel x:Name="LoadingSkeletonPanel" Padding="0,16,0,24" Spacing="32">
-                <!-- Hero carousel skeleton (16:9 backdrop) -->
-                <controls:SkeletonBackdrop x:Name="InitialHeroSkeleton" Height="380" CornerRadius="30" />
+            <StackPanel x:Name="LoadingSkeletonPanel" Padding="0,56,0,8">
+                <controls:SkeletonBackdrop x:Name="InitialHeroSkeleton" Height="380" Margin="0,0,0,40" CornerRadius="30" Visibility="Collapsed" />
 
-                <!-- Three section-row skeletons -->
-                <StackPanel x:Name="LoadingSectionOne" Padding="48,0" Spacing="12">
-                    <controls:SkeletonText Width="180" Height="24" HorizontalAlignment="Left" />
-                    <StackPanel Orientation="Horizontal" Spacing="16">
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                    </StackPanel>
+                <StackPanel x:Name="LoadingSectionOne" Padding="48,0" Margin="0,0,0,40" Spacing="20">
+                    <controls:SkeletonText Width="192" Height="28" HorizontalAlignment="Left" />
+                    <StackPanel x:Name="LoadingCardsOne" Orientation="Horizontal" Spacing="20" />
                 </StackPanel>
-                <StackPanel x:Name="LoadingSectionTwo" Padding="48,0" Spacing="12">
-                    <controls:SkeletonText Width="220" Height="24" HorizontalAlignment="Left" />
-                    <StackPanel Orientation="Horizontal" Spacing="16">
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                    </StackPanel>
+                <StackPanel x:Name="LoadingSectionTwo" Padding="48,0" Margin="0,0,0,40" Spacing="20">
+                    <controls:SkeletonText Width="192" Height="28" HorizontalAlignment="Left" />
+                    <StackPanel x:Name="LoadingCardsTwo" Orientation="Horizontal" Spacing="20" />
                 </StackPanel>
-                <StackPanel x:Name="LoadingSectionThree" Padding="48,0" Spacing="12">
-                    <controls:SkeletonText Width="160" Height="24" HorizontalAlignment="Left" />
-                    <StackPanel Orientation="Horizontal" Spacing="16">
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                        <controls:SkeletonPoster />
-                    </StackPanel>
+                <StackPanel x:Name="LoadingSectionThree" Padding="48,0" Margin="0,0,0,40" Spacing="20">
+                    <controls:SkeletonText Width="192" Height="28" HorizontalAlignment="Left" />
+                    <StackPanel x:Name="LoadingCardsThree" Orientation="Horizontal" Spacing="20" />
                 </StackPanel>
             </StackPanel>
         </ScrollViewer>

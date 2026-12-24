@@ -189,6 +189,109 @@ internal static partial class AccountAdvancedNativeFixture
             "Queued Home row save lost a newer toggle or refetched a stale optimistic draft");
         Program.Log("PASS actual Home section editor422 rollback/reopen/retry wire");
         await HomeScopedSaveAsync(vm, wire);
+        await HomeOneHeroAsync(frame, page, vm, wire);
+    }
+
+    // A page has one hero banner (official #6379): picking one, or adding a featured row, makes the others regular rows
+    // in the same save.
+    private static async Task HomeOneHeroAsync(Frame frame, SettingsPage page, SettingsViewModel vm, State wire)
+    {
+        wire.HeroRows = true; wire.SavedHomeOverrides = []; wire.HomeStatus = HttpStatusCode.OK;
+        try
+        {
+            frame.Width = 900; await Layout(frame);
+            await vm.LoadHomeSectionsCommand.ExecuteAsync(null);
+            Show(page, "HomeScreen"); await Until(() => vm.CanEditHomeSections && vm.HomeSections.Count == 2);
+            await Layout(frame);
+            int Badges() => All<TextBlock>(page).Count(text => text.Text == "Hero banner");
+            bool? Sent(string id) => wire.HomePayload!.Value.GetProperty("overrides").EnumerateArray()
+                .Where(row => RowId(row) == id).Select(row => row.TryGetProperty("featured", out var value) ? value.GetBoolean() : (bool?)null).SingleOrDefault();
+            await Until(() => Badges() == 1);
+
+            var more = All<Button>(page).Single(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) == "More actions for Second fixture row");
+            var menu = (MenuFlyout)more.Flyout;
+            var writes = wire.HomeWrites;
+            menu.ShowAt(more); await Layout(frame);
+            var pick = menu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == "Use as hero banner");
+            ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(pick).GetPattern(PatternInterface.Invoke)!).Invoke();
+            menu.Hide();
+            await Until(() => wire.HomeWrites == writes + 1 && !vm.IsSavingHomeSections && vm.CanEditHomeSections && vm.HomeSections.Count == 2);
+            Check(Sent("home-fixture") == false && Sent("home-second") == true,
+                "Picking a hero did not make the other row a regular row in the same save: " + wire.HomePayload);
+            Check(!vm.HomeSections.Single(row => row.Id == "home-fixture").Featured && vm.HomeSections.Single(row => row.Id == "home-second").Featured,
+                "The reloaded page does not show the new hero");
+            await Layout(frame); await Until(() => Badges() == 1);
+            async Task CaptureRowsAsync(string name)
+            {
+                All<Button>(page).Last(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) == "More actions for Second fixture row")
+                    .StartBringIntoView(new() { AnimationDesired = false, VerticalAlignmentRatio = .6 });
+                await Task.Delay(300); await Layout(frame);
+                await Capture(frame, name);
+            }
+            await CaptureRowsAsync("home-one-hero-900.png");
+            frame.Width = 480; await Layout(frame);
+            await CaptureRowsAsync("home-one-hero-480.png");
+            frame.Width = 900; await Layout(frame);
+
+            // A row of collections cannot be the hero: its menu does not offer it, and the hero stays where it is.
+            static SettingsSectionEntry Shelf(string id, string title, bool featured) => new()
+            { Id = id, Title = title, SectionType = SiloPlayer.Core.Services.HomeRowCollections.SectionType, Featured = featured, ItemLimit = 20, IsCustom = true, Customized = true };
+            MenuFlyoutItem HeroAction(string title)
+            {
+                var button = All<Button>(page).Last(candidate => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(candidate) == "More actions for " + title);
+                return ((MenuFlyout)button.Flyout).Items.OfType<MenuFlyoutItem>().Single(item => item.Text is "Use as hero banner" or "Stop using as hero banner");
+            }
+            vm.AddHomeSection(Shelf("home-shelf", "Fixture shelf", featured: false));
+            await Layout(frame);
+            var shelfAction = HeroAction("Fixture shelf");
+            Check(shelfAction.Text == "Use as hero banner" && !shelfAction.IsEnabled, "A row of collections still offers to be the hero banner");
+            Check(HeroAction("First fixture row").IsEnabled && HeroAction("Second fixture row") is { IsEnabled: true, Text: "Stop using as hero banner" },
+                "The other rows lost their hero actions");
+            writes = wire.HomeWrites;
+            vm.AddHomeSection(Shelf("home-flagged-shelf", "Flagged shelf", featured: true));
+            await Layout(frame);
+            Check(vm.HomeSections.Single(row => row.Id == "home-second").Featured, "A flagged row of collections took the hero");
+            Check(HeroAction("Flagged shelf") is { IsEnabled: true, Text: "Stop using as hero banner" }, "A stored flag on a row of collections cannot be cleared");
+            await vm.SaveHomeSectionsCommand.ExecuteAsync(null);
+            await Until(() => wire.HomeWrites == writes + 1 && !vm.IsSavingHomeSections && vm.CanEditHomeSections);
+            Check(Sent("home-second") == true, "Adding a flagged row of collections changed the hero in the save: " + wire.HomePayload);
+            await vm.LoadHomeSectionsCommand.ExecuteAsync(null);
+            await Until(() => vm.CanEditHomeSections && vm.HomeSections.Count == 2);
+            await Layout(frame);
+            Check(vm.HomeSections.Single(row => row.Id == "home-second").Featured, "The hero did not survive the row of collections");
+
+            writes = wire.HomeWrites;
+            vm.AddHomeSection(new SettingsSectionEntry { Id = "home-third", Title = "Third fixture row", SectionType = "recently_added", Featured = true, ItemLimit = 20, IsCustom = true, Customized = true });
+            await Layout(frame);
+            Check(Badges() == 1, "Adding a featured row left two hero badges on screen");
+            await vm.SaveHomeSectionsCommand.ExecuteAsync(null);
+            await Until(() => wire.HomeWrites == writes + 1 && !vm.IsSavingHomeSections);
+            Check(Sent("home-third") == true && Sent("home-second") == false && Sent("home-fixture") == false,
+                "Adding a featured row did not take the hero from the others in the same save: " + wire.HomePayload);
+            Program.Log("PASS actual Home editor keeps one hero banner per page through picking and adding one");
+
+            // The settings read masks a hidden hero. Queue another edit before the show request returns.
+            wire.SavedHomeOverrides = [JsonSerializer.SerializeToElement(new { id = "home-fixture", section_type = "recently_added", hidden = true, featured = true })];
+            await vm.LoadHomeSectionsCommand.ExecuteAsync(null);
+            var restored = vm.HomeSections.Single(row => row.Id == "home-fixture");
+            var other = vm.HomeSections.Single(row => row.Id == "home-second");
+            Check(restored.Hidden && !restored.Featured, "The hidden hero was not masked on read");
+            writes = wire.HomeWrites;
+            wire.HomeGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.ToggleSectionVisibility(restored);
+            var show = vm.SaveHomeSectionsCommand.ExecuteAsync(restored.Id);
+            await Until(() => wire.HomeWrites == writes + 1);
+            var firstChoice = Sent(restored.Id);
+            vm.ToggleSectionVisibility(other);
+            var toggle = vm.SaveHomeSectionsCommand.ExecuteAsync(other.Id);
+            var gate = wire.HomeGate; wire.HomeGate = null; gate.SetResult(Reply(new { }));
+            await Task.WhenAll(show, toggle);
+            Check(wire.HomeWrites == writes + 2 && firstChoice == true && Sent(restored.Id) == true,
+                "A queued toggle lost the restored hero choice: " + wire.HomePayload);
+            Check(vm.HomeSections.Single(row => row.Id == restored.Id).Featured && vm.HomeSections.Single(row => row.Id == other.Id).Hidden,
+                "The restored hero and queued toggle did not survive reload");
+        }
+        finally { wire.HeroRows = false; wire.SavedHomeOverrides = []; }
     }
     private static void ResetScopedFlag()
         => typeof(SettingsApi).GetField("_scopedSectionSave", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(App.Services.GetRequiredService<SettingsApi>(), null);
@@ -541,6 +644,15 @@ internal static partial class AccountAdvancedNativeFixture
         internal string HomeTitle = "Saved Home fixture";
         internal bool HomeHidden, HomeFeatured;
         internal List<JsonElement> SavedHomeOverrides = [];
+        // Two rows, the first the hero until a save says otherwise (official #6379).
+        internal bool HeroRows;
+        private object HeroRow(string id, string title, bool first, int position)
+        {
+            var saved = SavedHomeOverrides.LastOrDefault(row => row.TryGetProperty("id", out var value) && value.GetString() == id);
+            var featured = saved.ValueKind == JsonValueKind.Object && saved.TryGetProperty("featured", out var choice) ? choice.GetBoolean() : first;
+            var hidden = saved.ValueKind == JsonValueKind.Object && saved.TryGetProperty("hidden", out var flag) && flag.GetBoolean();
+            return new { id, section_type = "recently_added", title, hidden, featured = !hidden && featured, item_limit = 20, is_custom = true, position, config = new { } };
+        }
         // Home layout save (official #5826): whether the server reports scoped_override_replace, what the flags route answers, and a 422 problem for a write.
         internal bool ScopedFlag;
         internal HttpStatusCode FlagsStatus = HttpStatusCode.OK;
@@ -565,6 +677,8 @@ internal static partial class AccountAdvancedNativeFixture
                 return Task.FromResult(Reply(ScopedFlag ? new { allow_profile_custom_sections = true, home_layout_baseline = true, scoped_override_replace = true } : (object)new { allow_profile_custom_sections = true }));
             }
             if (path == "/api/v2/sections/recipes") return Task.FromResult(Reply(new { categories = new[] { new { category = "Browse", recipes = new[] { new { type = "recently_added", name = "Recently added", admin_only = false } } } } }));
+            if (path == "/api/v2/profile/sections/settings" && HeroRows)
+                return Task.FromResult(Reply(new { items = new[] { HeroRow("home-fixture", "First fixture row", true, 0), HeroRow("home-second", "Second fixture row", false, 1) } }));
             if (path == "/api/v2/profile/sections/settings") return Task.FromResult(Reply(new { items = new[] { new { id = "home-fixture", section_type = "recently_added", title = HomeTitle, hidden = HomeHidden, featured = HomeFeatured, item_limit = 20, is_custom = true, position = 0, config = new { } } } }));
             if (path == "/api/v2/profile/sections" && method == "PUT") return HomeWrite(request, ct);
             if (path == "/api/v2/profile/sections") return Task.FromResult(Reply(new { items = SavedHomeOverrides }));

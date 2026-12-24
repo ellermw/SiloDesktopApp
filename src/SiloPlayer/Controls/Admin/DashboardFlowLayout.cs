@@ -4,6 +4,44 @@ using Windows.Foundation;
 
 namespace SiloPlayer.Controls.Admin;
 
+/// <summary>
+/// A stat value on one line: full size where it fits, scaled down in a narrow tile, never below <see cref="Floor"/>;
+/// past that it ends in the text block's ellipsis.
+/// </summary>
+internal sealed class DashboardStatValue : Panel
+{
+    /// <summary>A 28px value is never drawn smaller than 16px.</summary>
+    internal const double Floor = 16d / 28;
+    private readonly TextBlock _text;
+    private double _scale = 1;
+
+    internal DashboardStatValue(TextBlock text)
+    {
+        _text = text; Children.Add(text);
+        // The whole value is in a tooltip only while the ellipsis hides part of it.
+        void Tip() => ToolTipService.SetToolTip(text, text.IsTextTrimmed ? text.Text : null);
+        text.IsTextTrimmedChanged += (_, _) => Tip();
+        text.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => Tip());
+    }
+
+    protected override Size MeasureOverride(Size available)
+    {
+        var room = available.Width;
+        _text.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+        var natural = _text.DesiredSize.Width;
+        _scale = natural > room && natural > 0 ? Math.Max(Floor, room / natural) : 1;
+        if (natural * _scale > room + .5) _text.Measure(new(room / _scale, double.PositiveInfinity));
+        return new(Math.Min(natural * _scale, room), _text.DesiredSize.Height * _scale);
+    }
+
+    protected override Size ArrangeOverride(Size final)
+    {
+        _text.RenderTransform = _scale < 1 ? new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = _scale, ScaleY = _scale } : null;
+        _text.Arrange(new(0, 0, _text.DesiredSize.Width, _text.DesiredSize.Height));
+        return final;
+    }
+}
+
 /// <summary>Content-sized flex rows. Arranged children never feed their geometry back into measurement.</summary>
 internal sealed class DashboardWrapPanel : Panel
 {

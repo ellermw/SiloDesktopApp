@@ -64,6 +64,9 @@ internal static class AdminPlaybackAuditNativeFixture
         private readonly object _gate = new();
         public List<string> Requests { get; } = [];
         public bool Healed { get; set; }
+        public bool FailCapabilities { get; set; }
+        /// <summary>A server that filters by transport and has none of the rich filters.</summary>
+        public bool BasicFiltersOnly { get; set; }
         public bool ChangeTitle { get; set; }
         internal readonly DateTimeOffset HistoryNow = DateTimeOffset.UtcNow;
 
@@ -91,11 +94,16 @@ internal static class AdminPlaybackAuditNativeFixture
                     body = History(resolved.Request!);
                 }
             }
+            else if (path == historyPath + "/capabilities" && FailCapabilities)
+            {
+                status = HttpStatusCode.InternalServerError;
+                body = "{\"title\":\"Synthetic capabilities failure\",\"status\":500}";
+            }
             else if (path == historyPath + "/capabilities") body = """
                 {"allowed":true,"available":true,"client_identity":true,"client_ip":true,"device_identity":true,"end_reason":true,
                 "end_reason_values":["stopped"],"ended_before":true,"lifecycle_seq":true,"revision":"fixture","rich_filters":true,
-                "route_facts":true,"series_filter":true,"session_detail":true,"state":"available","stream_decisions":true,"watch_measurement":true}
-                """;
+                "route_facts":true,"series_filter":true,"media_transport":true,"client_build":true,"session_detail":true,"state":"available","stream_decisions":true,"watch_measurement":true}
+                """.Replace("\"rich_filters\":true", BasicFiltersOnly ? "\"rich_filters\":false" : "\"rich_filters\":true");
             else if (path == historyPath + "/session-0055abcd") body = HistoryEntry(55);
             else if (path == historyPath + "/failed-session")
             {
@@ -150,6 +158,7 @@ internal static class AdminPlaybackAuditNativeFixture
                     && Equal("completed", index % 3 != 1 ? "true" : "false")
                     && Equal("stream_location", transcode ? "remote" : "local")
                     && Equal("subtitle_burn_in", transcode ? "true" : "false")
+                    && Equal("media_transport", index % 2 == 0 ? "direct" : "")
                     && Equal("client_name", transcode ? "Jellyfin Web" : "Silo Desktop")
                     && Equal("device_platform", transcode ? "Web" : "Windows")
                     && Equal("source_video_codec", transcode ? "hevc" : "h264")
@@ -187,7 +196,7 @@ internal static class AdminPlaybackAuditNativeFixture
                 "completed":{{(index % 3 != 1 ? "true" : "false")}},"played_seconds":{{(index % 6 == 5 ? "null" : "2400")}},
                 "series_title":"{{(episode ? "Synthetic Series" : "")}}","season_number":{{(episode ? "1" : "null")}},"episode_number":{{(episode ? (index % 10 + 1).ToString() : "null")}},
                 "library_id":"{{(episode ? "4" : "3")}}","library_name":"{{(episode ? "Synthetic series" : "Synthetic films")}}",
-                "client_name":"{{(transcode ? "Jellyfin Web" : "Silo Desktop")}}","client_version":"1.2","device_platform":"{{(transcode ? "Web" : "Windows")}}",
+                "client_name":"{{(transcode ? "Jellyfin Web" : "Silo Desktop")}}","client_version":"1.2","client_build":"7","media_transport":"{{(index % 2 == 0 ? "direct" : "regular")}}","device_platform":"{{(transcode ? "Web" : "Windows")}}",
                 "stream_location":"{{(transcode ? "remote" : "local")}}","source_video_codec":"{{(transcode ? "hevc" : "h264")}}",
                 "source_resolution":"{{(transcode ? "2160p" : "1080p")}}","source_audio_codec":"{{(transcode ? "truehd" : "aac")}}",
                 "source_audio_channels":{{(transcode ? 8 : 2)}},"source_container":"mkv","source_bitrate_kbps":42000,
@@ -282,6 +291,11 @@ internal static class AdminPlaybackAuditNativeFixture
             untrimmed.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
             Check(watchHeading.ActualWidth + 1 >= untrimmed.DesiredSize.Width, "the Watch time heading fits without truncation");
             CheckLogActionBounds(history);
+            // Official #6861 and #6691: the toggle, the row badge and the app build beside the platform.
+            Check(Find<ToggleButton>(history, "AdminHistorySiloDirect") is { Visibility: Visibility.Visible, IsChecked: false } &&
+                Find<FrameworkElement>(history, "AdminHistorySiloDirectRow_session-0000abcd") != null && Find<FrameworkElement>(history, "AdminHistorySiloDirectRow_session-0001abcd") == null,
+                "a server with media_transport offers the Silo Direct toggle and marks only the direct plays");
+            Check(Descendants(history).OfType<TextBlock>().Any(block => block.Text.EndsWith(" · 1.2 (7)", StringComparison.Ordinal)), "a row shows the platform with the app version and build");
             await CaptureAsync(window, "admin-playback-history-rows-1440.png");
             await ResizeAsync(window, 560, 1040);
             await CaptureAsync(window, "admin-playback-history-rows-560.png");
@@ -332,6 +346,9 @@ internal static class AdminPlaybackAuditNativeFixture
             Check(await FilterSettled("completed", "true", row => row.Completed), "status filters History");
             SelectTag(Find<ComboBox>(history, "AdminHistoryNetwork")!, "remote");
             Check(await FilterSettled("stream_location", "remote", row => row.StreamLocation == "remote"), "network filters History");
+            var silo = Find<ToggleButton>(history, "AdminHistorySiloDirect")!;
+            ((IToggleProvider)new ToggleButtonAutomationPeer(silo).GetPattern(PatternInterface.Toggle)!).Toggle();
+            Check(await FilterSettled("media_transport", "direct", row => row.MediaTransport == "direct"), "Silo Direct filters History");
             var burnIn = Find<ToggleButton>(history, "AdminHistoryBurnIn")!;
             ((IToggleProvider)new ToggleButtonAutomationPeer(burnIn).GetPattern(PatternInterface.Toggle)!).Toggle();
             Check(await FilterSettled("subtitle_burn_in", "true", row => row.Subtitle?.Delivery == "burn_in"), "subtitle burn-in filters History");
@@ -365,6 +382,8 @@ internal static class AdminPlaybackAuditNativeFixture
             Check(TextShown(root, "Use ↑ and ↓ to move between sessions") && server.Count("/api/v2/admin/playback-history/") == 1 &&
                 server.Count("/api/v2/admin/playback-history/capabilities") == 1,
                 "an in-page sheet offers keyboard navigation without a detail request");
+            Check(Find<FrameworkElement>(root, "AdminHistorySiloDirectDetail") != null && TextShown(root, "Jellyfin Web 1.2 (7)"),
+                "the sheet marks the route Silo Direct and names the client with its build");
             await CaptureAsync(window, "admin-playback-history-detail-1440.png");
             await ResizeAsync(window, 560, 1040);
             await CaptureAsync(window, "admin-playback-history-detail-560.png");
@@ -482,7 +501,7 @@ internal static class AdminPlaybackAuditNativeFixture
 
             var offPage = new AdminRouteRequest(AdminRoute.PlaybackHistory).WithQuery("session", "session-0055abcd");
             shell.Navigate(offPage);
-            Check(await Until(() => TextShown(root, "session-0055abcd") && TextShown(root, "Silo Desktop 1.2")),
+            Check(await Until(() => TextShown(root, "session-0055abcd") && TextShown(root, "Silo Desktop 1.2 (7)")),
                 "a session outside the page loads its detail by ID");
             Check(server.Count("/api/v2/admin/playback-history/session-0055abcd") == 1 &&
                 Find<Button>(root, "AdminHistoryDetailNext") is { IsEnabled: false }, "off-page detail has no in-page neighbors");
@@ -520,6 +539,35 @@ internal static class AdminPlaybackAuditNativeFixture
             async Task<bool> FilterSettled(string key, string value, Func<AdminPlaybackHistoryRow, bool> match) =>
                 await Until(() => shell.CurrentRequest.Get(key) == value && history.Controller?.State is { Fetching: false, Rows.Count: > 0 } state &&
                     state.Rows.All(match) && server.Requests.Contains(AdminPlaybackHistoryApi.HistoryPath(state.Filter, state.PageSize)));
+
+            // A failed probe must not broaden the request. Account 8 has only regular plays.
+            server.FailCapabilities = true;
+            shell.Navigate(new AdminRouteRequest(AdminRoute.PlaybackHistory).WithQuery("user_id", "8").WithQuery("media_transport", "direct"));
+            const string removeTransport = "AdminHistoryRemove_media_transport";
+            Check(await Until(() => inner.Content is AdminPlaybackHistoryPage page && page.RenderedContent == "error" &&
+                page.Controller is { HistoryReadsStarted: 0, State.CapabilitiesKnown: false } &&
+                Find<Button>(page, removeTransport) is { IsLoaded: true, IsEnabled: true }),
+                "a failed capability probe leaves Silo Direct removable without fetching broader history");
+            Invoke(Find<Button>(root, removeTransport)!);
+            Check(await Until(() => shell.CurrentRequest.Get("media_transport") == null && shell.CurrentRequest.Get("user_id") == "8" &&
+                inner.Content is AdminPlaybackHistoryPage page && page.RenderedContent == "table" && Find<Button>(page, removeTransport) == null &&
+                page.Controller?.State is { Rows.Count: > 0 } state && state.Rows.All(row => row.UserId == "8")),
+                "removing only Silo Direct loads the account's basic history while capabilities still fail");
+            server.FailCapabilities = false;
+
+            // Transport is its own capability: without rich filters the Silo Direct toggle still works.
+            server.BasicFiltersOnly = true;
+            AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory, new Dictionary<string, string> { ["user_id"] = "7" }));
+            Check(await Until(() => inner.Content is AdminPlaybackHistoryPage page && page.Controller?.State is { CapabilitiesKnown: true, SupportsRichFilters: false, Rows.Count: > 0 } &&
+                Find<ToggleButton>(page, "AdminHistorySiloDirect") is { IsLoaded: true, Visibility: Visibility.Visible, IsEnabled: true } &&
+                Find<ToggleButton>(page, "AdminHistoryBurnIn") is { IsEnabled: false }),
+                "a server without rich filters offers Silo Direct beside its disabled filters");
+            var mixed = Find<ToggleButton>((AdminPlaybackHistoryPage)inner.Content, "AdminHistorySiloDirect")!;
+            ((IToggleProvider)new ToggleButtonAutomationPeer(mixed).GetPattern(PatternInterface.Toggle)!).Toggle();
+            Check(await Until(() => shell.CurrentRequest.Get("media_transport") == "direct" &&
+                inner.Content is AdminPlaybackHistoryPage page && page.Controller?.State is { Fetching: false, Rows.Count: > 0 } state && state.Rows.All(row => row.MediaTransport == "direct")),
+                "Silo Direct filters History on that server");
+            server.BasicFiltersOnly = false;
 
             // Error and retry through the item filter route (push, a new page instance).
             AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory, new Dictionary<string, string> { ["media_item_id"] = "broken" }));

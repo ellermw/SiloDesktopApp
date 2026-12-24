@@ -1,3 +1,4 @@
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Home;
 
 namespace SiloPlayer.Core.Services;
@@ -33,25 +34,31 @@ public static class MediaItemDisplayText
     }
 
     public static string FormatUpcomingSubtitle(SectionItemUpcomingEvent upcoming)
+        => FormatUpcomingSubtitle(upcoming.Type, upcoming.SeasonNumber, upcoming.EpisodeNumber, upcoming.EpisodeTitle);
+
+    /// <summary>The episode or season line under an upcoming title, on calendar cards and title cards (official
+    /// <c>formatUpcomingSubtitle</c>).</summary>
+    public static string FormatUpcomingSubtitle(string? type, int? seasonNumber, int? episodeNumber, string? episodeTitle)
     {
-        if ((upcoming.Type == "episode" || upcoming.Type == "season_premiere") &&
-            upcoming.SeasonNumber.HasValue)
+        if (type is "episode" or "season_premiere" && seasonNumber is { } season)
         {
-            if (upcoming.EpisodeNumber.HasValue)
+            // A season premiere without an episode carries the season's name in its episode title.
+            if (type == "season_premiere" && episodeNumber is null) return SeasonLabels.DisplayName(season);
+            var titled = !string.IsNullOrWhiteSpace(episodeTitle);
+            var values = new Dictionary<string, object?> { ["season"] = Number(season) };
+            if (titled) values["title"] = episodeTitle;
+            if (episodeNumber is { } episode)
             {
-                return $"S{upcoming.SeasonNumber} \u00b7 E{upcoming.EpisodeNumber}" +
-                    (string.IsNullOrWhiteSpace(upcoming.EpisodeTitle)
-                        ? ""
-                        : $" - {upcoming.EpisodeTitle}");
+                values["episode"] = Number(episode);
+                return AppStrings.Get(titled ? "web.calendar.event.episodeTitled" : "web.calendar.event.episode", values,
+                    fallback: $"S{season} \u00b7 E{episode}" + (titled ? " - " + episodeTitle : ""));
             }
-
-            return $"Season {upcoming.SeasonNumber}" +
-                (string.IsNullOrWhiteSpace(upcoming.EpisodeTitle)
-                    ? ""
-                    : $" \u00b7 {upcoming.EpisodeTitle}");
+            return AppStrings.Get(titled ? "web.calendar.event.seasonTitled" : "web.calendar.event.season", values,
+                fallback: $"Season {season}" + (titled ? " \u00b7 " + episodeTitle : ""));
         }
+        return type == "movie" ? AppStrings.Get("web.calendar.event.movie", fallback: "Movie") : "";
 
-        return upcoming.Type == "movie" ? "Movie" : "";
+        static string Number(int value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     public static string FormatUpcomingSchedule(SectionItemUpcomingEvent upcoming)

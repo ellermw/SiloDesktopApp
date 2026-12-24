@@ -9,7 +9,8 @@
     Background="{StaticResource AppBackgroundBrush}"
     SizeChanged="Page_SizeChanged">
 
-    <Grid x:Name="PageShell" MaxWidth="1400" HorizontalAlignment="Stretch">
+    <!-- The whole width, like the library view (official #6752). -->
+    <Grid x:Name="PageShell" HorizontalAlignment="Stretch">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -18,21 +19,13 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <Grid x:Name="HeaderGrid" Grid.Row="0" Margin="40,24,40,24" ColumnDefinitions="*,Auto" RowSpacing="12">
-            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-            <StackPanel Spacing="12">
-                <TextBlock x:Name="PageTitleText" Text="Catalog" TextWrapping="Wrap" FontSize="56" FontWeight="ExtraBold" CharacterSpacing="-50" LineHeight="53.2" LineStackingStrategy="BlockLineHeight"
-                           Foreground="{StaticResource PrimaryTextBrush}" />
-                <TextBlock x:Name="PageSubtitleText" Text="Refine the archive by type, era, rating, or genre."
-                           FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" Foreground="{StaticResource SecondaryTextBrush}"/>
+        <!-- The shared page header: the title and the exact count, whose line is held while the count is read. -->
+        <controls:PageHeaderPanel x:Name="HeaderGrid" Grid.Row="0" Margin="40,56,40,24">
+            <StackPanel Spacing="8">
+                <TextBlock x:Name="PageTitleText" Text="Catalog" Style="{StaticResource PageHeaderTitleStyle}" />
+                <TextBlock x:Name="PageSubtitleText" MinHeight="22.75" Style="{StaticResource PageHeaderSubtitleStyle}" AutomationProperties.LiveSetting="Polite" />
             </StackPanel>
-            <StackPanel x:Name="CountPanel" Grid.Column="1" VerticalAlignment="Bottom" Orientation="Horizontal" Spacing="6">
-                <Border Width="1" Height="32" Background="{StaticResource BorderBrush}" Margin="0,0,12,0" />
-                <TextBlock x:Name="CountText" FontSize="30" FontWeight="Light" />
-                <TextBlock x:Name="ResultNounText" Text="RESULTS" FontSize="11" CharacterSpacing="150"
-                           VerticalAlignment="Center" Foreground="{StaticResource SecondaryTextBrush}" />
-            </StackPanel>
-        </Grid>
+        </controls:PageHeaderPanel>
 
         <Border x:Name="WatchlistTabs" Grid.Row="1" Visibility="Collapsed" Margin="40,0,40,24" Height="36"
                 BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">

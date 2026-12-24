@@ -74,7 +74,7 @@ public sealed partial class AdminIssueSettingsPage : Page, IAdminGutterScrollPag
         Grid.SetColumn(_queue, 1);
         header.Children.Add(_queue);
         _queue.Click += (_, _) => AdminShellPage.Open(new(AdminRoute.IssueQueue));
-        _body.Children.Add(header);
+        _body.Children.Add(U.ClearActivityButton(header));
 
         _enabledRow = new(T("settings.general.enabled"), T("settings.general.enabledDescription"), _enabled);
         _destinationRow = new(T("settings.general.destination"), T("settings.general.destinationDescription"), _destination);

@@ -159,7 +159,7 @@ public static class AdminBackupValidation
                   NonNegative(counts.LeftOut) && NonNegative(counts.Failed) && report.Interrupted != null, "restore report");
             Check(report.Items!.All(item => item.Section != null && Sections.Contains(item.Section) && item.Id != null && item.Kind != null && item.Label != null &&
                   item.Outcome != null && Outcomes.Contains(item.Outcome) && item.RestartRequired != null && item.RestartKeys != null && item.Notes != null &&
-                  item.MissingBlobs != null), "report item");
+                  item.MissingBlobs != null && (item.Settings == null || item.Settings.All(setting => setting.Key != null && setting.Status != null))), "report item");
             Check(report.Items!.All(item => item.Account == null || item.Account.Created != null && item.Account.Profiles != null && item.Account.Unmatched != null &&
                   item.Account.Hidden != null && item.Account.Profiles.All(profile => profile.Id != null && profile.Label != null && profile.Created != null &&
                   profile.Outcome is "restored" or "unchanged" or "left_out" && profile.Notes != null && profile.Data != null &&

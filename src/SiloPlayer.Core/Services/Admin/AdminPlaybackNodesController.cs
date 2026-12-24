@@ -18,6 +18,16 @@ public sealed record AdminPlaybackNodesState
     public string? Error { get; init; }
     public string? Feedback { get; init; }
     public AdminPlaybackNode? CreatedNode { get; init; }
+    // Prefer the refreshed row. Only a truncated list can omit the saved node without reporting it gone.
+    public AdminPlaybackNode? CreatedKeyTarget
+    {
+        get
+        {
+            if (CreatedNode is not { } created) return null;
+            var listed = Window.Items.FirstOrDefault(row => row.Id == created.Id);
+            return listed ?? (Window.HasMore && created.Type is "proxy" or "transcode" ? created : null);
+        }
+    }
     public AdminPlaybackNodeCapabilities Capabilities { get; init; } = new();
     public AdminPlaybackNodeWindow Window { get; init; } = new(Array.Empty<AdminPlaybackNode>(), false);
     public override string ToString() => nameof(AdminPlaybackNodesState);
@@ -51,7 +61,8 @@ public sealed class AdminPlaybackNodesController : IDisposable
         Update(owner, () => _state = new() { Owner = owner });
         await ReloadAsync().ConfigureAwait(false);
     }
-    public async Task ReloadAsync()
+    public Task ReloadAsync() => ReloadAsync(afterWrite: false);
+    private async Task ReloadAsync(bool afterWrite)
     {
         MonitorAuthorityLease owner;
         try { owner = _lifetime.CaptureAction(); } catch (OperationCanceledException) { return; }
@@ -60,7 +71,8 @@ public sealed class AdminPlaybackNodesController : IDisposable
             lock (_gate)
             {
                 if (_disposed || !_lifetime.IsCurrent(owner) || _state.Busy || _state.Loading) return;
-                _state = _state with { Loading = true };
+                // The create acknowledgement survives its own refresh, not a later read or another write.
+                _state = _state with { Loading = true, CreatedNode = afterWrite ? _state.CreatedNode : null };
             }
             Changed?.Invoke();
             var caps = ReadCapabilities(owner);
@@ -166,16 +178,29 @@ public sealed class AdminPlaybackNodesController : IDisposable
     {
         if (!(State.Capabilities.Available && State.Capabilities.NodeKeys)) throw new AdminPlaybackNodeNotSentException();
         await _api.IssueKeyAsync(owner, node, key => { if (_lifetime.IsCurrent(owner)) reveal(key); }, owner.Token).ConfigureAwait(false);
+        // A failed refresh retains this window. Replace the row without changing the snapshot held by an earlier confirmation.
+        if (node.KeyIssued != true && State.Window.Items.Any(row => row.Id == node.Id)) Update(owner, () =>
+        {
+            var window = _state.Window;
+            var rows = window.Items.Select(row => row.Id == node.Id ? row.WithKeyIssued() : row).ToArray();
+            _state = _state with { Window = window with { Items = Array.AsReadOnly(rows) } };
+        });
         return "";
-    });
+    }, issuingKey: true);
     private async Task<bool> Execute(AdminPlaybackNode? target, Func<MonitorAuthorityLease, Task<string>> operation) => await Run(target, operation).ConfigureAwait(false) == AdminPlaybackNodeOutcome.Done;
-    private bool TryBeginWrite(MonitorAuthorityLease owner, AdminPlaybackNode? target)
+    private bool TryBeginWrite(MonitorAuthorityLease owner, AdminPlaybackNode? target, bool issuingKey = false)
     {
         lock (_gate)
         {
             if (_disposed || !_lifetime.IsCurrent(owner) || !_state.CanWrite) return false;
-            if (target != null && !_state.Window.Items.Any(row => row.Id == target.Id && row.ConfigETag == target.ConfigETag)) return false;
-            _state = _state with { Busy = true, Error = null, Feedback = null };
+            if (target != null)
+            {
+                var current = _state.Window.Items.FirstOrDefault(row => row.Id == target.Id);
+                if (current == null && issuingKey && ReferenceEquals(target, _state.CreatedKeyTarget)) current = target;
+                if (current == null || current.ConfigETag != target.ConfigETag) return false;
+                if (issuingKey && (current.IsDeploymentManaged || current.Type != target.Type || current.KeyIssued != target.KeyIssued)) return false;
+            }
+            _state = _state with { Busy = true, Error = null, Feedback = null, CreatedNode = null };
         }
         Changed?.Invoke();
         return true;
@@ -187,19 +212,19 @@ public sealed class AdminPlaybackNodesController : IDisposable
         try { await send().ConfigureAwait(false); return true; }
         finally { Update(owner, () => _state = _state with { Busy = false }); }
     }
-    private async Task<AdminPlaybackNodeOutcome> Run(AdminPlaybackNode? target, Func<MonitorAuthorityLease, Task<string>> operation)
+    private async Task<AdminPlaybackNodeOutcome> Run(AdminPlaybackNode? target, Func<MonitorAuthorityLease, Task<string>> operation, bool issuingKey = false)
     {
         MonitorAuthorityLease owner;
         try { owner = _lifetime.CaptureAction(); } catch (OperationCanceledException) { return AdminPlaybackNodeOutcome.NotSent; }
         using (owner)
         {
-            if (!TryBeginWrite(owner, target)) return AdminPlaybackNodeOutcome.NotSent;
+            if (!TryBeginWrite(owner, target, issuingKey)) return AdminPlaybackNodeOutcome.NotSent;
             try
             {
                 var feedback = await operation(owner).ConfigureAwait(false);
                 if (!_lifetime.IsCurrent(owner)) return AdminPlaybackNodeOutcome.Unknown;
                 Update(owner, () => _state = _state with { Busy = false, Feedback = feedback });
-                await ReloadAsync().ConfigureAwait(false); return _lifetime.IsCurrent(owner) ? AdminPlaybackNodeOutcome.Done : AdminPlaybackNodeOutcome.Unknown;
+                await ReloadAsync(afterWrite: true).ConfigureAwait(false); return _lifetime.IsCurrent(owner) ? AdminPlaybackNodeOutcome.Done : AdminPlaybackNodeOutcome.Unknown;
             }
             catch (OperationCanceledException) when (!owner.IsCurrent) { return AdminPlaybackNodeOutcome.Unknown; }
             catch (AdminSettingsConflictException)

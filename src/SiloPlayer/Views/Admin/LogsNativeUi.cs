@@ -131,6 +131,23 @@ internal sealed class LogsPageHeader : Panel
     /// Off by default, so every other page keeps its end-aligned actions.
     /// </summary>
     internal bool StretchActionsWhenWrapped { get; set; }
+    /// <summary>
+    /// Official <c>PageHeader</c> subtitle <c>max-w-[72ch]</c>: the width of 72 zeros in the subtitle's own type, which also
+    /// decides when the actions wrap. Pages that have not asked for it keep the 800px limit.
+    /// </summary>
+    internal LogsPageHeader LimitSubtitleToMeasure()
+    {
+        if (_titles.Children.Count > 1 && _titles.Children[1] is TextBlock subtitle)
+            subtitle.Loaded += (_, _) =>
+            {
+                var zeros = new TextBlock { Text = new string('0', 72), FontSize = subtitle.FontSize, FontFamily = subtitle.FontFamily };
+                zeros.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+                if (zeros.DesiredSize.Width <= 0) return;
+                subtitle.MaxWidth = zeros.DesiredSize.Width;
+                InvalidateMeasure();
+            };
+        return this;
+    }
     internal LogsPageHeader(string title, string subtitle, FrameworkElement? actions)
     {
         Margin = new(0, 0, 0, 8);
@@ -140,6 +157,7 @@ internal sealed class LogsPageHeader : Panel
         if (subtitle.Length > 0) { var description = LogsNativeUi.Text(subtitle, 14, true); description.MaxWidth = 800; description.LineHeight = 22.75; _titles.Children.Add(description); }
         Children.Add(_titles); _actions = actions;
         if (actions != null) Children.Add(actions);
+        SiloPlayer.Controls.AdminSettingsUi.ClearActivityButton(this);
     }
     protected override Size MeasureOverride(Size available)
     {
@@ -192,6 +210,8 @@ internal sealed class LogsWrapPanel : Panel
     internal double RowSpacing { get; set; } = double.NaN;
     internal bool GrowFields { get; set; }
     internal bool CenterItemsVertically { get; set; }
+    /// <summary>One child to a row at the full width, for a panel that stacks on a phone-sized window.</summary>
+    internal bool Stacked { get; set; }
     internal UIElement? TrailingActions { get; set; }
     /// <summary>How far a row may exceed the offered width before the next child wraps (layout rounding on scaled displays).</summary>
     internal const double WrapTolerance = 1;
@@ -247,7 +267,7 @@ internal sealed class LogsWrapPanel : Panel
             child.Measure(new(width, double.PositiveInfinity));
             var element = child as FrameworkElement;
             var grow = GrowFields && child != TrailingActions && element != null && double.IsNaN(element.Width);
-            var basis = Math.Min(width, grow && element!.MinWidth > 0 ? element.MinWidth : child.DesiredSize.Width);
+            var basis = Stacked ? width : Math.Min(width, grow && element!.MinWidth > 0 ? element.MinWidth : child.DesiredSize.Width);
             // One pixel of tolerance: rounded desired sizes can sum to a fraction more than the rounded width they were sized from.
             if (row.Count > 0 && used + Spacing + basis > width + WrapTolerance) FinishRow();
             if (row.Count > 0) used += Spacing;

@@ -19,14 +19,17 @@ public class SkeletonBox : Grid
     private Storyboard? _pulseStoryboard;
     private readonly Border _fill;
 
-    public SkeletonBox()
+    public SkeletonBox() : this(filled: true) { }
+
+    /// <param name="filled">False for a placeholder made of several blocks: the whole of it pulses and draws no block of its own.</param>
+    protected SkeletonBox(bool filled)
     {
         _fill = new Border
         {
             Background = (Brush)Application.Current.Resources["SurfaceRaisedBrush"],
             CornerRadius = new CornerRadius(8),
         };
-        this.Children.Add(_fill);
+        if (filled) this.Children.Add(_fill);
         Opacity = 1.0;
         Loaded += (_, _) => StartPulse();
         Unloaded += (_, _) => StopPulse();

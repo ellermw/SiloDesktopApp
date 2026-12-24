@@ -28,6 +28,8 @@ public sealed record AdminRatingSourceGroup(string Provider, IReadOnlyList<Admin
 public static partial class AdminLibrarySettingsRules
 {
     public const string ScopeVersionsToLibrary = "catalog.scope_versions_to_library";
+    public const string ShowUnavailableEpisodes = "catalog.show_unavailable_episodes";
+    public const string LocalizedTitles = "metadata.localized_titles";
     public const string FallbackLanguage = "metadata.fallback_language";
     public const string RealtimeMonitoring = "scanner.realtime_monitoring";
     public const string ScannerWorkers = "scanner.workers";
@@ -43,7 +45,9 @@ public static partial class AdminLibrarySettingsRules
 
     public const string DefaultSubtitleSyncExecution = "prefer_transcode_nodes";
 
-    public static IReadOnlyList<string> GeneralKeys { get; } = Array.AsReadOnly([ScopeVersionsToLibrary, FallbackLanguage]);
+    public static IReadOnlyList<string> GeneralKeys { get; } = Array.AsReadOnly([ScopeVersionsToLibrary, ShowUnavailableEpisodes, FallbackLanguage, LocalizedTitles]);
+    /// <summary>General settings an older server does not have: each row shows only where the effective settings carry its key.</summary>
+    public static IReadOnlyList<string> OfferedOnlyWhenReported { get; } = Array.AsReadOnly([ShowUnavailableEpisodes, LocalizedTitles]);
     public static IReadOnlyList<string> ScannerAdvancedKeys { get; } = Array.AsReadOnly([PersonRefreshPerMinute, MatcherBatchSize]);
     public static IReadOnlyList<string> ScannerKeys { get; } = Array.AsReadOnly([ScannerWorkers, MatcherWorkers, ImageWorkers, .. ScannerAdvancedKeys]);
     public static IReadOnlyList<string> ScanningKeys { get; } = Array.AsReadOnly([RealtimeMonitoring, .. ScannerKeys]);
@@ -84,7 +88,7 @@ public static partial class AdminLibrarySettingsRules
                 PersonRefreshPerMinute => Integer(value, 1, 6000),
                 MatcherBatchSize => Integer(value, 1, 100000),
                 SubtitleSyncNodeCapacity => Integer(value, 1, 1024),
-                ScopeVersionsToLibrary or RealtimeMonitoring or SubtitleAutoSync => Choice(value, "true", "false"),
+                ScopeVersionsToLibrary or ShowUnavailableEpisodes or LocalizedTitles or RealtimeMonitoring or SubtitleAutoSync => Choice(value, "true", "false"),
                 UnratedContent => Choice(value, "hide", "allow"),
                 SubtitleSyncExecution => Choice(value, "local", "prefer_transcode_nodes", "transcode_nodes_only"),
                 FallbackLanguage => FallbackLanguageValue(value),

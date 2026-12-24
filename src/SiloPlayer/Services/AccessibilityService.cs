@@ -53,6 +53,16 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
         ApplyTypography(root, TextScaleFactor, settings.UiTextWeight == "strong");
     }
 
+    /// <summary>Whether <see cref="ApplySaved"/> has anything to do; false with default text that was never changed.</summary>
+    public bool NeedsApplySaved
+    {
+        get
+        {
+            var settings = settingsService.Load();
+            return AccessibilityTypographyPolicy.RequiresTreeWalk(settings.UiTextScale, settings.UiTextWeight, _typographyModified);
+        }
+    }
+
     private void ApplyTypography(DependencyObject node, double scale, bool strong)
     {
         // Once any element is rewritten, retained pages may hold scaled values
@@ -91,6 +101,19 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
             control.FontSize = baseline.FontSize * scale;
             control.FontWeight = strong ? StrongWeight(baseline.FontWeight) : baseline.FontWeight;
         }
+    }
+
+    /// <summary>
+    /// A size chosen by a page's layout, such as a heading that changes with the window: the text scale applies on top of
+    /// it, and stays on it when the typography is applied again.
+    /// </summary>
+    public void SetLayoutTextSize(TextBlock text, double fontSize, double lineHeight)
+    {
+        var baseline = (Baseline?)text.GetValue(BaselineProperty);
+        var scale = TextScaleFactor;
+        text.SetValue(BaselineProperty, new Baseline(fontSize, baseline?.FontWeight ?? text.FontWeight, lineHeight));
+        text.FontSize = fontSize * scale;
+        text.LineHeight = lineHeight * scale;
     }
 
     private static string NormalizeScale(string? value) => value is "large" or "x-large" ? value : "default";

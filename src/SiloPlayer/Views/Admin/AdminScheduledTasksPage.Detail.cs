@@ -113,7 +113,7 @@ public sealed partial class AdminScheduledTasksPage
         _detailCommand.Click += (_, _) => OnDetailCommand();
         _detailActions.Children.Add(_categoryBadge); _detailActions.Children.Add(_detailCommand);
         _detailHeader.Children.Add(_detailActions);
-        _detailContent.Children.Add(_detailHeader);
+        _detailContent.Children.Add(AdminSettingsUi.ClearActivityButton(_detailHeader));
 
         var refreshErrorText = AdminSettingsUi.Text(AdminTasksText.Message("configure.native.tasks.refreshFailed"), 14, true);
         AutomationProperties.SetLiveSetting(refreshErrorText, AutomationLiveSetting.Assertive);

@@ -418,9 +418,9 @@ internal static class UiStallNativeFixture
             var row = panel.Children.OfType<SectionRow>().Single();
             var repeater = (ItemsRepeater)row.FindName("CardsRepeater");
             var mountedItems = row.Section!.Items;
-            Check(mountedItems.Count == 2 && mountedItems.All(item => item.Type == "movie") &&
+            Check(mountedItems.Count == 2 && mountedItems.All(item => item.Type == "ebook") &&
                 ReferenceEquals(repeater.ItemTemplate, row.Resources["ContinuePosterCardTemplate"]),
-                "Continue Watching did not start with the all-movie cover template");
+                "Continue Watching did not start with the all-book cover template");
 
             var held = wire.HomeRowRefresh = new HeldResponse();
             page.ViewModel.InvalidateCache();
@@ -805,8 +805,9 @@ internal static class UiStallNativeFixture
                     return Json("{\"sections\":[{" + HomeRowMetadata + "}]}");
                 case "/api/v2/home/sections/fixture-row/items":
                     await HomeSection.WaitAsync(ct);
-                    const string first = """{"content_id":"fixture-item","title":"Fixture movie","type":"movie","item_source":"continue_watching"}""";
-                    var second = """{"content_id":"fixture-second","title":"Second movie","type":"movie","item_source":"continue_watching"}""";
+                    // A row of books alone draws covers (official #2362); the episode that follows turns it wide.
+                    const string first = """{"content_id":"fixture-item","title":"Fixture book","type":"ebook","item_source":"continue_watching"}""";
+                    var second = """{"content_id":"fixture-second","title":"Second book","type":"ebook","item_source":"continue_watching"}""";
                     if (HomeRowRefresh is { } refresh)
                     {
                         await refresh.WaitAsync(ct);

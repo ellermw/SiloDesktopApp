@@ -8,7 +8,7 @@ public class ImageService : IDisposable
 {
     private const int MaxArtworkKeys = 4096;
     private readonly object _artworkKeyGate = new();
-    private readonly Dictionary<(string ContentId, string ImageType, string Url), (string Key, string FileName)> _artworkKeys = new();
+    private readonly Dictionary<(string ContentId, string ImageType, string Url, string? ServerBaseUrl), (string Key, string FileName)> _artworkKeys = new();
     private bool _artworkKeysDisposed;
     private readonly long _maxMemoryBytes;
     private readonly ArtworkDiskCache _diskCache;
@@ -67,9 +67,14 @@ public class ImageService : IDisposable
     }
 
     public Task<byte[]?> GetImageAsync(string contentId, string imageType, string url, HttpClient http, CancellationToken ct = default)
+        => GetImageAsync(contentId, imageType, url, http, null, null, ct);
+
+    /// <summary>Reports a signed preset 404 to each waiting caller, without treating the image as missing.</summary>
+    public Task<byte[]?> GetImageAsync(string contentId, string imageType, string url, HttpClient http,
+        string? serverBaseUrl, Action? onPresetRejected, CancellationToken ct = default)
     {
         if (NativeApiRetirement.IsRetiredResource(url)) return Task.FromResult<byte[]?>(null);
-        var (cacheKey, fileName) = GetArtworkKey(contentId, imageType, url);
+        var (cacheKey, fileName) = GetArtworkKey(contentId, imageType, url, serverBaseUrl);
 
         // 1. Memory cache hit — synchronous fast path. No I/O, safe to run
         //    from any thread including the UI thread.
@@ -104,7 +109,8 @@ public class ImageService : IDisposable
                 if (IsNegativeCacheHit(negativeCacheKey))
                     return null;
 
-                var (downloadedPath, downloadedBytes) = await GetOrStartDownloadAsync(negativeCacheKey, fileName, url, http, ct)
+                var (downloadedPath, downloadedBytes) = await GetOrStartDownloadAsync(negativeCacheKey, fileName, url, http, ct,
+                    serverBaseUrl: serverBaseUrl, onPresetRejected: onPresetRejected)
                     .ConfigureAwait(false);
                 if (downloadedBytes == null)
                 {
@@ -123,9 +129,12 @@ public class ImageService : IDisposable
     /// result, including a rejected proxy document. Uses exact-URL cache identity.
     /// </summary>
     public bool IsKnownUnavailable(string contentId, string imageType, string url)
+        => IsKnownUnavailable(contentId, imageType, url, null);
+
+    public bool IsKnownUnavailable(string contentId, string imageType, string url, string? serverBaseUrl)
     {
         if (NativeApiRetirement.IsRetiredResource(url)) return true;
-        var key = BuildNegativeCacheKey(GetArtworkKey(contentId, imageType, url).Key, url);
+        var key = BuildNegativeCacheKey(GetArtworkKey(contentId, imageType, url, serverBaseUrl).Key, url);
         lock (_negativeCacheSync)
             return IsNegativeCacheHit(key) && _missingImages.Contains(key);
     }
@@ -201,6 +210,7 @@ public class ImageService : IDisposable
     private sealed class InflightDownload(string key)
     {
         public readonly string Key = key;
+        public bool PresetRejected;
         public Task<(string? Path, byte[]? Bytes)>? Completion;
         public CancellationTokenSource? SlotWait;
         public int Waiters;
@@ -215,12 +225,16 @@ public class ImageService : IDisposable
         string url,
         HttpClient http,
         CancellationToken ct,
-        bool waitForSharedDownload = false)
+        bool waitForSharedDownload = false,
+        string? serverBaseUrl = null,
+        Action? onPresetRejected = null)
     {
-        var download = JoinInflightDownload(negativeCacheKey, fileName, url, http);
+        var download = JoinInflightDownload(negativeCacheKey, fileName, url, http, serverBaseUrl);
         try
         {
-            return await (waitForSharedDownload ? download.Completion! : download.Completion!.WaitAsync(ct)).ConfigureAwait(false);
+            var result = await (waitForSharedDownload ? download.Completion! : download.Completion!.WaitAsync(ct)).ConfigureAwait(false);
+            if (download.PresetRejected) onPresetRejected?.Invoke();
+            return result;
         }
         finally
         {
@@ -232,7 +246,8 @@ public class ImageService : IDisposable
         string negativeCacheKey,
         string fileName,
         string url,
-        HttpClient http)
+        HttpClient http,
+        string? serverBaseUrl)
     {
         // The disk identity intentionally ignores expiring signatures, but an
         // in-flight request may already be using a signature that the CDN has
@@ -257,7 +272,8 @@ public class ImageService : IDisposable
                             fileName,
                             url,
                             http,
-                            negativeCacheKey);
+                            negativeCacheKey,
+                            serverBaseUrl);
                         download.Completion.ContinueWith(
                             _ => CloseInflightDownload(download),
                             CancellationToken.None,
@@ -318,7 +334,8 @@ public class ImageService : IDisposable
         string fileName,
         string url,
         HttpClient http,
-        string negativeCacheKey)
+        string negativeCacheKey,
+        string? serverBaseUrl)
     {
         // The slot wait has no deadline: a download queued behind a full poster grid or a slow server must still run while a
         // caller waits for it, so the deadline bounds only the transfer and starts once the slot is held. The wait ends early
@@ -354,7 +371,11 @@ public class ImageService : IDisposable
             using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                if (response.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone)
+                // A rejected preset link says nothing about the availability of the picture itself.
+                if (response.StatusCode == System.Net.HttpStatusCode.NotFound && Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+                    FarmAvatars.SignedPresetId(uri, serverBaseUrl) != null)
+                    download.PresetRejected = true;
+                else if (response.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone)
                     SetNegativeCache(negativeCacheKey, missing: true);
                 return default;
             }
@@ -494,15 +515,15 @@ public class ImageService : IDisposable
         }
     }
 
-    private (string Key, string FileName) GetArtworkKey(string contentId, string imageType, string url)
+    private (string Key, string FileName) GetArtworkKey(string contentId, string imageType, string url, string? serverBaseUrl = null)
     {
-        var identity = (contentId, imageType, url);
+        var identity = (contentId, imageType, url, serverBaseUrl);
         lock (_artworkKeyGate)
         {
             if (_artworkKeys.TryGetValue(identity, out var cached)) return cached;
         }
 
-        var key = BuildCacheKey(contentId, imageType, url);
+        var key = BuildCacheKey(contentId, imageType, url, serverBaseUrl);
         var result = (key, GetDiskFileName(key));
         lock (_artworkKeyGate)
         {
@@ -518,9 +539,9 @@ public class ImageService : IDisposable
     private static string GetDiskFileName(string cacheKey)
         => $"{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cacheKey)))[..16]}.img";
 
-    private static string BuildCacheKey(string contentId, string imageType, string url)
+    private static string BuildCacheKey(string contentId, string imageType, string url, string? serverBaseUrl)
     {
-        var normalizedUrl = NormalizeImageUrlForCache(url);
+        var normalizedUrl = NormalizeImageUrlForCache(url, serverBaseUrl);
         var urlHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedUrl)))[..16];
         return $"{contentId}_{imageType}_{urlHash}";
     }
@@ -596,7 +617,7 @@ public class ImageService : IDisposable
         }
     }
 
-    internal static string NormalizeImageUrlForCache(string url)
+    internal static string NormalizeImageUrlForCache(string url, string? serverBaseUrl = null)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             return url.Trim();
@@ -604,7 +625,9 @@ public class ImageService : IDisposable
         var builder = new UriBuilder(uri)
         {
             Fragment = "",
-            Query = BuildStableQuery(uri.Query)
+            // A signed preset picture's path names its content, so its expiry (and signature) are only the
+            // permission to read it: a renewed link is the same picture.
+            Query = BuildStableQuery(uri.Query, alsoVolatile: FarmAvatars.SignedPresetId(uri, serverBaseUrl) is null ? null : "exp")
         };
 
         return builder.Uri.GetComponents(
@@ -612,7 +635,7 @@ public class ImageService : IDisposable
             UriFormat.UriEscaped);
     }
 
-    private static string BuildStableQuery(string query)
+    private static string BuildStableQuery(string query, string? alsoVolatile = null)
     {
         if (string.IsNullOrWhiteSpace(query))
             return "";
@@ -623,7 +646,7 @@ public class ImageService : IDisposable
             var separatorIndex = pair.IndexOf('=');
             var rawName = separatorIndex >= 0 ? pair[..separatorIndex] : pair;
             var name = Uri.UnescapeDataString(rawName.Replace("+", " "));
-            if (IsVolatileImageQueryParameter(name))
+            if (IsVolatileImageQueryParameter(name) || string.Equals(name, alsoVolatile, StringComparison.Ordinal))
                 continue;
 
             stablePairs.Add((name, pair));

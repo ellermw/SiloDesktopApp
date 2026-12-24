@@ -51,6 +51,9 @@ public static class AppStrings
     /// <summary>Uppercases interface text using its language, independently of regional date and number formats.</summary>
     public static string Uppercase(string text) => text.ToUpper(CultureInfo.GetCultureInfo(Language));
 
+    /// <summary>A short unit list in the interface language, like the WebUI's joinList.</summary>
+    public static string JoinList(params string[] items) => ShortUnitList.Format(Language, items);
+
     public static bool IsRightToLeft => Current.IsRightToLeft;
 
     /// <summary>The interface language tag (one of <see cref="MessageCatalog.ShippedLanguages"/>).</summary>

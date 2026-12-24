@@ -9,6 +9,7 @@ public class Season
 {
     public string ContentId { get; set; } = "";
     public int SeasonNumber { get; set; }
+    /// <summary>The server's mark for a specials season, whatever its number.</summary>
     public bool IsSpecials { get; set; }
     public string? PlayContentId { get; set; }
     public string Title { get; set; } = "";

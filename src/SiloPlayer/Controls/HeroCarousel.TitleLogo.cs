@@ -8,9 +8,9 @@ using SiloPlayer.ViewModels;
 
 namespace SiloPlayer.Controls;
 
-// The slide's title logo (official #5818). A slide shows its logo in place of its text title when the profile's
-// "title art" choice is on, the slide has a logo, it is not an episode (its logo is its series') and the logo has
-// not failed to load (HomeHeroTitle). Until the choice and the image are known the logo box is held empty, so the
+// The slide's title logo (official #5818). A slide shows its logo in place of its text heading when the profile's
+// "title art" choice is on, the slide has a logo and the logo has not failed to load (HomeHeroTitle). An episode's
+// logo is its series', so it shows only when the slide names its series (official #6545). Until the choice and the image are known the logo box is held empty, so the
 // title does not flash one and swap to the other. The next slide's logo is fetched and decoded ahead.
 public sealed partial class HeroCarousel
 {
@@ -33,7 +33,7 @@ public sealed partial class HeroCarousel
     private static string LogoKey(MediaItem item) => item.ContentId + "\n" + item.LogoUrl;
 
     private string? UsableLogo(MediaItem? item)
-        => item is null ? null : HomeHeroTitle.UsableLogoUrl(item.Type, item.LogoUrl, _failedLogos.Contains);
+        => item is null ? null : HomeHeroTitle.UsableLogoUrl(item.Type, item.LogoUrl, _failedLogos.Contains, item.SeriesTitle);
 
     private void ApplyCurrentHeroTitle()
     {
@@ -51,7 +51,7 @@ public sealed partial class HeroCarousel
         var (request, authority) = UpdateHeroTitleContext(client);
         var show = _showTitleArt ?? (_titleArtReadFailed ? true : (bool?)null);
         var url = item.LogoUrl;
-        var kind = HomeHeroTitle.Decide(show, item.Type, url, url != null && _failedLogos.Contains(url));
+        var kind = HomeHeroTitle.Decide(show, item.Type, url, url != null && _failedLogos.Contains(url), item.SeriesTitle);
 
         switch (kind)
         {
@@ -86,7 +86,8 @@ public sealed partial class HeroCarousel
         HeroLogoBox.Visibility = Visibility.Collapsed;
         HeroTitleHost.ClearValue(FrameworkElement.HeightProperty);
         HeroTitleHost.ClearValue(UIElement.OpacityProperty);
-        HeroTitleHost.Margin = new Thickness(0, 0, 0, 16);
+        // 8 rather than 16 when the episode title follows the heading.
+        HeroTitleHost.Margin = new Thickness(0, 0, 0, HasEpisodeTitle ? 8 : 16);
     }
 
     private void ShowLogo(BitmapImage? bitmap)
@@ -95,6 +96,7 @@ public sealed partial class HeroCarousel
         HeroTitleHost.Height = 0;
         HeroTitleHost.Opacity = 0;
         HeroTitleHost.Margin = new Thickness(0);
+        HeroLogoBox.Margin = new Thickness(0, 0, 0, HasEpisodeTitle ? 8 : 20);
         HeroLogoBox.Visibility = Visibility.Visible;
         if (bitmap is null)
         {

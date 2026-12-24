@@ -985,6 +985,20 @@ public sealed class AdminMaintenanceTests
     }
 
     [Fact]
+    public void HeaderRestartUsesOfficialTextAndTheShellsSingleConfirmation()
+    {
+        Assert.Equal("Restart Server", AdminMaintenanceText.T("web.admin.common.restartServer.button"));
+        var views = Path.Combine(FindRepositoryRoot(), "src", "SiloPlayer", "Views", "Admin");
+        var page = File.ReadAllText(Path.Combine(views, "AdminMaintenancePage.cs"));
+        var shell = File.ReadAllText(Path.Combine(views, "AdminShellPage.cs"));
+        // The page never sends: the shell's confirmed flow is the only sender, so one in-flight guard covers both entry points.
+        Assert.DoesNotContain("RequestMonitorServerRestartAsync", page);
+        Assert.Single(Regex.Matches(shell, "RequestMonitorServerRestartAsync"));
+        Assert.Contains("maintenance.AttachRestart(ConfirmRestartAsync, _restartPending)", shell);
+        Assert.Contains("if (_frame.Content is not AdminMaintenancePage)", shell);
+    }
+
+    [Fact]
     public void ProductionConfigureRegistrationIncludesTheMaintenancePage()
     {
         var root = FindRepositoryRoot();

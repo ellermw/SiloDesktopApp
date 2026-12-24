@@ -29,6 +29,8 @@ public sealed record AdminBackupsState
     public bool SettingsLoaded { get; init; }
     public bool SettingsLoading { get; init; }
     public bool SettingsLoadFailed { get; init; }
+    /// <summary>The server reports <c>backup.before_upgrade</c>; an older one has no such backup to turn on or off.</summary>
+    public bool BeforeUpgradeOffered { get; init; }
     public IReadOnlyDictionary<string, string> Values { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> PersistedValues { get; init; } = new Dictionary<string, string>();
     public IReadOnlyCollection<string> DirtyKeys { get; init; } = [];
@@ -433,6 +435,8 @@ public sealed class AdminBackupsController : IDisposable
                 // A key the environment sets now loses its draft, and is never sent.
                 var environment = AdminEnvManagedSettings.Resolve(status, _state.EnvManaged);
                 _form.ApplyEnvironment(environment);
+                // A reload can reach a server without the backup before upgrades. Its row goes, so its draft goes too and is never sent.
+                if (!snapshot.Values.ContainsKey(Present.BeforeUpgradeKey)) _form.Reset(Present.BeforeUpgradeKey);
                 _state = _state with
                 {
                     SettingsLoaded = true, SettingsLoading = false, SettingsLoadFailed = false, Conflict = false, SettingsOutcomeUnknown = false, SettingsError = null,
@@ -487,7 +491,8 @@ public sealed class AdminBackupsController : IDisposable
         if (!Present.SettingKeys.Contains(key)) throw new ArgumentException("This setting is not owned by the Backups page.", nameof(key));
         var owner = _lifetime.Owner;
         if (owner == null) return;
-        Update(owner, () => { if (_form != null && !_state.Saving && !_state.ManagedByEnv.Contains(key)) _form.Set(key, value); });
+        Update(owner, () => { if (_form != null && !_state.Saving && !_state.ManagedByEnv.Contains(key) &&
+            (key != Present.BeforeUpgradeKey || _state.BeforeUpgradeOffered)) _form.Set(key, value); });
     }
 
     public void Reset(string key)
@@ -921,6 +926,7 @@ public sealed class AdminBackupsController : IDisposable
                 {
                     Values = values, PersistedValues = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(persisted),
                     DirtyKeys = dirty, Errors = Validate(values, dirty),
+                    BeforeUpgradeOffered = _snapshot?.Values.ContainsKey(Present.BeforeUpgradeKey) == true,
                 };
             }
         }

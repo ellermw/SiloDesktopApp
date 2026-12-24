@@ -68,21 +68,22 @@ internal static partial class MediaLocalizationNativeFixture
                 frame.Navigate(typeof(CatalogPage), route); await Task.Delay(250);
                 var page = (CatalogPage)frame.Content; page.NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
                 if (source == "favorites") { await VerifyRecencyChoicesAsync(page); await VerifyAdvancedChoicesAsync(page); }
-                await CheckHeadingAsync(page, window, source, null, null);
+                await CheckHeadingAsync(page, window, source, null);
                 Apply("ar"); await Task.Delay(120);
-                await CheckHeadingAsync(page, window, source, null, null);
+                await CheckHeadingAsync(page, window, source, null);
                 frame.Navigate(typeof(Page)); window.AppWindow.Title = "other fixture page";
                 frame.GoBack(); await Task.Delay(250);
-                await CheckHeadingAsync((CatalogPage)frame.Content, window, source, null, null);
+                await CheckHeadingAsync((CatalogPage)frame.Content, window, source, null);
                 Require(route.Title == null && route.Subtitle == null, "Built-in catalog persisted display headings into navigation");
             }
             Apply("de");
+            // The count line replaced the subtitle (official #6752): one passed in navigation is kept there, not shown.
             var custom = new CatalogNavigation(Source: "favorites", Title: raw, Subtitle: raw + " raw subtitle");
             frame.Navigate(typeof(CatalogPage), custom); await Task.Delay(200);
             var customPage = (CatalogPage)frame.Content; customPage.NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
-            Apply("ar"); await Task.Delay(120); await CheckHeadingAsync(customPage, window, "favorites", custom.Title, custom.Subtitle);
+            Apply("ar"); await Task.Delay(120); await CheckHeadingAsync(customPage, window, "favorites", custom.Title);
             frame.Navigate(typeof(Page)); frame.GoBack(); await Task.Delay(200);
-            await CheckHeadingAsync((CatalogPage)frame.Content, window, "favorites", custom.Title, custom.Subtitle);
+            await CheckHeadingAsync((CatalogPage)frame.Content, window, "favorites", custom.Title);
             Require(custom.Title == raw && custom.Subtitle == raw + " raw subtitle", "Explicit custom headings were rewritten");
             var keyed = new CatalogNavigation(Source: "section", Title: "Because you enjoy " + raw,
                 SectionId: "localized-section", TitleKey: "home.section.becauseYouEnjoy",
@@ -95,7 +96,7 @@ internal static partial class MediaLocalizationNativeFixture
                 Apply(language); await Task.Delay(120);
                 var expectedTitle = SectionTitles.Display(keyed.Title!, keyed.TitleKey, keyed.TitleArgs, keyed.KeyedTitle);
                 Require(expectedTitle != keyed.Title, "Section title fixture did not resolve its catalog key");
-                await CheckHeadingAsync(keyedPage, window, "section", expectedTitle, null);
+                await CheckHeadingAsync(keyedPage, window, "section", expectedTitle);
                 var seasons = new List<SiloPlayer.Core.Models.Catalog.Season>
                 {
                     new() { EpisodeCount = 6, UserData = new() { InProgressCount = 1, UnplayedCount = 5 } }
@@ -107,21 +108,21 @@ internal static partial class MediaLocalizationNativeFixture
             }
             frame.Navigate(typeof(Page)); frame.GoBack(); await Task.Delay(200);
             await CheckHeadingAsync((CatalogPage)frame.Content, window, "section",
-                SectionTitles.Display(keyed.Title!, keyed.TitleKey, keyed.TitleArgs, keyed.KeyedTitle), null);
+                SectionTitles.Display(keyed.Title!, keyed.TitleKey, keyed.TitleArgs, keyed.KeyedTitle));
             var renamed = keyed with { Title = raw };
             frame.Navigate(typeof(CatalogPage), renamed); await Task.Delay(200);
-            await CheckHeadingAsync((CatalogPage)frame.Content, window, "section", raw, null);
+            await CheckHeadingAsync((CatalogPage)frame.Content, window, "section", raw);
             Require(keyed.TitleArgs!["genres"] == raw, "Section navigation rewrote raw title arguments");
             Apply("en"); await Task.Delay(250);
             await MediaParityNativeFixture.CaptureAsync((CatalogPage)frame.Content, "catalog-home-row-header.png");
             window.AppWindow.ResizeClient(new(500, 800)); await Task.Delay(300);
-            await CheckHeadingAsync((CatalogPage)frame.Content, window, "section", raw, null);
+            await CheckHeadingAsync((CatalogPage)frame.Content, window, "section", raw);
             await MediaParityNativeFixture.CaptureAsync((CatalogPage)frame.Content, "catalog-home-row-header-narrow.png");
             window.AppWindow.ResizeClient(new(1100, 800));
             frame.Navigate(typeof(CatalogPage), new CatalogNavigation()); await Task.Delay(400);
             var plain = (CatalogPage)frame.Content;
-            await CheckHeadingAsync(plain, window, new CatalogNavigation().Source, null, null);
-            Require(((FrameworkElement)plain.FindName("CountPanel")).Visibility == Visibility.Visible, "A catalog page lost its result count.");
+            await CheckHeadingAsync(plain, window, new CatalogNavigation().Source, null);
+            Require(Text(plain, "PageSubtitleText").Length > 0, "A catalog page lost its result count.");
             await MediaParityNativeFixture.CaptureAsync(plain, "catalog-normal-header.png");
             Program.Log("PASS: keyed section catalog and window headings refresh de/ar/ja and Back; renamed titles stay raw; legacy progressed-series action translates.");
             wire.FailCollections = true;
@@ -175,19 +176,21 @@ internal static partial class MediaLocalizationNativeFixture
         }
     }
 
-    private static async Task CheckHeadingAsync(CatalogPage page, MainWindow window, string source, string? rawTitle, string? rawSubtitle)
+    private static async Task CheckHeadingAsync(CatalogPage page, MainWindow window, string source, string? rawTitle)
     {
         var headingSource = source is "favorites" or "watchlist" or "history" ? source : "catalog";
         var title = rawTitle ?? AppStrings.Get("web.catalog.page." + headingSource);
-        var subtitle = rawSubtitle ?? AppStrings.Get("web.catalog.page." + headingSource + "Subtitle");
         Require(Text(page, "PageTitleText") == title, source + ": retained catalog title did not refresh");
         var subtitleShown = ((FrameworkElement)page.FindName("PageSubtitleText")).Visibility == Visibility.Visible;
+        // Official #6752: the line under the title is the exact count, in the interface language; a Home row's page has none.
+        object? Field(string name) => typeof(CatalogPage).GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(page);
         if (source == "section")
-            // Official #6141: a Home row's page has no filter invitation and no count column.
-            Require(!subtitleShown && ((FrameworkElement)page.FindName("CountPanel")).Visibility == Visibility.Collapsed,
-                "section: the Home row page still shows the catalog subtitle or a count");
+            Require(!subtitleShown, "section: the Home row page still shows a count line");
         else
-            Require(subtitleShown && Text(page, "PageSubtitleText") == subtitle, source + ": retained catalog subtitle did not refresh");
+        {
+            var subtitle = CatalogCountLine.Text(source, (int)Field("_totalItems")!, (bool)Field("_totalExact")!);
+            Require(subtitleShown && Text(page, "PageSubtitleText") == subtitle, source + ": retained catalog count line did not refresh: " + Text(page, "PageSubtitleText") + " / " + subtitle);
+        }
         Require(window.AppWindow.Title == DocumentTitle.FromLabel(title), source + ": actual window title did not refresh");
         if (source is not ("favorites" or "watchlist" or "history")) return;
         CheckInlineChoiceLabels(page, "TypeCombo", "OrderCombo", "WatchStatusCombo", "AddedInLastCombo", "ReleasedInLastCombo");

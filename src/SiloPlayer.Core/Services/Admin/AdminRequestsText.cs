@@ -706,7 +706,7 @@ public static class AdminRequestsText
         ["web.admin.settings.requests.servers.label"] = "Servers",
         ["web.admin.settings.requests.servers.loadFailed"] = "Request servers could not be loaded.",
         ["web.admin.settings.requests.servers.needsSetup"] = "Needs setup",
-        ["web.admin.settings.requests.servers.noPlugin"] = "Install a plugin in Plugins first to connect Sonarr, Radarr, or another request server.",
+        ["web.admin.settings.requests.servers.noPlugin"] = "To connect a request server, install a request plugin in <link>Plugins</link>.",
         ["web.admin.settings.requests.servers.routeUsage"] = "{tier, select, uhd {{route} 4K} other {{route}} } ({media_type, select, series {series} other {movies} })",
         ["web.admin.settings.requests.servers.standardUsageHd"] = "{media_type, select, series {Series} other {Movies} }",
         ["web.admin.settings.requests.servers.standardUsageUhd"] = "{media_type, select, series {4K series} other {4K movies} }",

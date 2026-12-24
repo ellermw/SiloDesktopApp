@@ -159,9 +159,28 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             Check(!Has("NodeKey_n-proxy") && !Has("NodeReprobe_n-proxy") && Has("NodeReprobe_n-plain") && Has("NodeDrain_n-plain"), "[nodes refresh] a proxy has no key, re-probe or drain; a transcode node has them");
             Check(texts().Contains("Proxy Nodes") && texts().Contains("Transcode Nodes") && texts().Contains("Routing"), "[nodes refresh] both sections and the routing section are titled");
             Check(texts().Contains("Plain GPU") && texts().Contains("Deployment GPU") && texts().Contains("Env proxy") && Has("NodeEnabled_n-legacy"), "[nodes refresh] proxy, transcode, environment-managed, deployment-managed and legacy nodes are all listed");
+            // Official NodeKeyLine is one centred line box: the status and its action share a middle wherever they share a row.
+            void CheckKeyLines(string where, bool proxy)
+            {
+                var offsets = new List<double>(); var measured = new List<string>(); var cut = new List<string>();
+                foreach (var key in All(nodes).OfType<Button>().Where(b => AutomationProperties.GetAutomationId(b).StartsWith("NodeKey_", StringComparison.Ordinal)).ToArray())
+                {
+                    var row = (Panel)Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(key);
+                    var status = row.Children.OfType<TextBlock>().Single(); var label = All(key).OfType<TextBlock>().Single();
+                    double Top(FrameworkElement element, UIElement within) => element.TransformToVisual(within).TransformPoint(default).Y;
+                    if (Top(label, key) < -.5 || Top(label, key) + label.ActualHeight > key.ActualHeight + .5)
+                        cut.Add($"{AutomationProperties.GetAutomationId(key)} {Top(label, key):0.#}+{label.ActualHeight:0.#} in {key.ActualHeight:0.#}");
+                    if (Top(key, row) >= Top(status, row) + status.ActualHeight) continue;
+                    offsets.Add(Math.Abs(Top(status, row) + status.ActualHeight / 2 - Top(label, row) - label.ActualHeight / 2)); measured.Add(AutomationProperties.GetAutomationId(key));
+                }
+                Check(offsets.Count > 0 && offsets.Max() <= 1 && (!proxy || measured.Contains("NodeKey_n-proxy")),
+                    $"[nodes refresh] at {where} the key action is centred on its status line{(proxy ? ", the proxy's too" : "")} (off by {(offsets.Count == 0 ? double.NaN : offsets.Max()):0.##})");
+                Check(cut.Count == 0, $"[nodes refresh] at {where} no key action cuts its text {string.Join("; ", cut)}");
+            }
             foreach (var width in new[] { 1440, 1024, 800, 560 })
             {
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 1000)); await Task.Delay(400);
+                CheckKeyLines(width.ToString(), proxy: false);
                 await Capture(outer, "nodes-refresh-list-" + width + ".png"); await Capture((FrameworkElement)nodes.GetType().GetProperty("ScrollContent")!.GetValue(nodes)!, "nodes-refresh-full-" + width + ".png");
             }
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(300);
@@ -311,6 +330,65 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             Check(server.Keys == keys0 && !StateFlag(nodes, "ReviewRequired") && !DialogStarts("Could not confirm") && DialogButton(dialog, AdminPlaybackAdministrationText.T("common.retry")).IsEnabled && (dialog.Title as string) == AdminPlaybackAdministrationText.T("web.admin.nodes.key.dialogTitle", new { name = "Plain GPU" }), "[nodes refresh] nothing was sent, nothing needs review, and the dialog offers to read the nodes again");
             Invoke(DialogButton(dialog, AdminPlaybackAdministrationText.T("common.retry"))); await Until(() => !dialog.IsLoaded, "[nodes refresh] reading again closes the dialog");
             await Until(() => NodeIdle(nodes) && Btn("NodeKey_n-plain").IsEnabled, "[nodes refresh] the page is usable again after reading again"); Check(server.Keys == keys0, "[nodes refresh] reading again sent no key request");
+
+            // ---- proxy keys (official #6444): shown where a key matters, issued like a transcode node's, with no drain hint ----
+            var nodesController = (AdminPlaybackNodesController)Field(nodes, "_controller")!;
+            async Task Reread() { await nodesController.ReloadAsync(); await Until(() => NodeIdle(nodes), "[nodes refresh] nodes read again"); await Task.Delay(200); }
+            var proxyRow = server.Rows["n-proxy"];
+            proxyRow["key_issued"] = false; proxyRow["healthy"] = true; await Reread();
+            Check(!Has("NodeKey_n-proxy"), "[nodes refresh] a healthy proxy without a key (an older server) says nothing about keys");
+            proxyRow["enabled"] = false; await Reread();
+            await Until(() => Has("NodeKey_n-proxy") && Btn("NodeKey_n-proxy").IsEnabled && texts().Contains("No key issued"), "[nodes refresh] a disabled proxy with a stored healthy sample can take a key");
+            proxyRow["enabled"] = true; proxyRow["healthy"] = false; await Reread();
+            await Until(() => Has("NodeKey_n-proxy"), "[nodes refresh] an unhealthy proxy without a key offers one");
+            Btn("NodeKey_n-proxy").StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); await Task.Delay(300);
+            CheckKeyLines("1440 with an unkeyed proxy", proxy: true);
+            await Capture(outer, "nodes-refresh-proxy-key-missing-1440.png");
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(560, 1000)); await Task.Delay(400);
+            Btn("NodeKey_n-proxy").StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); await Task.Delay(300);
+            CheckKeyLines("560 with an unkeyed proxy", proxy: true);
+            await Capture(outer, "nodes-refresh-proxy-key-missing-560.png");
+            // The app's largest text size on the key line.
+            var keyText = new SettingsService(Path.Combine(Program.ResultDirectory, "nodes-key-text"));
+            var keyAccessibility = new AccessibilityService(keyText, new ThemeService(keyText, new SettingsApi(client)));
+            { var prefs = keyText.Load(); prefs.UiTextScale = "x-large"; keyText.Save(prefs); }
+            foreach (var width in new[] { 560, 1440 })
+            {
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 1000)); await Task.Delay(300);
+                keyAccessibility.ApplySaved(nodes); nodes.UpdateLayout(); await Task.Delay(300);
+                Check(All(Btn("NodeKey_n-proxy")).OfType<TextBlock>().Single().FontSize > 14.9, "[nodes refresh] the key action takes the largest text");
+                Btn("NodeKey_n-proxy").StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); await Task.Delay(300);
+                CheckKeyLines(width + " with the largest text", proxy: true);
+                await Capture(outer, "nodes-refresh-key-line-x-large-" + width + ".png");
+            }
+            { var prefs = keyText.Load(); prefs.UiTextScale = "default"; keyText.Save(prefs); }
+            keyAccessibility.ApplySaved(nodes);
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(300);
+            server.RefuseKey = true; keys0 = server.Keys;
+            await OpenDialog(nodes, () => Btn("NodeKey_n-proxy"), "[nodes refresh] proxy key offer opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            Invoke(DialogButton(dialog, "Issue key"));
+            await Until(() => server.Keys == keys0 + 1 && All(dialog).OfType<TextBlock>().Any(t => t.Text == "Only transcode nodes take a node key."), "[nodes refresh] an older server's refusal is shown for a proxy");
+            Invoke(DialogButton(dialog, "Close")); await Until(() => !dialog.IsLoaded, "[nodes refresh] refused proxy key dialog closed"); server.RefuseKey = false;
+            await Until(() => NodeIdle(nodes) && Btn("NodeKey_n-proxy").IsEnabled, "[nodes refresh] ready to issue the proxy key");
+            await OpenDialog(nodes, () => Btn("NodeKey_n-proxy"), "[nodes refresh] proxy key offer reopened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            server.FailList = true;
+            Invoke(DialogButton(dialog, "Issue key"));
+            await Until(() => All(dialog).OfType<TextBox>().Any(box => AutomationProperties.GetAutomationId(box) == "NodeStartSettings"), "[nodes refresh] the proxy key is shown with its settings");
+            Check(nodesController.State.Error != null, "[nodes refresh] the list refresh after issuing the proxy key failed");
+            Invoke(DialogButton(dialog, "I saved the key")); await Until(() => !dialog.IsLoaded, "[nodes refresh] proxy key dialog closed");
+            await Until(() => NodeIdle(nodes) && Has("NodeKey_n-proxy") && Btn("NodeKey_n-proxy").IsEnabled, "[nodes refresh] the keyed proxy lists with its key");
+            Check(Btn("NodeKey_n-proxy").Content?.ToString() == "Rotate key", "[nodes refresh] the retained proxy card offers rotation, not first issue");
+            await OpenDialog(nodes, () => Btn("NodeKey_n-proxy"), "[nodes refresh] proxy rotate confirmation opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            Check(DialogButton(dialog, "Rotate key") != null && !All(dialog).OfType<TextBlock>().Any(t => t.Text == AdminPlaybackAdministrationText.T("web.admin.nodes.key.rotateDrainHint")), "[nodes refresh] rotating a proxy key has no drain hint");
+            Invoke(DialogButton(dialog, "Cancel")); await Until(() => !dialog.IsLoaded, "[nodes refresh] proxy rotate confirmation closed");
+            server.FailList = false; proxyRow = server.Rows["n-proxy"]; proxyRow["healthy"] = true; await Reread();
+            // A new proxy is offered its key straight away, as a transcode node is.
+            await OpenDialog(nodes, () => Btn("NodesAdd_proxy"), "[nodes refresh] create proxy dialog opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;
+            Find<TextBox>(dialog, "Node_name").Text = "Created proxy"; Find<TextBox>(dialog, "Node_url").Text = "https://proxy2.invalid"; await Task.Delay(300);
+            var proxyPosts = server.Count("POST", "/nodes"); Invoke(DialogButton(dialog, "Save")); await Until(() => !dialog.IsLoaded && server.Count("POST", "/nodes") == proxyPosts + 1, "[nodes refresh] proxy created");
+            await Until(() => Field(nodes, "_dialog") is ContentDialog { IsLoaded: true } && All((ContentDialog)Field(nodes, "_dialog")!).OfType<Button>().Any(b => b.Content?.ToString() == "Issue key"), "[nodes refresh] the key dialog is offered for the new proxy");
+            dialog = (ContentDialog)Field(nodes, "_dialog")!; Invoke(DialogButton(dialog, "Not now")); await Until(() => !dialog.IsLoaded, "[nodes refresh] the offer can be left for later");
+            await Until(() => NodeIdle(nodes), "[nodes refresh] settled after the proxy create"); Check(server.Keys == keys0 + 2, "[nodes refresh] leaving the offer sends no key request");
 
             // ---- delete: neutralized name, destructive confirmation, one request on exactly that node; refused and unknown outcomes ----
             await OpenDialog(nodes, () => Btn("NodeDelete_n-legacy"), "[nodes refresh] delete confirmation opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;

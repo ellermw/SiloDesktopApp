@@ -65,7 +65,7 @@ public sealed partial class AdminAutoscanSettingsPage : Page, IAdminGutterScroll
         _header.Children.Add(U.Title(T.T("title")));
         var subtitle = U.Text("How often Autoscan checks polled sources, and the servers its sources connect to.", 14, true);
         subtitle.MaxWidth = 800; subtitle.LineHeight = 22.75; subtitle.HorizontalAlignment = HorizontalAlignment.Left; _header.Children.Add(subtitle);
-        _body.Children.Add(_header);
+        _body.Children.Add(U.ClearActivityButton(_header));
 
         AutomationProperties.SetName(_loading, T.T("loadingSettings"));
         AutomationProperties.SetLiveSetting(_loading, AutomationLiveSetting.Polite);

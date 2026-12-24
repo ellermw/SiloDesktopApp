@@ -28,6 +28,11 @@ public static class AdminUserResourceText
         ["admin.native.userResources.subtitleEditor.resetting"] = "Resetting…",
         ["admin.native.userResources.subtitleEditor.retired"] = "This device changed while you were editing. Close this editor and open it again.",
         ["admin.native.userResources.dialogOpenFailed"] = "The dialog could not be opened. Press again.",
+        // The official account list loads its next page by scrolling; the button answers the keyboard here.
+        ["admin.native.userResources.showMoreUsers"] = "Show more users",
+        ["admin.native.userResources.accountDevicesTooMany"] = "This device list exceeds the desktop limit. Open Devices in the web app to view it.",
+        ["admin.native.userResources.accountsTruncated"] = "Only part of the account list fits on the desktop. Open Devices in the web app to see all accounts.",
+        ["admin.native.userResources.accountsStale"] = "Could not refresh device counts. The list may be out of date.",
         ["admin.native.userResources.dialogStillClosing"] = "The previous dialog is still closing. Press again.",
         ["admin.native.userResources.dialogWriteRunning"] = "Another change is being saved. Press again when it has finished.",
         ["admin.native.userResources.subtitleEditor.needsReload"] = "Nothing was sent: this page has to be reloaded before a change can be saved. Close this editor, reload the page, and change the value again.",

@@ -9,7 +9,8 @@ namespace SiloPlayer.Controls;
 /// <summary>Owned collection-menu seam, reusable by the PR128 card/hero plumbing.</summary>
 internal static class CollectionAllowanceMenu
 {
-    internal static void Attach(MenuFlyout menu, FrameworkElement host, Collection collection, Func<bool> navigationCurrent)
+    internal static void Attach(MenuFlyout menu, FrameworkElement host, Collection collection, Func<bool> navigationCurrent,
+        Func<ContentDialog, Task<ContentDialogResult>>? showDialog = null)
     {
         var creator = collection.CreatorProfileId;
         var owner = AllowanceDialogOwner.Capture(() => host.IsLoaded && collection.CreatorProfileId == creator && navigationCurrent());
@@ -47,7 +48,9 @@ internal static class CollectionAllowanceMenu
             if (!owner.IsCurrent || busy) return;
             if (retrying) { await LoadAsync(); return; }
             if (!owner.Available) return;
-            await new AllowCollectionDialog(owner, collection) { XamlRoot = host.XamlRoot }.ShowAsync();
+            var dialog = new AllowCollectionDialog(owner, collection) { XamlRoot = host.XamlRoot };
+            if (showDialog != null) await showDialog(dialog);
+            else await dialog.ShowAsync();
         };
     }
 
