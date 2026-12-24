@@ -88,11 +88,15 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     private void ApplyActionGeometry(MediaItem? item = null)
     {
         var viewportWidth = XamlRoot?.Size.Width ?? 1280;
-        var geometry = PosterActionGeometryFactory.Create(
+        // The controls follow the card's own width once it is known: grid cards can be far narrower than the window suggests.
+        var quickActions = (QuickWatchedButton.Visibility == Visibility.Visible ? 1 : 0) + (QuickFavoriteButton.Visibility == Visibility.Visible ? 1 : 0);
+        var (geometry, arrangement) = PosterActionGeometryFactory.Arrange(PosterActionGeometryFactory.Create(
             (item ?? MediaItem)?.ItemSource,
             _uiCustomizationService.CardPresentation.PosterSize,
-            viewportWidth);
+            viewportWidth), double.IsFinite(Width) ? Width : ActualWidth, quickActions);
 
+        QuickActions.Orientation = arrangement == PosterActionArrangement.Stacked ? Orientation.Vertical : Orientation.Horizontal;
+        QuickActions.Visibility = arrangement == PosterActionArrangement.MenuOnly ? Visibility.Collapsed : Visibility.Visible;
         QuickActions.Spacing = geometry.Gap;
         QuickActions.Margin = new Thickness(geometry.EdgeInset);
         MoreButton.Margin = new Thickness(0, 0, geometry.EdgeInset, geometry.EdgeInset);
@@ -928,6 +932,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(QuickFavoriteButton, favoriteLabel);
         ToolTipService.SetToolTip(QuickWatchedButton, watchedLabel);
         ToolTipService.SetToolTip(QuickFavoriteButton, favoriteLabel);
+        ApplyActionGeometry(item);
         QuickActions.Opacity = _hoverActive || _isKeyboardFocusWithin ? 1 : 0;
     }
 

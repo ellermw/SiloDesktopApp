@@ -44,6 +44,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
     private int _posterLoadVersion;
     private double _posterHeight;
     private bool _quickActionPending;
+    private bool _offerWatched, _offerFavorite;
     private bool _isPointerOver;
     private CardOverlayGeometry _overlayGeometry;
 
@@ -390,10 +391,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         SetTop(_subtitleText, posterHeight +
             (_episodeTitleText.Visibility == Visibility.Visible || _authorText.Visibility == Visibility.Visible ? 56 : 34));
         UpdateBookLayout();
-        SetLeft(_moreButton, cardWidth - 42);
-        SetTop(_moreButton, posterHeight - 42);
-        SetTop(_quickWatchedButton, posterHeight - 42);
-        SetTop(_quickFavoriteButton, posterHeight - 42);
+        ApplyActionLayout();
 
         var geometry = CardOverlayGeometry.ForPoster(cardWidth - 2, App.Services.GetRequiredService<CardOverlayService>().Preset);
         if (geometry != _overlayGeometry)
@@ -796,8 +794,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         var isWatched = item.UserState?.Played == true;
         var isFavorite = item.UserState?.IsFavorite == true;
 
-        _quickWatchedButton.Visibility = showWatched ? Visibility.Visible : Visibility.Collapsed;
-        _quickFavoriteButton.Visibility = showFavorite ? Visibility.Visible : Visibility.Collapsed;
+        (_offerWatched, _offerFavorite) = (showWatched, showFavorite);
         _quickWatchedIcon.Glyph = isWatched ? "\uE7B3" : "\uED1A";
         _quickWatchedIcon.Foreground = isWatched
             ? new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x4A, 0xDE, 0x80))
@@ -814,6 +811,37 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_quickFavoriteButton, favoriteLabel);
         ToolTipService.SetToolTip(_quickWatchedButton, watchedLabel);
         ToolTipService.SetToolTip(_quickFavoriteButton, favoriteLabel);
+        ApplyActionLayout();
+    }
+
+    // Sizes and places the artwork actions for the card's own width, so none lies over another.
+    private void ApplyActionLayout()
+    {
+        var quick = new List<Button>(2);
+        if (_offerWatched) quick.Add(_quickWatchedButton);
+        if (_offerFavorite) quick.Add(_quickFavoriteButton);
+        var (geometry, arrangement) = PosterActionGeometryFactory.Arrange(PosterActionGeometryFactory.Create(
+            MediaItem?.ItemSource, App.Services.GetRequiredService<UICustomizationService>().CardPresentation.PosterSize,
+            XamlRoot?.Size.Width ?? 1280), Width, quick.Count);
+        var size = geometry.TriggerSize;
+        foreach (var button in new[] { _quickWatchedButton, _quickFavoriteButton, _moreButton })
+        {
+            button.Width = button.Height = size;
+            if (button.Content is FontIcon icon) icon.FontSize = geometry.IconSize;
+        }
+        var bottom = _posterHeight - geometry.EdgeInset - size;
+        SetLeft(_moreButton, Width - geometry.EdgeInset - size);
+        SetTop(_moreButton, bottom);
+        // A card with no room beside More keeps both actions in its menu.
+        var offered = arrangement != PosterActionArrangement.MenuOnly;
+        _quickWatchedButton.Visibility = offered && _offerWatched ? Visibility.Visible : Visibility.Collapsed;
+        _quickFavoriteButton.Visibility = offered && _offerFavorite ? Visibility.Visible : Visibility.Collapsed;
+        for (var index = 0; index < quick.Count; index++)
+        {
+            var stacked = arrangement == PosterActionArrangement.Stacked;
+            SetLeft(quick[index], geometry.EdgeInset + (stacked ? 0 : index * (size + geometry.Gap)));
+            SetTop(quick[index], stacked ? bottom - (quick.Count - 1 - index) * (size + geometry.Gap) : bottom);
+        }
     }
 
     private void RevealQuickActions()
@@ -838,6 +866,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         _quickFavoriteButton.IsHitTestVisible = false;
         if (!preserveVisibility)
         {
+            _offerWatched = _offerFavorite = false;
             _quickWatchedButton.Visibility = Visibility.Collapsed;
             _quickFavoriteButton.Visibility = Visibility.Collapsed;
         }
