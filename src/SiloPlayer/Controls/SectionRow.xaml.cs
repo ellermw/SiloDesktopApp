@@ -662,7 +662,7 @@ public sealed partial class SectionRow : UserControl
         };
         var spacing = viewport < 1024 ? 16d : 20d;
         SkeletonPanel.Spacing = spacing;
-        var count = Math.Clamp((int)Math.Ceiling(rowWidth / (cardWidth + spacing)), 1, 16);
+        var count = SectionSkeletonCard.CountForWidth(rowWidth, cardWidth, spacing);
         while (SkeletonPanel.Children.Count > count) SkeletonPanel.Children.RemoveAt(SkeletonPanel.Children.Count - 1);
         while (SkeletonPanel.Children.Count < count) SkeletonPanel.Children.Add(new SectionSkeletonCard());
         foreach (var card in SkeletonPanel.Children.OfType<SectionSkeletonCard>()) card.SetShape(shape, cardWidth);

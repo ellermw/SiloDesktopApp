@@ -1,3 +1,4 @@
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Tests;
@@ -87,11 +88,28 @@ public sealed class HomeHeroTitleTests
         Assert.Equal(HomeHeroTitleKind.Text, HomeHeroTitle.Decide(false, "episode", Logo, false, "The Show"));
     }
 
-    [Fact]
-    public void A_screen_reader_hears_the_series_and_the_episode()
+    [Theory]
+    [InlineData("en-US")]
+    [InlineData("de-DE")]
+    public void A_screen_reader_hears_the_series_and_the_episode(string formats)
     {
-        Assert.Equal("The Show and The Pilot", HomeHeroTitle.SpokenHeading("The Show", "The Pilot"));
+        using var locale = AppStrings.UseForCurrentFlow(LocaleService.Shared.Create(AppLocaleResolution.Resolve(null, ["en"], formats)));
+        Assert.Equal(formats, AppStrings.FormatCulture.Name);
+        Assert.Equal("The Show, The Pilot", HomeHeroTitle.SpokenHeading("The Show", "The Pilot"));
         Assert.Equal("The Show", HomeHeroTitle.SpokenHeading("The Show", null));
+    }
+
+    [Fact]
+    public void The_spoken_list_follows_the_Japanese_interface_even_with_English_formats()
+    {
+        using var locale = AppStrings.UseForCurrentFlow(LocaleService.Shared.Create(AppLocaleResolution.Resolve(null, ["ja"], "en-US")));
+        Assert.Equal("ja", AppStrings.Language);
+        Assert.Equal("en-US", AppStrings.FormatCulture.Name);
+        var spoken = HomeHeroTitle.SpokenHeading("番組", "第1話");
+        Assert.StartsWith("番組", spoken);
+        Assert.EndsWith("第1話", spoken);
+        Assert.NotEqual("番組, 第1話", spoken);
+        Assert.Equal(AppStrings.JoinList("番組", "第1話"), spoken);
     }
 
     [Theory]

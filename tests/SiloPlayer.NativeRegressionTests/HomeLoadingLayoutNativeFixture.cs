@@ -39,11 +39,14 @@ internal static class HomeLoadingLayoutNativeFixture
     {
         await RunAsync(parent);
         var previous = window.Content;
+        var previousSize = window.AppWindow.Size;
+        var previousLocale = LocaleService.Shared.Current.Resolution;
         if (window.AppWindow.Presenter is OverlappedPresenter presenter) presenter.SetBorderAndTitleBar(false, false);
         var logo = await HeroTitleLogoNativeFixture.LogoPngAsync(parent, "THE LONG ROAD", 120, Windows.UI.Color.FromArgb(255, 245, 197, 66));
         var failures = new List<string>();
         try
         {
+            LocaleService.Shared.Apply(LocaleService.Shared.Create(AppLocaleResolution.Resolve(null, ["en"], "de-DE")));
             foreach (var (width, height) in new[] { (1440, 900), (480, 900) })
             {
                 try { await PageAsync(window, width, height, logo, failures); }
@@ -54,8 +57,9 @@ internal static class HomeLoadingLayoutNativeFixture
         }
         finally
         {
+            LocaleService.Shared.Apply(LocaleService.Shared.Create(previousLocale));
             window.Content = previous;
-            window.AppWindow.Resize(new(1440, 900));
+            window.AppWindow.Resize(previousSize);
         }
         if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
         Program.Log("PASS: HOME_LOADING_PAGE banner record, top padding, rows in place and the series heading.");
@@ -77,14 +81,13 @@ internal static class HomeLoadingLayoutNativeFixture
         var settings = new SettingsApi(client);
         var accessibility = new AccessibilityService(local, new ThemeService(local, settings));
         field.SetValue(null, new TextSizeServices(original, accessibility, local, client, http, images, settings));
-        window.AppWindow.Resize(new(1440, 900));
         var hero = new HeroCarousel();
         var root = new Grid { Background = Brush("AppBackgroundBrush") };
         root.Children.Add(new ScrollViewer { Content = hero, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden });
         window.Content = root;
         try
         {
-            await Settle(root);
+            await ResizeClientAsync(window, root, 1440, 900);
             hero.ItemsSource = new List<MediaItem>
             {
                 new() { ContentId = "size-one", Type = "episode", Title = "The Return", SeriesTitle = "The Long Road", SeasonNumber = 2, EpisodeNumber = 5 },
@@ -113,9 +116,7 @@ internal static class HomeLoadingLayoutNativeFixture
             if (title.Text != "Low Tide") failures.Add("the hero did not change slide for the text-size check.");
             Check("after a slide change", root.ActualWidth);
             await MediaParityNativeFixture.CaptureAsync(root, "home-hero-x-large-1440.png");
-            window.AppWindow.Resize(new(480, 900));
-            await Until(() => root.ActualWidth < 640, "the narrow window");
-            await Settle(root);
+            await ResizeClientAsync(window, root, 480, 900);
             Check("after a resize", root.ActualWidth);
             await MediaParityNativeFixture.CaptureAsync(root, "home-hero-x-large-480.png");
         }
@@ -216,6 +217,45 @@ internal static class HomeLoadingLayoutNativeFixture
         finally { parent.Children.Remove(scroller); }
     }
 
+    // Exercise both loading paths without requiring an ultrawide display.
+    private static async Task UltrawideRowsAsync(Grid root, HomePage page, List<string> failures)
+    {
+        const double width = 3440;
+        var posters = HomeRow(width, new() { Id = "films", Title = "Films", SectionType = "recently_added" });
+        var books = HomeRow(width, new() { Id = "books", Title = "Books", SectionType = "recently_added", TitleKey = "home.section.recentlyAddedAudiobooks" });
+        root.Children.Add(posters);
+        root.Children.Add(books);
+        page.Width = width;
+        try
+        {
+            await Settle(root);
+            CheckLast(page, "LoadingCardsOne", 17, 185);
+            CheckLast(posters, "SkeletonPanel", 17, 185);
+            CheckLast(books, "SkeletonPanel", 19, 160);
+        }
+        finally
+        {
+            root.Children.Remove(books);
+            root.Children.Remove(posters);
+            page.ClearValue(FrameworkElement.WidthProperty);
+            await Settle(root);
+        }
+
+        void CheckLast(FrameworkElement row, string name, int number, double cardWidth)
+        {
+            var panel = (StackPanel)row.FindName(name);
+            var card = panel.Children.OfType<SectionSkeletonCard>().ElementAtOrDefault(number - 1);
+            if (card == null || Math.Abs(card.ActualWidth - cardWidth) > 1 || Math.Abs(row.ActualWidth - width) > 1)
+                failures.Add($"{width}: {name} must have a {cardWidth} DIP placeholder at position {number}.");
+            else
+            {
+                var x = card.TransformToVisual(row).TransformPoint(default).X;
+                if (x >= width || x + card.ActualWidth + panel.Spacing < width)
+                    failures.Add($"{width}: {name} placeholder {number} at {x} is not the last visible card.");
+            }
+        }
+    }
+
     private static SectionRow HomeRow(double width, HomeSectionWithItems section)
     {
         var row = new SectionRow { Width = width };
@@ -243,7 +283,6 @@ internal static class HomeLoadingLayoutNativeFixture
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var original = (IServiceProvider)field.GetValue(null)!;
         var local = new SettingsService(Path.Combine(Program.ResultDirectory, $"home-loading-settings-{width}"));
-        window.AppWindow.Resize(new(width, height));
         foreach (var visit in new[] { "first", "second" })
         {
             using var wire = new Wire { Logo = logo };
@@ -256,14 +295,15 @@ internal static class HomeLoadingLayoutNativeFixture
             field.SetValue(null, new Services(original, vm, auth, events, local, client, http, images, new SettingsApi(client)));
             var page = new HomePage();
             var root = new Grid { Background = Brush("AppBackgroundBrush") };
-            root.Children.Add(page);
             window.Content = root;
             try
             {
-                var wide = width >= 1024;
-                var top = wide ? 56d : 24d;
+                await ResizeClientAsync(window, root, width, height);
+                root.Children.Add(page);
                 await wire.LayoutRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 await Settle(root);
+                var wide = root.ActualWidth >= 1024;
+                var top = wide ? 56d : 24d;
                 var banner = (FrameworkElement)page.FindName("InitialHeroSkeleton");
                 var panel = (StackPanel)page.FindName("LoadingSkeletonPanel");
                 var expected = visit == "second";
@@ -274,6 +314,7 @@ internal static class HomeLoadingLayoutNativeFixture
                 var placeholders = (StackPanel)page.FindName("LoadingCardsOne");
                 if (placeholders.Children.Count < 2) failures.Add($"{width}: the loading screen shows no row placeholders.");
                 await MediaParityNativeFixture.CaptureAsync(root, $"home-cold-load-{(expected ? "banner" : "no-banner")}-{width}.png");
+                if (wide && !expected) await UltrawideRowsAsync(root, page, failures);
 
                 wire.Layout.SetResult();
                 var sections = (StackPanel)page.FindName("SectionsPanel");
@@ -301,7 +342,7 @@ internal static class HomeLoadingLayoutNativeFixture
                 var heading = (TextBlock)carousel.FindName("HeroTitle");
                 var episode = (TextBlock)carousel.FindName("HeroEpisodeTitle");
                 var episodeHost = (FrameworkElement)carousel.FindName("HeroEpisodeTitleHost");
-                var (size, line) = HomeHeroTitle.EpisodeTitleType(width);
+                var (size, line) = HomeHeroTitle.EpisodeTitleType(root.ActualWidth);
                 if (heading.Text != "The Long Road") failures.Add($"{width}: the episode slide is headed '{heading.Text}', not its series.");
                 if (episodeHost.Visibility != Visibility.Visible || episode.Text != "The Return")
                     failures.Add($"{width}: the episode title is missing under the series.");
@@ -323,7 +364,8 @@ internal static class HomeLoadingLayoutNativeFixture
                     failures.Add($"{width}: the episode title must sit under the series heading.");
                 if (heading.Text != "The Quiet Harbour" || titleHost.Margin.Bottom != 8 || episode.Text != "Low Tide")
                     failures.Add($"{width}: the second episode slide shows '{heading.Text}' / '{episode.Text}' with {titleHost.Margin.Bottom} below the heading.");
-                if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(heading) != "The Quiet Harbour and Low Tide")
+                const string english = "The Quiet Harbour, Low Tide";
+                if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(heading) != english)
                     failures.Add($"{width}: a screen reader must hear the series and the episode.");
                 // Heard once: the heading announces both, so the episode title is not a second stop.
                 if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetAccessibilityView(episode)
@@ -335,15 +377,15 @@ internal static class HomeLoadingLayoutNativeFixture
                 var locale = LocaleService.Shared.Current;
                 try
                 {
-                    LocaleService.Shared.Apply(LocaleService.Shared.Create(AppLocaleResolution.Resolve("de", ["de-DE"], "de-DE")));
+                    LocaleService.Shared.Apply(LocaleService.Shared.Create(AppLocaleResolution.Resolve(null, ["ja"], "de-DE")));
                     await Settle(root);
                     var spoken = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(heading);
-                    if (spoken != "The Quiet Harbour, Low Tide")
+                    if (spoken == english || spoken != AppStrings.JoinList("The Quiet Harbour", "Low Tide"))
                         failures.Add($"{width}: after a language change the slide is still announced as '{spoken}'.");
                 }
                 finally { LocaleService.Shared.Apply(LocaleService.Shared.Create(locale.Resolution)); }
                 await Settle(root);
-                if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(heading) != "The Quiet Harbour and Low Tide")
+                if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(heading) != english)
                     failures.Add($"{width}: the slide's announcement did not return with the language.");
 
                 if (!HomeBannerHint.Get(local.Load(), Host, "alpha")) failures.Add($"{width}: the banner was not recorded for the profile.");
@@ -358,6 +400,18 @@ internal static class HomeLoadingLayoutNativeFixture
                 events.Dispose();
             }
         }
+    }
+
+    private static async Task ResizeClientAsync(Window window, FrameworkElement root, int width, int height)
+    {
+        await Until(() => root.XamlRoot != null, "the window's XamlRoot");
+        var scale = root.XamlRoot.RasterizationScale;
+        window.AppWindow.ResizeClient(new((int)Math.Round(width * scale), (int)Math.Round(height * scale)));
+        await Until(() => Math.Abs(root.ActualWidth - width) <= 1 && Math.Abs(root.ActualHeight - height) <= 1,
+            $"a {width} by {height} DIP client area at scale {scale}");
+        await Settle(root);
+        if (Math.Abs(root.ActualWidth - width) > 1 || (width >= 1024 ? root.ActualWidth < 1024 : root.ActualWidth >= 640))
+            throw new InvalidOperationException($"Expected the {width} DIP breakpoint case, measured {root.ActualWidth} DIPs.");
     }
 
     private static double Top(FrameworkElement element, UIElement relative)

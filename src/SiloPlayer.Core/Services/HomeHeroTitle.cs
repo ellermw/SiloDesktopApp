@@ -1,3 +1,5 @@
+using SiloPlayer.Core.Localization;
+
 namespace SiloPlayer.Core.Services;
 
 /// <summary>What a home hero slide draws as its title.</summary>
@@ -38,7 +40,7 @@ public static class HomeHeroTitle
 
     /// <summary>What a screen reader hears for the slide: the heading, and the episode title under it (WebUI <c>joinList</c>).</summary>
     public static string SpokenHeading(string heading, string? episodeTitle)
-        => episodeTitle is null ? heading : Admin.AdminMaintenancePresentation.JoinList([heading, episodeTitle]);
+        => episodeTitle is null ? heading : AppStrings.JoinList(heading, episodeTitle);
 
     /// <summary>The episode title's size and line: 18/28, 20/28 from <c>sm</c> (640) and 24/32 from <c>lg</c> (1024).</summary>
     public static (double FontSize, double LineHeight) EpisodeTitleType(double viewportWidth)

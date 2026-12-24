@@ -34,6 +34,10 @@ public sealed class SectionSkeletonCard : SkeletonBox
     /// <summary>The height the artwork takes, without the caption.</summary>
     public double ArtworkHeight => _artwork.Height;
 
+    // Count the full row before gutters, so even a partially visible last card has a placeholder.
+    internal static int CountForWidth(double rowWidth, double cardWidth, double spacing)
+        => Math.Max(1, (int)Math.Ceiling(rowWidth / (cardWidth + spacing)));
+
     public void SetShape(SectionRowShape shape, double width)
     {
         width = Math.Max(96, width);

@@ -208,7 +208,7 @@ public sealed partial class HomePage : Page
         var shape = SectionRowShape.For("recently_added", null);
         var cardWidth = SectionRow.PosterWidthForViewport(viewport, _uiCustomization.CardPresentation.PosterSize);
         var spacing = viewport < 1024 ? 16d : 20d;
-        var count = Math.Clamp((int)Math.Ceiling(pageWidth / (cardWidth + spacing)), 1, 16);
+        var count = SectionSkeletonCard.CountForWidth(pageWidth, cardWidth, spacing);
         foreach (var cards in new[] { LoadingCardsOne, LoadingCardsTwo, LoadingCardsThree })
         {
             cards.Spacing = spacing;
