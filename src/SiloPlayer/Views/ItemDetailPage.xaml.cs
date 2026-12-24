@@ -8466,8 +8466,8 @@ public sealed partial class ItemDetailPage : Page
         if (seriesRail && isCurrent)
             stillWrapper.Children.Add(new Border
             {
-                Name = "SelectedSeriesEpisodeOutline", IsHitTestVisible = false, Margin = new Thickness(-3),
-                CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(2), BorderBrush = SeriesBrush("AccentBrush"),
+                Name = "SelectedSeriesEpisodeOutline", IsHitTestVisible = false,
+                CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(2), BorderBrush = SeriesBrush("AccentBrush"),
             });
         Border? watchedDisc = null;
         if (seriesRail)

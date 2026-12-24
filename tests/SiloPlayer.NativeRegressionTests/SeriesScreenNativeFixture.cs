@@ -48,6 +48,20 @@ internal static class SeriesScreenNativeFixture
             var seriesArtwork = artwork.Source;
             await MediaParityNativeFixture.CaptureAsync(frame, "series-multiple-seasons-wide.png");
 
+            Invoke(Field<Button>(page, "_seriesSearch"));
+            ContentDialog? picker = null;
+            await Until(() => (picker = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
+                .Select(popup => popup.Child).OfType<DependencyObject>().SelectMany(Descendants<ContentDialog>)
+                .FirstOrDefault(dialog => Find<TextBox>(dialog, "SeriesEpisodeSearch") != null)) != null, "episode range and search dialog");
+            var search = Find<TextBox>(picker!, "SeriesEpisodeSearch")!;
+            search.Text = "S01E53";
+            await Until(() => Descendants<Button>(picker!).Any(button => button.Content is string text && text.Contains("Episode 53")),
+                "search matches an episode in a later range");
+            await MediaParityNativeFixture.CaptureAsync(picker!, "series-episode-search-wide.png");
+            picker!.Hide();
+            await Until(() => Field<ContentDialog>(page, "_seriesPicker") == null, "search dismissed");
+            Program.Log("PASS: the episode range dialog searches across all ranges without opening an episode.");
+
             var rangeNext = Field<Button>(page, "_seriesNextRange");
             Invoke(rangeNext);
             await Until(() => RailItems(page) == 5, "second page of the 55-episode season");
@@ -96,14 +110,16 @@ internal static class SeriesScreenNativeFixture
             await Until(() => Field<Border>(page, "_seriesSeasonPanel").Child is ItemDetailPage season
                 && season.ViewModel.Item?.ContentId == "season-2", "season details panel");
             await MediaParityNativeFixture.CaptureAsync(Field<Border>(page, "_seriesSeasonPanel"), "series-season-panel-narrow.png");
-            frame.GoBack();
+            Program.Log("Series screen fixture is leaving the series with the season panel open.");
+            frame.GoBack(PageTransitionHelper.ForPageChange());
             Check(frame.Content is Page and not ItemDetailPage, "Back did not leave the series after in-page switches.");
             frame.GoForward();
             page = (ItemDetailPage)frame.Content;
             await Until(() => page.ViewModel.Item?.ContentId == "series-long" && RailItems(page) == 3,
                 "forward navigation restores the selected season");
-            frame.GoBack();
+            frame.GoBack(PageTransitionHelper.ForPageChange());
 
+            Program.Log("Series screen fixture is opening the single-season deep link.");
             frame.Navigate(typeof(ItemDetailPage), "season-single", PageTransitionHelper.ForPageChange());
             page = (ItemDetailPage)frame.Content;
             await Until(() => page.ViewModel.Item?.ContentId == "series-single" && RailItems(page) == 1,
@@ -116,7 +132,7 @@ internal static class SeriesScreenNativeFixture
         }
         finally
         {
-            frame.Navigate(typeof(Page));
+            frame.Navigate(typeof(Page), null, PageTransitionHelper.ForPageChange());
             frame.BackStack.Clear();
             frame.ForwardStack.Clear();
             host.Children.Remove(frame);

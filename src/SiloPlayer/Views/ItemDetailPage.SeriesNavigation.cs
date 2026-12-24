@@ -65,6 +65,7 @@ public sealed partial class ItemDetailPage
     private ItemsRepeater? _seriesRepeater;
     private StackPanel? _seriesFooter;
     private Border? _seriesSeasonPanel;
+    private ContentControl? _seriesEpisodeOrderSummary;
     private TextBlock? _seriesRailStatus;
     private TextBlock? _seriesTransitionStatus;
     private TextBlock? _seriesWatchedProgress;
@@ -218,6 +219,12 @@ public sealed partial class ItemDetailPage
         _seriesNavigationPanel.Children.Add(_seriesRailStatus);
         _seriesRetry = SeriesButton("common.tryAgain", () => _ = LoadSeriesNavigationAsync(reload: true));
         _seriesNavigationPanel.Children.Add(_seriesRetry);
+        _seriesEpisodeOrderSummary = new ContentControl
+        {
+            Name = "SeriesEpisodeOrderSummary", Visibility = Visibility.Collapsed,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        _seriesNavigationPanel.Children.Add(_seriesEpisodeOrderSummary);
 
         _seriesRepeater = new ItemsRepeater
         {

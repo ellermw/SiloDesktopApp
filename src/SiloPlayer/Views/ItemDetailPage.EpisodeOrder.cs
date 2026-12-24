@@ -83,11 +83,13 @@ public sealed partial class ItemDetailPage
     private void RenderEpisodeOrderSummary()
     {
         var item = ViewModel.Item;
+        var seriesHost = _seriesScreen != null ? _seriesEpisodeOrderSummary : null;
+        var host = seriesHost ?? EpisodeOrderSummaryHost;
         if (item == null || !HasEpisodeOrder(item) || _episodeOrder?.Order is not { } order
             || ViewModel.SeasonsLoadFailed || ViewModel.Seasons.Count == 0)
         {
-            EpisodeOrderSummaryHost.Visibility = Visibility.Collapsed;
-            EpisodeOrderSummaryHost.Content = null;
+            host.Visibility = Visibility.Collapsed;
+            host.Content = null;
             return;
         }
         var muted = (Brush)Application.Current.Resources["SecondaryTextBrush"];
@@ -125,16 +127,17 @@ public sealed partial class ItemDetailPage
         }
         Grid.SetColumn(content, 1);
         row.Children.Add(content);
-        var seriesNavigation = _seriesScreen == null ? null : _seriesNavigationPanel;
-        var section = seriesNavigation ?? (ViewModel.Seasons.Count == 1 ? EpisodesSection : SeasonsSection);
-        if (!section.Children.Contains(EpisodeOrderSummaryHost))
+        if (seriesHost == null)
         {
-            if (EpisodeOrderSummaryHost.Parent is Panel parent) parent.Children.Remove(EpisodeOrderSummaryHost);
-            var railIndex = seriesNavigation != null && _seriesRail != null ? section.Children.IndexOf(_seriesRail) : -1;
-            section.Children.Insert(railIndex >= 0 ? railIndex : section.Children.Count, EpisodeOrderSummaryHost);
+            var section = ViewModel.Seasons.Count == 1 ? EpisodesSection : SeasonsSection;
+            if (!section.Children.Contains(host))
+            {
+                (section == EpisodesSection ? SeasonsSection : EpisodesSection).Children.Remove(host);
+                section.Children.Add(host);
+            }
         }
-        EpisodeOrderSummaryHost.Content = row;
-        EpisodeOrderSummaryHost.Visibility = Visibility.Visible;
+        host.Content = row;
+        host.Visibility = Visibility.Visible;
         App.Services.GetService<AccessibilityService>()?.ApplySaved(row);
     }
 
