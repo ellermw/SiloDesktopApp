@@ -29,8 +29,8 @@ internal static class SeriesScreenNativeFixture
         try
         {
             Program.Log("Series screen fixture is opening the multi-season route.");
-            frame.Navigate(typeof(Page));
-            frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long"));
+            frame.Navigate(typeof(Page), null, PageTransitionHelper.ForPageChange());
+            frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long"), PageTransitionHelper.ForPageChange());
             var page = (ItemDetailPage)frame.Content;
             await Until(() => RailItems(page) == 50 && Pills(page).Children.Count == 2, "first 50 episodes and two season pills");
             var rail = Field<ScrollViewer>(page, "_seriesRail");
@@ -64,6 +64,7 @@ internal static class SeriesScreenNativeFixture
                 "in-place episode hero and back to series");
             Check(ReferenceEquals(frame.Content, page) && frame.BackStackDepth == history,
                 "Episode selection added a navigation entry or replaced the page.");
+            await Until(() => Find<Border>(repeater, "SelectedSeriesEpisodeOutline") != null, "selected episode outline");
             Check(ReferenceEquals(seriesArtwork, artwork.Source), "Series backdrop was replaced before the selected episode artwork loaded.");
             fixture.Transport.EpisodeArtRelease.TrySetResult();
             await Until(() => artwork.Source != null && !ReferenceEquals(seriesArtwork, artwork.Source), "selected episode backdrop");
@@ -103,12 +104,14 @@ internal static class SeriesScreenNativeFixture
                 "forward navigation restores the selected season");
             frame.GoBack();
 
-            frame.Navigate(typeof(ItemDetailPage), "season-single");
+            frame.Navigate(typeof(ItemDetailPage), "season-single", PageTransitionHelper.ForPageChange());
             page = (ItemDetailPage)frame.Content;
             await Until(() => page.ViewModel.Item?.ContentId == "series-single" && RailItems(page) == 1,
                 "season link opens the single-season series screen");
             Check(Field<ScrollViewer>(page, "_seriesPillsScroll").Visibility == Visibility.Collapsed, "Single season shows redundant pills.");
-            await MediaParityNativeFixture.CaptureAsync(frame, "series-single-season-narrow.png");
+            await Until(() => ((TextBlock)page.FindName("TitleText")).Text == "A Single Season"
+                && Find<EpisodeCardCaption>(page, "EpisodeCardCaption") != null, "single-season hero and episode card");
+            await MediaParityNativeFixture.CaptureAsync(page, "series-single-season-narrow.png");
             Program.Log("PASS: shared series screen, season deep link, virtualized 50-card ranges, in-place episode, single season, missing stack, upcoming card and narrow season details.");
         }
         finally

@@ -55,6 +55,8 @@ public sealed partial class ItemDetailPage
     private StackPanel? _seriesPills;
     private ScrollViewer? _seriesPillsScroll;
     private StackPanel? _seriesPillsHost;
+    private bool? _seriesPillsOnSeparateRow;
+    private bool _seriesPillLayoutQueued;
     private Button? _seriesPreviousPills;
     private Button? _seriesNextPills;
     private bool _seasonArrowsQueued;
@@ -187,7 +189,7 @@ public sealed partial class ItemDetailPage
         _seriesPillsScroll.ViewChanged += (_, _) => QueueSeasonPillArrows();
         _seriesPills.SizeChanged += (_, _) => QueueSeasonPillArrows();
         _seriesToolbar.Children.Add(_seriesPillsHost);
-        _seriesRange = SeriesButton("web.detail.episodes.heading", () => _ = ShowSeriesPickerAsync(false));
+        _seriesRange = SeriesButton("web.detail.episodes.heading", () => _ = ShowSeriesPickerAsync(false), text: false);
         _seriesRange.Name = "SeriesEpisodeRange";
         _seriesToolbar.Children.Add(_seriesRange);
         _seriesSearch = SeriesIconButton("\uE721", "web.search.label", () => _ = ShowSeriesPickerAsync(true));
@@ -255,13 +257,15 @@ public sealed partial class ItemDetailPage
         _seriesRail.SizeChanged += (_, _) => UpdateSeriesArrowState();
         _seriesNavigationPanel.Children.Add(_seriesRail);
         _seriesFooter = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center };
-        _seriesPreviousRange = SeriesButton("web.detail.carousel.scrollLeft", () => ChangeSeriesRange(-1));
-        _seriesNextRange = SeriesButton("web.detail.carousel.scrollRight", () => ChangeSeriesRange(1));
+        _seriesPreviousRange = SeriesButton("web.detail.carousel.scrollLeft", () => ChangeSeriesRange(-1), text: false);
+        _seriesNextRange = SeriesButton("web.detail.carousel.scrollRight", () => ChangeSeriesRange(1), text: false);
+        Localized.SetName(_seriesPreviousRange, "web.detail.carousel.scrollLeft");
+        Localized.SetName(_seriesNextRange, "web.detail.carousel.scrollRight");
         _seriesFooter.Children.Add(_seriesPreviousRange);
         _seriesFooter.Children.Add(SeriesButton("web.detail.episodes.heading", () =>
         {
             if (_seriesScreen is { } screen) ApplySeriesEpisodeSelection(screen);
-        }));
+        }, text: false));
         _seriesFooter.Children.Add(_seriesNextRange);
         _seriesNavigationPanel.Children.Add(_seriesFooter);
         _seriesSeasonPanel = new Border
@@ -606,6 +610,21 @@ public sealed partial class ItemDetailPage
     private void UpdateSeriesNavigationSize(double width)
     {
         if (_seriesScreen is not { } screen || _seriesPillsScroll == null || width <= 0) return;
+        var separatePills = width < 768;
+        if (_seriesPillsOnSeparateRow != separatePills && !_seriesPillLayoutQueued)
+        {
+            _seriesPillLayoutQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                _seriesPillLayoutQueued = false;
+                if (_seriesScreen == null || _seriesNavigationPanel == null || _seriesToolbar == null || _seriesPillsHost == null) return;
+                var separate = (ActualWidth > 0 ? ActualWidth : width) < 768;
+                if (_seriesPillsOnSeparateRow == separate) return;
+                if (_seriesPillsHost.Parent is Panel parent) parent.Children.Remove(_seriesPillsHost);
+                if (separate) _seriesNavigationPanel.Children.Insert(1, _seriesPillsHost);
+                else _seriesToolbar.Children.Insert(1, _seriesPillsHost);
+                _seriesPillsOnSeparateRow = separate;
+            });
+        }
         _seriesPillsHost!.MaxWidth = width < 768 ? Math.Max(0, width - 32) : Math.Clamp(width * .32, 180, 500);
         QueueSeasonPillArrows();
         var cardWidth = width < 1024 ? Math.Min(width * .64, 272) : Math.Clamp(width * .20, 224, 352);
@@ -804,6 +823,7 @@ public sealed partial class ItemDetailPage
         _seriesScreen = null;
         _retainedSeriesRoute = null;
         _renderedSeriesBackdrop = null;
+        if (_seriesBackToSeries != null) _seriesBackToSeries.Visibility = Visibility.Collapsed;
         if (_originalSeriesScrim != null)
         {
             DetailLeftGradient.Background = _originalSeriesScrim;
@@ -813,6 +833,8 @@ public sealed partial class ItemDetailPage
             BackdropImage.Height = double.NaN;
             BackdropImage.VerticalAlignment = VerticalAlignment.Stretch;
             BackdropImage.Margin = new Thickness(0);
+            DetailBottomGradient.Height = double.NaN;
+            DetailBottomGradient.VerticalAlignment = VerticalAlignment.Stretch;
         }
         _seriesPlayLabelId = _seriesPlayLabelCode = null;
         if (_seriesNavigationPanel != null) _seriesNavigationPanel.Visibility = Visibility.Collapsed;

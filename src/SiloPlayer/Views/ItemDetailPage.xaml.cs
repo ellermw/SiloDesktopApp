@@ -1960,7 +1960,7 @@ public sealed partial class ItemDetailPage : Page
             TaglineText.Text = seasonLabel != seasonIndicator ? seasonLabel : "";
             TaglineText.Visibility = string.IsNullOrEmpty(TaglineText.Text) ? Visibility.Collapsed : Visibility.Visible;
             SeasonCountText.Text = seasonIndicator.ToUpperInvariant();
-            SeasonCountBadge.Visibility = Visibility.Visible;
+            SeasonCountBadge.Visibility = _isEmbeddedSeason ? Visibility.Collapsed : Visibility.Visible;
             YearText.Text = !string.IsNullOrWhiteSpace(item.AirDate) && item.AirDate.Length >= 4
                 ? item.AirDate[..4]
                 : item.Year > 0 ? item.Year.ToString() : "";
@@ -5016,7 +5016,13 @@ public sealed partial class ItemDetailPage : Page
         var parentId = item.SeriesId;
         var primaryAction = SeriesPrimaryActionResolver.Resolve(ViewModel.Seasons);
         var season = ViewModel.Seasons.FirstOrDefault(s => s.ContentId == primaryAction.TargetSeasonId);
-        if (season != null && !ViewModel.IsSeasonsLoading && !ViewModel.IsEpisodesLoading
+        IReadOnlyList<Episode>? railEpisodes = null;
+        if (season != null && _seriesScreen is { Selected: { } selected } screen && selected.ContentId == season.ContentId)
+        {
+            if (screen.Loading && !screen.Loaded) return;
+            if (screen.Loaded && !screen.Failed) railEpisodes = screen.Episodes;
+        }
+        if (railEpisodes == null && season != null && !ViewModel.IsSeasonsLoading && !ViewModel.IsEpisodesLoading
             && (ViewModel.EpisodesSeasonContentId != season.ContentId || ViewModel.Episodes.Count == 0
                 || ViewModel.Episodes.Any(e => e.SeasonNumber != season.SeasonNumber)))
             await LoadSeriesPrimaryEpisodesAsync(season.ContentId);
@@ -5026,10 +5032,10 @@ public sealed partial class ItemDetailPage : Page
         // A remote response may have supplied an explicit target while the
         // legacy companion was loading. It always takes precedence, even null.
         if (ApplyAuthoritativeSeriesAction() || primaryAction != SeriesPrimaryActionResolver.Resolve(ViewModel.Seasons)) return;
-        var episodes = ViewModel.Episodes.Where(e => season != null
+        var episodes = railEpisodes ?? ViewModel.Episodes.Where(e => season != null
             && ViewModel.EpisodesSeasonContentId == season.ContentId && e.SeasonNumber == season.SeasonNumber).ToArray();
-        var index = Math.Clamp((primaryAction.TargetEpisodeNumber ?? 1) - 1, 0, Math.Max(episodes.Length - 1, 0));
-        _playableContentId = episodes.Length > 0 ? episodes[index].ContentId : null;
+        var index = Math.Clamp((primaryAction.TargetEpisodeNumber ?? 1) - 1, 0, Math.Max(episodes.Count - 1, 0));
+        _playableContentId = episodes.Count > 0 ? episodes[index].ContentId : null;
         MediaItemCardActions.BindText(PlayButtonText, "Text", element => element.Text = LegacySeriesActionLabel(ViewModel.Seasons));
         var playable = !string.IsNullOrWhiteSpace(_playableContentId);
         SplitPlayButton.Visibility = playable ? Visibility.Visible : Visibility.Collapsed;
@@ -8457,6 +8463,12 @@ public sealed partial class ItemDetailPage : Page
         var stillWrapper = new Grid();
         stillWrapper.Children.Add(stillBorder);
         AddEpisodeCardOverlays(stillWrapper, episode);
+        if (seriesRail && isCurrent)
+            stillWrapper.Children.Add(new Border
+            {
+                Name = "SelectedSeriesEpisodeOutline", IsHitTestVisible = false, Margin = new Thickness(-3),
+                CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(2), BorderBrush = SeriesBrush("AccentBrush"),
+            });
         Border? watchedDisc = null;
         if (seriesRail)
         {

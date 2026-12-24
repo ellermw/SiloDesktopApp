@@ -23,6 +23,7 @@ public sealed partial class ItemDetailPage
     private StackPanel? _seriesCastCards;
     private Brush? _originalSeriesScrim;
     private long _seriesBackdropRevision;
+    private Button? _seriesBackToSeries;
 
     private void SizeSeriesHero(double width)
     {
@@ -41,6 +42,8 @@ public sealed partial class ItemDetailPage
         BackdropImage.Margin = narrow ? new Thickness(0) : new Thickness(width * .12, 0, 0, 0);
         if (!_isEmbeddedSeason)
         {
+            DetailBottomGradient.Height = BackdropImage.Height;
+            DetailBottomGradient.VerticalAlignment = BackdropImage.VerticalAlignment;
             _originalSeriesScrim ??= DetailLeftGradient.Background;
             var pageColor = (SeriesBrush("AppBackgroundBrush") as SolidColorBrush)?.Color ?? Microsoft.UI.Colors.Black;
             DetailLeftGradient.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
@@ -68,6 +71,11 @@ public sealed partial class ItemDetailPage
         HeroLogoImage.Height = HeroLogoImage.MaxHeight = TitleArtPending.Height = narrow ? 56 : 80;
         HeroLogoImage.MaxWidth = TitleArtPending.MaxWidth = narrow ? Math.Min(width * .78, 320) : 480;
         if (_episodeSeriesLogoImage != null) _episodeSeriesLogoImage.Height = narrow ? 36 : 56;
+        if (_seriesBackToSeries != null)
+        {
+            _seriesBackToSeries.Margin = new Thickness(48, width < 640 ? 16 : 24, 16, 0);
+            _seriesBackToSeries.Visibility = episode ? Visibility.Visible : Visibility.Collapsed;
+        }
         if (_seriesScreen != null)
         {
             HeroPosterContainer.Visibility = Visibility.Collapsed;
@@ -103,11 +111,19 @@ public sealed partial class ItemDetailPage
         BreadcrumbPanel.Spacing = 8;
         BreadcrumbPanel.Visibility = Visibility.Visible;
         var name = screen.Series?.Title ?? item.SeriesTitle ?? "";
-        var back = SeriesButton("web.detail.seasons.backToSeries", () => _ = SwitchSeriesDetailAsync(screen.Id, screen.Library));
-        back.HorizontalAlignment = HorizontalAlignment.Left;
-        MediaItemCardActions.BindText(back, "Content", element => element.Content = AppStrings.Get("web.detail.seasons.backToSeries",
+        if (_seriesBackToSeries == null)
+        {
+            _seriesBackToSeries = SeriesButton("web.detail.seasons.backToSeries", () =>
+            {
+                if (_seriesScreen is { } current) _ = SwitchSeriesDetailAsync(current.Id, current.Library);
+            }, text: false);
+            _seriesBackToSeries.HorizontalAlignment = HorizontalAlignment.Left;
+            _seriesBackToSeries.VerticalAlignment = VerticalAlignment.Top;
+            BackdropContainer.Children.Add(_seriesBackToSeries);
+        }
+        _seriesBackToSeries.Visibility = Visibility.Visible;
+        MediaItemCardActions.BindText(_seriesBackToSeries, "Content", element => element.Content = AppStrings.Get("web.detail.seasons.backToSeries",
             new Dictionary<string, object?> { ["title"] = name }));
-        BreadcrumbPanel.Children.Add(back);
         _episodeSeriesName = new TextBlock
         {
             Text = name, FontSize = 16, VerticalAlignment = VerticalAlignment.Center,
@@ -260,8 +276,10 @@ public sealed partial class ItemDetailPage
         var episodes = screen.Episodes;
         var index = EpisodeRange.IndexOfRow(episodes, targetId);
         var row = index >= 0 ? episodes[index] : ViewModel.Episodes.FirstOrDefault(value => value.ContentId == targetId);
-        var mode = item.UserData?.InProgressCount > 0 || row?.UserData?.IsInProgress == true ? "resume"
-            : (item.UserData is { WatchedCount: > 0, Played: false } || screen.Selected?.UserData is { WatchedCount: > 0, Played: false })
+        var targetSeason = row == null ? null : screen.Seasons.FirstOrDefault(season => season.SeasonNumber == row.SeasonNumber);
+        var mode = item.UserData?.InProgressCount > 0 || !item.HasAuthoritativePlayTarget && row?.UserData?.IsInProgress == true ? "resume"
+            : (item.UserData is { WatchedCount: > 0, Played: false }
+                || !item.HasAuthoritativePlayTarget && targetSeason?.UserData is { WatchedCount: > 0, Played: false })
                 ? "playNext" : "play";
         void Display(string code) => MediaItemCardActions.BindText(PlayButtonText, "Text",
             element => element.Text = $"{AppStrings.Get($"web.detail.actions.{mode}")} \u200E{code}\u200E");
@@ -325,6 +343,8 @@ public sealed partial class ItemDetailPage
         panel.DetailBackdropTint.Visibility = Visibility.Collapsed;
         panel.DetailBottomGradient.Visibility = Visibility.Collapsed;
         panel.DetailLeftGradient.Visibility = Visibility.Collapsed;
+        panel.DetailVignette.Visibility = Visibility.Collapsed;
+        panel.DetailHeroDivider.Visibility = Visibility.Collapsed;
         panel.AmbientGlowBorder.Visibility = Visibility.Collapsed;
         panel.DetailSkeletonHero.MinHeight = 120;
         panel.DetailSkeletonPoster.Visibility = Visibility.Collapsed;
@@ -354,6 +374,7 @@ public sealed partial class ItemDetailPage
             panel.AddSeasonAvailabilityBadge(poster, season, 96, progressVisible: false, overlays);
         }
         panel.TaglineText.Visibility = Visibility.Collapsed;
+        panel.SeasonCountBadge.Visibility = Visibility.Collapsed;
         panel.HeroLogoImage.Visibility = panel.TitleArtPending.Visibility = Visibility.Collapsed;
         panel.MediaLocationsSection.Visibility = Visibility.Collapsed;
         panel.DetailContentPanel.Spacing = 20;
