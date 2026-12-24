@@ -103,7 +103,7 @@ public sealed class AdminCollectionsController : IDisposable
         }
         finally { lock (_stateGate) { if (generation == _readGeneration && owner.IsCurrent) Loading = false; if (ReferenceEquals(_reads, reads)) _reads = null; } reads.Dispose(); }
     }
-    private static readonly string[] EditableFields = ["title", "description", "slug", "library_ids", "collection_type", "visibility", "query_definition", "sort_config", "source_config", "source_url", "sync_schedule"];
+    private static readonly string[] EditableFields = ["title", "description", "slug", "library_ids", "collection_type", "visibility", "query_definition", "sort_config", "source_config", "source_url", "sync_schedule", "hide_watched"];
     public async Task EditAsync(string? id, string kind = "manual", string? library = null, string? importSource = null)
     {
         // A confirmed create whose canonical read failed is reloaded by identity. A fresh draft here would create it again.
@@ -123,6 +123,8 @@ public sealed class AdminCollectionsController : IDisposable
             draft = new() { ["title"] = "", ["description"] = "", ["collection_type"] = kind == "synced" ? "mdblist" : kind, ["visibility"] = "visible", ["library_ids"] = library == null ? new JsonArray() : new JsonArray(library),
                 // Smart rules name their own libraries (none: every library). Opened from a library, a new one starts there.
                 ["query_definition"] = new JsonObject { ["library_ids"] = AdminCollectionsApi.RuleLibraryIds(library == null ? new JsonArray() : new JsonArray(library)), ["match"] = "all", ["groups"] = new JsonArray() }, ["sort_config"] = new JsonObject(), ["source_config"] = new JsonObject() };
+            // A new synced list is an import, which takes no such switch.
+            if (kind != "synced" && Capabilities?.HideWatched == true) draft["hide_watched"] = false;
             if (kind == "synced")
             {
                 var requested = importSource == "tmdb_chart" ? "tmdb" : importSource;
@@ -378,6 +380,8 @@ public sealed class AdminCollectionsController : IDisposable
             rules["library_ids"] = AdminCollectionsApi.RuleLibraryIds(rules["library_ids"]);
         }
         else body.Remove("query_definition");
+        // An older server refuses a member it does not know.
+        if (Capabilities?.HideWatched != true) body.Remove("hide_watched");
         var imported = Editor == null && body["collection_type"]?.GetValue<string>() is "mdblist" or "tmdb";
         var result = await CommandAsync(lease =>
         {

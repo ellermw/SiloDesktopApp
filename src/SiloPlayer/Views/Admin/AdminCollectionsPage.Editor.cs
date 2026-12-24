@@ -63,6 +63,18 @@ public sealed partial class AdminCollectionsPage
         var details = Stack(12); details.Children.Add(Text("Details", 20));
         Input(details, "Name", "CollectionName", draft["title"]?.GetValue<string>() ?? "", value => draft["title"] = value);
         Input(details, "Description", "CollectionDescription", draft["description"]?.GetValue<string>() ?? "", value => draft["description"] = value, true);
+        // Official DetailsPanel: a server collection that exists or is made by hand; a new synced list's import takes no such switch.
+        if (Controller.Capabilities?.HideWatched == true && (id != null || manual || smart))
+        {
+            var label = CollectionText.Get("web.collections.details.hideWatched", "Hide watched titles");
+            var help = CollectionText.Get("web.collections.details.hideWatchedHelp",
+                "Each profile sees this collection without the titles it has watched, on its page, in its rows and in its count. Nothing is removed. A smart collection with a title limit picks its titles first, so it can show fewer.");
+            var hide = new ToggleSwitch { Header = label, IsOn = draft["hide_watched"] is JsonValue value && value.TryGetValue<bool>(out var on) && on };
+            Identify(hide, "CollectionEditorHideWatched", label);
+            AutomationProperties.SetHelpText(hide, help);
+            hide.Toggled += (_, _) => draft["hide_watched"] = hide.IsOn;
+            details.Children.Add(hide); details.Children.Add(Text(help, 13, true));
+        }
         _surface.Children.Add(Card(details));
 
         var where = Stack(12); where.Children.Add(Text("Where it shows", 20)); where.Children.Add(Text("Libraries", 14));

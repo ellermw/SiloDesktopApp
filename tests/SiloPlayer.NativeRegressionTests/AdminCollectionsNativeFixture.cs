@@ -81,6 +81,7 @@ internal static class AdminCollectionsNativeFixture
         public Func<string, string, Task<HttpResponseMessage?>>? Intercept;
         public TaskCompletionSource? Hold;
         public bool EmptyList, MdbListSearch = true, JobTerminal, ServeActiveJob, AccountLists, AccountListsFail;
+        public bool HideWatched = true;
         public string AccountListsJson = """{"configured":true,"items":[{"name":"Weekend picks","url":"https://mdblist.com/lists/owner/weekend","media_types":["movie"],"items":42,"private":true,"dynamic":false,"owned":true},{"name":"Shows the owner liked from somebody else, a public list whose name keeps going well past one line","url":"https://mdblist.com/lists/someone/shows","media_types":["show"],"items":7,"private":false,"dynamic":true,"owned":false}]}""";
         /// <summary>Collections no row shows: their rows read is empty.</summary>
         public readonly HashSet<string> NoRows = [];
@@ -122,7 +123,7 @@ internal static class AdminCollectionsNativeFixture
             {
                 if (Hold != null) { var hold = Hold; Hold = null; await hold.Task; }
                 var capabilities = JsonNode.Parse("""{"state":"available","groups":true,"imports":true,"import_sources":["mdblist","tmdb","tmdb_list"],"artwork":true,"item_reorder":true,"section_references":true,"template_summaries":true,"mdblist_search":false}""")!.AsObject();
-                capabilities["mdblist_search"] = MdbListSearch; capabilities["mdblist_account_lists"] = AccountLists; return Reply(capabilities);
+                capabilities["mdblist_search"] = MdbListSearch; capabilities["mdblist_account_lists"] = AccountLists; capabilities["hide_watched"] = HideWatched; return Reply(capabilities);
             }
             if (path == "/api/v2/admin/collections")
             {
@@ -981,6 +982,17 @@ internal static class AdminCollectionsNativeFixture
                 await Until(() => page.Controller.Editor?.Value["id"]?.ToString() == created, "Reload loads the confirmed collection by identity");
                 Check(shell.CurrentRequest.Segment(0) == created, "reloading a confirmed create replaces /new with its identity");
                 Check(server.Requests.Count(r => r == "POST /api/v2/admin/collections") == posts, "Reload after a failed canonical read never creates the collection again");
+                // Official #5322: the saved collection's switch is off, turns on and is sent with the save.
+                var hideWatched = Find<ToggleSwitch>(page, "CollectionEditorHideWatched");
+                Check(hideWatched is { IsOn: false } && Texts(page).Any(t => t.StartsWith("Each profile sees this collection without the titles it has watched", StringComparison.Ordinal)),
+                    "the editor offers Hide watched titles with its help");
+                hideWatched!.IsOn = true;
+                var patches = server.Requests.Count(r => r == "PATCH /api/v2/admin/collections/" + created);
+                await Click(Find<Button>(page, "CollectionEditorSave"));
+                await Until(() => server.Requests.Count(r => r == "PATCH /api/v2/admin/collections/" + created) == patches + 1, "the switch is saved");
+                Check(JsonNode.Parse(server.Sent("PATCH", "/api/v2/admin/collections/" + created).Last().Body)!["hide_watched"]!.GetValue<bool>(), "the save carries hide_watched");
+                await Until(() => Find<ToggleSwitch>(Current(), "CollectionEditorHideWatched") is { IsOn: true, IsLoaded: true } && Find<Button>(Current(), "CollectionEditorSave")?.IsEnabled == true, "the saved switch is read back");
+                page = Current();
                 await CaptureAsync(shell, "admin-collections-manual-editor-1440.png");
                 await CaptureWidthsAsync(shell, "admin-collections-manual-editor");
                 // Titles dialog on the created collection.
@@ -1022,6 +1034,16 @@ internal static class AdminCollectionsNativeFixture
                 page = Current();
                 Check(Find<TextBox>(page, "CollectionMdbListSearch") == null && Texts(page).Any(t => t.StartsWith("Searching MDBList needs an API key")), "without the capability the search box is replaced by its explanation");
                 server.MdbListSearch = true;
+                Check(Find<ToggleSwitch>(page, "CollectionEditorHideWatched") == null, "a new synced list has no Hide watched switch");
+                page.Controller.Discard(); await Click(Find<Button>(page, "CollectionEditorBack"));
+                await Until(() => inner.Content is AdminCollectionsPage p && p != page && Find<Button>(p, "CollectionsNew") != null, "back to list");
+                page = Current();
+                server.HideWatched = false;
+                Check(AdminShellPage.Open(AdminRouteRequest.CollectionNew().WithQuery("libraryId", "1").WithQuery("type", "manual")), "an older server's manual create opens");
+                await Until(() => inner.Content is AdminCollectionsPage p && p != page && Find<TextBox>(p, "CollectionName") != null, "older server manual editor");
+                page = Current();
+                Check(Find<ToggleSwitch>(page, "CollectionEditorHideWatched") == null, "an older server offers no Hide watched switch");
+                server.HideWatched = true;
                 page.Controller.Discard(); await Click(Find<Button>(page, "CollectionEditorBack"));
                 await Until(() => inner.Content is AdminCollectionsPage p && p != page && Find<Button>(p, "CollectionsNew") != null, "back to list");
                 page = Current();
