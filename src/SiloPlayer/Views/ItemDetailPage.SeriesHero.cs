@@ -1,0 +1,296 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using SiloPlayer.Controls;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Models.Catalog;
+using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
+using SiloPlayer.Services;
+
+namespace SiloPlayer.Views;
+
+public sealed partial class ItemDetailPage
+{
+    private (string Id, string Url)? _renderedSeriesBackdrop;
+    private TextBlock? _episodeSeriesName;
+    private Image? _episodeSeriesLogoImage;
+    private string? _seriesPlayLabelId;
+    private string? _seriesPlayLabelCode;
+    private CancellationTokenSource? _seriesPlayLabelRead;
+
+    private void SizeSeriesHero(double width)
+    {
+        if (width <= 0) return;
+        var narrow = width < 1024;
+        var episode = ViewModel.Item?.Type == "episode";
+        DetailContentPanel.Padding = _isEmbeddedSeason ? new Thickness(0, 16, 0, 0)
+            : new Thickness(narrow ? 16 : 40, 16, narrow ? 16 : 40, 48);
+        DetailBackdropTint.Opacity = _isEmbeddedSeason ? 0 : .25;
+        BackdropImage.EnableKenBurns = false;
+        BackdropContainer.Height = double.NaN;
+        BackdropContainer.MaxHeight = double.PositiveInfinity;
+        BackdropContainer.MinHeight = _isEmbeddedSeason || narrow ? 0 : Math.Clamp(ActualHeight * .58, 384, 704);
+        BackdropImage.Height = narrow ? Math.Clamp(width * .72, 240, 512) : double.NaN;
+        BackdropImage.VerticalAlignment = narrow ? VerticalAlignment.Top : VerticalAlignment.Stretch;
+        BackdropImage.Margin = narrow ? new Thickness(0) : new Thickness(width * .12, 0, 0, 0);
+        HeroContentGrid.VerticalAlignment = VerticalAlignment.Bottom;
+        HeroContentGrid.Margin = _isEmbeddedSeason ? new Thickness(0) : narrow
+            ? new Thickness(16, Math.Clamp(width * .32, 96, 256), 16, 12)
+            : new Thickness(40, 64, 40, 20);
+        HeroInfoPanel.MaxWidth = _isEmbeddedSeason ? 704 : narrow ? width - 32 : Math.Min(704, width * .56);
+        TitleText.FontSize = _isEmbeddedSeason ? 18 : episode ? (narrow ? 24 : 36)
+            : narrow ? Math.Clamp(width * .06, 20, 30) : 56;
+        TitleText.LineHeight = TitleText.FontSize * 1.15;
+        TitleText.MaxLines = 2;
+        HeroLogoImage.Height = HeroLogoImage.MaxHeight = TitleArtPending.Height = narrow ? 56 : 80;
+        HeroLogoImage.MaxWidth = TitleArtPending.MaxWidth = narrow ? Math.Min(width * .78, 320) : 480;
+        if (_episodeSeriesLogoImage != null) _episodeSeriesLogoImage.Height = narrow ? 36 : 56;
+        if (_seriesScreen != null)
+        {
+            HeroPosterContainer.Visibility = Visibility.Collapsed;
+            Grid.SetRow(HeroInfoPanel, 0);
+            Grid.SetColumn(HeroInfoPanel, 0);
+            Grid.SetColumnSpan(HeroInfoPanel, 2);
+            HeroContentGrid.ColumnSpacing = 0;
+            WatchedIcon.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+            HeroActionsRow.HorizontalSpacing = narrow ? 6 : 12;
+            SplitPlayButton.MinWidth = width < 380 ? Math.Max(0, width - 32) : 0;
+        }
+        else
+        {
+            var stacked = width < 360;
+            Grid.SetRow(HeroInfoPanel, stacked ? 1 : 0);
+            Grid.SetColumn(HeroInfoPanel, stacked ? 0 : 1);
+            Grid.SetColumnSpan(HeroInfoPanel, stacked ? 2 : 1);
+            HeroPosterContainer.Width = 96;
+            HeroPosterContainer.Height = 144;
+            HeroPosterContainer.VerticalAlignment = VerticalAlignment.Top;
+            HeroContentGrid.ColumnSpacing = 16;
+            HeroContentGrid.RowSpacing = 16;
+            HeroInfoPanel.VerticalAlignment = VerticalAlignment.Top;
+        }
+        UpdateSeriesNavigationSize(width);
+    }
+
+    private void RenderSeriesEpisodeHero(MediaItemDetail item)
+    {
+        if (_seriesScreen is not { } screen || item.Type != "episode") return;
+        BreadcrumbPanel.Children.Clear();
+        BreadcrumbPanel.Orientation = Orientation.Vertical;
+        BreadcrumbPanel.Spacing = 8;
+        BreadcrumbPanel.Visibility = Visibility.Visible;
+        var name = screen.Series?.Title ?? item.SeriesTitle ?? "";
+        var back = SeriesButton("web.detail.seasons.backToSeries", () => _ = SwitchSeriesDetailAsync(screen.Id, screen.Library));
+        back.HorizontalAlignment = HorizontalAlignment.Left;
+        MediaItemCardActions.BindText(back, "Content", element => element.Content = AppStrings.Get("web.detail.seasons.backToSeries",
+            new Dictionary<string, object?> { ["title"] = name }));
+        BreadcrumbPanel.Children.Add(back);
+        _episodeSeriesName = new TextBlock
+        {
+            Text = name, FontSize = 16, VerticalAlignment = VerticalAlignment.Center,
+            Foreground = SeriesBrush("SecondaryTextBrush"), TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        _episodeSeriesLogoImage = new Image
+        {
+            Height = ActualWidth < 1024 ? 36 : 56, MaxWidth = 260, Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed,
+        };
+        BreadcrumbPanel.Children.Add(_episodeSeriesLogoImage);
+        BreadcrumbPanel.Children.Add(_episodeSeriesName);
+        var label = DateTimeDisplay.EpisodeAirDate(screen.Series?.EpisodeLabels ?? item.EpisodeLabels, item.AirDate)
+            ?? (item.SeasonNumber is int season && item.EpisodeNumber is int episode ? EpisodeLabels.Code(season, episode) : null);
+        TitleText.Text = string.IsNullOrEmpty(label) || string.IsNullOrWhiteSpace(item.Title) ? label ?? item.Title
+            : $"\u200E{label}\u200E · {item.Title}";
+        TitleText.Visibility = Visibility.Visible;
+        if (_imageCts is { } image)
+        {
+            if (screen.Series?.LogoUrl is { Length: > 0 } logo)
+                _ = LoadEpisodeSeriesLogoAsync(item, screen, logo, _episodeSeriesLogoImage, _episodeSeriesName, image.Token);
+            LoadSeriesHeroBackdrop(item, image.Token);
+        }
+    }
+
+    private async Task LoadEpisodeSeriesLogoAsync(MediaItemDetail item, SeriesScreen screen, string url,
+        Image image, TextBlock name, CancellationToken token)
+    {
+        await ReadDetailCompanionAsync(item, token, async current =>
+        {
+            var settings = App.Services.GetRequiredService<SettingsApi>();
+            var preference = await settings.GetEffectiveSettingsAsync(["ui.title_art"], token);
+            if (!current()) return false;
+            if (preference.Settings.FirstOrDefault(setting => setting.Key == "ui.title_art")?.EffectiveValue == "false")
+                return true;
+            var bitmap = await ReadSeriesArtAsync(screen.Id, "logo", url, 400, token);
+            if (!current() || !ReferenceEquals(image, _episodeSeriesLogoImage) || bitmap == null) return false;
+            image.Source = bitmap;
+            image.Visibility = Visibility.Visible;
+            name.Visibility = Visibility.Collapsed;
+            return true;
+        });
+    }
+
+    private void LoadSeriesHeroBackdrop(MediaItemDetail item, CancellationToken token)
+    {
+        if (_seriesScreen is not { } screen) return;
+        var art = item;
+        if (item.Type == "episode")
+        {
+            var user = item.UserData;
+            var hidden = EpisodeSpoilerPolicy.HideImage("episode", item.BackdropIsEpisodeStill, user?.Played,
+                user?.IsInProgress, user?.PositionSeconds,
+                _episodeSpoilerPreferences?.IsLoadedForCurrentContext != true || _episodeSpoilerPreferences.HideImages);
+            if (hidden || string.IsNullOrWhiteSpace(item.BackdropUrl))
+            {
+                if (screen.Series == null) return;
+                art = screen.Series;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(art.BackdropUrl)) return;
+        var key = (art.ContentId, art.BackdropUrl);
+        if (_renderedSeriesBackdrop == key && BackdropImage.Source != null) return;
+        _ = ReadDetailCompanionAsync(item, token, async current =>
+        {
+            var selected = art;
+            var bitmap = await ReadSeriesArtAsync(art.ContentId, "backdrop", art.BackdropUrl, 1920, token);
+            if (!current()) return false;
+            if (bitmap == null && !ReferenceEquals(art, screen.Series) && screen.Series is { BackdropUrl: { Length: > 0 } } parent)
+            {
+                bitmap = await ReadSeriesArtAsync(parent.ContentId, "backdrop", parent.BackdropUrl, 1920, token);
+                selected = parent;
+            }
+            if (!current() || bitmap == null) return false;
+            BackdropImage.Source = bitmap;
+            _renderedSeriesBackdrop = (selected.ContentId, selected.BackdropUrl!);
+            return true;
+        });
+    }
+
+    private static async Task<BitmapImage?> ReadSeriesArtAsync(string contentId, string kind, string url, int width, CancellationToken token)
+    {
+        var bytes = await App.Services.GetRequiredService<ImageService>().GetImageAsync(contentId, kind, url,
+            App.Services.GetRequiredService<HttpClient>(), token);
+        if (token.IsCancellationRequested || bytes is not { Length: > 0 }) return null;
+        var bitmap = new BitmapImage { DecodePixelWidth = width, DecodePixelType = DecodePixelType.Logical };
+        using var stream = new MemoryStream(bytes);
+        await bitmap.SetSourceAsync(stream.AsRandomAccessStream());
+        return token.IsCancellationRequested ? null : bitmap;
+    }
+
+    private string? SeriesEpisodeCode(Episode episode, string? contentId = null)
+    {
+        var part = episode.SpannedEpisodes?.FirstOrDefault(value => value.ContentId == contentId);
+        var labels = _seriesScreen?.Series?.EpisodeLabels ?? ViewModel.Item?.EpisodeLabels;
+        return (part == null ? DateTimeDisplay.EpisodeAirDate(labels, episode.AirDate) : null)
+            ?? EpisodeLabels.Code(episode.SeasonNumber, part?.EpisodeNumber ?? episode.EpisodeNumber);
+    }
+
+    private void UpdateSeriesPlayTargetLabel()
+    {
+        if (_seriesScreen is not { } screen || ViewModel.Item is not { Type: "series" } item
+            || string.IsNullOrWhiteSpace(_playableContentId) || _navigationCts is not { } visit) return;
+        var targetId = _playableContentId;
+        var labels = item.EpisodeLabels;
+        var episodes = screen.Episodes;
+        var index = EpisodeRange.IndexOfRow(episodes, targetId);
+        var row = index >= 0 ? episodes[index] : ViewModel.Episodes.FirstOrDefault(value => value.ContentId == targetId);
+        var mode = item.UserData?.InProgressCount > 0 || row?.UserData?.IsInProgress == true ? "resume"
+            : (item.UserData is { WatchedCount: > 0, Played: false } || screen.Selected?.UserData is { WatchedCount: > 0, Played: false })
+                ? "playNext" : "play";
+        void Display(string code) => MediaItemCardActions.BindText(PlayButtonText, "Text",
+            element => element.Text = $"{AppStrings.Get($"web.detail.actions.{mode}")} \u200E{code}\u200E");
+        if (_seriesPlayLabelId == targetId && _seriesPlayLabelCode != null)
+        {
+            Display(_seriesPlayLabelCode);
+            return;
+        }
+        if (row != null && (!EpisodeLabels.UsesAirDate(labels) || row.ContentId == targetId && row.AirDate != null))
+        {
+            if (SeriesEpisodeCode(row, targetId) is { } code) Display(code);
+            return;
+        }
+        if (_seriesPlayLabelId == targetId && _seriesPlayLabelRead is { IsCancellationRequested: false }) return;
+        _seriesPlayLabelRead?.Cancel();
+        _seriesPlayLabelRead?.Dispose();
+        _seriesPlayLabelId = targetId;
+        _seriesPlayLabelCode = null;
+        _seriesPlayLabelRead = CancellationTokenSource.CreateLinkedTokenSource(visit.Token);
+        _ = ReadLabelAsync(_seriesPlayLabelRead.Token);
+
+        async Task ReadLabelAsync(CancellationToken token)
+        {
+            try
+            {
+                var api = App.Services.GetRequiredService<CatalogApi>();
+                var context = api.CaptureContext();
+                var target = await api.GetItemDetailAsync(targetId, screen.Library, token);
+                if (token.IsCancellationRequested || !api.IsCurrentContext(context) || !ReferenceEquals(_seriesScreen, screen)
+                    || !ReferenceEquals(ViewModel.Item, item) || targetId != _playableContentId
+                    || target is not { SeasonNumber: int season, EpisodeNumber: int episode }) return;
+                _seriesPlayLabelCode = DateTimeDisplay.EpisodeAirDate(labels, target.AirDate) ?? EpisodeLabels.Code(season, episode);
+                Display(_seriesPlayLabelCode);
+            }
+            catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException) { }
+        }
+    }
+
+    private void ToggleSeasonPanel()
+    {
+        if (_seriesScreen is not { Selected: { } selected } screen) return;
+        screen.ShowSeason = !screen.ShowSeason;
+        _seriesSeasonPanel!.Visibility = screen.ShowSeason ? Visibility.Visible : Visibility.Collapsed;
+        if (screen.ShowSeason) _ = LoadEmbeddedSeasonAsync(screen, selected);
+        else RetireEmbeddedSeason();
+    }
+
+    private async Task LoadEmbeddedSeasonAsync(SeriesScreen screen, Season season)
+    {
+        if (_seriesSeasonPanel == null || _navigationCts == null || !screen.ShowSeason) return;
+        if (_embeddedSeasonPage?._currentContentId == season.ContentId) return;
+        RetireEmbeddedSeason();
+        var panel = new ItemDetailPage
+        {
+            _isEmbeddedSeason = true,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+        };
+        _embeddedSeasonPage = panel;
+        panel.BackButton.Visibility = Visibility.Collapsed;
+        panel.BackdropImage.Visibility = Visibility.Collapsed;
+        panel.DetailBackdropTint.Visibility = Visibility.Collapsed;
+        panel.DetailBottomGradient.Visibility = Visibility.Collapsed;
+        panel.DetailLeftGradient.Visibility = Visibility.Collapsed;
+        panel.AmbientGlowBorder.Visibility = Visibility.Collapsed;
+        panel.ContentScroll.VerticalScrollMode = ScrollMode.Disabled;
+        panel.ContentScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        _seriesSeasonPanel.Child = panel;
+        await panel.LoadDetailRouteAsync(season.ContentId, screen.Library);
+        if (!ReferenceEquals(_embeddedSeasonPage, panel) || !screen.ShowSeason || screen.Selected?.ContentId != season.ContentId) return;
+        if (panel.ViewModel.Item is not { Type: "season" })
+        {
+            RetireEmbeddedSeason();
+            var failed = new StackPanel { Spacing = 8 };
+            failed.Children.Add(new TextBlock { Text = AppStrings.Get("web.detail.page.itemLoadFailed") });
+            failed.Children.Add(SeriesButton("common.retry", () => _ = LoadEmbeddedSeasonAsync(screen, season)));
+            _seriesSeasonPanel.Child = failed;
+            return;
+        }
+        panel.TitleText.Text = SeriesSeasonTitle(season);
+        panel.TitleText.Visibility = Visibility.Visible;
+        panel.TaglineText.Visibility = Visibility.Collapsed;
+        panel.HeroLogoImage.Visibility = panel.TitleArtPending.Visibility = Visibility.Collapsed;
+        panel.MediaLocationsSection.Visibility = Visibility.Collapsed;
+        panel.DetailContentPanel.Spacing = 20;
+        panel.SizeSeriesHero(_seriesSeasonPanel.ActualWidth);
+    }
+
+    private void RetireEmbeddedSeason()
+    {
+        if (_embeddedSeasonPage is { } page)
+        {
+            _embeddedSeasonPage = null;
+            page.DetachDetailVisit();
+        }
+        if (_seriesSeasonPanel != null) _seriesSeasonPanel.Child = null;
+    }
+}

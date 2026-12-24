@@ -58,13 +58,16 @@ public partial class ItemDetailViewModel : ObservableObject,
     // Companion loads retry coalesced remote changes without retiring local write feedback.
     public long RemoteStateRevision => Volatile.Read(ref _remoteStateGeneration);
     public int? LibraryId { get; private set; }
-    public async Task LoadInLibraryAsync(string contentId, int? libraryId, Task? pendingProgressSave = null)
+    public bool OwnsSeriesEpisodeSelection { get; set; }
+
+    public async Task LoadInLibraryAsync(string contentId, int? libraryId, Task? pendingProgressSave = null,
+        MediaItemDetail? preparedItem = null, CancellationToken cancellationToken = default)
     {
         // A new page can miss the close message while the final write is still pending.
         var refreshAfterSave = pendingProgressSave is { IsCompleted: false };
         var owner = _catalogApi.CaptureIdentityContext();
         LibraryId = libraryId;
-        var loading = LoadAsync(contentId);
+        var loading = LoadAsync(contentId, preparedItem, cancellationToken);
         var lifetime = _boxSetLifetime;
         await loading;
         if (refreshAfterSave && !_boxSetRetired && _boxSetLifetime == lifetime
@@ -1165,7 +1168,8 @@ public partial class ItemDetailViewModel : ObservableObject,
     }
 
     [RelayCommand(AllowConcurrentExecutions = true)]
-    private async Task LoadAsync(string contentId)
+    private async Task LoadAsync(string contentId, MediaItemDetail? preparedItem = null,
+        CancellationToken cancellationToken = default)
     {
         // Translation polling reloads the same movie; it does not retire its
         // visible membership row or detach focused controls below that row.
@@ -1176,7 +1180,7 @@ public partial class ItemDetailViewModel : ObservableObject,
         CancelDetailLoad();
         _stateRefreshActive = true;
         _boxSetRetired = false;
-        var loadCts = new CancellationTokenSource();
+        var loadCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _loadCts = loadCts;
         var ct = loadCts.Token;
         var loadContext = _catalogApi.CaptureContext();
@@ -1187,7 +1191,7 @@ public partial class ItemDetailViewModel : ObservableObject,
         bool Current() => ReferenceEquals(_loadCts, loadCts) && !ct.IsCancellationRequested
             && LibraryId == libraryId && _catalogApi.IsCurrentContext(loadContext);
 
-        IsLoading = true;
+        IsLoading = preparedItem == null;
         SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
         FailureKind = DetailFailureKind.None;
         SetLocalizedMessage(nameof(RemoteStateErrorMessage), () => null, value => RemoteStateErrorMessage = value);
@@ -1219,7 +1223,7 @@ public partial class ItemDetailViewModel : ObservableObject,
             if (!Current()) return;
             var settledProgressSaves = _detailPrefetchCache.CaptureSettledProgressSaves();
             MediaItemDetail item;
-            try { item = await ReadDetailAsync(contentId, ct); }
+            try { item = preparedItem ?? await ReadDetailAsync(contentId, ct); }
             catch (UserStateChangedException) when (!ct.IsCancellationRequested)
             {
                 item = await _catalogApi.GetItemDetailAsync(contentId, LibraryId, ct);
@@ -1752,7 +1756,7 @@ public partial class ItemDetailViewModel : ObservableObject,
             committed = true;
 
             // Auto-select the first season
-            if (Seasons.Count > 0)
+            if (Seasons.Count > 0 && !OwnsSeriesEpisodeSelection)
                 await SelectSeasonAsync(Seasons[0].SeasonNumber);
         }
         catch (Exception ex)

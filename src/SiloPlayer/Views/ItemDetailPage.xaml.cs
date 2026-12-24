@@ -225,7 +225,8 @@ public sealed partial class ItemDetailPage : Page
 
     private void EnsureTvViewport()
     {
-        if (_tvViewport != null || ViewModel.Item?.Type is not ("series" or "season" or "episode")) return;
+        if (_seriesScreen != null || _isEmbeddedSeason || _tvViewport != null
+            || ViewModel.Item?.Type is not ("series" or "season" or "episode")) return;
         _tvViewport = new Grid();
         _tvViewport.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         _tvViewport.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -370,6 +371,12 @@ public sealed partial class ItemDetailPage : Page
 
     private void UpdateBackdropHeight()
     {
+        if (_seriesScreen != null || _isEmbeddedSeason)
+        {
+            ResetTvViewport();
+            SizeSeriesHero(ActualWidth);
+            return;
+        }
         if (ViewModel.Item?.Type is not ("series" or "season" or "episode")) ResetTvViewport();
         EnsureTvViewport();
         if (_tvViewport != null) { SizeTvViewport(); return; }
@@ -900,6 +907,7 @@ public sealed partial class ItemDetailPage : Page
         foreach (var panel in ExtrasGroupsPanel.Children.OfType<StackPanel>())
             if (panel.Children.LastOrDefault() is Grid extrasGrid) ReflowExtras(extrasGrid, width);
         LayoutAudiobook(width);
+        if (_seriesScreen != null || _isEmbeddedSeason) SizeSeriesHero(width);
     }
 
     private void UpdateSimilarGridLayout(double width)
@@ -1052,12 +1060,14 @@ public sealed partial class ItemDetailPage : Page
                 if (!Current()) return;
                 // Empty series rows may still own a loading/error presentation.
                 // Let the series layout preserve or retry it, rather than hiding it.
-                if (((changes & 4) != 0 || (changes & 2) != 0 && ViewModel.Episodes.Count == 0)
+                if (_seriesScreen != null && (changes & 7) != 0 && item != null)
+                    QueueSeriesRefresh();
+                if (_seriesScreen == null && ((changes & 4) != 0 || (changes & 2) != 0 && ViewModel.Episodes.Count == 0)
                     && item is { Type: "series" } && navigation != null)
                     _ = UpdateSeriesLayoutAsync(item.ContentId, navigation.Token);
                 if ((changes & 2) != 0 && ViewModel.Episodes.Count == 0 && item is { Type: "season" })
                 {
-                    BuildEpisodeRows();
+                    if (!_isEmbeddedSeason) BuildEpisodeRows();
                     // A parent remap retires the season's canonical rows. An
                     // explicit play target does not remove the need to reload
                     // its grid, and a legacy fallback cannot wait for a click.
@@ -1079,8 +1089,8 @@ public sealed partial class ItemDetailPage : Page
                     if (item is { Type: "season" })
                     {
                         var seasonLabel = SeasonLabel(item);
-                        BuildSeasonBreadcrumb(item, seasonLabel);
-                        TitleText.Text = string.IsNullOrWhiteSpace(item.SeriesTitle) ? seasonLabel : item.SeriesTitle;
+                        if (!_isEmbeddedSeason) BuildSeasonBreadcrumb(item, seasonLabel);
+                        TitleText.Text = _isEmbeddedSeason || string.IsNullOrWhiteSpace(item.SeriesTitle) ? seasonLabel : item.SeriesTitle;
                     }
                 }
             };
@@ -1189,6 +1199,12 @@ public sealed partial class ItemDetailPage : Page
         var music = App.Services.GetService<SiloPlayer.Services.ThemeMusicService>();
         if (e.SourcePageType == typeof(ItemDetailPage)) music?.Suspend(); else music?.Stop();
         base.OnNavigatedFrom(e);
+        RetireSeriesNavigation(clear: false);
+        DetachDetailVisit();
+    }
+
+    private void DetachDetailVisit()
+    {
         _revealedEpisodeOverviewId = null;
 
         SettingsViewModel.TitleArtPreferenceChanged -= OnTitleArtPreferenceChanged;
@@ -1260,11 +1276,23 @@ public sealed partial class ItemDetailPage : Page
     {
         RetireSiblingEpisodeScrollRequest();
         base.OnNavigatedTo(e);
+        var route = e.Parameter as ItemDetailNavigationArgs;
+        var contentId = e.Parameter as string ?? route?.ContentId;
+        if (e.NavigationMode == NavigationMode.Back && _retainedSeriesRoute != null)
+            contentId = _retainedSeriesRoute;
+        await LoadDetailRouteAsync(contentId, route?.LibraryId);
+    }
+
+    private async Task LoadDetailRouteAsync(string? contentId, int? libraryId, MediaItemDetail? preparedItem = null)
+    {
         // Navigation away removes this subscription; cached revisits need it too.
         ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
+        _uiCustomizationService.Changed -= UICustomization_Changed;
         _uiCustomizationService.Changed += UICustomization_Changed;
-        App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>().Changed += OnSeasonOverlaySettingsChanged;
+        var overlays = App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>();
+        overlays.Changed -= OnSeasonOverlaySettingsChanged;
+        overlays.Changed += OnSeasonOverlaySettingsChanged;
         _navigationCts?.Cancel();
         _navigationCts?.Dispose();
         _navigationCts = new CancellationTokenSource();
@@ -1315,16 +1343,14 @@ public sealed partial class ItemDetailPage : Page
             _playerService.PositionChanged += OnDetailPositionChanged;
         }
 
-        var route = e.Parameter as ItemDetailNavigationArgs;
-        var contentId = e.Parameter as string ?? route?.ContentId;
         if (!string.IsNullOrEmpty(contentId))
         {
             _currentContentId = contentId;
             // Watch before the first read, so a change that lands during it is not lost.
             BeginServerMetadataWatch(contentId);
-            ShowBookSkeleton(route?.LibraryId);
-            await ViewModel.LoadInLibraryAsync(contentId, route?.LibraryId,
-                _playerService?.PendingProgressSave ?? Task.CompletedTask);
+            if (preparedItem == null) ShowBookSkeleton(libraryId);
+            await ViewModel.LoadInLibraryAsync(contentId, libraryId,
+                _playerService?.PendingProgressSave ?? Task.CompletedTask, preparedItem, navigationToken);
             if (_currentContentId == contentId) HideBookSkeleton();
             if (_currentContentId != contentId || navigationToken.IsCancellationRequested)
                 return;
@@ -1337,6 +1363,18 @@ public sealed partial class ItemDetailPage : Page
             if (ViewModel.Item.ContentId != contentId)
                 return;
 
+            if (!_isEmbeddedSeason)
+            {
+                var resolved = await ResolveSeriesRouteAsync(ViewModel.Item, libraryId, navigationToken);
+                if (!IsActiveDetail(contentId, navigationToken)) return;
+                if (resolved != null && resolved.ContentId != contentId)
+                {
+                    await LoadDetailRouteAsync(resolved.ContentId, libraryId, resolved);
+                    return;
+                }
+                PrepareSeriesNavigation(ViewModel.Item);
+            }
+
             // Paint the item response immediately. Series enrichment and season
             // episode queries are companion requests in the WebUI and must not
             // hold the entire page behind another network round trip.
@@ -1348,7 +1386,7 @@ public sealed partial class ItemDetailPage : Page
             _ = LoadMediaActionCapabilitiesAsync(ViewModel.Item, navigationToken);
             StartEpisodeOrderSummary(ViewModel.Item, navigationToken);
             var music = App.Services.GetService<SiloPlayer.Services.ThemeMusicService>();
-            if (music != null) _ = music.SelectAsync(ViewModel.Item, navigationToken);
+            if (!_isEmbeddedSeason && music != null) _ = music.SelectAsync(ViewModel.Item, navigationToken);
             _requestSeasonsContentId = null;
             if (ViewModel.Item.Type == "series") _ = LoadSeriesRequestActionAsync(ViewModel.Item, navigationToken);
 
@@ -1359,7 +1397,7 @@ public sealed partial class ItemDetailPage : Page
             }
 
             // If this is an episode, enrich with series metadata
-            if (ViewModel.Item?.Type == "episode" && !string.IsNullOrEmpty(ViewModel.Item.SeriesId))
+            if (_seriesScreen == null && ViewModel.Item?.Type == "episode" && !string.IsNullOrEmpty(ViewModel.Item.SeriesId))
             {
                 _ = EnrichEpisodeAndRefreshAsync(
                     contentId,
@@ -1370,7 +1408,7 @@ public sealed partial class ItemDetailPage : Page
             // If this is a season, load its episodes for display
             if (ViewModel.Item?.Type == "season")
             {
-                EpisodesSection.Visibility = Visibility.Visible;
+                EpisodesSection.Visibility = _isEmbeddedSeason ? Visibility.Collapsed : Visibility.Visible;
                 EpisodesLoadingSkeleton.Visibility = Visibility.Visible;
                 EpisodesLoadError.Visibility = Visibility.Collapsed;
                 EpisodesPanel.Visibility = Visibility.Collapsed;
@@ -1392,7 +1430,7 @@ public sealed partial class ItemDetailPage : Page
                     EpisodesLoadingSkeleton.Visibility = Visibility.Collapsed;
                     if (!episodesLoaded)
                     {
-                        ShowSeasonEpisodesFatalError(ViewModel.Item);
+                        if (!_isEmbeddedSeason) ShowSeasonEpisodesFatalError(ViewModel.Item);
                         return;
                     }
                     EpisodesLoadError.Visibility = Visibility.Collapsed;
@@ -1423,7 +1461,7 @@ public sealed partial class ItemDetailPage : Page
             }
 
             // Load sibling episodes if this is an episode (non-blocking)
-            if (ViewModel.Item?.Type == "episode")
+            if (_seriesScreen == null && ViewModel.Item?.Type == "episode")
             {
                 SiblingEpisodesSection.Visibility = Visibility.Visible;
                 SiblingEpisodesLoadingSkeleton.Visibility = Visibility.Visible;
@@ -1434,8 +1472,8 @@ public sealed partial class ItemDetailPage : Page
 
             if (ViewModel.IsSeries)
             {
-                SeasonsSection.Visibility = Visibility.Visible;
-                SeasonsLoadingSkeleton.Visibility = Visibility.Visible;
+                SeasonsSection.Visibility = _seriesScreen == null ? Visibility.Visible : Visibility.Collapsed;
+                SeasonsLoadingSkeleton.Visibility = SeasonsSection.Visibility;
                 SeasonsLoadError.Visibility = Visibility.Collapsed;
                 SeasonsScrollViewer.Visibility = Visibility.Collapsed;
 
@@ -1453,7 +1491,8 @@ public sealed partial class ItemDetailPage : Page
                 // Paint the season result as soon as that request completes.
                 // Continue-watching lookup is independent and can take several
                 // seconds; awaiting it first left a visibly blank section.
-                await UpdateSeriesLayoutAsync(contentId, navigationToken, reloadEpisodes: true);
+                if (_seriesScreen != null) await LoadSeriesNavigationAsync(reload: false);
+                else await UpdateSeriesLayoutAsync(contentId, navigationToken, reloadEpisodes: true);
                 if (!IsActiveDetail(contentId, navigationToken)) return;
 
                 await ApplySeriesActionAsync();
@@ -1468,7 +1507,7 @@ public sealed partial class ItemDetailPage : Page
                 // current WebUI targets its first episode and labels the action
                 // "Play First Episode". Never request /watch/{season-id}.
                 // A remap reload may still own an empty grid and its skeleton.
-                if (!ViewModel.IsEpisodesLoading) BuildEpisodeRows();
+                if (!_isEmbeddedSeason && !ViewModel.IsEpisodesLoading) BuildEpisodeRows();
                 ApplySeasonAction();
                 VersionDropdownButton.Visibility = Visibility.Collapsed;
                 VersionSeparator.Visibility = Visibility.Collapsed;
@@ -1484,6 +1523,8 @@ public sealed partial class ItemDetailPage : Page
                     _ = LoadWatchDetailAsync(contentId);
                 }
             }
+            if (_seriesScreen != null && ViewModel.Item?.Type == "episode")
+                await LoadSeriesNavigationAsync(reload: false);
         }
     }
 
@@ -1811,7 +1852,7 @@ public sealed partial class ItemDetailPage : Page
         HeroPosterImage.Source = null;
         HeroPosterFallback.Text = item.Title;
         HeroPosterFallback.Visibility = item.Type is "series" or "season" ? Visibility.Visible : Visibility.Collapsed;
-        if (item.Type != "episode" && !string.IsNullOrEmpty(item.PosterUrl))
+        if (_seriesScreen == null && item.Type != "episode" && !string.IsNullOrEmpty(item.PosterUrl))
         {
             _ = LoadHeroPosterAsync(item.PosterUrl, imageToken);
             HeroPosterContainer.Visibility = Visibility.Visible;
@@ -1824,11 +1865,12 @@ public sealed partial class ItemDetailPage : Page
 
         HeroLogoImage.Source = null;
         HeroLogoImage.Visibility = Visibility.Collapsed;
-        TitleArtPending.Visibility = string.IsNullOrWhiteSpace(item.LogoUrl) ? Visibility.Collapsed : Visibility.Visible;
-        TitleText.Visibility = string.IsNullOrWhiteSpace(item.LogoUrl) ? Visibility.Visible : Visibility.Collapsed;
+        var useTitleArt = !_isEmbeddedSeason && !(_seriesScreen != null && item.Type == "episode");
+        TitleArtPending.Visibility = !useTitleArt || string.IsNullOrWhiteSpace(item.LogoUrl) ? Visibility.Collapsed : Visibility.Visible;
+        TitleText.Visibility = !useTitleArt || string.IsNullOrWhiteSpace(item.LogoUrl) ? Visibility.Visible : Visibility.Collapsed;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(TitleArtPending, item.Title);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(HeroLogoImage, item.Title);
-        _ = LoadTitleArtPreferenceAsync(item, imageToken);
+        if (useTitleArt) _ = LoadTitleArtPreferenceAsync(item, imageToken);
 
         // Studio/network kicker — uppercase line above the title. Networks
         // win for series, studios for movies. First one only.
@@ -1873,7 +1915,8 @@ public sealed partial class ItemDetailPage : Page
         {
             // Clickable breadcrumb: Series › Season N › Episode M
             // The season link navigates by season content_id (resolved async below).
-            BuildEpisodeBreadcrumb(item);
+            if (_seriesScreen != null) RenderSeriesEpisodeHero(item);
+            else BuildEpisodeBreadcrumb(item);
 
             // Hide the plain tagline — breadcrumb replaces it
             TaglineText.Visibility = Visibility.Collapsed;
@@ -1886,12 +1929,12 @@ public sealed partial class ItemDetailPage : Page
             }
             YearText.Text = FormatDetailDate(item.AirDate);
 
-            TitleText.Text = item.Title;
+            if (_seriesScreen == null) TitleText.Text = item.Title;
         }
         else if (item.Type == "season")
         {
             var seasonLabel = SeasonLabel(item);
-            TitleText.Text = string.IsNullOrWhiteSpace(item.SeriesTitle)
+            TitleText.Text = _isEmbeddedSeason || string.IsNullOrWhiteSpace(item.SeriesTitle)
                 ? seasonLabel
                 : item.SeriesTitle;
             var seasonIndicator = item.IsSpecials == true || item.SeasonNumber == 0 ? "Specials" : $"Season {item.SeasonNumber ?? 0}";
@@ -1902,7 +1945,7 @@ public sealed partial class ItemDetailPage : Page
             YearText.Text = !string.IsNullOrWhiteSpace(item.AirDate) && item.AirDate.Length >= 4
                 ? item.AirDate[..4]
                 : item.Year > 0 ? item.Year.ToString() : "";
-            BuildSeasonBreadcrumb(item, seasonLabel);
+            if (!_isEmbeddedSeason) BuildSeasonBreadcrumb(item, seasonLabel);
         }
         else if (item.Type == "series")
         {
@@ -2023,7 +2066,8 @@ public sealed partial class ItemDetailPage : Page
         BuildMediaLocationsSection(canCurateMetadata, item.Versions);
 
         // Load backdrop
-        _ = LoadBackdropAsync(item, imageToken);
+        if (_seriesScreen != null && item.Type != "episode") LoadSeriesHeroBackdrop(item, imageToken);
+        else if (!_isEmbeddedSeason) _ = LoadBackdropAsync(item, imageToken);
 
         BuildTrailers(item.Videos ?? []);
         BuildExtras(item.Extras ?? []);
@@ -2778,7 +2822,12 @@ public sealed partial class ItemDetailPage : Page
         // Overview loading/reveal changes do not retire unchanged card actions or still loads.
         if (_episodeCardSpoilerOwner == cardOwner) return;
         _episodeCardSpoilerOwner = cardOwner;
-        if (item.Type == "episode") BuildSiblingEpisodeCards();
+        if (_seriesScreen != null)
+        {
+            if (_imageCts != null && item.Type == "episode") LoadSeriesHeroBackdrop(item, _imageCts.Token);
+            RefreshRealizedSeriesCards();
+        }
+        else if (item.Type == "episode") BuildSiblingEpisodeCards();
     }
     private void RevealEpisodeOverviewButton_Click(object sender, RoutedEventArgs e)
     {
@@ -4958,6 +5007,7 @@ public sealed partial class ItemDetailPage : Page
         SplitPlayButton.Visibility = playable ? Visibility.Visible : Visibility.Collapsed;
         PrimaryPlayButton.IsEnabled = playable;
         SplitPlayButton.Opacity = playable ? 1 : .5;
+        UpdateSeriesPlayTargetLabel();
     }
 
     private bool ApplyAuthoritativeSeriesAction()
@@ -4975,6 +5025,7 @@ public sealed partial class ItemDetailPage : Page
         PrimaryPlayButton.Resources["ButtonBackgroundDisabled"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         PrimaryPlayButton.Resources["ButtonBorderBrushDisabled"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         PrimaryPlayButton.Resources["ButtonForegroundDisabled"] = Application.Current.Resources["AccentForegroundBrush"];
+        UpdateSeriesPlayTargetLabel();
         return true;
     }
 
@@ -8284,7 +8335,7 @@ public sealed partial class ItemDetailPage : Page
     /// Build a compact vertical episode card for the grid layout: 16:9 still on
     /// top (with progress bar overlay), shared code/title, metadata and three-line caption.
     /// </summary>
-    private FrameworkElement CreateEpisodeCard(Episode episode, bool isCurrent = false)
+    private FrameworkElement CreateEpisodeCard(Episode episode, bool isCurrent = false, bool seriesRail = false)
     {
         var api = App.Services.GetRequiredService<SiloApiClient>();
         var identity = api.CaptureIdentityContext();
@@ -8342,7 +8393,7 @@ public sealed partial class ItemDetailPage : Page
         };
         stillBorder.Child = stillPlaceholder;
         if (!string.IsNullOrEmpty(episode.StillUrl))
-            _ = LoadEpisodeStillAsync(stillBorder, episode);
+            _ = LoadEpisodeStillAsync(stillBorder, episode, actionToken);
 
         // The ratio participates in the first measure, before caption layout.
         // Assigning Height from SizeChanged could leave the scrollport with
@@ -8350,6 +8401,21 @@ public sealed partial class ItemDetailPage : Page
         var stillWrapper = new Grid();
         stillWrapper.Children.Add(stillBorder);
         AddEpisodeCardOverlays(stillWrapper, episode);
+        Border? watchedDisc = null;
+        if (seriesRail)
+        {
+            stillBorder.CornerRadius = new CornerRadius(12);
+            watchedDisc = SeriesWatchedDisc();
+            var disc = watchedDisc;
+            stillWrapper.Children.Add(disc);
+            stillWrapper.SizeChanged += (_, args) =>
+            {
+                var size = Math.Clamp(args.NewSize.Height * .125, 18, 24);
+                disc.Height = disc.Width = size;
+                disc.Margin = new Thickness(Math.Clamp(Math.Min(args.NewSize.Height, args.NewSize.Width) * .045, 5, 9));
+                ((FontIcon)disc.Child).FontSize = size * .7;
+            };
+        }
         var stillAspect = new EpisodeStillAspectPanel();
         stillAspect.Children.Add(stillWrapper);
 
@@ -8381,7 +8447,7 @@ public sealed partial class ItemDetailPage : Page
         var hideOverview = _episodeSpoilerPreferences?.HideOverviews == true &&
             EpisodeSpoilerPolicy.IsUnwatched(episode.UserData?.Played, episode.UserData?.IsInProgress, episode.UserData?.PositionSeconds);
         var caption = new EpisodeCardCaption(episode, FormatDetailDate(episode.AirDate), hideOverview,
-            _tvViewport != null && ActualWidth < 1024, isCurrent, ViewModel.Item?.EpisodeLabels);
+            _tvViewport != null && ActualWidth < 1024, isCurrent, ViewModel.Item?.EpisodeLabels, seriesRail);
         var content = new StackPanel { Spacing = 0, Children = { stillAspect, caption } };
         var defaultBg = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         var mediaItem = new MediaItem
@@ -8437,6 +8503,11 @@ public sealed partial class ItemDetailPage : Page
         if (isCurrent) AutomationProperties.SetItemStatus(button, "Current episode");
         button.Click += (_, _) =>
         {
+            if (seriesRail)
+            {
+                if (IsCurrentCardOwner()) OpenSeriesEpisode(episode);
+                return;
+            }
             App.Services.GetRequiredService<ItemDetailPrefetchCache>()
                 .Prefetch(episode.ContentId, EpisodeLinkLibraryPolicy.LibraryFor(episode, ViewModel.LibraryId));
             App.Services.GetRequiredService<NavigationService>()
@@ -8470,6 +8541,8 @@ public sealed partial class ItemDetailPage : Page
                 mediaItem.UserState?.Played, mediaItem.UserState?.IsInProgress, mediaItem.PositionSeconds);
             caption.UpdateState(episode, FormatDetailDate(episode.AirDate), hidden,
                 _tvViewport != null && ActualWidth < 1024, current.ShowWatchedIndicator, mediaItem.EpisodeLabels);
+            if (watchedDisc != null)
+                watchedDisc.Visibility = current.ShowWatchedIndicator ? Visibility.Visible : Visibility.Collapsed;
         }
 
         button.ContextFlyout = MediaItemMenu.Build(
@@ -8684,7 +8757,7 @@ public sealed partial class ItemDetailPage : Page
                 episode.UserData?.Played, episode.UserData?.IsInProgress, episode.UserData?.PositionSeconds,
                 _episodeSpoilerPreferences?.HideImages == true);
             if (hideStill != nextHideStill && !string.IsNullOrEmpty(episode.StillUrl))
-                _ = LoadEpisodeStillAsync(stillBorder, episode);
+                _ = LoadEpisodeStillAsync(stillBorder, episode, actionToken);
             hideStill = nextHideStill;
         });
 
@@ -8808,11 +8881,11 @@ public sealed partial class ItemDetailPage : Page
     }
 
     private long _cardArtworkLoadRevision;
-    private async Task LoadEpisodeStillAsync(Border stillBorder, Episode episode)
+    private async Task LoadEpisodeStillAsync(Border stillBorder, Episode episode, CancellationToken? lifetime = null)
     {
         var owner = ViewModel.Item;
         var navigationOwner = _navigationCts;
-        var token = navigationOwner?.Token ?? CancellationToken.None;
+        var token = lifetime ?? navigationOwner?.Token ?? CancellationToken.None;
         var api = App.Services.GetRequiredService<SiloApiClient>();
         var context = api.CaptureContext();
         var stillUrl = episode.StillUrl!;

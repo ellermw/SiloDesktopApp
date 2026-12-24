@@ -37,7 +37,7 @@ public sealed partial class ItemDetailPage
         var item = ViewModel.Item;
         var index = item?.Type == "episode" ? EpisodeRange.IndexOfRow(_siblingEpisodes, item.ContentId) : -1;
         var row = index >= 0 ? _siblingEpisodes[index] : null;
-        _episodeRangeRow = row is not null && row.ContentId == item?.ContentId && EpisodeRange.Count(row) > 1
+        _episodeRangeRow = row is not null && (_seriesScreen != null || row.ContentId == item?.ContentId) && EpisodeRange.Count(row) > 1
             ? row : null;
         if (item?.EpisodeNumber is { } episode && _episodeBreadcrumb is { } breadcrumb)
             breadcrumb.Text = EpisodeBreadcrumbLabel(item, episode);
@@ -91,7 +91,8 @@ public sealed partial class ItemDetailPage
         });
         foreach (var part in parts)
         {
-            if (_episodePartsContentId == first.ContentId && selectedId == part.ContentId)
+            if ((_episodePartsContentId == first.ContentId && selectedId == part.ContentId)
+                || selectedId == null && item?.ContentId == part.ContentId)
                 selectedIndex = EpisodePartsTabs.Children.Count;
             AddEpisodePartTab(first.SeasonNumber, part);
         }
@@ -103,8 +104,15 @@ public sealed partial class ItemDetailPage
     private void EpisodePartOfLink_Click(object sender, RoutedEventArgs e)
     {
         if (EpisodePartOfLink.Tag is string id)
+        {
+            if (_seriesScreen is { } screen)
+            {
+                _ = SwitchSeriesDetailAsync(id, screen.Library);
+                return;
+            }
             App.Services.GetRequiredService<NavigationService>()
                 .Navigate<ItemDetailPage>(MediaNavigationContext.Detail(id, ViewModel.LibraryId));
+        }
     }
 
     private static string EpisodePartName(SpannedEpisode part) => !string.IsNullOrWhiteSpace(part.Title)

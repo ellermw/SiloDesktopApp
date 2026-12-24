@@ -15,15 +15,17 @@ public sealed partial class EpisodeCardCaption : StackPanel
     public Grid MetadataRow { get; }
     public EpisodeCaptionPresentation Presentation { get; private set; }
     private readonly FrameworkElement _translationIndicator;
+    private readonly bool _seriesRail;
 
     public EpisodeCardCaption(Episode episode, string? formattedAirDate, bool hideOverview,
-        bool compactTv, bool current, string? episodeLabels = null)
-        : this(episode, formattedAirDate, hideOverview, compactTv, current, episode.UserData?.Played == true, episodeLabels) { }
+        bool compactTv, bool current, string? episodeLabels = null, bool seriesRail = false)
+        : this(episode, formattedAirDate, hideOverview, compactTv, current, episode.UserData?.Played == true, episodeLabels, seriesRail) { }
 
     public EpisodeCardCaption(Episode episode, string? formattedAirDate, bool hideOverview,
-        bool compactTv, bool current, bool watched, string? episodeLabels = null)
+        bool compactTv, bool current, bool watched, string? episodeLabels = null, bool seriesRail = false)
     {
         Name = "EpisodeCardCaption";
+        _seriesRail = seriesRail;
         Presentation = Present(episode, formattedAirDate, hideOverview, episodeLabels);
         Spacing = 4;
         Margin = new Thickness(0, 8, 0, 0);
@@ -45,7 +47,8 @@ public sealed partial class EpisodeCardCaption : StackPanel
         WatchedIndicator.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse { Stroke = muted, StrokeThickness = 1.5 });
         WatchedIndicator.Children.Add(new FontIcon { Glyph = "\uE73E", FontSize = 8, Foreground = muted,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
-        Grid.SetColumn(WatchedIndicator, 1); titleRow.Children.Add(WatchedIndicator);
+        Grid.SetColumn(WatchedIndicator, 1);
+        if (!seriesRail) titleRow.Children.Add(WatchedIndicator);
         Children.Add(titleRow);
 
         MetadataRow = new Grid { ColumnSpacing = 8 };
@@ -84,7 +87,7 @@ public sealed partial class EpisodeCardCaption : StackPanel
             TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 3, LineHeight = 18, MinHeight = 54,
             LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
-            Visibility = compactTv || Presentation.Overview.Length == 0 ? Visibility.Collapsed : Visibility.Visible,
+            Visibility = !seriesRail && (compactTv || Presentation.Overview.Length == 0) ? Visibility.Collapsed : Visibility.Visible,
         };
         Children.Add(OverviewText);
         MediaItemCardActions.BindText(this, "Caption", _ => RefreshDisplay(episode, formattedAirDate, hideOverview, episodeLabels));
@@ -96,7 +99,7 @@ public sealed partial class EpisodeCardCaption : StackPanel
         Presentation = Present(episode, formattedAirDate, hideOverview, episodeLabels);
         WatchedIndicator.Visibility = watched ? Visibility.Visible : Visibility.Collapsed;
         OverviewText.Text = Presentation.Overview;
-        OverviewText.Visibility = compactTv || Presentation.Overview.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        OverviewText.Visibility = !_seriesRail && (compactTv || Presentation.Overview.Length == 0) ? Visibility.Collapsed : Visibility.Visible;
         _translationIndicator.Visibility = Presentation.ShowTranslation ? Visibility.Visible : Visibility.Collapsed;
         MediaItemCardActions.BindText(this, "Caption", _ => RefreshDisplay(episode, formattedAirDate, hideOverview, episodeLabels));
         UpdateMetadataVisibility(compactTv, episodeLabels);
