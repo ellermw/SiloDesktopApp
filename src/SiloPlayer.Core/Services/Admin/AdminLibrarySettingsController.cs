@@ -22,6 +22,8 @@ public sealed record AdminLibrarySettingsState
     public IReadOnlyDictionary<string, string> Values { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> PersistedValues { get; init; } = new Dictionary<string, string>();
     public IReadOnlyCollection<string> DirtyKeys { get; init; } = [];
+    /// <summary>Keys of <see cref="AdminLibrarySettingsRules.OfferedOnlyWhenReported"/> this server does not report.</summary>
+    public IReadOnlyCollection<string> UnreportedKeys { get; init; } = [];
     public IReadOnlyCollection<string> ManagedByEnv { get; init; } = [];
     /// <summary>The same keys with the variable that sets each; drives the row notes.</summary>
     public AdminEnvManagedSettings EnvManaged { get; init; } = AdminEnvManagedSettings.None;
@@ -31,6 +33,7 @@ public sealed record AdminLibrarySettingsState
     public bool RatingSourcesSupported { get; init; }
     public bool RatingSourcesLoaded { get; init; }
     public bool RatingSourcesError { get; init; }
+    public bool RatingDraftUnavailable => !RatingSourcesLoaded && DirtyKeys.Contains(AdminLibrarySettingsRules.ExtraRatingSources);
     public IReadOnlyList<AdminRatingSource> RatingSources { get; init; } = [];
     /// <summary>True only after a successful bounded node list read.</summary>
     public bool NodesKnown { get; init; }
@@ -41,7 +44,7 @@ public sealed record AdminLibrarySettingsState
 /// <summary>
 /// Page-owned guarded settings state for Manage &gt; Libraries &gt; Settings. The one shared
 /// <see cref="AdminSettingsForm"/> supplies strong-ETag writes, conflict review, late-edit preservation and retirement.
-/// Rating capabilities and node availability are advisory reads and never block the settings form itself.
+/// Rating availability matters for a save only when the draft includes rating changes. Node availability is advisory.
 /// </summary>
 public sealed class AdminLibrarySettingsController : IDisposable
 {
@@ -56,6 +59,7 @@ public sealed class AdminLibrarySettingsController : IDisposable
     private readonly object _gate = new();
     private AdminSettingsForm? _form;
     private AdminLibrarySettingsState _state = new();
+    private int _ratingRead;
     private bool _disposed;
 
     public AdminLibrarySettingsController(AdminServerSettingsApi settingsApi, AdminLibrarySettingsApi libraryApi,
@@ -74,14 +78,16 @@ public sealed class AdminLibrarySettingsController : IDisposable
         MonitorAuthorityLease owner;
         try { _lifetime.Resume(); owner = _lifetime.Open(); }
         catch (OperationCanceledException) { Clear(); return; }
+        int ratingRead;
         lock (_gate)
         {
+            ratingRead = ++_ratingRead;
             _form?.Discard(); _form = null;
             _state = new() { Owner = owner, Loading = true, RatingSourcesLoading = true };
         }
         Changed?.Invoke();
         _store.Invalidate();
-        await Task.WhenAll(LoadSettingsAsync(owner, false, false), LoadRatingSourcesAsync(owner), LoadNodesAsync(owner)).ConfigureAwait(false);
+        await Task.WhenAll(LoadSettingsAsync(owner, false, false), LoadRatingSourcesAsync(owner, ratingRead), LoadNodesAsync(owner)).ConfigureAwait(false);
     }
 
     public async Task ReloadAsync(bool preserveDraft)
@@ -90,13 +96,18 @@ public sealed class AdminLibrarySettingsController : IDisposable
         try { action = _lifetime.CaptureAction(); } catch (OperationCanceledException) { return; }
         using (action)
         {
-            lock (_gate) { if (_state.Saving || _state.Loading) return; }
+            int ratingRead;
+            lock (_gate)
+            {
+                if (_state.Saving || _state.Loading) return;
+                ratingRead = ++_ratingRead;
+            }
             _store.Invalidate();
             Update(action, () => _state = _state with
             {
-                Loading = true, Error = null, RatingSourcesLoading = true, RatingSourcesError = false, NodesKnown = false,
+                Loading = true, Error = null, RatingSourcesLoading = true, RatingSourcesLoaded = false, RatingSourcesError = false, NodesKnown = false,
             });
-            await Task.WhenAll(LoadSettingsAsync(action, true, preserveDraft), LoadRatingSourcesAsync(action), LoadNodesAsync(action)).ConfigureAwait(false);
+            await Task.WhenAll(LoadSettingsAsync(action, true, preserveDraft), LoadRatingSourcesAsync(action, ratingRead), LoadNodesAsync(action)).ConfigureAwait(false);
         }
     }
 
@@ -107,10 +118,16 @@ public sealed class AdminLibrarySettingsController : IDisposable
         var restart = _store.GetRestartKeysAsync(owner);
         AdminSettingsSensitiveStatus? status = null;
         LoggingRestartKeys restartKeys = new();
-        bool sensitiveError = false;
         try { status = await sensitive.ConfigureAwait(false); }
         catch (OperationCanceledException) when (!owner.IsCurrent) { return; }
-        catch { sensitiveError = true; }
+        catch { }
+        // The status applies to the existing draft even if the effective snapshot fails to refresh.
+        void ApplyEnvironment()
+        {
+            var environment = AdminEnvManagedSettings.Resolve(status, _state.EnvManaged);
+            _form?.ApplyEnvironment(environment);
+            _state = _state with { SensitiveStatusError = status == null, ManagedByEnv = environment.Keys, EnvManaged = environment };
+        }
         try { restartKeys = await restart.ConfigureAwait(false); }
         catch (OperationCanceledException) when (!owner.IsCurrent) { return; }
         catch { }
@@ -121,70 +138,57 @@ public sealed class AdminLibrarySettingsController : IDisposable
             {
                 if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
                 else _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag);
-                // A key the environment sets now loses its draft, and is never sent.
-                var environment = AdminEnvManagedSettings.Resolve(status, _state.EnvManaged);
-                _form.ApplyEnvironment(environment);
+                ApplyEnvironment();
+                // A reload can reach a server without a key the page holds a draft for. The row goes, so the draft goes too and is never sent.
+                var unreported = AdminLibrarySettingsRules.OfferedOnlyWhenReported.Where(key => !snapshot.Values.ContainsKey(key)).ToArray();
+                foreach (var key in unreported) _form.Reset(key);
                 _state = _state with
                 {
                     Loading = false, Loaded = true, Conflict = false, OutcomeUnknown = false,
-                    Error = null, ErrorCode = null, Failure = null, SensitiveStatusError = sensitiveError,
-                    ManagedByEnv = environment.Keys, EnvManaged = environment,
+                    Error = null, ErrorCode = null, Failure = null,
                     RestartKeys = restartKeys,
+                    UnreportedKeys = Array.AsReadOnly(unreported),
                 };
             });
         }
         catch (OperationCanceledException) when (!owner.IsCurrent) { }
         catch (Exception error)
         {
-            Update(owner, () => _state = _state with
+            Update(owner, () =>
             {
-                Loading = false, Error = "Could not load settings. Try again.",
-                ErrorCode = (error as ApiException)?.ErrorCode, Failure = AdminFailures.Classify(error, owner),
+                ApplyEnvironment();
+                _state = _state with
+                {
+                    Loading = false, Error = "Could not load settings. Try again.",
+                    ErrorCode = (error as ApiException)?.ErrorCode, Failure = AdminFailures.Classify(error, owner),
+                };
             });
         }
     }
 
-    private async Task LoadRatingSourcesAsync(MonitorAuthorityLease owner)
+    private async Task LoadRatingSourcesAsync(MonitorAuthorityLease owner, int ratingRead)
     {
-        bool supported;
-        try { supported = await _libraryApi.SupportsPluginRatingSourcesAsync(owner).ConfigureAwait(false); }
-        catch (OperationCanceledException) when (!owner.IsCurrent) { return; }
-        catch
-        {
-            // The WebUI treats a failed capability read like an older server: no Ratings group.
-            Update(owner, () => _state = _state with
-            {
-                RatingSourcesLoading = false, RatingSourcesSupported = false, RatingSourcesLoaded = false,
-                RatingSourcesError = false, RatingSources = [],
-            });
-            return;
-        }
-        if (!supported)
-        {
-            Update(owner, () => _state = _state with
-            {
-                RatingSourcesLoading = false, RatingSourcesSupported = false, RatingSourcesLoaded = false,
-                RatingSourcesError = false, RatingSources = [],
-            });
-            return;
-        }
-        Update(owner, () => _state = _state with { RatingSourcesSupported = true });
+        bool? supported = null;
+        IReadOnlyList<AdminRatingSource>? sources = null;
         try
         {
-            var sources = await _libraryApi.ListRatingSourcesAsync(owner).ConfigureAwait(false);
-            Update(owner, () => _state = _state with
-            {
-                RatingSourcesLoading = false, RatingSourcesLoaded = true, RatingSourcesError = false, RatingSources = sources,
-            });
+            supported = await _libraryApi.SupportsPluginRatingSourcesAsync(owner).ConfigureAwait(false);
+            if (supported == true) sources = await _libraryApi.ListRatingSourcesAsync(owner).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!owner.IsCurrent) { }
-        catch
+        catch (OperationCanceledException) when (!owner.IsCurrent) { return; }
+        catch (ApiException error) when (supported == null && error.StatusCode == 404) { supported = false; }
+        catch { /* A failed capability or list read keeps the draft for review. */ }
+        Update(owner, () =>
         {
-            Update(owner, () => _state = _state with
+            // Settings can finish before this read, allowing another reload to supersede it.
+            if (ratingRead != _ratingRead) return;
+            if (supported == false) _form?.Reset(AdminLibrarySettingsRules.ExtraRatingSources);
+            _state = _state with
             {
-                RatingSourcesLoading = false, RatingSourcesLoaded = false, RatingSourcesError = true, RatingSources = [],
-            });
-        }
+                RatingSourcesLoading = false, RatingSourcesSupported = supported == true, RatingSourcesLoaded = sources != null,
+                RatingSourcesError = supported != false && sources == null, RatingSources = sources ?? [],
+            };
+        });
     }
 
     private async Task LoadNodesAsync(MonitorAuthorityLease owner)
@@ -204,7 +208,8 @@ public sealed class AdminLibrarySettingsController : IDisposable
 
     // An unread environment-managed status locks every key: any of them may be set by the environment.
     private bool CanEdit(string key) => _form != null && _state.Loaded && !_state.Loading && !_state.SensitiveStatusError &&
-        !_state.ManagedByEnv.Contains(key);
+        (key != AdminLibrarySettingsRules.ExtraRatingSources || _state.RatingSourcesLoaded) &&
+        !_state.ManagedByEnv.Contains(key) && !_state.UnreportedKeys.Contains(key);
 
     public void Set(string key, string value)
     {
@@ -253,7 +258,7 @@ public sealed class AdminLibrarySettingsController : IDisposable
                 if (!_lifetime.IsCurrent(action) || _form == null || _state.Loading || _state.Saving || _state.Conflict || _state.OutcomeUnknown) return;
                 if (_state.Errors.Keys.Any(key => !_state.ManagedByEnv.Contains(key))) return;
                 // A draft kept across a failed status read stays staged, but is not written until a reload succeeds.
-                if (_state.SensitiveStatusError) return;
+                if (_state.SensitiveStatusError || _state.RatingDraftUnavailable) return;
                 intent = _form.CaptureSave(_state.ManagedByEnv);
                 if (intent.Values.Count == 0) { _form.EndSave(intent); return; }
                 _state = _state with { Saving = true, Error = null, ErrorCode = null, Failure = null };
