@@ -17,6 +17,8 @@ namespace SiloPlayer.Views.Admin;
 public sealed partial class AdminDevicesPage
 {
     private sealed record AccountDevices(IReadOnlyList<JsonElement>? Rows, bool Failed);
+    /// <summary>One page of accounts, or why there is none: a failed read, or (neither) one whose answer is no longer wanted.</summary>
+    private sealed record AccountsPage(AdminDeviceAccountsPage? Page, bool Failed);
 
     private bool _accountsOffered, _accountsFailed, _accountsLoading, _accountsPageFailed;
     private bool _fleetLoaded, _fleetLoading, _fleetFailed;
@@ -25,6 +27,12 @@ public sealed partial class AdminDevicesPage
     private readonly Dictionary<string, AccountDevices> _accountDevices = new(StringComparer.Ordinal);
     private string? _accountsNext;
     private JsonElement _summary;
+    // Account pages are read by one run at a time: a refresh of the pages on show, or the next page.
+    private readonly SemaphoreSlim _accountsGate = new(1, 1);
+    private int _accountsRefreshes, _accountPages;
+    private Button? _moreAccounts;
+    private bool _fleetStale;
+    private bool MoreAccountsIdle => !_accountsLoading && _accountsRefreshes == 0;
 
     private bool UsesAccounts => _accountsOffered && !_accountsFailed;
     private bool ByAccount => UsesAccounts && !HasAnyFilter && _groupBy == "user";
@@ -33,6 +41,7 @@ public sealed partial class AdminDevicesPage
     {
         _accountsOffered = _accountsFailed = _accountsLoading = _accountsPageFailed = _fleetLoaded = _fleetLoading = _fleetFailed = false;
         _accounts.Clear(); _accountCursors.Clear(); _accountDevices.Clear(); _accountsNext = null; _summary = default;
+        _accountPages = 0; _moreAccounts = null; _fleetStale = false;
     }
 
     /// <summary>The counts around the list cover every device, so they do not change as you filter.</summary>
@@ -42,53 +51,87 @@ public sealed partial class AdminDevicesPage
     private AdminDeviceFleet Facets => _overridesOnly && _fleetLoaded ? AdminDevicePresentation.Fleet(Scoped.ToArray(), AnomalyKeys, DateTimeOffset.UtcNow) : Stats;
     private HashSet<string> AnomalyKeys => _anomalies.Keys.ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>One page of accounts: the first (with the counts) when <paramref name="cursor"/> is null. A failed read answers null and leaves no page error.</summary>
-    private async Task<AdminDeviceAccountsPage?> ReadAccountsPageAsync(string? cursor)
+    /// <summary>One page of accounts: the first (with the counts) when <paramref name="cursor"/> is null. A failed read leaves no page error.</summary>
+    private async Task<AccountsPage> ReadAccountsPageAsync(string? cursor, CancellationToken token)
     {
-        return await Session.ReadAsync("accounts", async lease =>
+        var read = await Session.ReadAsync("accounts", async lease =>
         {
-            try { return await _api.DeviceAccountsAsync(lease, cursor); }
-            catch (Exception error) when (error is not OperationCanceledException) { LocalLog.AppendLine("settings_error.txt", $"Device accounts read failed: {error.GetType().Name}"); return null; }
+            try { return new AccountsPage(await _api.DeviceAccountsAsync(lease, cursor, token), false); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return new AccountsPage(null, false); }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                LocalLog.AppendLine("settings_error.txt", $"Device accounts read failed: {error.GetType().Name}");
+                return new AccountsPage(null, true);
+            }
         });
+        // No answer at all: the page was left, or a newer read took this one's place. Neither is a failure.
+        return read ?? new(null, false);
     }
 
-    /// <summary>The first <paramref name="pages"/> pages again, replacing what is shown only when every one of them was read.</summary>
-    private async Task<bool> ReadAccountsAsync(MonitorAuthorityLease? owner, int pages = 1)
+    /// <summary>
+    /// The pages on show again, replacing them only when every one was read. It waits for a next page already on its way, and no further
+    /// page is asked for until it is done (official AdminDevices holds load-more while the list refetches).
+    /// </summary>
+    private async Task<bool> ReadAccountsAsync(MonitorAuthorityLease? owner, CancellationToken token = default)
     {
-        var rows = new List<JsonElement>(); var cursors = new HashSet<string>(StringComparer.Ordinal); string? cursor = null; JsonElement summary = default;
-        for (var page = 0; page < pages; page++)
+        _accountsRefreshes++;
+        if (_moreAccounts != null) _moreAccounts.IsEnabled = false;
+        try
         {
-            var read = await ReadAccountsPageAsync(cursor);
-            if (!Session.IsCurrent(owner) || read == null) return false;
-            if (read.Summary is { } counts) summary = counts;
-            rows.AddRange(read.Items);
-            // A cursor the list already visited would loop; stop there.
-            cursor = read.NextCursor is { } next && cursors.Add(next) ? next : null;
-            if (cursor == null) break;
+            await _accountsGate.WaitAsync(token);
+            try
+            {
+                var rows = new List<JsonElement>(); var cursors = new HashSet<string>(StringComparer.Ordinal); string? cursor = null; JsonElement summary = default; var pages = 0;
+                do
+                {
+                    if (!Session.IsCurrent(owner)) return false;
+                    var read = await ReadAccountsPageAsync(cursor, token);
+                    if (!Session.IsCurrent(owner) || token.IsCancellationRequested || read.Page is not { } page) return false;
+                    pages++;
+                    if (page.Summary is { } counts) summary = counts;
+                    rows.AddRange(page.Items);
+                    // A cursor the list already visited would loop; stop there.
+                    cursor = page.NextCursor is { } next && cursors.Add(next) ? next : null;
+                }
+                while (cursor != null && pages < _accountPages);
+                _accounts.Clear(); _accounts.AddRange(rows.DistinctBy(row => row.Text("user_id"))); _summary = summary; _accountPages = pages;
+                _accountCursors.Clear(); _accountCursors.UnionWith(cursors); _accountsNext = cursor; _accountsPageFailed = false;
+                return true;
+            }
+            finally { _accountsGate.Release(); }
         }
-        _accounts.Clear(); _accounts.AddRange(rows.DistinctBy(row => row.Text("user_id"))); _summary = summary;
-        _accountCursors.Clear(); _accountCursors.UnionWith(cursors); _accountsNext = cursor; _accountsPageFailed = false;
-        return true;
+        finally
+        {
+            _accountsRefreshes--;
+            if (_moreAccounts != null) _moreAccounts.IsEnabled = MoreAccountsIdle;
+        }
     }
 
     private async Task LoadMoreAccountsAsync()
     {
-        if (_accountsLoading || _accountsNext is not { } cursor) return;
+        if (!MoreAccountsIdle || _accountsNext is not { } cursor) return;
         var owner = Session.Owner; _accountsLoading = true; _accountsPageFailed = false;
-        var read = await ReadAccountsPageAsync(cursor);
-        _accountsLoading = false;
-        if (!Session.IsCurrent(owner)) return;
-        if (read == null) _accountsPageFailed = true;
-        else
+        if (_moreAccounts != null) _moreAccounts.IsEnabled = false;
+        await _accountsGate.WaitAsync();
+        try
         {
-            var known = _accounts.Select(row => row.Text("user_id")).ToHashSet(StringComparer.Ordinal);
-            _accounts.AddRange(read.Items.Where(row => known.Add(row.Text("user_id"))));
-            _accountsNext = read.NextCursor is { } next && _accountCursors.Add(next) ? next : null;
+            var read = await ReadAccountsPageAsync(cursor, default);
+            if (!Session.IsCurrent(owner)) return;
+            _accountsLoading = false;
+            if (read.Failed) _accountsPageFailed = true;
+            else if (read.Page is { } page)
+            {
+                var known = _accounts.Select(row => row.Text("user_id")).ToHashSet(StringComparer.Ordinal);
+                _accounts.AddRange(page.Items.Where(row => known.Add(row.Text("user_id"))));
+                _accountsNext = page.NextCursor is { } next && _accountCursors.Add(next) ? next : null;
+                _accountPages++;
+            }
         }
+        finally { _accountsGate.Release(); }
         RenderList();
     }
 
-    private async Task LoadAccountDevicesAsync(string userId, bool again = false)
+    private async Task LoadAccountDevicesAsync(string userId, bool again = false, CancellationToken token = default, bool render = true)
     {
         if (!again && _accountDevices.TryGetValue(userId, out var state) && !state.Failed) return;
         var owner = Session.Owner;
@@ -97,14 +140,17 @@ public sealed partial class AdminDevicesPage
         if (first) _accountDevices[userId] = new(null, false);
         var read = await Session.ReadAsync("account:" + userId, async lease =>
         {
-            try { return new AccountDevices(await _api.UserDevicesAsync(lease, userId), false); }
+            try { return new AccountDevices(await _api.UserDevicesAsync(lease, userId, token), false); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return new AccountDevices(null, false); }
             catch (Exception error) when (error is not OperationCanceledException) { return new AccountDevices(null, true); }
         });
-        if (!Session.IsCurrent(owner) || read == null) return;
+        // A newer read of this account answers instead, or the account was closed and dropped while this one was on its way.
+        if (!Session.IsCurrent(owner) || read == null || !_accountDevices.ContainsKey(userId)) return;
+        if (read.Rows == null && !read.Failed) { if (first) _accountDevices.Remove(userId); return; }
         var account = _accounts.FirstOrDefault(row => row.Text("user_id") == userId);
         _accountDevices[userId] = read.Rows == null ? read
             : new(AdminDevicePresentation.OwnedBy(read.Rows, userId, account.Text("username"), account.Text("email")), false);
-        if (ByAccount) RenderList();
+        if (render && ByAccount) RenderList();
         // The open device's flag may only be known now. Nothing is redrawn under a write, an editor or a drag.
         if (first && _device.ValueKind == JsonValueKind.Object && _device.Text("user_id") == userId && DeviceAnomaly != null &&
             !Session.Busy && !Session.NeedsReview && !_subtitleBusy && !HasSliderGesture(_rowsHost)) RenderDetailBody();
@@ -115,8 +161,15 @@ public sealed partial class AdminDevicesPage
     {
         if (_fleetLoaded || _fleetLoading) return;
         var owner = Session.Owner; _fleetLoading = true;
-        var fleet = await Session.ReadAsync("fleet", lease => _api.ListAllDevicesAsync(lease));
-        if (!Session.IsCurrent(owner)) return;
+        IReadOnlyList<JsonElement>? fleet;
+        // A change that arrives while the list is on its way makes it read once more.
+        do
+        {
+            _fleetStale = false;
+            fleet = await Session.ReadAsync("fleet", lease => _api.ListAllDevicesAsync(lease));
+            if (!Session.IsCurrent(owner)) return;
+        }
+        while (_fleetStale && fleet != null);
         _fleetLoading = false;
         if (fleet == null) { if (!_fleetLoaded) { _fleetFailed = true; RenderList(); } return; }
         SetFleet(fleet);
@@ -130,19 +183,31 @@ public sealed partial class AdminDevicesPage
         RenderPulse(); RenderFilters(); RenderList();
     }
 
-    /// <summary>After a write or a device-settings event, everything the list shows is read again: the accounts and their open devices, and the full list once it is loaded.</summary>
+    /// <summary>An account whose devices are on screen: its group is open in the account list, or it holds the open device.</summary>
+    private bool AccountShown(string userId) =>
+        userId == ActiveUser && ActiveDevice != null || ByAccount && _groupState.TryGetValue("u:" + userId, out var group) && group.Open;
+
+    /// <summary>
+    /// After a write or a device-settings event, what is on screen is read again: the account pages, the open accounts' devices, and the
+    /// full list while a filter, a search or a grouping shows it. Everything else is dropped and read when next needed.
+    /// </summary>
     private async Task RefreshListAsync(MonitorAuthorityLease? owner, CancellationToken token)
     {
         if (UsesAccounts)
         {
-            var pages = Math.Max(1, (_accounts.Count + AdminUserResourcesApi.PageSize - 1) / AdminUserResourcesApi.PageSize);
-            if (await ReadAccountsAsync(owner, pages) && !token.IsCancellationRequested) { RenderPulse(); RenderFilters(); RenderList(); }
-            foreach (var userId in _accountDevices.Keys.ToArray())
+            await ReadAccountsAsync(owner, token);
+            if (token.IsCancellationRequested || !Session.IsCurrent(owner)) return;
+            var shown = _accountDevices.Keys.Where(AccountShown).ToArray();
+            foreach (var userId in _accountDevices.Keys.Except(shown).ToArray()) _accountDevices.Remove(userId);
+            await Task.WhenAll(shown.Select(userId => LoadAccountDevicesAsync(userId, again: true, token, render: false)));
+            if (token.IsCancellationRequested || !Session.IsCurrent(owner)) return;
+            if (_fleetLoading) _fleetStale = true;
+            var fleetShown = _fleetLoaded && !ByAccount;
+            if (!fleetShown)
             {
-                if (token.IsCancellationRequested || !Session.IsCurrent(owner)) return;
-                await LoadAccountDevicesAsync(userId, again: true);
+                _fleetLoaded = _fleetFailed = false; _fleet = []; _anomalies = new Dictionary<string, AdminDeviceAnomaly>();
+                RenderPulse(); RenderFilters(); RenderList(); return;
             }
-            if (!_fleetLoaded) return;
         }
         var fleet = await Session.ReadAsync("fleet", lease => _api.ListAllDevicesAsync(lease, token));
         if (!token.IsCancellationRequested && Session.IsCurrent(owner) && fleet != null) SetFleet(fleet);
@@ -152,6 +217,7 @@ public sealed partial class AdminDevicesPage
     private void RenderAccounts()
     {
         var total = Stats.Devices;
+        _moreAccounts = null;
         _list.Children.Add(ListHead(D("list.count", ("count", total), ("count_text", total))));
         if (total == 0) { _list.Children.Add(EmptyList(hasDevices: false)); return; }
         var medians = AdminDevicePresentation.Medians(_summary);
@@ -159,7 +225,7 @@ public sealed partial class AdminDevicesPage
         foreach (var account in _accounts)
         {
             var userId = account.Text("user_id"); var key = "u:" + userId;
-            var open = _groupOpen.TryGetValue(key, out var chosen) ? chosen : only || userId == ActiveUser && ActiveDevice != null;
+            var open = GroupOpen(key, only || userId == ActiveUser && ActiveDevice != null);
             _list.Children.Add(GroupHeader(key, AccountLabel(account), userId, account.Number("flagged_count"), account.Number("device_count"),
                 account.Number("profile_count"), account.Number("override_count"), open));
             if (!open) continue;
@@ -183,7 +249,7 @@ public sealed partial class AdminDevicesPage
         {
             // Official LoadMoreOnScroll: the next page is read when the end of the list comes into view. The button also answers the keyboard.
             var more = Button(T("admin.native.userResources.showMoreUsers"), "DeviceMoreAccounts", () => _ = LoadMoreAccountsAsync());
-            more.HorizontalAlignment = HorizontalAlignment.Center; more.IsEnabled = !_accountsLoading;
+            more.HorizontalAlignment = HorizontalAlignment.Center; more.IsEnabled = MoreAccountsIdle; _moreAccounts = more;
             more.EffectiveViewportChanged += (sender, args) => { if (args.BringIntoViewDistanceY < 1 && args.EffectiveViewport.Height > 0) _ = LoadMoreAccountsAsync(); };
             _list.Children.Add(more);
         }

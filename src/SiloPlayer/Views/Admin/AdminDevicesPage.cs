@@ -27,7 +27,8 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     private bool _overridesOnly;
     private int _visibleDevices = 100;
     private readonly HashSet<string> _platforms = [], _ranges = [], _recency = [];
-    private readonly Dictionary<string, bool> _groupOpen = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (bool External, bool Open)> _groupState = new(StringComparer.Ordinal);
+    private bool _listByAccount;
     private StackPanel _rail = Stack(14), _list = Stack(0), _detail = Stack(0);
     private Border _railPanel = null!, _listPanel = null!, _detailPanel = null!;
     private ScrollViewer _listScroll = null!;
@@ -63,7 +64,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         _deviceCountObservation?.Dispose();
         _deviceCountObservation = null;
         _detailRevision++; _subtitleDialog?.Hide(); _subtitleDialog = null; _fleet = []; _values = []; _contractRevision = null; _anomalies = new Dictionary<string, AdminDeviceAnomaly>(); _device = default;
-        _search = _saved = ""; _platforms.Clear(); _ranges.Clear(); _recency.Clear(); _groupOpen.Clear(); _overridesOnly = false; _visibleDevices = 100;
+        _search = _saved = ""; _platforms.Clear(); _ranges.Clear(); _recency.Clear(); _groupState.Clear(); _overridesOnly = false; _visibleDevices = 100;
         _list.Children.Clear(); _detail.Children.Clear(); _rail.Children.Clear(); _panes = null; _pulse = null;
         ClearAccounts();
     }
@@ -173,7 +174,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     private bool HasAnyFilter => _saved.Length > 0 || _overridesOnly || _platforms.Count > 0 || _ranges.Count > 0 || _recency.Count > 0 || _search.Length > 0;
     private void ClearFilters()
     {
-        _saved = ""; _platforms.Clear(); _ranges.Clear(); _recency.Clear(); _overridesOnly = false; _search = ""; _visibleDevices = 100; _groupOpen.Clear();
+        _saved = ""; _platforms.Clear(); _ranges.Clear(); _recency.Clear(); _overridesOnly = false; _search = ""; _visibleDevices = 100; _groupState.Clear();
         if (_searchBox != null) _searchBox.Text = "";
         RenderPulse(); RenderFilters(); RenderList();
     }
@@ -194,7 +195,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
             Stat("users", stats.Users); Stat("devices", stats.Devices); Stat("profiles", stats.Profiles); Stat("overrides", stats.Overrides); if (anomalies > 0) Stat("anomalies", anomalies, true);
             var density = Inline(6); density.Children.Add(Text(D("stats.density"), 10, true)); density.Children.Add(Histogram(stats.OverrideCounts)); _pulse.Children.Add(density);
             _pulse.Children.Add(Text(D("groupBy.label"), 10, true));
-            _pulse.Children.Add(Segmented(D("groupBy.label"), [("user", D("groupBy.user")), ("platform", D("groupBy.platform")), ("activity", D("groupBy.activity"))], _groupBy, value => { _groupBy = value; _groupOpen.Clear(); RenderList(); }, "DeviceGroupBy"));
+            _pulse.Children.Add(Segmented(D("groupBy.label"), [("user", D("groupBy.user")), ("platform", D("groupBy.platform")), ("activity", D("groupBy.activity"))], _groupBy, value => { _groupBy = value; _groupState.Clear(); RenderList(); }, "DeviceGroupBy"));
         }
         if (_scopeHost != null)
         {
@@ -305,11 +306,20 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         empty.Children.Add(title); empty.Children.Add(body); if (hasDevices) empty.Children.Add(Button(D("empty.clearFilters"), "DeviceEmptyClear", ClearFilters));
         return empty;
     }
+    /// <summary>Official DeviceGroup: a group opens when the page forces it or it holds the open device, and keeps the user's choice until that changes.</summary>
+    private bool GroupOpen(string key, bool external)
+    {
+        if (!_groupState.TryGetValue(key, out var state) || state.External != external) _groupState[key] = state = (external, external);
+        return state.Open;
+    }
     private Grid GroupHeader(string key, string label, string? userId, int anomalyCount, int devices, int profiles, int overrides, bool open)
     {
         var header = new Grid { Margin = new(8, 6, 8, 2) }; header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var toggle = Id(new Button { Content = Truncated((open ? "▾  " : "▸  ") + label, 14, auto: true), HorizontalContentAlignment = HorizontalAlignment.Left, HorizontalAlignment = HorizontalAlignment.Stretch, Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new(0), Padding = new(6, 4, 6, 4) }, "DeviceGroup_" + key);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, label); toggle.Click += (_, _) => { _groupOpen[key] = !open; RenderList(); };
+        void Flip() { _groupState[key] = (_groupState[key].External, !open); RenderList(); }
+        var toggle = Id(new DisclosureButton { Open = open, Flip = Flip, Content = Truncated((open ? "▾  " : "▸  ") + label, 14, auto: true), HorizontalContentAlignment = HorizontalAlignment.Left, HorizontalAlignment = HorizontalAlignment.Stretch, Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new(0), Padding = new(6, 4, 6, 4) }, "DeviceGroup_" + key);
+        // A subclass does not pick up the theme's implicit Button style by itself.
+        if (Application.Current.Resources.TryGetValue(typeof(Button), out var themed) && themed is Style style) toggle.Style = style;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, label); toggle.Click += (_, _) => Flip();
         var meta = Inline(8);
         if (userId != null && AdminShellPage.CanOpen(AdminRouteRequest.UserDetail(userId)))
         {
@@ -324,6 +334,8 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     private void RenderList()
     {
         _list.Children.Clear();
+        // The account list and the filtered list are different views: neither keeps the other's open groups.
+        if (_listByAccount != ByAccount) { _listByAccount = ByAccount; _groupState.Clear(); }
         if (ByAccount) { RenderAccounts(); return; }
         if (!_fleetLoaded)
         {
@@ -345,7 +357,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         foreach (var group in groups)
         {
             var containsActive = group.Devices.Any(x => x.Text("user_id") == ActiveUser && x.Text("device_id") == ActiveDevice);
-            var open = _groupOpen.TryGetValue(group.Key, out var chosen) ? chosen : forceOpen || containsActive;
+            var open = GroupOpen(group.Key, forceOpen || containsActive);
             var anomalyCount = group.Devices.Count(x => _anomalies.ContainsKey(AdminDevicePresentation.DeviceKey(x)));
             _list.Children.Add(GroupHeader(group.Key, group.Label, group.UserId, anomalyCount, group.Devices.Count,
                 group.Devices.Sum(AdminDevicePresentation.ProfileCount), group.Devices.Sum(x => x.Number("override_count")), open));
@@ -372,7 +384,8 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         metadata.Margin = new Thickness(0, 2, 0, 0);
         metadata.Inlines.Add(new Run { Text = AdminNameText.SingleLine(AdminDevicePresentation.PlatformLabel(device.Text("device_platform"))) });
         metadata.Inlines.Add(new Run { Text = "\u2002" + D("separator") + "\u2002", Foreground = Brush("TertiaryTextBrush") });
-        if (AdminAppVersion.Format(device.Text("client_version"), device.Text("client_build")) is { Length: > 0 } version)
+        var version = AdminAppVersion.Format(device.Text("client_version"), device.Text("client_build"));
+        if (version.Length > 0)
         {
             metadata.Inlines.Add(new Run { Text = AdminNameText.SingleLine(version) });
             metadata.Inlines.Add(new Run { Text = "\u2002" + D("separator") + "\u2002", Foreground = Brush("TertiaryTextBrush") });
@@ -390,7 +403,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         grid.Children.Add(tile); grid.Children.Add(text); grid.Children.Add(gauge);
         var button = Id(new Button { Content = grid, HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new(8, 6, 8, 6), BorderThickness = new(0),
             Background = active ? Brush("SurfaceHoverBrush") : new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent), CornerRadius = new(6), Margin = new(6, 0, 6, 0) }, "Device_" + user + "_" + id);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, AdminNameText.Label(device.Text("device_name") is { Length: > 0 } label ? label : D("unnamedDevice"), 200) + ", " + AdminDevicePresentation.PlatformLabel(device.Text("device_platform")) + ", " + count);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, AdminNameText.Label(device.Text("device_name") is { Length: > 0 } label ? label : D("unnamedDevice"), 200) + ", " + AdminDevicePresentation.PlatformLabel(device.Text("device_platform")) + (version.Length > 0 ? ", " + AdminNameText.SingleLine(version) : "") + ", " + count);
         button.Click += (_, _) => OpenDevice(user, id); return button;
     }
     private void OpenDevice(string user, string device)
@@ -402,4 +415,22 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     private static string Relative(string value) => DateTimeOffset.TryParse(value, out var at) && DateTimeOffset.UtcNow - at > TimeSpan.FromDays(30)
         ? Date(value) : AdminPlaybackAuditText.Relative(value, DateTimeOffset.UtcNow) ?? "—";
     private static string Date(string value) => DateTimeOffset.TryParse(value, out var at) ? SiloPlayer.Helpers.DateTimeDisplay.FormatDate(at) : "—";
+}
+
+/// <summary>A button that opens and closes what follows it, and says so to UI Automation (the ExpandCollapse pattern).</summary>
+internal sealed class DisclosureButton : Button
+{
+    internal bool Open { get; init; }
+    internal Action? Flip { get; init; }
+    protected override Microsoft.UI.Xaml.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new DisclosurePeer(this);
+}
+
+internal sealed class DisclosurePeer(DisclosureButton owner) : Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(owner), Microsoft.UI.Xaml.Automation.Provider.IExpandCollapseProvider
+{
+    protected override object GetPatternCore(Microsoft.UI.Xaml.Automation.Peers.PatternInterface patternInterface) =>
+        patternInterface == Microsoft.UI.Xaml.Automation.Peers.PatternInterface.ExpandCollapse ? this : base.GetPatternCore(patternInterface);
+    public Microsoft.UI.Xaml.Automation.ExpandCollapseState ExpandCollapseState =>
+        owner.Open ? Microsoft.UI.Xaml.Automation.ExpandCollapseState.Expanded : Microsoft.UI.Xaml.Automation.ExpandCollapseState.Collapsed;
+    public void Expand() { if (!owner.Open) owner.Flip?.Invoke(); }
+    public void Collapse() { if (owner.Open) owner.Flip?.Invoke(); }
 }

@@ -47,6 +47,18 @@ public sealed class AdminUserResourceDeviceTests
     }
 
     [Fact]
+    public void SummaryTotalsHoldForAFleetLargerThanAnyList()
+    {
+        var fleet = AdminDevicePresentation.Fleet(J("""{"accounts":3,"devices":300001,"override_counts":[{"overrides":1,"devices":200000},{"overrides":7,"devices":1},{"overrides":4,"devices":100000}]}"""));
+        Assert.Equal((600007, 300001), (fleet.Overrides, fleet.WithOverrides));
+        Assert.Equal((200000, 100000, 1), (fleet.Ranges["1-2"], fleet.Ranges["3-5"], fleet.Ranges["6+"]));
+        Assert.Equal(100001, fleet.SavedViews["subtitle"]);
+        // Read highest first, as the histogram samples it.
+        Assert.Equal(300001, fleet.OverrideCounts.Count);
+        Assert.Equal((7, 4, 4, 1, 1), (fleet.OverrideCounts[0], fleet.OverrideCounts[1], fleet.OverrideCounts[100000], fleet.OverrideCounts[100001], fleet.OverrideCounts[300000]));
+    }
+
+    [Fact]
     public async Task AccountsAreReadInPagesWithTheCountsOnTheFirstAndDevicesByAccount()
     {
         using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var owner = authority.Capture();

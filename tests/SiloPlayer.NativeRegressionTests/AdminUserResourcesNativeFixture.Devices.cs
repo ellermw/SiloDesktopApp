@@ -3,6 +3,8 @@ using System.Text.Json.Nodes;
 using System.Reflection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Documents;
@@ -124,6 +126,103 @@ internal static partial class AdminUserResourcesNativeFixture
             await c.OpenAsync(new AdminRouteRequest(AdminRoute.Devices), "Devices (accounts unavailable)");
             await Until(() => All(c.Frame).OfType<AdminDevicesPage>().Any() && Has(c.Devices, "DeviceGroup_u:7"), "the full list stands in");
             Check(FullReads() == 1 && !Has(c.Devices, "DeviceRetry") && c.Devices.Session.Error == null, "a failed accounts read reads the devices instead, with no error shown");
+        });
+
+        await ScenarioAsync(c, "devices: account pages, a refresh beside them, and what stays open", async () =>
+        {
+            const string accountsPath = "/api/v2/admin/devices/accounts";
+            int AccountReads() => s.Calls.Count(x => x.Method == "GET" && x.Path == accountsPath);
+            int AccountDevices(string user) => s.Calls.Count(x => x.Method == "GET" && x.Path == "/api/v2/admin/users/" + user + "/devices");
+            int FullReads() => s.Calls.Count(x => x.Method == "GET" && x.Path == "/api/v2/admin/devices");
+            int Groups(string user) => All(c.Devices).OfType<Button>().Count(button => AutomationProperties.GetAutomationId(button) == "DeviceGroup_u:" + user);
+            Task Refresh() => (Task)typeof(AdminDevicesPage).GetMethod("RefreshFleetAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(c.Devices, [c.Devices.Session.Owner, CancellationToken.None])!;
+            Task LoadMore() => (Task)typeof(AdminDevicesPage).GetMethod("LoadMoreAccountsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(c.Devices, null)!;
+            async Task OpenAccountsAsync(string label)
+            {
+                await c.OpenAsync(new AdminRouteRequest(AdminRoute.Devices), label);
+                await Until(() => All(c.Frame).OfType<AdminDevicesPage>().Any() && Has(c.Devices, "DeviceGroup_u:7"), label + ": the accounts are listed");
+            }
+            void AddDevice(string user, string device)
+            {
+                var row = (JsonObject)s.Devices[0]!.DeepClone(); row["user_id"] = user; row["username"] = "member-" + user; row["device_id"] = device;
+                s.Devices.Insert(0, row);
+            }
+
+            // ---- the next page is read when the end of the list is in view; a refresh then shifts the page boundaries ----
+            s.Reset(); s.ByAccount = true; s.AccountPageSize = 1;
+            await OpenAccountsAsync("Devices (account pages)");
+            await Until(() => Has(c.Devices, "DeviceGroup_u:8"), "the second page arrives without a press");
+            Check(AccountReads() == 2 && s.Calls.Last(x => x.Path == accountsPath).Query.Contains("cursor=1", StringComparison.Ordinal) && !Has(c.Devices, "DeviceMoreAccounts"),
+                "the list reads its pages by cursor and stops at the last");
+            AddDevice("6", "new-desktop");
+            await Refresh();
+            await Until(() => Has(c.Devices, "DeviceGroup_u:6") && Has(c.Devices, "DeviceGroup_u:8"), "the shifted account is reached again");
+            Check(Groups("6") == 1 && Groups("7") == 1 && Groups("8") == 1 && !Has(c.Devices, "DeviceAccountsRetry"), "changed page boundaries list every account once");
+
+            // ---- a refresh that arrives while the next page is on its way waits for it, and both count ----
+            s.Reset(); s.ByAccount = true; s.AccountPageSize = 1;
+            var heldPage = s.HoldAnswer("GET", accountsPath, "cursor=");
+            try
+            {
+                await OpenAccountsAsync("Devices (refresh beside a page)");
+                await Until(() => AccountReads() == 2, "the next page is on its way");
+                AddDevice("7", "second-desktop");
+                var refresh = Refresh(); await Task.Delay(400);
+                Check(!refresh.IsCompleted && AccountReads() == 2 && !Find<Button>(c.Devices, "DeviceMoreAccounts").IsEnabled, "the refresh waits for the page and offers no other");
+                heldPage.TrySetResult(); await refresh;
+                await Until(() => Has(c.Devices, "DeviceGroup_u:8") && HasText(c.Devices, T("web.admin.devices.list.count", ("count", 4), ("count_text", 4))), "the counts are the refreshed ones");
+                Check(AccountReads() == 4 && !Has(c.Devices, "DeviceAccountsRetry") && c.Devices.Session.Error == null, "both pages were read again after the page arrived, with no error");
+            }
+            finally { heldPage.TrySetResult(); }
+
+            // ---- no page is asked for while a refresh is running, so it cannot retire the refresh ----
+            s.Reset(); s.ByAccount = true; s.AccountPageSize = 1;
+            s.Scripts.Add(new() { Method = "GET", Path = accountsPath, Query = "cursor=", Status = 500 });
+            await OpenAccountsAsync("Devices (page during a refresh)");
+            await Until(() => Has(c.Devices, "DeviceAccountsRetry"), "the failed next page offers a retry");
+            var heldFirst = s.HoldAnswer("GET", accountsPath);
+            try
+            {
+                AddDevice("7", "second-desktop");
+                var reads = AccountReads();
+                var refresh = Refresh(); await Until(() => AccountReads() == reads + 1, "the refresh is on its way");
+                await LoadMore();
+                Check(AccountReads() == reads + 1, "no page is read during the refresh");
+                heldFirst.TrySetResult(); await refresh;
+                await Until(() => Has(c.Devices, "DeviceGroup_u:8") && HasText(c.Devices, T("web.admin.devices.list.count", ("count", 4), ("count_text", 4))), "the refresh replaced the counts");
+                Check(!Has(c.Devices, "DeviceAccountsRetry") && c.Devices.Session.Error == null, "the next page follows the refresh, with no error");
+            }
+            finally { heldFirst.TrySetResult(); }
+
+            // ---- only open accounts are read again, and a filter does not inherit what was closed ----
+            s.Reset(); s.ByAccount = true;
+            var phone = s.Devices.OfType<JsonObject>().Single(device => device["device_id"]!.GetValue<string>() == "phone");
+            phone["client_version"] = "2.4.0"; phone["client_build"] = "118";
+            await OpenAccountsAsync("Devices (open groups)");
+            ExpandCollapseState State(string user) => ((IExpandCollapseProvider)FrameworkElementAutomationPeer.CreatePeerForElement(Find<Button>(c.Devices, "DeviceGroup_u:" + user))
+                .GetPattern(PatternInterface.ExpandCollapse)).ExpandCollapseState;
+            Check(State("7") == ExpandCollapseState.Collapsed, "a closed account says it is collapsed");
+            Click(Find<Button>(c.Devices, "DeviceGroup_u:7")); await Until(() => Has(c.Devices, "Device_7_phone"), "the first account opens");
+            Check(State("7") == ExpandCollapseState.Expanded && AutomationProperties.GetName(Find<Button>(c.Devices, "Device_7_phone")).Contains("2.4.0 (118)", StringComparison.Ordinal),
+                "an open account says it is expanded and a row names its app version");
+            Click(Find<Button>(c.Devices, "DeviceGroup_u:8")); await Until(() => Has(c.Devices, "Device_8_tv"), "the second account opens");
+            Click(Find<Button>(c.Devices, "DeviceGroup_u:8")); await Until(() => !Has(c.Devices, "Device_8_tv"), "the second account closes");
+            await Refresh();
+            Check(AccountDevices("7") == 2 && AccountDevices("8") == 1 && FullReads() == 0, "a refresh reads only the open account, and no full list");
+            Click(Find<Button>(c.Devices, "DeviceGroup_u:8")); await Until(() => Has(c.Devices, "Device_8_tv"), "the dropped account is read again");
+            Check(AccountDevices("8") == 2, "reopening reads the account afresh");
+            Click(Find<Button>(c.Devices, "DeviceGroup_u:7")); await Until(() => !Has(c.Devices, "Device_7_phone"), "the first account closes");
+            await SetTextAsync(Find<TextBox>(c.Devices, "DeviceSearch"), "Pocket");
+            await Until(() => Has(c.Devices, "Device_7_phone"), "a search shows the match in an account that was closed");
+            await SetTextAsync(Find<TextBox>(c.Devices, "DeviceSearch"), "");
+            await Until(() => Has(c.Devices, "DeviceGroup_u:7") && !Has(c.Devices, "DeviceListClear"), "back on the accounts");
+            Check(!Has(c.Devices, "Device_7_phone") && State("7") == ExpandCollapseState.Collapsed, "the account list does not keep the search's open groups");
+            Click(Find<Button>(c.Devices, "DeviceGroup_u:7")); await Until(() => Has(c.Devices, "Device_7_phone"), "the account opens again");
+            c.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(800, 900)); await Task.Delay(300);
+            Find<Button>(c.Devices, "DeviceGroup_u:7").StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .1 });
+            await Task.Delay(300);
+            await CaptureAsync(c.Devices, "admin-devices-accounts-compact-rows.png");
+            c.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900)); await Task.Delay(250);
         });
 
         await ScenarioAsync(c, "devices: override badges and Status fit the detail pane", async () =>

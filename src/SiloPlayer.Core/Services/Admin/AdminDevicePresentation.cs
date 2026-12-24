@@ -100,19 +100,58 @@ public static class AdminDevicePresentation
     /// <summary>The same counts from the server's summary, before the devices themselves are loaded (official fleetStatsOfSummary).</summary>
     public static AdminDeviceFleet Fleet(JsonElement summary)
     {
-        var counts = summary.Rows("override_counts").OrderByDescending(row => row.Number("overrides"))
-            .SelectMany(row => Enumerable.Repeat(row.Number("overrides"), Math.Clamp(row.Number("devices"), 0, 100_000))).Take(100_000).ToArray();
+        // Totals come from the (overrides, devices) buckets themselves, so they hold for a fleet of any size.
+        var buckets = summary.Rows("override_counts")
+            .Select(row => (Overrides: Math.Max(0, row.Number("overrides")), Devices: Math.Max(0, row.Number("devices"))))
+            .Where(bucket => bucket.Devices > 0).OrderByDescending(bucket => bucket.Overrides).ToArray();
+        static int Capped(long value) => (int)Math.Min(value, int.MaxValue);
+        int Devices(Func<int, bool> which) => Capped(buckets.Where(bucket => which(bucket.Overrides)).Sum(bucket => (long)bucket.Devices));
+        var ranges = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var bucket in buckets)
+        {
+            var range = bucket.Overrides switch { 0 => "none", <= 2 => "1-2", <= 5 => "3-5", _ => "6+" };
+            ranges[range] = Capped((long)ranges.GetValueOrDefault(range) + bucket.Devices);
+        }
         var activity = summary.Member("activity") ?? default;
         int day = activity.Number("day"), week = activity.Number("week"), month = activity.Number("month"), older = activity.Number("older");
         var platforms = summary.Rows("platform_kinds").GroupBy(row => row.Text("kind")).ToDictionary(group => group.Key, group => group.Sum(row => row.Number("devices")), StringComparer.Ordinal);
-        return new(summary.Number("accounts"), summary.Number("devices"), summary.Number("profiles"), counts.Sum(), counts.Count(count => count > 0), counts, platforms,
-            counts.GroupBy(count => count switch { 0 => "none", <= 2 => "1-2", <= 5 => "3-5", _ => "6+" }).ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal),
+        return new(summary.Number("accounts"), summary.Number("devices"), summary.Number("profiles"),
+            Capped(buckets.Sum(bucket => (long)bucket.Overrides * bucket.Devices)), Devices(count => count > 0), new BucketedCounts(buckets), platforms, ranges,
             new Dictionary<string, int>(StringComparer.Ordinal) { ["<24h"] = day, ["<7d"] = week, ["<30d"] = month, [">30d"] = older + activity.Number("unknown") },
             new Dictionary<string, int>(StringComparer.Ordinal)
             {
                 ["anomalies"] = summary.Number("flagged_devices"), ["recent"] = day + week, ["hdr"] = summary.Number("hdr_capable"),
-                ["subtitle"] = counts.Count(count => count >= 3), ["dormant"] = older,
+                ["subtitle"] = Devices(count => count >= 3), ["dormant"] = older,
             });
+    }
+
+    /// <summary>The buckets read as one list of per-device counts, highest first, without writing it out: the histogram samples a few of them.</summary>
+    private sealed class BucketedCounts : IReadOnlyList<int>
+    {
+        private readonly (int Overrides, int Devices)[] _buckets;
+        private readonly long[] _ends;
+        public BucketedCounts((int Overrides, int Devices)[] buckets)
+        {
+            _buckets = buckets; _ends = new long[buckets.Length]; long end = 0;
+            for (var i = 0; i < buckets.Length; i++) _ends[i] = end += buckets[i].Devices;
+        }
+        public int Count => _ends.Length == 0 ? 0 : (int)Math.Min(_ends[^1], int.MaxValue);
+        public int this[int index]
+        {
+            get
+            {
+                ArgumentOutOfRangeException.ThrowIfNegative(index);
+                ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Count);
+                var found = Array.BinarySearch(_ends, index + 1L);
+                return _buckets[found >= 0 ? found : ~found].Overrides;
+            }
+        }
+        public IEnumerator<int> GetEnumerator()
+        {
+            foreach (var bucket in _buckets)
+                for (var i = 0; i < bucket.Devices; i++) yield return bucket.Overrides;
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     /// <summary>The server's median overrides per device family, over every device.</summary>
