@@ -91,6 +91,7 @@ public sealed partial class ItemDetailPage
     private ItemDetailPage? _embeddedSeasonPage;
     private bool _isEmbeddedSeason;
     private bool _seriesSwitchCommitting;
+    private long _seriesSelectionRevision;
     private (string ContentId, int? Library, Season? Season)? _pendingSeriesSelection;
     private double _seriesEpisodeWidth = 240;
     private string? _seriesRevealKey;
@@ -842,8 +843,9 @@ public sealed partial class ItemDetailPage
             await SwitchSeriesDetailAsync(screen.Id, screen.Library, season);
             return;
         }
-        if (screen.Selected?.ContentId == season.ContentId && !screen.Failed) return;
+        ++_seriesSelectionRevision;
         _seriesSelectionRead?.Cancel();
+        if (screen.Selected?.ContentId == season.ContentId && !screen.Failed) return;
         StopSeriesNavigationRead(screen);
         screen.ExplicitSeason = season.SeasonNumber;
         SetSeriesRailSeason(screen, season);
@@ -881,6 +883,8 @@ public sealed partial class ItemDetailPage
         var id = partId ?? episode.ContentId;
         if (id == ViewModel.Item?.ContentId && !_seriesSwitchCommitting)
         {
+            ++_seriesSelectionRevision;
+            _seriesSelectionRead?.Cancel();
             screen.Page = screen.Rail.PageFor(id);
             _seriesRevealKey = id;
             RenderSeriesNavigation();
@@ -892,6 +896,7 @@ public sealed partial class ItemDetailPage
     private async Task SwitchSeriesDetailAsync(string contentId, int? library, Season? season = null)
     {
         if (_seriesScreen is not { } screen || _navigationCts is not { } visit) return;
+        ++_seriesSelectionRevision;
         if (_seriesSwitchCommitting)
         {
             _pendingSeriesSelection = (contentId, library, season);
@@ -962,10 +967,11 @@ public sealed partial class ItemDetailPage
         if (_pendingSeriesSelection is not { } pending || _navigationCts is not { } visit) return;
         _pendingSeriesSelection = null;
         var screen = _seriesScreen;
+        var revision = _seriesSelectionRevision;
         DispatcherQueue.TryEnqueue(() =>
         {
             if (ReferenceEquals(visit, _navigationCts) && ReferenceEquals(screen, _seriesScreen)
-                && _seriesSelectionRead == null && !visit.IsCancellationRequested)
+                && revision == _seriesSelectionRevision && _seriesSelectionRead == null && !visit.IsCancellationRequested)
                 _ = SwitchSeriesDetailAsync(pending.ContentId, pending.Library, pending.Season);
         });
     }

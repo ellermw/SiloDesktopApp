@@ -76,6 +76,7 @@ internal static class SeriesScreenNativeFixture
                 "returned first episode card");
             var first = (FrameworkElement)repeater.TryGetElement(0);
             var firstButton = Descendants<Button>(first).First(button => Equals(button.Tag, "e1"));
+            var firstEpisode = ((SeriesEpisodeCard[])repeater.ItemsSource)[0].Episode;
             var history = frame.BackStackDepth;
             await Until(() => Volatile.Read(ref fixture.Transport.FirstSeasonUnavailableReads) == 1, "unavailable read held after playable cards appear");
             Invoke(firstButton);
@@ -96,6 +97,12 @@ internal static class SeriesScreenNativeFixture
             await Until(() => ((TextBlock)page.FindName("TitleText")).Text.Contains("S01E01\u2013E02"), "multi-part hero range code");
             Check(fixture.Transport.SeriesCompanionReads() == companionReads, "An in-place episode selection re-read series companions.");
             await MediaParityNativeFixture.CaptureAsync(frame, "series-episode-selected-wide.png");
+            Invoke(rangeNext);
+            await Until(() => RailItems(page) == 5, "second range while an episode is selected");
+            typeof(ItemDetailPage).GetMethod("OpenSeriesEpisode", Private)!.Invoke(page, [firstEpisode, "e1"]);
+            await Until(() => RailItems(page) == 50 && rail.HorizontalOffset < 1, "reselecting the open episode reveals its rail position");
+            Check(page.ViewModel.Item?.ContentId == "e1" && frame.BackStackDepth == history,
+                "Revealing the current episode navigated to a different route.");
             var switchDetail = typeof(ItemDetailPage).GetMethod("SwitchSeriesDetailAsync", Private)!;
             var earlier = (Task)switchDetail.Invoke(page, ["e2", 73, null])!;
             await Until(() => fixture.Transport.SecondEpisodeEntered.Task.IsCompleted, "first rapid selection is pending");
@@ -232,9 +239,11 @@ internal static class SeriesScreenNativeFixture
             typeof(ItemDetailPage).GetMethod("OnSeriesEvent", Private)!.Invoke(page,
                 ["catalog", "catalog.item.changed", JsonSerializer.SerializeToElement(new { content_id = "series-single" })]);
             await Until(() => page.ViewModel.Seasons.Count == 2 && Pills(page).Children.Count == 2, "realtime season change updates the rail and view model");
+            await Until(() => ((TextBlock)page.FindName("PlayButtonText")).Text.Contains("S02E01"), "realtime season change updates the playback label");
             Check(((MenuFlyout)page.FindName("MoreFlyout")).Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "Shuffle")
                 && Field<ContentControl>(page, "_seriesEpisodeOrderSummary").Visibility == Visibility.Visible,
                 "A realtime season change did not update Shuffle or preserve Episode Order.");
+            await VerifyStartPartyTargetAsync(page, "single-e2");
             Program.Log("PASS: season retry and realtime changes update playback, Start Party, Shuffle, and Episode Order.");
             frame.Navigate(typeof(ItemDetailPage), "series-dates", PageTransitionHelper.ForPageChange());
             page = (ItemDetailPage)frame.Content;
@@ -295,15 +304,20 @@ internal static class SeriesScreenNativeFixture
             }
         }
         finally { nativePlayer.SetValue(fixture.Player, null); }
+        await VerifyStartPartyTargetAsync(page, "single-e1");
+        Program.Log("PASS: routed old-server Play, Play from start, and Start Party use the legacy rail target.");
+    }
+
+    private static async Task VerifyStartPartyTargetAsync(ItemDetailPage page, string target)
+    {
         var opening = (Task)typeof(ItemDetailPage).GetMethod("ShowStartPartyAsync", Private)!.Invoke(page, null)!;
         ContentDialog? dialog = null;
         await Until(() => (dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child)
             .OfType<DependencyObject>().SelectMany(Descendants<ContentDialog>).FirstOrDefault()) != null, "legacy Start Party dialog");
         var choice = Descendants<ComboBox>(dialog!).First().SelectedItem as ComboBoxItem;
-        Check(choice?.Tag is Episode { ContentId: "single-e1" }, "Legacy Start Party did not select the rail episode.");
+        Check(choice?.Tag is Episode episode && episode.ContentId == target, "Legacy Start Party did not select the current playback episode.");
         dialog!.Hide();
         await opening;
-        Program.Log("PASS: routed old-server Play, Play from start, and Start Party use the legacy rail target.");
     }
 
     private static T Field<T>(ItemDetailPage page, string field) where T : class
@@ -491,6 +505,8 @@ internal static class SeriesScreenNativeFixture
                     season_count = 1, episode_count = 1, episode_labels = "air_date", user_rating = 3 },
                 Catalog + "dated-e1" => new { content_id = "dated-e1", type = "episode", title = "A dated episode", series_id = "series-dates",
                     series_title = "By Air Date", season_number = 1, episode_number = 1, episode_labels = "air_date", air_date = past, user_rating = 3 },
+                Catalog + "single-e2" => new { content_id = "single-e2", type = "episode", title = "The next season", series_id = "series-single",
+                    season_number = 2, episode_number = 1, user_rating = 3 },
                 Catalog + "season-2" => SeasonDetail("season-2", "series-long", 2),
                 Catalog + "season-single" => SeasonDetail("season-single", "series-single", 1),
                 Catalog + "e1" => new { content_id = "e1", type = "episode", title = "The first episode", series_id = "series-long",
@@ -508,6 +524,8 @@ internal static class SeriesScreenNativeFixture
                     .Select(number => Episode($"e{number}", 1, number, past, number == 1, playable: number != 1)) },
                 Catalog + "season-2/episodes" => new { items = new[] { Episode("e2x1", 2, 1, past, false) } },
                 Catalog + "season-single/episodes" => new { items = new[] { Episode("single-e1", 1, 1, past, false) } },
+                Catalog + "season-single-2/episodes" or "/api/v2/catalog/series/series-single/seasons/2/episodes"
+                    => new { items = new[] { Episode("single-e2", 2, 1, past, false) } },
                 Catalog + "season-dates/episodes" => new { items = new[] { Episode("dated-e1", 1, 1, past, false) } },
                 "/api/v2/catalog/series/series-single/seasons/1/episodes" => new { items = new[] { Episode("single-e1", 1, 1, past, false) } },
                 "/api/v2/watch-together/capabilities" => new { state = "available", allowed = true, staged_selection = true },
