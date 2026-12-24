@@ -19,6 +19,8 @@ public sealed record AdminResourceDocument(JsonElement Value, string? ETag, stri
 }
 
 public sealed record AdminResourcePage(IReadOnlyList<JsonElement> Items, string? NextCursor, int? Revision = null);
+/// <summary>One page of the accounts that have devices; the first carries the counts over every device.</summary>
+public sealed record AdminDeviceAccountsPage(IReadOnlyList<JsonElement> Items, string? NextCursor, JsonElement? Summary);
 public sealed record AdminDeviceValues(IReadOnlyList<JsonElement> Items, int Revision);
 public sealed record AdminImportReceipt(JsonElement Value, string Location, TimeSpan RetryAfter);
 public sealed record AdminDeviceResetResult(int Completed, bool OutcomeUnknown, int? FailureStatus = null);

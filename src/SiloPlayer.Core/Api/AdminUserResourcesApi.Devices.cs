@@ -15,6 +15,26 @@ public sealed partial class AdminUserResourcesApi
         ConfigurationAsync(owner, cursor => ListDevicesAsync(owner, cursor, ct), maxPages: 100, maxRows: 10_000, tooManyMessage: Services.Admin.AdminUserResourceText.T("web.admin.errors.devicesTooMany"));
     public Task<AdminResourcePage> ListDevicesAsync(MonitorAuthorityLease owner, string? cursor = null, CancellationToken ct = default) =>
         PageAsync(owner, Devices, cursor, row => NumericId(row.Text("user_id")) + "/" + row.Text("device_id"), ct);
+    /// <summary>Official listAdminDeviceAccounts (#6730): 100 accounts a page, by name. Only a server whose capabilities name `accounts` has it.</summary>
+    public async Task<AdminDeviceAccountsPage> DeviceAccountsAsync(MonitorAuthorityLease owner, string? cursor = null, CancellationToken ct = default)
+    {
+        var path = AdminPaging.WithPage(Devices + "/accounts", PageSize, cursor) + (cursor == null ? "&summary=true" : "");
+        var body = await ReadAsync(owner, path, ct).ConfigureAwait(false);
+        if (body.Member("items") is not { ValueKind: JsonValueKind.Array } items || body.Member("page") is not { ValueKind: JsonValueKind.Object } page ||
+            page.Member("has_more")?.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw new InvalidDataException("Invalid resource page.");
+        var rows = items.EnumerateArray().ToArray();
+        if (rows.Length > PageSize || rows.Select(row => NumericId(row.Text("user_id"))).Distinct(StringComparer.Ordinal).Count() != rows.Length)
+            throw new InvalidDataException("Invalid or duplicate resource identity.");
+        var next = page.Text("next_cursor");
+        if (page.Flag("has_more") ? !AdminPaging.IsValidCursor(next) || next == cursor : next.Length > 0) throw new InvalidDataException("Invalid resource continuation.");
+        var summary = body.Member("summary") is { ValueKind: JsonValueKind.Object } counts ? counts : (JsonElement?)null;
+        if (cursor == null && summary == null) throw new InvalidDataException("The device counts are missing.");
+        owner.ThrowIfRetired();
+        return new(Array.AsReadOnly(rows), page.Flag("has_more") ? next : null, summary);
+    }
+    /// <summary>One account's devices, newest activity first. The collection is not paginated.</summary>
+    public async Task<IReadOnlyList<JsonElement>> UserDevicesAsync(MonitorAuthorityLease owner, string userId, CancellationToken ct = default) =>
+        (await PageAsync(owner, Users + "/" + NumericId(userId) + "/devices", null, row => row.Text("device_id"), ct, 0).ConfigureAwait(false)).Items;
     public async Task<JsonElement> GetDeviceAsync(MonitorAuthorityLease owner, string userId, string deviceId, CancellationToken ct = default)
     {
         var body = await ReadAsync(owner, DevicePath(userId, deviceId), ct).ConfigureAwait(false);

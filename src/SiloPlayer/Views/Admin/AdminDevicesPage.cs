@@ -65,6 +65,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         _detailRevision++; _subtitleDialog?.Hide(); _subtitleDialog = null; _fleet = []; _values = []; _contractRevision = null; _anomalies = new Dictionary<string, AdminDeviceAnomaly>(); _device = default;
         _search = _saved = ""; _platforms.Clear(); _ranges.Clear(); _recency.Clear(); _groupOpen.Clear(); _overridesOnly = false; _visibleDevices = 100;
         _list.Children.Clear(); _detail.Children.Clear(); _rail.Children.Clear(); _panes = null; _pulse = null;
+        ClearAccounts();
     }
 
     private void SetContent(params UIElement[] elements) { _host.Content.Children.Clear(); foreach (var element in elements) _host.Content.Children.Add(element); }
@@ -78,10 +79,21 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         if (!Session.IsCurrent(pageOwner)) return;
         if (capabilities.ValueKind != JsonValueKind.Object) { ShowFailure("Device administration could not be read."); return; }
         if (!capabilities.Flag("available")) { SetContent(LogsNativeUi.Header(D("title"), D("subtitle", ("shortcut", "Ctrl+K"))), Text("Device administration is unavailable on this server.")); return; }
-        var fleet = await Session.ReadAsync("fleet", owner => _api.ListAllDevicesAsync(owner));
-        if (!Session.IsCurrent(pageOwner)) return;
-        if (fleet == null) { ShowFailure("Devices could not be loaded."); return; }
-        _fleet = fleet; _anomalies = AdminDevicePresentation.Anomalies(fleet, DateTimeOffset.UtcNow); RenderFleet();
+        ClearAccounts(); _fleet = []; _anomalies = new Dictionary<string, AdminDeviceAnomaly>();
+        _accountsOffered = capabilities.Flag("accounts");
+        if (_accountsOffered)
+        {
+            _accountsFailed = !await ReadAccountsAsync(pageOwner);
+            if (!Session.IsCurrent(pageOwner)) return;
+        }
+        if (!UsesAccounts)
+        {
+            var fleet = await Session.ReadAsync("fleet", owner => _api.ListAllDevicesAsync(owner));
+            if (!Session.IsCurrent(pageOwner)) return;
+            if (fleet == null) { ShowFailure("Devices could not be loaded."); return; }
+            _fleet = fleet; _anomalies = AdminDevicePresentation.Anomalies(fleet, DateTimeOffset.UtcNow); _fleetLoaded = true;
+        }
+        RenderFleet();
         _deviceCountObservation?.Dispose();
         _deviceCountObservation = new(DispatcherQueue, token => RefreshFleetAsync(pageOwner, token));
         if (_route.Segments.Count == 2) await LoadDetailAsync(); else ShowEmptyDetail();
@@ -93,15 +105,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         using var read = CancellationTokenSource.CreateLinkedTokenSource(token);
         read.CancelAfter(TimeSpan.FromSeconds(30));
         var detailRefresh = RefreshDeviceDetailCountsAsync(pageOwner, read.Token);
-        var fleet = await Session.ReadAsync("fleet", owner => _api.ListAllDevicesAsync(owner, read.Token));
-        if (!read.IsCancellationRequested && Session.IsCurrent(pageOwner) && fleet != null)
-        {
-            _fleet = fleet;
-            _anomalies = AdminDevicePresentation.Anomalies(fleet, DateTimeOffset.UtcNow);
-            RenderPulse();
-            RenderFilters();
-            RenderList();
-        }
+        await RefreshListAsync(pageOwner, read.Token);
         await detailRefresh;
     }
 
@@ -137,6 +141,8 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         var search = Input(D("search.placeholder"), "DeviceSearch", _search); search.PlaceholderText = D("search.placeholder"); search.Header = null; search.MinWidth = 280;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, D("search.placeholder"));
         _searchBox = search; search.TextChanged += (_, _) => { _search = search.Text; _visibleDevices = 100; RenderList(); RenderFilters(); };
+        // A search needs every device; they start loading before the first key.
+        search.GotFocus += (_, _) => _ = EnsureFleetAsync();
         var elements = new List<UIElement> { LogsNativeUi.Header(D("title"), D("subtitle", ("shortcut", "Ctrl+K")), search) };
         // The official fleet pulse wraps: at a narrow width the Group by control moves to a second line instead of running out of the page.
         _pulse = new WrapPanel { HorizontalSpacing = 16, VerticalSpacing = 8, HorizontalAlignment = HorizontalAlignment.Left }; elements.Add(_pulse);
@@ -176,33 +182,34 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     private void RenderPulse()
     {
         if (_pulse == null) return; _pulse.Children.Clear();
-        if (_fleet.Count > 0)
+        var stats = Stats;
+        if (stats.Devices > 0)
         {
-            var users = _fleet.Select(x => x.Text("user_id")).Distinct().Count(); var profiles = _fleet.Sum(AdminDevicePresentation.ProfileCount); var overrides = _fleet.Sum(x => x.Number("override_count"));
+            var anomalies = stats.SavedViews.GetValueOrDefault("anomalies");
             void Stat(string key, int value, bool destructive = false)
             {
                 var row = Inline(6); var number = Text(value.ToString(CultureInfo.CurrentCulture), 14); if (destructive) number.Foreground = Brush("ErrorBrush");
                 row.Children.Add(number); row.Children.Add(Text(D("stats." + key, ("count", value)), 11, true)); _pulse.Children.Add(row);
             }
-            Stat("users", users); Stat("devices", _fleet.Count); Stat("profiles", profiles); Stat("overrides", overrides); if (_anomalies.Count > 0) Stat("anomalies", _anomalies.Count, true);
-            var density = Inline(6); density.Children.Add(Text(D("stats.density"), 10, true)); density.Children.Add(Histogram()); _pulse.Children.Add(density);
+            Stat("users", stats.Users); Stat("devices", stats.Devices); Stat("profiles", stats.Profiles); Stat("overrides", stats.Overrides); if (anomalies > 0) Stat("anomalies", anomalies, true);
+            var density = Inline(6); density.Children.Add(Text(D("stats.density"), 10, true)); density.Children.Add(Histogram(stats.OverrideCounts)); _pulse.Children.Add(density);
             _pulse.Children.Add(Text(D("groupBy.label"), 10, true));
             _pulse.Children.Add(Segmented(D("groupBy.label"), [("user", D("groupBy.user")), ("platform", D("groupBy.platform")), ("activity", D("groupBy.activity"))], _groupBy, value => { _groupBy = value; _groupOpen.Clear(); RenderList(); }, "DeviceGroupBy"));
         }
         if (_scopeHost != null)
         {
             _scopeHost.Children.Clear();
-            if (_fleet.Count > 0)
-                _scopeHost.Children.Add(Segmented(D("scope.allDevices"), [("all", D("scope.allDevices") + "  " + _fleet.Count), ("overrides", D("scope.withOverrides") + "  " + _fleet.Count(x => x.Number("override_count") > 0))],
+            if (stats.Devices > 0)
+                _scopeHost.Children.Add(Segmented(D("scope.allDevices"), [("all", D("scope.allDevices") + "  " + stats.Devices), ("overrides", D("scope.withOverrides") + "  " + stats.WithOverrides)],
                     _overridesOnly ? "overrides" : "all", value => { _overridesOnly = value == "overrides"; _visibleDevices = 100; RenderFilters(); RenderList(); if (_device.ValueKind == JsonValueKind.Object) RenderDetailBody(); }, "DeviceScope"));
         }
     }
-    private FrameworkElement Histogram()
+    private static FrameworkElement Histogram(IReadOnlyList<int> counts)
     {
-        var counts = _fleet.Select(x => x.Number("override_count")).OrderByDescending(x => x).ToArray(); var max = Math.Max(counts.FirstOrDefault(), 1); const int slots = 28;
+        var max = Math.Max(counts.Count > 0 ? counts[0] : 0, 1); const int slots = 28;
         var values = new int[slots];
-        if (counts.Length <= slots) for (var i = 0; i < counts.Length; i++) values[i] = counts[i];
-        else { var step = counts.Length / (double)slots; for (var i = 0; i < slots; i++) values[i] = counts[(int)Math.Floor(i * step)]; }
+        if (counts.Count <= slots) for (var i = 0; i < counts.Count; i++) values[i] = counts[i];
+        else { var step = counts.Count / (double)slots; for (var i = 0; i < slots; i++) values[i] = counts[(int)Math.Floor(i * step)]; }
         var bars = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Height = 24, VerticalAlignment = VerticalAlignment.Center };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(bars, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         foreach (var value in values)
@@ -217,28 +224,23 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     // ---------- filter rail ----------
     private void RenderFilters()
     {
-        _rail.Children.Clear(); var now = DateTimeOffset.UtcNow; var scoped = Scoped.ToArray(); var anomalyKeys = _anomalies.Keys.ToHashSet(StringComparer.Ordinal);
+        _rail.Children.Clear(); var facets = Facets;
         var head = new Grid(); head.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); head.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         head.Children.Add(Text(D("filters.savedViews"), 11, true));
         if (HasAnyFilter) { var clear = Link(D("filters.clear"), "DeviceFiltersClear", ClearFilters); Grid.SetColumn(clear, 1); head.Children.Add(clear); }
         _rail.Children.Add(head);
-        var views = new (string Value, string Label, Func<JsonElement, bool> Match)[]
-        {
-            ("anomalies", D("filters.anomalies"), x => AdminDevicePresentation.SavedView(x, "anomalies", anomalyKeys, now)), ("recent", D("filters.recent"), x => AdminDevicePresentation.SavedView(x, "recent", anomalyKeys, now)),
-            ("hdr", D("filters.hdr"), x => AdminDevicePresentation.SavedView(x, "hdr", anomalyKeys, now)), ("subtitle", D("filters.heavyCustomizers"), x => AdminDevicePresentation.SavedView(x, "subtitle", anomalyKeys, now)),
-            ("dormant", D("filters.dormant"), x => AdminDevicePresentation.SavedView(x, "dormant", anomalyKeys, now)),
-        };
-        foreach (var (value, label, match) in views) _rail.Children.Add(FacetRow(label, scoped.Count(match), _saved == value, true, on => { _saved = on ? value : ""; _visibleDevices = 100; RenderFilters(); RenderList(); }, "DeviceView_" + value));
-        var available = AdminDevicePresentation.PlatformOrder.Where(kind => scoped.Any(x => AdminDevicePresentation.Platform(x.Text("device_platform")) == kind)).ToArray();
-        if (available.Length > 1) AddFacetGroup(D("filters.platform"), _platforms, available.Select(kind => (kind, AdminDevicePresentation.PlatformKindLabel(kind))).ToArray(), x => AdminDevicePresentation.Platform(x.Text("device_platform")), scoped, "Platform");
-        AddFacetGroup(D("filters.overrideCount"), _ranges, [("none", D("filters.overrideNone")), ("1-2", "1-2"), ("3-5", "3-5"), ("6+", "6+")], AdminDevicePresentation.OverrideRange, scoped, "Overrides");
-        AddFacetGroup(D("filters.lastSeen"), _recency, [("<24h", D("filters.recency24h")), ("<7d", D("filters.recency7d")), ("<30d", D("filters.recency30d")), (">30d", D("filters.recencyOlder"))], x => AdminDevicePresentation.Recency(x, now), scoped, "LastSeen");
+        var views = new (string Value, string Label)[] { ("anomalies", D("filters.anomalies")), ("recent", D("filters.recent")), ("hdr", D("filters.hdr")), ("subtitle", D("filters.heavyCustomizers")), ("dormant", D("filters.dormant")) };
+        foreach (var (value, label) in views) _rail.Children.Add(FacetRow(label, facets.SavedViews.GetValueOrDefault(value), _saved == value, true, on => { _saved = on ? value : ""; _visibleDevices = 100; RenderFilters(); RenderList(); }, "DeviceView_" + value));
+        var available = AdminDevicePresentation.PlatformOrder.Where(kind => facets.Platforms.GetValueOrDefault(kind) > 0).ToArray();
+        if (available.Length > 1) AddFacetGroup(D("filters.platform"), _platforms, available.Select(kind => (kind, AdminDevicePresentation.PlatformKindLabel(kind))).ToArray(), facets.Platforms, "Platform");
+        AddFacetGroup(D("filters.overrideCount"), _ranges, [("none", D("filters.overrideNone")), ("1-2", "1-2"), ("3-5", "3-5"), ("6+", "6+")], facets.Ranges, "Overrides");
+        AddFacetGroup(D("filters.lastSeen"), _recency, [("<24h", D("filters.recency24h")), ("<7d", D("filters.recency7d")), ("<30d", D("filters.recency30d")), (">30d", D("filters.recencyOlder"))], facets.Recency, "LastSeen");
     }
-    private void AddFacetGroup(string title, HashSet<string> chosen, (string Value, string Label)[] options, Func<JsonElement, string> bucket, JsonElement[] scoped, string id)
+    private void AddFacetGroup(string title, HashSet<string> chosen, (string Value, string Label)[] options, IReadOnlyDictionary<string, int> counts, string id)
     {
         _rail.Children.Add(Text(title, 11, true));
         foreach (var (value, label) in options)
-            _rail.Children.Add(FacetRow(label, scoped.Count(x => bucket(x) == value), chosen.Contains(value), false, on => { if (on) chosen.Add(value); else chosen.Remove(value); _visibleDevices = 100; RenderFilters(); RenderList(); }, "Facet_" + id + "_" + value));
+            _rail.Children.Add(FacetRow(label, counts.GetValueOrDefault(value), chosen.Contains(value), false, on => { if (on) chosen.Add(value); else chosen.Remove(value); _visibleDevices = 100; RenderFilters(); RenderList(); }, "Facet_" + id + "_" + value));
     }
     /// <summary>A saved view (a pressed button) or a facet (a checkbox) with its count, in the official rail's row shape.</summary>
     private static FrameworkElement FacetRow(string label, int count, bool active, bool asButton, Action<bool> changed, string id)
@@ -263,7 +265,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         return Scoped.Where(row => (_saved.Length == 0 || AdminDevicePresentation.SavedView(row, _saved, anomalyKeys, now)) &&
             (_platforms.Count == 0 || _platforms.Contains(AdminDevicePresentation.Platform(row.Text("device_platform")))) && (_ranges.Count == 0 || _ranges.Contains(AdminDevicePresentation.OverrideRange(row))) &&
             (_recency.Count == 0 || _recency.Contains(AdminDevicePresentation.Recency(row, now))) && (query.Length == 0 ||
-            string.Join(" ", row.Text("device_name"), row.Text("device_id"), row.Text("username"), row.Text("email"), row.Text("device_platform"), string.Join(" ", row.Rows("profiles").Select(x => x.Text("profile_name") + " " + x.Text("profile_id"))))
+            string.Join(" ", row.Text("device_name"), row.Text("device_id"), row.Text("username"), row.Text("email"), row.Text("device_platform"), AdminAppVersion.Format(row.Text("client_version"), row.Text("client_build")), string.Join(" ", row.Rows("profiles").Select(x => x.Text("profile_name") + " " + x.Text("profile_id"))))
                 .Contains(query, StringComparison.CurrentCultureIgnoreCase))).ToArray();
     }
     private sealed record DeviceGroup(string Key, string Label, string? UserId, IReadOnlyList<JsonElement> Devices);
@@ -288,62 +290,93 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     }
     private string? ActiveUser => _route.Segment(0); private string? ActiveDevice => _route.Segment(1);
 
+    private Grid ListHead(string count)
+    {
+        var head = new Grid { Margin = new(12, 8, 12, 8) }; head.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); head.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        head.Children.Add(Text(count, 11, true));
+        if (HasAnyFilter) { var clear = Link(D("list.clearAll"), "DeviceListClear", ClearFilters); Grid.SetColumn(clear, 1); head.Children.Add(clear); }
+        return head;
+    }
+    private FrameworkElement EmptyList(bool hasDevices)
+    {
+        var empty = Stack(8); empty.Margin = new(16, 40, 16, 40); empty.HorizontalAlignment = HorizontalAlignment.Center;
+        var title = Text(D(hasDevices ? "empty.noMatchTitle" : "empty.noDevicesTitle"), 14); title.HorizontalAlignment = HorizontalAlignment.Center;
+        var body = Text(D(hasDevices ? "empty.noMatchBody" : "empty.noDevicesBody"), 12, true); body.TextAlignment = TextAlignment.Center; body.MaxWidth = 260;
+        empty.Children.Add(title); empty.Children.Add(body); if (hasDevices) empty.Children.Add(Button(D("empty.clearFilters"), "DeviceEmptyClear", ClearFilters));
+        return empty;
+    }
+    private Grid GroupHeader(string key, string label, string? userId, int anomalyCount, int devices, int profiles, int overrides, bool open)
+    {
+        var header = new Grid { Margin = new(8, 6, 8, 2) }; header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var toggle = Id(new Button { Content = Truncated((open ? "▾  " : "▸  ") + label, 14, auto: true), HorizontalContentAlignment = HorizontalAlignment.Left, HorizontalAlignment = HorizontalAlignment.Stretch, Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new(0), Padding = new(6, 4, 6, 4) }, "DeviceGroup_" + key);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, label); toggle.Click += (_, _) => { _groupOpen[key] = !open; RenderList(); };
+        var meta = Inline(8);
+        if (userId != null && AdminShellPage.CanOpen(AdminRouteRequest.UserDetail(userId)))
+        {
+            var open_user = Link("↗", "DeviceGroupUser_" + userId, () => AdminShellPage.Open(AdminRouteRequest.UserDetail(userId)));
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(open_user, D("group.open", ("name", Safe(label)))); meta.Children.Add(open_user);
+        }
+        if (anomalyCount > 0) meta.Children.Add(Chip("⚠ " + anomalyCount, "ErrorBrush"));
+        meta.Children.Add(Text(D("group.meta", ("devices", devices), ("profiles", profiles), ("overrides", overrides)), 11, true));
+        Grid.SetColumn(meta, 1); header.Children.Add(toggle); header.Children.Add(meta); return header;
+    }
+
     private void RenderList()
     {
-        _list.Children.Clear(); var rows = Filtered();
-        var head = new Grid { Margin = new(12, 8, 12, 8) }; head.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); head.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        head.Children.Add(Text(rows.Count != _fleet.Count ? D("list.countOfTotal", ("count", rows.Count), ("count_text", rows.Count), ("total", _fleet.Count)) : D("list.count", ("count", rows.Count), ("count_text", rows.Count)), 11, true));
-        if (HasAnyFilter) { var clear = Link(D("list.clearAll"), "DeviceListClear", ClearFilters); Grid.SetColumn(clear, 1); head.Children.Add(clear); }
-        _list.Children.Add(head);
-        if (rows.Count == 0)
+        _list.Children.Clear();
+        if (ByAccount) { RenderAccounts(); return; }
+        if (!_fleetLoaded)
         {
-            var empty = Stack(8); empty.Margin = new(16, 40, 16, 40); empty.HorizontalAlignment = HorizontalAlignment.Center;
-            var title = Text(D(_fleet.Count > 0 ? "empty.noMatchTitle" : "empty.noDevicesTitle"), 14); title.HorizontalAlignment = HorizontalAlignment.Center;
-            var body = Text(D(_fleet.Count > 0 ? "empty.noMatchBody" : "empty.noDevicesBody"), 12, true); body.TextAlignment = TextAlignment.Center; body.MaxWidth = 260;
-            empty.Children.Add(title); empty.Children.Add(body); if (_fleet.Count > 0) empty.Children.Add(Button(D("empty.clearFilters"), "DeviceEmptyClear", ClearFilters));
-            _list.Children.Add(empty); return;
+            var total = Stats.Devices;
+            _list.Children.Add(ListHead(D("list.count", ("count", total), ("count_text", total))));
+            if (_fleetFailed)
+                _list.Children.Add(Problem(T("web.admin.users.detail.activity.devices.failed"), "DeviceFleetRetry", () => { _fleetFailed = false; RenderList(); }));
+            else
+            {
+                for (var index = 0; index < 5; index++) _list.Children.Add(RowSkeleton());
+                DispatcherQueue.TryEnqueue(() => _ = EnsureFleetAsync());
+            }
+            return;
         }
+        var rows = Filtered();
+        _list.Children.Add(ListHead(rows.Count != _fleet.Count ? D("list.countOfTotal", ("count", rows.Count), ("count_text", rows.Count), ("total", _fleet.Count)) : D("list.count", ("count", rows.Count), ("count_text", rows.Count))));
+        if (rows.Count == 0) { _list.Children.Add(EmptyList(_fleet.Count > 0)); return; }
         var groups = Groups(rows); var forceOpen = HasAnyFilter || groups.Count == 1; var budget = _visibleDevices;
         foreach (var group in groups)
         {
             var containsActive = group.Devices.Any(x => x.Text("user_id") == ActiveUser && x.Text("device_id") == ActiveDevice);
             var open = _groupOpen.TryGetValue(group.Key, out var chosen) ? chosen : forceOpen || containsActive;
             var anomalyCount = group.Devices.Count(x => _anomalies.ContainsKey(AdminDevicePresentation.DeviceKey(x)));
-            var header = new Grid { Margin = new(8, 6, 8, 2) }; header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-            var toggle = Id(new Button { Content = Truncated((open ? "▾  " : "▸  ") + group.Label, 14, auto: true), HorizontalContentAlignment = HorizontalAlignment.Left, HorizontalAlignment = HorizontalAlignment.Stretch, Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new(0), Padding = new(6, 4, 6, 4) }, "DeviceGroup_" + group.Key);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, group.Label); toggle.Click += (_, _) => { _groupOpen[group.Key] = !open; RenderList(); };
-            var meta = Inline(8);
-            if (group.UserId != null && AdminShellPage.CanOpen(AdminRouteRequest.UserDetail(group.UserId)))
-            {
-                var userId = group.UserId; var open_user = Link("↗", "DeviceGroupUser_" + userId, () => AdminShellPage.Open(AdminRouteRequest.UserDetail(userId)));
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(open_user, D("group.open", ("name", Safe(group.Label)))); meta.Children.Add(open_user);
-            }
-            if (anomalyCount > 0) meta.Children.Add(Chip("⚠ " + anomalyCount, "ErrorBrush"));
-            meta.Children.Add(Text(D("group.meta", ("devices", group.Devices.Count), ("profiles", group.Devices.Sum(AdminDevicePresentation.ProfileCount)), ("overrides", group.Devices.Sum(x => x.Number("override_count")))), 11, true));
-            Grid.SetColumn(meta, 1); header.Children.Add(toggle); header.Children.Add(meta); _list.Children.Add(header);
+            _list.Children.Add(GroupHeader(group.Key, group.Label, group.UserId, anomalyCount, group.Devices.Count,
+                group.Devices.Sum(AdminDevicePresentation.ProfileCount), group.Devices.Sum(x => x.Number("override_count")), open));
             if (!open) continue;
             foreach (var device in group.Devices)
             {
                 if (budget-- <= 0) break;
-                _list.Children.Add(DeviceRow(device));
+                _list.Children.Add(DeviceRow(device, _anomalies.ContainsKey(AdminDevicePresentation.DeviceKey(device))));
             }
         }
         if (budget < 0) _list.Children.Add(Button("Show more devices", "DeviceMoreRows", () => { _visibleDevices += 100; RenderList(); }));
     }
 
     private static string PlatformGlyph(string kind) => kind switch { "tv" => "", "mobile" => "", "tablet" => "", "desktop" => "", _ => "" };
-    private FrameworkElement DeviceRow(JsonElement device)
+    private FrameworkElement DeviceRow(JsonElement device, bool flagged)
     {
         var user = device.Text("user_id"); var id = device.Text("device_id"); var active = user == ActiveUser && id == ActiveDevice; var kind = AdminDevicePresentation.Platform(device.Text("device_platform"));
         var grid = new Grid { ColumnSpacing = 10 }; grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var tile = new Border { Width = 36, Height = 36, CornerRadius = new(6), BorderThickness = new(1), BorderBrush = Brush("BorderBrush"), Child = new FontIcon { Glyph = PlatformGlyph(kind), FontSize = 16 } };
         Microsoft.UI.Xaml.Shapes.Ellipse? dot = null;
-        if (_anomalies.ContainsKey(AdminDevicePresentation.DeviceKey(device))) { dot = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 6, Height = 6, Fill = Brush("ErrorBrush") }; ToolTipService.SetToolTip(dot, D("row.anomalyTitle")); Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(dot, D("row.anomalyAriaLabel")); }
+        if (flagged) { dot = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 6, Height = 6, Fill = Brush("ErrorBrush") }; ToolTipService.SetToolTip(dot, D("row.anomalyTitle")); Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(dot, D("row.anomalyAriaLabel")); }
         var name = new NameWithMark(Truncated(device.Text("device_name") is { Length: > 0 } deviceName ? deviceName : D("unnamedDevice"), 13, auto: true), dot) { HorizontalAlignment = HorizontalAlignment.Left };
         var metadata = Truncated("", 11, true, auto: true);
         metadata.Margin = new Thickness(0, 2, 0, 0);
         metadata.Inlines.Add(new Run { Text = AdminNameText.SingleLine(AdminDevicePresentation.PlatformLabel(device.Text("device_platform"))) });
         metadata.Inlines.Add(new Run { Text = "\u2002" + D("separator") + "\u2002", Foreground = Brush("TertiaryTextBrush") });
+        if (AdminAppVersion.Format(device.Text("client_version"), device.Text("client_build")) is { Length: > 0 } version)
+        {
+            metadata.Inlines.Add(new Run { Text = AdminNameText.SingleLine(version) });
+            metadata.Inlines.Add(new Run { Text = "\u2002" + D("separator") + "\u2002", Foreground = Brush("TertiaryTextBrush") });
+        }
         var lastSeen = new Run { Text = RelativeUpdated(device.Text("last_updated")) };
         if (AdminDevicePresentation.Age(device, DateTimeOffset.UtcNow) is >= 0 and < 1)
             lastSeen.Foreground = Brush("SuccessLabelBrush");

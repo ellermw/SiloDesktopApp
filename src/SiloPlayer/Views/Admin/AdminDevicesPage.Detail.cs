@@ -120,7 +120,21 @@ public sealed partial class AdminDevicesPage
         return names.Select(x => new ProfileTab(x.Id, x.Name, rows[x.Id])).ToArray();
     }
 
-    private AdminDeviceAnomaly? DeviceAnomaly => _anomalies.TryGetValue(AdminDevicePresentation.DeviceKey(_device), out var anomaly) ? anomaly : null;
+    /// <summary>The open device's flag: from its own account's devices until every device is loaded.</summary>
+    private AdminDeviceAnomaly? DeviceAnomaly
+    {
+        get
+        {
+            var key = AdminDevicePresentation.DeviceKey(_device);
+            if (_fleetLoaded && !ByAccount) return _anomalies.GetValueOrDefault(key);
+            if (!UsesAccounts) return _anomalies.GetValueOrDefault(key);
+            var user = _device.Text("user_id");
+            if (_accountDevices.GetValueOrDefault(user)?.Rows is { } own)
+                return AdminDevicePresentation.Anomalies(own, DateTimeOffset.UtcNow, AdminDevicePresentation.Medians(_summary)).GetValueOrDefault(key);
+            if (!_accountDevices.ContainsKey(user)) DispatcherQueue.TryEnqueue(() => _ = LoadAccountDevicesAsync(user));
+            return null;
+        }
+    }
 
     private void RenderDetailBody()
     {
@@ -147,6 +161,10 @@ public sealed partial class AdminDevicesPage
         identity.Children.Add(titleRow);
         FrameworkElement Separator() { var dot = Text(D("separator"), 12, true); dot.Opacity = .6; return dot; }
         var facts = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4 }; var deviceId = Mono(_device.Text("device_id"), 12, false); deviceId.Opacity = .8; facts.Children.Add(deviceId); facts.Children.Add(Separator()); facts.Children.Add(Text(AdminDevicePresentation.PlatformLabel(_device.Text("device_platform")), 12, true));
+        if (AdminAppVersion.Format(_device.Text("client_version"), _device.Text("client_build")) is { Length: > 0 } version)
+        {
+            facts.Children.Add(Separator()); facts.Children.Add(Text(AdminNameText.SingleLine(version), 12, true));
+        }
         facts.Children.Add(Separator());
         var userId = _device.Text("user_id");
         if (AdminShellPage.CanOpen(AdminRouteRequest.UserDetail(userId)))
@@ -640,9 +658,8 @@ public sealed partial class AdminDevicesPage
         if (!Session.IsCurrent(owner) || revision != _detailRevision) return;
         if (detail.ValueKind != JsonValueKind.Object || values == null) { RenderTabsAndRowsIfShown(); rendered?.Invoke(); return; }
         _device = detail; _values = values.Items; _contractRevision = values.Revision; RenderDetailBody(); rendered?.Invoke();
-        var fleet = await Session.ReadAsync("fleet", lease => _api.ListAllDevicesAsync(lease));
-        if (!Session.IsCurrent(owner) || fleet == null) return;
-        _fleet = fleet; _anomalies = AdminDevicePresentation.Anomalies(fleet, DateTimeOffset.UtcNow); RenderPulse(); RenderFilters(); RenderList();
+        await RefreshListAsync(owner, CancellationToken.None);
+        if (!Session.IsCurrent(owner)) return;
         // The fleet read leaves the detail interactive. Do not replace a live drag or consume the focus saved by a newer write.
         if (revision == _detailRevision && !Session.Busy && _device.ValueKind == JsonValueKind.Object &&
             _device.Text("user_id") == user && _device.Text("device_id") == device && !HasSliderGesture(_rowsHost))

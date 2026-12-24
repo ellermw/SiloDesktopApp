@@ -1,4 +1,6 @@
 using System.Text.Json;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
 
 namespace SiloPlayer.Tests;
@@ -8,6 +10,63 @@ public sealed class AdminUserResourceDeviceTests
 {
     private static JsonElement J(string value) => JsonDocument.Parse(value).RootElement.Clone();
     private static readonly DateTimeOffset Now = new(2026, 11, 20, 12, 0, 0, TimeSpan.Zero);
+
+    private const string Summary = """
+        {"accounts":2,"devices":6,"profiles":7,"flagged_devices":2,"hdr_capable":1,
+         "override_counts":[{"overrides":7,"devices":1},{"overrides":3,"devices":2},{"overrides":0,"devices":3}],
+         "platform_kinds":[{"kind":"tv","devices":1,"median_overrides":0},{"kind":"desktop","devices":5,"median_overrides":3}],
+         "activity":{"day":2,"week":1,"month":1,"older":1,"unknown":1}}
+        """;
+
+    // Official fleetStatsOfSummary (#6730): the counts before any device is loaded.
+    [Fact]
+    public void TheServersSummaryGivesTheSameCountsAsTheDevices()
+    {
+        var fleet = AdminDevicePresentation.Fleet(J(Summary));
+        Assert.Equal((2, 6, 7, 13, 3), (fleet.Users, fleet.Devices, fleet.Profiles, fleet.Overrides, fleet.WithOverrides));
+        Assert.Equal([7, 3, 3, 0, 0, 0], fleet.OverrideCounts);
+        Assert.Equal(new Dictionary<string, int> { ["tv"] = 1, ["desktop"] = 5 }, fleet.Platforms);
+        Assert.Equal(new Dictionary<string, int> { ["none"] = 3, ["3-5"] = 2, ["6+"] = 1 }, fleet.Ranges);
+        // Devices with no date count as older than 30 days, and are not dormant.
+        Assert.Equal(new Dictionary<string, int> { ["<24h"] = 2, ["<7d"] = 1, ["<30d"] = 1, [">30d"] = 2 }, fleet.Recency);
+        Assert.Equal(new Dictionary<string, int> { ["anomalies"] = 2, ["recent"] = 3, ["hdr"] = 1, ["subtitle"] = 3, ["dormant"] = 1 }, fleet.SavedViews);
+    }
+
+    // One account's devices are judged against every device's median, not only against each other.
+    [Fact]
+    public void AnAccountsDevicesUseTheServersMedians()
+    {
+        var rows = AdminDevicePresentation.OwnedBy([J("""{"device_id":"a","device_platform":"Windows","override_count":5,"last_updated":"2026-11-19T00:00:00Z"}""")], "7", "member", "m@example.invalid");
+        Assert.Equal(("7", "member", "m@example.invalid", "7/a"), (rows[0].Text("user_id"), rows[0].Text("username"), rows[0].Text("email"), AdminDevicePresentation.DeviceKey(rows[0])));
+        Assert.Empty(AdminDevicePresentation.Anomalies(rows, Now));
+        var medians = AdminDevicePresentation.Medians(J("""{"platform_kinds":[{"kind":"desktop","devices":9,"median_overrides":2}]}"""));
+        var flagged = AdminDevicePresentation.Anomalies(rows, Now, medians)["7/a"];
+        Assert.True(flagged.Outlier);
+        Assert.Equal(2, flagged.PlatformMedian);
+    }
+
+    [Fact]
+    public async Task AccountsAreReadInPagesWithTheCountsOnTheFirstAndDevicesByAccount()
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var owner = authority.Capture();
+        var paths = new List<string>();
+        kit.Http.Respond = (request, _) =>
+        {
+            var path = request.RequestUri!.PathAndQuery; paths.Add(path);
+            if (path.EndsWith("/users/7/devices", StringComparison.Ordinal))
+                return Task.FromResult(AdminMonitorKit.Json("""{"items":[{"device_id":"a"},{"device_id":"b"}]}"""));
+            return Task.FromResult(AdminMonitorKit.Json(path.Contains("cursor=", StringComparison.Ordinal)
+                ? """{"items":[{"user_id":"8"}],"page":{"has_more":false}}"""
+                : """{"items":[{"user_id":"7"}],"page":{"has_more":true,"next_cursor":"two"},"summary":{"accounts":2}}"""));
+        };
+        var api = new AdminUserResourcesApi(kit.Client);
+        var first = await api.DeviceAccountsAsync(owner);
+        Assert.Equal(("two", 2), (first.NextCursor, first.Summary!.Value.Number("accounts")));
+        var second = await api.DeviceAccountsAsync(owner, first.NextCursor);
+        Assert.Null(second.NextCursor); Assert.Null(second.Summary);
+        Assert.Equal(2, (await api.UserDevicesAsync(owner, "7")).Count);
+        Assert.Equal(["/api/v2/admin/devices/accounts?limit=100&summary=true", "/api/v2/admin/devices/accounts?limit=100&cursor=two", "/api/v2/admin/users/7/devices"], paths);
+    }
 
     [Theory]
     [InlineData("direct", "Direct")]

@@ -88,6 +88,44 @@ internal static partial class AdminUserResourcesNativeFixture
             await CaptureAsync(c.Devices, "admin-devices-list-wide.png");
         });
 
+        await ScenarioAsync(c, "devices: opens on the accounts and loads devices as they are needed (official #6730)", async () =>
+        {
+            s.Reset(); s.ByAccount = true;
+            var phone = s.Devices.OfType<JsonObject>().Single(device => device["device_id"]!.GetValue<string>() == "phone");
+            phone["client_version"] = "2.4.0"; phone["client_build"] = "118";
+            int FullReads() => s.Calls.Count(x => x.Method == "GET" && x.Path == "/api/v2/admin/devices");
+            int AccountDevices(string user) => s.Calls.Count(x => x.Method == "GET" && x.Path == "/api/v2/admin/users/" + user + "/devices");
+            string RowText(string id) => string.Concat(((TextBlock)((StackPanel)((Grid)Find<Button>(c.Devices, id).Content).Children[1]).Children[1]).Inlines.OfType<Run>().Select(run => run.Text));
+            await c.OpenAsync(new AdminRouteRequest(AdminRoute.Devices), "Devices (by account)");
+            await Until(() => All(c.Frame).OfType<AdminDevicesPage>().Any() && Has(c.Devices, "DeviceGroup_u:7") && Has(c.Devices, "DeviceGroup_u:8"), "the accounts are listed");
+            Check(s.Count("GET", "/api/v2/admin/devices/accounts") == 1 && FullReads() == 0 && AccountDevices("7") == 0 && !Has(c.Devices, "Device_7_desktop"),
+                "the page opens on the accounts and the server's counts without reading a device");
+            Check(HasText(c.Devices, T("web.admin.devices.list.count", ("count", 3), ("count_text", 3))) && HasText(c.Devices, T("web.admin.devices.stats.devices", ("count", 3))),
+                "the counts cover every device");
+            await CaptureAsync(c.Devices, "admin-devices-accounts-wide.png");
+            Click(Find<Button>(c.Devices, "DeviceGroup_u:7")); await Until(() => Has(c.Devices, "Device_7_phone") && Has(c.Devices, "Device_7_desktop"), "opening an account reads its devices");
+            Check(AccountDevices("7") == 1 && AccountDevices("8") == 0 && FullReads() == 0, "only the opened account is read");
+            Check(RowText("Device_7_phone").Contains("2.4.0 (118)", StringComparison.Ordinal) && !RowText("Device_7_desktop").Contains("(", StringComparison.Ordinal),
+                "a row shows the app version with its build, and none where the app reported none");
+            Click(Find<Button>(c.Devices, "Device_7_phone")); await Until(() => Has(c.Devices, "DeviceProfileTab_p7"), "the device opens without the full list");
+            Check(HasText(c.Devices, "2.4.0 (118)") && HasText(c.Devices, AppStrings.Uppercase(T("web.admin.devices.detail.anomalyBadge"))) && FullReads() == 0,
+                "the detail names the version and keeps the device's flag from its own account");
+            await CaptureAsync(c.Devices, "admin-devices-accounts-detail-wide.png");
+            c.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(800, 900)); await Task.Delay(250);
+            await CaptureAsync(c.Devices, "admin-devices-accounts-compact.png");
+            c.Window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900)); await Task.Delay(250);
+            await SetTextAsync(Find<TextBox>(c.Devices, "DeviceSearch"), "2.4.0");
+            await Until(() => FullReads() == 1 && Has(c.Devices, "Device_7_phone") && !Has(c.Devices, "Device_7_desktop") && !Has(c.Devices, "Device_8_tv"), "a search reads every device and matches the version");
+            await SetTextAsync(Find<TextBox>(c.Devices, "DeviceSearch"), "");
+            await Until(() => Has(c.Devices, "DeviceGroup_u:8") && !Has(c.Devices, "DeviceListClear"), "clearing the search returns to the accounts");
+            Check(FullReads() == 1, "the loaded list is not read again");
+
+            s.Reset(); s.ByAccount = true; s.Fail("GET", "/api/v2/admin/devices/accounts", 500);
+            await c.OpenAsync(new AdminRouteRequest(AdminRoute.Devices), "Devices (accounts unavailable)");
+            await Until(() => All(c.Frame).OfType<AdminDevicesPage>().Any() && Has(c.Devices, "DeviceGroup_u:7"), "the full list stands in");
+            Check(FullReads() == 1 && !Has(c.Devices, "DeviceRetry") && c.Devices.Session.Error == null, "a failed accounts read reads the devices instead, with no error shown");
+        });
+
         await ScenarioAsync(c, "devices: override badges and Status fit the detail pane", async () =>
         {
             s.Reset();
