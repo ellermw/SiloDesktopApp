@@ -2133,8 +2133,8 @@ public sealed partial class LibraryPage : Page,
                 return;
 
             // A filter or viewport recovery can publish the first result instead of LoadCommand.
-            if (!_libraryCatalogLoaded && ViewModel.HasCatalogResult && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
-                _libraryCatalogLoaded = true;
+            if (!_libraryCatalogLoaded)
+                UpdateLibraryCatalogLoaded();
             RestoreRetryLetters();
             UpdateVirtualGridMetrics();
             // An empty recovery seek can be followed by a smaller exact count.
@@ -3648,6 +3648,14 @@ public sealed partial class LibraryPage : Page,
         finally { _libraryRetrying = false; }
     }
 
+    private void UpdateLibraryCatalogLoaded()
+    {
+        if (ViewModel.HasCatalogResult)
+            _libraryCatalogLoaded = _isNavigated && ViewModel.Library is not null && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
+        else
+            _libraryCatalogLoaded = false;
+    }
+
     private async Task EnsureLibraryCatalogLoadedAsync()
     {
         using var timing = LibraryPerformanceTrace.Measure("library-open");
@@ -3677,7 +3685,7 @@ public sealed partial class LibraryPage : Page,
             await load;
             try { await overlayWarmup; } catch { }
             if (_isNavigated && visit == _libraryVisit && query == ViewModel.QueryVersion)
-                _libraryCatalogLoaded = ViewModel.HasCatalogResult && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
+                UpdateLibraryCatalogLoaded();
         }
         finally
         {
