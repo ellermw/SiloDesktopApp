@@ -274,14 +274,8 @@ public sealed partial class ItemDetailPage
                 if (poster)
                 {
                     var id = season != null && url == season.PosterUrl ? season.ContentId : screen.Id;
-                    if (screen.UnavailablePosters.TryGetValue(id, out var cached) && cached.Url == resolved
-                        && (!cached.Read.IsCompleted || cached.Read.IsCompletedSuccessfully && cached.Read.Result != null)) read = cached.Read;
-                    else
-                    {
-                        var visitToken = _navigationCts?.Token ?? token;
-                        read = ReadUnavailableArtAsync(id, resolved, poster: true, visitToken);
-                        screen.UnavailablePosters[id] = (resolved, read);
-                    }
+                    var visitToken = _navigationCts?.Token ?? token;
+                    read = screen.UnavailablePosters.Get(id, resolved, () => ReadUnavailableArtAsync(id, resolved, poster: true, visitToken));
                 }
                 else read = ReadUnavailableArtAsync(episode.ContentId, resolved, poster: false, token);
                 var art = await read.WaitAsync(token);

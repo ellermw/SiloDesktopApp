@@ -3153,15 +3153,18 @@ public sealed partial class ItemDetailPage : Page
         var item = ViewModel.Item;
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var authority = client.CaptureContext();
+        var owner = CaptureActionOwner();
         var contentId = await ResolvePlayableContentIdForPlaybackAsync();
-        if (contentId == null || !client.IsCurrentContext(authority) || ViewModel.Item != item) return;
+        if (contentId == null || !client.IsCurrentContext(authority) || ViewModel.Item != item || !OwnsAction(owner)) return;
+        // The version shown with this title, even if the page moves on before it is sent.
+        var fileId = _selectedVersion?.FileId;
         try
         {
             if (suggest.HasValue)
             {
                 var coordinator = App.Services.GetRequiredService<WatchTogetherCoordinator>();
                 var library = ViewModel.LibraryId;
-                bool Current() => client.IsCurrentContext(authority) && ReferenceEquals(ViewModel.Item, item) &&
+                bool Current() => client.IsCurrentContext(authority) && OwnsAction(owner) && ReferenceEquals(ViewModel.Item, item) &&
                     ViewModel.LibraryId == library && IsCurrentDetail(item.ContentId);
                 if (item.Type == "series" && room.RoomId is { } id && room.RoomToken is { } proof)
                 {
@@ -3175,13 +3178,13 @@ public sealed partial class ItemDetailPage : Page
                     ? await PartySuggestionSubtitleAsync(selected, contentId) : null;
                 if (!Current()) return;
                 await coordinator.SendTitleToPartyAsync(room, contentId, selected.Type, selected.Title, subtitle,
-                    item.PosterUrl, library, item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null,
+                    item.PosterUrl, library, item.Type is "movie" or "episode" ? fileId : null,
                     suggest.Value, XamlRoot, Current);
                 return;
             }
             var api = App.Services.GetRequiredService<PlaybackApi>();
             if (room.IsHost && !room.IsVoteMode && room.Room?.Phase == "lobby")
-                room.Room = (await api.StageWatchTogetherRoomItemAsync(room.RoomId, contentId, _selectedVersion?.FileId)).Room;
+                room.Room = (await api.StageWatchTogetherRoomItemAsync(room.RoomId, contentId, fileId)).Room;
             else
             {
                 var episode = PartyRow(contentId);
@@ -3215,12 +3218,13 @@ public sealed partial class ItemDetailPage : Page
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var authority = client.CaptureContext();
         var navigation = _navigationCts;
+        var owner = CaptureActionOwner();
         var libraryId = ViewModel.LibraryId;
         // Realtime refreshes can replace the mounted season list during a read.
         var seasons = ViewModel.Seasons.ToArray();
         var seasonMembership = seasons.Select(season => (season.ContentId, season.SeasonNumber)).ToArray();
         (string ContentId, int EpisodeNumber)[]? episodeMembership = null;
-        bool Current() => client.IsCurrentContext(authority) && ReferenceEquals(_navigationCts, navigation)
+        bool Current() => client.IsCurrentContext(authority) && OwnsAction(owner)
             && ReferenceEquals(ViewModel.Item, item) && ViewModel.LibraryId == libraryId && IsCurrentDetail(item.ContentId)
             && (item.Type != "series" || ViewModel.Seasons.Select(season => (season.ContentId, season.SeasonNumber)).SequenceEqual(seasonMembership))
             && (episodeMembership == null || ViewModel.Episodes.Select(episode => (episode.ContentId, episode.EpisodeNumber)).SequenceEqual(episodeMembership));
@@ -3356,6 +3360,8 @@ public sealed partial class ItemDetailPage : Page
                         error.Visibility = Visibility.Visible;
                         return;
                     }
+                    // Confirmed together with this title: creating the room takes requests the page can move on during.
+                    var confirmedFileId = item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null;
                     var pickedChoice = targetChoice.SelectedItem as ComboBoxItem;
                     var pickedEpisode = pickedChoice?.Tag as Episode;
                     target = defaultChoice is not null && ReferenceEquals(pickedChoice, defaultChoice)
@@ -3393,11 +3399,13 @@ public sealed partial class ItemDetailPage : Page
                     finally { reflectingPolicy = false; }
                     try
                     {
+                        if (target != null && !OwnsAction(owner))
+                            throw new InvalidOperationException("The page moved to another title while the room was created.");
                         if (target != null)
                             if (mode.SelectedIndex == 0)
                             {
                                 var staged = await api.StageWatchTogetherRoomItemAsync(response.Room.RoomId, target,
-                                    item.Type is "movie" or "episode" ? _selectedVersion?.FileId : null, libraryId);
+                                    confirmedFileId, libraryId);
                                 response.Room = staged.Room;
                                 response.RoomAccessToken = staged.RoomAccessToken ?? response.RoomAccessToken;
                             }
@@ -4984,9 +4992,9 @@ public sealed partial class ItemDetailPage : Page
             return;
         }
 
-        var visit = _navigationCts;
+        var owner = CaptureActionOwner();
         var contentId = await ResolvePlayableContentIdForPlaybackAsync();
-        if (IsPlaybackSuperseded(visit)) return;
+        if (!OwnsAction(owner)) return;
         if (!string.IsNullOrEmpty(contentId))
         {
             NavigateToPlayer(contentId, fileId: _selectedVersion?.FileId);
@@ -5010,9 +5018,9 @@ public sealed partial class ItemDetailPage : Page
             return;
         }
 
-        var visit = _navigationCts;
+        var owner = CaptureActionOwner();
         var contentId = await ResolvePlayableContentIdForPlaybackAsync();
-        if (IsPlaybackSuperseded(visit)) return;
+        if (!OwnsAction(owner)) return;
         if (!string.IsNullOrEmpty(contentId))
         {
             NavigateToPlayer(contentId, fromStart: true, fileId: _selectedVersion?.FileId);
@@ -5165,9 +5173,16 @@ public sealed partial class ItemDetailPage : Page
         return item.ContentId;
     }
 
-    // Resolving can wait for the episode list. A page or episode chosen meanwhile is the newer request.
-    private bool IsPlaybackSuperseded(CancellationTokenSource? visit)
-        => !ReferenceEquals(_navigationCts, visit) || _seriesSelectionRead is { IsCancellationRequested: false };
+    /// <summary>
+    /// The page visit and the viewer's selection that Play, Start a party or Send to room was pressed for. Each can wait
+    /// for a read, and the viewer's newest choice wins: another page, episode or season chosen meanwhile replaces the
+    /// action, also when that choice is still loading or then fails to open.
+    /// </summary>
+    private readonly record struct DetailActionOwner(CancellationTokenSource? Visit, long Selection);
+    private DetailActionOwner CaptureActionOwner() => new(_navigationCts, _seriesSelectionRevision);
+    private bool OwnsAction(DetailActionOwner owner) => ReferenceEquals(_navigationCts, owner.Visit)
+        && owner.Selection == _seriesSelectionRevision && !_seriesSwitchCommitting
+        && _seriesSelectionRead is not { IsCancellationRequested: false };
 
     private static void ShowNoPlayableEpisodeToast(string? itemType)
     {
@@ -5561,9 +5576,9 @@ public sealed partial class ItemDetailPage : Page
 
     private async void StartResolvedPlayback(bool fromStart)
     {
-        var visit = _navigationCts;
+        var owner = CaptureActionOwner();
         var contentId = await ResolvePlayableContentIdForPlaybackAsync();
-        if (IsPlaybackSuperseded(visit)) return;
+        if (!OwnsAction(owner)) return;
         if (!string.IsNullOrEmpty(contentId))
             NavigateToPlayer(contentId, fromStart, _selectedVersion?.FileId);
         else

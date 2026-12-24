@@ -27,7 +27,7 @@ public sealed partial class ItemDetailPage
         public ApiRequestContext Context { get; } = api.CaptureContext();
         public long Language { get; } = api.MetadataLanguageGeneration;
         public bool? TitleArtEnabled;
-        public Dictionary<string, (Uri Url, Task<(BitmapImage Image, BitmapImage? Blur)?> Read)> UnavailablePosters { get; } = new();
+        public SharedArtworkReads<(BitmapImage Image, BitmapImage? Blur)> UnavailablePosters { get; } = new();
         public MediaItemDetail? Series;
         public IReadOnlyList<Season> Seasons = [];
         public int? ExplicitSeason;
