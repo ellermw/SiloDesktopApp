@@ -26,7 +26,7 @@ public sealed partial class ItemDetailPage
         public ApiRequestContext Context { get; } = api.CaptureContext();
         public long Language { get; } = api.MetadataLanguageGeneration;
         public bool? TitleArtEnabled;
-        public Dictionary<(string Id, string Url), Task<(BitmapImage Image, BitmapImage? Blur)?>> UnavailablePosters { get; } = new();
+        public Dictionary<string, (Uri Url, Task<(BitmapImage Image, BitmapImage? Blur)?> Read)> UnavailablePosters { get; } = new();
         public MediaItemDetail? Series;
         public IReadOnlyList<Season> Seasons = [];
         public int? ExplicitSeason;
@@ -43,6 +43,8 @@ public sealed partial class ItemDetailPage
         public bool UnavailableLoaded;
         public bool Loading;
         public Task? PrimaryReady;
+        public string? LegacyTargetSeason;
+        public IReadOnlyList<Episode>? LegacyTargetEpisodes;
         public bool Failed;
         public bool SeasonMissing;
         public bool SelectionChanged;
@@ -402,6 +404,11 @@ public sealed partial class ItemDetailPage
             && ViewModel.ParentPlaybackRevision == parentRevision;
         screen.Loading = true;
         screen.Failed = screen.SeasonMissing = false;
+        if (reload)
+        {
+            screen.LegacyTargetSeason = null;
+            screen.LegacyTargetEpisodes = null;
+        }
         var primary = reuse ? null : new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         screen.PrimaryReady = primary?.Task;
         RenderSeriesNavigation();
@@ -474,13 +481,12 @@ public sealed partial class ItemDetailPage
                 screen.Loaded = true;
                 if (screen.SelectionChanged || !reload) ApplySeriesEpisodeSelection(screen);
                 primary?.TrySetResult();
-                if (item.Type == "series") await ApplySeriesActionAsync();
-                if (!Current()) return;
                 screen.SelectionChanged = false;
                 RestoreSeriesVisit(screen, item);
                 _ = ConfigureEpisodesTranslationAsync();
                 if (screen.ShowSeason && _embeddedSeasonPage?._currentContentId != season.ContentId)
                     _ = LoadEmbeddedSeasonAsync(screen, season);
+                if (item.Type == "series") _ = ApplySeriesActionAsync();
             }
             var unavailable = await unavailableTask;
             if (!Current()) return;
@@ -601,13 +607,20 @@ public sealed partial class ItemDetailPage
                             _ = SelectSeriesSeasonAsync(current);
                     });
                     pill.Tag = season;
-                    MediaItemCardActions.BindText(pill, "Content", element => element.Content = SeriesSeasonTitle(season));
+                    MediaItemCardActions.BindText(pill, "Content", element => element.Content = SeriesSeasonTitle((Season)element.Tag));
                     _seriesPills.Children.Add(pill);
                 }
             }
-            foreach (var pill in _seriesPills.Children.OfType<Button>())
+            for (var index = 0; index < _seriesPills.Children.Count; index++)
             {
-                var selected = ((Season)pill.Tag).ContentId == screen.Selected?.ContentId;
+                var pill = (Button)_seriesPills.Children[index];
+                var season = screen.Seasons[index];
+                if (((Season)pill.Tag).SeasonNumber != season.SeasonNumber || ((Season)pill.Tag).IsSpecials != season.IsSpecials)
+                {
+                    pill.Tag = season;
+                    pill.Content = SeriesSeasonTitle(season);
+                }
+                var selected = season.ContentId == screen.Selected?.ContentId;
                 pill.Background = selected ? SeriesBrush("SurfaceBrush") : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
                 pill.BorderBrush = selected ? SeriesBrush("SecondaryTextBrush") : pill.Background;
                 pill.BorderThickness = new Thickness(1);

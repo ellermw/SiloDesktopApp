@@ -274,11 +274,13 @@ public sealed partial class ItemDetailPage
                 if (poster)
                 {
                     var id = season != null && url == season.PosterUrl ? season.ContentId : screen.Id;
-                    var key = (id, resolved.AbsoluteUri);
-                    if (!screen.UnavailablePosters.TryGetValue(key, out read!) || read.IsCanceled || read.IsFaulted)
+                    if (screen.UnavailablePosters.TryGetValue(id, out var cached) && cached.Url == resolved
+                        && !cached.Read.IsCanceled && !cached.Read.IsFaulted) read = cached.Read;
+                    else
                     {
                         var visitToken = _navigationCts?.Token ?? token;
-                        screen.UnavailablePosters[key] = read = ReadUnavailableArtAsync(id, resolved, poster: true, visitToken);
+                        read = ReadUnavailableArtAsync(id, resolved, poster: true, visitToken);
+                        screen.UnavailablePosters[id] = (resolved, read);
                     }
                 }
                 else read = ReadUnavailableArtAsync(episode.ContentId, resolved, poster: false, token);

@@ -5040,10 +5040,18 @@ public sealed partial class ItemDetailPage : Page
         var primaryAction = SeriesPrimaryActionResolver.Resolve(ViewModel.Seasons);
         var season = ViewModel.Seasons.FirstOrDefault(s => s.ContentId == primaryAction.TargetSeasonId);
         IReadOnlyList<Episode>? railEpisodes = null;
-        if (season != null && _seriesScreen is { Selected: { } selected } screen && selected.ContentId == season.ContentId)
+        if (season != null && _seriesScreen is { } screen)
         {
-            if (screen.Loading && !screen.Loaded) { _playableContentId = null; return; }
-            if (screen.Loaded && !screen.Failed) railEpisodes = screen.Episodes;
+            if (screen.Selected?.ContentId == season.ContentId)
+            {
+                if (screen.Loading && !screen.Loaded) { _playableContentId = null; return; }
+                if (screen.Loaded && !screen.Failed)
+                {
+                    screen.LegacyTargetSeason = season.ContentId;
+                    railEpisodes = screen.LegacyTargetEpisodes = screen.Episodes;
+                }
+            }
+            else if (screen.LegacyTargetSeason == season.ContentId) railEpisodes = screen.LegacyTargetEpisodes;
         }
         if (railEpisodes == null && season != null && !ViewModel.IsSeasonsLoading && !ViewModel.IsEpisodesLoading
             && (ViewModel.EpisodesSeasonContentId != season.ContentId || ViewModel.Episodes.Count == 0
@@ -5109,7 +5117,8 @@ public sealed partial class ItemDetailPage : Page
                 || !ReferenceEquals(_navigationCts, navigation) || navigation?.IsCancellationRequested == true) return null;
             targetSeason = SeriesPrimaryActionResolver.Resolve(ViewModel.Seasons).TargetSeasonId;
             if (!item.HasAuthoritativePlayTarget && ViewModel.EpisodesSeasonContentId != targetSeason
-                && !(_seriesScreen is { Loaded: true, Failed: false } screen && screen.Selected?.ContentId == targetSeason)) return null;
+                && !(_seriesScreen is { } screen && (screen.Loaded && !screen.Failed && screen.Selected?.ContentId == targetSeason
+                    || screen.LegacyTargetEpisodes != null && screen.LegacyTargetSeason == targetSeason))) return null;
             return _playableContentId;
         }
 
