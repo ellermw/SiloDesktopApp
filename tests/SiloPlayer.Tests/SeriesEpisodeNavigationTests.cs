@@ -45,6 +45,9 @@ public sealed class SeriesEpisodeNavigationTests
         Assert.Equal(2, SeriesEpisodeNavigation.PageCount(cards.Count));
         Assert.Equal(1, rail.PageFor("part"));
         Assert.Same(episodes[^1], rail.EpisodeById("part"));
+        Assert.Equal("part", rail.PlayTarget("part", "700"));
+        Assert.Equal("700", rail.PlayTarget("other-season", "700"));
+        Assert.Null(rail.PlayTarget("other-season", "another-season"));
         Assert.Equal(50, rail.Slice(0).Length);
         Assert.Same(cards[^1], Assert.Single(rail.Slice(1)));
         Assert.True(rail.IsRangeWatched(0));

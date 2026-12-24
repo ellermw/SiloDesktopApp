@@ -52,7 +52,7 @@ public sealed partial class ItemDetailPage
         var content = new StackPanel { Spacing = 12, Children = { searchBox, shortcuts, rows } };
         if (root.Size.Width > 440) content.MinWidth = 360;
         dialog.Content = content;
-        var target = screen.Series?.PlayContentId ?? (ViewModel.Item?.Type == "series" ? _playableContentId : null);
+        var target = SeriesRailPlayTarget(screen);
         var targetEpisode = rail.EpisodeById(target);
         var latest = episodes.Count > 0 ? episodes[^1] : null;
         const int rangesPerGroup = 16;
@@ -76,11 +76,16 @@ public sealed partial class ItemDetailPage
             return button;
         }
 
-        if (targetEpisode != null)
+        if (target != null && targetEpisode != null)
         {
             shortcuts.Children.Add(LabeledButton($"{AppStrings.Get("web.home.rows.kinds.nextUp")} {SeriesEpisodeCode(targetEpisode, target)}",
                 () =>
                 {
+                    if (ViewModel.Item is { Type: "episode" } episode && episode.ContentId != target)
+                    {
+                        Choose(targetEpisode, target);
+                        return;
+                    }
                     page = rail.PageFor(target);
                     _seriesRevealKey = target;
                     dialog.Hide();

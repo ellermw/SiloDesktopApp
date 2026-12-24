@@ -130,7 +130,8 @@ internal static class SeriesScreenNativeFixture
             Check(Field<ScrollViewer>(page, "_seriesPillsScroll").Visibility == Visibility.Collapsed, "Single season shows redundant pills.");
             await Until(() => ((TextBlock)page.FindName("TitleText")).Text == "A Single Season"
                 && Find<EpisodeCardCaption>(page, "EpisodeCardCaption") != null, "single-season hero and episode card");
-            await MediaParityNativeFixture.CaptureAsync(page, "series-single-season-narrow.png");
+            Program.Log("Series screen fixture is capturing the mounted single-season screen.");
+            await MediaParityNativeFixture.CaptureAsync(frame, "series-single-season-narrow.png");
             Program.Log("PASS: shared series screen, season deep link, virtualized 50-card ranges, in-place episode, single season, missing stack, upcoming card and narrow season details.");
         }
         finally

@@ -8193,6 +8193,9 @@ public sealed partial class ItemDetailPage : Page
         LayoutEpisodeGrid();
     }
 
+    private Button EpisodesTranslationButton => _seriesScreen != null && _seriesTranslateEpisodes != null
+        ? _seriesTranslateEpisodes : TranslateEpisodesButton;
+
     private (string? SeasonId, string? Language) EpisodeTranslationTarget()
     {
         if (_seriesScreen is { Selected: { } selected } screen)
@@ -8210,7 +8213,8 @@ public sealed partial class ItemDetailPage : Page
         if (_episodesTranslationKey == key) return;
         _episodesTranslationKey = key;
         _episodesTranslationCts?.Cancel();
-        TranslateEpisodesButton.Visibility = Visibility.Collapsed;
+        var button = EpisodesTranslationButton;
+        button.Visibility = Visibility.Collapsed;
         if (string.IsNullOrWhiteSpace(seasonId) || string.IsNullOrWhiteSpace(language)) return;
         var owner = _currentContentId;
         var api = App.Services.GetRequiredService<CatalogApi>();
@@ -8226,9 +8230,9 @@ public sealed partial class ItemDetailPage : Page
             if (status.OnView == "auto") await TranslateEpisodesAsync();
             else if (status.OnView == "button")
             {
-                SiloPlayer.Controls.MediaItemCardActions.BindText(TranslateEpisodesButton, "Content", element => element.Content = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.translation.translateEpisodes", fallback: "Translate descriptions"));
-                TranslateEpisodesButton.IsEnabled = true;
-                TranslateEpisodesButton.Visibility = Visibility.Visible;
+                SiloPlayer.Controls.MediaItemCardActions.BindText(button, "Content", element => element.Content = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.translation.translateEpisodes", fallback: "Translate descriptions"));
+                button.IsEnabled = true;
+                button.Visibility = Visibility.Visible;
             }
         }
         catch { }
@@ -8260,9 +8264,10 @@ public sealed partial class ItemDetailPage : Page
         var ct = cts.Token;
         bool Current() => !ct.IsCancellationRequested && api.IsCurrentContext(context) && owner != null && IsCurrentDetail(owner) && ViewModel.LibraryId == detailLibrary && EpisodeTranslationTarget().SeasonId == seasonId;
         _isTranslatingEpisodes = true;
-        TranslateEpisodesButton.Visibility = Visibility.Visible;
-        SiloPlayer.Controls.MediaItemCardActions.BindText(TranslateEpisodesButton, "Content", element => element.Content = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.translation.translating", fallback: "Translating descriptions…"));
-        TranslateEpisodesButton.IsEnabled = false;
+        var button = EpisodesTranslationButton;
+        button.Visibility = Visibility.Visible;
+        SiloPlayer.Controls.MediaItemCardActions.BindText(button, "Content", element => element.Content = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.translation.translating", fallback: "Translating descriptions…"));
+        button.IsEnabled = false;
         try
         {
             await api.TranslateItemDescriptionAsync(seasonId, language, ct);
@@ -8289,7 +8294,7 @@ public sealed partial class ItemDetailPage : Page
                     pending = response.Episodes.Any(e => !string.IsNullOrWhiteSpace(e.PendingTranslationLanguage));
                 }
                 if (!pending)
-                { TranslateEpisodesButton.Visibility = Visibility.Collapsed; break; }
+                { button.Visibility = Visibility.Collapsed; break; }
             }
         }
         catch (OperationCanceledException) { }
@@ -8301,7 +8306,7 @@ public sealed partial class ItemDetailPage : Page
                 _isTranslatingEpisodes = false;
                 if (!api.IsCurrentContext(context)) _episodesTranslationInterrupted = true;
                 if (owner != null && IsCurrentDetail(owner) && api.IsCurrentContext(context))
-                { TranslateEpisodesButton.IsEnabled = true; SiloPlayer.Controls.MediaItemCardActions.BindText(TranslateEpisodesButton, "Content", element => element.Content = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.translation.translateEpisodes", fallback: "Translate descriptions")); }
+                { button.IsEnabled = true; SiloPlayer.Controls.MediaItemCardActions.BindText(button, "Content", element => element.Content = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.translation.translateEpisodes", fallback: "Translate descriptions")); }
             }
         }
     }

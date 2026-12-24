@@ -75,6 +75,8 @@ public sealed class SeriesEpisodeRail
     public int PageFor(string? id) => Math.Max(0, CardIndex(id)) / SeriesEpisodeNavigation.PageSize;
     public bool ContainsEpisode(string id) => _episodeIndices.ContainsKey(id) || _unavailableIds.Contains(id);
     public bool IsRangeWatched(int page) => _watchedRanges[page];
+    public string? PlayTarget(string? seriesTarget, string? seasonTarget) => EpisodeIndex(seriesTarget) >= 0 ? seriesTarget
+        : EpisodeIndex(seasonTarget) >= 0 ? seasonTarget : null;
 
     public SeriesEpisodeCard[] Slice(int page)
     {
