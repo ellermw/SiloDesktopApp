@@ -101,7 +101,9 @@ internal static class SeriesScreenNativeFixture
                 && Field<SpannedEpisode>(page, "_selectedEpisodePart")?.ContentId == "e1-part", "later part wins rapid selection");
             Invoke((HyperlinkButton)page.FindName("EpisodePartOfLink"));
             await Until(() => page.ViewModel.Item?.ContentId == "e1"
-                && Field<SpannedEpisode>(page, "_selectedEpisodePart")?.ContentId == "e1", "Part of opens the first part tab");
+                && Field<SpannedEpisode>(page, "_selectedEpisodePart") == null
+                && Descendants<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>((FrameworkElement)page.FindName("EpisodePartsTabs"))
+                    .FirstOrDefault(tab => tab.Tag is SpannedEpisode { ContentId: "e1" })?.IsChecked == true, "Part of opens the first part tab");
             Program.Log("PASS: switching during an optional read preserves the playable rail, newer selections win, and the linked part becomes active.");
             var back = Descendants<Button>(page).First(button => button.Content is string text && text.Contains("Back to The Long Series"));
             Invoke(back);
