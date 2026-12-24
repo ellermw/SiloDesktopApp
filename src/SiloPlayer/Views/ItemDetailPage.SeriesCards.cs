@@ -35,6 +35,14 @@ public sealed partial class ItemDetailPage
         else result = BuildUnavailableSeriesCard(screen, card);
         result.Width = _seriesEpisodeWidth;
         result.VerticalAlignment = VerticalAlignment.Top;
+        result.GotFocus += (_, args) =>
+        {
+            // Tab can scroll a card into view without a navigation key reaching the rail.
+            if (args.OriginalSource is not Button { FocusState: FocusState.Keyboard }
+                || _seriesKeyboardFocusEpisode == episode.ContentId) return;
+            var target = ViewModel.Item is { Type: "episode" } item ? item.ContentId : SeriesRailPlayTarget(screen);
+            if (screen.Rail.CardIndex(card.Key) != screen.Rail.CardIndex(target)) screen.Browsed = true;
+        };
         result.Loaded += (_, _) =>
         {
             if (_seriesFocusKey == card.Key) FocusSeriesCard(result);
@@ -349,9 +357,11 @@ public sealed partial class ItemDetailPage
 
     private void RestoreSeriesCardFocus(UIElement card, string? episodeId)
     {
-        if (episodeId != null && episodeId == _seriesKeyboardFocusEpisode
-            && FindSeriesCardButton(card, button => Equals(button.Tag, episodeId)) is { } target
-            && target.Focus(FocusState.Keyboard)) _seriesKeyboardFocusEpisode = null;
+        if (episodeId == null || episodeId != _seriesKeyboardFocusEpisode) return;
+        var target = _seriesKeyboardFocusAction < 0 ? null
+            : FindSeriesCardButton(card, button => SeriesCardActionIndex(button) == _seriesKeyboardFocusAction);
+        target ??= FindSeriesCardButton(card, button => Equals(button.Tag, episodeId));
+        if (target?.Focus(FocusState.Keyboard) == true) _seriesKeyboardFocusEpisode = null;
     }
 
     private Button? CreateSeriesRequestChip(SeriesScreen screen)
@@ -511,7 +521,8 @@ public sealed partial class ItemDetailPage
     private void RefreshRealizedSeriesCards()
     {
         if (_seriesRepeater == null) return;
-        _seriesRepeater.ItemsSource = null;
+        // Let RenderSeriesNavigation capture keyboard focus before replacing the slice.
+        _renderedSeriesCards = null;
         RenderSeriesNavigation();
     }
 }

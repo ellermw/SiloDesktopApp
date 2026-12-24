@@ -301,6 +301,7 @@ internal static class SeriesScreenNativeFixture
             await VerifyOwnedHistoryAsync(host, frame, fixture);
             await VerifyTextSizeAsync(frame, fixture);
             await VerifyPartyFollowsNewestChoiceAsync(frame, fixture);
+            await VerifyWatchedRailRefreshAsync(frame, fixture);
             await VerifyRailRefreshAsync(frame, fixture);
             Program.Log("PASS: shared series screen, season deep link, virtualized 50-card ranges, in-place episode, single season, missing stack, upcoming card and narrow season details.");
         }
@@ -348,6 +349,47 @@ internal static class SeriesScreenNativeFixture
             episode.UserData!.Played = true;
             hide.SetValue(preferences, previous);
         }
+    }
+
+    private static async Task VerifyWatchedRailRefreshAsync(Frame frame, Services fixture)
+    {
+        var wire = fixture.Transport;
+        var api = (CatalogApi)fixture.GetService(typeof(CatalogApi))!;
+        var snapshot = wire.RailSnapshot = new Wire.Held();
+        frame.Width = 1200;
+        frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("e1", 73), PageTransitionHelper.ForPageChange());
+        var page = (ItemDetailPage)frame.Content;
+        await Until(() => snapshot.Entered.Task.IsCompleted, "pre-mark episode response held");
+        var reads = Volatile.Read(ref wire.FirstSeasonEpisodeReads);
+        wire.WatchedCount = 55;
+        WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.WatchedMarked, "season-1", context: api.CaptureContext()));
+        snapshot.Release.TrySetResult();
+        wire.RailSnapshot = null;
+        var repeater = Field<ItemsRepeater>(page, "_seriesRepeater");
+        var rail = Field<ScrollViewer>(page, "_seriesRail");
+        var progress = Field<TextBlock>(page, "_seriesWatchedProgress");
+        await Until(() => Volatile.Read(ref wire.FirstSeasonEpisodeReads) > reads && RailItems(page) == 50
+            && ((SeriesEpisodeCard[])repeater.ItemsSource).All(card => card.Episode.UserData?.Played == true)
+            && Field<CancellationTokenSource>(page, "_seriesPlaybackRead") == null && Field<string>(page, "_seriesRevealKey") == null
+            && rail.ScrollableWidth > 0 && repeater.TryGetElement(0) is FrameworkElement { ActualWidth: > 0 },
+            "season mark during the first load refreshes the stale episode response");
+        var marked = progress.Text;
+
+        // Realize a later card without any wheel or arrow input, then give it keyboard focus as Tab does.
+        var stride = ((FrameworkElement)repeater.TryGetElement(0)).ActualWidth + ((StackLayout)repeater.Layout).Spacing;
+        rail.ChangeView(6 * stride, null, null, disableAnimation: true);
+        Button? Eighth() => Descendants<Button>(repeater).FirstOrDefault(button => Equals(button.Tag, "e8"));
+        await Until(() => rail.HorizontalOffset > 0 && Eighth() is { IsLoaded: true }, "later episode realized");
+        Check(Eighth()!.Focus(FocusState.Keyboard), "Could not focus the later episode with the keyboard.");
+        var offset = rail.HorizontalOffset;
+        wire.WatchedCount = 54;
+        WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.WatchedCleared, "e3", context: api.CaptureContext()));
+        await Until(() => progress.Text != marked
+            && ((SeriesEpisodeCard[])repeater.ItemsSource)[2].Episode.UserData?.Played == false
+            && Field<CancellationTokenSource>(page, "_seriesPlaybackRead") == null
+            && Eighth()?.FocusState == FocusState.Keyboard && Math.Abs(rail.HorizontalOffset - offset) < 1,
+            "watched and playback refreshes preserve the browsed offset and keyboard focus");
+        wire.WatchedCount = 1;
     }
 
     private static async Task VerifyRailRefreshAsync(Frame frame, Services fixture)
@@ -850,7 +892,7 @@ internal static class SeriesScreenNativeFixture
         internal readonly TaskCompletionSource HeldEpisodeRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal volatile string SeasonOverview = "A separate season overview.";
         internal volatile bool SeasonTranslationPending;
-        internal volatile Held? RailStatus, RailPoll, LateMissing;
+        internal volatile Held? RailStatus, RailPoll, LateMissing, RailSnapshot;
         internal volatile bool RailTranslationPending, SplitParts;
         internal int RailPosts;
         internal volatile int WatchedCount = 1;
@@ -1052,9 +1094,11 @@ internal static class SeriesScreenNativeFixture
                 _ when path.Contains("/settings/") => new { settings = Array.Empty<object>() },
                 _ => new { items = Array.Empty<object>() },
             };
+            var json = JsonSerializer.Serialize(answer);
+            if (path == Catalog + "season-1/episodes" && RailSnapshot is { } railSnapshot) await railSnapshot.PassAsync(ct);
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(JsonSerializer.Serialize(answer), Encoding.UTF8, "application/json"),
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
             };
         }
 

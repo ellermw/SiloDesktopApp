@@ -104,6 +104,7 @@ public sealed partial class ItemDetailPage
     private string? _seriesRevealKey;
     private string? _seriesFocusKey;
     private string? _seriesKeyboardFocusEpisode;
+    private int _seriesKeyboardFocusAction = -1;
     private string? _retainedSeriesRoute;
     private IReadOnlyList<SeriesEpisodeCard>? _renderedSeriesCards;
     private int _renderedSeriesPage = -1;
@@ -779,12 +780,23 @@ public sealed partial class ItemDetailPage
         UpdateSeriesArrowState();
     }
 
+    private static int SeriesCardActionIndex(Button button)
+        => VisualTreeHelper.GetParent(button) is EpisodeCardActionLayer layer ? layer.Children.IndexOf(button) : -1;
+
     private string? FocusedSeriesEpisodeId()
     {
-        if (XamlRoot == null || FocusManager.GetFocusedElement(XamlRoot) is not Button { Tag: string id, FocusState: FocusState.Keyboard } button)
+        if (XamlRoot == null || FocusManager.GetFocusedElement(XamlRoot) is not Button { FocusState: FocusState.Keyboard } button)
             return null;
+        string? id = null;
         for (DependencyObject? node = button; node != null; node = VisualTreeHelper.GetParent(node))
-            if (ReferenceEquals(node, _seriesRepeater)) return id;
+        {
+            if (node is FrameworkElement { Tag: RetainedEpisodeCard card }) id = card.Episode.ContentId;
+            if (ReferenceEquals(node, _seriesRepeater) && id != null)
+            {
+                _seriesKeyboardFocusAction = SeriesCardActionIndex(button);
+                return id;
+            }
+        }
         return null;
     }
 
@@ -1151,7 +1163,7 @@ public sealed partial class ItemDetailPage
     private void QueueSeriesRefresh(bool recoverFailed = false)
     {
         if (_seriesScreen is not { } screen || _navigationCts is not { IsCancellationRequested: false }
-            || !screen.Loaded && !(recoverFailed && screen.Failed)) return;
+            || !screen.Loaded && !screen.Loading && !(recoverFailed && screen.Failed)) return;
         screen.RefreshPending = true;
         if (screen.RefreshQueued || screen.Loading || _seriesSwitchCommitting) return;
         screen.RefreshQueued = true;
@@ -1185,7 +1197,8 @@ public sealed partial class ItemDetailPage
         }
         if (_seriesScreen is not { } screen || _navigationCts is not { IsCancellationRequested: false }
             || change.Context is { } context && !App.Services.GetRequiredService<CatalogApi>().IsCurrentContext(context)) return;
-        if (change.SeriesId != screen.Id && change.ContentId != screen.Id && change.ContentId != screen.Selected?.ContentId
+        if (change.SeriesId != screen.Id && change.ContentId != screen.Id && change.ContentId != ViewModel.Item?.ContentId
+            && change.ContentId != screen.Selected?.ContentId
             && !screen.Rail.ContainsEpisode(change.ContentId)) return;
         // The episode detail has no Seasons collection. Supply its parent to the normal cascade reducer.
         if (screen.Selected is { } season && season.ContentId == change.ContentId
