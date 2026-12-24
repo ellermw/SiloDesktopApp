@@ -1499,9 +1499,13 @@ public sealed partial class AdminShellPage : Page
         };
         if (Application.Current.Resources.TryGetValue("WebUiContentDialogStyle", out var style) && style is Style dialogStyle)
             dialog.Style = dialogStyle;
-        // variant="destructive"; a Windows contrast theme keeps the dialog's own button.
+        // variant="destructive" beside an outline Cancel; a Windows contrast theme keeps the dialog's own buttons.
         if (AdminNotificationSettingsPage.DestructiveConfirmStyle() is { } destructive)
+        {
             dialog.PrimaryButtonStyle = destructive;
+            if (Application.Current.Resources.TryGetValue("OutlineButtonStyle", out var cancel) && cancel is Style outline)
+                dialog.CloseButtonStyle = outline;
+        }
         _restartDialog = dialog;
         try
         {

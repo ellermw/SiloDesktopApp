@@ -458,6 +458,9 @@ internal static class AdminMaintenanceNativeFixture
             var titleTop = title.TransformToVisual(panel).TransformPoint(default).Y;
             Check(Math.Abs(origin.X + header.ActualWidth - panel.ActualWidth) <= 1.5, $"Restart Server ends at the header's end at {width}px");
             Check(origin.X >= -0.5 && origin.Y >= titleTop - 0.5, $"Restart Server stays inside the header at {width}px");
+            // The official subtitle stops at 72ch, so the button stays beside the title until the column is narrower than both.
+            if (width >= 1100) Check(origin.Y < titleTop + title.ActualHeight, $"Restart Server is level with the title at {width}px");
+            if (width <= 800) Check(origin.Y >= titleTop + title.ActualHeight, $"Restart Server wraps under the title at {width}px");
             Program.Log($"TRACE restart header {width}: shell={shell.ActualWidth}, header={panel.ActualWidth}x{panel.ActualHeight}, button=({origin.X},{origin.Y}) {header.ActualWidth}x{header.ActualHeight}");
             await CaptureSourceAsync(outer, banner, $"maintenance-restart-header-{width}.png");
         }
@@ -485,6 +488,7 @@ internal static class AdminMaintenanceNativeFixture
             && Descendants(first.Dialog).OfType<TextBlock>().Any(text => text.Text.StartsWith("Silo will shut down.", StringComparison.Ordinal)),
             "the confirmation uses the official words");
         Check(first.Primary.Background is SolidColorBrush { Color: { R: 0xDC, G: 0x26, B: 0x26 } }, "the confirm button is destructive");
+        Check(Math.Abs(first.Primary.ActualHeight - first.Close.ActualHeight) < 1, $"Cancel and Restart are the same height ({first.Close.ActualHeight} and {first.Primary.ActualHeight})");
         await CaptureSourceAsync(first.Dialog, first.Primary, "maintenance-restart-confirm.png");
         await CloseAsync(first.Dialog, first.Close);
         Check(Sent() == 0 && header.IsEnabled, "Cancel sends nothing");

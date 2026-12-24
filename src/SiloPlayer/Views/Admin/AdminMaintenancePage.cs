@@ -76,7 +76,7 @@ public sealed partial class AdminMaintenancePage : Page, IAdminGutterScrollPage,
         AutomationProperties.SetName(_restartServer, restartLabel);
         AutomationProperties.SetAutomationId(_restartServer, "MaintenanceRestartServer");
         _restartServer.Click += async (_, _) => { if (_restart is { } restart) await restart(); };
-        _body.Children.Add(LogsNativeUi.Header(T("web.admin.maintenance.page.title"), T("web.admin.maintenance.page.subtitle"), _restartServer));
+        _body.Children.Add(new LogsPageHeader(T("web.admin.maintenance.page.title"), T("web.admin.maintenance.page.subtitle"), _restartServer).LimitSubtitleToMeasure());
 
         AutomationProperties.SetAutomationId(_accessText, "MaintenanceAccessText");
         AutomationProperties.SetLiveSetting(_accessText, AutomationLiveSetting.Polite);
