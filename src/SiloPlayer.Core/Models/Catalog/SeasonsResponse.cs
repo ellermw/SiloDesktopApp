@@ -9,6 +9,8 @@ public class Season
 {
     public string ContentId { get; set; } = "";
     public int SeasonNumber { get; set; }
+    public bool IsSpecials { get; set; }
+    public string? PlayContentId { get; set; }
     public string Title { get; set; } = "";
     public List<string>? MachineTranslatedFields { get; set; }
     public string? AirDate { get; set; }
