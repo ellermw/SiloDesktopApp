@@ -103,6 +103,7 @@ internal static class CardBadgeFitNativeFixture
         finally
         {
             parent.Children.Remove(page);
+            await Task.Delay(100); // the cards unload against the services they were built with
             field.SetValue(null, previous);
         }
     }
