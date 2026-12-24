@@ -585,6 +585,7 @@ public sealed partial class ItemDetailPage
     private void RenderSeriesNavigation()
     {
         if (_seriesScreen is not { } screen || _seriesNavigationPanel == null) return;
+        _seriesToolbarLayout!.Visibility = screen.Loaded && screen.Selected == null ? Visibility.Collapsed : Visibility.Visible;
         if (screen.Seasons.Count > 1)
         {
             if (_seriesPills!.Children.Count != screen.Seasons.Count ||
@@ -1022,7 +1023,7 @@ public sealed partial class ItemDetailPage
 
     private void QueueSeriesRefresh()
     {
-        if (_seriesScreen is not { } screen || _navigationCts is not { } visit || !screen.Loaded) return;
+        if (_seriesScreen is not { } screen || _navigationCts is not { } visit || !screen.Loaded && !screen.Failed) return;
         screen.RefreshPending = true;
         if (screen.RefreshQueued || screen.Loading || _seriesSwitchCommitting) return;
         screen.RefreshQueued = true;

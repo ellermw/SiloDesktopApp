@@ -164,7 +164,7 @@ public sealed partial class ItemDetailPage : Page
         this.Loaded += OnPageLoaded;
         Loaded += (_, _) => ObserveVersionSelection();
         Unloaded += (_, _) => StopObservingVersionSelection();
-        Loaded += (_, _) => StartOverviewScopeWatch();
+        Loaded += (_, _) => { if (!_isEmbeddedSeason) StartOverviewScopeWatch(); };
         Unloaded += (_, _) => _overviewScopeTimer?.Stop();
         Unloaded += (_, _) => { if (!IsLoaded) RetireSiblingEpisodeScrollRequest(); };
         Loaded += (_, _) => ViewModel.SimilarItems.CollectionChanged += OnSimilarItemsChanged;
@@ -1139,12 +1139,15 @@ public sealed partial class ItemDetailPage : Page
 
     private void OnPageLoaded(object sender, RoutedEventArgs e)
     {
-        App.Services.GetRequiredService<CatalogApi>().LibraryCacheInvalidated -= RefreshBoxSetRow;
-        App.Services.GetRequiredService<CatalogApi>().LibraryCacheInvalidated += RefreshBoxSetRow;
-        App.Services.GetRequiredService<SiloApiClient>().LocalizedReads.Invalidated -= BoxSetLanguageChanged;
-        App.Services.GetRequiredService<SiloApiClient>().LocalizedReads.Invalidated += BoxSetLanguageChanged;
-        SettingsViewModel.TitleArtPreferenceChanged -= OnTitleArtPreferenceChanged;
-        SettingsViewModel.TitleArtPreferenceChanged += OnTitleArtPreferenceChanged;
+        if (!_isEmbeddedSeason)
+        {
+            App.Services.GetRequiredService<CatalogApi>().LibraryCacheInvalidated -= RefreshBoxSetRow;
+            App.Services.GetRequiredService<CatalogApi>().LibraryCacheInvalidated += RefreshBoxSetRow;
+            App.Services.GetRequiredService<SiloApiClient>().LocalizedReads.Invalidated -= BoxSetLanguageChanged;
+            App.Services.GetRequiredService<SiloApiClient>().LocalizedReads.Invalidated += BoxSetLanguageChanged;
+            SettingsViewModel.TitleArtPreferenceChanged -= OnTitleArtPreferenceChanged;
+            SettingsViewModel.TitleArtPreferenceChanged += OnTitleArtPreferenceChanged;
+        }
         UpdateBackdropHeight();
         UpdateResponsiveLayout(ActualWidth);
         if (XamlRoot?.Content is FrameworkElement root)

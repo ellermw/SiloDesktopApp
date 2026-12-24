@@ -19,7 +19,21 @@ public sealed class SeriesUnavailableEpisodesApiTests
         using var http = new HttpClient(transport);
         var api = new CatalogApi(Client(http));
         Assert.Equal(available, await api.CanShowUnavailableEpisodesAsync());
+        Assert.Equal(available, await api.CanShowUnavailableEpisodesAsync());
         Assert.Equal("/api/v2/capabilities/unavailable-episodes", Assert.Single(transport.Paths));
+    }
+
+    [Fact]
+    public async Task UnavailableCapabilityIsReadAgainWhenTheRequestContextChanges()
+    {
+        using var transport = new Wire((404, "{}"), (200, """{"state":"available"}"""));
+        using var http = new HttpClient(transport);
+        var client = Client(http);
+        var api = new CatalogApi(client);
+        Assert.False(await api.CanShowUnavailableEpisodesAsync());
+        client.SetBaseUrl("https://other-catalog.fixture");
+        Assert.True(await api.CanShowUnavailableEpisodesAsync());
+        Assert.Equal(2, transport.Paths.Count);
     }
 
     [Fact]
