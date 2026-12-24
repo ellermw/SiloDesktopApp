@@ -860,6 +860,7 @@ public static class AdminText
         ["web.admin.settings.libraryMetadata.ratings.empty"] = "No enabled metadata plugins provide extra ratings.",
         ["web.admin.settings.libraryMetadata.ratings.fromProvider"] = "From {provider}",
         ["web.admin.settings.libraryMetadata.ratings.loadError"] = "Couldn't load the rating sources.",
+        ["configure.native.librarySettings.ratingDraftUnavailable"] = "Your rating changes are still pending. Reload to review them before saving.",
         ["web.admin.settings.libraryMetadata.ratings.undeclared.heading"] = "No longer provided by an enabled plugin",
         ["web.admin.settings.libraryMetadata.ratings.undeclared.description"] = "Hidden until an enabled plugin provides them again. Turn them off to prevent them from reappearing later.",
         ["web.admin.settings.libraryMetadata.subtitleSync.group"] = "Subtitle sync",

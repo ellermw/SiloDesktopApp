@@ -32,7 +32,7 @@ public sealed class AdminLibrarySettingsControllerTests
         internal string Nodes = """{"items":[{"id":"1","name":"node","type":"transcode","enabled":true,"healthy":true}],"page":{"has_more":false}}""";
         internal string Sensitive = """{"configured":[],"managed_by_env":[]}""";
         internal HttpStatusCode CapabilityStatus = HttpStatusCode.OK, SourcesStatus = HttpStatusCode.OK, NodesStatus = HttpStatusCode.OK;
-        internal HttpStatusCode SensitiveStatus = HttpStatusCode.OK;
+        internal HttpStatusCode SensitiveStatus = HttpStatusCode.OK, EffectiveStatus = HttpStatusCode.OK;
         internal Func<HttpRequestMessage, Task<HttpResponseMessage>>? Write;
 
         internal Harness()
@@ -50,7 +50,7 @@ public sealed class AdminLibrarySettingsControllerTests
                 var path = request.RequestUri!.AbsolutePath;
                 HttpResponseMessage response = path switch
                 {
-                    "/api/v2/admin/settings/effective" => AdminMonitorKit.Json(Effective),
+                    "/api/v2/admin/settings/effective" => AdminMonitorKit.Json(Effective, EffectiveStatus),
                     "/api/v2/admin/settings/sensitive-status" => AdminMonitorKit.Json(Sensitive, SensitiveStatus),
                     "/api/v2/admin/settings/restart-keys" => AdminMonitorKit.Json("""{"keys":[],"prefixes":[]}"""),
                     "/api/v2/admin/rating-sources/capabilities" => AdminMonitorKit.Json(Capability, CapabilityStatus),
@@ -184,6 +184,104 @@ public sealed class AdminLibrarySettingsControllerTests
         Assert.True(h.Controller.State.RatingSourcesError);
         Assert.Empty(h.Controller.State.RatingSources);
         Assert.True(h.Controller.State.Loaded);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnsupportedRatingsDropOnlyTheirDraftOnPreservedReload(bool missingEndpoint)
+    {
+        using var h = new Harness();
+        await h.Controller.OpenAsync();
+        h.Controller.SetRatingSource("rt_critic", false);
+        h.Controller.Set(R.MatcherWorkers, "12");
+        h.Write = _ => Task.FromResult(AdminMonitorKit.Json("""{"type":"precondition_failed","status":412}""", HttpStatusCode.PreconditionFailed));
+        await h.Controller.SaveAsync();
+        Assert.True(h.Controller.State.Conflict);
+
+        if (missingEndpoint) h.CapabilityStatus = HttpStatusCode.NotFound;
+        else h.Capability = """{"revision":"r1","state":"available","allowed":true,"plugin_declared_sources":false}""";
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.False(h.Controller.State.RatingSourcesSupported);
+        Assert.False(h.Controller.State.RatingSourcesError);
+        Assert.Equal("rt_critic,letterboxd", h.Controller.State.Values[R.ExtraRatingSources]);
+        h.Controller.SetRatingSource("rt_critic", false);
+        h.Controller.Set(R.ExtraRatingSources, "invalid source");
+        Assert.Equal([R.MatcherWorkers], h.Controller.State.DirtyKeys);
+        Assert.Empty(h.Controller.State.Errors);
+
+        string? body = null;
+        h.Write = async request => { body = await request.Content!.ReadAsStringAsync(); return Saved("{}"); };
+        await h.Controller.SaveAsync();
+        Assert.Contains(R.MatcherWorkers, body);
+        Assert.DoesNotContain(R.ExtraRatingSources, body);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RatingReadFailureKeepsTheDraftForReviewButDoesNotSubmitIt(bool listFailure)
+    {
+        using var h = new Harness();
+        await h.Controller.OpenAsync();
+        h.Controller.SetRatingSource("rt_critic", false);
+        h.Controller.Set(R.MatcherWorkers, "12");
+        h.Write = _ => Task.FromResult(AdminMonitorKit.Json("""{"type":"precondition_failed","status":412}""", HttpStatusCode.PreconditionFailed));
+        await h.Controller.SaveAsync();
+        Assert.True(h.Controller.State.Conflict);
+
+        if (listFailure) h.SourcesStatus = HttpStatusCode.ServiceUnavailable;
+        else h.CapabilityStatus = HttpStatusCode.ServiceUnavailable;
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.False(h.Controller.State.Conflict);
+        Assert.True(h.Controller.State.RatingSourcesError);
+        Assert.True(h.Controller.State.RatingDraftUnavailable);
+        h.Controller.SetRatingSource("rt_critic", true);
+        Assert.Equal("letterboxd", h.Controller.State.Values[R.ExtraRatingSources]);
+        await h.Controller.SaveAsync();
+        Assert.Single(h.Writes);
+
+        h.SourcesStatus = h.CapabilityStatus = HttpStatusCode.OK;
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.False(h.Controller.State.RatingDraftUnavailable);
+        Assert.Equal("letterboxd", h.Controller.State.Values[R.ExtraRatingSources]);
+        Assert.Equal([R.ExtraRatingSources, R.MatcherWorkers], h.Controller.State.DirtyKeys.Order());
+        h.Write = _ => Task.FromResult(Saved("{}"));
+        await h.Controller.SaveAsync();
+        Assert.Equal(2, h.Writes.Length);
+        Assert.Empty(h.Controller.State.DirtyKeys);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedEffectiveReloadAfterRejectionStillEnforcesEnvironmentStatus(bool statusFails)
+    {
+        using var h = new Harness
+        {
+            Effective = EffectiveJson.Replace("\"branding.server_name\"", "\"metadata.localized_titles\":\"false\",\"branding.server_name\""),
+        };
+        await h.Controller.OpenAsync();
+        h.Controller.Set(R.LocalizedTitles, "true");
+        h.Write = _ => Task.FromResult(AdminMonitorKit.Json("""{"type":"validation_failed","status":422}""", HttpStatusCode.UnprocessableEntity));
+        await h.Controller.SaveAsync();
+        Assert.NotNull(h.Controller.State.Error);
+        Assert.False(h.Controller.State.Conflict || h.Controller.State.OutcomeUnknown);
+        Assert.Equal([R.LocalizedTitles], h.Controller.State.DirtyKeys);
+
+        h.EffectiveStatus = HttpStatusCode.ServiceUnavailable;
+        h.Sensitive = """{"configured":[],"managed_by_env":["metadata.localized_titles"]}""";
+        if (statusFails) h.SensitiveStatus = HttpStatusCode.ServiceUnavailable;
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.True(h.Controller.State.Loaded);
+        Assert.NotNull(h.Controller.State.Error);
+        Assert.Equal(statusFails, h.Controller.State.SensitiveStatusError);
+        Assert.Equal(!statusFails, h.Controller.State.EnvManaged.IsManaged(R.LocalizedTitles));
+        h.Controller.Set(R.LocalizedTitles, statusFails ? "false" : "true");
+        Assert.Equal(statusFails ? "true" : "false", h.Controller.State.Values[R.LocalizedTitles]);
+        Assert.Equal(statusFails, h.Controller.State.DirtyKeys.Contains(R.LocalizedTitles));
+        await h.Controller.SaveAsync();
+        Assert.Single(h.Writes);
     }
 
     [Fact]

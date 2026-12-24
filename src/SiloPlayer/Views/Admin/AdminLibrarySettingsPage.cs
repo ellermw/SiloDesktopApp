@@ -302,7 +302,8 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
         _fields.Visibility = showFields ? Visibility.Visible : Visibility.Collapsed;
         // Without the environment-managed status no key is known to be writable: read-only until Reload succeeds.
         var statusUnknown = current && state.Loaded && state.SensitiveStatusError;
-        var notice = state.Error != null || statusUnknown;
+        var ratingRecovery = state.RatingDraftUnavailable && state.RatingSourcesError;
+        var notice = state.Error != null || statusUnknown || ratingRecovery;
         _alerts.Visibility = current && (notice || state.Loading && _alerts.Visibility == Visibility.Visible) ? Visibility.Visible : Visibility.Collapsed;
         _retry.Visibility = loadFailed || state.Loading && !state.Loaded && _alerts.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         _reload.Visibility = state.Loaded && notice ? Visibility.Visible : Visibility.Collapsed;
@@ -310,6 +311,7 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
         _retry.IsHitTestVisible = _reload.IsHitTestVisible = !state.Loading;
         if (state.Error != null) U.UpdateLiveText(_errorText, ErrorMessage(state));
         else if (statusUnknown) U.UpdateLiveText(_errorText, T("configure.native.settings.managedStatusUnavailable"));
+        else if (ratingRecovery) U.UpdateLiveText(_errorText, T("configure.native.librarySettings.ratingDraftUnavailable"));
 
         bool Dirty(string key) => state.DirtyKeys.Contains(key);
         bool Managed(string key) => state.ManagedByEnv.Contains(key);
@@ -388,12 +390,12 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
         _subtitleAdvanced.Update(R.SubtitleAdvancedKeys.Any(Dirty) || noNodes && execution == "transcode_nodes_only", capacityVisible ? 2 : 1);
         _subtitleAdvanced.RefreshRules();
 
-        RenderRatings(state, editable && !Managed(R.ExtraRatingSources));
+        RenderRatings(state, editable && state.RatingSourcesLoaded && !Managed(R.ExtraRatingSources));
 
         SetGroup(_general, generalKeys, "", state);
         SetGroup(_scanning, R.ScanningKeys, "", state);
         SetGroup(_maturity, R.MaturityKeys, T("web.admin.settings.libraryMetadata.maturity.description"), state, showDirty: false);
-        SetGroup(_ratings, R.RatingsKeys, T("web.admin.settings.libraryMetadata.ratings.description"), state, showDirty: false);
+        SetGroup(_ratings, R.RatingsKeys, T("web.admin.settings.libraryMetadata.ratings.description"), state, showDirty: state.RatingDraftUnavailable);
         SetGroup(_subtitle, R.SubtitleKeys, T("web.admin.settings.libraryMetadata.subtitleSync.description"), state);
         foreach (var key in R.Keys.Where(_rows.ContainsKey))
         {
@@ -404,7 +406,7 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
                 !allRestart && state.RestartKeys.Has(key));
         }
 
-        var writable = !state.SensitiveStatusError && state.DirtyKeys.Any(key => !Managed(key)) && state.Errors.Keys.All(Managed);
+        var writable = !state.SensitiveStatusError && !state.RatingDraftUnavailable && state.DirtyKeys.Any(key => !Managed(key)) && state.Errors.Keys.All(Managed);
         _saveBar.State(current ? state.DirtyKeys.Count : 0, state.Saving,
             current && writable && !state.Loading && !accessBlocked && !state.Conflict && !state.OutcomeUnknown);
         _saveBar.SetAvailableWidth(ActualWidth);
@@ -432,8 +434,8 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
 
     private void RenderRatings(AdminLibrarySettingsState state, bool editable)
     {
-        _ratings.Visibility = state.RatingSourcesSupported ? Visibility.Visible : Visibility.Collapsed;
-        if (!state.RatingSourcesSupported) { _ratingLayout = ""; _ratingToggles.Clear(); _ratings.Fields.Children.Clear(); return; }
+        _ratings.Visibility = state.RatingSourcesSupported || state.RatingDraftUnavailable ? Visibility.Visible : Visibility.Collapsed;
+        if (_ratings.Visibility == Visibility.Collapsed) { _ratingLayout = ""; _ratingToggles.Clear(); _ratings.Fields.Children.Clear(); return; }
         var current = R.ParseRatingSources(state.Values.GetValueOrDefault(R.ExtraRatingSources, ""));
         var retained = R.ParseRatingSources(state.PersistedValues.GetValueOrDefault(R.ExtraRatingSources, "")).Concat(current);
         IReadOnlyList<string> undeclared = state.RatingSourcesLoaded
