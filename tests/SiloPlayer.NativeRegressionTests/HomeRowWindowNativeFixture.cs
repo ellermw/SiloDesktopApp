@@ -103,7 +103,7 @@ internal static class HomeRowWindowNativeFixture
             var scroll = (ScrollViewer)row.FindName("CardsScrollViewer");
             var repeater = (ItemsRepeater)row.FindName("CardsRepeater");
             Require(ReferenceEquals(repeater.ItemTemplate, row.Resources["ContinuePosterCardTemplate"]),
-                "The bounded all-cover prefix must start with poster cards.");
+                "The bounded all-book prefix must start with cover cards.");
             scroll.ChangeView(scroll.ScrollableWidth, null, null, true);
             await wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(4)); await Task.Delay(80);
             var offset = scroll.HorizontalOffset;
@@ -275,7 +275,8 @@ internal static class HomeRowWindowNativeFixture
         try
         {
             await vm.LoadCommand.ExecuteAsync(null); await Until(() => vm.Sections.FirstOrDefault()?.Items.Count == 20);
-            row = new SectionRow { Width = 2560, Section = vm.Sections[0], OnNearEnd = section => _ = vm.CompleteSectionAsync(section.Id) };
+            // Wide enough that 20 wide movie cards still end within one viewport of the first.
+            row = new SectionRow { Width = 3600, Section = vm.Sections[0], OnNearEnd = section => _ = vm.CompleteSectionAsync(section.Id) };
             parent.Children.Add(row); await Task.Delay(150); row.UpdateLayout(); await Task.Delay(100);
             var scroll = (ScrollViewer)row.FindName("CardsScrollViewer");
             Require(scroll.ScrollableWidth > 0 && scroll.ScrollableWidth <= scroll.ViewportWidth,
@@ -789,7 +790,7 @@ internal static class HomeRowWindowNativeFixture
             if (!capped && ReverseWhole) cards = cards.Reverse();
             return Json(JsonSerializer.Serialize(new { id = path.Split('/')[5], title = Title, section_type = DuplicateFirst ? "hidden_gems" : "continue_watching", item_limit = capped ? queryLimit : RowItemLimit,
                 total_count = CardCount, has_more = capped || PartialWhole, items = cards.Select(i => new { content_id = $"{profile}-{i}",
-                    title = CardsOverride != null && i == 1 ? "Updated card1" : $"Card{i}", type = MixedTail && i > 20 ? "episode" : "movie",
+                    title = CardsOverride != null && i == 1 ? "Updated card1" : $"Card{i}", type = !MixedTail ? "movie" : i > 20 ? "episode" : "ebook",
                     position_seconds = CardsOverride != null && i == 1 ? 123 : 0,
                     progress_updated_at = CardsOverride != null && i == 1 ? "2026-11-01T15:50:00Z" : null,
                     user_state = new { is_favorite = CardsOverride != null && i == 1 } }) }));

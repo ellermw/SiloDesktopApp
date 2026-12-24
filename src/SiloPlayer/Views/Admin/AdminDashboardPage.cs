@@ -45,7 +45,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
     private readonly StackPanel _content = new();
     private readonly ContentControl _header = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     private StackPanel _headerGroup = null!;
-    private StackPanel _headerActions = null!;
+    private LogsWrapPanel _headerActions = null!;
     private Button _hiddenNotices = null!;
     private TextBlock _hiddenNoticesText = null!;
     private TextBlock _updatedLabel = null!;
@@ -396,7 +396,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         _viewportWidth = width;
         _content.Spacing = width >= DashboardGridPlacement.LargeBreakpoint ? 32 : 24;
         // e130f262d: the PageHeader's own mb-8 (32) wins over space-y-6/lg:space-y-8, so the gap under the header is 32 at both widths.
-        if (_header.Content is FrameworkElement headerView) headerView.Margin = new Thickness(0, 0, 0, 32 - _content.Spacing);
+        if (_header.Content is FrameworkElement headerView) headerView.Margin = new Thickness(0, 0, headerView.Margin.Right, 32 - _content.Spacing); // the end inset is the activity button's
         // AdminShellPage supplies the gutters, top/bottom padding, 240px sidebar offset and 1560px frame.
         var mode = DashboardGridPlacement.ModeFor(width);
         _grid.SetMode(mode);
@@ -462,8 +462,8 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         }
         if (_header.Content is LogsPageHeader pageHeader) { pageHeader.StretchActionsWhenWrapped = small; pageHeader.InvalidateMeasure(); }
         _headerGroup.Orientation = small ? Orientation.Vertical : Orientation.Horizontal;
-        _headerActions.Orientation = small ? Orientation.Vertical : Orientation.Horizontal;
-        _headerActions.HorizontalAlignment = small ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+        _headerActions.Stacked = small;
+        _headerActions.InvalidateMeasure();
     }
 
     private static void SetHeaderButtonText(Button button, string text)
@@ -513,7 +513,8 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
         _scanAllButton = scanAll;
         _headerGroup.Children.Add(refresh);
         _headerGroup.Children.Add(customize);
-        _headerActions = Row(8, _headerGroup, scanAll);
+        // Official outer action group is flex-wrap: Scan All Libraries moves to a second line when the row has no room for it.
+        _headerActions = new LogsWrapPanel { Spacing = 8, CenterItemsVertically = true, Children = { _headerGroup, scanAll } };
         var header = new LogsPageHeader(DashboardText.T("web.admin.dashboard.page.title"), DashboardText.T("web.admin.dashboard.page.subtitle"), _headerActions);
         header.Margin = new Thickness(0, 0, 0, Math.Max(0, 32 - _content.Spacing));
         _header.Content = header;

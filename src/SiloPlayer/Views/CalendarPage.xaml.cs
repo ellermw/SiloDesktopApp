@@ -956,21 +956,14 @@ public sealed partial class CalendarPage : Page
         var viewportWidth = WebUiViewport.Width(this, width);
         _gutter = viewportWidth < 640 ? 16 : viewportWidth < 1024 ? 24 : viewportWidth < 1280 ? 40 : 48;
 
-        HeaderGrid.Margin = new Thickness(_gutter, viewportWidth < 640 ? 32 : viewportWidth < 1024 ? 40 : 56, _gutter, 24);
-        CalendarTitle.FontSize = viewportWidth < 640 ? 24 : 30;
-        CalendarTitle.LineHeight = viewportWidth < 640 ? 32 : 36;
+        // Official FullBleedPageHeader: 24 below the header and the page's 8 before the week navigator.
+        HeaderGrid.Margin = new Thickness(_gutter, PageHeaderMetrics.FullBleedTop(viewportWidth), _gutter, 32);
+        Controls.PageHeaderPanel.SizeTitle(CalendarTitle, viewportWidth);
         WeekNavigatorBorder.Margin = new Thickness(_gutter, 0, _gutter, 0);
         SelectedDayEmptyState.Margin = new Thickness(_gutter, 0, _gutter, 16);
         EmptyState.Margin = new Thickness(_gutter, 8, _gutter, 0);
         EmptyState.MinWidth = 0;
         EmptyState.HorizontalAlignment = HorizontalAlignment.Stretch;
-
-        var stackHeader = width < 700;
-        HeaderGrid.RowSpacing = stackHeader ? 12 : 0;
-        Grid.SetRow(HeaderActions, stackHeader ? 1 : 0);
-        Grid.SetColumn(HeaderActions, stackHeader ? 0 : 1);
-        Grid.SetColumnSpan(HeaderActions, stackHeader ? 2 : 1);
-        HeaderActions.HorizontalAlignment = stackHeader ? HorizontalAlignment.Left : HorizontalAlignment.Right;
 
         PresetPillGroup.Visibility = viewportWidth >= 1024 ? Visibility.Visible : Visibility.Collapsed;
         CompactPresetComboBox.Visibility = viewportWidth < 1024 ? Visibility.Visible : Visibility.Collapsed;

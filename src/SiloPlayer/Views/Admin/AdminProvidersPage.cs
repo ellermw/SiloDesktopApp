@@ -58,7 +58,7 @@ public sealed partial class AdminProvidersPage : Page, IAdminGutterScrollPage, I
         AutomationProperties.SetAutomationId(this, "AdminProvidersPage");
         AutomationProperties.SetName(_scroller, "Provider settings");
         _header.Children.Add(U.Title("Providers"));
-        _body.Children.Add(_header);
+        _body.Children.Add(U.ClearActivityButton(_header));
         AutomationProperties.SetName(_loading, "Loading provider settings");
         AutomationProperties.SetLiveSetting(_loading, AutomationLiveSetting.Polite);
         _loading.Children.Add(U.Skeleton(34, 220));

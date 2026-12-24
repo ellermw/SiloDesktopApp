@@ -51,20 +51,14 @@
             </ListView.ItemTemplate>
             <ListView.Header>
                 <StackPanel x:Name="ListHeader">
-                    <!-- mb-2 flex items-center gap-2.5: Flag h-6 sm:h-7 + h1 text-2xl sm:text-3xl font-semibold -->
-                    <StackPanel x:Name="TitleRow" Orientation="Horizontal" Spacing="10" Margin="0,0,0,8">
-                        <ContentPresenter x:Name="TitleIcon" VerticalAlignment="Center" />
-                        <TextBlock x:Name="TitleText" Text="Issues" loc:Localized.Text="web.issues.page.title" FontSize="24" LineHeight="32"
-                                   LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"
-                                   AutomationProperties.HeadingLevel="Level1" />
-                        <TextBlock x:Name="TitleTextLarge" Text="Issues" loc:Localized.Text="web.issues.page.title" FontSize="30" LineHeight="36"
-                                   LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"
-                                   AutomationProperties.HeadingLevel="Level1" Visibility="Collapsed" />
-                    </StackPanel>
-                    <!-- text-muted-foreground mb-6 text-sm -->
-                    <TextBlock x:Name="SubtitleText" Text="Issues you reported on this server." loc:Localized.Text="web.issues.page.subtitle"
-                               FontSize="14" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
-                               Foreground="{StaticResource SecondaryTextBrush}" Margin="0,0,0,24" />
+                    <!-- The shared page header (mb-6): no icon. -->
+                    <controls:PageHeaderPanel x:Name="TitleRow" Margin="0,0,0,24">
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="TitleText" Text="Issues" loc:Localized.Text="web.issues.page.title" Style="{StaticResource PageHeaderTitleStyle}" />
+                            <TextBlock x:Name="SubtitleText" Text="Issues you reported on this server." loc:Localized.Text="web.issues.page.subtitle"
+                                       Style="{StaticResource PageHeaderSubtitleStyle}" />
+                        </StackPanel>
+                    </controls:PageHeaderPanel>
                     <!-- role="group" mb-4 flex flex-wrap gap-1: size sm (h-8 px-3), secondary when pressed, else ghost -->
                     <controls:WrapPanel x:Name="FilterGroup" HorizontalSpacing="4" VerticalSpacing="4" Margin="0,0,0,16"
                                         AutomationProperties.Name="Filter by status" loc:Localized.Name="web.issues.list.filter.label">

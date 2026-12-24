@@ -172,7 +172,7 @@ public sealed partial class AdminRequestsPage : Page, IAdminGutterScrollPage, IA
     private void Header(string title, string? subtitle = null, params UIElement[] actions)
     {
         var heading = Stack(U.Title(title)); if (subtitle != null) heading.Children.Add(U.Text(subtitle, 14, true));
-        if (actions.Length > 0) heading.Children.Add(Row(actions)); _content.Children.Add(heading);
+        if (actions.Length > 0) heading.Children.Add(Row(actions)); _content.Children.Add(U.ClearActivityButton(heading));
     }
     private Task NavigateAsync(AdminRoute route) { AdminShellPage.Open(new AdminRouteRequest(route)); return Task.CompletedTask; }
     private void ReplaceLocation(string key, string? value)

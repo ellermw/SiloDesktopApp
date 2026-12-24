@@ -78,7 +78,7 @@ public sealed partial class AdminAppearanceSettingsPage : Page, IAdminGutterScro
         _root.Children.Add(_scroller);
         _root.Children.Add(_saveBar);
         Content = _root;
-        _body.Children.Add(U.Title(T.T("web.admin.settings.appearance.title")));
+        _body.Children.Add(U.ClearActivityButton(U.Title(T.T("web.admin.settings.appearance.title"))));
         AutomationProperties.SetAutomationId(_loading, "AppearanceLoading");
         _body.Children.Add(_loading);
         AutomationProperties.SetAutomationId(_error, "AppearanceError");

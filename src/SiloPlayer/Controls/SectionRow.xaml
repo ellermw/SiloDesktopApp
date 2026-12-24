@@ -18,6 +18,10 @@
         <DataTemplate x:Key="PosterCardTemplate" x:DataType="models:MediaItem">
             <controls:PosterCard MediaItem="{x:Bind}" />
         </DataTemplate>
+        <!-- A row holding only audiobooks: square covers (official squarePosterSize). -->
+        <DataTemplate x:Key="SquarePosterCardTemplate" x:DataType="models:MediaItem">
+            <controls:PosterCard SquareArtwork="True" MediaItem="{x:Bind}" />
+        </DataTemplate>
         <DataTemplate x:Key="SlicedPosterCardTemplate">
             <controls:SlicedContent />
         </DataTemplate>

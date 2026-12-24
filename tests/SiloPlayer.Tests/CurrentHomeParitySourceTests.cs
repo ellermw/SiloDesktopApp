@@ -136,14 +136,17 @@ public sealed class CurrentHomeParitySourceTests
         var xaml = ReadRepoFile("src", "SiloPlayer", "Views", "HomePage.xaml");
         var code = ReadRepoFile("src", "SiloPlayer", "Views", "HomePage.xaml.cs");
 
-        Assert.Contains("x:Name=\"LoadingSkeletonPanel\" Padding=\"0,16,0,24\"", xaml);
+        // Official #6555: the loading screen starts at the page's top padding, and its banner waits for the profile's record.
+        Assert.Contains("x:Name=\"LoadingSkeletonPanel\" Padding=\"0,56,0,8\"", xaml);
+        Assert.Contains("HomeBannerHint.Get(", code);
         Assert.Contains("x:Name=\"LoadingSectionOne\" Padding=\"48,0\"", xaml);
         Assert.Contains("x:Name=\"HeroLoadingSkeleton\" Height=\"380\" Margin=\"0,0,0,40\"", xaml);
         Assert.Contains("x:Name=\"HeroCarouselControl\" Margin=\"0,0,0,40\"", xaml);
         Assert.Contains("LoadingSectionOne.Padding = sectionPadding", code);
-        Assert.Contains("e.NewSize.Width >= 1280 ? 48d", code);
-        Assert.Contains("e.NewSize.Width >= 1024 ? 40d", code);
-        Assert.Contains("SetResponsiveWidth", code);
+        // The breakpoints are the window's, as for the rows that replace the skeleton.
+        Assert.Contains("viewport >= 1280 ? 48d", code);
+        Assert.Contains("viewport >= 1024 ? 40d", code);
+        Assert.Contains("card.SetShape(shape, cardWidth)", code);
     }
 
     [Fact]
@@ -235,7 +238,8 @@ public sealed class CurrentHomeParitySourceTests
         Assert.Contains("SynchronizeContent(\"home-content-sync\");", page);
         Assert.Contains("_renderedSurfaceGeneration != ViewModel.SurfaceGeneration", page);
         Assert.Contains("row.RefreshPresentation();", page);
-        Assert.Contains("Math.Clamp(e.NewSize.Height * ratio, 380, 760)", page);
+        // The banner placeholder takes the height HeroCarousel gives itself (a share of the window), so rows do not move.
+        Assert.Contains("Math.Clamp(height * (width >= 1024 ? 0.66 : 0.54), 380, 760)", page);
         Assert.Contains("if (_layoutLoad != null) return;", viewModel);
         Assert.Contains("IsLoading = !hadContent;", viewModel);
         Assert.Contains("private int _renderRevision", viewModel);

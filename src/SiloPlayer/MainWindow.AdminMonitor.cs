@@ -50,7 +50,8 @@ public sealed partial class MainWindow
         VisibilityChanged += OnAdminMonitorWindowVisibilityChanged;
         MainServerActivityButton.HideWhenEmpty = true;
         MobileServerActivityButton.HideWhenEmpty = true;
-        MobileServerActivityButton.ButtonSize = 36;
+        MobileServerActivityButton.ButtonSize = 40; // official h-10 w-10 below lg
+        MobileServerActivityButton.Compact = true;
         AdminFooterButton.Click += AdminFooter_Click;
         _navigationService.Navigated += OnNavigated_AdminMonitor;
         ContentFrame.Navigating += OnAdminNavigating;

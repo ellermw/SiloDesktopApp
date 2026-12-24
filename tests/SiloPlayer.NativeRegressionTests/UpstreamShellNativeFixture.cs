@@ -4,9 +4,12 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using SiloPlayer;
+using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
@@ -97,6 +100,11 @@ internal static class UpstreamShellNativeFixture
                 typeof(MainWindow).GetMethod("OnShellEventSnapshot", instance)!.Invoke(window, ["notifications", snapshot]);
                 await Settled(() => badge.Value == 3 && markAll.IsEnabled && inbox.ViewModel.Notifications.Count == 3,
                     "Three unread notifications should enable Mark all read and show a sidebar count of three.");
+
+                var scale = root.XamlRoot.RasterizationScale;
+                window.AppWindow.ResizeClient(new((int)Math.Round(1200 * scale), (int)Math.Round(720 * scale)));
+                await Settled(() => Math.Abs(root.ActualWidth - 1200) <= 1, "Desktop inbox viewport did not settle.");
+                await CheckHeaderActivityAsync(root, inbox, Settled);
 
                 // The first two deliveries were marked on another device. The third is past its cutoff.
                 wire.UnreadCount = 1;
@@ -295,6 +303,52 @@ internal static class UpstreamShellNativeFixture
             mainProperty.SetValue(null, previousMain);
             servicesField.SetValue(null, previous);
         }
+    }
+
+    private static async Task CheckHeaderActivityAsync(FrameworkElement root, NotificationsPage inbox, Func<Func<bool>, string, Task> settled)
+    {
+        // Feed the real shell overlay one active task without opening an admin connection.
+        var activity = (ServerActivityButton)root.FindName("MainServerActivityButton");
+        var active = ServerActivitySnapshot.Empty with { IsActingAdmin = true, Tasks = [new() { Key = "scan", Name = "Scan", State = "running" }] };
+        typeof(ServerActivityButton).GetMethod("Render", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(activity, [active]);
+        activity.Eligible = true;
+        activity.Suppressed = false;
+        var preferences = (Button)inbox.FindName("PreferencesButton");
+        var title = (TextBlock)inbox.FindName("InboxTitleText");
+        var list = (ListView)inbox.FindName("NotificationsList");
+        var scroll = FindDescendant<ScrollViewer>(list)!;
+        list.Height = 240; // Make the three fixture notifications scroll.
+        root.UpdateLayout();
+        await settled(() => activity.ActualWidth > 0 && scroll.ScrollableHeight >= 32, "The activity trigger or scrollable inbox did not appear.");
+        var trigger = FindDescendant<Button>(activity)!;
+        Check(Math.Abs(title.TransformToVisual(inbox).TransformPoint(default).X - 40) <= 1, "Activity moved the inbox title gutter.");
+        Button? Hit(double x, double y) => VisualTreeHelper.FindElementsInHostCoordinates(new Windows.Foundation.Point(x, y), root).OfType<Button>().FirstOrDefault();
+        foreach (var offset in new[] { 0, 32 })
+        {
+            scroll.ChangeView(null, offset, null, true);
+            await settled(() => Math.Abs(scroll.VerticalOffset - offset) <= 1, $"Inbox did not scroll to {offset}.");
+            root.UpdateLayout();
+            var action = ScrollbarGutterProbe.Bounds(preferences, root);
+            var button = ScrollbarGutterProbe.Bounds(trigger, root);
+            Check(activity.IsTriggerShown && activity.CurrentView.TotalActive == 1 && button.Width > 0 && action.Right <= button.Left,
+                $"Preferences overlaps Server Activity at scroll {offset}.");
+            Check(offset == 0 || action.Top < button.Bottom && action.Bottom > button.Top,
+                "The scrolled action must pass alongside the floating trigger.");
+            Check(Hit(action.Right - 6, action.Top + action.Height / 2) == preferences && Hit(button.Left + 6, button.Top + button.Height / 2) == trigger,
+                $"Header and activity button hit targets must remain separate at scroll {offset}.");
+        }
+        // A title that would fit only without the reserved corner must push actions to the next row.
+        var header = (FrameworkElement)inbox.FindName("HeaderGrid");
+        var actions = (FrameworkElement)inbox.FindName("HeaderActions");
+        title.MinWidth = header.ActualWidth - actions.ActualWidth - 24;
+        root.UpdateLayout();
+        var wrapped = ScrollbarGutterProbe.Bounds(preferences, root);
+        Check(wrapped.Top >= ScrollbarGutterProbe.Bounds(title, root).Bottom && wrapped.Right <= ScrollbarGutterProbe.Bounds(trigger, root).Left,
+            "Wrapped inbox actions must still clear Server Activity.");
+        title.MinWidth = 0;
+        scroll.ChangeView(null, 0, null, true);
+        list.Height = double.NaN;
+        activity.Eligible = false;
     }
 
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }

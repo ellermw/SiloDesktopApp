@@ -21,10 +21,23 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     private bool? _spoilerArtworkHidden;
     private CardOverlayGeometry _overlayGeometry = CardOverlayGeometry.ForPoster(176);
 
+    /// <summary>Square artwork, as the WebUI draws audiobook covers, instead of the upright 2:3 poster.</summary>
+    public bool SquareArtwork
+    {
+        get => _squareArtwork;
+        set
+        {
+            if (_squareArtwork == value) return;
+            _squareArtwork = value;
+            if (Width > 0) SetCatalogGridLayout(Width);
+        }
+    }
+    private bool _squareArtwork;
+
     public void SetCatalogGridLayout(double width)
     {
         var safeWidth = Math.Max(96, width);
-        var posterHeight = safeWidth * 1.5;
+        var posterHeight = SquareArtwork ? safeWidth : safeWidth * 1.5;
         // Repeater rows and cards must reserve the same caption space;
         // a shorter row clips the year/type line even when the card is taller.
         var captionHeight = _uiCustomizationService.CardCaptionHeight;
