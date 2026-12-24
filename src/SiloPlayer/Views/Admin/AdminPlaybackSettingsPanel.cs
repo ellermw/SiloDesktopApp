@@ -161,7 +161,7 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
         var raw = state.Values.GetValueOrDefault(key, "");
         if (_resumeValue.Text != raw) _resumeValue.Text = raw;
         // Reads "1 minute into playback" or "5 minutes into playback" after the number box.
-        var minutes = int.TryParse(state.Values.GetValueOrDefault(R.MinResumeMinutesKey), out var count) ? count : 0;
+        var minutes = R.TryParseInteger(state.Values.GetValueOrDefault(R.MinResumeMinutesKey), out var count) ? count : 0;
         var minutesItem = (ComboBoxItem)_resumeUnit.Items[1];
         var selected = _resumeUnit.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == state.Values[R.MinResumeUnitKey]);
         var label = ResumeMinutesLabel(minutes);

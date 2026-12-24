@@ -121,6 +121,9 @@ public static class AdminPlaybackSettingsRules
         };
         return new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(RoutingKeys.Zip(values).ToDictionary(pair => pair.First, pair => pair.Second));
     }
+    public static bool TryParseInteger(string? value, out int number) =>
+        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out number);
+
     public static IReadOnlyDictionary<string, string> Validate(IReadOnlyDictionary<string, string> values, IReadOnlyCollection<string> dirty)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -134,14 +137,15 @@ public static class AdminPlaybackSettingsRules
                 errors[key] = error;
             if (field.Kind == "toggle" && value is not ("true" or "false")) errors[key] = "Choose on or off.";
             if (field.Options != null && !field.Options.Contains(value)) errors[key] = "Choose one of the supported values.";
-            if (field.Kind == "number" && (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) || number < field.Min || number > field.Max)) errors[key] = $"Enter a whole number from {field.Min} to {field.Max}.";
+            if (field.Kind == "number" && (!TryParseInteger(value, out var number) || number < field.Min || number > field.Max)) errors[key] = $"Enter a whole number from {field.Min} to {field.Max}.";
             if (key == "playback.preview_image_width" && int.TryParse(value, out var width) && width % 2 != 0) errors[key] = "Enter an even number of pixels.";
             if (key == "playback.segment_retention_seconds" && int.TryParse(value, out var seconds) && seconds is > 0 and < 120) errors[key] = "Enter 0 or a whole number from 120 to 86400.";
             if (value.Length > 8192 || value.Any(char.IsControl)) errors[key] = "Enter a single-line value of at most 8192 characters.";
         }
         // A fixed time into playback has no percentage to compare.
         if (!ResumeInMinutes(values) && (dirty.Contains(MinResumePercentKey) || dirty.Contains(MinResumeUnitKey) || dirty.Contains("playback.watched_threshold")))
-            if (int.TryParse(Get(values, "playback.min_resume_threshold"), out var resume) && int.TryParse(Get(values, "playback.watched_threshold"), out var watched) && resume >= watched) errors["playback.min_resume_threshold"] = "Minimum resume progress must be less than the watched threshold.";
+            if (TryParseInteger(Get(values, MinResumePercentKey), out var resume) && TryParseInteger(Get(values, "playback.watched_threshold"), out var watched) && resume >= watched)
+                errors[MinResumePercentKey] = "Minimum resume progress must be less than the watched threshold.";
         return new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(errors);
     }
     /// <summary>

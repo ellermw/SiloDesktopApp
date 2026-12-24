@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
@@ -199,6 +200,32 @@ public sealed class AdminPlaybackResumeUnitTests
         h.Controller.SetResumeUnit(R.MinResumeUnitMinutes);
         h.Controller.Set(R.MinResumeMinutesKey, minutes);
         Assert.Equal(valid, !h.Controller.State.Errors.ContainsKey(R.MinResumeMinutesKey));
+    }
+
+    [Fact]
+    public async Task SwitchingToPercentChecksSignedThresholdsRegardlessOfCulture()
+    {
+        using var h = new Harness(Newer.Replace("\"playback.min_resume_threshold\":\"5\"", "\"playback.min_resume_threshold\":\"95\"")
+            .Replace("\"percent\"", "\"minutes\""));
+        await h.Controller.OpenAsync();
+        var previous = CultureInfo.CurrentCulture;
+        var culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+        culture.NumberFormat.PositiveSign = "\u061C+";
+        try
+        {
+            CultureInfo.CurrentCulture = culture;
+            h.Controller.Set("playback.watched_threshold", "+80");
+            Assert.Empty(h.Controller.State.Errors);
+            h.Controller.SetResumeUnit(R.MinResumeUnitPercent);
+            Assert.Contains(R.MinResumePercentKey, h.Controller.State.Errors.Keys);
+            await h.Controller.SaveAsync();
+            Assert.Empty(h.Writes);
+            h.Controller.Set(R.MinResumePercentKey, "+80");
+            Assert.Contains(R.MinResumePercentKey, h.Controller.State.Errors.Keys);
+            h.Controller.Set(R.MinResumePercentKey, "+79");
+            Assert.Empty(h.Controller.State.Errors);
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
     }
 
     [Fact]
