@@ -137,8 +137,9 @@ internal static class CardBadgeFitNativeFixture
                 if (bounds.Right > mark.Left - 2.5 && bounds.Top < mark.Bottom && bounds.Bottom > mark.Top)
                     failures.Add($"{label}: a badge reaches {bounds.Right:0.#} beside a mark starting at {mark.Left:0.#}.");
             }
-            foreach (var line in Descendants<TextBlock>(badge).Where(line => line.Text is "8.7" && line.IsTextTrimmed))
-                failures.Add($"{label}: the rating's score is cut.");
+            // Every value here has a form that fits whole at these sizes, down to the four-digit count at Extra Large text.
+            foreach (var line in Descendants<TextBlock>(badge).Where(line => line.IsTextTrimmed))
+                failures.Add($"{label}: badge text \"{line.Text}\" is cut.");
         }
         if (wide && item.PositionSeconds > 0 && card.FindName("ProgressContainer") is FrameworkElement { Visibility: Visibility.Visible } bar)
         {

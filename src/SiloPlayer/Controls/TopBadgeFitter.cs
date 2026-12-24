@@ -106,6 +106,7 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
             text.Margin = default;
             text.RenderTransform = null;
             text.MaxWidth = double.PositiveInfinity;
+            text.Width = double.NaN;
         }
     }
 
@@ -166,7 +167,9 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
             foreach (var text in Texts(content))
             {
                 text.Measure(Unbounded);
-                var natural = Math.Min(text.DesiredSize.Width, text.MaxWidth);
+                // Stated outright: rounding the narrowed slot would otherwise arrange the words short and cut them.
+                var natural = Math.Ceiling(Math.Min(text.DesiredSize.Width, text.MaxWidth));
+                text.Width = natural;
                 text.RenderTransform = new ScaleTransform { ScaleX = decision.ScaleX };
                 // The narrower drawing gives back the room the natural width took.
                 text.Margin = new Thickness(0, 0, -natural * (1 - decision.ScaleX), 0);
