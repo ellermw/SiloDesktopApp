@@ -7795,6 +7795,7 @@ public sealed partial class ItemDetailPage : Page
 
     private void BuildSeasonCards()
     {
+        if (_seriesScreen != null || _isEmbeddedSeason) return;
         _seasonCardWidth = SeasonWidth(ActualWidth);
         var seasons = ViewModel.Seasons.OrderBy(season => season.SeasonNumber).ToArray();
         var cards = SeasonsPanel.Children.OfType<Button>().ToArray();

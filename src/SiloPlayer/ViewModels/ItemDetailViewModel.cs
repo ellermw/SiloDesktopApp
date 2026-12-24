@@ -67,7 +67,7 @@ public partial class ItemDetailViewModel : ObservableObject,
         var refreshAfterSave = pendingProgressSave is { IsCompleted: false };
         var owner = _catalogApi.CaptureIdentityContext();
         LibraryId = libraryId;
-        var loading = LoadAsync(contentId, preparedItem, cancellationToken);
+        var loading = LoadRouteAsync(contentId, preparedItem, cancellationToken);
         var lifetime = _boxSetLifetime;
         await loading;
         if (refreshAfterSave && !_boxSetRetired && _boxSetLifetime == lifetime
@@ -1168,8 +1168,10 @@ public partial class ItemDetailViewModel : ObservableObject,
     }
 
     [RelayCommand(AllowConcurrentExecutions = true)]
-    private async Task LoadAsync(string contentId, MediaItemDetail? preparedItem = null,
-        CancellationToken cancellationToken = default)
+    private Task LoadAsync(string contentId)
+        => LoadRouteAsync(contentId, null, CancellationToken.None);
+
+    private async Task LoadRouteAsync(string contentId, MediaItemDetail? preparedItem, CancellationToken cancellationToken)
     {
         // Translation polling reloads the same movie; it does not retire its
         // visible membership row or detach focused controls below that row.
