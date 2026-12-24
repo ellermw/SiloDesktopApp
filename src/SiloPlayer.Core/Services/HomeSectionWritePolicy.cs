@@ -15,7 +15,7 @@ public static class HomeSectionWritePolicy
     private static Dictionary<string, object>? Config(string json) => string.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<Dictionary<string, object>>(json);
     public static List<SectionOverride> Build(IEnumerable<SettingsSectionEntry> source, IEnumerable<RawSectionOverride> stored,
         IEnumerable<string> removedIds, Dictionary<string, string> stableIds,
-        IEnumerable<SettingsSectionEntry>? baseline = null, IReadOnlySet<string>? listed = null)
+        IEnumerable<SettingsSectionEntry>? baseline = null, IReadOnlySet<string>? listed = null, IReadOnlySet<string>? hiddenAtRead = null)
     {
         var sections = source.ToList(); var raw = stored.ToList();
         var savedRows = raw.Where(row => !string.IsNullOrEmpty(row.SectionId))
@@ -51,12 +51,13 @@ public static class HomeSectionWritePolicy
             row.Hidden = section.Hidden; row.Title = section.Title; row.Featured = section.Featured;
             row.ItemLimit = section.ItemLimit; row.Config = section.Config; row.Removed = false;
             var baseRow = baseById?.GetValueOrDefault(section.Id);
+            var wasHidden = hiddenAtRead?.Contains(section.Id) ?? (baseRow?.Hidden == true);
             if (section.IsCustom)
             {
                 if (bases != null)
                 {
                     var own = raw.LastOrDefault(saved => string.IsNullOrEmpty(saved.SectionId) && saved.Id == section.Id);
-                    row.Featured = StoredHero(section, baseRow, own?.Featured) ?? section.Featured;
+                    row.Featured = StoredHero(section, baseRow, own?.Featured, wasHidden) ?? section.Featured;
                 }
             }
             if (section.IsCustom)
@@ -68,7 +69,7 @@ public static class HomeSectionWritePolicy
                 row.Title = before == null || section.Title != before.Title
                     ? section.Title == section.DefaultTitle ? null : section.Title
                     : string.IsNullOrEmpty(previous?.Title) ? null : previous.Title;
-                row.Featured = StoredHero(section, before, previous?.Featured);
+                row.Featured = StoredHero(section, before, previous?.Featured, wasHidden);
                 row.ItemLimit = before == null || section.ItemLimit != before.ItemLimit ? section.ItemLimit : previous?.ItemLimit;
                 row.Config = before == null || !EqualConfig(section.Config, before.Config) ? section.Config : Config(previous?.Config ?? "");
                 if (!ordered && previous == null && !section.Hidden && row.Title == null && row.Featured == null && row.ItemLimit == null && row.Config == null) continue;
@@ -87,11 +88,11 @@ public static class HomeSectionWritePolicy
     /// A page has one hero banner, so a row that lost it to another stores false. A row hidden now or when the page was
     /// read is never shown as the hero, so it keeps its saved choice, also when this save shows it again.
     /// </summary>
-    private static bool? StoredHero(SettingsSectionEntry section, SettingsSectionEntry? before, bool? saved)
+    private static bool? StoredHero(SettingsSectionEntry section, SettingsSectionEntry? before, bool? saved, bool wasHidden)
     {
         if (before == null || section.Featured != before.Featured) return section.Featured;
         if (saved == null) return null;
-        return section.Hidden || before.Hidden ? saved : section.Featured;
+        return section.Hidden || wasHidden ? saved : section.Featured;
     }
 
     /// <summary>

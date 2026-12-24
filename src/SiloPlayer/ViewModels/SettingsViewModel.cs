@@ -2189,6 +2189,8 @@ public partial class SettingsViewModel : ObservableObject
                 failure = AppStrings.Get("web.home.rows.draft.saveFailed", null, "Could not save your rows");
                 return;
             }
+            // Successful writes advance the edit baseline, but only a resolved read unmasks a hidden hero.
+            var hiddenAtRead = _homeBaseline.Where(row => row.Hidden).Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
             while (_pendingHomeRows != null && _settingsApi.IsCurrentContext(context) && GetSectionScope() == savedScope)
             {
                 var snapshot = _pendingHomeRows;
@@ -2196,7 +2198,7 @@ public partial class SettingsViewModel : ObservableObject
                 _pendingHomeRows = null;
                 var listed = scopedSave ? HomeSectionWritePolicy.ListedIds(_homeBaseline, snapshot, _homeTouchedIds) : null;
                 var overrides = HomeSectionWritePolicy.Build(snapshot, _rawHomeOverrides, removed, _homeOverrideIds,
-                    baseline: _homeBaseline, listed: listed?.ToHashSet(StringComparer.Ordinal));
+                    baseline: _homeBaseline, listed: listed?.ToHashSet(StringComparer.Ordinal), hiddenAtRead: hiddenAtRead);
                 try
                 {
                     await _settingsApi.UpdateProfileSectionsAsync(new SaveOverridesRequest

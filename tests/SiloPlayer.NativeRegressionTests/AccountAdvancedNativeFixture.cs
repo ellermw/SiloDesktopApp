@@ -269,6 +269,27 @@ internal static partial class AccountAdvancedNativeFixture
             Check(Sent("home-third") == true && Sent("home-second") == false && Sent("home-fixture") == false,
                 "Adding a featured row did not take the hero from the others in the same save: " + wire.HomePayload);
             Program.Log("PASS actual Home editor keeps one hero banner per page through picking and adding one");
+
+            // The settings read masks a hidden hero. Queue another edit before the show request returns.
+            wire.SavedHomeOverrides = [JsonSerializer.SerializeToElement(new { id = "home-fixture", section_type = "recently_added", hidden = true, featured = true })];
+            await vm.LoadHomeSectionsCommand.ExecuteAsync(null);
+            var restored = vm.HomeSections.Single(row => row.Id == "home-fixture");
+            var other = vm.HomeSections.Single(row => row.Id == "home-second");
+            Check(restored.Hidden && !restored.Featured, "The hidden hero was not masked on read");
+            writes = wire.HomeWrites;
+            wire.HomeGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.ToggleSectionVisibility(restored);
+            var show = vm.SaveHomeSectionsCommand.ExecuteAsync(restored.Id);
+            await Until(() => wire.HomeWrites == writes + 1);
+            var firstChoice = Sent(restored.Id);
+            vm.ToggleSectionVisibility(other);
+            var toggle = vm.SaveHomeSectionsCommand.ExecuteAsync(other.Id);
+            var gate = wire.HomeGate; wire.HomeGate = null; gate.SetResult(Reply(new { }));
+            await Task.WhenAll(show, toggle);
+            Check(wire.HomeWrites == writes + 2 && firstChoice == true && Sent(restored.Id) == true,
+                "A queued toggle lost the restored hero choice: " + wire.HomePayload);
+            Check(vm.HomeSections.Single(row => row.Id == restored.Id).Featured && vm.HomeSections.Single(row => row.Id == other.Id).Hidden,
+                "The restored hero and queued toggle did not survive reload");
         }
         finally { wire.HeroRows = false; wire.SavedHomeOverrides = []; }
     }
@@ -629,7 +650,8 @@ internal static partial class AccountAdvancedNativeFixture
         {
             var saved = SavedHomeOverrides.LastOrDefault(row => row.TryGetProperty("id", out var value) && value.GetString() == id);
             var featured = saved.ValueKind == JsonValueKind.Object && saved.TryGetProperty("featured", out var choice) ? choice.GetBoolean() : first;
-            return new { id, section_type = "recently_added", title, hidden = false, featured, item_limit = 20, is_custom = true, position, config = new { } };
+            var hidden = saved.ValueKind == JsonValueKind.Object && saved.TryGetProperty("hidden", out var flag) && flag.GetBoolean();
+            return new { id, section_type = "recently_added", title, hidden, featured = !hidden && featured, item_limit = 20, is_custom = true, position, config = new { } };
         }
         // Home layout save (official #5826): whether the server reports scoped_override_replace, what the flags route answers, and a 422 problem for a write.
         internal bool ScopedFlag;

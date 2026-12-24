@@ -119,6 +119,27 @@ public sealed class HomeOneHeroTests
         Assert.True(Featured(HomeSectionWritePolicy.Build(draft, saved, [], [], baseline: baseline), "mine"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShowingAHiddenHeroKeepsItsChoiceThroughAQueuedToggle(bool custom)
+    {
+        var baseline = new[] { custom ? Own("c", hidden: true) : Server("c", hidden: true), Server("other", position: 1) };
+        var hiddenAtRead = baseline.Where(row => row.Hidden).Select(row => row.Id).ToHashSet();
+        var saved = new RawSectionOverride { Id = custom ? "c" : "ov-c", SectionId = custom ? "" : "c", IsUserAdded = custom, Hidden = true, Featured = true };
+        var first = Draft(baseline);
+        first[0].Hidden = false;
+        var write = Assert.Single(HomeSectionWritePolicy.Build(first, [saved], [], [], baseline: baseline, hiddenAtRead: hiddenAtRead));
+        Assert.True(write.Featured);
+
+        var queued = Draft(first.ToArray());
+        queued[1].Hidden = true;
+        var stored = new RawSectionOverride { Id = write.Id!, SectionId = write.SectionId ?? "", IsUserAdded = custom, Hidden = write.Hidden ?? false, Featured = write.Featured };
+        var body = HomeSectionWritePolicy.Build(queued, [stored], [], [], baseline: first, hiddenAtRead: hiddenAtRead);
+        Assert.True(Featured(body, "c"));
+        Assert.True(body.Single(row => row.SectionId == "other").Hidden);
+    }
+
     [Fact]
     public void AnAddedRowThatLostTheHeroStoresThat()
     {
