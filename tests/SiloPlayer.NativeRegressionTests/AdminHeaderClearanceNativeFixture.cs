@@ -470,6 +470,7 @@ internal static class AdminHeaderClearanceNativeFixture
             AdminRoute.Dashboard, AdminRoute.ServerLog, AdminRoute.Libraries, AdminRoute.HomeSections, AdminRoute.Nodes,
             AdminRoute.PlaybackSettings, AdminRoute.GeneralSettings, AdminRoute.Maintenance, AdminRoute.Insights,
         ];
+        int Walks() => (int)typeof(AdminShellPage).GetProperty("TextSizeWalks", Private)!.GetValue(shell)!;
         void Scale(string value) { var preferences = settings.Load(); preferences.UiTextScale = value; settings.Save(preferences); }
         TextBlock[] Shown(DependencyObject root) => Descendants(root).OfType<TextBlock>().Where(text => IsShown(text) && text.Text.Length > 0).ToArray();
         (TextBlock Title, TextBlock Body) Measured()
@@ -492,7 +493,7 @@ internal static class AdminHeaderClearanceNativeFixture
             design[route] = (title.Text, title.FontSize, body.Text, body.FontSize, Sizes());
             Check(Shown((DependencyObject)inner.Content).All(text => text.GetValue(walked) == null), $"{route}: at the default size nothing is walked");
         }
-        Check(shell.TextSizeWalks == 0, $"at the default size the shell never walks a page ({shell.TextSizeWalks})");
+        Check(Walks() == 0, $"at the default size the shell never walks a page ({Walks()})");
 
         try
         {
@@ -538,9 +539,9 @@ internal static class AdminHeaderClearanceNativeFixture
             // A page that has stopped changing is left alone, and after the settle window nothing watches it.
             await Visit(AdminRoute.GeneralSettings);
             await Task.Delay(1500);
-            var walks = shell.TextSizeWalks;
+            var walks = Walks();
             await Task.Delay(2000);
-            Check(walks > 0 && shell.TextSizeWalks == walks, $"a still page is not walked again ({walks} then {shell.TextSizeWalks})");
+            Check(walks > 0 && Walks() == walks, $"a still page is not walked again ({walks} then {Walks()})");
             await Task.Delay(8000);
             Check(typeof(AdminShellPage).GetField("_textSizePage", Private)!.GetValue(shell) == null, "the watch ends with the settle window");
 
