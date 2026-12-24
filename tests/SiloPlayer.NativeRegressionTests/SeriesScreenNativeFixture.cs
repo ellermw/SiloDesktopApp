@@ -437,6 +437,7 @@ internal static class SeriesScreenNativeFixture
         await Until(() => Field<Border>(page, "_seriesSeasonPanel").Visibility == Visibility.Visible, "season panel opens");
         if (retry.Visibility != Visibility.Visible || status.Visibility != Visibility.Visible || status.Text.Length == 0)
             failures.Add("The open season panel did not offer the failed playback read with its reason.");
+        await MediaParityNativeFixture.CaptureAsync(Field<StackPanel>(page, "_seriesNavigationPanel"), "series-playback-retry-wide.png");
         wire.FailPlaybackInventory = false;
         Invoke(retry);
         await Until(() => Playable() && retry.Visibility == Visibility.Collapsed && status.Visibility == Visibility.Collapsed,
