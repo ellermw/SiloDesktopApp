@@ -148,6 +148,14 @@ internal static class SeriesScreenNativeFixture
             await Until(() => page.ActualWidth is > 0 and < 640, "narrow width");
             await MediaParityNativeFixture.CaptureAsync(frame, "series-missing-upcoming-narrow.png");
             await MediaParityNativeFixture.CaptureAsync(Field<StackPanel>(page, "_seriesNavigationPanel"), "series-navigation-narrow.png");
+            rail.ChangeView(rail.ScrollableWidth / 2, null, null, disableAnimation: true);
+            await Until(() => rail.HorizontalOffset > 0 && Find<StackPanel>(repeater, "SeriesMissingStack") != null,
+                "missing stack scrolled into the narrow viewport");
+            await MediaParityNativeFixture.CaptureAsync(frame, "series-missing-stack-narrow.png");
+            rail.ChangeView(rail.ScrollableWidth, null, null, disableAnimation: true);
+            await Until(() => rail.HorizontalOffset >= rail.ScrollableWidth - 1, "upcoming episode at the end of the narrow rail");
+            await MediaParityNativeFixture.CaptureAsync(frame, "series-upcoming-narrow.png");
+            rail.ChangeView(0, null, null, disableAnimation: true);
             Invoke(Field<Button>(page, "_seriesMore"));
             await Until(() => Field<Border>(page, "_seriesSeasonPanel").Child is ItemDetailPage season
                 && season.ViewModel.Item?.ContentId == "season-2", "season details panel");
