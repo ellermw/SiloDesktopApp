@@ -40,7 +40,7 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
             return;
         }
         var lines = badge.Lines?.Split('\n') ?? [];
-        var decision = Decide(original, content, label, available, canSplit: lines.Length > 1, canStack: Source() is not null);
+        var decision = ApplyWithin(original, content, label, badge, available, canSplit: lines.Length > 1, canStack: Source() is not null);
         switch (decision.Form)
         {
             case TopBadgeForm.Split:
@@ -57,7 +57,6 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
                 return;
             default:
                 Swap(host, index, original);
-                Apply(original, content, label, badge, decision, available);
                 return;
         }
     }
@@ -70,7 +69,24 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
             OverlayBadgeMeasure.Limit(border, available);
             return;
         }
-        Apply(border, content, label, badge, Decide(border, content, label, available, canSplit: false, canStack: false), available);
+        ApplyWithin(border, content, label, badge, available, canSplit: false, canStack: false);
+    }
+
+    // Draws the badge in the form chosen for one pill. Layout rounding can draw it a pixel wider than the sum of
+    // its parts, so a badge that comes out too wide is asked again for that much less.
+    private static TopBadgeDecision ApplyWithin(Border border, StackPanel content, TextBlock label, CardBadge badge, double available, bool canSplit, bool canStack)
+    {
+        var decision = Decide(border, content, label, available, canSplit, canStack);
+        if (decision.Form is not (TopBadgeForm.Single or TopBadgeForm.Hidden)) return decision;
+        Apply(border, content, label, badge, decision, available);
+        border.Measure(Unbounded);
+        var over = border.DesiredSize.Width - available;
+        if (over <= 0) return decision;
+        var room = available - Math.Ceiling(over);
+        Reset(border, badge);
+        decision = Decide(border, content, label, room, canSplit, canStack);
+        if (decision.Form is TopBadgeForm.Single or TopBadgeForm.Hidden) Apply(border, content, label, badge, decision, room);
+        return decision;
     }
 
     private static OverlayAppearance Look(CardBadge badge) => OverlayAppearance.Resolve(badge.Preset, badge.Style, null);
