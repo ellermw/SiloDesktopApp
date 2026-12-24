@@ -389,6 +389,46 @@ public sealed class AdminCollectionsReviewTests
         else Assert.All(writes, write => Assert.False(write.ContainsKey("hide_watched")));
     }
 
+    // The server stops taking hide_watched while the editor is open: the conflict review and the explicit reload read that again.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AServerThatStopsTakingHideWatchedIsNotSentIt(bool explicitReload)
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var supported = true;
+        kit.Http.Respond = (request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v2/admin/collections/capabilities")
+                return Task.FromResult(Tagged("{\"state\":\"available\",\"groups\":false,\"imports\":false,\"import_sources\":[],\"hide_watched\":" + (supported ? "true" : "false") + "}"));
+            if (path == "/api/v2/libraries" || path == "/api/v2/admin/collections" && request.Method == HttpMethod.Get)
+                return Task.FromResult(Tagged("{\"items\":[],\"page\":{\"has_more\":false}}"));
+            return Task.FromResult(Tagged("{\"id\":\"c\",\"title\":\"Test\",\"library_ids\":[\"1\"],\"collection_type\":\"manual\"" + (supported ? ",\"hide_watched\":false" : "") + "}"));
+        };
+        using var controller = new AdminCollectionsController(new(kit.Client), new(kit.Client), authority); controller.Open();
+        await controller.LoadAsync("1", false);
+        await controller.EditAsync("c");
+        controller.Draft!["title"] = "Mine"; controller.Draft["hide_watched"] = true;
+        supported = false;
+        if (explicitReload)
+        {
+            await controller.ReloadEditorAsync();
+            controller.Draft!["title"] = "Mine";
+        }
+        else
+        {
+            var latest = await controller.ReadForReviewAsync("c");
+            Assert.Equal(["title"], controller.ChangedDraftFields());
+            controller.Rebase(latest, new HashSet<string> { "title", "hide_watched" });
+        }
+        Assert.False(controller.Draft!.ContainsKey("hide_watched"));
+        await controller.SaveAsync();
+        var write = JsonNode.Parse(kit.Http.Bodies.Single(body => body.Length > 0))!.AsObject();
+        Assert.Equal("Mine", write["title"]!.GetValue<string>());
+        Assert.False(write.ContainsKey("hide_watched"));
+    }
+
     // ── Third review (November 20) ─────────────────────────────────────────
 
     // 1 - Removing the rows moves the collection's own counters and revision. Only a changed definition needs new consent.

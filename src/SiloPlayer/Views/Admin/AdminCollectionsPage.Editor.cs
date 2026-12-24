@@ -28,8 +28,11 @@ public sealed partial class AdminCollectionsPage
     // One editor run at a time: a Save with its staged titles and images, a title change, or Sync now. Controller.Busy covers only each command
     // inside a run, and a focused button still answers Enter and Space while the page takes no pointer input.
     private bool _editorBusy;
+    private UIElement[] _hideWatched = [];
+    private void HideWatchedSwitchOff() { foreach (var element in _hideWatched) element.Visibility = Visibility.Collapsed; }
     private void RenderEditor()
     {
+        _hideWatched = [];
         // The select bar is a row of the page, not of the list: the editor leaves select mode so no bulk action runs over it.
         _surface.Children.Clear(); HideSelectBar(); _selecting = false; _selected.Clear();
         var draft = Controller.Draft; if (draft == null) return;
@@ -73,7 +76,9 @@ public sealed partial class AdminCollectionsPage
             Identify(hide, "CollectionEditorHideWatched", label);
             AutomationProperties.SetHelpText(hide, help);
             hide.Toggled += (_, _) => draft["hide_watched"] = hide.IsOn;
-            details.Children.Add(hide); details.Children.Add(Text(help, 13, true));
+            var explanation = Text(help, 13, true);
+            details.Children.Add(hide); details.Children.Add(explanation);
+            _hideWatched = [hide, explanation];
         }
         _surface.Children.Add(Card(details));
 

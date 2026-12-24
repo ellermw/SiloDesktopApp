@@ -104,13 +104,18 @@ public sealed class AdminCollectionsController : IDisposable
         finally { lock (_stateGate) { if (generation == _readGeneration && owner.IsCurrent) Loading = false; if (ReferenceEquals(_reads, reads)) _reads = null; } reads.Dispose(); }
     }
     private static readonly string[] EditableFields = ["title", "description", "slug", "library_ids", "collection_type", "visibility", "query_definition", "sort_config", "source_config", "source_url", "sync_schedule", "hide_watched"];
-    public async Task EditAsync(string? id, string kind = "manual", string? library = null, string? importSource = null)
+    public async Task EditAsync(string? id, string kind = "manual", string? library = null, string? importSource = null, bool refreshCapabilities = false)
     {
         // A confirmed create whose canonical read failed is reloaded by identity. A fresh draft here would create it again.
         lock (_stateGate) { if (id == null && Editor == null && _createdId != null) id = _createdId; }
         var owner = Owner ?? throw new MonitorAuthorityRetiredException(); var (generation, reads) = BeginRead(owner);
         try
         {
+        if (refreshCapabilities)
+        {
+            var capabilities = await _api.CapabilitiesAsync(owner, reads.Token).ConfigureAwait(false);
+            lock (_stateGate) { owner.ThrowIfRetired(); if (generation != _readGeneration) return; Capabilities = capabilities; }
+        }
         var editor = id == null ? null : await _api.GetAsync(owner, id, reads.Token).ConfigureAwait(false);
         var draft = new JsonObject();
         if (editor != null)
@@ -145,9 +150,32 @@ public sealed class AdminCollectionsController : IDisposable
         }
         finally { lock (_stateGate) { if (ReferenceEquals(_reads, reads)) _reads = null; } reads.Dispose(); }
     }
-    /// <summary>Reload the open editor: the saved collection, or the confirmed create whose canonical read failed, or a fresh draft.</summary>
+    /// <summary>Reload the open editor: the saved collection, or the confirmed create whose canonical read failed, or a fresh draft. What the server takes is read again with it.</summary>
     public Task ReloadEditorAsync(string kind = "manual", string? library = null, string? importSource = null) =>
-        EditAsync(Editor == null ? null : AdminCollectionsApi.CanonicalId(Editor.Value["id"]), kind, library, importSource);
+        EditAsync(Editor == null ? null : AdminCollectionsApi.CanonicalId(Editor.Value["id"]), kind, library, importSource, refreshCapabilities: true);
+    /// <summary>
+    /// The conflict review's read: what the server takes now and its copy of the collection. A field it no longer takes leaves the draft,
+    /// so it is neither offered for keeping nor sent.
+    /// </summary>
+    public async Task<AdminCollectionSnapshot> ReadForReviewAsync(string id)
+    {
+        var owner = Owner ?? throw new MonitorAuthorityRetiredException();
+        var capabilities = await _api.CapabilitiesAsync(owner, owner.Token).ConfigureAwait(false);
+        var latest = await _api.GetAsync(owner, id, owner.Token).ConfigureAwait(false);
+        lock (_stateGate)
+        {
+            owner.ThrowIfRetired();
+            Capabilities = capabilities;
+            foreach (var field in EditableFields.Where(field => !Takes(field)))
+            {
+                Draft?.Remove(field);
+                if (_savedDraft != null && JsonNode.Parse(_savedDraft) is JsonObject saved && saved.Remove(field)) _savedDraft = saved.ToJsonString();
+            }
+        }
+        return latest;
+    }
+    /// <summary>False for a member an older server refuses.</summary>
+    private bool Takes(string field) => field != "hide_watched" || Capabilities?.HideWatched == true;
     public void CloseEditor() { lock (_stateGate) { ++_readGeneration; _reads?.Cancel(); _reads = null; Editor = null; Draft = null; _savedDraft = null; _createdId = null; ResetMdbListStateCore(); SaveWarning = null; } }
     public JsonObject? StoredDefaultSort
     {
@@ -289,7 +317,7 @@ public sealed class AdminCollectionsController : IDisposable
         else if (config["time_window"]?.ToString() is not ("day" or "week")) config["time_window"] = "day";
     }
     public IReadOnlyList<string> ChangedDraftFields() => Draft == null || _savedDraft == null ? [] :
-        EditableFields.Where(key => !JsonNode.DeepEquals(Draft[key], JsonNode.Parse(_savedDraft)![key])).ToArray();
+        EditableFields.Where(key => Takes(key) && !JsonNode.DeepEquals(Draft[key], JsonNode.Parse(_savedDraft)![key])).ToArray();
     /// <summary>Explicit review adopts the fresh validator and selected local fields, without sending a write.</summary>
     public void Rebase(AdminCollectionSnapshot latest, IReadOnlySet<string> keepLocal)
     {
@@ -299,8 +327,9 @@ public sealed class AdminCollectionsController : IDisposable
         AdminCollectionsApi.Strong(latest.ETag);
         var next = new JsonObject(); foreach (var key in EditableFields) if (latest.Value.TryGetPropertyValue(key, out var value)) next[key] = value?.DeepClone();
         if (next["library_ids"] is not JsonArray { Count: > 0 } && latest.Value["library_id"] is { } library) next["library_ids"] = new JsonArray(library.DeepClone());
+        foreach (var key in EditableFields.Where(key => !Takes(key))) next.Remove(key);
         var baseline = next.ToJsonString();
-        foreach (var key in keepLocal.Where(EditableFields.Contains)) if (Draft?.TryGetPropertyValue(key, out var value) == true) next[key] = value?.DeepClone();
+        foreach (var key in keepLocal.Where(key => EditableFields.Contains(key) && Takes(key))) if (Draft?.TryGetPropertyValue(key, out var value) == true) next[key] = value?.DeepClone();
         Editor = latest; Draft = next; _savedDraft = baseline; OutcomeUnknown = false;
         InitializeMdbListState();
     }
@@ -381,7 +410,7 @@ public sealed class AdminCollectionsController : IDisposable
         }
         else body.Remove("query_definition");
         // An older server refuses a member it does not know.
-        if (Capabilities?.HideWatched != true) body.Remove("hide_watched");
+        if (!Takes("hide_watched")) body.Remove("hide_watched");
         var imported = Editor == null && body["collection_type"]?.GetValue<string>() is "mdblist" or "tmdb";
         var result = await CommandAsync(lease =>
         {

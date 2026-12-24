@@ -995,6 +995,27 @@ internal static class AdminCollectionsNativeFixture
                 page = Current();
                 await CaptureAsync(shell, "admin-collections-manual-editor-1440.png");
                 await CaptureWidthsAsync(shell, "admin-collections-manual-editor");
+                // The server stops taking the switch while the editor is open: the conflict review reads that again.
+                var createdPath = "/api/v2/admin/collections/" + created;
+                Find<ToggleSwitch>(page, "CollectionEditorHideWatched")!.IsOn = false;
+                await SetText(Find<TextBox>(page, "CollectionDescription")!, "Kept description");
+                server.HideWatched = false;
+                typeof(Server).GetField("_revision", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(server, 60);
+                var staleWrites = server.Sent("PATCH", createdPath).Count();
+                await Click(Find<Button>(page, "CollectionEditorSave"));
+                await Until(() => Dialog(page) is { } open && Find<CheckBox>(open, "CollectionConflict_description") != null, "conflict review after the server changed");
+                var reviewed = Dialog(page)!;
+                Check(Find<CheckBox>(reviewed, "CollectionConflict_hide_watched") == null, "a field the server no longer takes is not offered for keeping");
+                Toggle(Find<CheckBox>(reviewed, "CollectionConflict_description")!);
+                await Click(Tree(reviewed).OfType<Button>().First(b => b.Content?.ToString() == "Review selected changes"));
+                await Until(() => Dialog(page) == null && Find<TextBox>(page, "CollectionDescription") is { IsLoaded: true, Text: "Kept description" }, "the reviewed editor");
+                Check(Find<ToggleSwitch>(page, "CollectionEditorHideWatched") == null, "the reviewed editor no longer offers the switch");
+                await Click(Find<Button>(page, "CollectionEditorSave"));
+                await Until(() => server.Sent("PATCH", createdPath).Count() == staleWrites + 2, "the reviewed draft is saved");
+                Check(!JsonNode.Parse(server.Sent("PATCH", createdPath).Last().Body)!.AsObject().ContainsKey("hide_watched"), "the save after the review carries no hide_watched");
+                server.HideWatched = true;
+                await Until(() => Find<Button>(Current(), "CollectionEditorSave")?.IsEnabled == true && Find<Button>(Current(), "CollectionAddTitles") != null, "the saved editor");
+                page = Current();
                 // Titles dialog on the created collection.
                 await Click(Find<Button>(page, "CollectionAddTitles"));
                 await Until(() => Dialog(page) is { } dialog && Find<TextBox>(dialog, "CollectionTitleSearch") is { IsLoaded: true }, "title picker search loaded");

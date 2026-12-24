@@ -182,7 +182,8 @@ public sealed partial class AdminCollectionsPage
     private async Task ReviewConflictAsync()
     {
         var owner = Controller.Owner!; var id = Controller.Editor?.Value["id"]?.ToString(); if (id == null) return;
-        var latest = await _api.GetAsync(owner, id); if (!Current(owner)) return;
+        var latest = await Controller.ReadForReviewAsync(id); if (!Current(owner)) return;
+        if (Controller.Capabilities?.HideWatched != true) HideWatchedSwitchOff();
         var body = Stack(12); body.Children.Add(Text("This collection changed elsewhere. Choose which of your edits to keep, then Save after reviewing the result."));
         var fields = Controller.ChangedDraftFields(); var keep = new HashSet<string>();
         foreach (var key in fields)
