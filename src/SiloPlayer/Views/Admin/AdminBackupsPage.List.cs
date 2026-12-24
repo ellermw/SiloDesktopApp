@@ -25,7 +25,7 @@ public sealed partial class AdminBackupsPage
     private readonly StackPanel _locationArea = new() { Spacing = 8 };
     private readonly StackPanel _commandArea = new() { Spacing = 8 };
     private readonly HashSet<string> _expandedRows = new(StringComparer.Ordinal);
-    private ToggleSwitch? _enabledToggle, _introToggle, _subtitlesToggle;
+    private ToggleSwitch? _enabledToggle, _beforeUpgradeToggle, _introToggle, _subtitlesToggle;
     private TextBox? _timeBox, _keepBox;
     private AdminLeaveGuard? _leave;
     private AdminBackupUploadSession? _upload;
@@ -77,7 +77,7 @@ public sealed partial class AdminBackupsPage
         {
             if (_timeBox != null) _timeBox.Text = "";
             if (_keepBox != null) _keepBox.Text = "";
-            foreach (var toggle in new[] { _enabledToggle, _introToggle, _subtitlesToggle }) if (toggle != null) toggle.IsOn = false;
+            foreach (var toggle in new[] { _enabledToggle, _beforeUpgradeToggle, _introToggle, _subtitlesToggle }) if (toggle != null) toggle.IsOn = false;
         }
         finally { _syncing = false; }
         _header.Children.Clear(); _statusArea.Children.Clear(); _savedSection.Children.Clear(); _uploadsSection.Children.Clear();
@@ -605,6 +605,8 @@ public sealed partial class AdminBackupsPage
         _keepBox = UiKit.UseInputEdge(UiKit.Input(T("web.admin.backups.schedule.keep"), "BackupsKeep", number: true));
         _keepBox.TextChanged += (_, _) => { if (!_syncing) Controller?.Set(Present.KeepKey, _keepBox.Text.Trim()); };
         AddRow(_scheduleGroup, Present.KeepKey, T("web.admin.backups.schedule.keep"), T("web.admin.backups.schedule.keepDescription"), _keepBox, T("web.admin.backups.schedule.keepUnit"));
+        _beforeUpgradeToggle = Toggle(Present.BeforeUpgradeKey, T("web.admin.backups.schedule.beforeUpgrade"));
+        AddRow(_scheduleGroup, Present.BeforeUpgradeKey, T("web.admin.backups.schedule.beforeUpgrade"), T("web.admin.backups.schedule.beforeUpgradeDescription"), _beforeUpgradeToggle);
         _contentGroup = new(T("web.admin.backups.content.group"), T("web.admin.backups.content.groupDescription"));
         _introToggle = Toggle(Present.IntroKey, T("web.admin.backups.content.intro"));
         AddRow(_contentGroup, Present.IntroKey, T("web.admin.backups.content.intro"), T("web.admin.backups.content.introDescription"), _introToggle);
@@ -668,6 +670,15 @@ public sealed partial class AdminBackupsPage
             bool Editable(string key) => state.SettingsLoaded && !state.Saving && !state.ManagedByEnv.Contains(key);
             string Value(string key) => state.Values.GetValueOrDefault(key, "");
             _enabledToggle!.IsOn = Value(Present.EnabledKey) != "false"; _enabledToggle.IsEnabled = Editable(Present.EnabledKey);
+            // Backups off skips the backup before upgrades too, whatever its toggle says.
+            var nightlyOff = Value(Present.EnabledKey) == "false";
+            _beforeUpgradeToggle!.IsOn = Value(Present.BeforeUpgradeKey) != "false";
+            _beforeUpgradeToggle.IsEnabled = !nightlyOff && Editable(Present.BeforeUpgradeKey);
+            var beforeUpgrade = _rows[Present.BeforeUpgradeKey];
+            beforeUpgrade.Visibility = state.BeforeUpgradeOffered ? Visibility.Visible : Visibility.Collapsed;
+            _scheduleGroup!.RefreshRules(); // the last row on show has no rule under it, with or without this one
+            beforeUpgrade.Description.Text = T(nightlyOff ? "web.admin.backups.schedule.beforeUpgradeNightlyOff" : "web.admin.backups.schedule.beforeUpgradeDescription");
+            beforeUpgrade.RefreshHelp();
             _introToggle!.IsOn = Value(Present.IntroKey) == "true"; _introToggle.IsEnabled = Editable(Present.IntroKey);
             _subtitlesToggle!.IsOn = Value(Present.SubtitlesKey) != "false"; _subtitlesToggle.IsEnabled = Editable(Present.SubtitlesKey);
             if (_timeBox!.Text.Trim() != Value(Present.TimeKey)) _timeBox.Text = Value(Present.TimeKey);

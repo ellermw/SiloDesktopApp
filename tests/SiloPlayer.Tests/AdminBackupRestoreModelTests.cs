@@ -144,6 +144,85 @@ public sealed class AdminBackupRestoreModelTests
         Assert.Equal(AdminText.T("web.admin.backups.restore.setting.otherKey"), Model.SettingValues(masked).Backup);
     }
 
+    private static string Settings(params string[] statuses) => ",\"settings\":[" + string.Join(',', statuses.Select((status, index) =>
+        $$"""{"key":"key.{{index + 1}}","class":"external_service","status":"{{status}}","masked":false,"backup_value":"","current_value":"","restart_required":false}""")) + "]";
+
+    private static AdminBackupRestoreItem SettingsPage(string extra) =>
+        Set(BackupJson.Section("settings", BackupJson.Item("general", status: "needs_another_key", selectable: false, extra: extra))).Sections![0].Items![0];
+
+    // Official restoreExplanation.ts at cf27d9468 (#6574): one sentence per status in its fixed order, not the server's English.
+    [Fact]
+    public void APreviewRowExplainsASettingsPageByItsStatuses()
+    {
+        var page = SettingsPage(",\"message\":\"Server words.\"" + Settings("managed_by_environment", "kept_stricter", "needs_another_key", "needs_another_key", "cleared", "unverified_backup", "differs"));
+        Assert.Equal([
+            "2 encrypted settings saved with a different SECRET_KEY are left out.",
+            "A service's address changes without its credentials in the backup, so restoring clears them here and turns the service off until they're entered again.",
+            "1 setting that connects to outside services isn't restored from a backup this server can't verify.",
+            "1 setting would widen access, so this server keeps its stricter current value.",
+            "1 setting keeps its current value because this server's environment sets it, or part of its connection.",
+        ], Model.ItemExplanation(page));
+    }
+
+    [Theory]
+    // No status that needs a note, or one this build doesn't know: the server's own text stands.
+    [InlineData("differs")]
+    [InlineData("needs_another_key\",\"a_new_status")]
+    public void APreviewRowFallsBackToTheServersText(string statuses)
+    {
+        var page = SettingsPage(",\"message\":\"Server words.\"" + Settings(statuses.Split("\",\"")));
+        Assert.Equal(["Server words."], Model.ItemExplanation(page));
+    }
+
+    [Fact]
+    public void APageKeptBackForSeveralReasonsGoesUnderTheGeneralHeading()
+    {
+        var items = Set(BackupJson.Section("settings",
+            BackupJson.Item("one", status: "needs_another_key", selectable: false, extra: ",\"reason\":\"config_needs_another_key\"" + Settings("needs_another_key")),
+            BackupJson.Item("two", status: "needs_another_key", selectable: false, extra: ",\"reason\":\"config_needs_another_key\"" + Settings("needs_another_key", "kept_stricter")),
+            BackupJson.Item("three", status: "needs_another_key", selectable: false, extra: ",\"reason\":\"config_needs_another_key\"" + Settings("a_new_status"))))
+            .Sections![0].Items!;
+        Assert.False(Model.HasMixedReasons(items[0]));
+        var blocked = Model.GroupSection(items).Blocked;
+        Assert.Equal(["mixed", "config_needs_another_key"], blocked.Select(group => group.Key));
+        Assert.Equal(["two", "three"], blocked[0].Items.Select(item => item.Id));
+        Assert.Equal("2 can't be restored — this server can't take them", blocked[0].Title);
+    }
+
+    private static AdminBackupRestoreReportItem ReportItem(string extra, string outcome = "restored", string section = "settings") =>
+        JsonSerializer.Deserialize<AdminBackupRestoreReportItem>(
+            $$"""{"section":"{{section}}","id":"general","kind":"settings_page","label":"General","outcome":"{{outcome}}","restart_required":false,"restart_keys":[],"missing_blobs":[],"notes":["Server note."]{{extra}}}""", Json)!;
+
+    [Fact]
+    public void AReportNamesTheRestoredAndClearedKeysThenCountsTheRest()
+    {
+        var item = ReportItem(",\"message\":\"Server words.\",\"settings\":[{\"key\":\"smtp.host\",\"status\":\"restored\"},{\"key\":\"smtp.port\",\"status\":\"restored\"}," +
+            "{\"key\":\"smtp.password\",\"status\":\"cleared\"},{\"key\":\"s3.secret_key\",\"status\":\"needs_another_key\"}]");
+        Assert.Equal([
+            "Restored: smtp.host, smtp.port.",
+            "1 encrypted setting saved with a different SECRET_KEY is left out.",
+            "A service’s address changed and the backup is missing credentials this server can use for it. The restore cleared or turned off: smtp.password. Set the service up again to use it.",
+        ], Model.ReportExplanation(item));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(",\"settings\":[{\"key\":\"smtp.host\",\"status\":\"a_new_status\"}]")]
+    public void AReportWithoutKnownSettingsKeepsTheServersText(string settings)
+    {
+        // An older server's report has no settings; a newer one may name a status this build has no words for.
+        Assert.Equal(["Server words.", "Server note."], Model.ReportExplanation(ReportItem(",\"message\":\"Server words.\"" + settings)));
+    }
+
+    [Fact]
+    public void ASettingsPageLeftOutAsChangedSaysOnlyTheReason()
+    {
+        var item = ReportItem(",\"reason\":\"changed_since_preview\",\"message\":\"Server words.\"", outcome: "left_out");
+        Assert.Equal([Model.ReasonSentence("changed_since_preview"), "Server note."], Model.ReportExplanation(item));
+        var library = ReportItem(",\"reason\":\"changed_since_preview\",\"message\":\"Server words.\"", outcome: "left_out", section: "libraries");
+        Assert.Contains("Server words.", Model.ReportExplanation(library));
+    }
+
     [Fact]
     public void ReportHeadlineAndRestartLinesUseOfficialText()
     {

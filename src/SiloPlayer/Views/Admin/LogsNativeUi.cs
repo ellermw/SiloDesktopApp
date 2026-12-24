@@ -131,6 +131,23 @@ internal sealed class LogsPageHeader : Panel
     /// Off by default, so every other page keeps its end-aligned actions.
     /// </summary>
     internal bool StretchActionsWhenWrapped { get; set; }
+    /// <summary>
+    /// Official <c>PageHeader</c> subtitle <c>max-w-[72ch]</c>: the width of 72 zeros in the subtitle's own type, which also
+    /// decides when the actions wrap. Pages that have not asked for it keep the 800px limit.
+    /// </summary>
+    internal LogsPageHeader LimitSubtitleToMeasure()
+    {
+        if (_titles.Children.Count > 1 && _titles.Children[1] is TextBlock subtitle)
+            subtitle.Loaded += (_, _) =>
+            {
+                var zeros = new TextBlock { Text = new string('0', 72), FontSize = subtitle.FontSize, FontFamily = subtitle.FontFamily };
+                zeros.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+                if (zeros.DesiredSize.Width <= 0) return;
+                subtitle.MaxWidth = zeros.DesiredSize.Width;
+                InvalidateMeasure();
+            };
+        return this;
+    }
     internal LogsPageHeader(string title, string subtitle, FrameworkElement? actions)
     {
         Margin = new(0, 0, 0, 8);

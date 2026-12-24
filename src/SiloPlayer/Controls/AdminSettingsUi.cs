@@ -386,6 +386,8 @@ internal sealed class AdminSettingsRow : Grid
     /// <summary>The control that carries the help text (description plus environment note); the editor itself unless it is a composite.</summary>
     internal DependencyObject? HelpTarget { get; set; }
     internal Control? Input => _editor as Control;
+    /// <summary>The row width from which the editor sits beside the label. A wide editor raises it so the label keeps room.</summary>
+    internal double WideAt { get; init; } = 520;
     /// <summary>Raised after each reflow with whether the row uses its wide label/editor columns.</summary>
     internal event Action<bool>? LayoutChanged;
 
@@ -475,7 +477,7 @@ internal sealed class AdminSettingsRow : Grid
 
     private void Reflow()
     {
-        var wide = !_stacked && (XamlRoot?.Size.Width ?? ActualWidth) >= 640 && ActualWidth >= 520;
+        var wide = !_stacked && (XamlRoot?.Size.Width ?? ActualWidth) >= 640 && ActualWidth >= WideAt;
         Grid.SetColumn(_editor, wide ? 1 : 0);
         Grid.SetRow(_editor, wide ? 0 : 1);
         Grid.SetColumnSpan(_editor, wide ? 1 : 3);

@@ -534,6 +534,9 @@ public static class AdminPlaybackAdministrationText
         ["web.admin.settings.playback.watch.markWatchedDescription"] = "Titles with a credits marker also count as watched once playback reaches the credits.",
         ["web.admin.settings.playback.watch.minResume"] = "Show in Continue Watching after",
         ["web.admin.settings.playback.watch.minResumeDescription"] = "Progress below this is ignored.",
+        ["web.admin.settings.playback.watch.minResumeUnit.label"] = "Unit",
+        ["web.admin.settings.playback.watch.minResumeUnit.minutes"] = "{count, plural, one {minute into playback} other {minutes into playback}}",
+        ["web.admin.settings.playback.watch.minResumeUnit.percent"] = "% of the runtime",
         ["web.settings.advancedSection.title"] = "Advanced",
     };
     public static IEnumerable<string> Keys => English.Keys;

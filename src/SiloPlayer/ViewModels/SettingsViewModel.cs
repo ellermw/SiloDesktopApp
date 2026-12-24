@@ -2189,6 +2189,8 @@ public partial class SettingsViewModel : ObservableObject
                 failure = AppStrings.Get("web.home.rows.draft.saveFailed", null, "Could not save your rows");
                 return;
             }
+            // Successful writes advance the edit baseline, but only a resolved read unmasks a hidden hero.
+            var hiddenAtRead = _homeBaseline.Where(row => row.Hidden).Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
             while (_pendingHomeRows != null && _settingsApi.IsCurrentContext(context) && GetSectionScope() == savedScope)
             {
                 var snapshot = _pendingHomeRows;
@@ -2196,7 +2198,7 @@ public partial class SettingsViewModel : ObservableObject
                 _pendingHomeRows = null;
                 var listed = scopedSave ? HomeSectionWritePolicy.ListedIds(_homeBaseline, snapshot, _homeTouchedIds) : null;
                 var overrides = HomeSectionWritePolicy.Build(snapshot, _rawHomeOverrides, removed, _homeOverrideIds,
-                    baseline: _homeBaseline, listed: listed?.ToHashSet(StringComparer.Ordinal));
+                    baseline: _homeBaseline, listed: listed?.ToHashSet(StringComparer.Ordinal), hiddenAtRead: hiddenAtRead);
                 try
                 {
                     await _settingsApi.UpdateProfileSectionsAsync(new SaveOverridesRequest
@@ -2290,7 +2292,17 @@ public partial class SettingsViewModel : ObservableObject
     public void AddHomeSection(SettingsSectionEntry section)
     {
         section.Position = HomeSections.Select(row => row.Position).DefaultIfEmpty(-1).Max() + 1;
+        TakeHeroFor(section);
         HomeSections.Add(section);
+    }
+
+    /// <summary>
+    /// Call before saving a row (official #6379): when it is the hero, the other rows lose it in the same save.
+    /// </summary>
+    public void TakeHeroFor(SettingsSectionEntry section)
+    {
+        foreach (var id in HomeSectionWritePolicy.TakeHero(HomeSections, section))
+            _homeTouchedIds.Add(id);
     }
 
     private (string Scope, string? LibraryId) GetSectionScope()

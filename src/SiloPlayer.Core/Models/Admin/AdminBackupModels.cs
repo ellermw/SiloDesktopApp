@@ -396,8 +396,17 @@ public sealed record AdminBackupRestoreReportAccount
     public string[]? Hidden { get; init; }
 }
 
+/// <summary>What a restore did with one setting of a settings page (official RestoreReportSetting).</summary>
+public sealed record AdminBackupRestoreReportSetting
+{
+    public string? Key { get; init; }
+    public string? Status { get; init; }
+}
+
 public sealed record AdminBackupRestoreReportItem
 {
+    /// <summary>A settings page's settings by key; absent from an older server's report, which only sends text.</summary>
+    public AdminBackupRestoreReportSetting[]? Settings { get; init; }
     public string? Section { get; init; }
     public string? Id { get; init; }
     public string? Kind { get; init; }

@@ -27,7 +27,7 @@ public sealed record AdminPlaybackSettingsState
     public override string ToString() => nameof(AdminPlaybackSettingsState);
 }
 
-/// <summary>Page-owned 34-key playback or separate five-key routing draft, sharing the existing strong-ETag store.</summary>
+/// <summary>Page-owned 38-key playback or separate five-key routing draft, sharing the existing strong-ETag store.</summary>
 public sealed class AdminPlaybackSettingsController : IDisposable
 {
     private readonly AdminServerSettingsApi _api;
@@ -40,6 +40,8 @@ public sealed class AdminPlaybackSettingsController : IDisposable
     // Capability-driven row visibility the page learns after the settings load. null is unknown (nothing read yet, or only failed reads): the rows render hidden, but no draft is dropped for it.
     // A failed read never overwrites what an earlier read established (official keeps the last good capabilities when a refetch fails).
     private bool? _supportsTrickplay, _detectionKinds;
+    // Whether the last settings snapshot reported both the Continue Watching unit and its minutes.
+    private bool _resumeUnitReported;
     public IReadOnlyList<string> Keys { get; }
     public AdminPlaybackSettingsController(AdminServerSettingsApi api, AdminServerSettingsStore store, AdminMonitorAuthority authority, bool routing)
     {
@@ -90,6 +92,19 @@ public sealed class AdminPlaybackSettingsController : IDisposable
                 // A reload can replace a supporting server with an older node. Never send a hidden draft.
                 if (draft != null) _form.Set(key, draft);
                 else if (_form.DirtyKeys.Contains(key)) _form.Reset(key);
+                if (Keys.Contains(AdminPlaybackSettingsRules.MinResumeUnitKey))
+                {
+                    _resumeUnitReported = AdminPlaybackSettingsRules.ResumeUnitReported(snapshot.Values);
+                    // The same for the Continue Watching unit and minutes: without both, neither is staged or sent.
+                    if (!_resumeUnitReported)
+                    {
+                        _form.Reset(AdminPlaybackSettingsRules.MinResumeUnitKey);
+                        _form.Reset(AdminPlaybackSettingsRules.MinResumeMinutesKey);
+                    }
+                    // A reload can change the unit under a retained number. The row shows one number, so the other one's draft goes.
+                    else _form.Reset(_form.Get(AdminPlaybackSettingsRules.MinResumeUnitKey) == AdminPlaybackSettingsRules.MinResumeUnitMinutes
+                        ? AdminPlaybackSettingsRules.MinResumePercentKey : AdminPlaybackSettingsRules.MinResumeMinutesKey);
+                }
                 _state = _state with { Loading = false, Loaded = true, Conflict = false, OutcomeUnknown = false, SubtitleConflict = subtitleConflict, Error = null, ManagedByEnv = environment.Keys, EnvManaged = environment, RestartKeys = restartKeys };
             });
         }
@@ -104,9 +119,23 @@ public sealed class AdminPlaybackSettingsController : IDisposable
         {
             if (_form == null || !_state.Loaded || _state.Loading || _state.Saving || _state.ManagedByEnv.Contains(key)) return;
             if (key == NewProfileSubtitles.Key && (_state.SubtitleConflict || string.IsNullOrEmpty(_form.GetPersisted(key)))) return;
+            if (key is AdminPlaybackSettingsRules.MinResumeUnitKey or AdminPlaybackSettingsRules.MinResumeMinutesKey && !_resumeUnitReported) return;
             _form.Set(key, value);
         });
     }
+    /// <summary>
+    /// Changes the Continue Watching unit. An unsaved number typed under the unit being hidden is dropped first, so Save never
+    /// sends a value the admin can no longer see.
+    /// </summary>
+    public void SetResumeUnit(string unit)
+    {
+        var values = State.Values;
+        if (!AdminPlaybackSettingsRules.ResumeUnitOffered(values) || values[AdminPlaybackSettingsRules.MinResumeUnitKey] == unit) return;
+        var hidden = AdminPlaybackSettingsRules.ResumeValueKey(values);
+        Set(hidden, State.PersistedValues.GetValueOrDefault(hidden, ""));
+        Set(AdminPlaybackSettingsRules.MinResumeUnitKey, unit);
+    }
+
     /// <summary>
     /// Tells the draft which capability-gated rows can be shown, so a draft for a row the server's capabilities remove is never saved. A value is what a successful read said;
     /// null is a read that failed (or has not happened): the last known value stays, and with none known no draft is dropped.
@@ -168,14 +197,16 @@ public sealed class AdminPlaybackSettingsController : IDisposable
             if (_disposed || !_lifetime.IsCurrent(owner)) return; change();
             if (_form != null)
             {
+                // Without both of its keys the unit reads blank, so every rule sees a server with the percentage field alone.
+                string Read(string key) => key == AdminPlaybackSettingsRules.MinResumeUnitKey && !_resumeUnitReported ? "" : _form.Get(key);
                 // A row a switch or mode hides stays in view while it holds an edit (AdminPlaybackSettingsRules.Visible), so its draft is the admin's and is sent.
                 // A row the server's capabilities remove cannot be shown at all: its draft returns to the saved value and is never sent.
                 if (!_state.Saving)
                 {
-                    var current = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(Keys.ToDictionary(key => key, _form.Get));
+                    var current = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(Keys.ToDictionary(key => key, Read));
                     foreach (var key in AdminPlaybackSettingsRules.HiddenDirtyKeys(current, _form.DirtyKeys, _supportsTrickplay, _detectionKinds)) _form.Reset(key);
                 }
-                var values = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(Keys.ToDictionary(key => key, _form.Get));
+                var values = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(Keys.ToDictionary(key => key, Read));
                 var dirty = Array.AsReadOnly(_form.DirtyKeys.ToArray());
                 _state = _state with { Values = values, PersistedValues = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(Keys.ToDictionary(key => key, _form.GetPersisted)), DirtyKeys = dirty, RestartRequired = _form.RestartRequired, Errors = AdminPlaybackSettingsRules.Validate(values, dirty) };
             }
