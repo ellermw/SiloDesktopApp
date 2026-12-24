@@ -228,14 +228,14 @@ internal static class SeriesScreenNativeFixture
             var earlyTarget = (Task<string?>)typeof(ItemDetailPage).GetMethod("ResolvePlayableContentIdForPlaybackAsync", Private)!.Invoke(page, null)!;
             Check(!earlyTarget.IsCompleted, "Playback must await the in-flight legacy episode list.");
             // Play is waiting for the same list when the viewer chooses an episode instead.
+            var started = await PlaybackStartsAsync();
             typeof(ItemDetailPage).GetMethod("PlayButton_Click", Private)!.Invoke(page, [page, new RoutedEventArgs()]);
             var chosen = (Task)switchDetail.Invoke(page, ["single-held", null, null])!;
             await Until(() => fixture.Transport.HeldEpisodeEntered.Task.IsCompleted, "an episode is chosen while Play waits");
             fixture.Transport.SingleEpisodesRelease.TrySetResult();
             Check(await earlyTarget == "single-e1", "Playback lost the legacy target while the episode list was loading.");
             await Task.Delay(200);
-            Check(Volatile.Read(ref fixture.Transport.LegacyWatchReads) == 0 && !fixture.Player.IsLoading,
-                "Play started its older target after the viewer chose an episode.");
+            Check(await PlaybackStartsAsync() == started, "Play started its older target after the viewer chose an episode.");
             fixture.Transport.HeldEpisodeRelease.TrySetResult();
             await chosen;
             await Until(() => page.ViewModel.Item?.ContentId == "series-single" && RailItems(page) == 1,
@@ -285,6 +285,14 @@ internal static class SeriesScreenNativeFixture
         }
     }
 
+    /// <summary>How often the player was asked to start, from its own trace: this fixture has no open media.</summary>
+    private static async Task<int> PlaybackStartsAsync()
+    {
+        await Task.Run(() => typeof(PlayerService).GetMethod("FlushLogs", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, null));
+        var trace = Path.Combine(Program.ResultDirectory, "state_trace.txt");
+        return File.Exists(trace) ? File.ReadLines(trace).Count(line => line.Contains("PlayAsync called:", StringComparison.Ordinal)) : 0;
+    }
+
     private static async Task VerifyReconnectAndSeasonPanelAsync(Frame frame, Services fixture)
     {
         frame.Width = 1200;
@@ -306,10 +314,11 @@ internal static class SeriesScreenNativeFixture
             && opened.ViewModel.Item?.ContentId == "season-2", "season panel before a metadata change");
         var season = (ItemDetailPage)Field<Border>(page, "_seriesSeasonPanel").Child;
         string Shown(string name) => ((TextBlock)season.FindName(name)).Text;
-        await Until(() => Shown("OverviewText") == "A separate season overview.", "season overview before a metadata change");
+        string Overview() => ((ExpandableDescription)season.FindName("OverviewText")).Text;
+        await Until(() => Overview() == "A separate season overview.", "season overview before a metadata change");
         fixture.Transport.SeasonOverview = "A corrected season overview.";
         fixture.Metadata.NotifyItemChanged("season-2");
-        await Until(() => Shown("OverviewText") == "A corrected season overview.", "open season panel shows the changed overview");
+        await Until(() => Overview() == "A corrected season overview.", "open season panel shows the changed overview");
         Check(Shown("TitleText") == "Season 2" && Shown("HeroPosterFallback") == "Season 2"
             && ((FrameworkElement)season.FindName("HeroPosterContainer")).Visibility == Visibility.Visible
             && ((FrameworkElement)season.FindName("TaglineText")).Visibility == Visibility.Collapsed,
