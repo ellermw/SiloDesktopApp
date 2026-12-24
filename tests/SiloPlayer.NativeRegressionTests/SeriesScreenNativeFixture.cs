@@ -272,6 +272,8 @@ internal static class SeriesScreenNativeFixture
             await MediaParityNativeFixture.CaptureAsync(frame, "series-episode-air-date-narrow.png");
             Program.Log("PASS: a postponed date-labelled episode uses the chronological stack endpoints.");
             await VerifyReconnectAndSeasonPanelAsync(frame, fixture);
+            await VerifyNewestChoiceWinsAsync(frame, fixture);
+            await VerifyPartyFollowsNewestChoiceAsync(frame, fixture);
             Program.Log("PASS: shared series screen, season deep link, virtualized 50-card ranges, in-place episode, single season, missing stack, upcoming card and narrow season details.");
         }
         finally
@@ -309,6 +311,7 @@ internal static class SeriesScreenNativeFixture
             "A reconnect left the loading label on the series page.");
         Program.Log("PASS: a season chosen after a reconnect opens, and its loading label goes away.");
 
+        fixture.Transport.SeasonTranslationPending = true;
         Invoke(Field<Button>(page, "_seriesMore"));
         await Until(() => Field<Border>(page, "_seriesSeasonPanel").Child is ItemDetailPage opened
             && opened.ViewModel.Item?.ContentId == "season-2", "season panel before a metadata change");
@@ -325,6 +328,122 @@ internal static class SeriesScreenNativeFixture
             "Refreshing the season panel lost its compact title or poster.");
         await MediaParityNativeFixture.CaptureAsync(Field<Border>(page, "_seriesSeasonPanel"), "series-season-panel-refreshed-wide.png");
         Program.Log("PASS: an open season panel follows a metadata change and keeps its presentation.");
+        await Until(() => Volatile.Read(ref fixture.Transport.TranslationStatusReads) > 0, "season description translation options");
+        var translationReads = Volatile.Read(ref fixture.Transport.TranslationStatusReads);
+        fixture.Reconnect();
+        await Until(() => Volatile.Read(ref fixture.Transport.TranslationStatusReads) > translationReads,
+            "season description translation options after a reconnect");
+        Program.Log("PASS: an open season panel asks for its translation options again after a reconnect.");
+    }
+
+    /// <summary>Play and Send to room wait for an old server's episode list; what the viewer chooses meanwhile replaces them.</summary>
+    private static async Task VerifyNewestChoiceWinsAsync(Frame frame, Services fixture)
+    {
+        var wire = fixture.Transport;
+        var switchDetail = typeof(ItemDetailPage).GetMethod("SwitchSeriesDetailAsync", Private)!;
+        using var room = new WatchTogetherRoomViewModel((PlaybackApi)fixture.GetService(typeof(PlaybackApi))!,
+            (SiloApiClient)fixture.GetService(typeof(SiloApiClient))!) { RoomId = "fixture-room", RoomToken = "fixture-proof" };
+        foreach (var choice in new[] { "an episode that fails first", "an episode still loading", "a season" })
+        {
+            var episodes = wire.HoldLegacyEpisodes();
+            var chosen = wire.HoldChosenEpisode();
+            frame.Navigate(typeof(ItemDetailPage), "series-legacy", PageTransitionHelper.ForPageChange());
+            var page = (ItemDetailPage)frame.Content;
+            await Until(() => episodes.Entered.Task.IsCompleted && page.ViewModel.Seasons.Count == 2, "legacy episode list is held");
+            var starts = await PlaybackStartsAsync();
+            var writes = Volatile.Read(ref wire.RoomWrites);
+            foreach (var action in new[] { "PlayButton_Click", "PlayFromStart_Click" })
+                typeof(ItemDetailPage).GetMethod(action, Private)!.Invoke(page, [page, new RoutedEventArgs()]);
+            var sending = (Task)typeof(ItemDetailPage).GetMethod("SendDetailToRoomAsync", Private)!.Invoke(page, [room, null])!;
+            Check(!sending.IsCompleted, "Send to room did not wait for the legacy episode list.");
+            if (choice == "a season")
+            {
+                Invoke(Pills(page).Children.OfType<Button>().Single(button => Equals(button.Content, "Season 2")));
+                episodes.Release.TrySetResult();
+                await Until(() => RailItems(page) == 1 && sending.IsCompleted, "season chosen while Play waits");
+            }
+            else
+            {
+                var switching = (Task)switchDetail.Invoke(page, ["legacy-chosen", null, null])!;
+                await Until(() => chosen.Entered.Task.IsCompleted, "episode chosen while Play waits");
+                if (choice == "an episode that fails first")
+                {
+                    chosen.Release.TrySetResult();
+                    await switching;
+                    Check(!sending.IsCompleted, "The failed episode ended the wait for the legacy episode list.");
+                    episodes.Release.TrySetResult();
+                    await Until(() => sending.IsCompleted, "legacy episode list after the failed episode");
+                }
+                else
+                {
+                    episodes.Release.TrySetResult();
+                    await Until(() => sending.IsCompleted, "legacy episode list before the chosen episode");
+                    chosen.Release.TrySetResult();
+                    await switching;
+                }
+                Check(page.ViewModel.Item?.ContentId == "series-legacy", "A failed episode replaced the series.");
+            }
+            await Task.Delay(200);
+            Check(await PlaybackStartsAsync() == starts && Volatile.Read(ref wire.RoomWrites) == writes,
+                $"Play or Send to room acted on its older target after the viewer chose {choice}.");
+            var target = (Task<string?>)typeof(ItemDetailPage).GetMethod("ResolvePlayableContentIdForPlaybackAsync", Private)!.Invoke(page, null)!;
+            Check(await target == "legacy-e1", "The series lost its play target after a replaced Play.");
+        }
+        Program.Log("PASS: an episode or season chosen while Play or Send to room waits replaces it, also when it fails first.");
+    }
+
+    private static async Task VerifyPartyFollowsNewestChoiceAsync(Frame frame, Services fixture)
+    {
+        var wire = fixture.Transport;
+        var switchDetail = typeof(ItemDetailPage).GetMethod("SwitchSeriesDetailAsync", Private)!;
+        frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long", 73), PageTransitionHelper.ForPageChange());
+        var page = (ItemDetailPage)frame.Content;
+        await Until(() => RailItems(page) == 50, "series rail for the party");
+        await (Task)switchDetail.Invoke(page, ["e1", null, null])!;
+        await Until(() => page.ViewModel.Item?.ContentId == "e1", "episode for the party");
+        ContentDialog? Dialog() => VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child)
+            .OfType<DependencyObject>().SelectMany(Descendants<ContentDialog>).FirstOrDefault();
+        Task StartParty() => (Task)typeof(ItemDetailPage).GetMethod("ShowStartPartyAsync", Private)!.Invoke(page, null)!;
+        foreach (var failsFirst in new[] { true, false })
+        {
+            var party = wire.HoldPartyCapabilities();
+            var chosen = wire.HoldChosenEpisode();
+            var opening = StartParty();
+            await Until(() => party.Entered.Task.IsCompleted, "party capabilities are held");
+            var switching = (Task)switchDetail.Invoke(page, ["legacy-chosen", null, null])!;
+            await Until(() => chosen.Entered.Task.IsCompleted, "episode chosen while the party opens");
+            if (failsFirst) { chosen.Release.TrySetResult(); await switching; }
+            party.Release.TrySetResult();
+            await Until(() => opening.IsCompleted || Dialog() != null, "party action settles");
+            var opened = Dialog();
+            opened?.Hide();
+            await opening;
+            chosen.Release.TrySetResult();
+            await switching;
+            Check(opened == null, "Start Party opened for the older episode after the viewer chose another.");
+        }
+
+        // The chosen episode opens while the room for the confirmed one is being created.
+        var creating = wire.HoldRoomCreation();
+        var starting = StartParty();
+        ContentDialog? dialog = null;
+        await Until(() => (dialog = Dialog()) != null, "Start Party opens for the current episode");
+        Invoke(Descendants<Button>(dialog!).Single(button => button.Name == "PrimaryButton"));
+        await Until(() => creating.Entered.Task.IsCompleted, "party room is being created");
+        await (Task)switchDetail.Invoke(page, ["e1-part", null, null])!;
+        await Until(() => page.ViewModel.Item?.ContentId == "e1-part", "another episode opens during room creation");
+        var writes = Volatile.Read(ref wire.RoomWrites);
+        // Retire the fake account at the notice that follows, so the room is neither remembered on this PC nor opened.
+        var noticed = false;
+        fixture.ToastRequested = () => { noticed = true; fixture.RetireAccess(); };
+        creating.Release.TrySetResult();
+        await Until(() => noticed, "the party reports that its title was not queued");
+        await Task.Delay(100);
+        fixture.ToastRequested = null;
+        Check(Volatile.Read(ref wire.RoomWrites) == writes, "Start Party staged a title after the page moved to another episode.");
+        dialog!.Hide();
+        await starting;
+        Program.Log("PASS: Start Party follows the newest episode choice before it opens and before it stages.");
     }
 
     private static async Task VerifyLegacyPlaybackAsync(ItemDetailPage page, Services fixture)
@@ -423,6 +542,8 @@ internal static class SeriesScreenNativeFixture
         internal PlayerService Player => _player;
         internal ItemDetailPrefetchCache Cache => _cache;
         internal DetailMetadataChangeHub Metadata => _metadata;
+        internal Action? ToastRequested { get; set; }
+        internal void RetireAccess() => _api.InvalidateAccessContext();
         /// <summary>The realtime connection came back: reads retire, the account and its access do not.</summary>
         internal void Reconnect() => Check(_api.TryInvalidateAccessContext(_api.CaptureContext(), out _, transportCatchUp: true),
             "The fixture could not simulate a reconnect.");
@@ -464,6 +585,7 @@ internal static class SeriesScreenNativeFixture
             if (type == typeof(EpisodeSpoilerPreferences)) return _spoilers;
             if (type == typeof(ItemDetailPrefetchCache)) return _cache;
             if (type == typeof(DetailMetadataChangeHub)) return _metadata;
+            if (type == typeof(ToastService)) ToastRequested?.Invoke();
             return _base.GetService(type);
         }
 
@@ -491,6 +613,20 @@ internal static class SeriesScreenNativeFixture
         internal readonly TaskCompletionSource HeldEpisodeEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource HeldEpisodeRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal volatile string SeasonOverview = "A separate season overview.";
+        internal volatile bool SeasonTranslationPending;
+        internal int TranslationStatusReads, RoomWrites;
+        /// <summary>A reply that waits until the fixture releases it.</summary>
+        internal sealed class Held
+        {
+            internal readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal Task PassAsync(CancellationToken ct) { Entered.TrySetResult(); return Release.Task.WaitAsync(ct); }
+        }
+        private volatile Held? _legacyEpisodes, _chosenEpisode, _partyCapabilities, _roomCreation;
+        internal Held HoldLegacyEpisodes() => _legacyEpisodes = new();
+        internal Held HoldChosenEpisode() => _chosenEpisode = new();
+        internal Held HoldPartyCapabilities() => _partyCapabilities = new();
+        internal Held HoldRoomCreation() => _roomCreation = new();
         internal int RequestPosts;
         internal int FirstSeasonEpisodeReads, FirstSeasonUnavailableReads, LegacyWatchReads;
         internal int SingleSeasonReads, CapabilityReads, FirstEpisodeDetailReads;
@@ -538,6 +674,24 @@ internal static class SeriesScreenNativeFixture
                 SecondEpisodeEntered.TrySetResult();
                 await SecondEpisodeRelease.Task.WaitAsync(ct);
             }
+            if (path == "/api/v2/capabilities/metadata-ai") Interlocked.Increment(ref TranslationStatusReads);
+            if (path == "/api/v2/watch-together/capabilities" && _partyCapabilities is { } party) await party.PassAsync(ct);
+            if (path == "/api/v2/watch-together/rooms" && request.Method == HttpMethod.Post && _roomCreation is { } creation)
+            {
+                await creation.PassAsync(ct);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    room = new { room_id = "fixture-room", code = "ROOM", phase = "lobby" }, room_access_token = "fixture-proof",
+                }), Encoding.UTF8, "application/json") };
+            }
+            if (path.StartsWith("/api/v2/watch-together/rooms/", StringComparison.Ordinal)) Interlocked.Increment(ref RoomWrites);
+            if (path is Catalog + "season-legacy/episodes" or "/api/v2/catalog/series/series-legacy/seasons/1/episodes"
+                && _legacyEpisodes is { } legacy) await legacy.PassAsync(ct);
+            if (path == Catalog + "legacy-chosen")
+            {
+                if (_chosenEpisode is { } chosen) await chosen.PassAsync(ct);
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
+            }
             if (path == Catalog + "single-held")
             {
                 HeldEpisodeEntered.TrySetResult();
@@ -573,13 +727,15 @@ internal static class SeriesScreenNativeFixture
                 Catalog + "series-single" => new { content_id = "series-single", type = "series", title = "A Single Season",
                     season_count = 1, episode_count = 1, overview = "A series about the discoveries that change an expedition.",
                     first_air_date = "2024-05-01", backdrop_url = "https://series-native-fixture.invalid/art/series.png", user_rating = 3 },
+                Catalog + "series-legacy" => new { content_id = "series-legacy", type = "series", title = "An Older Server",
+                    season_count = 2, episode_count = 2, user_rating = 3 },
                 Catalog + "series-dates" => new { content_id = "series-dates", type = "series", title = "By Air Date",
                     season_count = 1, episode_count = 1, episode_labels = "air_date", user_rating = 3 },
                 Catalog + "dated-e1" => new { content_id = "dated-e1", type = "episode", title = "A dated episode", series_id = "series-dates",
                     series_title = "By Air Date", season_number = 1, episode_number = 1, episode_labels = "air_date", air_date = past, user_rating = 3 },
                 Catalog + "single-e2" => new { content_id = "single-e2", type = "episode", title = "The next season", series_id = "series-single",
                     season_number = 2, episode_number = 1, user_rating = 3 },
-                Catalog + "season-2" => SeasonDetail("season-2", "series-long", 2, SeasonOverview),
+                Catalog + "season-2" => SeasonDetail("season-2", "series-long", 2, SeasonOverview, SeasonTranslationPending ? "fr" : null),
                 Catalog + "season-single" => SeasonDetail("season-single", "series-single", 1, SeasonOverview),
                 Catalog + "e1" => new { content_id = "e1", type = "episode", title = "The first episode", series_id = "series-long",
                     series_title = "The Long Series", season_number = 1, episode_number = 1, overview = "An opening chapter.", air_date = past, user_rating = 3,
@@ -591,6 +747,11 @@ internal static class SeriesScreenNativeFixture
                 "/api/v2/catalog/series/series-long/seasons" => new { items = new[] { Season("season-1", 1, 55), Season("season-2", 2, 1) } },
                 "/api/v2/catalog/series/series-single/seasons" => new { items = SingleSeasonChanged
                     ? new[] { Season("season-single", 1, 1), Season("season-single-2", 2, 1) } : new[] { Season("season-single", 1, 1) } },
+                "/api/v2/catalog/series/series-legacy/seasons" => new { items = new[] { UnwatchedSeason("season-legacy", 1), UnwatchedSeason("season-legacy-2", 2) } },
+                Catalog + "season-legacy/episodes" or "/api/v2/catalog/series/series-legacy/seasons/1/episodes"
+                    => new { items = new[] { Episode("legacy-e1", 1, 1, past, false) } },
+                Catalog + "season-legacy-2/episodes" or "/api/v2/catalog/series/series-legacy/seasons/2/episodes"
+                    => new { items = new[] { Episode("legacy-2e1", 2, 1, past, false) } },
                 "/api/v2/catalog/series/series-dates/seasons" => new { items = new[] { Season("season-dates", 1, 1) } },
                 Catalog + "season-1/episodes" => new { items = Enumerable.Range(1, 55)
                     .Select(number => Episode($"e{number}", 1, number, past, number == 1, playable: number != 1)) },
@@ -634,7 +795,9 @@ internal static class SeriesScreenNativeFixture
                 backdrop_url = "https://series-native-fixture.invalid/art/series.png", logo_url = "https://series-native-fixture.invalid/art/series.png" };
         private static object Season(string id, int number, int count) => new { content_id = id, season_number = number,
             episode_count = count, title = "Provider season title", user_data = new { watched_count = id == "season-1" ? 1 : 0 } };
-        private static object SeasonDetail(string id, string seriesId, int number, string overview) => new { content_id = id, type = "season",
+        private static object UnwatchedSeason(string id, int number) => new { content_id = id, season_number = number,
+            episode_count = 1, title = "Provider season title", user_data = new { watched_count = 0, unplayed_count = 1 } };
+        private static object SeasonDetail(string id, string seriesId, int number, string overview, string? pending = null) => new { content_id = id, type = "season", pending_translation_language = pending,
             series_id = seriesId, title = "Provider season title", season_number = number, overview,
             episode_count = 1, air_date = "2024-05-01", user_rating = 3 };
         private static object Episode(string id, int season, int number, string date, bool played, bool playable = true)
