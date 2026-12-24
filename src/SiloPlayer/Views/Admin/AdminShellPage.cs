@@ -634,12 +634,36 @@ public sealed partial class AdminShellPage : Page
         if (_frame.Content is AdminMaintenancePage maintenance) maintenance.AttachRestart(ConfirmRestartAsync, _restartPending);
         AttachRestartBanner();
         AttachLoggingHealth();
+        ApplyTextSize();
         _route = route;
         _topics.Arrive(AdminNavigation.TopicOf(route));
         ApplyRouteTitles();
         RefreshSidebars();
         RouteChanged?.Invoke(route);
         if (_lease != null) _ = LoadServerStatusAsync(_lease, force: false);
+    }
+
+    /// <summary>
+    /// The app's text size for a page shown in the shell's frame. Only the outer frame's navigation walks a new page, so without this a
+    /// page reached from another admin page is drawn at the default size. Nothing is walked while the text is at its default.
+    /// </summary>
+    private void ApplyTextSize()
+    {
+        if (_frame.Content is not FrameworkElement page || _accessibility is not { NeedsApplySaved: true } accessibility) return;
+        void Apply()
+        {
+            if (!ReferenceEquals(_frame.Content, page)) return;
+            // Templates are applied first, so a control's text is sized from its own value and not from an already scaled parent.
+            page.UpdateLayout();
+            accessibility.ApplySaved(page);
+        }
+        if (page.IsLoaded) Apply();
+        else
+        {
+            RoutedEventHandler? loaded = null;
+            loaded = (_, _) => { page.Loaded -= loaded; Apply(); };
+            page.Loaded += loaded;
+        }
     }
 
     private AdminRouteRequest? _shownParameter;

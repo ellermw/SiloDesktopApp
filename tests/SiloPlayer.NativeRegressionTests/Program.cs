@@ -1481,6 +1481,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await ScaledDisplayLayoutNativeFixture.RunAsync(parent, _window!);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-text-size-navigation")
+            {
+                await AdminHeaderClearanceNativeFixture.RunAsync(_window, textSizeNavigation: true);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-header-clearance")
             {
                 await AdminHeaderClearanceNativeFixture.RunAsync(_window);

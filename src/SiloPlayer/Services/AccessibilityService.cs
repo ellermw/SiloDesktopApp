@@ -83,7 +83,7 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
             var baseline = (Baseline?)text.GetValue(BaselineProperty);
             if (baseline == null)
             {
-                baseline = new(text.FontSize, text.FontWeight, text.LineHeight);
+                baseline = NewBaseline(text, TextBlock.FontSizeProperty, TextBlock.FontWeightProperty, text.FontSize, text.FontWeight, text.LineHeight);
                 text.SetValue(BaselineProperty, baseline);
             }
             text.FontSize = baseline.FontSize * scale;
@@ -95,12 +95,29 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
             var baseline = (Baseline?)control.GetValue(BaselineProperty);
             if (baseline == null)
             {
-                baseline = new(control.FontSize, control.FontWeight);
+                baseline = NewBaseline(control, Control.FontSizeProperty, Control.FontWeightProperty, control.FontSize, control.FontWeight);
                 control.SetValue(BaselineProperty, baseline);
             }
             control.FontSize = baseline.FontSize * scale;
             control.FontWeight = strong ? StrongWeight(baseline.FontWeight) : baseline.FontWeight;
         }
+    }
+
+    /// <summary>
+    /// The unscaled typography of an element seen for the first time. A page shown inside a shell that was already walked inherits the
+    /// shell's enlarged size and weight: those are the ancestor's unscaled values, not a new baseline to scale again.
+    /// </summary>
+    private static Baseline NewBaseline(DependencyObject node, DependencyProperty sizeProperty, DependencyProperty weightProperty,
+        double size, FontWeight weight, double lineHeight = 0)
+    {
+        for (var parent = VisualTreeHelper.GetParent(node); parent != null; parent = VisualTreeHelper.GetParent(parent))
+        {
+            if (parent is not Control scaled || scaled.GetValue(BaselineProperty) is not Baseline above) continue;
+            if (node.ReadLocalValue(sizeProperty) == DependencyProperty.UnsetValue && Math.Abs(scaled.FontSize - size) < 0.01) size = above.FontSize;
+            if (node.ReadLocalValue(weightProperty) == DependencyProperty.UnsetValue && scaled.FontWeight.Weight == weight.Weight) weight = above.FontWeight;
+            break;
+        }
+        return new(size, weight, lineHeight);
     }
 
     /// <summary>

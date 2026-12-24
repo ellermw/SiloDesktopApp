@@ -98,7 +98,8 @@ internal static class AdminHeaderClearanceNativeFixture
             Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
     }
 
-    internal static async Task RunAsync(Window window)
+    /// <param name="textSizeNavigation">Walk the pages at the app's largest text size instead of checking the header clearance.</param>
+    internal static async Task RunAsync(Window window, bool textSizeNavigation = false)
     {
         var server = new Server();
         using var http = new HttpClient(server);
@@ -178,6 +179,13 @@ internal static class AdminHeaderClearanceNativeFixture
                 await Task.Delay(350);
                 // A page whose header arrives with its first read gets a moment; a missing one is reported by the check.
                 for (var waited = 0; waited < 3000 && Headers().Count == 0; waited += 50) await Task.Delay(50);
+            }
+
+            if (textSizeNavigation)
+            {
+                await TextSizeNavigationAsync(window, services, outer, shell, inner, Open, Headers);
+                if (Failures.Count > 0) throw new InvalidOperationException("Admin text size navigation fixture failed: " + string.Join("; ", Failures));
+                return;
             }
 
             // Measure the header itself: a correct shell margin can still be doubled up by a page's own inset.
@@ -445,6 +453,91 @@ internal static class AdminHeaderClearanceNativeFixture
             if (main != null) { main.Close(); await Task.Delay(200); }
             mainProperty.SetValue(null, previousMain);
         }
+    }
+
+    /// <summary>
+    /// Pages reached from one another inside Admin at the app's largest text size: each page's title and body text take it, exactly once,
+    /// whether the page is new or visited again, and nothing is walked while the text is at its default.
+    /// </summary>
+    private static async Task TextSizeNavigationAsync(Window window, IServiceProvider services, Frame outer, AdminShellPage shell, Frame inner,
+        Func<AdminRoute, Task> open, Func<List<FrameworkElement>> headers)
+    {
+        var settings = services.GetRequiredService<SettingsService>();
+        var accessibility = services.GetRequiredService<AccessibilityService>();
+        var walked = (DependencyProperty)typeof(AccessibilityService).GetField("BaselineProperty", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        AdminRoute[] routes =
+        [
+            AdminRoute.Dashboard, AdminRoute.ServerLog, AdminRoute.Libraries, AdminRoute.HomeSections, AdminRoute.Nodes,
+            AdminRoute.PlaybackSettings, AdminRoute.GeneralSettings, AdminRoute.Maintenance, AdminRoute.Insights,
+        ];
+        void Scale(string value) { var preferences = settings.Load(); preferences.UiTextScale = value; settings.Save(preferences); }
+        TextBlock[] Shown(DependencyObject root) => Descendants(root).OfType<TextBlock>().Where(text => IsShown(text) && text.Text.Length > 0).ToArray();
+        (TextBlock Title, TextBlock Body) Measured()
+        {
+            var texts = headers().SelectMany(Shown).ToArray();
+            var title = texts.OrderByDescending(text => text.FontSize).First();
+            return (title, texts.Where(text => text != title).OrderByDescending(text => text.Text.Length).First());
+        }
+        Dictionary<string, double> Sizes() => Shown((DependencyObject)inner.Content).GroupBy(text => text.Text).ToDictionary(group => group.Key, group => group.Max(text => text.FontSize));
+        async Task Visit(AdminRoute route) { await open(route); await Task.Delay(600); }
+
+        Scale("default");
+        var design = new Dictionary<AdminRoute, (string Title, double TitleSize, string Body, double BodySize, Dictionary<string, double> All)>();
+        foreach (var route in routes)
+        {
+            await Visit(route);
+            var (title, body) = Measured();
+            design[route] = (title.Text, title.FontSize, body.Text, body.FontSize, Sizes());
+            Check(Shown((DependencyObject)inner.Content).All(text => text.GetValue(walked) == null), $"{route}: at the default size nothing is walked");
+        }
+
+        try
+        {
+            // The outer frame's navigation walks the window once, as MainWindow does on entering Admin.
+            await Visit(AdminRoute.Dashboard);
+            Scale("x-large");
+            accessibility.ApplySaved(outer.Content as DependencyObject);
+            await Task.Delay(400);
+            var late = new List<string>();
+            async Task Measure(AdminRoute route, string how)
+            {
+                var (title, body) = Measured();
+                var expected = design[route];
+                Check(title.Text == expected.Title && Math.Abs(title.FontSize - expected.TitleSize * 1.25) < .01,
+                    $"{route} ({how}): the title takes the largest text ({title.FontSize:0.##} of {expected.TitleSize:0.##})");
+                Check(body.Text == expected.Body && Math.Abs(body.FontSize - expected.BodySize * 1.25) < .01,
+                    $"{route} ({how}): the body text takes the largest text ({body.FontSize:0.##} of {expected.BodySize:0.##})");
+                var ratios = Sizes().Where(pair => expected.All.ContainsKey(pair.Key)).Select(pair => (pair.Key, Ratio: pair.Value / expected.All[pair.Key])).ToArray();
+                var doubled = ratios.Where(text => text.Ratio > 1.2501).Select(text => $"'{text.Key}' x{text.Ratio:0.##}").ToArray();
+                Check(doubled.Length == 0, $"{route} ({how}): no text is enlarged twice {string.Join("; ", doubled.Take(5))}");
+                var plain = ratios.Where(text => text.Ratio < 1.2499).Select(text => text.Key).ToArray();
+                if (plain.Length > 0) late.Add($"{route}: {plain.Length} of {ratios.Length} ({string.Join(" | ", plain.Take(4))})");
+                Program.Log($"TRACE text size {route} ({how}): {ratios.Length - plain.Length - doubled.Length} of {ratios.Length} texts at x1.25");
+                if (route is AdminRoute.Dashboard or AdminRoute.Nodes or AdminRoute.GeneralSettings)
+                    await CaptureAsync(outer, $"admin-text-size-x-large-{route}-{how}.png");
+            }
+            foreach (var route in routes.Skip(1))
+            {
+                await Visit(route);
+                await Measure(route, "from another page");
+            }
+            await Visit(AdminRoute.Dashboard);
+            await Measure(AdminRoute.Dashboard, "visited again");
+            await Visit(AdminRoute.Nodes);
+            await Measure(AdminRoute.Nodes, "visited again");
+            inner.GoBack();
+            await Until(() => shell.CurrentRoute == AdminRoute.Dashboard && inner.Content is Page { IsLoaded: true }, "back to the Dashboard");
+            await Task.Delay(600);
+            await Measure(AdminRoute.Dashboard, "back");
+            Program.Log("TRACE text drawn after the page was walked: " + (late.Count == 0 ? "none" : string.Join("; ", late)));
+
+            Scale("default");
+            await Visit(AdminRoute.GeneralSettings);
+            var (restoredTitle, restoredBody) = Measured();
+            Check(Math.Abs(restoredTitle.FontSize - design[AdminRoute.GeneralSettings].TitleSize) < .01 && Math.Abs(restoredBody.FontSize - design[AdminRoute.GeneralSettings].BodySize) < .01,
+                "back at the default, a page reached from another has its own sizes again");
+        }
+        finally { Scale("default"); }
     }
 
     private static async Task CaptureAsync(FrameworkElement element, string name)
