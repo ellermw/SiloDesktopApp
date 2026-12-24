@@ -75,6 +75,12 @@ public partial class LibraryViewModel : ObservableObject
 
     public VirtualCatalogItems Items { get; } = new(PageSize);
 
+    /// <summary>Whether the message is a failed background refresh rather than a failed read of the page.</summary>
+    public bool ErrorFromRefresh { get; private set; }
+
+    /// <summary>Clears the failure before its Try again, which may find the cards it needs already held.</summary>
+    public void DismissError() => SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
+
     /// <summary>Fired after each page is loaded so the UI can check if more content is needed to fill the viewport.</summary>
     public event Action? PageLoaded;
 
@@ -83,6 +89,11 @@ public partial class LibraryViewModel : ObservableObject
 
     public int WindowStartIndex { get; private set; } = -1;
     public int WindowEndIndex => WindowStartIndex < 0 || _windowItems.Count == 0 ? -1 : WindowStartIndex + _windowItems.Count - 1;
+
+    // RememberWindow also records a successful empty read. A reset clears these
+    // windows even when it keeps a provisional extent or an earlier count.
+    internal bool HasCatalogResult => _catalogContext == _catalogApi.CaptureContext() &&
+        (WindowStartIndex >= 0 || _recentWindows.Count > 0);
 
     [ObservableProperty]
     private Library? _library;
@@ -384,7 +395,8 @@ public partial class LibraryViewModel : ObservableObject
             // Retiring a jump after a context reset can leave no extent yet.
             // Bootstrap ordinary browsing, but never re-read a known empty result
             // or bypass the scoped Retry that still owns a failed reset load.
-            if (!_hasExactTotal && _catalogEndTotal is null && !IsLetterJumpViewportBlocked)
+            if (!_hasExactTotal && _catalogEndTotal is null && !IsLetterJumpViewportBlocked &&
+                !IsLoading && string.IsNullOrWhiteSpace(ErrorMessage))
                 await LoadWindowAsync(0, PageSize);
             return;
         }
@@ -811,7 +823,11 @@ public partial class LibraryViewModel : ObservableObject
             if (!Current()) return CatalogRefreshResult.Deferred;
             // A timeout can throw OperationCanceledException without canceling this request owner.
             if (letterLoad is not null) letterLoad.Failed = true;
-            else SetLocalizedMessage(nameof(ErrorMessage), () => $"Failed to load catalog: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
+            else
+            {
+                ErrorFromRefresh = false;
+                SetLocalizedMessage(nameof(ErrorMessage), () => $"Failed to load catalog: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
+            }
             return CatalogRefreshResult.Failed;
         }
         finally
@@ -978,8 +994,9 @@ public partial class LibraryViewModel : ObservableObject
         catch (OperationCanceledException) when (ct.IsCancellationRequested || language != _catalogApi.LocalizedReadGeneration) { }
         catch (Exception ex)
         {
-            if (version == _queryVersion && language == _catalogApi.LocalizedReadGeneration)
-                SetLocalizedMessage(nameof(ErrorMessage), () => $"Failed to load catalog: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
+            if (version != _queryVersion || language != _catalogApi.LocalizedReadGeneration) return;
+            ErrorFromRefresh = false;
+            SetLocalizedMessage(nameof(ErrorMessage), () => $"Failed to load catalog: {(ex is SiloPlayer.Core.Api.ApiException problem ? SiloPlayer.Core.Localization.ApiProblemText.Display(problem) : ex.Message)}", value => ErrorMessage = value);
         }
         finally
         {

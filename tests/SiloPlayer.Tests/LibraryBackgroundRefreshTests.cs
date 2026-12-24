@@ -392,6 +392,7 @@ public sealed class LibraryBackgroundRefreshTests
             {
                 Assert.Equal(LibraryViewModel.CatalogRefreshResult.Failed, result);
                 Assert.Same(cached, model.GetRenderableWindowItem(0));
+                Assert.True(model.HasRenderableContent);
                 Assert.False(Assert.Single(wire.Requests.Skip(reads)).ContainsKey("cursor"));
                 wire.FailWindowAt = null;
                 reads = wire.Requests.Count;
@@ -1206,6 +1207,8 @@ public sealed class LibraryBackgroundRefreshTests
             Assert.Null(model.GetWindowItem(500));
             Assert.Null(model.GetWindowItem(0));
             Assert.Contains("Failed to refresh catalog:", model.ErrorMessage);
+            Assert.True(model.ErrorFromRefresh); // the notice says the library could not be refreshed
+            Assert.False(model.HasRenderableContent);
             Assert.False(model.RequiresCatalogRefresh);
         }
     }
@@ -1295,6 +1298,7 @@ public sealed class LibraryBackgroundRefreshTests
             Assert.Equal("item-499", model.GetRenderableWindowItem(500)?.ContentId);
             Assert.Null(model.GetRenderableWindowItem(0));
             Assert.NotNull(model.ErrorMessage);
+            Assert.True(model.HasRenderableContent); // the page keeps its grid and says the refresh failed
             Assert.Equal(1000, model.TotalCount);
             var reads = wire.Requests.Count;
             Assert.Empty(await model.PrefetchAroundAsync(700, 759, true));
