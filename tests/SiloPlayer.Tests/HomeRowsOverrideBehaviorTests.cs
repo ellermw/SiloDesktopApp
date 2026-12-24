@@ -24,6 +24,9 @@ public class HomeRowsOverrideBehaviorTests
     public void OriginalNameClearsOnlyTheRenameWhileSavedOtherFieldsRemainPinned()
     {
         var original = Server("a", "Original"); original.Title = "My name";
+        // The server's read of a saved hero pin shows the row as the hero. A pin the read does not show is stored as a
+        // regular row since official #6379 (HomeOneHeroTests).
+        original.Featured = true;
         var draft = HomeSectionWritePolicy.Snapshot(original); draft.Title = original.DefaultTitle!;
         var saved = new RawSectionOverride { Id = "saved-id", SectionId = "a", Title = "My name", Featured = true, ItemLimit = 12 };
         var only = Assert.Single(HomeSectionWritePolicy.Build([draft], [saved], [], [], baseline: [original]));
