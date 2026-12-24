@@ -474,7 +474,9 @@ internal static class AdminHeaderClearanceNativeFixture
         TextBlock[] Shown(DependencyObject root) => Descendants(root).OfType<TextBlock>().Where(text => IsShown(text) && text.Text.Length > 0).ToArray();
         (TextBlock Title, TextBlock Body) Measured()
         {
+            // A header with no second line: the title and the longest other text of the page.
             var texts = headers().SelectMany(Shown).ToArray();
+            if (texts.Length < 2) texts = Shown((DependencyObject)inner.Content);
             var title = texts.OrderByDescending(text => text.FontSize).First();
             return (title, texts.Where(text => text != title).OrderByDescending(text => text.Text.Length).First());
         }
