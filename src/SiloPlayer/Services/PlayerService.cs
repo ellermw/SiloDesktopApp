@@ -3404,7 +3404,8 @@ public partial class PlayerService : IDisposable
             var retiringManager = _playbackManager;
             var unpublishedRoomPreparation = retiringManager.RoomPreparationPending;
             var retiringIdentity = ProgressIdentityFor(retiringManager);
-            var finalPosition = CurrentMediaPosition;
+            var multipartProgress = retiringManager.UsesMultipartTimeline;
+            var finalPosition = multipartProgress ? PlaybackRecoveryPosition : CurrentMediaPosition;
             var retiringContentId = ContentId;
             var retiringDuration = CurrentMediaDuration;
             _mpv?.Stop();
@@ -3416,7 +3417,8 @@ public partial class PlayerService : IDisposable
             // Switching straight to another item (next/previous episode, a new
             // title) retires this session without CloseCoreAsync; publish the
             // same invalidation so its prefetched detail/watch data is dropped.
-            if (!HasRemoteAuthority && !unpublishedRoomPreparation && !string.IsNullOrEmpty(retiringContentId) && finalPosition > 0)
+            if (!HasRemoteAuthority && !unpublishedRoomPreparation && !string.IsNullOrEmpty(retiringContentId) &&
+                (finalPosition > 0 || multipartProgress))
             {
                 // Only a replay of this same item waits for this stop; the
                 // next item's preparation proceeds immediately.
@@ -3427,8 +3429,11 @@ public partial class PlayerService : IDisposable
                 {
                     WeakReferenceMessenger.Default.Send(new PlaybackProgressUpdated(
                         retiringContentId, finalPosition, retiringDuration,
-                        retiringDuration > 0 && finalPosition >= retiringDuration * 0.9)
-                    { Persisted = retiringSessionTask, SeriesId = retiringManager.WatchDetail?.SeriesId, Identity = retiringIdentity });
+                        !multipartProgress && retiringDuration > 0 && finalPosition >= retiringDuration * 0.9)
+                    {
+                        Persisted = retiringSessionTask, SeriesId = retiringManager.WatchDetail?.SeriesId,
+                        Identity = retiringIdentity, RefreshServerProgress = multipartProgress,
+                    });
                 }
                 catch (Exception ex) { LogToFile("state_trace.txt", $"Publish progress event error: {ex.Message}"); }
             }
@@ -3612,6 +3617,23 @@ public partial class PlayerService : IDisposable
             var startPosition = IsAudiobook
                 ? Math.Max(0, absoluteStartPosition - _audiobookPartOffsetSeconds)
                 : absoluteStartPosition;
+            VideoStartIntent? videoStartIntent = watchDetail.Type is ("movie" or "episode") &&
+                !IsWatchTogetherPlayback && !HasRemoteAuthority && watchPartyPreparation == null
+                ? VideoStartIntent.Resume : null;
+            if (videoStartIntent.HasValue)
+            {
+                if (startPositionOverride.HasValue)
+                    videoStartIntent = VideoStartIntent.FilePosition;
+                else if (fromStart)
+                    videoStartIntent = VideoStartIntent.FromStart;
+                else if (fileId.HasValue && sourceVersionPinned != false &&
+                    PlaybackPartSequence.PartOf(watchDetail, candidateVersion.FileId) is { Index: > 0 })
+                {
+                    // A selected later part starts at its own zero. Keep the
+                    // legacy numeric resume value for a server without the feature.
+                    videoStartIntent = VideoStartIntent.FilePosition;
+                }
+            }
 
             // A canceled start may already have reached the server. Only the
             // API delivery layer may retry it, retaining the same attempt ID;
@@ -3629,7 +3651,8 @@ public partial class PlayerService : IDisposable
                     ct: requestToken,
                     preferences: qualityPreferences,
                     expectedIdentityContext: progressIdentity,
-                    watchPartyPreparation: watchPartyPreparation);
+                    watchPartyPreparation: watchPartyPreparation,
+                    videoStartIntent: videoStartIntent);
             }
             catch (Exception ex) when (
                 ((ex is ApiException api && api.StatusCode == 429 &&
@@ -3652,12 +3675,12 @@ public partial class PlayerService : IDisposable
                     ct: requestToken,
                     preferences: qualityPreferences,
                     expectedIdentityContext: progressIdentity,
-                    watchPartyPreparation: watchPartyPreparation);
+                    watchPartyPreparation: watchPartyPreparation,
+                    videoStartIntent: videoStartIntent);
             }
             EnsureCurrentOwner();
             RecordLimitedPlaybackConnection();
-            var bestVersion = watchDetail.Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)
-                ?? throw new InvalidOperationException("The accepted playback source is missing from the version inventory.");
+            var bestVersion = AdoptInitialVideoSource(watchDetail, session);
             EnsureVideoPlaybackRateSession();
             Resolution = bestVersion.Resolution;
             if (legacySubtitleProfile != null && session.SubtitleUrls.Count != 0)
@@ -3676,8 +3699,8 @@ public partial class PlayerService : IDisposable
                 subtitleTrackSignature);
             session = await ReconcileInitialSubtitlePlanAsync(session, requestToken);
             EnsureCurrentOwner();
-            bestVersion = watchDetail.Versions.FirstOrDefault(v => v.FileId == session.MediaFileId)
-                ?? throw new InvalidOperationException("The accepted playback source is missing from the version inventory.");
+            bestVersion = AdoptInitialVideoSource(watchDetail, session);
+            Resolution = bestVersion.Resolution;
             PlayMethod = session.PlayMethod;
             if (session.ProtocolVersion >= 3)
                 _activeQualityTier = session.ActiveQuality;
@@ -4664,7 +4687,8 @@ public partial class PlayerService : IDisposable
         if (_mpv == null || manager == null || session == null)
             throw new PlaybackPlanTerminalException("session_expired",
                 "The playback session is no longer available. Exit the player and start this item again.", retryable: false);
-        var fileId = manager.CurrentSession == null || manager.SessionRetirementPending
+        var multipartTimeline = manager.UsesMultipartTimeline;
+        var fileId = multipartTimeline || manager.CurrentSession == null || manager.SessionRetirementPending
             ? session.MediaFileId
             : _requestedMediaFileId ?? session.MediaFileId;
         int? audioTrackIndex = session.AudioTrackIndex >= 0 ? session.AudioTrackIndex : null;
@@ -4849,13 +4873,13 @@ public partial class PlayerService : IDisposable
             if (string.IsNullOrEmpty(streamUrl))
                 throw new InvalidOperationException("No stream URL returned during premature EOF recovery.");
 
-            var version = Versions.FirstOrDefault(v => v.FileId == fileId)
+            var version = Versions.FirstOrDefault(v => v.FileId == (multipartTimeline ? newSession.MediaFileId : fileId))
                 ?? throw new InvalidOperationException("The active media version is no longer available.");
             var prepared = await PreparePlaybackTransportAsync(
                 newSession,
                 version,
                 streamUrl,
-                sessionPosition,
+                multipartTimeline ? newSession.Position : sessionPosition,
                 ct);
 
             if (!ownsPlayback()) return;
@@ -5745,6 +5769,20 @@ public partial class PlayerService : IDisposable
             userData: watchDetail.UserData,
             preferredEditionKey: watchDetail.EffectiveVersionEditionKey);
         return bestVersion;
+    }
+
+    private FileVersion AdoptInitialVideoSource(WatchDetailResponse detail, PlaybackStartResponse session)
+    {
+        if (_playbackManager?.UsesMultipartTimeline == true)
+        {
+            // Recovery must reopen the playing part even when START named
+            // another part or a copy with a different runtime.
+            _requestedMediaFileId = session.MediaFileId;
+            Versions = detail.Versions.Concat(detail.PlaybackVariants.SelectMany(variant => variant.Parts)
+                .SelectMany(part => part.Versions)).DistinctBy(version => version.FileId).ToList();
+        }
+        return Versions.FirstOrDefault(version => version.FileId == session.MediaFileId)
+            ?? throw new InvalidOperationException("The accepted playback source is missing from the version inventory.");
     }
 
     private double DetermineStartPosition(WatchDetailResponse watchDetail, bool fromStart)
@@ -6911,6 +6949,12 @@ public partial class PlayerService : IDisposable
             bool PauseIntent() { lock (_playbackBusyLock) return inheritedGrant?.PauseIntent ?? wasPaused; }
             var currentPos = CurrentMediaPosition;
             var previousSession = manager.CurrentSession;
+            var multipartTimeline = manager.SupportsMultipartTimeline &&
+                (manager.UsesMultipartTimeline || PlaybackPartSequence.IsMultipart(WatchDetail, version.FileId));
+            var replacingPart = multipartTimeline &&
+                PlaybackPartSequence.PartOf(WatchDetail, previousSession?.MediaFileId)?.Index !=
+                PlaybackPartSequence.PartOf(WatchDetail, version.FileId)?.Index;
+            var replacementPosition = replacingPart ? 0 : currentPos;
             var replacementAccepted = false;
             var survivingSession = manager.CurrentSession;
             var reconcileSubtitles = false;
@@ -6931,7 +6975,7 @@ public partial class PlayerService : IDisposable
                 manager.SourceVersionPinned = true;
                 var session = await manager.StartOwnedReplacementSessionAsync(
                     version.FileId,
-                    currentPos,
+                    replacementPosition,
                     adopted =>
                     {
                         // This request owns this response even if a subsequent
@@ -6941,7 +6985,7 @@ public partial class PlayerService : IDisposable
                         busyOwner = busyOwner with { Session = adopted };
                         replacementAccepted = true;
                         if (CurrentSwitch() && OwnsPlaybackBusy(busyOwner))
-                            _requestedMediaFileId = version.FileId;
+                            _requestedMediaFileId = multipartTimeline ? adopted.MediaFileId : version.FileId;
                     },
                     forceStartPosition: true,
                     previousFinalPosition: currentPos,
@@ -6952,11 +6996,15 @@ public partial class PlayerService : IDisposable
                 if (string.IsNullOrWhiteSpace(streamUrl))
                     throw new InvalidOperationException("No stream URL for selected version.");
 
+                var effectiveVersion = multipartTimeline
+                    ? Versions.FirstOrDefault(candidate => candidate.FileId == session.MediaFileId)
+                        ?? throw new InvalidOperationException("The accepted playback source is missing from the version inventory.")
+                    : version;
                 var prepared = await PreparePlaybackTransportAsync(
                     session,
-                    version,
+                    effectiveVersion,
                     streamUrl,
-                    currentPos,
+                    multipartTimeline ? session.Position : currentPos,
                     ct);
 
                 ct.ThrowIfCancellationRequested();
@@ -6965,7 +7013,7 @@ public partial class PlayerService : IDisposable
                     return;
 
                 PlayMethod = session.PlayMethod;
-                Resolution = version.Resolution;
+                Resolution = effectiveVersion.Resolution;
                 ApplyPreparedTransport(prepared);
                 BeginOwnedMpvLoad(prepared, restorePaused: PauseIntent(),
                     acceptLoad: generation =>
@@ -10199,6 +10247,7 @@ public partial class PlayerService : IDisposable
             : Task.CompletedTask;
         var unpublishedRoomPreparation = closingManager?.RoomPreparationPending == true;
         var closingIdentity = ProgressIdentityFor(closingManager);
+        var multipartProgress = closingManager?.UsesMultipartTimeline == true;
         var sessionStopTask = closingManager != null
             ? closingManager.StopSessionAsync(
                 closedPosition > 0 ? ToSessionPosition(closedPosition) : null,
@@ -10211,18 +10260,22 @@ public partial class PlayerService : IDisposable
         // ItemDetail view models reflect the new position without waiting
         // for a full refetch. "Completed" = watched past 90% of duration,
         // matching the webui `isCompleted` heuristic.
-        if (!HasRemoteAuthority && !unpublishedRoomPreparation && !string.IsNullOrEmpty(closedContentId) && closedPosition > 0)
+        if (!HasRemoteAuthority && !unpublishedRoomPreparation && !string.IsNullOrEmpty(closedContentId) &&
+            (closedPosition > 0 || multipartProgress))
         {
             if (closingIdentity is not { } owner || _localAuthority.ApiClient.IsCurrentIdentityContext(owner))
                 _watchDetailFreshness.TrackFinalSave(closedContentId, closedFinalSave,
                     () => closingIdentity is not { } identity || _localAuthority.ApiClient.IsCurrentIdentityContext(identity));
-            bool completed = closedDuration > 0 && closedPosition >= closedDuration * 0.9;
+            bool completed = !multipartProgress && closedDuration > 0 && closedPosition >= closedDuration * 0.9;
             try
             {
                 WeakReferenceMessenger.Default.Send(
                     new PlaybackProgressUpdated(
                         closedContentId, closedPosition, closedDuration, completed)
-                    { Persisted = closedFinalSave, SeriesId = closingManager?.WatchDetail?.SeriesId, Identity = closingIdentity });
+                    {
+                        Persisted = closedFinalSave, SeriesId = closingManager?.WatchDetail?.SeriesId,
+                        Identity = closingIdentity, RefreshServerProgress = multipartProgress,
+                    });
             }
             catch (Exception ex) { LogToFile("state_trace.txt", $"Publish progress event error: {ex.Message}"); }
         }

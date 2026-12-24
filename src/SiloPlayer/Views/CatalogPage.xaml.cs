@@ -697,6 +697,7 @@ public sealed partial class CatalogPage : Page,
                 || !_api.IsCurrentIdentityContext(owner)) return;
             _cardMutationRevision++;
             _pendingProgressSaves.Track(message.Persisted);
+            if (message.RefreshServerProgress) return;
             var item = _items.FirstOrDefault(candidate =>
                 string.Equals(candidate.ContentId, message.ContentId, StringComparison.OrdinalIgnoreCase));
             if (item == null) return;

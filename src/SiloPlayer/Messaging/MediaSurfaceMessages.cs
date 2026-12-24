@@ -104,6 +104,8 @@ public sealed class PlaybackProgressUpdated
     public string ContentId { get; }
     /// <summary>The episode's series, even when its season is not loaded by a mounted detail.</summary>
     public string? SeriesId { get; init; }
+    /// <summary>The server owns item progress because the final sample was on a part's timeline.</summary>
+    public bool RefreshServerProgress { get; init; }
     public double PositionSeconds { get; }
     public double DurationSeconds { get; }
     public bool Completed { get; }

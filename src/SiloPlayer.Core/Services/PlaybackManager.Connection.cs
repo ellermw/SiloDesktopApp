@@ -16,6 +16,9 @@ public partial class PlaybackManager
     public PlaybackPlanV3? ConnectionPlan => _currentPlanV3;
     public bool SupportsBufferingQuality => _connectionFeatures.Contains("buffering_quality_v1") && !IgnoreConnectionMeasurements;
     public bool SupportsPlanSummary => _connectionFeatures.Contains("playback_plan_summary_v1");
+    public bool SupportsMultipartTimeline => _connectionFeatures.Contains(PlaybackStartRequestV3.MultipartTimelineFeature);
+    public bool UsesMultipartTimeline => SupportsMultipartTimeline && CurrentSession is { } session &&
+        PlaybackPartSequence.IsMultipart(WatchDetail, session.MediaFileId);
     public bool SupportsConnectionRecovery { get; private set; }
     public Action<PlaybackStartResponse>? FlushPlanSummaryBeforeStart { get; set; }
     private void AcceptConnectionFeatures(PlaybackStartRequestV3 request)

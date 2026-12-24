@@ -2,8 +2,24 @@ using SiloPlayer.Core.Models.Playback;
 
 namespace SiloPlayer.Core.Services;
 
+public enum VideoStartIntent
+{
+    Resume,
+    FromStart,
+    FilePosition,
+}
+
 public static class PlaybackPartSequence
 {
+    public static bool IsMultipart(WatchDetailResponse? detail, int fileId)
+    {
+        var variant = detail?.PlaybackVariants.FirstOrDefault(candidate => candidate.Parts.Any(
+            part => part.Versions.Any(version => version.FileId == fileId)));
+        return variant is { PartCount: > 1 } || variant?.Parts.Count > 1 ||
+            detail?.Versions.Any(version => version.FileId == fileId && version.PresentationPartTotal > 1) == true ||
+            variant?.Parts.Any(part => part.Versions.Any(version => version.PresentationPartTotal > 1)) == true;
+    }
+
     /// <summary>Zero-based index and count of the parts of the variant holding <paramref name="currentFileId"/>; null when unknown.</summary>
     public static (int Index, int Count)? PartOf(WatchDetailResponse? detail, int? currentFileId)
     {

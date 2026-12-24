@@ -37,9 +37,10 @@ public partial class PlayerService
         try
         {
             _stillWatching.ExpectAutomaticStart(contentId);
-            await PlayWithOwnerAsync(contentId, fromStart: true, fileId: fileId, libraryId: ActiveLibraryId,
+            await PlayWithOwnerAsync(contentId, fromStart: true, fileId: fileId, startPositionOverride: 0, libraryId: ActiveLibraryId,
                 shuffleId: ActiveShuffleId, authority: _activeAuthority, cancellationToken: _authorityLifetimeCts.Token,
-                automaticContinuation: true);
+                automaticContinuation: true,
+                sourceVersionPinned: _playbackManager is { SupportsMultipartTimeline: true } manager ? manager.SourceVersionPinned : null);
         }
         finally
         {

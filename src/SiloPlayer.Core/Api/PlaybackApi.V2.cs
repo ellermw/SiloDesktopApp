@@ -17,12 +17,14 @@ public partial class PlaybackApi
     private readonly ConcurrentQueue<string> _retiredSessions = new();
     private const int RetainedStopAttempts = 64;
 
-    private sealed class SessionState(string installationId, ApiIdentityContext context, IReadOnlyList<string> features, bool summaryEnabled)
+    private sealed class SessionState(string installationId, ApiIdentityContext context, IReadOnlyList<string> features,
+        bool summaryEnabled, bool multipartTimeline)
     {
         public string InstallationId { get; } = installationId;
         public ApiIdentityContext Context { get; } = context;
         public IReadOnlyList<string> Features { get; } = features;
         public bool SummaryEnabled { get; } = summaryEnabled;
+        public bool MultipartTimeline { get; } = multipartTimeline;
         public object Gate { get; } = new();
         public HashSet<string> FramedPlans { get; } = [];
         public HashSet<string> FailedPlans { get; } = [];
@@ -45,6 +47,7 @@ public partial class PlaybackApi
         foreach (var entry in _sessions)
             if (entry.Value.Context != authority) _sessions.TryRemove(entry.Key, out _);
         var waitedForSummaries = false;
+        var requestsMultipartTimeline = request.ClientFeatures.Contains(PlaybackStartRequestV3.MultipartTimelineFeature);
         for (var attempt = 0; ; attempt++)
         {
             var capability = attempt == 0 && request.CapabilitySnapshot is { } snapshot && snapshot.Owner == authority
@@ -63,6 +66,15 @@ public partial class PlaybackApi
             request.AllowAlternateVersions = request.WatchPartyPreparation != null ? false
                 : capability.Features.Contains("fixed_media_file_v1") ? request.AllowAlternateVersions ?? false : null;
             request.ClientFeatures = NegotiateConnectionFeatures(request.ClientFeatures, capability.Features);
+            // An installation change retries with a new attempt and capability document.
+            if (requestsMultipartTimeline && request.ProgressPersistence != "client" && request.WatchPartyPreparation == null &&
+                capability.Features.Contains(PlaybackStartRequestV3.MultipartTimelineFeature))
+            {
+                if (!request.ClientFeatures.Contains(PlaybackStartRequestV3.MultipartTimelineFeature))
+                    request.ClientFeatures.Add(PlaybackStartRequestV3.MultipartTimelineFeature);
+            }
+            else
+                request.ClientFeatures.Remove(PlaybackStartRequestV3.MultipartTimelineFeature);
             if (!request.ClientFeatures.Contains("buffering_quality_v1"))
             { request.BandwidthEstimateSource = null; request.ObservedThroughputKbps = null; request.LearnedLimit = null; }
             var body = StartBody(request);
@@ -78,7 +90,8 @@ public partial class PlaybackApi
                     // A replacement or installation_changed retry may have fetched a new snapshot.
                     request.CapabilitySnapshot = (authority, capability);
                     _sessions.TryAdd(session, new SessionState(capability.InstallationId, authority, capability.Features.ToArray(),
-                        request.ClientFeatures.Contains("playback_plan_summary_v1")));
+                        request.ClientFeatures.Contains("playback_plan_summary_v1"),
+                        request.ClientFeatures.Contains(PlaybackStartRequestV3.MultipartTimelineFeature)));
                 }
                 return decision;
             }
@@ -92,12 +105,14 @@ public partial class PlaybackApi
 
     private static Dictionary<string, object?> StartBody(PlaybackStartRequestV3 request)
     {
+        var multipartStart = request.ClientFeatures.Contains(PlaybackStartRequestV3.MultipartTimelineFeature)
+            ? request.MultipartStart : null;
         var body = new Dictionary<string, object?>
         {
             ["installation_id"] = request.InstallationId,
             ["protocol_version"] = request.ProtocolVersion,
             ["client_features"] = request.ClientFeatures,
-            ["file_id"] = request.FileId.ToString(CultureInfo.InvariantCulture),
+            ["file_id"] = (multipartStart?.FileId ?? request.FileId).ToString(CultureInfo.InvariantCulture),
             ["profile_id"] = request.ProfileId,
             ["playback_attempt_id"] = request.PlaybackAttemptId,
             ["quality_preference"] = request.QualityPreference,
@@ -109,10 +124,11 @@ public partial class PlaybackApi
         void Optional(string key, object? value) { if (value != null) body[key] = value; }
         Optional("allow_alternate_versions", request.AllowAlternateVersions);
         Optional("watch_party_preparation", request.WatchPartyPreparation);
-        Optional("start_position", request.StartPosition);
+        Optional("start_position", multipartStart is { } start ? start.Position : request.StartPosition);
         Optional("progress_persistence", request.ProgressPersistence);
         Optional("audio_track_id", request.AudioTrackId);
-        Optional("audio_track_index", request.AudioTrackIndex);
+        if (multipartStart == null || multipartStart.Value.FileId == request.FileId)
+            Optional("audio_track_index", request.AudioTrackIndex);
         Optional("subtitle_track_id", request.SubtitleTrackId);
         Optional("subtitle_track_index", request.SubtitleTrackIndex);
         Optional("bandwidth_estimate_kbps", request.BandwidthEstimateKbps);
@@ -128,6 +144,9 @@ public partial class PlaybackApi
         var state = Session(sessionId);
         request.InstallationId = state.InstallationId;
         request.ClientFeatures = NegotiateConnectionFeatures(request.ClientFeatures, state.Features);
+        request.ClientFeatures.Remove(PlaybackStartRequestV3.MultipartTimelineFeature);
+        if (state.MultipartTimeline)
+            request.ClientFeatures.Add(PlaybackStartRequestV3.MultipartTimelineFeature);
         if (!request.ClientFeatures.Contains("buffering_quality_v1"))
         { request.BandwidthEstimateSource = null; request.ObservedThroughputKbps = null; request.LearnedLimit = null; }
         // A lost response is ambiguous delivery. Retry this same request and ID.
@@ -344,7 +363,8 @@ public partial class PlaybackApi
     }
 
     private static List<string> NegotiateConnectionFeatures(IEnumerable<string> requested, IReadOnlyList<string> available)
-        => requested.Where(f => f is not ("buffering_quality_v1" or "connection_speed_v1" or "playback_plan_summary_v1") || available.Contains(f)).Distinct().ToList();
+        => requested.Where(f => f is not ("buffering_quality_v1" or "connection_speed_v1" or "playback_plan_summary_v1" or
+            PlaybackStartRequestV3.MultipartTimelineFeature) || available.Contains(f)).Distinct().ToList();
 
     private void EnsureAuthority(ApiIdentityContext authority)
     {

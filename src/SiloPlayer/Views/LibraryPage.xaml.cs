@@ -1037,6 +1037,11 @@ public sealed partial class LibraryPage : Page,
         {
             if (!_isNavigated || visit != _libraryVisit || !catalog.IsCurrentIdentityContext(owner)) return;
             ViewModel.TrackPendingProgressSave(message.Persisted);
+            if (message.RefreshServerProgress)
+            {
+                QueueRecommendedRefresh();
+                return;
+            }
             var changed = ViewModel.UpdateCachedItems(message.ContentId, item =>
                 MediaItemStateUpdater.SetPlaybackProgress(
                     item,

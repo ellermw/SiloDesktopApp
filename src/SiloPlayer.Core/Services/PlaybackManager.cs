@@ -213,7 +213,8 @@ public partial class PlaybackManager : IDisposable
         int? subtitleTrackIndex = null,
         bool preserveTrackIntent = false,
         ApiIdentityContext? expectedIdentityContext = null,
-        WatchPartyPreparation? watchPartyPreparation = null)
+        WatchPartyPreparation? watchPartyPreparation = null,
+        VideoStartIntent? videoStartIntent = null)
     {
         var owner = expectedIdentityContext ?? _apiClient.CaptureIdentityContext();
         if (!_apiClient.IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Playback owner changed.", ct);
@@ -257,6 +258,25 @@ public partial class PlaybackManager : IDisposable
             ClientCapabilities = capabilities,
             ClientPlaybackContext = context,
         };
+
+        if (videoStartIntent is { } intent && !disableProgressPersistence && watchPartyPreparation == null)
+        {
+            request.ClientFeatures.Add(PlaybackStartRequestV3.MultipartTimelineFeature);
+            if (PlaybackPartSequence.IsMultipart(WatchDetail, fileId))
+            {
+                var selected = WatchDetail?.Versions.FirstOrDefault(version => version.FileId == fileId)
+                    ?? WatchDetail?.PlaybackVariants.SelectMany(variant => variant.Parts)
+                        .SelectMany(part => part.Versions).FirstOrDefault(version => version.FileId == fileId);
+                var firstFileId = DetailVersionRanking.StartVersion(selected,
+                    WatchDetail?.PlaybackVariants, request.QualityPreference)?.FileId ?? fileId;
+                request.MultipartStart = intent switch
+                {
+                    VideoStartIntent.Resume => (WatchDetail?.UserData?.PositionSeconds > 0 ? fileId : firstFileId, null),
+                    VideoStartIntent.FromStart => (firstFileId, 0),
+                    _ => (fileId, forceStartPosition || preserveTrackIntent ? Math.Max(0, startPosition) : 0),
+                };
+            }
+        }
 
         LogToStateTrace($"StartSession v3: fileId={fileId}, pos={startPosition}, force={forceStartPosition}, attempt={request.PlaybackAttemptId}, codecs_video=[{string.Join(",", capabilities.CodecsVideo)}], codecs_audio=[{string.Join(",", capabilities.CodecsAudio)}], max_res={capabilities.MaxResolution}, hdr={capabilities.Hdr}");
 
@@ -1279,13 +1299,14 @@ public partial class PlaybackManager : IDisposable
         CaptureReplacementSubtitleIntent();
         audioTrackIndex ??= ReplacementAudioIndex(fileId);
         var clientProgress = _progressPersistenceV3 == "client";
+        var replacementIntent = SupportsMultipartTimeline ? VideoStartIntent.FilePosition : (VideoStartIntent?)null;
         async Task<PlaybackStartResponse> StartReplacementAsync()
         {
             Task<PlaybackStartResponse> Open(WatchPartyPreparation? preparation) => StartSessionAsync(
                 fileId, startPosition, forceStartPosition, audioTrackIndex, forceDirectAudioSelection,
                 disableProgressPersistence: clientProgress,
                 qualityPreference: qualityPreference, ct: ct, preserveTrackIntent: true,
-                expectedIdentityContext: owner, watchPartyPreparation: preparation);
+                expectedIdentityContext: owner, watchPartyPreparation: preparation, videoStartIntent: replacementIntent);
 
             var preparing = previousPreparation == _releasedPreparation ? null : previousPreparation;
             try { return await Open(preparing).ConfigureAwait(false); }
