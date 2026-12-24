@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
@@ -324,7 +325,26 @@ internal static class HomeLoadingLayoutNativeFixture
                     failures.Add($"{width}: the second episode slide shows '{heading.Text}' / '{episode.Text}' with {titleHost.Margin.Bottom} below the heading.");
                 if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(heading) != "The Quiet Harbour and Low Tide")
                     failures.Add($"{width}: a screen reader must hear the series and the episode.");
+                // Heard once: the heading announces both, so the episode title is not a second stop.
+                if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetAccessibilityView(episode)
+                    != Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw)
+                    failures.Add($"{width}: the episode title must be out of the content view.");
                 await MediaParityNativeFixture.CaptureAsync(root, $"home-loaded-episode-text-{width}.png");
+
+                // A live language change renames the current slide, without waiting for the next one.
+                var locale = LocaleService.Shared.Current;
+                try
+                {
+                    LocaleService.Shared.Apply(LocaleService.Shared.Create(AppLocaleResolution.Resolve("de", ["de-DE"], "de-DE")));
+                    await Settle(root);
+                    var spoken = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(heading);
+                    if (spoken != "The Quiet Harbour, Low Tide")
+                        failures.Add($"{width}: after a language change the slide is still announced as '{spoken}'.");
+                }
+                finally { LocaleService.Shared.Apply(LocaleService.Shared.Create(locale.Resolution)); }
+                await Settle(root);
+                if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(heading) != "The Quiet Harbour and Low Tide")
+                    failures.Add($"{width}: the slide's announcement did not return with the language.");
 
                 if (!HomeBannerHint.Get(local.Load(), Host, "alpha")) failures.Add($"{width}: the banner was not recorded for the profile.");
             }

@@ -163,7 +163,7 @@
                     AutomationProperties.AccessibilityView="Raw" />
                 <TextBlock x:Name="HeroEpisodeTitle" HorizontalAlignment="Left" Style="{StaticResource DisplayTextStyle}"
                     FontSize="24" FontWeight="SemiBold" LineHeight="32" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
-                    CharacterSpacing="0" Foreground="#E6FFFFFF" />
+                    CharacterSpacing="0" Foreground="#E6FFFFFF" AutomationProperties.AccessibilityView="Raw" />
             </Grid>
 
             <!-- Metadata pills row: year · IMDb badge · first 3 genres.

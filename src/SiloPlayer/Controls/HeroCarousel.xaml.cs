@@ -97,7 +97,7 @@ public sealed partial class HeroCarousel : UserControl
     public HeroCarousel()
     {
         this.InitializeComponent();
-        SiloPlayer.Services.AppLocalization.Register(this, () => { RefreshPrimaryAction(); SetCarouselPaused(_isPaused); if (_items != null && _currentIndex < _items.Count) UpdateLocalizedMetadata(_items[_currentIndex]); });
+        SiloPlayer.Services.AppLocalization.Register(this, () => { RefreshPrimaryAction(); SetCarouselPaused(_isPaused); if (_items != null && _currentIndex < _items.Count) { ApplyHeroHeading(_items[_currentIndex]); UpdateLocalizedMetadata(_items[_currentIndex]); } });
         SetPrimaryIcon("play");
         MoreInfoIcon.Children.Add(WebUiIcon.Create("info", 16, new SolidColorBrush(Microsoft.UI.Colors.White)));
         CreateProgressRail();

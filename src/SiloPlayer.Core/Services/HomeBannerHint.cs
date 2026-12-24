@@ -36,7 +36,7 @@ public static class HomeBannerHint
     {
         ArgumentNullException.ThrowIfNull(settings);
         var prefix = Server(serverUrl) + "|";
-        settings.HomeBannerProfiles.RemoveAll(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+        settings.HomeBannerProfiles.RemoveAll(key => key is null || key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
     }
 
     // The same normalization as the saved server list, so a record and its server are always the same server.

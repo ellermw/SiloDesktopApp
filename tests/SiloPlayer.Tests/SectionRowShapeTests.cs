@@ -114,6 +114,39 @@ public sealed class SectionRowShapeTests
     }
 
     [Fact]
+    public void A_null_banner_record_in_the_settings_file_does_not_stop_a_server_being_removed()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "silo-banner-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "settings.json"), """
+                {
+                  "servers": [ { "url": "https://silo.invalid", "name": "Home" } ],
+                  "homeBannerProfiles": [ null, "https://silo.invalid|alpha", null, "https://other.invalid|alpha" ]
+                }
+                """);
+            var service = new SettingsService(directory);
+            Assert.DoesNotContain(null, service.Load().HomeBannerProfiles);
+
+            service.RemoveServer("https://silo.invalid");
+
+            var saved = new SettingsService(directory).Load();
+            Assert.Empty(saved.Servers);
+            Assert.Equal("https://other.invalid|alpha", Assert.Single(saved.HomeBannerProfiles));
+
+            // The helper does not rely on the load having cleaned the list.
+            saved.HomeBannerProfiles.Add(null!);
+            HomeBannerHint.Forget(saved, "https://other.invalid");
+            Assert.Empty(saved.HomeBannerProfiles);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Removing_a_server_forgets_its_profiles_banners()
     {
         var directory = Path.Combine(Path.GetTempPath(), "silo-banner-" + Guid.NewGuid().ToString("N"));

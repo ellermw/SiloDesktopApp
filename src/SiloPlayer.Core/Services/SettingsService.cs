@@ -78,6 +78,7 @@ public class SettingsService
         }
         settings.HiddenLibraryIds ??= [];
         settings.HomeBannerProfiles ??= [];
+        settings.HomeBannerProfiles.RemoveAll(key => key is null);
         settings.AudiobookPlaybackRates ??= [];
         foreach (var key in settings.AudiobookPlaybackRates.Where(rate => rate.Value is null).Select(rate => rate.Key).ToList())
             settings.AudiobookPlaybackRates.Remove(key);
