@@ -256,6 +256,10 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
         OverlayPosition.LeftEdge => leftEdge, OverlayPosition.RightEdge => rightEdge, _ => topLeft,
     };
 
+    // The two pills a combined format badge breaks onto where one will not fit beside the watch mark.
+    private static string? SplitLines(string id, OverlayData data)
+        => OverlayRegistry.FormatLines(id, data) is { Count: > 1 } lines ? string.Join('\n', lines) : null;
+
     internal static List<CardBadge> ForData(OverlayData data, CardOverlayService service, double scale, CardOverlayPrefs? document = null, Func<string>? requestStatus = null)
     {
         var prefs = document?.Items ?? service.GetPrefs();
@@ -271,9 +275,8 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             var position = service.DisplayPosition(config.Position);
             var limit = position is OverlayPosition.LeftEdge or OverlayPosition.RightEdge ? 4 : 3;
             if (counts.GetValueOrDefault(position) >= limit) continue;
-            var lines = OverlayRegistry.FormatLines(definition.Id, data);
             result.Add(new(position, value, definition.Id, config, document?.Preset ?? service.Preset, scale, document is null ? service.Style : document.Style, OverlayRegistry.ValueKey(definition.Id, data), service, definition.Id == "request_status" ? requestStatus : null,
-                lines.Count > 1 ? string.Join('\n', lines) : null));
+                SplitLines(definition.Id, data)));
             counts[position] = counts.GetValueOrDefault(position) + 1;
         }
         return result;
@@ -341,7 +344,7 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             var position = service.DisplayPosition(config.Position);
             var limit = position is OverlayPosition.LeftEdge or OverlayPosition.RightEdge ? 4 : 3;
             if (cornerCounts.GetValueOrDefault(position) >= limit) continue;
-            badges.Add(new(position, value, definition.Id, config, service.Preset, scale, service.Style, OverlayRegistry.ValueKey(definition.Id, data), service));
+            badges.Add(new(position, value, definition.Id, config, service.Preset, scale, service.Style, OverlayRegistry.ValueKey(definition.Id, data), service, Lines: SplitLines(definition.Id, data)));
             cornerCounts[position] = cornerCounts.GetValueOrDefault(position) + 1;
         }
         return badges;

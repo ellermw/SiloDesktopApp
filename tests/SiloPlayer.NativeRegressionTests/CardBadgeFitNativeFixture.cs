@@ -139,15 +139,7 @@ internal static class CardBadgeFitNativeFixture
             }
             // Every value here has a form that fits whole at these sizes, down to the four-digit count at Extra Large text.
             foreach (var line in Descendants<TextBlock>(badge).Where(line => line.IsTextTrimmed))
-            {
-                var condensed = (line.RenderTransform as ScaleTransform)?.ScaleX ?? 1;
-                var drawn = line.ActualWidth; var asked = line.Width; var cap = line.MaxWidth; var trailing = line.Margin.Right;
-                var probe = new TextBlock { Text = line.Text, FontFamily = line.FontFamily, FontSize = line.FontSize, FontWeight = line.FontWeight, CharacterSpacing = line.CharacterSpacing };
-                probe.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
-                failures.Add($"{label}: badge text \"{line.Text}\" is cut (drawn {drawn:0.##}, asked {asked:0.##}, cap {cap:0.##}, words {probe.DesiredSize.Width:0.##}, " +
-                    $"condensed {condensed:0.###}, margin {trailing:0.##}, font {line.FontSize:0.##}, badge {badge.ActualWidth:0.##}, room {((Panel)card.FindName("OverlayTopLeft")).MaxWidth:0.##}, " +
-                    $"mark reserved {status?.ReservedWidth:0.##} drawn {status?.ActualWidth:0.##}).");
-            }
+                failures.Add($"{label}: badge text \"{line.Text}\" is cut.");
         }
         if (wide && item.PositionSeconds > 0 && card.FindName("ProgressContainer") is FrameworkElement { Visibility: Visibility.Visible } bar)
         {
