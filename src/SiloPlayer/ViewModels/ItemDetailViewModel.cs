@@ -1688,15 +1688,17 @@ public partial class ItemDetailViewModel : ObservableObject,
         if (!_stateRefreshActive || Item == null) return;
         var ct = (_companionLoadCts ??= new CancellationTokenSource()).Token;
         var contentId = Item.ContentId;
+        var seriesScope = OwnsSeriesEpisodeSelection && Item.Type == "episode" ? Item.SeriesId : null;
         var generation = Interlocked.Increment(ref _similarLoadGeneration);
         var context = _catalogApi.CaptureContext();
         SimilarLoadFailed = false;
         _similarLoaded = true;
         try
         {
-            var response = await _catalogApi.GetSimilarAsync(contentId, ct);
+            var response = await _catalogApi.GetSimilarAsync(seriesScope ?? contentId, ct);
             if (ct.IsCancellationRequested || generation != Volatile.Read(ref _similarLoadGeneration)
-                || Item?.ContentId != contentId || !_catalogApi.IsCurrentContext(context)) return;
+                || Item?.ContentId != contentId || (seriesScope != null && Item.SeriesId != seriesScope)
+                || !_catalogApi.IsCurrentContext(context)) return;
 
             _similarLoaded = true;
             MediaItemCollectionReconciler.Apply(SimilarItems,

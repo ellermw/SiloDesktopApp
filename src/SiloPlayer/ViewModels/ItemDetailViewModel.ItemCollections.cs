@@ -36,9 +36,16 @@ public partial class ItemDetailViewModel
     public async Task RefreshItemCollectionsAsync()
     {
         CancelItemCollectionsRead();
-        if (Item is not { Type: "movie" or "series" } item || string.IsNullOrWhiteSpace(item.ContentId))
+        var item = Item;
+        var contentId = item?.Type switch
+        {
+            "movie" or "series" => item.ContentId,
+            "episode" when OwnsSeriesEpisodeSelection => item.SeriesId,
+            _ => null,
+        };
+        if (string.IsNullOrWhiteSpace(contentId))
         { _alsoInContentId = null; AlsoIn = null; return; }
-        if (!CanKeepAlsoIn(item.ContentId)) AlsoIn = null;
+        if (!CanKeepAlsoIn(contentId)) AlsoIn = null;
         var library = LibraryId; var identity = _catalogApi.CaptureIdentityContext();
         var context = _catalogApi.CaptureContext(); var language = _catalogApi.MetadataLanguageGeneration;
         var pending = _itemCollectionsCts = new(); var ct = pending.Token;
@@ -47,9 +54,9 @@ public partial class ItemDetailViewModel
             && _catalogApi.IsCurrentContext(context) && _catalogApi.MetadataLanguageGeneration == language;
         try
         {
-            var answer = await _catalogApi.GetItemCollectionsAsync(item.ContentId, library is > 0 ? library : null, ct);
+            var answer = await _catalogApi.GetItemCollectionsAsync(contentId, library is > 0 ? library : null, ct);
             if (!Current()) return;
-            _alsoInContentId = item.ContentId; _alsoInLibrary = library; _alsoInOwner = identity; _alsoInLanguage = language;
+            _alsoInContentId = contentId; _alsoInLibrary = library; _alsoInOwner = identity; _alsoInLanguage = language;
             AlsoIn = answer.Mode == ItemCollectionsRowMode.None ? null : answer;
         }
         catch (OperationCanceledException) { }

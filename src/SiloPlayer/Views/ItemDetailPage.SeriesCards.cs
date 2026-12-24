@@ -29,7 +29,7 @@ public sealed partial class ItemDetailPage
         if (card.Kind == SeriesEpisodeKind.Playable)
         {
             var active = ViewModel.Item?.Type == "episode" && EpisodeRange.IndexOfRow([episode], ViewModel.Item.ContentId) >= 0;
-            result = CreateEpisodeCard(episode, active, seriesRail: true);
+            result = CreateDetailEpisodeCard(episode, active, seriesRail: true);
         }
         else result = BuildUnavailableSeriesCard(screen, card);
         result.Width = _seriesEpisodeWidth;
@@ -400,7 +400,8 @@ public sealed partial class ItemDetailPage
 
     private void RefreshRealizedSeriesCards()
     {
-        _seriesRepeater!.ItemsSource = null;
+        if (_seriesRepeater == null) return;
+        _seriesRepeater.ItemsSource = null;
         RenderSeriesNavigation();
     }
 }

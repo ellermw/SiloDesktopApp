@@ -19,6 +19,8 @@ public sealed partial class ItemDetailPage
     private string? _seriesPlayLabelId;
     private string? _seriesPlayLabelCode;
     private CancellationTokenSource? _seriesPlayLabelRead;
+    private StackPanel? _seriesCastSection;
+    private StackPanel? _seriesCastCards;
 
     private void SizeSeriesHero(double width)
     {
@@ -110,6 +112,29 @@ public sealed partial class ItemDetailPage
                 _ = LoadEpisodeSeriesLogoAsync(item, screen, logo, _episodeSeriesLogoImage, _episodeSeriesName, image.Token);
             LoadSeriesHeroBackdrop(item, image.Token);
         }
+    }
+
+    private void RenderSeriesSections(MediaItemDetail series)
+    {
+        BuildTrailers(series.Videos ?? []);
+        BuildExtras(series.Extras ?? []);
+        if (_seriesCastSection == null)
+        {
+            _seriesCastCards = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
+            var rail = new ScrollViewer
+            {
+                Content = _seriesCastCards, HorizontalScrollMode = ScrollMode.Enabled,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            };
+            var heading = new TextBlock { FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.Bold };
+            Localized.SetText(heading, "web.detail.sections.castAndCrew");
+            _seriesCastSection = new StackPanel { Spacing = 12, Children = { heading, rail } };
+            var afterTrailers = DetailContentPanel.Children.IndexOf(TrailersSection) + 1;
+            DetailContentPanel.Children.Insert(afterTrailers, _seriesCastSection);
+        }
+        var groups = CastCrewPresentation.BuildGroups("series", series.Crew ?? [], series.Cast ?? []);
+        _seriesCastSection.Visibility = BuildCastCards(groups, _seriesCastCards!) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async Task LoadEpisodeSeriesLogoAsync(MediaItemDetail item, SeriesScreen screen, string url,
@@ -261,6 +286,9 @@ public sealed partial class ItemDetailPage
         panel.DetailBottomGradient.Visibility = Visibility.Collapsed;
         panel.DetailLeftGradient.Visibility = Visibility.Collapsed;
         panel.AmbientGlowBorder.Visibility = Visibility.Collapsed;
+        panel.DetailSkeletonHero.MinHeight = 120;
+        panel.DetailSkeletonPoster.Visibility = Visibility.Collapsed;
+        panel.DetailSkeletonSections.Visibility = Visibility.Collapsed;
         panel.ContentScroll.VerticalScrollMode = ScrollMode.Disabled;
         panel.ContentScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
         _seriesSeasonPanel.Child = panel;
@@ -277,6 +305,14 @@ public sealed partial class ItemDetailPage
         }
         panel.TitleText.Text = SeriesSeasonTitle(season);
         panel.TitleText.Visibility = Visibility.Visible;
+        panel.HeroPosterContainer.Visibility = Visibility.Visible;
+        panel.HeroPosterFallback.Text = SeriesSeasonTitle(season);
+        panel.HeroPosterFallback.Margin = new Thickness(4);
+        if (panel.HeroPosterContainer.Child is Grid poster)
+        {
+            var overlays = App.Services.GetRequiredService<CardOverlayService>();
+            panel.AddSeasonAvailabilityBadge(poster, season, 96, progressVisible: false, overlays);
+        }
         panel.TaglineText.Visibility = Visibility.Collapsed;
         panel.HeroLogoImage.Visibility = panel.TitleArtPending.Visibility = Visibility.Collapsed;
         panel.MediaLocationsSection.Visibility = Visibility.Collapsed;

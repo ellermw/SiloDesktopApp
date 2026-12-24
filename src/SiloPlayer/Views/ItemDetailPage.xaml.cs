@@ -1451,13 +1451,14 @@ public sealed partial class ItemDetailPage : Page
             }
 
             // Current WebUI shows "More Like This" only on movie and series pages.
-            if (ViewModel.Item?.Type is "movie" or "series")
+            if (ViewModel.Item?.Type is "movie" or "series" || _seriesScreen != null && ViewModel.Item?.Type == "episode")
             {
                 SimilarSection.Visibility = Visibility.Visible;
                 SimilarLoadingSkeleton.Visibility = Visibility.Visible;
                 SimilarLoadError.Visibility = Visibility.Collapsed;
                 SimilarPanel.Visibility = Visibility.Collapsed;
                 _ = LoadSimilarItemsAsync();
+                if (ViewModel.Item?.Type == "episode") _ = ViewModel.RefreshItemCollectionsAsync();
             }
 
             // Load sibling episodes if this is an episode (non-blocking)
@@ -1476,6 +1477,12 @@ public sealed partial class ItemDetailPage : Page
                 SeasonsLoadingSkeleton.Visibility = SeasonsSection.Visibility;
                 SeasonsLoadError.Visibility = Visibility.Collapsed;
                 SeasonsScrollViewer.Visibility = Visibility.Collapsed;
+                var seriesVisit = _seriesScreen;
+                if (seriesVisit is { Loaded: false })
+                {
+                    seriesVisit.Loading = true;
+                    RenderSeriesNavigation();
+                }
 
                 await ViewModel.LoadSeasonsCommand.ExecuteAsync(null);
 
@@ -1483,6 +1490,7 @@ public sealed partial class ItemDetailPage : Page
                     return;
                 if (navigationToken.IsCancellationRequested)
                     return;
+                if (seriesVisit != null) seriesVisit.Loading = false;
 
                 SeasonsLoadError.Visibility = Visibility.Collapsed;
                 UpdateSeriesCountsFromLoadedSeasons();
@@ -2077,6 +2085,8 @@ public sealed partial class ItemDetailPage : Page
 
         // Build crew (directors + writers)
         BuildCrew(item.Crew ?? new());
+        if (_seriesScreen?.Series is { } series && item.Type == "episode") RenderSeriesSections(series);
+        else if (_seriesCastSection != null) _seriesCastSection.Visibility = Visibility.Collapsed;
 
         // Hero crew line: "Directed by X · Written by Y"
         BuildHeroCrewLine(item);
@@ -4914,6 +4924,7 @@ public sealed partial class ItemDetailPage : Page
 
     private async void PlayButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_seriesSelectionRead is { IsCancellationRequested: false }) return;
         if (ViewModel.Item == null) return;
         if (IsActiveAudiobook()) { _playerService!.ToggleAudiobookPlayback(); UpdateActiveAudiobook(); return; }
 
@@ -4944,6 +4955,7 @@ public sealed partial class ItemDetailPage : Page
 
     private async void PlayFromStart_Click(object sender, RoutedEventArgs e)
     {
+        if (_seriesSelectionRead is { IsCancellationRequested: false }) return;
         if (ViewModel.Item == null) return;
 
         if (IsReaderItem(ViewModel.Item))
@@ -7483,26 +7495,24 @@ public sealed partial class ItemDetailPage : Page
 
     private void BuildCast(List<CastMember> cast)
     {
-        CastPanel.Children.Clear();
         var detail = ViewModel.Item;
         var combined = detail?.Type is "movie" or "series";
         var groups = combined ? CastCrewPresentation.BuildGroups(detail!.Type, detail.Crew ?? [], cast)
             : new List<CreditGroup> { new("Cast", cast.OrderBy(c => c.Order).Take(20).ToList()) };
         SiloPlayer.Controls.MediaItemCardActions.BindText(CastHeader, "Text", element => element.Text = combined ? SiloPlayer.Core.Localization.AppStrings.Get("web.detail.sections.castAndCrew", fallback: "Cast & Crew") : SiloPlayer.Core.Localization.AppStrings.Get("web.detail.castCrew.cast", fallback: "Cast"));
+        var present = BuildCastCards(groups, CastPanel);
+        CastSection.Visibility = CastHeader.Visibility = CastScrollViewer.Visibility = present ? Visibility.Visible : Visibility.Collapsed;
+        if (!present) return;
+        CastScrollViewer.ChangeView(0, null, null, disableAnimation: true);
+        DispatcherQueue.TryEnqueue(() =>
+            UpdateDetailCarouselButtons(CastScrollViewer, CastPrevButton, CastNextButton));
+    }
+
+    private bool BuildCastCards(IReadOnlyList<CreditGroup> groups, StackPanel panel)
+    {
+        panel.Children.Clear();
         var cards = groups.SelectMany((group, index) => group.Members.Select((member, offset) =>
             (Member: member, Divider: index > 0 && offset == 0 ? group.Label : null))).ToList();
-
-        if (cards.Count == 0)
-        {
-            CastSection.Visibility = Visibility.Collapsed;
-            CastHeader.Visibility = Visibility.Collapsed;
-            CastScrollViewer.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        CastSection.Visibility = Visibility.Visible;
-        CastHeader.Visibility = Visibility.Visible;
-        CastScrollViewer.Visibility = Visibility.Visible;
 
         // Sort by the server-provided order field (main cast first) then
         // take top 20. Previously unsorted with .Take(20) which could miss
@@ -7515,7 +7525,7 @@ public sealed partial class ItemDetailPage : Page
                 var divider = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(8, 0, 8, 0), VerticalAlignment = VerticalAlignment.Stretch };
                 divider.Children.Add(new Border { Width = 1, Background = (Brush)Application.Current.Resources["BorderBrush"], Margin = new Thickness(0, 0, 0, 40) });
                 divider.Children.Add(new TextBlock { Text = entry.Divider, FontSize = 11, Foreground = (Brush)Application.Current.Resources["TertiaryTextBrush"], VerticalAlignment = VerticalAlignment.Top });
-                CastPanel.Children.Add(divider);
+                panel.Children.Add(divider);
             }
             // B34: Portrait cards 110x165 (aspect 2:3) instead of 64x64 circles —
             // matches WebUI CastCarousel aspect-[2/3] frames.
@@ -7618,17 +7628,15 @@ public sealed partial class ItemDetailPage : Page
                     App.Services.GetRequiredService<NavigationService>()
                         .Navigate<PersonDetailPage>(personId);
                 };
-                CastPanel.Children.Add(button);
+                panel.Children.Add(button);
             }
             else
             {
-                CastPanel.Children.Add(card);
+                panel.Children.Add(card);
             }
         }
 
-        CastScrollViewer.ChangeView(0, null, null, disableAnimation: true);
-        DispatcherQueue.TryEnqueue(() =>
-            UpdateDetailCarouselButtons(CastScrollViewer, CastPrevButton, CastNextButton));
+        return cards.Count > 0;
     }
 
     private async Task LoadCastPhotoAsync(Border photoBorder, CastMember member)
@@ -8335,11 +8343,15 @@ public sealed partial class ItemDetailPage : Page
     /// Build a compact vertical episode card for the grid layout: 16:9 still on
     /// top (with progress bar overlay), shared code/title, metadata and three-line caption.
     /// </summary>
-    private FrameworkElement CreateEpisodeCard(Episode episode, bool isCurrent = false, bool seriesRail = false)
+    private FrameworkElement CreateEpisodeCard(Episode episode, bool isCurrent = false)
+        => CreateDetailEpisodeCard(episode, isCurrent, seriesRail: false);
+
+    private FrameworkElement CreateDetailEpisodeCard(Episode episode, bool isCurrent, bool seriesRail)
     {
         var api = App.Services.GetRequiredService<SiloApiClient>();
         var identity = api.CaptureIdentityContext();
         var ownerItem = ViewModel.Item;
+        var ownerSeason = _seriesScreen?.Selected?.ContentId;
         var libraryId = ViewModel.LibraryId;
         var contentId = episode.ContentId;
         var navigationToken = _navigationCts?.Token ?? CancellationToken.None;
@@ -8348,7 +8360,8 @@ public sealed partial class ItemDetailPage : Page
         var retired = false;
         bool IsCurrentPageOwner() => !navigationToken.IsCancellationRequested && IsLoaded &&
             api.IsCurrentIdentityContext(identity) && ReferenceEquals(ViewModel.Item, ownerItem) && ViewModel.LibraryId == libraryId;
-        bool IsCurrentCardOwner() => !retired && !actionToken.IsCancellationRequested && IsCurrentPageOwner();
+        bool IsCurrentCardOwner() => !retired && !actionToken.IsCancellationRequested && IsCurrentPageOwner()
+            && (!seriesRail || ownerSeason == _seriesScreen?.Selected?.ContentId);
         void RetireAction()
         {
             if (retired) return;
@@ -8393,7 +8406,7 @@ public sealed partial class ItemDetailPage : Page
         };
         stillBorder.Child = stillPlaceholder;
         if (!string.IsNullOrEmpty(episode.StillUrl))
-            _ = LoadEpisodeStillAsync(stillBorder, episode, actionToken);
+            _ = LoadEpisodeCardStillAsync(stillBorder, episode, actionToken);
 
         // The ratio participates in the first measure, before caption layout.
         // Assigning Height from SizeChanged could leave the scrollport with
@@ -8522,7 +8535,7 @@ public sealed partial class ItemDetailPage : Page
             // Only sibling snapshots live outside the view model's reducer.
             // Season/series episodes must retain their old state until the
             // accepted event computes the parent's count delta.
-            if (ViewModel.Item?.Type == "episode" && _siblingEpisodes.Contains(episode))
+            if (seriesRail || ViewModel.Item?.Type == "episode" && _siblingEpisodes.Contains(episode))
                 episode.UserData = new EpisodeUserData
                 {
                     Played = mediaItem.UserState?.Played == true,
@@ -8757,7 +8770,7 @@ public sealed partial class ItemDetailPage : Page
                 episode.UserData?.Played, episode.UserData?.IsInProgress, episode.UserData?.PositionSeconds,
                 _episodeSpoilerPreferences?.HideImages == true);
             if (hideStill != nextHideStill && !string.IsNullOrEmpty(episode.StillUrl))
-                _ = LoadEpisodeStillAsync(stillBorder, episode, actionToken);
+                _ = LoadEpisodeCardStillAsync(stillBorder, episode, actionToken);
             hideStill = nextHideStill;
         });
 
@@ -8881,11 +8894,13 @@ public sealed partial class ItemDetailPage : Page
     }
 
     private long _cardArtworkLoadRevision;
-    private async Task LoadEpisodeStillAsync(Border stillBorder, Episode episode, CancellationToken? lifetime = null)
+    private Task LoadEpisodeStillAsync(Border stillBorder, Episode episode)
+        => LoadEpisodeCardStillAsync(stillBorder, episode, _navigationCts?.Token ?? CancellationToken.None);
+
+    private async Task LoadEpisodeCardStillAsync(Border stillBorder, Episode episode, CancellationToken token)
     {
         var owner = ViewModel.Item;
         var navigationOwner = _navigationCts;
-        var token = lifetime ?? navigationOwner?.Token ?? CancellationToken.None;
         var api = App.Services.GetRequiredService<SiloApiClient>();
         var context = api.CaptureContext();
         var stillUrl = episode.StillUrl!;
