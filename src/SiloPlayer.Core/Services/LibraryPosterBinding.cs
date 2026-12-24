@@ -14,10 +14,22 @@ public static class LibraryPosterBinding
     /// for an item without a poster is wider than the frame, so it fills it top to bottom and is
     /// decoded by height; decoding it by width scaled it up about twice and blurred it.
     /// Exactly one of the two is set; the other is 0.
+    /// Below 200 the size steps through a few buckets, so a small grid card does not decode several times what it
+    /// draws and a window being resized does not decode again at every step.
     /// </summary>
     public static (int Width, int Height) DecodeSize(double frameWidth, double frameHeight, bool backdrop) => backdrop
-        ? (0, Math.Clamp((int)Math.Ceiling(frameHeight * 1.25), 200, 960))
-        : (Math.Clamp((int)Math.Ceiling(frameWidth * 1.25), 200, 640), 0);
+        ? (0, Math.Min(960, Bucket(frameHeight * 1.25)))
+        : (Math.Min(640, Bucket(frameWidth * 1.25)), 0);
+
+    /// <summary>Whether a frame has grown past the pixels its artwork was decoded at. Shrinking keeps the bitmap.</summary>
+    public static bool NeedsRedecode((int Width, int Height) decoded, double frameWidth, double frameHeight)
+        => decoded.Height > 0 ? frameHeight > decoded.Height : frameWidth > decoded.Width;
+
+    private static int Bucket(double pixels)
+    {
+        var wanted = (int)Math.Ceiling(pixels);
+        return wanted switch { <= 96 => 96, <= 128 => 128, <= 160 => 160, <= 200 => 200, _ => wanted };
+    }
 
     public static bool RequiresReload(MediaItem? previous, MediaItem next)
     {

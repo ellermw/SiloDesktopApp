@@ -299,7 +299,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
     public void Bind(MediaItem item, string? sortKey)
     {
         _artworkOwner = ArtworkBindingOwner.Capture();
-        var preservePoster = !LibraryPosterBinding.RequiresReload(MediaItem, item) &&
+        var preservePoster = !LibraryPosterBinding.RequiresReload(MediaItem, item) && !ArtworkOutgrown() &&
             (_posterImage.Source != null || (_posterLoadCts != null &&
                 MediaItem?.PosterUrl == item.PosterUrl && MediaItem?.BackdropUrl == item.BackdropUrl));
         if (!preservePoster) CancelPosterLoad(clearImage: true);
@@ -392,6 +392,15 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             (_episodeTitleText.Visibility == Visibility.Visible || _authorText.Visibility == Visibility.Visible ? 56 : 34));
         UpdateBookLayout();
         ApplyActionLayout();
+        // Decode again at the next size up, keeping the picture on screen until the new one is ready.
+        if (ArtworkOutgrown() && !_artworkSuspended && MediaItem is { } shown &&
+            (!string.IsNullOrWhiteSpace(shown.PosterUrl) ? shown.PosterUrl : shown.BackdropUrl) is { Length: > 0 } url)
+        {
+            CancelPosterLoad(clearImage: false);
+            _decodedPoster = null;
+            _posterLoadCts = new CancellationTokenSource();
+            _ = LoadPosterAsync(shown, url, ++_posterLoadVersion, _posterLoadCts.Token);
+        }
 
         var geometry = CardOverlayGeometry.ForPoster(cardWidth - 2, App.Services.GetRequiredService<CardOverlayService>().Preset);
         if (geometry != _overlayGeometry)
@@ -461,6 +470,9 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         _artworkSuspended = false;
         RestartArtwork();
     }
+
+    private bool ArtworkOutgrown() => _decodedPoster is { } decoded
+        && LibraryPosterBinding.NeedsRedecode((decoded.DecodeWidth, decoded.DecodeHeight), Width, _posterHeight);
 
     private void RestartArtwork()
     {

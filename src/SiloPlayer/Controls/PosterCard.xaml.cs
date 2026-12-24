@@ -48,6 +48,14 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         RootGrid.Height = totalHeight;
         PosterRow.Height = new GridLength(posterHeight);
 
+        // The card outgrew its artwork: decode again at the next size up, keeping the picture until then.
+        if (_decodedArtworkKey is { } decoded && PosterImage.Source != null && MediaItem is { } shown && ArtworkDecodeWidth(shown) > decoded.DecodeWidth)
+        {
+            _decodedArtworkKey = null;
+            _loadCts?.Cancel(); _loadCts?.Dispose(); _loadCts = new();
+            _ = LoadPosterAsync(shown, _loadCts.Token);
+        }
+
         var geometry = CardOverlayGeometry.ForPoster(safeWidth - 2, App.Services.GetRequiredService<CardOverlayService>().Preset);
         if (geometry != _overlayGeometry)
         {
@@ -613,6 +621,13 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         }
     }
 
+    // Posters on a small grid card decode for the card drawn; ordinary cards keep their 200. A backdrop standing
+    // in for a poster is wider than the frame, so it keeps 200 rather than being scaled up.
+    private int ArtworkDecodeWidth(MediaItem item)
+        => string.IsNullOrEmpty(item.PosterUrl) || !double.IsFinite(Width) || Width <= 0
+            ? 200
+            : Math.Min(200, LibraryPosterBinding.DecodeSize(Width, Width * 1.5, backdrop: false).Width);
+
     private async Task LoadPosterAsync(MediaItem item, CancellationToken ct)
     {
         if (_artworkSuspended || _artworkOwner?.IsCurrent == false) return;
@@ -628,7 +643,8 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             if (item.Type == "episode" && _spoilerPreferences != null) await _spoilerPreferences.EnsureLoadedAsync(ct);
             if (identity is { } capturedIdentity && !imageClient!.IsCurrentIdentityContext(capturedIdentity)) return;
             var hidden = HideEpisodeArtwork(item);
-            var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, 200, hidden, scale: DecodedArtworkCache.CardScale(this));
+            var decodeWidth = ArtworkDecodeWidth(item);
+            var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, decodeWidth, hidden, scale: DecodedArtworkCache.CardScale(this));
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem)) return;
             if (DecodedArtworkCache.TryGet(key, out var cached))
             {
@@ -680,9 +696,9 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
                     // Stage checks unwind on motion; only the next attempt waits, after
                     // disposing native resources and releasing this outer decoder lease.
                     using var pipeline = await gate.EnterAsync(ct);
-                    bitmapImage = await EpisodeSpoilerArtwork.LoadAsync(artwork, 200, currentHidden, ct, stages);
+                    bitmapImage = await EpisodeSpoilerArtwork.LoadAsync(artwork, decodeWidth, currentHidden, ct, stages);
                     using var presentation = await stages.EnterAsync(ct);
-                    _decodedArtworkKey = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, 200, currentHidden, scale: XamlRoot?.RasterizationScale ?? 0);
+                    _decodedArtworkKey = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, decodeWidth, currentHidden, scale: XamlRoot?.RasterizationScale ?? 0);
                     _spoilerArtworkHidden = currentHidden;
                     PosterImage.Source = bitmapImage;
                     DecodedArtworkCache.Remember(_decodedArtworkKey, bitmapImage, this);
