@@ -275,7 +275,8 @@ internal static class HomeRowWindowNativeFixture
         try
         {
             await vm.LoadCommand.ExecuteAsync(null); await Until(() => vm.Sections.FirstOrDefault()?.Items.Count == 20);
-            row = new SectionRow { Width = 2560, Section = vm.Sections[0], OnNearEnd = section => _ = vm.CompleteSectionAsync(section.Id) };
+            // Wide enough that 20 wide movie cards still end within one viewport of the first.
+            row = new SectionRow { Width = 3600, Section = vm.Sections[0], OnNearEnd = section => _ = vm.CompleteSectionAsync(section.Id) };
             parent.Children.Add(row); await Task.Delay(150); row.UpdateLayout(); await Task.Delay(100);
             var scroll = (ScrollViewer)row.FindName("CardsScrollViewer");
             Require(scroll.ScrollableWidth > 0 && scroll.ScrollableWidth <= scroll.ViewportWidth,
