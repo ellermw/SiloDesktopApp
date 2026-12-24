@@ -27,7 +27,7 @@ public sealed record AdminPlaybackSettingsState
     public override string ToString() => nameof(AdminPlaybackSettingsState);
 }
 
-/// <summary>Page-owned 34-key playback or separate five-key routing draft, sharing the existing strong-ETag store.</summary>
+/// <summary>Page-owned 36-key playback or separate five-key routing draft, sharing the existing strong-ETag store.</summary>
 public sealed class AdminPlaybackSettingsController : IDisposable
 {
     private readonly AdminServerSettingsApi _api;
@@ -90,6 +90,12 @@ public sealed class AdminPlaybackSettingsController : IDisposable
                 // A reload can replace a supporting server with an older node. Never send a hidden draft.
                 if (draft != null) _form.Set(key, draft);
                 else if (_form.DirtyKeys.Contains(key)) _form.Reset(key);
+                // The same for the Continue Watching unit, which an older node does not have.
+                if (Keys.Contains(AdminPlaybackSettingsRules.MinResumeUnitKey) && !snapshot.Values.ContainsKey(AdminPlaybackSettingsRules.MinResumeUnitKey))
+                {
+                    _form.Reset(AdminPlaybackSettingsRules.MinResumeUnitKey);
+                    _form.Reset(AdminPlaybackSettingsRules.MinResumeMinutesKey);
+                }
                 _state = _state with { Loading = false, Loaded = true, Conflict = false, OutcomeUnknown = false, SubtitleConflict = subtitleConflict, Error = null, ManagedByEnv = environment.Keys, EnvManaged = environment, RestartKeys = restartKeys };
             });
         }
@@ -107,6 +113,19 @@ public sealed class AdminPlaybackSettingsController : IDisposable
             _form.Set(key, value);
         });
     }
+    /// <summary>
+    /// Changes the Continue Watching unit. An unsaved number typed under the unit being hidden is dropped first, so Save never
+    /// sends a value the admin can no longer see.
+    /// </summary>
+    public void SetResumeUnit(string unit)
+    {
+        var values = State.Values;
+        if (!AdminPlaybackSettingsRules.ResumeUnitOffered(values) || values[AdminPlaybackSettingsRules.MinResumeUnitKey] == unit) return;
+        var hidden = AdminPlaybackSettingsRules.ResumeValueKey(values);
+        Set(hidden, State.PersistedValues.GetValueOrDefault(hidden, ""));
+        Set(AdminPlaybackSettingsRules.MinResumeUnitKey, unit);
+    }
+
     /// <summary>
     /// Tells the draft which capability-gated rows can be shown, so a draft for a row the server's capabilities remove is never saved. A value is what a successful read said;
     /// null is a read that failed (or has not happened): the last known value stays, and with none known no draft is dropped.

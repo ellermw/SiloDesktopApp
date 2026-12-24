@@ -338,6 +338,7 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             presetRow.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.4 });
             await Task.Delay(250);
             await Capture(outer, "playback-settings-transcode-preset.png");
+            await ResumeUnitAsync(window, outer, playback, server);
             // A draft for a key the environment takes over is dropped; the row is disabled, shows the official note and carries it in its help text.
             var playbackController = (AdminPlaybackSettingsController)Field(playback, "_controller")!;
             var transcodeDir = Find<TextBox>(playback, "Playback_playback.transcode_dir");
@@ -449,6 +450,67 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             window.Content = previousContent; field.SetValue(null, previousServices);
         }
     }
+    /// <summary>Official MinResumeField.tsx (cf27d9468): an older server keeps the percentage field; a newer one has one row with the number and its unit.</summary>
+    private static async Task ResumeUnitAsync(Window window, Frame outer, FrameworkElement playback, Server server)
+    {
+        var controller = (AdminPlaybackSettingsController)Field(playback, "_controller")!;
+        var percentRow = Find<FrameworkElement>(playback, "PlaybackRow_playback.min_resume_threshold");
+        var row = Find<FrameworkElement>(playback, "PlaybackRow_resume");
+        async Task CaptureRow(string name)
+        {
+            row.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .4 });
+            await Task.Delay(300);
+            await Capture(row.Visibility == Visibility.Visible ? row : percentRow, name);
+        }
+        Check(Shown(percentRow) && !Shown(row), "a server without the unit keeps the percentage field alone");
+        await CaptureRow("playback-resume-older-server.png");
+
+        server.Values["playback.watched_threshold"] = "90"; server.Values["playback.min_resume_threshold"] = "5";
+        server.Values["playback.min_resume_unit"] = "percent"; server.Values["playback.min_resume_minutes"] = "1";
+        await controller.ReloadAsync(false);
+        await Until(() => Shown(row) && !Shown(percentRow), "the unit row replaces the percentage field");
+        var number = Find<TextBox>(playback, "Playback_ResumeValue");
+        var unit = Find<ComboBox>(playback, "Playback_playback.min_resume_unit");
+        string[] Options() => unit.Items.OfType<ComboBoxItem>().Select(item => item.Content?.ToString() ?? "").ToArray();
+        string Picked() => (unit.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+        await Until(() => number.Text == "5" && Picked() == "percent", "saved percentage shown");
+        Check(Options().SequenceEqual(["% of the runtime", "minute into playback"]), "the units carry the official words, singular for one minute");
+        Check(All(row).OfType<TextBlock>().Any(text => text.Text == "Show in Continue Watching after") && All(row).OfType<TextBlock>().Any(text => text.Text == "Progress below this is ignored."),
+            "the row keeps the official label and description");
+        await CaptureRow("playback-resume-percent-1440.png");
+
+        number.Text = "20";
+        await Until(() => controller.State.DirtyKeys.Contains("playback.min_resume_threshold"), "percentage draft");
+        unit.SelectedItem = unit.Items[1];
+        await Until(() => Picked() == "minutes" && number.Text == "1", "minutes keeps its own saved number");
+        Check(controller.State.DirtyKeys.SequenceEqual(["playback.min_resume_unit"]), "the unsaved number of the hidden unit is dropped");
+        number.Text = "61";
+        await Until(() => !Find<Button>(outer, "PlaybackSave").IsEnabled && All(row).OfType<TextBlock>().Any(text => text.Text == "Enter a whole number from 1 to 60."), "out of range minutes block Save");
+        number.Text = "5";
+        await Until(() => Find<Button>(outer, "PlaybackSave").IsEnabled && Options()[1] == "minutes into playback", "plural follows the number");
+        await Task.Delay(200);
+        Check(Picked() == "minutes" && All(unit).OfType<TextBlock>().Any(text => text.Text == "minutes into playback"), "the closed select shows the plural unit");
+        foreach (var width in new[] { 1440, 1024, 560 })
+        {
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 1000)); await Task.Delay(350);
+            row.UpdateLayout();
+            var numberAt = number.TransformToVisual(row).TransformPoint(default); var unitAt = unit.TransformToVisual(row).TransformPoint(default);
+            var wide = row.XamlRoot.Size.Width >= 640 && row.ActualWidth >= 520;
+            Check(wide ? Math.Abs(numberAt.Y - unitAt.Y) < 1 && unitAt.X >= numberAt.X + number.ActualWidth + 7
+                    : unitAt.Y >= numberAt.Y + number.ActualHeight + 7 && Math.Abs(number.ActualWidth - unit.ActualWidth) < 1,
+                $"number and unit sit side by side when wide and stack at full width when narrow ({width}px)");
+            Check(numberAt.X >= -.5 && unitAt.X + unit.ActualWidth <= row.ActualWidth + .5, $"the unit row does not overflow at {width}px");
+            await CaptureRow($"playback-resume-minutes-{width}.png");
+        }
+        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(350);
+        var writes = server.Writes;
+        Invoke(Find<Button>(outer, "PlaybackSave"));
+        await Until(() => server.Writes == writes + 1 && controller.State.DirtyKeys.Count == 0, "minutes saved");
+        using var sent = JsonDocument.Parse(server.LastBody!);
+        var values = sent.RootElement.GetProperty("values").EnumerateObject().ToDictionary(value => value.Name, value => value.Value.GetString());
+        Check(values.Count == 2 && values["playback.min_resume_unit"] == "minutes" && values["playback.min_resume_minutes"] == "5", "Save sends the unit and the minutes only");
+    }
+
     private static T Find<T>(DependencyObject root, string id) where T : FrameworkElement => All(root).OfType<T>().Single(c => AutomationProperties.GetAutomationId(c) == id);
     private static object? Field(object value, string name) => value.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(value);
     private static string? DrainLabel(FrameworkElement page) => All(page).OfType<Button>().FirstOrDefault(b => AutomationProperties.GetAutomationId(b) == "NodeDrain_fixture-node") is { IsEnabled: true } button ? AutomationProperties.GetName(button) : null;

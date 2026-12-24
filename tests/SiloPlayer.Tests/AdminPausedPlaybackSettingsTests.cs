@@ -20,7 +20,9 @@ public sealed class AdminPausedPlaybackSettingsTests
         Assert.Equal(("pausedPlayback", "number", "15", 0, 1440, false), (field.Group, field.Kind, field.Default, field.Min, field.Max, field.Advanced));
         // Official KEYS order includes the optional new-profile defaults before PAUSED_PLAYBACK_KEYS.
         var keys = AdminPlaybackSettingsRules.Keys.ToList();
-        Assert.Equal(keys.IndexOf("playback.min_resume_threshold") + 1, keys.IndexOf(NewProfileSubtitles.Key));
+        // Official WATCH_KEYS: the threshold, the unit and the minutes, then the subtitle defaults.
+        Assert.Equal(["playback.watched_threshold", "playback.min_resume_threshold", "playback.min_resume_unit", "playback.min_resume_minutes"], keys.Take(4));
+        Assert.Equal(keys.IndexOf("playback.min_resume_minutes") + 1, keys.IndexOf(NewProfileSubtitles.Key));
         Assert.Equal(keys.IndexOf(NewProfileSubtitles.Key) + 1, keys.IndexOf(Key));
         Assert.Equal("Paused playback", AdminPlaybackAdministrationText.T("web.admin.settings.playback.pausedPlayback.group"));
         Assert.Equal("End paused playback after", AdminPlaybackAdministrationText.T("web.admin.settings.playback." + field.Label));

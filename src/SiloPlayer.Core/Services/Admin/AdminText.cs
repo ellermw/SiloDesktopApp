@@ -1553,7 +1553,7 @@ public static class AdminText
         ["web.admin.settings.search.playback.setting.seekPreviewInterval"] = "Seek preview interval",
         ["web.admin.settings.search.playback.setting.seekPreviewWorkers"] = "Seek preview workers",
         ["web.admin.settings.search.playback.setting.shareDetectedMarkers"] = "Share detected markers",
-        ["web.admin.settings.search.playback.setting.showInContinueWatchingAfter"] = "Show in Continue Watching after (%)",
+        ["web.admin.settings.search.playback.setting.showInContinueWatchingAfter"] = "Show in Continue Watching after",
         ["web.admin.settings.search.playback.setting.skipMarkers"] = "Skip markers",
         ["web.admin.settings.search.playback.setting.softwareHdrToneMapping"] = "Software HDR tone mapping",
         ["web.admin.settings.search.playback.setting.syncOnlineMarkers"] = "Sync online markers",

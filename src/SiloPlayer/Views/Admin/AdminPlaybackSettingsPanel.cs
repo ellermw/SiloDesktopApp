@@ -114,8 +114,75 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
         }
         _rows["playback.hw_accel"].AddStatus(_hardwareStatus);
     }
+    private AdminSettingsRow? _resumeRow;
+    private readonly TextBox _resumeValue = U.Input(P("watch.minResume"), "Playback_ResumeValue", number: true);
+    private readonly ComboBox _resumeUnit = U.Select(P("watch.minResumeUnit.label"), "Playback_" + R.MinResumeUnitKey,
+        [(R.MinResumeUnitPercent, P("watch.minResumeUnit.percent")), (R.MinResumeUnitMinutes, ResumeMinutesLabel(0))]);
+    private readonly TextBlock _resumeError = U.Text("", 12);
+    private static string ResumeMinutesLabel(int count) => T("web.admin.settings.playback.watch.minResumeUnit.minutes", new { count });
+
+    /// <summary>Official MinResumeField.tsx: one row with the number box and its unit; the number belongs to the unit shown.</summary>
+    private void AddResumeRow(AdminSettingsGroup group)
+    {
+        _resumeValue.MaxLength = 20;
+        _resumeValue.TextChanging += (_, _) => Set(R.ResumeValueKey(_controller.State.Values), _resumeValue.Text);
+        _resumeUnit.SelectionChanged += (_, _) =>
+        {
+            if (!_syncing && !_confirming && !_disposed && _resumeUnit.SelectedItem is ComboBoxItem { Tag: string unit }) _controller.SetResumeUnit(unit);
+        };
+        var editor = new Grid { ColumnSpacing = 8, RowSpacing = 8, Width = 408 };
+        editor.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); editor.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        editor.RowDefinitions.Add(new() { Height = GridLength.Auto }); editor.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        editor.Children.Add(_resumeValue); editor.Children.Add(_resumeUnit);
+        _resumeRow = new AdminSettingsRow(P("watch.minResume"), P("watch.minResumeDescription"), editor, nameEditor: false) { HelpTarget = _resumeValue };
+        AutomationProperties.SetAutomationId(_resumeRow, "PlaybackRow_resume");
+        _resumeRow.AddStatus(_resumeError);
+        // Side by side from sm up; stacked at full width below it.
+        _resumeRow.LayoutChanged += wide =>
+        {
+            Grid.SetColumnSpan(_resumeValue, wide ? 1 : 2);
+            Grid.SetColumn(_resumeUnit, wide ? 1 : 0); Grid.SetRow(_resumeUnit, wide ? 0 : 1); Grid.SetColumnSpan(_resumeUnit, wide ? 1 : 2);
+            _resumeValue.Width = wide ? 160 : double.NaN; _resumeUnit.Width = wide ? 240 : double.NaN;
+            _resumeValue.HorizontalAlignment = _resumeUnit.HorizontalAlignment = wide ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+        };
+        group.Add(_resumeRow);
+    }
+
+    private void RenderResume(AdminPlaybackSettingsState state, bool current)
+    {
+        if (_resumeRow == null) return;
+        var offered = current && R.ResumeUnitOffered(state.Values);
+        _resumeRow.Visibility = offered ? Visibility.Visible : Visibility.Collapsed;
+        if (!offered) return;
+        var key = R.ResumeValueKey(state.Values);
+        var raw = state.Values.GetValueOrDefault(key, "");
+        if (_resumeValue.Text != raw) _resumeValue.Text = raw;
+        // Reads "1 minute into playback" or "5 minutes into playback" after the number box.
+        var minutes = int.TryParse(state.Values.GetValueOrDefault(R.MinResumeMinutesKey), out var count) ? count : 0;
+        var minutesItem = (ComboBoxItem)_resumeUnit.Items[1];
+        var selected = _resumeUnit.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == state.Values[R.MinResumeUnitKey]);
+        var label = ResumeMinutesLabel(minutes);
+        if (!Equals(minutesItem.Content, label))
+        {
+            // A ComboBox keeps the old text of its selected item until the selection is made again.
+            _resumeUnit.SelectedItem = null;
+            minutesItem.Content = label; AutomationProperties.SetName(minutesItem, label);
+        }
+        if (!ReferenceEquals(_resumeUnit.SelectedItem, selected)) _resumeUnit.SelectedItem = selected;
+        var enabled = state.Loaded && !state.Loading && !state.Saving && !_confirming;
+        _resumeValue.IsEnabled = enabled && !state.ManagedByEnv.Contains(key);
+        _resumeUnit.IsEnabled = enabled && !state.ManagedByEnv.Contains(R.MinResumeUnitKey);
+        _resumeRow.State(state.DirtyKeys.Contains(R.MinResumeUnitKey) || state.DirtyKeys.Contains(key),
+            state.RestartKeys.Has(R.MinResumeUnitKey) || state.RestartKeys.Has(key));
+        _resumeError.Text = state.Errors.GetValueOrDefault(key) ?? state.Errors.GetValueOrDefault(R.MinResumeUnitKey) ?? "";
+        _resumeRow.SetEnvironmentNote(state.EnvManaged.Note(key) ?? state.EnvManaged.Note(R.MinResumeUnitKey));
+    }
+
     private void AddField(AdminSettingsGroup group, StackPanel? advanced, AdminPlaybackField field)
     {
+        // The unit and its two numbers share one row; the minutes number has no row of its own.
+        if (field.Key == R.MinResumeUnitKey) { AddResumeRow(group); return; }
+        if (field.Key == R.MinResumeMinutesKey) return;
         var label = P(field.Label); FrameworkElement editor;
         if (field.Kind == "toggle")
         {
@@ -235,6 +302,7 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
         if (_routing) RenderRouting(state);
         else
         {
+            RenderResume(state, current);
             RenderPlayback(state);
             RenderNewProfileSubtitles(state, current);
         }
