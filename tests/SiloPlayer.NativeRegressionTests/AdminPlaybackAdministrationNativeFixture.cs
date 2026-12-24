@@ -462,6 +462,10 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             await Task.Delay(300);
             await Capture(row.Visibility == Visibility.Visible ? row : percentRow, name);
         }
+        server.Values["playback.watched_threshold"] = "90"; server.Values["playback.min_resume_threshold"] = "5";
+        await controller.ReloadAsync(false);
+        var percent = Find<TextBox>(playback, "Playback_playback.min_resume_threshold");
+        await Until(() => percent.Text == "5", "older server saved percentage");
         Check(Shown(percentRow) && !Shown(row), "a server without the unit keeps the percentage field alone");
         await CaptureRow("playback-resume-older-server.png");
 
