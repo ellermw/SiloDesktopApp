@@ -26,11 +26,11 @@ public sealed class RecommendationSectionCurrentParitySourceTests
         Assert.Contains("x:Name=\"LoadingLayout\"", markup);
         Assert.Contains("ElementPrepared=\"ItemsGrid_ElementPrepared\"", markup);
         Assert.Contains("ElementPrepared=\"LoadingSkeleton_ElementPrepared\"", markup);
-        Assert.Contains("_uiCustomizationService.GetPosterColumnCount(contentWidth)", page);
-        Assert.Contains("public int GetPosterColumnCount(double contentWidth)", customization);
-        Assert.Contains("\"compact\" => contentWidth >= 1280 ? 10", customization);
-        Assert.Contains("\"large\" => contentWidth >= 1280 ? 6", customization);
-        Assert.Contains("_ => contentWidth >= 1280 ? 8", customization);
+        Assert.Contains("_uiCustomizationService.GetPosterColumnCount(SiloPlayer.Helpers.WebUiViewport.Width(this, width))", page);
+        Assert.Contains("public int GetPosterColumnCount(double viewportWidth)", customization);
+        Assert.Contains("\"compact\" => viewportWidth >= 1280 ? 10", customization);
+        Assert.Contains("\"large\" => viewportWidth >= 1280 ? 6", customization);
+        Assert.Contains("_ => viewportWidth >= 1280 ? 8", customization);
         Assert.Contains("card.SetCatalogGridLayout(_cardWidth)", page);
         Assert.Contains("poster.Height = _cardWidth * 1.5", page);
         Assert.Contains("PageTitleText.FontSize = width < 640 ? 24 : 30", page);

@@ -46,7 +46,7 @@ public sealed class CurrentLibraryParitySourceTests
         Assert.Contains("var breakpointWidth = WebUiViewport.Width(this, ActualWidth)", page);
         Assert.Contains("\"compact\" => breakpointWidth switch", page);
         Assert.Contains("\"large\" => breakpointWidth switch", page);
-        Assert.Contains("_ => contentWidth >= 1280 ? 8", customization);
+        Assert.Contains("_ => viewportWidth >= 1280 ? 8", customization);
         Assert.Contains("itemWidth * 1.5", page);
         Assert.Contains("isAudiobook ? itemWidth", page);
         Assert.Contains("string.Equals(item.Type, \"audiobook\"", card);
