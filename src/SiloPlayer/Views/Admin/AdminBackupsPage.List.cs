@@ -676,6 +676,7 @@ public sealed partial class AdminBackupsPage
             _beforeUpgradeToggle.IsEnabled = !nightlyOff && Editable(Present.BeforeUpgradeKey);
             var beforeUpgrade = _rows[Present.BeforeUpgradeKey];
             beforeUpgrade.Visibility = state.BeforeUpgradeOffered ? Visibility.Visible : Visibility.Collapsed;
+            _scheduleGroup!.RefreshRules(); // the last row on show has no rule under it, with or without this one
             beforeUpgrade.Description.Text = T(nightlyOff ? "web.admin.backups.schedule.beforeUpgradeNightlyOff" : "web.admin.backups.schedule.beforeUpgradeDescription");
             beforeUpgrade.RefreshHelp();
             _introToggle!.IsOn = Value(Present.IntroKey) == "true"; _introToggle.IsEnabled = Editable(Present.IntroKey);

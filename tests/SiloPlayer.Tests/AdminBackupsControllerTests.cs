@@ -202,6 +202,52 @@ public sealed class AdminBackupsControllerTests
     }
 
     [Fact]
+    public async Task APreservedReloadFromAnOlderServerDropsTheBackupBeforeUpgradesDraft()
+    {
+        using var h = new Harness();
+        var sent = new ConcurrentQueue<string>();
+        var older = false;
+        h.Override = request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/v2/admin/settings/effective")
+            {
+                var effective = AdminMonitorKit.Json(older ? Effective : Effective.Replace("\"backup.keep\":\"7\"", "\"backup.keep\":\"7\",\"backup.before_upgrade\":\"true\""));
+                effective.Headers.ETag = new(older ? "\"two\"" : "\"one\"");
+                return Task.FromResult(effective);
+            }
+            if (request.Method != HttpMethod.Put) return null;
+            return Answer();
+            async Task<HttpResponseMessage> Answer()
+            {
+                sent.Enqueue(await request.Content!.ReadAsStringAsync());
+                if (!older) return AdminMonitorKit.Json("{}", HttpStatusCode.PreconditionFailed);
+                var saved = AdminMonitorKit.Json("""{"values":{"backup.keep":"14"},"restart_required":false}""");
+                saved.Headers.ETag = new("\"three\"");
+                return saved;
+            }
+        };
+        await h.Controller.OpenAsync();
+        h.Controller.Set(Present.BeforeUpgradeKey, "false");
+        h.Controller.Set(Present.KeepKey, "14");
+        await h.Controller.SaveAsync();
+        Assert.True(h.Controller.State.Conflict);
+
+        older = true;
+        await h.Controller.ReloadSettingsAsync(preserveDraft: true);
+        Assert.False(h.Controller.State.BeforeUpgradeOffered);
+        Assert.Equal([Present.KeepKey], h.Controller.State.DirtyKeys);
+        h.Controller.Set(Present.BeforeUpgradeKey, "false");
+        Assert.Equal([Present.KeepKey], h.Controller.State.DirtyKeys);
+
+        await h.Controller.SaveAsync();
+        Assert.Equal(2, sent.Count);
+        using var body = System.Text.Json.JsonDocument.Parse(sent.Last());
+        var value = Assert.Single(body.RootElement.GetProperty("values").EnumerateObject());
+        Assert.Equal((Present.KeepKey, "14"), (value.Name, value.Value.GetString()));
+        Assert.Empty(h.Controller.State.DirtyKeys);
+    }
+
+    [Fact]
     public async Task CapabilitiesRefreshesNeverOverlap()
     {
         using var harness = new Harness();

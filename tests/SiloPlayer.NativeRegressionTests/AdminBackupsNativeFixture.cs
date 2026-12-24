@@ -475,12 +475,16 @@ internal static class AdminBackupsNativeFixture
             FrameworkElement UpgradeRow() => (FrameworkElement)((System.Collections.IDictionary)Field(page, "_rows")!)["backup.before_upgrade"]!;
             var schedule = (FrameworkElement)Field(page, "_scheduleGroup")!;
             Check(UpgradeRow().Visibility == Visibility.Collapsed, "a server without the setting shows no Back up before upgrades row");
+            double Rule(string key) => ((Grid)((System.Collections.IDictionary)Field(page, "_rows")!)[key]!).BorderThickness.Bottom;
+            Check(Rule("backup.keep") == 0, "Copies to keep is then the last row, with no rule under it");
+            await CaptureElement(schedule, "backups-before-upgrade-older-server");
             server.Values["backup.before_upgrade"] = "true";
             await controller.ReloadSettingsAsync(preserveDraft: false);
             await Until(() => UpgradeRow().Visibility == Visibility.Visible && Find<ToggleSwitch>(page, "Backups-backup.before_upgrade") is { IsLoaded: true, IsOn: true, IsEnabled: true }, "upgrade toggle shown");
             var upgrade = Find<ToggleSwitch>(page, "Backups-backup.before_upgrade")!;
             bool Says(string key) => Descendants(UpgradeRow()).OfType<TextBlock>().Any(text => text.Text == AdminText.T(key));
             Check(Says("web.admin.backups.schedule.beforeUpgrade") && Says("web.admin.backups.schedule.beforeUpgradeDescription"), "the toggle carries the official words");
+            Check(Rule("backup.keep") == 1 && Rule("backup.before_upgrade") == 0, "with the toggle on show the rule moves to the row above it");
             foreach (var width in new[] { 1440, 560 })
             {
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900)); await Task.Delay(400);

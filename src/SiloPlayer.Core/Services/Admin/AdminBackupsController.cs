@@ -435,6 +435,8 @@ public sealed class AdminBackupsController : IDisposable
                 // A key the environment sets now loses its draft, and is never sent.
                 var environment = AdminEnvManagedSettings.Resolve(status, _state.EnvManaged);
                 _form.ApplyEnvironment(environment);
+                // A reload can reach a server without the backup before upgrades. Its row goes, so its draft goes too and is never sent.
+                if (!snapshot.Values.ContainsKey(Present.BeforeUpgradeKey)) _form.Reset(Present.BeforeUpgradeKey);
                 _state = _state with
                 {
                     SettingsLoaded = true, SettingsLoading = false, SettingsLoadFailed = false, Conflict = false, SettingsOutcomeUnknown = false, SettingsError = null,
@@ -489,7 +491,8 @@ public sealed class AdminBackupsController : IDisposable
         if (!Present.SettingKeys.Contains(key)) throw new ArgumentException("This setting is not owned by the Backups page.", nameof(key));
         var owner = _lifetime.Owner;
         if (owner == null) return;
-        Update(owner, () => { if (_form != null && !_state.Saving && !_state.ManagedByEnv.Contains(key)) _form.Set(key, value); });
+        Update(owner, () => { if (_form != null && !_state.Saving && !_state.ManagedByEnv.Contains(key) &&
+            (key != Present.BeforeUpgradeKey || _state.BeforeUpgradeOffered)) _form.Set(key, value); });
     }
 
     public void Reset(string key)
