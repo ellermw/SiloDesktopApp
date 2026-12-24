@@ -109,17 +109,19 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original, Action pa
     // its parts, so a badge that comes out too wide is asked again for that much less.
     private static TopBadgeDecision ApplyWithin(Border border, StackPanel content, TextBlock label, CardBadge badge, double available, bool canSplit, bool canStack)
     {
-        var decision = Decide(border, content, label, badge, available, canSplit, canStack);
-        if (decision.Form is not (TopBadgeForm.Single or TopBadgeForm.Hidden)) return decision;
-        Apply(border, content, label, badge, decision, available);
-        border.Measure(Unbounded);
-        var over = border.DesiredSize.Width - available;
-        if (over <= 0) return decision;
-        var room = available - Math.Ceiling(over);
-        Reset(border, badge);
-        decision = Decide(border, content, label, badge, room, canSplit, canStack);
-        if (decision.Form is TopBadgeForm.Single or TopBadgeForm.Hidden) Apply(border, content, label, badge, decision, room);
-        return decision;
+        // The badge and the mark both land on whole pixels, so the room is judged in whole pixels too.
+        var room = available;
+        for (var attempt = 0; ; attempt++)
+        {
+            var decision = Decide(border, content, label, badge, room, canSplit, canStack);
+            if (decision.Form is not (TopBadgeForm.Single or TopBadgeForm.Hidden)) return decision;
+            Apply(border, content, label, badge, decision, room);
+            border.Measure(Unbounded);
+            var over = border.DesiredSize.Width - Math.Floor(available);
+            if (over <= 0 || attempt == 2 || decision.Form == TopBadgeForm.Hidden) return decision;
+            room -= Math.Ceiling(over);
+            Reset(border, badge);
+        }
     }
 
     private static OverlayAppearance Look(CardBadge badge) => OverlayAppearance.Resolve(badge.Preset, badge.Style, null);
