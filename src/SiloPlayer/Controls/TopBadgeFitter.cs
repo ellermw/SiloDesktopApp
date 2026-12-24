@@ -76,7 +76,7 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
     // its parts, so a badge that comes out too wide is asked again for that much less.
     private static TopBadgeDecision ApplyWithin(Border border, StackPanel content, TextBlock label, CardBadge badge, double available, bool canSplit, bool canStack)
     {
-        var decision = Decide(border, content, label, available, canSplit, canStack);
+        var decision = Decide(border, content, label, badge, available, canSplit, canStack);
         if (decision.Form is not (TopBadgeForm.Single or TopBadgeForm.Hidden)) return decision;
         Apply(border, content, label, badge, decision, available);
         border.Measure(Unbounded);
@@ -84,7 +84,7 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
         if (over <= 0) return decision;
         var room = available - Math.Ceiling(over);
         Reset(border, badge);
-        decision = Decide(border, content, label, room, canSplit, canStack);
+        decision = Decide(border, content, label, badge, room, canSplit, canStack);
         if (decision.Form is TopBadgeForm.Single or TopBadgeForm.Hidden) Apply(border, content, label, badge, decision, room);
         return decision;
     }
@@ -119,7 +119,13 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
 
     private static readonly Size Unbounded = new(double.PositiveInfinity, double.PositiveInfinity);
 
-    private static TopBadgeDecision Decide(Border border, StackPanel content, TextBlock label, double available, bool canSplit, bool canStack)
+    private static (double Padding, double Gap) Compact(CardBadge badge)
+    {
+        var look = Look(badge);
+        return TopBadgeFit.Compact(look.PaddingInline, look.IconGap, Scale(badge));
+    }
+
+    private static TopBadgeDecision Decide(Border border, StackPanel content, TextBlock label, CardBadge badge, double available, bool canSplit, bool canStack)
     {
         var trimming = label.TextTrimming;
         label.TextTrimming = TextTrimming.None;
@@ -136,8 +142,7 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
         var text = label.DesiredSize.Width;
         label.TextTrimming = trimming;
         var both = media > 0 && text > 0;
-        var compactGap = Math.Min(content.Spacing, TopBadgeFit.CompactIconGap * (content.Spacing > 0 ? 1 : 0));
-        var compactPadding = Math.Min(TopBadgeFit.CompactPadding, border.Padding.Left);
+        var (compactPadding, compactGap) = Compact(badge);
         return TopBadgeFit.Select(new TopBadgeMeasure(available,
             border.BorderThickness.Left + border.BorderThickness.Right, border.Padding.Left + border.Padding.Right, 2 * compactPadding,
             media, text, both ? content.Spacing : 0, both ? compactGap : 0, hasChip, canSplit, canStack));
@@ -149,9 +154,9 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
         var scale = Scale(badge);
         if (decision.Compact)
         {
-            var inline = Math.Min(TopBadgeFit.CompactPadding * scale, border.Padding.Left);
+            var (inline, gap) = Compact(badge);
             border.Padding = new Thickness(inline, border.Padding.Top, inline, border.Padding.Bottom);
-            content.Spacing = Math.Min(content.Spacing, TopBadgeFit.CompactIconGap * scale);
+            content.Spacing = gap;
         }
         if (decision.Truncate)
         {
@@ -199,7 +204,7 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
         if (Source() is not { } rating) return null;
         var look = Look(badge);
         var scale = Scale(badge);
-        var inline = Math.Min(TopBadgeFit.CompactPadding * scale, look.PaddingInline * scale);
+        var inline = Compact(badge).Padding;
         var chrome = 2 * inline + original.BorderThickness.Left + original.BorderThickness.Right;
         var label = (TextBlock)content.Children[^1];
         var chip = content.Children.OfType<Border>().FirstOrDefault(child => child.Child is TextBlock);

@@ -96,4 +96,27 @@ public class CardBadgeFitTests
     [InlineData("resolution", "2160p", "DV", "Atmos", "")]
     public void ACombinedFormatSplitsAsTheWebUiSplitsIt(string id, string? resolution, string? hdr, string? audio, string expected)
         => Assert.Equal(expected, string.Join('|', OverlayRegistry.FormatLines(id, new() { Resolution = resolution, Hdr = hdr, Audio = audio })));
+
+    // Compact spacing is measured as it is drawn: capped at 3 and 2, then scaled with the card.
+    [Theory]
+    [InlineData(.5, 1.5, 1)]
+    [InlineData(1, 3, 2)]
+    [InlineData(2, 6, 4)]
+    public void CompactSpacingFollowsTheCardScale(double scale, double padding, double gap)
+        => Assert.Equal((padding, gap), TopBadgeFit.Compact(8, 4, scale));
+
+    [Theory]
+    // A 40px label in a 1px-bordered pill: compact needs 41 + twice the scaled padding.
+    [InlineData(.5, 44, true)]   // 44 fits at half size; unscaled padding would have asked for 47
+    [InlineData(.5, 43, false)]
+    [InlineData(2, 53, true)]
+    [InlineData(2, 52, false)]   // at double size the padding is 6 a side, not 3
+    public void TheCompactThresholdIsTheWidthTheBadgeIsDrawnAt(double scale, double available, bool fitsWithoutCondensing)
+    {
+        var (padding, gap) = TopBadgeFit.Compact(8, 4, scale);
+        var decision = TopBadgeFit.Select(new TopBadgeMeasure(available, 1, 16 * scale, 2 * padding, 0, 40, 0, gap, false, false, false));
+
+        Assert.Equal(TopBadgeForm.Single, decision.Form);
+        Assert.Equal(fitsWithoutCondensing, decision.ScaleX == 1 && !decision.Truncate);
+    }
 }

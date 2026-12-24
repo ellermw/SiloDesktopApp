@@ -22,6 +22,13 @@ public static class TopBadgeFit
     public const double MinimumRatingScale = .5;
     private const double Epsilon = .5;
 
+    /// <summary>
+    /// A badge's compact side padding and icon gap as drawn: the preset's, capped at 3 and 2, then scaled with the
+    /// card like every other badge length. Fitting and drawing both use this (official <c>TopFittedBadge</c>).
+    /// </summary>
+    public static (double Padding, double Gap) Compact(double paddingInline, double iconGap, double scale)
+        => (Math.Min(CompactPadding, paddingInline) * scale, Math.Min(CompactIconGap, iconGap) * scale);
+
     public static TopBadgeDecision Select(in TopBadgeMeasure badge)
     {
         if (badge.Available <= 0) return new(TopBadgeForm.Hidden);
