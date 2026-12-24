@@ -2178,8 +2178,35 @@ public sealed partial class LibraryPage : Page,
 
         VirtualGridCanvas.Width = layout.AvailableWidth;
         VirtualGridCanvas.Height = Math.Max(viewportHeight, contentHeight);
+        KeepTopItem(layout);
         _currentFirstRow = VirtualGridScrollGate.GetFirstVisibleRow(_libraryVerticalOffset, layout.RowHeight);
         ApplyPendingLibraryOffset();
+    }
+
+    // The grid the scroll offset was last read against, and the item a re-layout is holding at the top.
+    private (long Visit, GridLayoutInfo Layout)? _laidOutGrid;
+    private (int Item, double Offset)? _heldTopItem;
+
+    // A resize or a new poster width changes the columns and row height under the same pixel offset. The item at
+    // the top stays there (upstream ItemGrid), including a jump that has not been scrolled to yet.
+    private void KeepTopItem(GridLayoutInfo layout)
+    {
+        var previous = _laidOutGrid;
+        _laidOutGrid = (_libraryVisit, layout);
+        if (previous is not { } laidOut || laidOut.Visit != _libraryVisit) { _heldTopItem = null; return; }
+        var old = laidOut.Layout;
+        if (old.Columns == layout.Columns && old.RowHeight == layout.RowHeight) return;
+        var offset = _pendingLibraryOffset ?? _libraryVerticalOffset;
+        if (offset <= 0) return;
+        // The same item is held through several changes until the viewer scrolls away, so widening and then
+        // narrowing again comes back to it instead of drifting to each new row's first title.
+        var item = _heldTopItem is { } held && Math.Abs(held.Offset - offset) < 1
+            ? held.Item
+            : VirtualGridScrollGate.GetFirstVisibleRow(offset, old.RowHeight) * old.Columns;
+        var fraction = offset % old.RowHeight / old.RowHeight;
+        _libraryVerticalOffset = (item / layout.Columns + fraction) * layout.RowHeight;
+        _heldTopItem = (item, _libraryVerticalOffset);
+        QueueLibraryOffset(_libraryVerticalOffset, _pendingLibraryScroll?.Owner);
     }
 
     private void RenderVirtualGrid(bool force = false)
@@ -3322,14 +3349,8 @@ public sealed partial class LibraryPage : Page,
 
     private void ApplyPosterWidth(double? width)
     {
-        var old = GetGridLayout();
-        var anchor = _currentFirstRow * old.Columns;
-        var fraction = _libraryVerticalOffset % old.RowHeight / old.RowHeight;
         _posterWidthOverride = width;
         ResizeAudiobookSeriesCards();
-        var layout = GetGridLayout();
-        _libraryVerticalOffset = (anchor / layout.Columns + fraction) * layout.RowHeight;
-        QueueLibraryOffset(_libraryVerticalOffset);
         UpdateVirtualGridMetrics();
         QueueRenderVirtualGrid(force: true);
         ScheduleVisibleRangeLoad(force: true);
