@@ -1697,7 +1697,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         }
     }
     private static bool _nativeResolverSet;
-    private static void EnsureNativeResolver()
+    internal static void EnsureNativeResolver()
     {
         if (_nativeResolverSet) return;
         _nativeResolverSet = true;

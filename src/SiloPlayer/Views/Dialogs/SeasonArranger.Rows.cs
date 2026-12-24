@@ -140,7 +140,7 @@ internal sealed partial class EpisodeOrderDialog
             var special = id == ArrangeSeasons.Specials;
             var choice = new RadioButton
             {
-                GroupName = "arranger-season-navigation", IsChecked = _model.Active == id, IsEnabled = !_busy,
+                GroupName = "arranger-season-navigation" + _owner._radioScope, IsChecked = _model.Active == id, IsEnabled = !_busy,
                 Template = _owner.PlainRadio, UseSystemFocusVisuals = true,
                 MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,

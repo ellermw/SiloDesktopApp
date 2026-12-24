@@ -14,10 +14,14 @@ public partial class CatalogApi
     public async Task<EpisodesResponse> GetItemEpisodesAsync(string seasonContentId, int? libraryId, CancellationToken ct = default)
         => new() { Episodes = (await ReadScopedAsync<Episode>($"/api/v2/catalog/items/{Uri.EscapeDataString(seasonContentId)}/episodes", libraryId, ct)).Items };
 
-    private async Task<BrowseCollection<T>> ReadScopedAsync<T>(string path, int? libraryId, CancellationToken ct)
+    private Task<BrowseCollection<T>> ReadScopedAsync<T>(string path, int? libraryId, CancellationToken ct)
+        => ReadScopedResourceAsync<BrowseCollection<T>>(path, libraryId, ct);
+
+    private async Task<T> ReadScopedResourceAsync<T>(string path, int? libraryId, CancellationToken ct)
     {
         var context = client.CaptureContext();
-        var result = await client.SendRequestAsync<BrowseCollection<T>>(context, HttpMethod.Get, LibraryScopedPath(path, libraryId), null, ct);
+        var result = await client.SendRequestAsync<T>(context, HttpMethod.Get, LibraryScopedPath(path, libraryId), null, ct)
+            .ConfigureAwait(false);
         if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Catalog scope changed.", ct);
         return result;
     }

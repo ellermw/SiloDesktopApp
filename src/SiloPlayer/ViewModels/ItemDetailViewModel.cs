@@ -58,13 +58,20 @@ public partial class ItemDetailViewModel : ObservableObject,
     // Companion loads retry coalesced remote changes without retiring local write feedback.
     public long RemoteStateRevision => Volatile.Read(ref _remoteStateGeneration);
     public int? LibraryId { get; private set; }
-    public async Task LoadInLibraryAsync(string contentId, int? libraryId, Task? pendingProgressSave = null)
+    public bool OwnsSeriesEpisodeSelection { get; set; }
+
+    public Task LoadInLibraryAsync(string contentId, int? libraryId, Task? pendingProgressSave = null)
+        => LoadRouteInLibraryAsync(contentId, libraryId, pendingProgressSave, null, CancellationToken.None);
+
+    internal async Task LoadRouteInLibraryAsync(string contentId, int? libraryId, Task? pendingProgressSave,
+        MediaItemDetail? preparedItem, CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, long>? preparedProgress = null)
     {
         // A new page can miss the close message while the final write is still pending.
         var refreshAfterSave = pendingProgressSave is { IsCompleted: false };
         var owner = _catalogApi.CaptureIdentityContext();
         LibraryId = libraryId;
-        var loading = LoadAsync(contentId);
+        var loading = LoadRouteAsync(contentId, preparedItem, cancellationToken, preparedProgress);
         var lifetime = _boxSetLifetime;
         await loading;
         if (refreshAfterSave && !_boxSetRetired && _boxSetLifetime == lifetime
@@ -808,14 +815,15 @@ public partial class ItemDetailViewModel : ObservableObject,
         catch (Exception) { }
     }
 
-    private void ApplyWatchedChange(MediaSurfaceChanged message)
+    internal void ApplyWatchedChange(MediaSurfaceChanged message, Season? containingSeason = null)
     {
         if (!_stateRefreshActive || ReferenceEquals(message, _suppressedWatchedFeedback)) return;
         var item = Item;
         if (item == null) return;
         var played = message.Kind == MediaSurfaceChangeKind.WatchedMarked;
         var own = item.ContentId == message.ContentId;
-        var ancestor = item.SeriesId == message.ContentId;
+        var ancestor = item.SeriesId == message.ContentId || item.Type == "episode"
+            && containingSeason != null && containingSeason.ContentId == message.ContentId && containingSeason.SeasonNumber == item.SeasonNumber;
         var cascade = (own && item.Type is "series" or "season") || ancestor;
         var season = Seasons.FirstOrDefault(s => s.ContentId == message.ContentId);
         var changedEpisodes = Episodes.Where(e => cascade
@@ -1109,6 +1117,10 @@ public partial class ItemDetailViewModel : ObservableObject,
     public ObservableCollection<Episode> Episodes { get; } = [];
     public ObservableCollection<MediaItem> SimilarItems { get; } = [];
     private bool _similarLoaded;
+    private (string SeriesId, ApiRequestContext Context, long Language)? _seriesSimilarOwner;
+    internal bool HasLoadedSeriesRecommendations => _seriesSimilarOwner is { } owner
+        && Item is { } item && owner.SeriesId == (item.Type == "series" ? item.ContentId : item.SeriesId)
+        && _catalogApi.IsCurrentContext(owner.Context) && owner.Language == _catalogApi.MetadataLanguageGeneration;
     private bool _seasonsLoaded;
 
     public string RuntimeDisplay => Item?.Runtime > 0
@@ -1166,18 +1178,33 @@ public partial class ItemDetailViewModel : ObservableObject,
     }
 
     [RelayCommand(AllowConcurrentExecutions = true)]
-    private async Task LoadAsync(string contentId)
+    private Task LoadAsync(string contentId)
+        => LoadRouteAsync(contentId, null, CancellationToken.None);
+
+    private async Task LoadRouteAsync(string contentId, MediaItemDetail? preparedItem, CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, long>? preparedProgress = null)
     {
         // Translation polling reloads the same movie; it does not retire its
         // visible membership row or detach focused controls below that row.
         if (!CanPreserveBoxSet(contentId)) RetireBoxSet();
         else CancelBoxSetRead();
-        if (_alsoInContentId != contentId) RetireItemCollections();
+        var seriesId = OwnsSeriesEpisodeSelection ? preparedItem?.Type switch
+        {
+            "series" => preparedItem.ContentId,
+            "episode" => preparedItem.SeriesId,
+            _ => null,
+        } : null;
+        var collectionsLibrary = HasSeriesCollectionsLibrary ? SeriesCollectionsLibraryId : LibraryId;
+        var keepSeriesCollections = seriesId != null && CanKeepAlsoIn(seriesId, collectionsLibrary);
+        // A refresh this load cancels was asked for by a library change, so it must run again.
+        var collectionsRefreshDue = _itemCollectionsCts != null;
+        var keepSeriesSimilar = seriesId != null && HasLoadedSeriesRecommendations && _seriesSimilarOwner?.SeriesId == seriesId;
+        if (_alsoInContentId != contentId && !keepSeriesCollections) RetireItemCollections();
         else CancelItemCollectionsRead();
         CancelDetailLoad();
         _stateRefreshActive = true;
         _boxSetRetired = false;
-        var loadCts = new CancellationTokenSource();
+        var loadCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _loadCts = loadCts;
         var ct = loadCts.Token;
         var loadContext = _catalogApi.CaptureContext();
@@ -1188,7 +1215,7 @@ public partial class ItemDetailViewModel : ObservableObject,
         bool Current() => ReferenceEquals(_loadCts, loadCts) && !ct.IsCancellationRequested
             && LibraryId == libraryId && _catalogApi.IsCurrentContext(loadContext);
 
-        IsLoading = true;
+        IsLoading = preparedItem == null;
         SetLocalizedMessage(nameof(ErrorMessage), () => null, value => ErrorMessage = value);
         FailureKind = DetailFailureKind.None;
         SetLocalizedMessage(nameof(RemoteStateErrorMessage), () => null, value => RemoteStateErrorMessage = value);
@@ -1202,8 +1229,12 @@ public partial class ItemDetailViewModel : ObservableObject,
         IsEpisodesLoading = false;
         Seasons.Clear();
         Episodes.Clear();
-        SimilarItems.Clear();
-        _similarLoaded = false;
+        if (!keepSeriesSimilar)
+        {
+            SimilarItems.Clear();
+            _similarLoaded = false;
+            _seriesSimilarOwner = null;
+        }
         _seasonsLoaded = false;
         SeasonsLoadFailed = false;
         EpisodesLoadFailed = false;
@@ -1218,9 +1249,10 @@ public partial class ItemDetailViewModel : ObservableObject,
             using var progressWait = CancellationTokenSource.CreateLinkedTokenSource(ct, progressDeadline.Token);
             var progressSettled = await WaitForInitialProgressSettlementAsync(contentId, null, progressWait.Token, ct);
             if (!Current()) return;
-            var settledProgressSaves = _detailPrefetchCache.CaptureSettledProgressSaves();
+            // A prepared GET may predate a save that settled during the wait above.
+            var settledProgressSaves = preparedProgress ?? _detailPrefetchCache.CaptureSettledProgressSaves();
             MediaItemDetail item;
-            try { item = await ReadDetailAsync(contentId, ct); }
+            try { item = preparedItem ?? await ReadDetailAsync(contentId, ct); }
             catch (UserStateChangedException) when (!ct.IsCancellationRequested)
             {
                 item = await _catalogApi.GetItemDetailAsync(contentId, LibraryId, ct);
@@ -1293,7 +1325,7 @@ public partial class ItemDetailViewModel : ObservableObject,
                 _initialProgressSaves.Clear();
             }
             _ = RefreshBoxSetAsync();
-            _ = RefreshItemCollectionsAsync();
+            if (collectionsRefreshDue || seriesId == null || !CanKeepAlsoIn(seriesId, collectionsLibrary)) _ = RefreshItemCollectionsAsync();
 
             // Server commit 4172a16 inlines favorite/watchlist/rating on the item
             // detail response via `user_state` + `user_rating`. Prefer those over
@@ -1685,17 +1717,22 @@ public partial class ItemDetailViewModel : ObservableObject,
         if (!_stateRefreshActive || Item == null) return;
         var ct = (_companionLoadCts ??= new CancellationTokenSource()).Token;
         var contentId = Item.ContentId;
+        var seriesScope = OwnsSeriesEpisodeSelection && Item.Type == "episode" ? Item.SeriesId : null;
         var generation = Interlocked.Increment(ref _similarLoadGeneration);
         var context = _catalogApi.CaptureContext();
+        var language = _catalogApi.MetadataLanguageGeneration;
         SimilarLoadFailed = false;
         _similarLoaded = true;
         try
         {
-            var response = await _catalogApi.GetSimilarAsync(contentId, ct);
+            var response = await _catalogApi.GetSimilarAsync(seriesScope ?? contentId, ct);
             if (ct.IsCancellationRequested || generation != Volatile.Read(ref _similarLoadGeneration)
-                || Item?.ContentId != contentId || !_catalogApi.IsCurrentContext(context)) return;
+                || Item?.ContentId != contentId || (seriesScope != null && Item.SeriesId != seriesScope)
+                || !_catalogApi.IsCurrentContext(context) || language != _catalogApi.MetadataLanguageGeneration) return;
 
             _similarLoaded = true;
+            if (OwnsSeriesEpisodeSelection && (seriesScope ?? (Item.Type == "series" ? contentId : null)) is { } series)
+                _seriesSimilarOwner = (series, context, language);
             MediaItemCollectionReconciler.Apply(SimilarItems,
                 response.Items.Where(item => item.UserState?.NotInterested != true).Take(12).ToArray());
         }
@@ -1746,14 +1783,11 @@ public partial class ItemDetailViewModel : ObservableObject,
                     return;
                 }
             }
-            Seasons.Clear();
-            foreach (var season in response.Seasons)
-                Seasons.Add(season);
-            _seasonsLoaded = true;
+            AdoptSeriesSeasons(response.Seasons);
             committed = true;
 
             // Auto-select the first season
-            if (Seasons.Count > 0)
+            if (Seasons.Count > 0 && !OwnsSeriesEpisodeSelection)
                 await SelectSeasonAsync(Seasons[0].SeasonNumber);
         }
         catch (Exception ex)
@@ -1769,6 +1803,16 @@ public partial class ItemDetailViewModel : ObservableObject,
                 && Item?.ContentId == contentId)
                 IsSeasonsLoading = false;
         }
+    }
+
+    internal void AdoptSeriesSeasons(IReadOnlyList<Season> seasons)
+    {
+        Interlocked.Increment(ref _seasonsLoadGeneration);
+        Seasons.Clear();
+        foreach (var season in seasons) Seasons.Add(season);
+        _seasonsLoaded = true;
+        SeasonsLoadFailed = false;
+        IsSeasonsLoading = false;
     }
 
     [RelayCommand]

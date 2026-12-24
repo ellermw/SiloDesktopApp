@@ -18,8 +18,9 @@ public readonly record struct EpisodeCardPresentationState(
 public static class EpisodeCardPresentation
 {
     public static EpisodeCaptionPresentation Caption(Episode episode, string? formattedAirDate, bool hideOverview,
-        string? episodeLabels = null, string? airDateLabel = null)
+        string? episodeLabels = null, string? airDateLabel = null, Episode? playbackEpisode = null)
     {
+        var files = (playbackEpisode ?? episode).Files;
         var overview = hideOverview ? "" : episode.Overview?.Trim() ?? "";
         var title = episode.Title?.Trim();
         var end = EpisodeRange.End(episode);
@@ -35,7 +36,7 @@ public static class EpisodeCardPresentation
         return new(heading, spokenTitle,
             string.Join("\u00a0\u00a0·\u00a0\u00a0", new[] { airDateLabel ?? formattedAirDate ?? "", runtime }.Where(value => value.Length > 0)),
             overview, overview.Length > 0 && MachineTranslationPresentation.HasField(episode.MachineTranslatedFields),
-            episode.Files is { Count: > 0 } && episode.Files.All(file => file.Unreadable == true))
+            files is { Count: > 0 } && files.All(file => file.Unreadable == true))
         {
             EpisodeCount = EpisodeRange.Count(episode),
         };
