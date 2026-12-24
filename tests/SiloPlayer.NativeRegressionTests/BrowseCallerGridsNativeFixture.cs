@@ -172,8 +172,9 @@ internal static class BrowseCallerGridsNativeFixture
     {
         var content=(StackPanel)section.FindName("PageContent");
         var width=section.ActualWidth-content.Padding.Left-content.Padding.Right;
-        var columns=presentation.GetPosterColumnCount(Math.Max(280,width));
-        var cardWidth=Math.Max(96,Math.Floor((width-(columns-1)*gap)/columns));
+        // The columns follow the window (here the page is the window); the grid's own width only sizes the cards.
+        var columns=presentation.GetPosterColumnCount(section.ActualWidth);
+        var cardWidth=Math.Max(UICustomizationService.MinimumGridCardWidth,Math.Floor((width-(columns-1)*gap)/columns));
         var layout=(UniformGridLayout)section.FindName("ItemsLayout");
         var loading=(UniformGridLayout)section.FindName("LoadingLayout");
         await Until(()=>

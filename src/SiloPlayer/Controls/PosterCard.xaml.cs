@@ -36,7 +36,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
 
     public void SetCatalogGridLayout(double width)
     {
-        var safeWidth = Math.Max(96, width);
+        var safeWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, width);
         var posterHeight = SquareArtwork ? safeWidth : safeWidth * 1.5;
         // Repeater rows and cards must reserve the same caption space;
         // a shorter row clips the year/type line even when the card is taller.

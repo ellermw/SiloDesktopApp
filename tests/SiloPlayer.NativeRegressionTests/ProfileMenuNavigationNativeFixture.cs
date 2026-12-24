@@ -98,6 +98,11 @@ internal static class ProfileMenuNavigationNativeFixture
                 await HistoryAsync(window, auth, navigation, wire);
                 return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns")
+            {
+                await GridColumnsNativeFixture.RunAsync(window);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_PROFILE_MENU_CASE") == "header-picture")
             {
                 await HeaderPictureAsync(window, auth, wire);
@@ -647,6 +652,8 @@ internal static class ProfileMenuNavigationNativeFixture
             if (path.StartsWith("/api/v2/collections/held-create", StringComparison.Ordinal)) Interlocked.Increment(ref FollowUps);
             if (path.StartsWith("/fixture-pictures/held-", StringComparison.Ordinal)) return HoldPictureAsync(request);
             if (ProfilePictureProbe.Answer(request) is { } picture) return Task.FromResult(picture);
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns" && GridColumnsNativeFixture.Respond(request) is { } grid)
+                return Task.FromResult(grid);
             if (path == "/api/v2/profiles" && FailProfiles)
             {
                 HouseholdFailed.TrySetResult();

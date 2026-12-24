@@ -2727,7 +2727,7 @@ public sealed partial class LibraryPage : Page,
         var columns = UICustomizationService.PosterColumnCount(posterSize, WebUiViewport.Width(this, ActualWidth));
         if (_posterWidthOverride is { } posterWidth)
             columns = LibraryPosterSizing.GetColumnCount(contentWidth, posterWidth);
-        columns = Math.Max(1, Math.Min(columns, (int)Math.Floor((contentWidth + gap) / (100 + gap))));
+        columns = Math.Max(1, Math.Min(columns, (int)Math.Floor((contentWidth + gap) / (SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth + gap))));
         AudiobookGroupsHost.HorizontalSpacing = gap;
         // Official gap-y-6 between series rows.
         AudiobookGroupsHost.VerticalSpacing = 24;
@@ -3364,8 +3364,8 @@ public sealed partial class LibraryPage : Page,
         };
         if (_posterWidthOverride is { } posterWidth)
             columns = LibraryPosterSizing.GetColumnCount(availableWidth, posterWidth);
-        columns = Math.Max(1, Math.Min(columns, (int)Math.Floor((availableWidth + columnGap) / (100 + columnGap))));
-        var itemWidth = Math.Max(100, (availableWidth - columnGap * (columns - 1)) / columns);
+        columns = Math.Max(1, Math.Min(columns, (int)Math.Floor((availableWidth + columnGap) / (SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth + columnGap))));
+        var itemWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, (availableWidth - columnGap * (columns - 1)) / columns);
         var isAudiobook = ViewModel.Library?.Type is "audiobook" or "audiobooks";
         var posterHeight = isAudiobook ? itemWidth : itemWidth * 1.5;
         var captionHeight = _uiCustomizationService.CardCaptionHeight;

@@ -657,11 +657,11 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     private void UpdateCatalogGridLayout(double viewportWidth, double gutter)
     {
         var contentWidth = Math.Max(320, Math.Min(1400, viewportWidth - (gutter * 2)));
-        var columns = _uiCustomizationService.GetPosterColumnCount(contentWidth);
+        var columns = _uiCustomizationService.GetPosterColumnCount(SiloPlayer.Helpers.WebUiViewport.Width(this, viewportWidth));
         var gap = _uiCustomizationService.CardPresentation.PosterSize == "large" ? 16d : 12d;
         PosterGridLayout.MinColumnSpacing = PosterGridLayout.MinRowSpacing = gap;
         if (LoadingPosterRepeater.Layout is UniformGridLayout skeletonLayout) skeletonLayout.MinColumnSpacing = skeletonLayout.MinRowSpacing = gap;
-        _catalogCardWidth = Math.Max(96, (contentWidth - (gap * (columns - 1))) / columns);
+        _catalogCardWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, (contentWidth - (gap * (columns - 1))) / columns);
         PosterGridLayout.MaximumRowsOrColumns = columns;
         PosterGridLayout.MinItemWidth = _catalogCardWidth;
         PosterGridLayout.MinItemHeight = (_catalogCardWidth * 1.5) + _uiCustomizationService.CardCaptionHeight;

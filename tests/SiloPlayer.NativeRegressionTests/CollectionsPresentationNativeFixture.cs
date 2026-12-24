@@ -81,7 +81,7 @@ internal static partial class CollectionsPresentationNativeFixture
                 await Until(() => Board(page).ActualWidth > 0 && !page.ViewModel.IsLoadingServerLibraryRest);
                 var board = Board(page);
                 var gutter = width < 640 ? 16 : width < 1024 ? 24 : 40; var contentWidth = width - gutter * 2;
-                var columns = presentation.GetPosterColumnCount(contentWidth); var gap = size == "large" ? 16d : 12d;
+                var columns = presentation.GetPosterColumnCount(width); var gap = size == "large" ? 16d : 12d;
                 Check(Math.Abs(board.ActualWidth - contentWidth) < 2, $"Collections wall {size}/{width} is {board.ActualWidth}px wide, not the full {contentWidth}px (the 1000px shell cap must be gone).");
                 var cards = board.Children.OfType<FrameworkElement>().ToArray();
                 var firstRow = cards.Where(card => Grid.GetRow(card) == 0).ToArray();
