@@ -84,7 +84,7 @@ public sealed class AudiobookMetadataCurationTests
         Assert.Contains("e.Handled = ActivateCard();", card[key..activate]);
         var page = Source("src/SiloPlayer/Views/ItemDetailPage.xaml.cs");
         Assert.Contains("await LoadDetailRouteAsync(contentId, route?.LibraryId);", page);
-        Assert.Contains("ViewModel.LoadInLibraryAsync(contentId, libraryId,", page);
+        Assert.Contains("ViewModel.LoadRouteInLibraryAsync(contentId, libraryId,", page);
         var edit = page[page.IndexOf("private async Task OpenFreshEditMetadataAsync(", StringComparison.Ordinal)..];
         Assert.Contains("var libraryId = ViewModel.LibraryId;", edit);
         Assert.Contains("GetItemDetailAsync(item.ContentId, libraryId, loading.Token)", edit);

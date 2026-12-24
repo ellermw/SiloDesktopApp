@@ -125,11 +125,13 @@ public sealed partial class ItemDetailPage
         }
         Grid.SetColumn(content, 1);
         row.Children.Add(content);
-        var section = ViewModel.Seasons.Count == 1 ? EpisodesSection : SeasonsSection;
+        var seriesNavigation = _seriesScreen == null ? null : _seriesNavigationPanel;
+        var section = seriesNavigation ?? (ViewModel.Seasons.Count == 1 ? EpisodesSection : SeasonsSection);
         if (!section.Children.Contains(EpisodeOrderSummaryHost))
         {
-            (section == EpisodesSection ? SeasonsSection : EpisodesSection).Children.Remove(EpisodeOrderSummaryHost);
-            section.Children.Add(EpisodeOrderSummaryHost);
+            if (EpisodeOrderSummaryHost.Parent is Panel parent) parent.Children.Remove(EpisodeOrderSummaryHost);
+            var railIndex = seriesNavigation != null && _seriesRail != null ? section.Children.IndexOf(_seriesRail) : -1;
+            section.Children.Insert(railIndex >= 0 ? railIndex : section.Children.Count, EpisodeOrderSummaryHost);
         }
         EpisodeOrderSummaryHost.Content = row;
         EpisodeOrderSummaryHost.Visibility = Visibility.Visible;

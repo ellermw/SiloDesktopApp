@@ -1357,7 +1357,7 @@ public sealed partial class ItemDetailPage : Page
             // Watch before the first read, so a change that lands during it is not lost.
             BeginServerMetadataWatch(contentId);
             if (preparedItem == null) ShowBookSkeleton(libraryId);
-            await ViewModel.LoadInLibraryAsync(contentId, libraryId,
+            await ViewModel.LoadRouteInLibraryAsync(contentId, libraryId,
                 _playerService?.PendingProgressSave ?? Task.CompletedTask, preparedItem, navigationToken);
             if (_currentContentId == contentId) HideBookSkeleton();
             if (_currentContentId != contentId || navigationToken.IsCancellationRequested)
@@ -1505,6 +1505,7 @@ public sealed partial class ItemDetailPage : Page
 
                 SeasonsLoadError.Visibility = Visibility.Collapsed;
                 UpdateSeriesCountsFromLoadedSeasons();
+                if (_seriesScreen != null) RenderEpisodeOrderSummary();
                 SizeTvViewport();
 
                 // Paint the season result as soon as that request completes.

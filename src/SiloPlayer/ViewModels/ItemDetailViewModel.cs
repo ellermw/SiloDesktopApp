@@ -60,8 +60,11 @@ public partial class ItemDetailViewModel : ObservableObject,
     public int? LibraryId { get; private set; }
     public bool OwnsSeriesEpisodeSelection { get; set; }
 
-    public async Task LoadInLibraryAsync(string contentId, int? libraryId, Task? pendingProgressSave = null,
-        MediaItemDetail? preparedItem = null, CancellationToken cancellationToken = default)
+    public Task LoadInLibraryAsync(string contentId, int? libraryId, Task? pendingProgressSave = null)
+        => LoadRouteInLibraryAsync(contentId, libraryId, pendingProgressSave, null, CancellationToken.None);
+
+    internal async Task LoadRouteInLibraryAsync(string contentId, int? libraryId, Task? pendingProgressSave,
+        MediaItemDetail? preparedItem, CancellationToken cancellationToken)
     {
         // A new page can miss the close message while the final write is still pending.
         var refreshAfterSave = pendingProgressSave is { IsCompleted: false };
