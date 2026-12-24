@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 internal static class NativeDialogs
 {
@@ -9,5 +10,6 @@ internal static class NativeDialogs
     /// Wait for this before looking for a control inside the dialog.
     /// </summary>
     internal static bool IsRealized(ContentDialog? dialog)
-        => dialog is { IsLoaded: true, Content: FrameworkElement { IsLoaded: true } };
+        => dialog is { IsLoaded: true } and not { Content: FrameworkElement { IsLoaded: false } }
+            && VisualTreeHelper.GetChildrenCount(dialog) > 0;
 }
