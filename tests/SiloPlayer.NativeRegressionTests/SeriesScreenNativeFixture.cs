@@ -351,9 +351,21 @@ internal static class SeriesScreenNativeFixture
             var chosen = wire.HoldChosenEpisode();
             frame.Navigate(typeof(ItemDetailPage), "series-legacy", PageTransitionHelper.ForPageChange());
             var page = (ItemDetailPage)frame.Content;
+            void Pick(string season) => Invoke(Pills(page).Children.OfType<Button>().Single(button => Equals(button.Content, season)));
             await Until(() => episodes.Entered.Task.IsCompleted && page.ViewModel.Seasons.Count == 3, "legacy episode list is held");
-            Check(Pills(page).Children.OfType<Button>().Select(button => button.Content).SequenceEqual(new object[] { "Season 1", "Season 2", "Specials" }),
-                "A season the server marks as specials is named by its number.");
+            if (choice == "a season")
+            {
+                // The season choices appear with the first list. Play then waits when its season is chosen again.
+                episodes.Release.TrySetResult();
+                await Until(() => RailItems(page) == 1, "legacy series with its season choices");
+                Check(Pills(page).Children.OfType<Button>().Select(button => button.Content).SequenceEqual(new object[] { "Season 1", "Season 2", "Specials" }),
+                    "A season the server marks as specials is named by its number.");
+                Pick("Season 2");
+                await Until(() => RailItems(page) == 1 && page.ViewModel.Seasons.Count == 3, "another legacy season");
+                episodes = wire.HoldLegacyEpisodes();
+                Pick("Season 1");
+                await Until(() => episodes.Entered.Task.IsCompleted, "the play season's list is held again");
+            }
             var starts = await PlaybackStartsAsync();
             var writes = Volatile.Read(ref wire.RoomWrites);
             foreach (var action in new[] { "PlayButton_Click", "PlayFromStart_Click" })
@@ -362,7 +374,7 @@ internal static class SeriesScreenNativeFixture
             Check(!sending.IsCompleted, "Send to room did not wait for the legacy episode list.");
             if (choice == "a season")
             {
-                Invoke(Pills(page).Children.OfType<Button>().Single(button => Equals(button.Content, "Season 2")));
+                Pick("Season 2");
                 episodes.Release.TrySetResult();
                 await Until(() => RailItems(page) == 1 && sending.IsCompleted, "season chosen while Play waits");
             }
