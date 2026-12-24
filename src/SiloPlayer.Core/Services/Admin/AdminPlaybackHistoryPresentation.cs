@@ -65,7 +65,7 @@ public static class AdminPlaybackHistoryPresentation
         PlayMethod = row.PlayMethod, VideoDecision = row.VideoDecision, AudioDecision = row.AudioDecision,
         PositionSeconds = row.WatchedSeconds, FileDuration = row.DurationSeconds is >= 0 and < long.MaxValue ? (long)row.DurationSeconds.Value : null,
         HasPlaybackControl = false, StartedAt = row.StartedAt, UpdatedAt = row.EndedAt,
-        ClientIp = row.ClientIp, ClientName = row.ClientName, ClientVersion = row.ClientVersion,
+        ClientIp = row.ClientIp, ClientName = row.ClientName, ClientVersion = row.ClientVersion, ClientBuild = row.ClientBuild, MediaTransport = row.MediaTransport,
         DeviceId = row.DeviceId, DevicePlatform = row.DevicePlatform, IsJellyfinClient = row.IsJellyfinClient,
         TranscodeAudio = row.AudioDecision == "transcode" || (row.PlayMethod == "transcode" && !string.IsNullOrEmpty(row.TargetAudioCodec)),
         TargetVideoCodec = row.TargetVideoCodec, TargetResolution = row.TargetResolution, TargetAudioCodec = row.TargetAudioCodec,

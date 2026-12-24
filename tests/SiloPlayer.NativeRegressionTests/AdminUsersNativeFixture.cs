@@ -156,7 +156,7 @@ internal static class AdminUsersNativeFixture
                 return Items(liveRows);
             }
             if (path == "/api/v2/admin/sessions")
-                return Items("{\"session_id\":\"s1\",\"profile_id\":\"p2\",\"profile_name\":\"Primary\",\"media_title\":\"Severance\",\"series_title\":\"Severance\",\"season_number\":2,\"episode_number\":4,\"client_label\":\"Silo for Windows\",\"client_ip\":\"192.168.1.20\",\"position_seconds\":1500,\"file_duration\":3300,\"play_method\":\"direct\",\"effective_play_method\":\"direct\"}");
+                return Items("{\"session_id\":\"s1\",\"profile_id\":\"p2\",\"profile_name\":\"Primary\",\"media_title\":\"Severance\",\"series_title\":\"Severance\",\"season_number\":2,\"episode_number\":4,\"client_label\":\"Silo for Windows\",\"client_name\":\"Silo for Windows\",\"client_version\":\"1.2.2788\",\"client_ip\":\"192.168.1.20\",\"position_seconds\":1500,\"file_duration\":3300,\"play_method\":\"direct\",\"effective_play_method\":\"direct\"}");
             if (path == "/api/v2/admin/playback-history")
                 return Items("{\"session_id\":\"h1\",\"media_item_id\":\"m1\",\"media_title\":\"The Strike\",\"series_title\":\"Severance\",\"season_number\":2,\"episode_number\":3,\"profile_id\":\"p2\",\"profile_name\":\"Primary\",\"play_method\":\"direct\",\"ended_at\":\"" + Ago(TimeSpan.FromHours(20)) + "\",\"end_position_seconds\":3200,\"duration_seconds\":3300,\"completed\":true}," +
                     "{\"session_id\":\"h2\",\"media_item_id\":\"m2\",\"media_title\":\"Dune: Part Two\",\"profile_id\":\"p3\",\"profile_name\":\"Kids\",\"play_method\":\"transcode\",\"ended_at\":\"" + Ago(TimeSpan.FromDays(2)) + "\",\"end_position_seconds\":1800,\"duration_seconds\":9960,\"completed\":false}," +
@@ -168,7 +168,7 @@ internal static class AdminUsersNativeFixture
                 return Items("{\"client_ip\":\"192.168.1.20\",\"first_seen\":\"" + Ago(TimeSpan.FromDays(80)) + "\",\"last_seen\":\"" + Ago(TimeSpan.FromHours(2)) + "\",\"request_count\":18400,\"location\":\"local\"}," +
                     "{\"client_ip\":\"203.0.113.77\",\"first_seen\":\"" + Ago(TimeSpan.FromDays(2)) + "\",\"last_seen\":\"" + Ago(TimeSpan.FromDays(1)) + "\",\"request_count\":52,\"location\":\"remote\"}");
             if (path.EndsWith("/devices", StringComparison.Ordinal))
-                return Items("{\"device_id\":\"device2\",\"device_name\":\"Pixel 8\",\"device_platform\":\"android\",\"last_seen_at\":\"" + Ago(TimeSpan.FromHours(3)) + "\",\"override_count\":2,\"profiles\":[{\"profile_id\":\"p2\"}]}," +
+                return Items("{\"device_id\":\"device2\",\"device_name\":\"Pixel 8\",\"device_platform\":\"android\",\"client_version\":\"1.3.0\",\"client_build\":\"31\",\"last_seen_at\":\"" + Ago(TimeSpan.FromHours(3)) + "\",\"override_count\":2,\"profiles\":[{\"profile_id\":\"p2\"}]}," +
                     "{\"device_id\":\"device3\",\"device_name\":\"Living room TV\",\"device_platform\":\"tv\",\"last_seen_at\":\"" + Ago(TimeSpan.FromDays(4)) + "\",\"override_count\":0,\"profiles\":[{\"profile_id\":\"p3\"}]}");
             if (path.EndsWith("/downloads", StringComparison.Ordinal))
                 return Items("{\"id\":\"d1\",\"device_id\":\"device3\",\"profile_id\":\"p3\",\"content_id\":\"movie1\",\"episode_id\":\"\",\"title\":\"Dune: Part Two\",\"status\":\"completed\",\"quality\":\"original\",\"file_size\":14200000000,\"created_at\":\"" + Ago(TimeSpan.FromDays(6)) + "\"}," +

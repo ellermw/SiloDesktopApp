@@ -31,6 +31,7 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
     private readonly TextBox _search;
     private readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly ToggleButton _burnIn;
+    private readonly ToggleButton _siloDirect;
     private readonly ComboBox _user;
     private readonly ComboBox _profile;
     private readonly ComboBox _completion, _library, _method, _network;
@@ -121,6 +122,26 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
         searchIcon.IsHitTestVisible = false;
         search.Children.Add(searchIcon);
 
+        // Official #6861: before the burn-in toggle, and only on a server whose history takes media_transport.
+        var siloLabel = AdminText.T("web.player.routeBadge.siloDirect");
+        var siloContent = Inline(6);
+        siloContent.Children.Add(SiloPlayer.Controls.AdminMonitorUi.Icon("cable", 14, Brush("PrimaryTextBrush")));
+        siloContent.Children.Add(Text(siloLabel, 12));
+        _siloDirect = new ToggleButton { Content = siloContent, Height = 36, Padding = new(10, 0, 10, 0), CornerRadius = new(8), Visibility = Visibility.Collapsed };
+        _siloDirect.Background = Brush("AppBackgroundBrush");
+        _siloDirect.BorderBrush = Brush("BorderBrush");
+        _siloDirect.BorderThickness = new(1);
+        foreach (var state in new[] { "Checked", "CheckedPointerOver", "CheckedPressed" })
+        {
+            _siloDirect.Resources["ToggleButtonBackground" + state] = A.Solid(A.Foreground, 0.12);
+            _siloDirect.Resources["ToggleButtonBorderBrush" + state] = Brush("BorderBrush");
+        }
+        AutomationProperties.SetName(_siloDirect, siloLabel);
+        AutomationProperties.SetAutomationId(_siloDirect, "AdminHistorySiloDirect");
+        ToolTipService.SetToolTip(_siloDirect, AdminText.T("web.player.routeBadge.siloDirectTitle"));
+        _siloDirect.Checked += (_, _) => { if (!_syncing) ChangeQuery("media_transport", "direct"); };
+        _siloDirect.Unchecked += (_, _) => { if (!_syncing) ChangeQuery("media_transport", null); };
+
         var burnInLabel = U.T("web.admin.history.filter.burnInOnly");
         var burnInContent = Inline(6);
         burnInContent.Children.Add(SiloPlayer.Controls.AdminMonitorUi.Icon("flame", 14, Brush("PrimaryTextBrush")));
@@ -139,9 +160,10 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
         _burnIn.Checked += (_, _) => { if (!_syncing) ChangeQuery("subtitle_burn_in", "true"); };
         _burnIn.Unchecked += (_, _) => { if (!_syncing) ChangeQuery("subtitle_burn_in", null); };
         var filters = new LogsWrapPanel { GrowFields = true };
-        foreach (var control in new FrameworkElement[] { search, _user, _profile, _library, _method, _completion, _network, _burnIn })
+        foreach (var control in new FrameworkElement[] { search, _user, _profile, _library, _method, _completion, _network, _siloDirect, _burnIn })
             filters.Children.Add(control);
         _burnIn.Width = 142;
+        _siloDirect.Width = 142;
         var toolbar = Stack(8);
         toolbar.Children.Add(filters);
         toolbar.Children.Add(_chips);
@@ -464,6 +486,10 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
             U.Select(_method, filter.PlayMethod ?? "all");
             U.Select(_completion, filter.CompletedValue);
             U.Select(_network, filter.StreamLocation ?? "all");
+            _siloDirect.Visibility = state.CapabilitiesKnown && state.SupportsMediaTransport ? Visibility.Visible : Visibility.Collapsed;
+            _siloDirect.IsChecked = filter.RequestMediaTransport != null;
+            _siloDirect.Background = filter.RequestMediaTransport != null ? A.Solid(A.Foreground, 0.12) : Brush("AppBackgroundBrush");
+            _siloDirect.IsEnabled = richFilters;
             _burnIn.IsChecked = filter.SubtitleBurnIn;
             _burnIn.Background = filter.SubtitleBurnIn ? A.Solid(A.Foreground, 0.12) : Brush("AppBackgroundBrush");
             U.Select(_pageSize, state.PageSize.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -480,6 +506,9 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
         // The library picker already represents the scope unless the server cannot apply it.
         if (filter.RequestLibraryId == null && state.Filter.RequestLibraryId is { } unavailableLibrary)
             chips = [.. chips, new("library_id", U.T("admin.native.playbackAudit.libraryChip", ("value", unavailableLibrary)), ["library_id"])];
+        // The toggle represents the scope unless the server cannot apply it; then a chip lets the admin remove it.
+        if (filter.RequestMediaTransport == null && state.Filter.RequestMediaTransport != null)
+            chips = [.. chips, new("media_transport", AdminText.T("web.player.routeBadge.siloDirect"), ["media_transport"])];
         RenderChips(chips);
     }
 
@@ -683,7 +712,8 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
                 clientLine.Children.Add(badge);
             }
             client.Children.Add(clientLine);
-            if (!string.IsNullOrEmpty(row.DevicePlatform)) client.Children.Add(Text(row.DevicePlatform, 11, true));
+            var platform = string.Join(" · ", new[] { row.DevicePlatform ?? "", AdminAppVersion.Format(row.ClientVersion, row.ClientBuild) }.Where(part => part.Length > 0));
+            if (platform.Length > 0) client.Children.Add(Text(platform, 11, true));
 
             var watch = Stack(4);
             var watchText = Text(P.WatchTimeText(row));
@@ -714,7 +744,13 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
             ffmpegLink.Click += (_, _) => AdminShellPage.Open(ffmpegRequest);
             logs.Children.Add(ffmpegLink);
 
-            var grid = table.Add([media, user, profile, client, MethodBadge(row), watch, StatusBadge(row, 11), ended, logs]);
+            FrameworkElement method = MethodBadge(row);
+            if (AdminActivityPresentation.IsSiloDirect(row.MediaTransport))
+            {
+                var column = Stack(4); column.HorizontalAlignment = HorizontalAlignment.Left; column.Children.Add(method);
+                column.Children.Add(HistorySiloDirectBadge("AdminHistorySiloDirectRow_" + row.SessionId)); method = column;
+            }
+            var grid = table.Add([media, user, profile, client, method, watch, StatusBadge(row, 11), ended, logs]);
             AutomationProperties.SetAutomationId(grid, "AdminHistoryRow_" + row.SessionId);
             grid.Background = _transparentRow;
             grid.Tapped += (_, args) =>

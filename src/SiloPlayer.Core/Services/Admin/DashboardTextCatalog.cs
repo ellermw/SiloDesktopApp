@@ -626,6 +626,8 @@ internal static class DashboardTextCatalog
         ["web.player.routeBadge.locationAria"] = "Stream location: {location, select, local {Local} other {Remote}}",
         ["web.player.routeBadge.locationTitle"] = "The server classified this stream as {location, select, local {local} remote {remote} other {{location}}} for bitrate policy.",
         ["web.player.routeBadge.network"] = "Network",
+        ["web.player.routeBadge.siloDirect"] = "Silo Direct",
+        ["web.player.routeBadge.siloDirectTitle"] = "Media travels over a direct connection between the device and this server.",
         ["web.player.routeBadge.networkAria"] = "Network: {name}",
         ["web.player.routeBadge.networkTitle"] = "Playback uses the {name} network.",
         ["web.player.routeBadge.nodeTitle"] = "{label}: {name}",

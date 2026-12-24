@@ -12,6 +12,27 @@ public sealed class AdminActivityListStateTests
         AdminActivityPresentationTests.Session(x => { x.SessionId = "c"; x.Username = "max"; x.MediaTitle = "Cars"; x.StartedAt = "2026-11-14T09:00:00Z"; x.ClientLabelFull = "Silo iOS 2.1 (build 5)"; }),
     ];
 
+    // Official #6856: Silo Direct is a filter like the others, and the build a row shows can be searched for.
+    [Fact]
+    public void SiloDirectIsAFilterThatClearsAndSearchFindsTheBuild()
+    {
+        SiloPlayer.Core.Models.Admin.AdminActivitySession[] sessions =
+        [
+            AdminActivityPresentationTests.Session(x => { x.SessionId = "d"; x.MediaTransport = "direct"; x.ClientName = "Silo"; x.ClientVersion = "2.0"; x.ClientBuild = "44"; x.ClientLabelFull = "Silo 2.0 Beta"; }),
+            AdminActivityPresentationTests.Session(x => { x.SessionId = "r"; x.MediaTransport = "regular"; }),
+        ];
+        var state = new AdminActivityListState();
+        Assert.Equal(1, AdminActivityListState.SiloDirectCount(sessions));
+        state.ToggleSiloDirect();
+        Assert.Equal(["d"], state.Apply(sessions).Select(s => s.SessionId));
+        Assert.Equal(1, state.ActiveFilterCount);
+        state.ClearFilters();
+        Assert.False(state.SiloDirectOnly);
+        Assert.Equal(2, state.Apply(sessions).Count);
+        state.Search = "(44)";
+        Assert.Equal(["d"], state.Apply(sessions).Select(s => s.SessionId));
+    }
+
     [Fact]
     public void DefaultSortIsTimeDescendingAndNewFieldsStartAscending()
     {

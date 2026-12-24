@@ -756,6 +756,28 @@ internal static partial class AdminDashboardNativeFixture
         Resize(1440);
         await Task.Delay(400);
 
+        // Official #6856 and #6691: a Silo Direct stream is marked ahead of its client, without a network badge, and the client shows its build.
+        var usual = server.SessionRows[2];
+        server.SessionRows[2] = CurrentSession(2, row =>
+        {
+            row["media_transport"] = "direct"; row["client_name"] = "Silo for Android TV"; row["client_version"] = "1.3.0"; row["client_build"] = "31";
+        });
+        await activity.RefreshSessionsAsync();
+        await Until(() => Descendants(nowPlaying).OfType<TextBlock>().Any(text => text.Text == "Silo for Android TV 1.3.0 (31)"));
+        var direct = Cards(nowPlaying).Single(card => Descendants(card).OfType<TextBlock>().Any(text => text.Text == "Silo Direct"));
+        var network = DashboardText.T("web.player.routeBadge.network");
+        Check(!Descendants(direct).OfType<TextBlock>().Any(text => text.Text.StartsWith(network, StringComparison.Ordinal) && text.ActualWidth > 0),
+            "a Silo Direct card names no network");
+        foreach (var width in new[] { 1440, 800 })
+        {
+            Resize(width); await Task.Delay(400);
+            await CaptureAsync(nowPlaying, $"dashboard-silo-direct-{width}.png");
+        }
+        Resize(1440);
+        server.SessionRows[2] = usual;
+        await activity.RefreshSessionsAsync();
+        await Task.Delay(400);
+
         var recent = WidgetFrame(page, DashboardRegistry.RecentActivity);
         recent.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
         await Task.Delay(350);

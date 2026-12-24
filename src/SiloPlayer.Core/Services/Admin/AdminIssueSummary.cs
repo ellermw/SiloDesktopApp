@@ -196,7 +196,7 @@ public static partial class AdminIssueSummary
         var parts = new List<string>();
         if (!string.IsNullOrEmpty(playback.PlayMethod))
             parts.Add(playback.PlayMethod + (playback.AdaptationReasons.Count > 0 ? $" ({JoinList(playback.AdaptationReasons)})" : ""));
-        var client = string.Join(" ", new[] { playback.ClientName, playback.ClientVersion }.Where(part => !string.IsNullOrEmpty(part)));
+        var client = AdminActivityPresentation.ClientVersionLabel(playback.ClientName, playback.ClientVersion, playback.ClientBuild);
         if (client.Length > 0) parts.Add(client);
         if (!string.IsNullOrEmpty(playback.DevicePlatform)) parts.Add(playback.DevicePlatform);
         var target = string.Join(" ", new[] { playback.TargetResolution, playback.TargetVideoCodec }.Where(part => !string.IsNullOrEmpty(part)));

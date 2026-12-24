@@ -426,7 +426,9 @@ public sealed partial class AdminUsersPage
         var rows = sessions.Select(session =>
         {
             var meta = new[] { session.Text("profile_name").Length > 0 ? T("web.admin.users.detail.overview.watching.profile", ("name", session.Text("profile_name"))) : "",
-                session.Text("client_label", session.Text("client_name")), session.Text("client_ip") }.Where(part => part.Length > 0);
+                // The live list's rule: a client that names itself shows its version and build.
+                AdminActivityPresentation.SessionClientLabel(session.Text("client_name"), session.Text("client_version"), session.Text("client_build"), session.Text("client_label")),
+                session.Text("client_ip") }.Where(part => part.Length > 0);
             var duration = session["file_duration"] is JsonValue d && d.TryGetValue<double>(out var length) ? length : 0;
             var position = session["position_seconds"] is JsonValue p && p.TryGetValue<double>(out var at) ? at : 0;
             var label = duration > 0 ? Trailing("") : null;
@@ -751,6 +753,9 @@ public sealed partial class AdminUsersPage
             var tile = new Border { Width = 32, Height = 32, CornerRadius = new(8), Background = Brush("AccentBackgroundBrush"), Child = MutedIcon("monitor-smartphone", 16) };
             var count = device.Count("override_count");
             var meta = PlatformLabel(platform);
+            // Official DevicesCard: the version and build follow the platform where the app reported a version.
+            if (device.Text("client_version").Length > 0)
+                meta += (meta.Length > 0 ? " · " : "") + AdminAppVersion.Format(device.Text("client_version"), device.Text("client_build"));
             if (count > 0) meta += (meta.Length > 0 ? " · " : "") + T("web.admin.users.detail.activity.devices.savedSettings", ("count", count), ("count_text", count));
             var trailing = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             trailing.Children.Add(Trailing(LastSeen(device.Text("last_seen_at", device.Text("last_updated")))));
