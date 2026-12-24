@@ -4,8 +4,12 @@ namespace SiloPlayer.Core.Api;
 
 public partial class CatalogApi
 {
+    // An administrator can turn the feature on or off while the app is open, so the answer ages
+    // out after the official client's minute (useUnavailableEpisodesAvailable).
+    private static readonly TimeSpan UnavailableCapabilityLifetime = TimeSpan.FromSeconds(60);
+    internal TimeProvider UnavailableCapabilityClock { get; set; } = TimeProvider.System;
     private readonly SemaphoreSlim _unavailableCapabilityRead = new(1);
-    private (ApiRequestContext Context, bool Available)? _unavailableCapability;
+    private (ApiRequestContext Context, bool Available, long ReadAt)? _unavailableCapability;
 
     public async Task<bool> CanShowUnavailableEpisodesAsync(CancellationToken ct = default)
     {
@@ -14,7 +18,8 @@ public partial class CatalogApi
         try
         {
             if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Catalog scope changed.", ct);
-            if (_unavailableCapability is { } cached && cached.Context == context) return cached.Available;
+            if (_unavailableCapability is { } cached && cached.Context == context
+                && UnavailableCapabilityClock.GetElapsedTime(cached.ReadAt) < UnavailableCapabilityLifetime) return cached.Available;
             bool available;
             try
             {
@@ -24,7 +29,7 @@ public partial class CatalogApi
             }
             catch (ApiException ex) when (ex.StatusCode == 404) { available = false; }
             if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Catalog scope changed.", ct);
-            _unavailableCapability = (context, available);
+            _unavailableCapability = (context, available, UnavailableCapabilityClock.GetTimestamp());
             return available;
         }
         finally { _unavailableCapabilityRead.Release(); }

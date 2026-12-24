@@ -37,6 +37,31 @@ public sealed class SeriesUnavailableEpisodesApiTests
     }
 
     [Fact]
+    public async Task UnavailableCapabilityIsReadAgainAfterAMinuteAndNeverRemembersAFailure()
+    {
+        using var transport = new Wire((200, """{"state":"disabled"}"""), (503, "{}"), (200, """{"state":"available"}"""));
+        using var http = new HttpClient(transport);
+        var clock = new Clock();
+        var api = new CatalogApi(Client(http)) { UnavailableCapabilityClock = clock };
+        Assert.False(await api.CanShowUnavailableEpisodesAsync());
+        clock.Advance(TimeSpan.FromSeconds(59));
+        Assert.False(await api.CanShowUnavailableEpisodesAsync());
+        Assert.Single(transport.Paths);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await Assert.ThrowsAsync<ApiException>(() => api.CanShowUnavailableEpisodesAsync());
+        Assert.True(await api.CanShowUnavailableEpisodesAsync());
+        Assert.Equal(3, transport.Paths.Count);
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        private long _ticks = 1;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan by) => _ticks += by.Ticks;
+    }
+
+    [Fact]
     public async Task CatalogOfferAndFollowKeepLibraryAndSeasonIdentity()
     {
         const string body = """{"catalog_season_id":"show:season:2","media_type":"series","tmdb_id":42,"seasons":[2],"future_field":"preserved"}""";
