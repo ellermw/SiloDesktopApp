@@ -519,7 +519,7 @@ public sealed partial class RequestDetailPage : Page
             poster.Children.Add(new TextBlock { Text = MediaItemCardActions.SeasonName(season), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
             poster.Children.Add(image);
             card.Children.Add(new Border { CornerRadius = new CornerRadius(12), Background = Brush("SurfaceRaisedBrush"), Child = poster });
-            card.Children.Add(new TextBlock { Text = season.Name ?? MediaItemCardActions.SeasonName(season), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            card.Children.Add(new TextBlock { Text = MediaItemCardActions.SeasonName(season), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
             var meta = new[] { season.AirDate is { Length: >= 4 } airDate ? airDate[..4] : null, season.EpisodeCount > 0 ? $"{season.EpisodeCount} episode{(season.EpisodeCount == 1 ? "" : "s")}" : null }.Where(s => s != null);
             card.Children.Add(new TextBlock { Text = MediaItemCardActions.SeasonMeta(season), FontSize = 12, Opacity = 0.65 });
             if (state != null) card.Children.Add(new TextBlock { Text = state, FontSize = 12, Opacity = 0.75 });

@@ -1220,11 +1220,11 @@ public sealed partial class WatchTogetherRoomPage : Page
             BuildPickerSeasons(seasonsResp.Seasons);
             if (_drillDownInitialSeason.HasValue && detail is null && _pickerEpisodeLabels is not null)
                 _ = RefreshSeriesPickerHeaderAsync(series, seasonsResp.Seasons.Count);
-            // Display-only season rows: a server season title is shown as sent; generated labels follow the language.
+            // Display-only season rows, named by number as the WebUI names them; the label follows the language.
             List<SiloPlayer.Core.Models.Home.MediaItem> SeasonItems() => seasonsResp.Seasons.Select(s => new SiloPlayer.Core.Models.Home.MediaItem
             {
                 ContentId = s.ContentId,
-                Title = !string.IsNullOrWhiteSpace(s.Title) ? s.Title : SeasonLabel(s.SeasonNumber),
+                Title = SeasonLabel(s.SeasonNumber),
                 Type = "season",
                 PosterUrl = s.PosterUrl,
                 Overview = EpisodeCountText(s.EpisodeCount),
