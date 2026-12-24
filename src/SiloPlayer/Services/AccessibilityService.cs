@@ -53,6 +53,19 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
         ApplyTypography(root, TextScaleFactor, settings.UiTextWeight == "strong");
     }
 
+    /// <summary>
+    /// Sizes only the text that has no size from an earlier walk, for what a page draws after it was walked. Text already sized
+    /// is left as it is, so a size the page has changed since is not put back.
+    /// </summary>
+    public void ApplySavedToNew(DependencyObject root)
+    {
+        var settings = settingsService.Load();
+        var scale = TextScaleFactor;
+        var strong = settings.UiTextWeight == "strong";
+        if (scale == 1 && !strong) return;
+        ApplyTypographyTree(root, scale, strong, onlyNew: true);
+    }
+
     /// <summary>Whether <see cref="ApplySaved"/> has anything to do; false with default text that was never changed.</summary>
     public bool NeedsApplySaved
     {
@@ -71,12 +84,14 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
         ApplyTypographyTree(node, scale, strong);
     }
 
-    private void ApplyTypographyTree(DependencyObject node, double scale, bool strong)
+    private void ApplyTypographyTree(DependencyObject node, double scale, bool strong, bool onlyNew = false)
     {
         // Capture/apply descendants while their inherited font is still unscaled.
         // Changing a parent first made newly realized child baselines compound the scale.
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
-            ApplyTypographyTree(VisualTreeHelper.GetChild(node, i), scale, strong);
+            ApplyTypographyTree(VisualTreeHelper.GetChild(node, i), scale, strong, onlyNew);
+
+        if (onlyNew && node is FrameworkElement element && element.GetValue(BaselineProperty) != null) return;
 
         if (node is TextBlock text)
         {

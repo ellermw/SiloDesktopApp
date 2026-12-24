@@ -141,6 +141,7 @@ public sealed partial class AdminShellPage : Page
         {
             void Release()
             {
+                if (!IsLoaded) StopTextSize();
                 if (IsLoaded || !_attached) return;
                 _detachedByUnload = _navigated;
                 Depart();
@@ -649,14 +650,16 @@ public sealed partial class AdminShellPage : Page
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _textSizeTimer;
     private FrameworkElement? _textSizePage;
     private bool _textSizeStale;
+    private bool _textSizeWalked;
     private DateTimeOffset _textSizeUntil;
     /// <summary>How many times a page in the frame has been walked for the app's text size (the fixtures).</summary>
     internal int TextSizeWalks { get; private set; }
 
     /// <summary>
     /// The app's text size for a page shown in the shell's frame. Only the outer frame's navigation walks a new page, so without this a
-    /// page reached from another admin page is drawn at the default size. The page is walked once it has loaded, and again only after
-    /// its layout changes while its first content is still arriving. Nothing is walked or watched while the text is at its default.
+    /// page reached from another admin page is drawn at the default size. The page is walked once it has loaded. While its first content
+    /// is still arriving, a layout change brings another look that sizes only what is new. Nothing is walked or watched while the text
+    /// is at its default and was never changed.
     /// </summary>
     private void ApplyTextSize()
     {
@@ -664,6 +667,7 @@ public sealed partial class AdminShellPage : Page
         if (_frame.Content is not FrameworkElement page || _accessibility is not { NeedsApplySaved: true }) return;
         _textSizePage = page;
         _textSizeStale = true;
+        _textSizeWalked = false;
         _textSizeUntil = DateTimeOffset.UtcNow + TextSizeSettle;
         page.LayoutUpdated += OnTextSizeLayout;
         if (_textSizeTimer == null)
@@ -686,7 +690,10 @@ public sealed partial class AdminShellPage : Page
             // Templates are applied first, so a control's text is sized from its own value and not from an already scaled parent.
             page.UpdateLayout();
             TextSizeWalks++;
-            _accessibility?.ApplySaved(page);
+            // The first walk puts a revisited page at today's size; later ones leave the sizes the page already has.
+            if (_textSizeWalked) _accessibility?.ApplySavedToNew(page);
+            else _accessibility?.ApplySaved(page);
+            _textSizeWalked = true;
             // The layout this walk itself changed is settled here, so only what the page draws next asks for another.
             page.UpdateLayout();
             _textSizeStale = false;

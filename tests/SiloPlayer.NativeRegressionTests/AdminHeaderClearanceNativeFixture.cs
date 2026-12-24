@@ -536,6 +536,16 @@ internal static class AdminHeaderClearanceNativeFixture
             Program.Log("TRACE text drawn after the page was walked: " + (late.Count == 0 ? "none" : string.Join("; ", late)));
             Check(late.Count == 0, "every text of every visited page takes the largest size, what its first reads bring included");
 
+            // A size the page changes after it was walked stays, although the watch looks again after that layout.
+            await Visit(AdminRoute.GeneralSettings);
+            var resized = Measured().Body;
+            var chosen = resized.FontSize + 7;
+            var before = Walks();
+            resized.FontSize = chosen;
+            await Task.Delay(700);
+            Check(Walks() > before && Math.Abs(resized.FontSize - chosen) < .01,
+                $"a size the page changes afterwards is not put back ({resized.FontSize:0.##} of {chosen:0.##}, {Walks() - before} looks)");
+
             // A page that has stopped changing is left alone, and after the settle window nothing watches it.
             await Visit(AdminRoute.GeneralSettings);
             await Task.Delay(1500);
