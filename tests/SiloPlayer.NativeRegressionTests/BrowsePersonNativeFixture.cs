@@ -225,6 +225,8 @@ internal static class BrowsePersonNativeFixture
             var dialog = Dialogs(owner.XamlRoot).OfType<EditPersonDialog>().Single(); active = dialog;
             var inputs = (Dictionary<string, TextBox>)typeof(EditPersonDialog).GetField("_inputs", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(dialog)!;
             inputs["name"].Text = "Saved through the actual person page";
+            // The dialog's command row is built a little after its popup opens.
+            await Until(() => Descendants<Button>(dialog).Any(button => button.Name == "PrimaryButton"));
             Invoke(Descendants<Button>(dialog).Single(button => button.Name == "PrimaryButton"));
             await Until(() => dialog.HasSaved && film.ViewModel.Person?.Name == wire.Name && ((TextBlock)film.FindName("PersonName")).Text == wire.Name);
             active = null;
