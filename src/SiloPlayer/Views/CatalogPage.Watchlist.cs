@@ -155,11 +155,12 @@ public sealed partial class CatalogPage
     }
     private void ApplyExternalTitleLayout(double viewportWidth)
     {
-        var breakpointWidth = PageShell.ActualWidth > 0 ? PageShell.ActualWidth : viewportWidth;
-        var width = Math.Max(240, breakpointWidth - ExternalWatchlistScroller.Padding.Left - ExternalWatchlistScroller.Padding.Right);
-        // The external watchlist uses cardGridClasses("large") independently
-        // of the library's configurable poster density.
-        var columns = breakpointWidth >= 1280 ? 6 : breakpointWidth >= 1024 ? 5 : breakpointWidth >= 768 ? 4 : breakpointWidth >= 640 ? 3 : 2;
+        var pageWidth = PageShell.ActualWidth > 0 ? PageShell.ActualWidth : viewportWidth;
+        var width = Math.Max(240, pageWidth - ExternalWatchlistScroller.Padding.Left - ExternalWatchlistScroller.Padding.Right);
+        // The external watchlist uses cardGridClasses("large") independently of the library's configurable
+        // poster density, and those are window breakpoints: the open sidebar does not take columns away.
+        var windowWidth = SiloPlayer.Helpers.WebUiViewport.Width(this, pageWidth);
+        var columns = windowWidth >= 1280 ? 6 : windowWidth >= 1024 ? 5 : windowWidth >= 768 ? 4 : windowWidth >= 640 ? 3 : 2;
         const int gap = 16;
         _externalTitleWidth = Math.Floor((width - (columns - 1) * gap) / columns);
         ExternalTitlesLayout.MinColumnSpacing = ExternalTitlesLayout.MinRowSpacing = gap;
@@ -175,7 +176,7 @@ public sealed partial class CatalogPage
         for (var i = 0; i < 6; i++)
             if (ExternalTitlesSkeleton.TryGetElement(i) is Border placeholder) { placeholder.Width = _externalTitleWidth; placeholder.Height = _externalTitleWidth * 1.5; }
         SiloPlayer.Controls.MediaItemCardActions.BindText(ExternalWatchlistTabLabel, "Text", element => element.Text = ActualWidth < 640 ? SiloPlayer.Core.Localization.AppStrings.Get("web.library.watchlist.notInLibraryTabShort", fallback: "Not in library") : SiloPlayer.Core.Localization.AppStrings.Get("web.library.watchlist.notInLibraryTab", fallback: "Not in your library yet"));
-        var compact = breakpointWidth < 640;
+        var compact = pageWidth < 640;
         ExternalWatchlistHintGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
         Grid.SetColumn(ExternalWatchlistDiscoverLink, compact ? 0 : 1);
         Grid.SetRow(ExternalWatchlistDiscoverLink, compact ? 1 : 0);

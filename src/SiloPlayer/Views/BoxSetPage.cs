@@ -194,6 +194,7 @@ public sealed partial class BoxSetPage : Page, IRecipient<MediaSurfaceChanged>, 
         var movies = new ItemsControl { ItemsPanel = (ItemsPanelTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load("<ItemsPanelTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ItemsWrapGrid Orientation='Horizontal'/></ItemsPanelTemplate>") };
         foreach (var movie in set.Items.Where(BoxSetDetail.IsMovieMember)) movies.Items.Add(new PosterCard { MediaItem = movie, Margin = new Thickness(0, 0, 16, 16) });
         _movies = movies; Body.Children.Add(movies);
+        movies.SizeChanged += (_, _) => LayoutMovies(movies);
         if (set.Items.Count == 0) Body.Children.Add(new TextBlock { Text = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.boxSet.unavailableBody") });
         Body.Children.Add(_refreshNotice = new TextBlock { Text = "Could not refresh box set. Showing the last loaded details.", TextWrapping = TextWrapping.Wrap });
         _refreshRetry = SiloPlayer.Controls.MediaItemCardActions.Localize(new Button { Content = "Try again" }, content: "common.tryAgain");
@@ -201,6 +202,31 @@ public sealed partial class BoxSetPage : Page, IRecipient<MediaSurfaceChanged>, 
         Body.Children.Add(_refreshRetry);
         UpdateDetail(set);
     }
+    // The web's poster grid (upstream BoxSetPage uses ItemGrid): columns by window width, cards filling them.
+    private void LayoutMovies(ItemsControl movies)
+    {
+        if (movies.ActualWidth <= 0) return;
+        var customization = App.Services.GetRequiredService<UICustomizationService>();
+        var gap = customization.CardPresentation.PosterSize == "large" ? 16d : 12d;
+        var columns = customization.GetPosterColumnCount(WebUiViewport.Width(this, ActualWidth));
+        // Each card trails one gap; the last column's hangs into this margin.
+        if (movies.Margin.Right != -gap) { movies.Margin = new Thickness(0, 0, -gap, 0); return; }
+        var width = Math.Max(UICustomizationService.MinimumGridCardWidth, Math.Floor(movies.ActualWidth / columns) - gap);
+        var height = 0d;
+        foreach (var card in movies.Items.OfType<PosterCard>())
+        {
+            card.Margin = new Thickness(0, 0, gap, gap);
+            card.SetCatalogGridLayout(width);
+            height = card.Height;
+        }
+        if (movies.ItemsPanelRoot is ItemsWrapGrid panel && height > 0)
+        {
+            panel.ItemWidth = width + gap;
+            panel.ItemHeight = height + gap;
+            panel.MaximumRowsOrColumns = columns;
+        }
+    }
+
     private static bool SameLayout(BoxSetDetail previous, BoxSetDetail next) => previous.Id == next.Id && previous.LibraryId == next.LibraryId
         && LibraryPosterBinding.HasSameArtworkUrl(previous.PosterUrl, next.PosterUrl) && previous.PosterThumbhash == next.PosterThumbhash
         && LibraryPosterBinding.HasSameArtworkUrl(previous.BackdropUrl, next.BackdropUrl)
