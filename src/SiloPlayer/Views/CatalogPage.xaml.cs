@@ -48,6 +48,8 @@ public sealed partial class CatalogPage : Page,
     private DispatcherTimer? _debounce;
     private int _offset;
     private int _totalItems;
+    // Whether the server gave the whole list's exact count; the header shows nothing until it has.
+    private bool _totalExact;
     private bool _hasMore;
     private bool _loading;
     private bool _initializing = true;
@@ -137,6 +139,7 @@ public sealed partial class CatalogPage : Page,
         _pendingProgressSaves = new PendingCatalogWrites();
         var navigationToken = _navigationCts.Token;
         _personalDefaultOrderTouched = false;
+        _totalExact = false;
         RegisterMediaMessages();
         if (e.Parameter is CatalogNavigation navigation)
         {
@@ -159,7 +162,6 @@ public sealed partial class CatalogPage : Page,
             _titleKey = navigation.TitleKey;
             _titleArgs = SectionTitles.CopyArguments(navigation.TitleArgs);
             _keyedTitle = navigation.KeyedTitle;
-            _subtitleOverride = navigation.Subtitle;
             RefreshCatalogHeading();
         }
 
@@ -260,9 +262,8 @@ public sealed partial class CatalogPage : Page,
     private void UICustomization_Changed(object? sender, EventArgs e)
         => DispatcherQueue.TryEnqueue(() =>
         {
-            var width = Math.Min(Math.Max(ActualWidth, 320), 1400);
-            var gutter = width < 640 ? 16d : width < 1024 ? 24d : 40d;
-            ApplyCatalogCardLayout(width, gutter);
+            var width = Math.Max(ActualWidth, 320);
+            ApplyCatalogCardLayout(width, PageHeaderMetrics.Gutter(WebUiViewport.Width(this, width)));
             if (_source == "watchlist") ApplyExternalTitleLayout(ExternalWatchlistScroller.ActualWidth);
         });
 
@@ -343,8 +344,7 @@ public sealed partial class CatalogPage : Page,
             {
                 _items.Remove(item);
                 _totalItems = Math.Max(0, _totalItems - 1);
-                SiloPlayer.Controls.MediaItemCardActions.BindText(CountText, "Text", element => element.Text = _totalItems.ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture));
-                SiloPlayer.Controls.MediaItemCardActions.BindText(ResultNounText, "Text", element => element.Text = AppStrings.Uppercase(AppStrings.Get("web.catalog.page.resultNoun", new Dictionary<string, object?> { ["count"] = _totalItems })));
+                ShowResultCount();
                 EmptyText.Visibility = _items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 return;
             }
@@ -414,7 +414,6 @@ public sealed partial class CatalogPage : Page,
         // rows than the cards removed here.
         _totalItems = Math.Max(0, _totalItems - removed.Count);
         UpdateSectionCount();
-        CountPanel.Visibility = Visibility.Collapsed;
         if (undo != null && removed.Count > 0)
         {
             _undoGeneration++;
@@ -462,10 +461,16 @@ public sealed partial class CatalogPage : Page,
         _hasMore = false;
     }
 
+    // The header's count line (official #6752): held open while the count is read, and empty unless it is exact.
+    private void ShowResultCount()
+    {
+        PageSubtitleText.Visibility = CatalogCountLine.Reserved(_source, _externalWatchlist) ? Visibility.Visible : Visibility.Collapsed;
+        SiloPlayer.Controls.MediaItemCardActions.BindText(PageSubtitleText, "Text", element => element.Text = CatalogCountLine.Text(_source, _totalItems, _totalExact, _externalWatchlist));
+    }
+
     private void UpdateSectionCount()
     {
-        SiloPlayer.Controls.MediaItemCardActions.BindText(CountText, "Text", element => element.Text = _totalItems.ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture));
-        SiloPlayer.Controls.MediaItemCardActions.BindText(ResultNounText, "Text", element => element.Text = AppStrings.Uppercase(AppStrings.Get("web.catalog.page.resultNoun", new Dictionary<string, object?> { ["count"] = _totalItems })));
+        ShowResultCount();
         EmptyText.Visibility = _items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateSelectionUi();
     }
@@ -645,12 +650,11 @@ public sealed partial class CatalogPage : Page,
             foreach (var item in items.Skip(_items.Count)) _items.Add(item);
             _retainedMetadataRefresh = false;
             _retainedSectionWindowSize = null;
-            _offset = items.Count; _snapshot = snapshot; _totalItems = total; _hasMore = hasMore;
+            _offset = items.Count; _snapshot = snapshot; _totalItems = total; _totalExact = exact; _hasMore = hasMore;
             _sectionPrefixStale = false;
             ErrorText.Visibility = Visibility.Collapsed;
             CatalogErrorPanel.Visibility = Visibility.Collapsed;
             _selectedIds.IntersectWith(items.Select(item => item.ContentId));
-            CountPanel.Visibility = exact && _source != "section" ? Visibility.Visible : Visibility.Collapsed;
             UpdateSectionCount();
             LoadingRing.IsActive = false; LoadingRing.Visibility = Visibility.Collapsed;
             CatalogLoadingRepeater.Visibility = Visibility.Collapsed;
@@ -921,9 +925,8 @@ public sealed partial class CatalogPage : Page,
             _retainedMetadataRefresh = false;
             _hasMore = response.HasMore || _offset < response.Total;
             _totalItems = response.Total;
-            SiloPlayer.Controls.MediaItemCardActions.BindText(CountText, "Text", element => element.Text = _totalItems.ToString("N0", SiloPlayer.Core.Localization.AppStrings.FormatCulture));
-            SiloPlayer.Controls.MediaItemCardActions.BindText(ResultNounText, "Text", element => element.Text = AppStrings.Uppercase(AppStrings.Get("web.catalog.page.resultNoun", new Dictionary<string, object?> { ["count"] = response.Total })));
-            CountPanel.Visibility = response.TotalExact && _source != "section" ? Visibility.Visible : Visibility.Collapsed;
+            _totalExact = response.TotalExact;
+            ShowResultCount();
             EmptyText.Visibility = _items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             ItemsRepeater.Visibility = Visibility.Visible;
             CatalogLoadingRepeater.Visibility = Visibility.Collapsed;
@@ -1511,32 +1514,19 @@ public sealed partial class CatalogPage : Page,
 
     private void Page_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        var windowWidth = e.NewSize.Width;
-        if (windowWidth <= 0) return;
-        var width = Math.Min(windowWidth, 1400);
-        PageShell.Width = width;
-        PageShell.HorizontalAlignment = HorizontalAlignment.Center;
-        var gutter = width < 640 ? 16d : width < 1024 ? 24d : 40d;
-        var viewportWidth = WebUiViewport.Width(this, windowWidth);
-        var shellTop = viewportWidth >= 1024 ? 32 : 16;
-        HeaderGrid.Margin = new Thickness(gutter, shellTop + (viewportWidth < 640 ? 16 : 24), gutter, 24);
+        var width = e.NewSize.Width;
+        if (width <= 0) return;
+        // Official #6752: the whole width, the shared header and the page gutter of each breakpoint.
+        var viewportWidth = WebUiViewport.Width(this, width);
+        var gutter = PageHeaderMetrics.Gutter(viewportWidth);
+        HeaderGrid.Margin = new Thickness(gutter, PageHeaderMetrics.PaddedTop(viewportWidth), gutter, 24);
         FilterPanel.Margin = new Thickness(gutter, 0, gutter, 18);
         LockedFiltersPanel.Margin = new Thickness(gutter, 0, gutter, 18);
         HistoryActions.Margin = new Thickness(gutter, 0, gutter, 18);
         CatalogScrollViewer.Padding = new Thickness(gutter, 0, gutter, 28);
         WatchlistTabs.Margin = new Thickness(gutter, 0, gutter, 24);
         ExternalWatchlistScroller.Padding = new Thickness(gutter, 0, gutter, 28);
-
-        PageTitleText.FontSize = Math.Clamp(viewportWidth * .05, 32, 56);
-        PageTitleText.LineHeight = PageTitleText.FontSize * .95;
-        PageSubtitleText.FontSize = width < 640 ? 14 : 16;
-        PageSubtitleText.LineHeight = width < 640 ? 20 : 24;
-        var compactHeader = width < 640;
-        HeaderGrid.RowSpacing = compactHeader && CountPanel.Visibility == Visibility.Visible ? 12 : 0;
-        Grid.SetRow(CountPanel, compactHeader ? 1 : 0);
-        Grid.SetColumn(CountPanel, compactHeader ? 0 : 1);
-        CountPanel.HorizontalAlignment = compactHeader ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        CountText.FontSize = compactHeader ? 20 : 30;
+        Controls.PageHeaderPanel.SizeTitle(PageTitleText, viewportWidth);
 
         var compactHistory = width < 700;
         Grid.SetRow(HistoryButtonsPanel, compactHistory ? 1 : 0);

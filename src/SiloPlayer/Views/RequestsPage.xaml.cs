@@ -334,7 +334,6 @@ public sealed partial class RequestsPage : Page
         var allowed = ViewModel.ProfileRequestsAllowed;
         if (!allowed) _activeTab = "yours";
         RequestTabs.Visibility = SearchBarGrid.Visibility = allowed ? Visibility.Visible : Visibility.Collapsed;
-        RequestsHeader.ColumnDefinitions[1].Width = !allowed || ActualWidth < 640 ? new GridLength(0) : new GridLength(288);
         MineEmptyHint.Visibility = MineBrowseButton.Visibility = allowed ? Visibility.Visible : Visibility.Collapsed;
         SiloPlayer.Services.Localized.SetText(HubIntroText, allowed ? "web.requests.hub.intro" : "web.requests.hub.blockedIntro");
         var yours = _activeTab == "yours";
@@ -886,26 +885,20 @@ public sealed partial class RequestsPage : Page
         var width = e.NewSize.Width;
         if (width <= 0) return;
 
-        var gutter = width < 640 ? 16d
-            : width < 1024 ? 24d
-            : width < 1280 ? 40d
-            : 48d;
-        PageContent.Padding = new Thickness(gutter, 24, gutter, 40);
-        PageTitleText.FontSize = width < 640 ? 24 : 30;
-        PageTitleText.LineHeight = width < 640 ? 32 : 36;
-        PageTitleText.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        var viewport = SiloPlayer.Helpers.WebUiViewport.Width(this, width);
+        var gutter = PageHeaderMetrics.Gutter(viewport);
+        PageContent.Padding = new Thickness(gutter, PageHeaderMetrics.FullBleedTop(viewport), gutter, 40);
+        Controls.PageHeaderPanel.SizeTitle(PageTitleText, viewport);
 
         var compact = width < 640;
-        RequestsHeader.RowSpacing = compact ? 16 : 0;
+        // Official: the search box is 288 wide from 640 and the whole line below.
+        SearchBarGrid.Width = compact ? Math.Max(0, width - gutter * 2) : 288;
         _mineHeading.RowSpacing = compact ? 8 : 0;
         if (_mineHelp != null)
         {
             Grid.SetRow(_mineHelp, compact ? 1 : 0); Grid.SetColumn(_mineHelp, compact ? 0 : 1);
             _mineHelp.Margin = compact ? new Thickness(-8, 0, 0, 0) : new Thickness(0, 0, -8, 0);
         }
-        RequestsHeader.ColumnDefinitions[1].Width = compact || !ViewModel.ProfileRequestsAllowed ? new GridLength(0) : new GridLength(288);
-        Grid.SetRow(SearchBarGrid, compact ? 1 : 0); Grid.SetColumn(SearchBarGrid, compact ? 0 : 1);
-        Grid.SetColumnSpan(SearchBarGrid, compact ? 2 : 1);
         Grid.SetRow(MediaTypeComboBox, 0);
         Grid.SetColumn(MediaTypeComboBox, compact ? 0 : 0);
         Grid.SetColumnSpan(MediaTypeComboBox, compact ? 3 : 1);

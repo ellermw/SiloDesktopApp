@@ -124,7 +124,8 @@ internal static class ViewerActionsNativeFixture
             return entries;
         }
         void CloseMenus(UIElement root) { foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)) popup.IsOpen = false; }
-        string Count(CatalogPage page) => ((TextBlock)page.FindName("CountText")).Text;
+        // A stored row's page has no count line (official #6752); the page still keeps the server's total.
+        string Count(CatalogPage page) => Field<int>(page, "_totalItems").ToString();
 
         // Continue Watching page
         var page = await OpenAsync("cw", "Continue Watching");
@@ -200,7 +201,8 @@ internal static class ViewerActionsNativeFixture
             return found!;
         }
         void CloseMenus(UIElement root) { foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)) popup.IsOpen = false; }
-        string Count(CatalogPage page) => ((TextBlock)page.FindName("CountText")).Text;
+        // A stored row's page has no count line (official #6752); the page still keeps the server's total.
+        string Count(CatalogPage page) => Field<int>(page, "_totalItems").ToString();
 
         // Open Continue Watching, dismiss a movie, verify banner appears
         wire.Undos.Clear(); wire.Dismissals.Clear(); wire.ClearDismissed();
@@ -292,7 +294,7 @@ internal static class ViewerActionsNativeFixture
                 Check(retained.All(item => items.Contains(item)), "every remaining loaded card retains its identity, including the suffix");
                 Check(Field<HashSet<string>>(page, "_selectedIds").Contains(selectedId), "dismissal retains unrelated selection");
                 Check(scroll.VerticalOffset > 720, "dismissal does not return the scroller to the top");
-                Check(Field<int>(page, "_offset") == items.Count && ((TextBlock)page.FindName("CountText")).Text == "128",
+                Check(Field<int>(page, "_offset") == items.Count && Field<int>(page, "_totalItems").ToString() == "128",
                     "retained window has the corrected paging offset and server count");
             }
             finally { items.CollectionChanged -= changed; }
@@ -330,7 +332,7 @@ internal static class ViewerActionsNativeFixture
             var expected = Enumerable.Range(2, 129).Select(index => $"{section}-{index:000}").ToArray();
             Check(actual.Length == 129 && actual.Distinct().Count() == 129 && !expected.Except(actual).Any(),
                 $"{section} complete unique window: rows={actual.Length}, unique={actual.Distinct().Count()}, missing={string.Join(',', expected.Except(actual))}");
-            Check(((TextBlock)page.FindName("CountText")).Text == "129", "paging total after dismissal");
+            Check(Field<int>(page, "_totalItems").ToString() == "129", "paging total after dismissal");
             Program.Log($"PASS: {section} all 129 remaining titles appear exactly once.");
         }
 
@@ -361,7 +363,7 @@ internal static class ViewerActionsNativeFixture
                 await (Task)Call(page, "LoadAsync", false)!;
             var expected = Enumerable.Range(2, 129).Select(index => $"{section}-{index:000}");
             Check(Items().Select(item => item.ContentId).SequenceEqual(expected), "completed-before-message dismissal keeps all 129 titles exactly once and in order");
-            Check(((TextBlock)page.FindName("CountText")).Text == "129", "completed-before-message total after dismissal");
+            Check(Field<int>(page, "_totalItems").ToString() == "129", "completed-before-message total after dismissal");
         }
 
         foreach (var surface in new[] { "cw", "nu" })
@@ -371,7 +373,7 @@ internal static class ViewerActionsNativeFixture
             var page = (CatalogPage)frame.Content;
             ObservableCollection<MediaItem> Items() => Field<ObservableCollection<MediaItem>>(page, "_items");
             await Until(() => !Field<bool>(page, "_loading") && Items().Count == 60, "show first sixty");
-            Check(((TextBlock)page.FindName("CountText")).Text == "130", "show total before dismissal");
+            Check(Field<int>(page, "_totalItems").ToString() == "130", "show total before dismissal");
             PosterCard? first = null;
             await Until(() => (first = Descendants<PosterCard>(page).FirstOrDefault(card => card.MediaItem?.ContentId == section + "-001")) != null, "show first card");
             Invoke((Button)first!.FindName("MoreButton"));
@@ -379,7 +381,7 @@ internal static class ViewerActionsNativeFixture
             Invoke(OpenMenuItems(first).Single(item => item.Text.StartsWith("Remove from")));
             // No scroll or explicit continuation: the second episode was at position 90.
             await Until(() => Items().All(item => item.ContentId != section + "-001") && !Field<bool>(page, "_loading"), "show total refresh");
-            Check(((TextBlock)page.FindName("CountText")).Text == "128", "server total includes the unloaded dismissed episode");
+            Check(Field<int>(page, "_totalItems").ToString() == "128", "server total includes the unloaded dismissed episode");
             Check(Field<int>(page, "_offset") == Items().Count, "the live row decides the prefix offset");
             for (var i = 0; i < 5 && Field<bool>(page, "_hasMore"); i++)
                 await (Task)Call(page, "LoadAsync", false)!;
@@ -401,7 +403,7 @@ internal static class ViewerActionsNativeFixture
             await Until(() => OpenMenuItems(first).Any(item => item.Text.StartsWith("Remove from")), "one-row removal menu");
             Invoke(OpenMenuItems(first).Single(item => item.Text.StartsWith("Remove from")));
             await Until(() => Items().All(item => item.ContentId != section + "-001") && !Field<bool>(page, "_loading"), "one-row live row read");
-            Check(((TextBlock)page.FindName("CountText")).Text == "129", "the server total counts the one dropped row");
+            Check(Field<int>(page, "_totalItems").ToString() == "129", "the server total counts the one dropped row");
             Check(Field<int>(page, "_offset") == Items().Count, "the live row decides the offset when the server drops fewer rows");
             for (var i = 0; i < 5 && Field<bool>(page, "_hasMore"); i++)
                 await (Task)Call(page, "LoadAsync", false)!;

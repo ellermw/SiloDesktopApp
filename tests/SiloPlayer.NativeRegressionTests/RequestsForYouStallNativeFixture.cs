@@ -115,6 +115,13 @@ internal static class RequestsForYouStallNativeFixture
                 "The held discovery payload did not reach the Requests model.");
             Program.Log($"Detached Requests discovery controls before/after response: {detachedRowsBefore}/{discovery.Children.Count}.");
             await MediaParityNativeFixture.CaptureAsync(recommendations!, "for-you-at-rest.png");
+            await PageHeaderNativeCheck.RequireAsync(recommendations!, "HeaderTitleText", fullBleed: true, "header-for-you-1200.png");
+            RequireTasteProfile(recommendations!, besideTitle: true);
+            var titles = ((StackPanel)recommendations!.FindName("RowsPanel")).Children.OfType<SlicedContent>().Take(2)
+                .Select(slot => (SectionRow)slot.Children[0]).ToArray();
+            var rowGap = titles[1].TransformToVisual(titles[0]).TransformPoint(default).Y
+                - ((FrameworkElement)titles[0].FindName("RootGrid")).ActualHeight;
+            Require(Math.Abs(rowGap - 40) <= 1, $"For You rows must be 40 apart, as on Home (official #6404); gap {rowGap:0.#}.");
 
             var cachedRequests = await MeasureAsync(frame.DispatcherQueue, "cached Requests return", async () =>
             {
@@ -124,6 +131,7 @@ internal static class RequestsForYouStallNativeFixture
                 await UntilAsync(() => DiscoveryReady(discovery), "retained Requests viewport cards");
             });
             await MediaParityNativeFixture.CaptureAsync(requestsPage, "requests-at-rest.png");
+            await PageHeaderNativeCheck.RequireAsync(requestsPage, "PageTitleText", fullBleed: true, "header-requests-1200.png");
             var firstRail = DiscoveryScroller(discovery.Children[0])!;
             var firstCards = (ItemsRepeater)firstRail.Content;
             Require(firstCards.ItemsSourceView.Count == TitlesPerDiscoveryRow && firstCards.TryGetElement(TitlesPerDiscoveryRow - 1) == null,
@@ -157,6 +165,12 @@ internal static class RequestsForYouStallNativeFixture
             await VerifyTabResumeAsync(requests);
             await VerifyBuildFailureAsync(parent);
             VerifyDuplicateRecommendationRows(services.GetRequiredService<RecommendationsViewModel>());
+            // Last: a new width rebuilds the discovery rows the checks above hold.
+            navigation.Navigate<RequestsPage>();
+            var narrowPage = (RequestsPage)frame.Content;
+            frame.Width = 480;
+            await UntilAsync(() => narrowPage.IsLoaded && narrowPage.ActualWidth <= 480 && narrowPage.ActualWidth > 0, "narrow Requests");
+            await PageHeaderNativeCheck.RequireAsync(narrowPage, "PageTitleText", fullBleed: true, "header-requests-480.png");
             Program.Log($"PASS: mounted, cached, and late Requests gap limits met and cached pages retain their content. Home to Requests {homeToRequests:F1} ms, cold For You {coldForYou:F1} ms (observations).");
         }
         finally
@@ -174,6 +188,22 @@ internal static class RequestsForYouStallNativeFixture
             await Task.Delay(150);
             field.SetValue(null, outer);
         }
+    }
+
+    // The taste profile card is the header's action: at the right gutter, level with the title when it fits beside it
+    // and under the title block when it does not.
+    private static void RequireTasteProfile(RecommendationsPage page, bool besideTitle)
+    {
+        var card = (FrameworkElement)page.FindName("TasteProfilePanel");
+        var titles = (FrameworkElement)page.FindName("HeaderTitlePanel");
+        Require(card.Visibility == Visibility.Visible && card.ActualWidth > 0, "For You must show the fixture's taste profile.");
+        var cardAt = card.TransformToVisual(page).TransformBounds(new(0, 0, card.ActualWidth, card.ActualHeight));
+        var titlesAt = titles.TransformToVisual(page).TransformBounds(new(0, 0, titles.ActualWidth, titles.ActualHeight));
+        var gutter = SiloPlayer.Core.Services.PageHeaderMetrics.Gutter(page.ActualWidth);
+        Require(Math.Abs(cardAt.Right - (page.ActualWidth - gutter)) <= 1 && cardAt.Left >= gutter - 1,
+            $"The taste profile must end at the page gutter and stay inside it: {cardAt.Left:0}..{cardAt.Right:0} of {page.ActualWidth:0}.");
+        Require(besideTitle ? Math.Abs(cardAt.Top - titlesAt.Top) <= 1 && cardAt.Left >= titlesAt.Right : cardAt.Top >= titlesAt.Bottom,
+            $"The taste profile is misplaced: card {cardAt.Left:0},{cardAt.Top:0}; title block ends at {titlesAt.Right:0},{titlesAt.Bottom:0}.");
     }
 
     private static async Task VerifyRefreshAsync(NavigationService navigation, Frame frame, SiloApiClient client, Wire wire)
@@ -206,6 +236,8 @@ internal static class RequestsForYouStallNativeFixture
         frame.Width = 410;
         await UntilAsync(() => page.ActualWidth <= 410 && Grid.GetRow(retry) == 1, "narrow retry layout");
         await MediaParityNativeFixture.CaptureAsync(page, "for-you-refresh-narrow.png");
+        await PageHeaderNativeCheck.RequireAsync(page, "HeaderTitleText", fullBleed: true, "header-for-you-410.png");
+        RequireTasteProfile(page, besideTitle: false);
         Program.Log("PASS: matching refresh scope retains the mounted rows and shows a responsive inline retry.");
 
         wire.DiscoverStatus = HttpStatusCode.OK;
@@ -641,6 +673,9 @@ internal static class RequestsForYouStallNativeFixture
                     DiscoveryStarted.TrySetResult();
                     await ReleaseRequests.Task.WaitAsync(ct);
                     body = _discovery;
+                    break;
+                case "/api/v2/recommendations/taste-profile":
+                    body = """{"top_genres":["Drama","Science Fiction","Documentary","Mystery"],"favorite_directors":["Ada Example","Sam Fixture"],"signal_counts":{}}""";
                     break;
                 case "/api/v2/recommendations/discover":
                     Interlocked.Increment(ref DiscoverReads);

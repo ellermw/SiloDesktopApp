@@ -17,17 +17,14 @@
             </ListView.Resources>
             <ListView.Header>
                 <StackPanel x:Name="InboxHeader" Spacing="16" Margin="0,0,0,16">
-        <Grid x:Name="HeaderGrid" ColumnSpacing="8" RowSpacing="12" Margin="0,0,0,8">
-            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                <FontIcon Glyph="&#xEA8F;" FontSize="24" />
-                <TextBlock Text="Notifications" loc:Localized.Text="web.notifications.inbox.title" FontSize="24" LineHeight="32" LineStackingStrategy="BlockLineHeight" FontWeight="SemiBold" VerticalAlignment="Center" />
-            </StackPanel>
-            <Button x:Name="MarkAllButton" Grid.Column="1" Click="MarkAll_Click" Style="{StaticResource OutlineButtonStyle}" Height="32" MinHeight="32" Padding="12,4" FontSize="14">
+        <!-- The shared page header. -->
+        <controls:PageHeaderPanel x:Name="HeaderGrid" Margin="0,0,0,8">
+            <TextBlock x:Name="InboxTitleText" Text="Notifications" loc:Localized.Text="web.notifications.inbox.title" Style="{StaticResource PageHeaderTitleStyle}" />
+            <controls:WrapPanel x:Name="HeaderActions" HorizontalSpacing="8" VerticalSpacing="8">
+            <Button x:Name="MarkAllButton" Click="MarkAll_Click" Style="{StaticResource OutlineButtonStyle}" Height="32" MinHeight="32" Padding="12,4" FontSize="14">
                 <StackPanel Orientation="Horizontal" Spacing="7"><FontIcon Glyph="&#xE8FB;" FontSize="15" /><TextBlock Text="Mark all read" loc:Localized.Text="web.notifications.inbox.markAllRead" /></StackPanel>
             </Button>
-            <Button x:Name="PreferencesButton" Grid.Column="2" Style="{StaticResource OutlineButtonStyle}" Height="32" MinHeight="32" Padding="12,4" FontSize="14">
+            <Button x:Name="PreferencesButton" Style="{StaticResource OutlineButtonStyle}" Height="32" MinHeight="32" Padding="12,4" FontSize="14">
                 <StackPanel Orientation="Horizontal" Spacing="7"><FontIcon Glyph="&#xE713;" FontSize="15" /><TextBlock Text="Preferences" loc:Localized.Text="web.notifications.preferences.open" /></StackPanel>
                 <Button.Flyout>
                     <Flyout Placement="BottomEdgeAlignedRight">
@@ -70,8 +67,11 @@
                     </Flyout>
                 </Button.Flyout>
             </Button>
-        </Grid>
+            </controls:WrapPanel>
+        </controls:PageHeaderPanel>
 
+        <!-- The header spans the page; the inbox under it keeps max-w-5xl from the same left edge. -->
+        <StackPanel x:Name="InboxBody" Spacing="16" HorizontalAlignment="Left">
         <Grid x:Name="ViewToolbar" ColumnSpacing="12" RowSpacing="12">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
@@ -112,11 +112,12 @@
             <controls:NotificationSeriesControl x:Name="SeriesView" Visibility="Collapsed" />
             <StackPanel x:Name="InboxGroupsHost" Spacing="4" />
             <TextBlock x:Name="SelectionErrorText" Foreground="{StaticResource ErrorBrush}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" />
+        </StackPanel>
                 </StackPanel>
             </ListView.Header>
             <ListView.Footer>
-                <StackPanel Margin="0,8,0,0" HorizontalAlignment="Center">
-            <Button x:Name="LoadMoreButton" Click="LoadMore_Click" Style="{StaticResource OutlineButtonStyle}" Visibility="Collapsed">
+                <StackPanel x:Name="LoadMoreFooter" Margin="0,8,0,0" HorizontalAlignment="Left">
+            <Button x:Name="LoadMoreButton" HorizontalAlignment="Center" Click="LoadMore_Click" Style="{StaticResource OutlineButtonStyle}" Visibility="Collapsed">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <ProgressRing x:Name="LoadMoreBusy" Width="16" Height="16" Visibility="Collapsed" IsActive="False" />
                     <TextBlock Text="Load more" loc:Localized.Text="web.notifications.inbox.loadMore" />

@@ -79,16 +79,16 @@ internal static class BrowseCalendarArtworkNativeFixture
                     {
                         page.UpdateLayout();
                         var heading = Descendants<TextBlock>(page).Single(text => text.Text == "Calendar");
-                        var header = (Grid)page.FindName("HeaderGrid");
-                        var actions = (StackPanel)page.FindName("HeaderActions");
+                        var header = (FrameworkElement)page.FindName("HeaderGrid");
+                        var actions = (FrameworkElement)page.FindName("HeaderActions");
                         var preset = (Button)page.FindName("FilterFollowingBtn");
                         var navigator = (Border)page.FindName("WeekNavigatorBorder");
                         if (((Border)page.FindName("WeekNavigatorSpace")).Margin.Bottom != 20)
                             layoutDifferences.Add($"{width}: the first day starts more than the current20px after the navigator.");
                         var selectedEmpty = (Border)page.FindName("SelectedDayEmptyState");
                         var expectedNavigatorHeight = width < 640 ? 120 : 140.5;
-                        if (Math.Abs(navigator.ActualHeight - expectedNavigatorHeight) > 1 || (width >= 700 && header.RowSpacing != 0))
-                            layoutDifferences.Add($"{width}: unused header row or week navigator line boxes add incorrect vertical space; navigator={navigator.ActualHeight}, gap={header.RowSpacing}.");
+                        if (Math.Abs(navigator.ActualHeight - expectedNavigatorHeight) > 1 || (width >= 700 && header.ActualHeight > 44))
+                            layoutDifferences.Add($"{width}: unused header row or week navigator line boxes add incorrect vertical space; navigator={navigator.ActualHeight}, header={header.ActualHeight}.");
                         var firstCard = Descendants<Button>(page).First(button => AutomationProperties.GetName(button).StartsWith("Watched Feature, Movie", StringComparison.Ordinal));
                         var title = Descendants<TextBlock>(firstCard).Single(text => text.Text == "Watched Feature");
                         if (title.LineHeight != 21 || ((StackPanel)VisualTreeHelper.GetParent(title)).Margin.Top != 12)
@@ -133,7 +133,7 @@ internal static class BrowseCalendarArtworkNativeFixture
                         var titleCard = Descendants<Button>(page).First(button => AutomationProperties.GetName(button).StartsWith("Watched Feature, Movie", StringComparison.Ordinal));
                         if (!Descendants<TextBlock>(titleCard).Any(text => text.Text == "MOVIE" && text.FontSize == 11 && text.Visibility == Visibility.Visible))
                             layoutDifferences.Add($"{width}: retired title caption preference hides Calendar metadata.");
-                        if (heading.FontSize != (width < 640 ? 24 : 30) || heading.CharacterSpacing != -25 || header.Margin.Top != (width < 640 ? 32 : width < 1024 ? 40 : 56) || header.Margin.Bottom != 24 || actions.Spacing != 8)
+                        if (heading.FontSize != PageHeaderMetrics.TitleSize(width) || heading.CharacterSpacing != -35 || header.Margin.Top != PageHeaderMetrics.FullBleedTop(width) || header.Margin.Bottom != 32 || ((WrapPanel)actions).HorizontalSpacing != 8)
                             layoutDifferences.Add($"{width}: header typography, outer vertical rhythm and action gaps differ from current Calendar.");
                         if (preset.Padding.Left != 16 || navigator.Padding.Left != (width < 640 ? 8 : 12) || selectedEmpty.CornerRadius.TopLeft != 20)
                             layoutDifferences.Add($"{width}: preset/navigator padding and selected-day empty radius differ from current source.");

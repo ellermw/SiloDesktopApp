@@ -84,7 +84,8 @@ internal static class IssuesListNativeFixture
                 wire.ListHold.SetResult();
                 await Until(() => page.ViewModel.Rows.Count == 25 && !page.ViewModel.IsLoading && Rows(page).Length > 0);
                 page.UpdateLayout(); await Task.Delay(250);
-                Require(Text(page, width < 640 ? "TitleText" : "TitleTextLarge") == "Issues", "page title");
+                Require(Text(page, "TitleText") == "Issues", "page title");
+                await PageHeaderNativeCheck.RequireAsync(page, "TitleText", fullBleed: false, $"header-issues-{width}.png");
                 Require(Text(page, "SubtitleText") == "Issues you reported on this server.", "page subtitle");
                 var filters = new[] { "FilterAll", "FilterOpen", "FilterResolved", "FilterDismissed" }.Select(name => (ToggleButton)page.FindName(name)).ToArray();
                 Require(filters.Select(button => (string)button.Content).SequenceEqual(new[] { "All", "Open", "Resolved", "Dismissed" }), "filter labels");
@@ -169,7 +170,8 @@ internal static class IssuesListNativeFixture
                 frame.Navigate(typeof(IssuesPage)); page = (IssuesPage)frame.Content;
                 await Until(() => page.IsLoaded && page.ViewModel.Rows.Count == 25 && Rows(page).Length > 0);
                 accessibility.ApplySaved(page); page.UpdateLayout(); await Task.Delay(300);
-                var title = (TextBlock)page.FindName("TitleTextLarge");
+                var title = (TextBlock)page.FindName("TitleText");
+                Require(title.FontSize > PageHeaderMetrics.TitleSize(width), "the heading keeps the Extra Large text size over its layout size: " + title.FontSize);
                 Require(Rows(page).All(row => Descendants(row).OfType<TextBlock>().First().FontSize >= 17.4), "row titles are scaled to Extra Large");
                 RequireUnclipped(page, width, "extra large");
                 RequireCard(page, Rows(page));
@@ -304,7 +306,7 @@ internal static class IssuesListNativeFixture
     /// </summary>
     private static void RequireUnclipped(IssuesPage page, int width, string where)
     {
-        var gutter = width >= 640 ? 24d : 16d;
+        var gutter = PageHeaderMetrics.Gutter(width);
         foreach (var text in Descendants(page).OfType<TextBlock>().Where(text => Shown(text, page) && text.ActualWidth > 0 && text.Text.Length > 0))
         {
             var bounds = text.TransformToVisual(page).TransformBounds(new Windows.Foundation.Rect(0, 0, text.ActualWidth, text.ActualHeight));
@@ -323,11 +325,12 @@ internal static class IssuesListNativeFixture
     private static async Task RequireScroller(IssuesPage page, int width)
     {
         var list = (ListView)page.FindName("IssuesList"); var header = (FrameworkElement)page.FindName("ListHeader");
-        var column = Math.Min(page.ActualWidth, 896d); var gutter = width >= 640 ? 24d : 16d;
+        var gutter = PageHeaderMetrics.Gutter(width); var column = Math.Min(page.ActualWidth - 2 * gutter, 896d);
         var headerLeft = header.TransformToVisual(page).TransformPoint(new()).X;
         Require(Math.Abs(list.ActualWidth - page.ActualWidth) < 1, $"the issues scroller spans the page: {list.ActualWidth} of {page.ActualWidth}");
-        Require(Math.Abs(header.ActualWidth - (column - 2 * gutter)) < 1 && Math.Abs(headerLeft - ((page.ActualWidth - column) / 2 + gutter)) < 1,
-            $"the column keeps max-w-4xl and its gutters: left {headerLeft:0}, width {header.ActualWidth:0}");
+        // Official #6752: max-w-4xl from the page's left gutter, not centred.
+        Require(Math.Abs(header.ActualWidth - column) < 1 && Math.Abs(headerLeft - gutter) < 1,
+            $"the column keeps max-w-4xl and the left gutter: left {headerLeft:0}, width {header.ActualWidth:0}");
         var rowsRight = Rows(page).Max(row => row.TransformToVisual(page).TransformPoint(new(row.ActualWidth, 0)).X);
         Require(rowsRight <= page.ActualWidth - gutter + 1, $"rows end {gutter}px short of the window edge: {rowsRight:0} of {page.ActualWidth:0}");
         var scroller = Descendants(list).OfType<ScrollViewer>().First();

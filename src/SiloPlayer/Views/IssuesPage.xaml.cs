@@ -41,7 +41,6 @@ public sealed partial class IssuesPage : Page
         ViewModel = App.Services.GetRequiredService<IssuesListViewModel>();
         _gate = new IssuesPageGate(_status);
         InitializeComponent();
-        TitleIcon.Content = WebUiIcon.Create("flag", 24, IssueUi.Resource("PrimaryTextBrush"));
         IssuesList.ItemsSource = ViewModel.Rows;
         NavigationCacheMode = NavigationCacheMode.Required;
         AppLocalization.Register(this, () => { AppLocalization.ApplyDirection(this); Render(); RefreshRows(); });
@@ -199,20 +198,16 @@ public sealed partial class IssuesPage : Page
     {
         var width = e.NewSize.Width;
         if (width <= 0) return;
-        // mx-auto max-w-4xl px-4 py-8 sm:px-6 inside the shell's 16/32px vertical gutter. The list spans the page so its
-        // scrollbar sits at the window edge; the column and its gutters are the list's padding (as Notifications, PR #383).
+        // Official Issues: max-w-4xl from the page's left gutter. The list spans the page so its scrollbar sits at the
+        // window edge; the column and its gutters are the list's padding (as Notifications, PR #383).
         var viewport = WebUiViewport.Width(this, width);
-        var gutter = viewport >= 640 ? 24 : 16;
-        var column = Math.Min(width, 896);
-        var side = (width - column) / 2 + gutter;
-        var vertical = viewport >= 1024 ? 64 : 48;
-        GateColumn.Margin = IssuesList.Padding = new Thickness(side, vertical, side, vertical);
-        ListHeader.Width = Math.Max(0, column - 2 * gutter);
-        // sm: the flag grows to h-7 and the heading to text-3xl. Two headings keep their own text-size baselines.
-        var small = viewport < 640;
-        TitleIcon.Content = WebUiIcon.Create("flag", small ? 24 : 28, IssueUi.Resource("PrimaryTextBrush"));
-        TitleText.Visibility = small ? Visibility.Visible : Visibility.Collapsed;
-        TitleTextLarge.Visibility = small ? Visibility.Collapsed : Visibility.Visible;
+        var gutter = PageHeaderMetrics.Gutter(viewport);
+        var column = Math.Max(0, Math.Min(width - 2 * gutter, 896));
+        var right = Math.Max(gutter, width - gutter - column);
+        var vertical = PageHeaderMetrics.PaddedTop(viewport);
+        GateColumn.Margin = IssuesList.Padding = new Thickness(gutter, vertical, right, vertical);
+        ListHeader.Width = column;
+        PageHeaderPanel.SizeTitle(TitleText, viewport);
     }
 }
 

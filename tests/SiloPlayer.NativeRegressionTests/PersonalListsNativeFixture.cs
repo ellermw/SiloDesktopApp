@@ -74,14 +74,19 @@ internal static class PersonalListsNativeFixture
                     navigation.NavigateImmediately(typeof(CatalogPage), new CatalogNavigation("watchlist", "Watchlist"));
                     var page = (CatalogPage)frame.Content;
                     await UntilAsync(() => page.IsLoaded && page.ActualWidth > 0);
-                    var catalogTop = ((Grid)page.FindName("HeaderGrid")).TransformToVisual(page).TransformPoint(new()).Y;
-                    var expectedCatalogTop = (width >= 1024 ? 32 : 16) + (width >= 640 ? 24 : 16);
+                    var catalogTop = ((FrameworkElement)page.FindName("HeaderGrid")).TransformToVisual(page).TransformPoint(new()).Y;
+                    var expectedCatalogTop = PageHeaderMetrics.PaddedTop(width);
                     if (Math.Abs(catalogTop - expectedCatalogTop) > 1) throw new InvalidOperationException($"Catalog omits shared WebUI shell gutter: {catalogTop}, expected {expectedCatalogTop}.");
-                    var expectedTitleFont = Math.Clamp(width * .05, 32, 56);
+                    var expectedTitleFont = PageHeaderMetrics.TitleSize(width);
                     if (Math.Abs(((TextBlock)page.FindName("PageTitleText")).FontSize - expectedTitleFont) > .01)
-                        throw new InvalidOperationException($"Catalog title must follow viewport clamp(32px,5vw,56px) at {width}px.");
+                        throw new InvalidOperationException($"Catalog title must take the shared header size {expectedTitleFont} at {width}px.");
+                    var headerLeft = ((FrameworkElement)page.FindName("HeaderGrid")).TransformToVisual(page).TransformPoint(new()).X;
+                    var headerWidth = ((FrameworkElement)page.FindName("HeaderGrid")).ActualWidth;
+                    if (Math.Abs(headerLeft - PageHeaderMetrics.Gutter(width)) > 1 || Math.Abs(headerWidth - (width - 2 * PageHeaderMetrics.Gutter(width))) > 1)
+                        throw new InvalidOperationException($"The catalog header must span the page inside the shared gutter at {width}px: left {headerLeft}, width {headerWidth}.");
                     AssertActualBackdrop(page);
                     await UntilAsync(() => ((FrameworkElement)page.FindName("WatchlistTabs")).Visibility == Visibility.Visible && watchlist.ExternalTitles.Count == 2);
+                    await PageHeaderNativeCheck.RequireAsync(page, "PageTitleText", fullBleed: false, $"header-watchlist-{width:0}.png");
                     Invoke((Button)page.FindName("ExternalWatchlistTab"));
                     await UntilAsync(() => ((FrameworkElement)page.FindName("ExternalWatchlistScroller")).Visibility == Visibility.Visible &&
                         !((ProgressRing)page.FindName("ExternalTitlesLoading")).IsActive);
@@ -126,6 +131,13 @@ internal static class PersonalListsNativeFixture
                         || ((FrameworkElement)page.FindName("ExternalTitlesStateOutline")).Visibility != Visibility.Visible)
                         throw new InvalidOperationException("Empty external Watchlist retains the loaded hint or lacks its own bordered title/caption state.");
                     wire.EmptyTitles = false;
+                    // History shares the header with the other lists (official #6752).
+                    navigation.NavigateImmediately(typeof(CatalogPage), new CatalogNavigation("history"));
+                    var history = (CatalogPage)frame.Content;
+                    await UntilAsync(() => history.IsLoaded && history.ActualWidth > 0
+                        && ((FrameworkElement)history.FindName("HistoryActions")).Visibility == Visibility.Visible);
+                    await Task.Delay(300);
+                    await PageHeaderNativeCheck.RequireAsync(history, "PageTitleText", fullBleed: false, $"header-history-{width:0}.png");
                 }
                 finally { frame.Navigate(typeof(Page)); parent.Children.Remove(viewport); navigation.Frame = null; }
 
@@ -141,21 +153,24 @@ internal static class PersonalListsNativeFixture
                     await UntilAsync(() => notifications.Notifications.Count == 2 && notifications.HasLoadedPreferences && !notifications.IsLoading);
                     inbox.UpdateLayout();
                     AssertActualBackdrop(inbox);
+                    await PageHeaderNativeCheck.RequireAsync(inbox, "InboxTitleText", fullBleed: false, $"header-notifications-{width:0}.png");
                     var content = (Grid)inbox.FindName("PageContent");
-                    var expectedTop = width >= 1024 ? 64d : 48d;
-                    var headerTop = ((Grid)inbox.FindName("HeaderGrid")).TransformToVisual(inbox).TransformPoint(new()).Y;
+                    var expectedTop = PageHeaderMetrics.PaddedTop(width);
+                    var headerTop = ((FrameworkElement)inbox.FindName("HeaderGrid")).TransformToVisual(inbox).TransformPoint(new()).Y;
                     if (Math.Abs(headerTop - expectedTop) > 1)
                         throw new InvalidOperationException($"Notifications header omits shared WebUI page padding: {headerTop}, expected {expectedTop}.");
-                    Program.Log($"Notification viewport={inbox.ActualWidth}, content={content.ActualWidth}, header={((Grid)inbox.FindName("HeaderGrid")).ActualWidth}.");
-                    // The scroller spans the page (its bar sits at the window edge); the centred 1024px column and its
-                    // gutters are kept by the list's own padding.
+                    Program.Log($"Notification viewport={inbox.ActualWidth}, content={content.ActualWidth}, header={((FrameworkElement)inbox.FindName("HeaderGrid")).ActualWidth}.");
+                    // The scroller spans the page (its bar sits at the window edge); the header spans it inside the shared gutter
+                    // and the inbox under it keeps max-w-5xl from the same left edge (official #6752).
                     if (Math.Abs(content.ActualWidth - inbox.ActualWidth) > 1) throw new InvalidOperationException("Notifications scroller does not span the page; its scrollbar would sit inside the content column.");
-                    var gutter = width >= 640 ? 24d : 16d;
-                    var column = Math.Min(inbox.ActualWidth, 1024d);
+                    var gutter = PageHeaderMetrics.Gutter(width);
                     var inboxHeader = (FrameworkElement)inbox.FindName("InboxHeader");
                     var inboxHeaderLeft = inboxHeader.TransformToVisual(inbox).TransformPoint(new()).X;
-                    if (Math.Abs(inboxHeader.ActualWidth - (column - 2 * gutter)) > 1 || Math.Abs(inboxHeaderLeft - ((inbox.ActualWidth - column) / 2 + gutter)) > 1)
-                        throw new InvalidOperationException($"Notifications column lost the centred WebUI 1024px width or its 16px/24px side gutters: left {inboxHeaderLeft}, width {inboxHeader.ActualWidth}.");
+                    var inboxBody = (FrameworkElement)inbox.FindName("InboxBody");
+                    if (Math.Abs(inboxHeader.ActualWidth - (inbox.ActualWidth - 2 * gutter)) > 1 || Math.Abs(inboxHeaderLeft - gutter) > 1
+                        || Math.Abs(inboxBody.ActualWidth - Math.Min(inbox.ActualWidth - 2 * gutter, 1024)) > 1
+                        || Math.Abs(inboxBody.TransformToVisual(inbox).TransformPoint(new()).X - gutter) > 1)
+                        throw new InvalidOperationException($"Notifications lost the shared gutter or the 1024px inbox: header left {inboxHeaderLeft}, width {inboxHeader.ActualWidth}, inbox {inboxBody.ActualWidth}.");
                     inboxViewport.Background = inbox.Background;
                     // Capture settled item entrance transitions rather than their faded,
                     // translated intermediate frames.
@@ -346,7 +361,7 @@ internal static class PersonalListsNativeFixture
                 var repeater = (ItemsRepeater)page.FindName("ItemsRepeater");
                 await UntilAsync(() => page.IsLoaded && repeater.TryGetElement(0) is FrameworkElement);
                 page.UpdateLayout();
-                if (((TextBlock)page.FindName("CountText")).Text != "1" || ((TextBlock)page.FindName("ResultNounText")).Text != "RESULT"
+                if (((TextBlock)page.FindName("PageSubtitleText")).Text != "1 result"
                     || ((FrameworkElement)page.FindName("OrderCombo")).Visibility != Visibility.Collapsed)
                     throw new InvalidOperationException("Personal catalog count/list order differs from the source contract.");
                 viewport.Background = page.Background;
@@ -359,7 +374,7 @@ internal static class PersonalListsNativeFixture
                 ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(remove).GetPattern(PatternInterface.Invoke)).Invoke();
                 await UntilAsync(() => wire.RemovedSources.Contains(source));
                 await UntilAsync(() => repeater.ItemsSource is System.Collections.ICollection items && items.Count == 0);
-                if (((TextBlock)page.FindName("CountText")).Text != "0" || ((TextBlock)page.FindName("ResultNounText")).Text != "RESULTS")
+                if (((TextBlock)page.FindName("PageSubtitleText")).Text != "0 results")
                     throw new InvalidOperationException("Personal removal must immediately update both the count and its plural label.");
                 menu.Hide();
                 wire.CatalogState = "empty";
@@ -395,13 +410,13 @@ internal static class PersonalListsNativeFixture
                 {
                     wire.CatalogTotal = 171; wire.RemovedSources.Clear();
                     await ReloadCatalogAsync(page);
-                    await UntilAsync(() => ((TextBlock)page.FindName("CountText")).Text == "171" && repeater.TryGetElement(0) is SiloPlayer.Controls.PosterCard);
+                    await UntilAsync(() => ((TextBlock)page.FindName("PageSubtitleText")).Text == "171 results" && repeater.TryGetElement(0) is SiloPlayer.Controls.PosterCard);
                     var partialPoster = (SiloPlayer.Controls.PosterCard)repeater.TryGetElement(0);
                     var partialMenu = SiloPlayer.Controls.MediaItemMenu.Build(partialPoster.MediaItem!, owner: partialPoster);
                     partialMenu.ShowAt(partialPoster); await Task.Delay(50);
                     var partialRemove = partialMenu.Items.OfType<MenuFlyoutItem>().Single(i => i.Text == AppStrings.Get("web.detail.actions.removeFromFavorites"));
                     ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(partialRemove).GetPattern(PatternInterface.Invoke)).Invoke();
-                    await UntilAsync(() => wire.RemovedSources.Contains(source) && ((TextBlock)page.FindName("CountText")).Text == "170");
+                    await UntilAsync(() => wire.RemovedSources.Contains(source) && ((TextBlock)page.FindName("PageSubtitleText")).Text == "170 results");
                     partialMenu.Hide(); wire.CatalogTotal = 1;
                     Program.Log("PASS: removal retains total count for a partially loaded personal catalog.");
                 }
