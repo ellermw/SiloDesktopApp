@@ -1040,9 +1040,10 @@ public sealed partial class ItemDetailPage
         if (_seriesRepeater != null) _seriesRepeater.ItemsSource = null;
     }
 
-    private void QueueSeriesRefresh()
+    private void QueueSeriesRefresh(bool recoverFailed = false)
     {
-        if (_seriesScreen is not { } screen || _navigationCts is not { } visit || !screen.Loaded && !screen.Failed) return;
+        if (_seriesScreen is not { } screen || _navigationCts is not { IsCancellationRequested: false }
+            || !screen.Loaded && !(recoverFailed && screen.Failed)) return;
         screen.RefreshPending = true;
         if (screen.RefreshQueued || screen.Loading || _seriesSwitchCommitting) return;
         screen.RefreshQueued = true;
@@ -1078,7 +1079,7 @@ public sealed partial class ItemDetailPage
             if (_seriesScreen is not { } screen) return;
             if ((request && screen.Unavailable.Count > 0) || contentId == screen.Id || contentId == screen.Selected?.ContentId
                 || contentId != null && screen.Rail.ContainsEpisode(contentId))
-                QueueSeriesRefresh();
+                QueueSeriesRefresh(recoverFailed: true);
         });
     }
 
