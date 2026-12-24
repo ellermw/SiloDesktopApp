@@ -92,6 +92,8 @@ internal static class AdminHeaderClearanceNativeFixture
             .AddSingleton(navigation).AddSingleton(images).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory))
             .AddSingleton(new AuthApi(client)).AddSingleton(new SettingsApi(client)).AddSingleton<TimeProvider>(TimeProvider.System)
             .AddSingleton(new CatalogApi(client)).AddSingleton(new IssuesApi(client)).AddSingleton(new RequestsApi(client, auth))
+            .AddSingleton(new IssueStatusStore(new IssuesApi(client), client, auth)).AddSingleton<CardOverlayService>()
+            .AddSingleton(new ItemDetailPrefetchCache(new CatalogApi(client), auth))
             .AddSingleton<EventChannelClient>().AddSingleton<LogsStreamClient>()
             .AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
             .AddSingleton<AdminInsightsApi>().AddSingleton<AdminInsightsRefreshGate>().AddSingleton<AdminPluginAppsApi>()
@@ -146,7 +148,10 @@ internal static class AdminHeaderClearanceNativeFixture
                 for (var waited = 0; waited < 3000 && Headers().Count == 0; waited += 50) await Task.Delay(50);
             }
 
-            var routes = Enum.GetValues<AdminRoute>().Where(route => shell.PageType(new AdminRouteRequest(route)) != null).ToArray();
+            // The legacy Activity location redirects to another page, so it is not a page of its own.
+            var routes = Enum.GetValues<AdminRoute>().Where(route => shell.PageType(new AdminRouteRequest(route)) != null
+                && AdminRouteCatalog.RedirectLegacyActivity(new AdminRouteRequest(route)).Route == route).ToArray();
+            Program.Log("TRACE routes: " + string.Join(", ", routes));
             Check(routes.Length >= 38, $"every registered admin route is visited ({routes.Length})");
             var captured = new HashSet<AdminRoute> { AdminRoute.Maintenance, AdminRoute.Backups, AdminRoute.DownloadSettings, AdminRoute.Insights, AdminRoute.GeneralSettings, AdminRoute.ServerLog };
             foreach (var width in new[] { 1100d, 1440d, 1920d })
