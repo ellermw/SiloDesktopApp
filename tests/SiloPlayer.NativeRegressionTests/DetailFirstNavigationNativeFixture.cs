@@ -66,6 +66,7 @@ internal static class DetailFirstNavigationNativeFixture
                     {
                         var navigation = (FrameworkElement)typeof(ItemDetailPage).GetField("_seriesNavigationPanel",
                             BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+                        await UntilAsync(() => page.ViewModel.Seasons.Count == 1 && navigation.ActualHeight > 0);
                         if (navigation.ActualHeight <= 0 || ((FrameworkElement)page.FindName("HeroPosterContainer")).Visibility != Visibility.Collapsed)
                             throw new InvalidOperationException("The shared series layout did not mount under the posterless hero.");
                     }
@@ -118,6 +119,7 @@ internal static class DetailFirstNavigationNativeFixture
             var flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var viewport = (FrameworkElement)page.FindName("BackdropContainer");
             var skeleton = (FrameworkElement)typeof(ItemDetailPage).GetField("_seriesSkeleton", flags)!.GetValue(page)!;
+            var toolbar = (FrameworkElement)typeof(ItemDetailPage).GetField("_seriesToolbarLayout", flags)!.GetValue(page)!;
             var pills = (ScrollViewer)typeof(ItemDetailPage).GetField("_seriesPillsScroll", flags)!.GetValue(page)!;
             var repeater = (ItemsRepeater)typeof(ItemDetailPage).GetField("_seriesRepeater", flags)!.GetValue(page)!;
             var title = (FrameworkElement)page.FindName("TitleText");
@@ -136,6 +138,8 @@ internal static class DetailFirstNavigationNativeFixture
             var resolvedTitle = title.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point());
             if ((pills.Visibility == Visibility.Visible) != (returnedCount > 1))
                 throw new InvalidOperationException("Authoritative season results did not control season-pill visibility.");
+            if ((toolbar.Visibility == Visibility.Visible) != (returnedCount > 0))
+                throw new InvalidOperationException("The shared series toolbar must be hidden when no seasons are returned.");
             // A later unrelated recommendations response currently forces the
             // missing responsive update, producing the visible snap.
             fixture.Transport.SimilarRelease.TrySetResult();
@@ -210,6 +214,8 @@ internal static class DetailFirstNavigationNativeFixture
                 SeasonsStarted = true; await SeasonsRelease.Task.WaitAsync(ct);
                 return Reply(System.Text.Json.JsonSerializer.Serialize(new { items = Enumerable.Range(1, ReturnedSeasons).Select(n => new { content_id = "single-season-" + n, title = "Season " + n, season_number = n, episode_count = 1 }) }));
             }
+            if (path.StartsWith("/api/v2/catalog/series/series-", StringComparison.Ordinal) && path.EndsWith("/seasons", StringComparison.Ordinal))
+                return Reply("{\"items\":[{\"content_id\":\"first-season\",\"title\":\"Season 1\",\"season_number\":1,\"episode_count\":1}]}");
             if (HoldSeries && path.Contains("/similar/"))
             {
                 await SimilarRelease.Task.WaitAsync(ct);
