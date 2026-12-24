@@ -66,7 +66,10 @@ public sealed partial class AdminCollectionsPage
             _surface.Children.Add(Text("This server can’t apply your staged artwork changes. Save will keep them staged without sending them."));
             _surface.Children.Add(ActionButton("Discard staged artwork", "CollectionDiscardArtwork", () => { _artwork.Clear(); RenderEditor(); return Task.CompletedTask; }));
         }
-        _surface.Children.Add(id == null ? Text("New collection", 28) : NameBlock(draft["title"]?.GetValue<string>() is { Length: > 0 } heading ? heading : "Collection", 28, 960));
+        var title = id == null ? Text("New collection", 28) : NameBlock(draft["title"]?.GetValue<string>() is { Length: > 0 } heading ? heading : "Collection", 28, 960);
+        // A bounded block left stretched is centred in a wider column, away from the cards' edge.
+        title.HorizontalAlignment = HorizontalAlignment.Left;
+        _surface.Children.Add(title);
         _surface.Children.Add(Text(manual ? "Manual" : smart ? "Smart" : "Synced list", 14, true));
         var details = Stack(12); details.Children.Add(Text("Details", 20));
         Input(details, "Name", "CollectionName", draft["title"]?.GetValue<string>() ?? "", value => draft["title"] = value);

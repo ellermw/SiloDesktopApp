@@ -162,6 +162,16 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             foreach (var width in new[] { 1440, 1024, 800, 560 })
             {
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 1000)); await Task.Delay(400);
+                // Official NodeKeyLine is one centred line box: the status and its action share a middle wherever they share a row.
+                var offsets = new List<double>();
+                foreach (var key in All(nodes).OfType<Button>().Where(b => AutomationProperties.GetAutomationId(b).StartsWith("NodeKey_", StringComparison.Ordinal)).ToArray())
+                {
+                    var row = (Panel)Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(key);
+                    var status = row.Children.OfType<TextBlock>().Single(); var label = All(key).OfType<TextBlock>().Single();
+                    double Top(FrameworkElement element) => element.TransformToVisual(row).TransformPoint(default).Y;
+                    if (Top(key) < Top(status) + status.ActualHeight) offsets.Add(Math.Abs(Top(status) + status.ActualHeight / 2 - Top(label) - label.ActualHeight / 2));
+                }
+                Check(offsets.Count > 0 && offsets.Max() <= 1, $"[nodes refresh] at {width} the key action is centred on its status line (off by {(offsets.Count == 0 ? double.NaN : offsets.Max()):0.##})");
                 await Capture(outer, "nodes-refresh-list-" + width + ".png"); await Capture((FrameworkElement)nodes.GetType().GetProperty("ScrollContent")!.GetValue(nodes)!, "nodes-refresh-full-" + width + ".png");
             }
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(300);
