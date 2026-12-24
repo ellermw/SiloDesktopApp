@@ -94,7 +94,9 @@ public sealed class CardWatchStatusIndicator : UserControl
         MinWidth = Height = height;
         _circle.Width = played ? height : double.NaN;
         _circle.CornerRadius = new CornerRadius(height / 2);
-        _circle.Padding = new Thickness(played ? 0 : .4 * metrics.FontSize * metrics.TextFactor, 0, played ? 0 : .4 * metrics.FontSize * metrics.TextFactor, 0);
+        // Whole pixels, so the pill is drawn exactly as wide as it is reserved.
+        var side = played ? 0 : Math.Round(.4 * metrics.FontSize * metrics.TextFactor);
+        _circle.Padding = new Thickness(side, 0, side, 0);
         _circle.BorderThickness = new Thickness(1);
         _circle.BorderBrush = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(played ? (byte)89 : (byte)51, 255, 255, 255));
         _circle.Background = new SolidColorBrush(played
@@ -118,6 +120,6 @@ public sealed class CardWatchStatusIndicator : UserControl
         // overlay layer does; its digits never shrink.
         Clip = left < 0 ? new RectangleGeometry { Rect = new(-left, 0, Math.Max(0, width + left), height) } : null;
         // Callers leave "two corner insets plus this" free beside the badges; the mark has its own inset.
-        ReservedWidth = width + metrics.Inset - geometry.EdgeInset;
+        ReservedWidth = Math.Ceiling(width + metrics.Inset - geometry.EdgeInset);
     }
 }

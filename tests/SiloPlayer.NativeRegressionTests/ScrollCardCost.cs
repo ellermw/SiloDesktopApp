@@ -180,7 +180,7 @@ internal static class ScrollCardHandles
             ("XAML Border, never touched", 1000, null!, "<Border xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='10' Height='10' Background='Red'/>"),
             ("XAML Button with a FontIcon, never touched", 1000, null!, "<Button xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><FontIcon Glyph='&#xE712;'/></Button>"),
             ("DefaultArtwork", 500, _ => new DefaultArtwork { Width = 40, Height = 60 }, null),
-            ("code badge (OverlayBadgeRenderer)", 500, _ => (UIElement)build.Invoke(null, ["4K", "resolution", config, "classic", 1.0, null, null, null, null])!, null),
+            ("code badge (OverlayBadgeRenderer)", 500, _ => (UIElement)build.Invoke(null, ["4K", "resolution", config, "classic", 1.0, null, null, null, null, null, null])!, null),
         };
         foreach (var kind in kinds)
         {

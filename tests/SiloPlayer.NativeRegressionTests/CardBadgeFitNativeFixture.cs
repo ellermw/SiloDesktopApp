@@ -326,10 +326,11 @@ internal static class CardBadgeFitNativeFixture
             document.Items["resolution_hdr_audio"] = document.Items["resolution_hdr_audio"] with { ValueImages = new Dictionary<string, string> { ["2160p DV HDR10 Atmos"] = wire.Ref } };
             Set(overlays, "_document", document);
             page.Children.Clear();
-            var card = new PosterCard { SuppressImageLoading = true, MediaItem = Item("long-count", States[2].State) };
-            card.SetCatalogGridLayout(73);
-            page.Children.Add(card);
-            Panel Top() => (Panel)card.FindName("OverlayTopLeft");
+            var card = Library(Item("long-count", States[2].State), 85);
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(card);
+            page.Children.Add(row);
+            Panel Top() => Corner(card, "TopLeft")!;
             bool Split() => Top()?.Children.OfType<StackPanel>().Any(column => column.Orientation == Orientation.Vertical && column.Visibility == Visibility.Visible) == true;
             bool Picture() => Top() is { } top && Descendants<Image>(top).Any(image => image.ActualWidth > 0);
             for (var attempt = 0; attempt < 100 && !(Split() && wire.Reads > 0); attempt++) await Task.Delay(50);
