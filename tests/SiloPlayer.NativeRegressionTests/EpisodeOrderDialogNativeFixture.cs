@@ -508,8 +508,9 @@ internal static partial class EpisodeOrderDialogNativeFixture
     {
         var summary = Summary(page);
         var scroll = (ScrollViewer)page.FindName("ContentScroll");
-        var section = SeriesSection(page);
-        await Until(() => section.Visibility == Visibility.Visible && summary.ActualHeight > 0 && scroll.ViewportHeight > 0, "summary layout");
+        await Until(() => SeriesSection(page) is { Visibility: Visibility.Visible } && summary.ActualHeight > 0 && scroll.ViewportHeight > 0,
+            "summary layout");
+        var section = SeriesSection(page)!;
         Check(section.Children.Contains(summary), "The episode order summary is outside the active series episode navigation.");
         double Top() => summary.TransformToVisual(scroll).TransformPoint(new Windows.Foundation.Point()).Y;
         var offset = Math.Clamp(scroll.VerticalOffset + Top() - scroll.ViewportHeight * .70, 0, scroll.ScrollableHeight);
@@ -520,15 +521,15 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
     private static async Task CaptureHiddenSummaryAsync(ItemDetailPage page, string name)
     {
-        var section = SeriesSection(page);
-        await Until(() => section.Visibility == Visibility.Visible && Desc<EpisodeCardCaption>(section).Any(),
+        await Until(() => SeriesSection(page) is { Visibility: Visibility.Visible } section && Desc<EpisodeCardCaption>(section).Any(),
             "visible episodes on a series without the summary");
         Check(!SummaryVisible(page) && Entry(page) == null, "Episode order appeared after the episode cards loaded.");
-        await MediaParityNativeFixture.CaptureAsync(section, name + ".png");
+        await MediaParityNativeFixture.CaptureAsync(SeriesSection(page)!, name + ".png");
     }
 
-    private static StackPanel SeriesSection(ItemDetailPage page)
-        => Desc<StackPanel>(page).Single(panel => panel.Name == "SeriesEpisodeNavigation");
+    private static StackPanel? SeriesSection(ItemDetailPage page)
+        => ((StackPanel)page.FindName("DetailContentPanel")).Children.OfType<StackPanel>()
+            .SingleOrDefault(panel => panel.Name == "SeriesEpisodeNavigation");
 
     private static bool VisibleText(ContentDialog dialog, string value) =>
         Desc<TextBlock>(dialog).Any(text => text.Text == value && text.ActualHeight > 0 && VisibleIn(text, dialog));
@@ -592,7 +593,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
     private static ContentDialog? PopupDialog(FrameworkElement root) => VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)
         .SelectMany(popup => Desc<ContentDialog>(popup.Child)).FirstOrDefault(dialog => dialog.GetType().Name == "EpisodeOrderDialog");
     private static ContentControl Summary(ItemDetailPage page)
-        => SeriesSection(page).Children.OfType<ContentControl>().Single(control => control.Name == "SeriesEpisodeOrderSummary");
+        => SeriesSection(page)?.Children.OfType<ContentControl>().SingleOrDefault(control => control.Name == "SeriesEpisodeOrderSummary")
+            ?? (ContentControl)page.FindName("EpisodeOrderSummaryHost");
     private static bool SummaryVisible(ItemDetailPage page) => Summary(page).Visibility == Visibility.Visible;
     private static MenuFlyout More(ItemDetailPage page) => (MenuFlyout)page.FindName("MoreFlyout");
     private static MenuFlyoutSubItem Manage(ItemDetailPage page) => More(page).Items.OfType<MenuFlyoutSubItem>().Single(item => item.Text == "Manage");
