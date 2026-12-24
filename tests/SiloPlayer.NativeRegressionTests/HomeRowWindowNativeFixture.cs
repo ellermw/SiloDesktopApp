@@ -103,7 +103,7 @@ internal static class HomeRowWindowNativeFixture
             var scroll = (ScrollViewer)row.FindName("CardsScrollViewer");
             var repeater = (ItemsRepeater)row.FindName("CardsRepeater");
             Require(ReferenceEquals(repeater.ItemTemplate, row.Resources["ContinuePosterCardTemplate"]),
-                "The bounded all-cover prefix must start with poster cards.");
+                "The bounded all-book prefix must start with cover cards.");
             scroll.ChangeView(scroll.ScrollableWidth, null, null, true);
             await wire.Started.Task.WaitAsync(TimeSpan.FromSeconds(4)); await Task.Delay(80);
             var offset = scroll.HorizontalOffset;
@@ -789,7 +789,7 @@ internal static class HomeRowWindowNativeFixture
             if (!capped && ReverseWhole) cards = cards.Reverse();
             return Json(JsonSerializer.Serialize(new { id = path.Split('/')[5], title = Title, section_type = DuplicateFirst ? "hidden_gems" : "continue_watching", item_limit = capped ? queryLimit : RowItemLimit,
                 total_count = CardCount, has_more = capped || PartialWhole, items = cards.Select(i => new { content_id = $"{profile}-{i}",
-                    title = CardsOverride != null && i == 1 ? "Updated card1" : $"Card{i}", type = MixedTail && i > 20 ? "episode" : "movie",
+                    title = CardsOverride != null && i == 1 ? "Updated card1" : $"Card{i}", type = !MixedTail ? "movie" : i > 20 ? "episode" : "ebook",
                     position_seconds = CardsOverride != null && i == 1 ? 123 : 0,
                     progress_updated_at = CardsOverride != null && i == 1 ? "2026-11-01T15:50:00Z" : null,
                     user_state = new { is_favorite = CardsOverride != null && i == 1 } }) }));

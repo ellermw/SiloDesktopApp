@@ -214,8 +214,8 @@ public sealed partial class HeroCarousel : UserControl
             HeroTitle.LineHeight = HeroTitleShadow.LineHeight = width < 640 ? 40 : titleSize;
             HeroTitle.LineStackingStrategy = HeroTitleShadow.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             var (episodeSize, episodeLine) = HomeHeroTitle.EpisodeTitleType(width);
-            HeroEpisodeTitle.FontSize = HeroEpisodeTitleShadow.FontSize = episodeSize;
-            HeroEpisodeTitle.LineHeight = HeroEpisodeTitleShadow.LineHeight = episodeLine;
+            SizeHeroText(HeroEpisodeTitle, episodeSize, episodeLine);
+            SizeHeroText(HeroEpisodeTitleShadow, episodeSize, episodeLine);
 
             var gutter = width >= 1280 ? 48d
                 : width >= 1024 ? 40d
@@ -496,6 +496,18 @@ public sealed partial class HeroCarousel : UserControl
     }
 
     private bool HasEpisodeTitle => HeroEpisodeTitleHost.Visibility == Visibility.Visible;
+
+    // A size the window's width chooses, run again on every slide and resize: the profile's text size stays on top.
+    private static void SizeHeroText(TextBlock text, double fontSize, double lineHeight)
+    {
+        if (App.Services.GetService<SiloPlayer.Services.AccessibilityService>() is { } accessibility)
+        {
+            accessibility.SetLayoutTextSize(text, fontSize, lineHeight);
+            return;
+        }
+        text.FontSize = fontSize;
+        text.LineHeight = lineHeight;
+    }
 
     // Official #6545: an episode slide is headed by its series, with the episode's own title beneath. A server
     // that sends no series title keeps the episode title as the heading.

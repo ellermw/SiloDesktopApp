@@ -31,6 +31,17 @@ public static class HomeBannerHint
         return true;
     }
 
+    /// <summary>Drops the records of a server's profiles, when the server is removed from this PC.</summary>
+    public static void Forget(AppSettings settings, string? serverUrl)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var prefix = Server(serverUrl) + "|";
+        settings.HomeBannerProfiles.RemoveAll(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // The same normalization as the saved server list, so a record and its server are always the same server.
+    private static string Server(string? serverUrl) => ServerUrlIdentity.Normalize(serverUrl);
+
     private static string? Key(string? serverUrl, string? profileId)
-        => string.IsNullOrWhiteSpace(profileId) ? null : (serverUrl ?? "").Trim().TrimEnd('/') + "|" + profileId;
+        => string.IsNullOrWhiteSpace(profileId) ? null : Server(serverUrl) + "|" + profileId;
 }

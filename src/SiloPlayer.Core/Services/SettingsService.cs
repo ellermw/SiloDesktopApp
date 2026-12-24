@@ -188,6 +188,7 @@ public class SettingsService
         var settings = Load();
         settings.Servers.RemoveAll(s =>
             string.Equals(ServerUrlIdentity.Normalize(s.Url), normalized, StringComparison.OrdinalIgnoreCase));
+        HomeBannerHint.Forget(settings, normalized);
         Save(settings);
     }
 

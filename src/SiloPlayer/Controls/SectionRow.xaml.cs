@@ -179,6 +179,14 @@ public sealed partial class SectionRow : UserControl
     private Func<bool>? _posterBuildIsCurrent;
     private bool _preparedFirstPoster;
     private double _slicedCaptionHeight;
+    private SectionRowShape _rowShape = SectionRowShape.For("recently_added", null);
+    // The page width the cards were last sized for.
+    private double _viewportWidth;
+
+    // The width of this row's cover cards: the profile's poster width, one size down for a row of audiobooks.
+    private double CoverWidth => _rowShape.Artwork == SectionRowArtwork.Square && _viewportWidth > 0
+        ? PosterWidthForViewport(_viewportWidth, _rowShape.PosterSize(_uiCustomizationService.CardPresentation.PosterSize))
+        : _posterWidth;
 
     private void UICustomization_Changed(object? sender, EventArgs e)
     {
@@ -279,11 +287,6 @@ public sealed partial class SectionRow : UserControl
         UpdatePinAvailability();
         SyncPinState();
 
-        // Current WebUI keeps episode-based Continue Watching / Next Up rows
-        // wide, but switches Continue Watching to upright covers when every
-        // item is a movie, audiobook, or ebook. A pure audiobook row remains
-        // square like its web counterpart.
-        var isContinueWatching = section.SectionType == "continue_watching";
         if (section.SectionType is "continue_watching" or "next_up")
         {
             // The row type is authoritative. Some section-item payloads omit
@@ -293,10 +296,11 @@ public sealed partial class SectionRow : UserControl
             foreach (var item in section.Items)
                 item.ItemSource = section.SectionType;
         }
-        var allCoverMedia = isContinueWatching && section.Items.Count > 0 &&
-            section.Items.All(item => item.Type is "movie" or "audiobook" or "ebook");
-        var useLandscape = section.SectionType == "next_up" ||
-            (isContinueWatching && !allCoverMedia);
+        // The same rule draws the loading placeholder (SectionRowShape): Continue Watching and Next Up stay wide
+        // while they hold video, a row of books draws covers, and a row of audiobooks draws them square.
+        var shape = SectionRowShape.For(section);
+        var previousArtwork = _rowShape.Artwork;
+        _rowShape = shape;
         var holdsCollections = section.HoldsCollections;
         // Title cards and collection cards bind different item types: the repeater lets go of one before it takes the other's template.
         if (holdsCollections != _showsCollections)
@@ -305,12 +309,14 @@ public sealed partial class SectionRow : UserControl
             _cardsSource?.Dispose(); _cardsSource = null; _boundCollections = null;
             _showsCollections = holdsCollections;
         }
-        string templateKey = holdsCollections ? "CollectionCardTemplate"
-            : section.SectionType == "continue_listening"
-            ? "AudiobookCardTemplate"
-            : allCoverMedia ? "ContinuePosterCardTemplate"
-            : useLandscape ? "LandscapeCardTemplate"
-            : _posterBuildIsCurrent != null ? "SlicedPosterCardTemplate" : "PosterCardTemplate";
+        string templateKey = holdsCollections ? "CollectionCardTemplate" : shape.Card switch
+        {
+            SectionRowCard.AudiobookSquare => "AudiobookCardTemplate",
+            SectionRowCard.ContinuePoster => "ContinuePosterCardTemplate",
+            SectionRowCard.Landscape => "LandscapeCardTemplate",
+            _ when _posterBuildIsCurrent != null => "SlicedPosterCardTemplate",
+            _ => shape.Artwork == SectionRowArtwork.Square ? "SquarePosterCardTemplate" : "PosterCardTemplate",
+        };
         if (!isSameSection)
         {
             _completionDemandArmed = false;
@@ -320,6 +326,8 @@ public sealed partial class SectionRow : UserControl
         if (!ReferenceEquals(CardsRepeater.ItemTemplate, template)) CardsRepeater.ItemTemplate = template;
         if (holdsCollections) BindCollections(section.Collections);
         else BindCards(section.Items);
+        // Cards already realized keep their width when a row becomes, or stops being, one of audiobooks alone.
+        if (shape.Artwork != previousArtwork) SizeRealizedCards();
         _lastRenderedSectionId = section.Id;
 
         // F6: show a skeleton row while items are still loading (empty list
@@ -650,7 +658,7 @@ public sealed partial class SectionRow : UserControl
         {
             SectionRowCard.AudiobookSquare => SectionSkeletonCard.AudiobookSquareWidth,
             SectionRowCard.Landscape => LandscapeWidthForViewport(viewport),
-            _ => PosterWidthForViewport(viewport, _uiCustomizationService.CardPresentation.PosterSize),
+            _ => PosterWidthForViewport(viewport, shape.PosterSize(_uiCustomizationService.CardPresentation.PosterSize)),
         };
         var spacing = viewport < 1024 ? 16d : 20d;
         SkeletonPanel.Spacing = spacing;
@@ -963,6 +971,7 @@ public sealed partial class SectionRow : UserControl
         if (width <= 0) return;
         if (IsHomeRow && SkeletonPanel.Children.Count > 0) SizeHomeSkeletonRow(width);
         width = WebUiViewport.Width(this, width);
+        _viewportWidth = width;
 
         var gutter = width < 640 ? 16d
             : width < 1024 ? 24d
@@ -989,17 +998,22 @@ public sealed partial class SectionRow : UserControl
         _posterWidth = posterWidth;
         _landscapeWidth = landscapeWidth;
         _slicedCaptionHeight = captionHeight;
+        SizeRealizedCards();
+    }
+
+    private void SizeRealizedCards()
+    {
         if (Section == null) return;
         for (var i = 0; i < Section.Collections.Count; i++)
             if (CardsRepeater.TryGetElement(i) is CollectionPosterCard collection) collection.SetCardWidth(_posterWidth);
         for (var i = 0; i < Section.Items.Count; i++)
         {
             if (CardsRepeater.TryGetElement(i) is PosterCard card)
-                card.SetCatalogGridLayout(_posterWidth);
+                card.SetCatalogGridLayout(CoverWidth);
             else if (CardsRepeater.TryGetElement(i) is SlicedContent slot)
                 SizePosterSlot(slot);
             else if (CardsRepeater.TryGetElement(i) is LandscapeCard landscape)
-                landscape.SetCardWidth(landscape.UsePosterAspect ? _posterWidth : _landscapeWidth);
+                landscape.SetCardWidth(landscape.UsePosterAspect ? CoverWidth : _landscapeWidth);
         }
     }
 
@@ -1029,7 +1043,7 @@ public sealed partial class SectionRow : UserControl
         if (args.Element is CollectionPosterCard collection)
             collection.SetCardWidth(_posterWidth);
         else if (args.Element is PosterCard card)
-            card.SetCatalogGridLayout(_posterWidth);
+            card.SetCatalogGridLayout(CoverWidth);
         else if (args.Element is SlicedContent slot && _posterBuildIsCurrent is { } isCurrent &&
             Section is { } section && args.Index >= 0 && args.Index < section.Items.Count)
         {
@@ -1045,7 +1059,7 @@ public sealed partial class SectionRow : UserControl
             SizePosterSlot(slot);
         }
         else if (args.Element is LandscapeCard landscape)
-            landscape.SetCardWidth(landscape.UsePosterAspect ? _posterWidth : _landscapeWidth);
+            landscape.SetCardWidth(landscape.UsePosterAspect ? CoverWidth : _landscapeWidth);
     }
 
     private static PosterCard CreatePoster()

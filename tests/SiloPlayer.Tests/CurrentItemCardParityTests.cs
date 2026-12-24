@@ -98,7 +98,7 @@ public sealed class CurrentItemCardParityTests
     }
 
     [Fact]
-    public void ContinueWatchingChoosesCoverCardsForCoverMedia()
+    public void ContinueWatchingChoosesCoverCardsForBooksOnly()
     {
         var root = FindRepositoryRoot();
         var code = File.ReadAllText(Path.Combine(
@@ -106,8 +106,9 @@ public sealed class CurrentItemCardParityTests
         var xaml = File.ReadAllText(Path.Combine(
             root, "src", "SiloPlayer", "Controls", "SectionRow.xaml"));
 
-        Assert.Contains("allCoverMedia", code);
-        Assert.Contains("item.Type is \"movie\" or \"audiobook\" or \"ebook\"", code);
+        // Official #2362: a row stays wide while it holds any video. SectionRowShapeTests covers the rule itself.
+        Assert.Contains("var shape = SectionRowShape.For(section);", code);
+        Assert.DoesNotContain("item.Type is \"movie\" or \"audiobook\" or \"ebook\"", code);
         Assert.Contains("ContinuePosterCardTemplate", code);
         Assert.Contains("UsePosterAspect=\"True\"", xaml);
         Assert.Contains("item.ItemSource = section.SectionType", code);

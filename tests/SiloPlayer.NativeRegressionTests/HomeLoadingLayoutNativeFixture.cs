@@ -11,6 +11,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
+using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
 
@@ -47,6 +48,8 @@ internal static class HomeLoadingLayoutNativeFixture
                 try { await PageAsync(window, width, height, logo, failures); }
                 catch (Exception ex) { failures.Add($"{width}: {ex.Message}"); Program.Log($"FAIL: {width}: {ex}"); }
             }
+            try { await HeroTextSizeAsync(window, logo, failures); }
+            catch (Exception ex) { failures.Add("hero text size: " + ex.Message); Program.Log($"FAIL: hero text size: {ex}"); }
         }
         finally
         {
@@ -55,6 +58,80 @@ internal static class HomeLoadingLayoutNativeFixture
         }
         if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
         Program.Log("PASS: HOME_LOADING_PAGE banner record, top padding, rows in place and the series heading.");
+    }
+
+    // ----- Text size ------------------------------------------------------------------------------------------------------
+
+    // The window's width chooses the episode title's size on every slide and resize; the profile's text size stays on top.
+    private static async Task HeroTextSizeAsync(Window window, byte[] logo, List<string> failures)
+    {
+        var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var original = (IServiceProvider)field.GetValue(null)!;
+        var local = new SettingsService(Path.Combine(Program.ResultDirectory, "home-loading-text-size"));
+        var saved = local.Load(); saved.UiTextScale = "x-large"; local.Save(saved);
+        using var wire = new Wire { Logo = logo };
+        using var http = new HttpClient(wire);
+        using var images = new ImageService(Path.Combine(Program.ResultDirectory, "home-loading-images-text-size"));
+        var client = new SiloApiClient(http); client.SetBaseUrl(Host);
+        var settings = new SettingsApi(client);
+        var accessibility = new AccessibilityService(local, new ThemeService(local, settings));
+        field.SetValue(null, new TextSizeServices(original, accessibility, local, client, http, images, settings));
+        window.AppWindow.Resize(new(1440, 900));
+        var hero = new HeroCarousel();
+        var root = new Grid { Background = Brush("AppBackgroundBrush") };
+        root.Children.Add(new ScrollViewer { Content = hero, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden });
+        window.Content = root;
+        try
+        {
+            await Settle(root);
+            hero.ItemsSource = new List<MediaItem>
+            {
+                new() { ContentId = "size-one", Type = "episode", Title = "The Return", SeriesTitle = "The Long Road", SeasonNumber = 2, EpisodeNumber = 5 },
+                new() { ContentId = "size-two", Type = "episode", Title = "Low Tide", SeriesTitle = "The Quiet Harbour", SeasonNumber = 1, EpisodeNumber = 3 },
+            };
+            await Settle(root);
+            // What a page does when it is shown.
+            accessibility.ApplySaved(root);
+            await Settle(root);
+            var factor = accessibility.TextScaleFactor;
+            if (factor <= 1) failures.Add("the fixture's Extra Large text size did not apply.");
+            var title = (TextBlock)hero.FindName("HeroEpisodeTitle");
+            var shadow = (TextBlock)hero.FindName("HeroEpisodeTitleShadow");
+            void Check(string when, double viewport)
+            {
+                var (size, line) = HomeHeroTitle.EpisodeTitleType(viewport);
+                foreach (var (name, text) in new[] { ("title", title), ("shadow", shadow) })
+                    if (Math.Abs(text.FontSize - size * factor) > .01 || Math.Abs(text.LineHeight - line * factor) > .01)
+                        failures.Add($"Extra Large text, {when}: the episode {name} is {text.FontSize}/{text.LineHeight}, not {size * factor}/{line * factor}.");
+                Program.Log($"Hero episode title at Extra Large, {when}: {title.FontSize}/{title.LineHeight}.");
+            }
+            Check("first slide", root.ActualWidth);
+            ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(
+                (Button)hero.FindName("NextButton")).GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)!).Invoke();
+            await Settle(root);
+            if (title.Text != "Low Tide") failures.Add("the hero did not change slide for the text-size check.");
+            Check("after a slide change", root.ActualWidth);
+            await MediaParityNativeFixture.CaptureAsync(root, "home-hero-x-large-1440.png");
+            window.AppWindow.Resize(new(480, 900));
+            await Until(() => root.ActualWidth < 640, "the narrow window");
+            await Settle(root);
+            Check("after a resize", root.ActualWidth);
+            await MediaParityNativeFixture.CaptureAsync(root, "home-hero-x-large-480.png");
+        }
+        finally
+        {
+            window.Content = new Grid();
+            await Task.Delay(150);
+            field.SetValue(null, original);
+        }
+    }
+
+    private sealed class TextSizeServices(IServiceProvider fallback, AccessibilityService accessibility, SettingsService local,
+        SiloApiClient client, HttpClient http, ImageService images, SettingsApi settings) : IServiceProvider
+    {
+        public object? GetService(Type type) => type == typeof(AccessibilityService) ? accessibility : type == typeof(SettingsService) ? local
+            : type == typeof(SiloApiClient) ? client : type == typeof(HttpClient) ? http : type == typeof(ImageService) ? images
+            : type == typeof(SettingsApi) ? settings : fallback.GetService(type);
     }
 
     // ----- Rows -----------------------------------------------------------------------------------------------------------
@@ -71,6 +148,12 @@ internal static class HomeLoadingLayoutNativeFixture
             ("Continue reading", "continue_watching", "home.section.continueReading", [Item("ebook", "A book", position: 30)]),
             ("Continue listening", "continue_watching", "home.section.continueListening", [Item("audiobook", "An audiobook", position: 30)]),
             ("Listening now", "continue_listening", null, [Item("audiobook", "Another audiobook", position: 30)]),
+            // Official #2362: movies, and movies beside books, keep the row wide.
+            ("Continue films", "continue_watching", null, [Item("movie", "A film", position: 300), Item("movie", "Another film", position: 600)]),
+            ("Continue films and books", "continue_watching", null, [Item("movie", "A third film", position: 300), Item("ebook", "Second book", position: 30)]),
+            // A row of audiobooks alone draws square covers one poster size down.
+            ("Recently added audiobooks", "recently_added", "home.section.recentlyAddedAudiobooks", [Item("audiobook", "New audiobook"), Item("audiobook", "Newer audiobook")]),
+            ("Recently released audiobooks", "recently_released", "home.section.recentlyReleasedAudiobooks", [Item("audiobook", "Released audiobook")]),
         })
         {
             var loading = HomeRow(width, new() { Id = "loading-" + pairs.Count, Title = name, SectionType = type, TitleKey = titleKey });
@@ -95,14 +178,36 @@ internal static class HomeLoadingLayoutNativeFixture
                 if (Math.Abs(header.ActualHeight - 28) > .6) failures.Add($"{width}: the loading '{name}' heading is {header.ActualHeight:F1} high, not 28.");
                 var title = (TextBlock)loading.FindName("SectionTitle");
                 if (title.Text != name) failures.Add($"{width}: the loading '{name}' row shows the heading '{title.Text}'.");
-                if (Math.Abs(loading.ActualHeight - loaded.ActualHeight) > 1)
+                // Before its cards arrive a video row is taken to hold episodes, whose caption has one more line than a
+                // film's or a book's (official sectionRowShape does the same).
+                var films = name.StartsWith("Continue films", StringComparison.Ordinal);
+                if (films ? loading.ActualHeight - loaded.ActualHeight is < -1 or > 20 : Math.Abs(loading.ActualHeight - loaded.ActualHeight) > 1)
                     failures.Add($"{width}: '{name}' moves the rows below by {loaded.ActualHeight - loading.ActualHeight:F1} when it loads ({loading.ActualHeight:F1} loading, {loaded.ActualHeight:F1} loaded).");
                 var skeleton = (StackPanel)loading.FindName("SkeletonPanel");
                 var placeholder = skeleton.Children.OfType<SectionSkeletonCard>().FirstOrDefault();
                 var card = ((ItemsRepeater)loaded.FindName("CardsRepeater")).TryGetElement(0) as FrameworkElement;
                 if (placeholder is null || card is null) failures.Add($"{width}: '{name}' has no card to compare.");
-                else if (Math.Abs(placeholder.ActualWidth - card.ActualWidth) > 1)
-                    failures.Add($"{width}: '{name}' placeholder is {placeholder.ActualWidth:F1} wide, its card {card.ActualWidth:F1}.");
+                else
+                {
+                    if (Math.Abs(placeholder.ActualWidth - card.ActualWidth) > 1)
+                        failures.Add($"{width}: '{name}' placeholder is {placeholder.ActualWidth:F1} wide, its card {card.ActualWidth:F1}.");
+                    var artwork = card switch
+                    {
+                        PosterCard poster => ((RowDefinition)poster.FindName("PosterRow")).Height.Value,
+                        LandscapeCard landscape => ((Grid)landscape.FindName("RootGrid")).RowDefinitions[0].Height.Value,
+                        _ => placeholder.ArtworkHeight,
+                    };
+                    if (Math.Abs(placeholder.ArtworkHeight - artwork) > 1)
+                        failures.Add($"{width}: '{name}' placeholder artwork is {placeholder.ArtworkHeight:F1} high, its card's {artwork:F1}.");
+                    if (films && card is not LandscapeCard { UsePosterAspect: false })
+                        failures.Add($"{width}: '{name}' must load as wide cards.");
+                    if (name.EndsWith("audiobooks", StringComparison.Ordinal))
+                    {
+                        var down = width < 640 ? 120d : width < 1024 ? 140d : 160d;
+                        if (Math.Abs(card.ActualWidth - down) > 1 || Math.Abs(artwork - down) > 1)
+                            failures.Add($"{width}: '{name}' must draw square covers {down} wide, not {card.ActualWidth:F1} by {artwork:F1}.");
+                    }
+                }
                 Program.Log($"Home row {width} '{name}': loading {loading.ActualHeight:F1}, loaded {loaded.ActualHeight:F1}.");
             }
             await MediaParityNativeFixture.CaptureAsync(column, $"home-loading-rows-compare-{width:0}.png");
