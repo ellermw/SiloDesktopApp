@@ -1,0 +1,226 @@
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
+using SiloPlayer.ViewModels;
+using SiloPlayer.Views;
+
+internal static class SeriesScreenNativeFixture
+{
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    internal static async Task RunAsync(StackPanel host)
+    {
+        var servicesField = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var original = (IServiceProvider)servicesField.GetValue(null)!;
+        using var fixture = new Services(original);
+        var frame = new Frame { Width = 1200, Height = 850 };
+        host.Children.Add(frame);
+        servicesField.SetValue(null, fixture);
+        try
+        {
+            frame.Navigate(typeof(Page));
+            frame.Navigate(typeof(ItemDetailPage), "series-long");
+            var page = (ItemDetailPage)frame.Content;
+            await Until(() => RailItems(page) == 50 && Pills(page).Children.Count == 2, "first 50 episodes and two season pills");
+            var rail = Field<ScrollViewer>(page, "_seriesRail");
+            var repeater = (ItemsRepeater)rail.Content;
+            await Until(() => repeater.TryGetElement(0) != null, "visible virtualized episode cards");
+            Check(repeater.TryGetElement(25) == null, "Distant episode card realized outside the visible viewport.");
+            Check(Find<Border>(repeater, "SeriesEpisodeWatchedCheck")?.Visibility == Visibility.Visible,
+                "The first played episode is missing the still check.");
+            Check(((FrameworkElement)page.FindName("HeroPosterContainer")).Visibility == Visibility.Collapsed,
+                "The series hero contains a portrait.");
+            Check(((TextBlock)page.FindName("PlayButtonText")).Text.Contains("S01E01"), "Series play target label lacks its episode code.");
+            await MediaParityNativeFixture.CaptureAsync(frame, "series-multiple-seasons-wide.png");
+
+            var rangeNext = Field<Button>(page, "_seriesNextRange");
+            Invoke(rangeNext);
+            await Until(() => RailItems(page) == 5, "second page of the 55-episode season");
+            await MediaParityNativeFixture.CaptureAsync(Field<StackPanel>(page, "_seriesNavigationPanel"), "series-second-range-wide.png");
+            Invoke(Field<Button>(page, "_seriesPreviousRange"));
+            await Until(() => repeater.TryGetElement(0) != null && RailItems(page) == 50, "returned first episode card");
+            var first = (FrameworkElement)repeater.TryGetElement(0);
+            var firstButton = Descendants<Button>(first).First(button => Equals(button.Tag, "e1"));
+            var history = frame.BackStackDepth;
+            Invoke(firstButton);
+            await Until(() => page.ViewModel.Item?.ContentId == "e1" &&
+                Descendants<Button>(page).Any(button => button.Content is string text && text.Contains("Back to The Long Series")),
+                "in-place episode hero and back to series");
+            Check(ReferenceEquals(frame.Content, page) && frame.BackStackDepth == history,
+                "Episode selection added a navigation entry or replaced the page.");
+            await MediaParityNativeFixture.CaptureAsync(frame, "series-episode-selected-wide.png");
+            var back = Descendants<Button>(page).First(button => button.Content is string text && text.Contains("Back to The Long Series"));
+            Invoke(back);
+            await Until(() => page.ViewModel.Item?.ContentId == "series-long", "series hero restored");
+
+            Invoke(Pills(page).Children.OfType<Button>().Single(button => Equals(button.Content, "Season 2")));
+            await Until(() => RailItems(page) == 3 && Find<StackPanel>(repeater, "SeriesMissingStack") != null,
+                "second season with a folded missing run and upcoming episode");
+            await Until(() => Find<Button>(repeater, "SeriesSeasonRequest") is { IsEnabled: true }, "season-scoped request offer");
+            await MediaParityNativeFixture.CaptureAsync(frame, "series-missing-upcoming-wide.png");
+            Invoke(Find<Button>(repeater, "SeriesMissingStackToggle")!);
+            await Until(() => RailItems(page) == 6, "expanded missing stack");
+            await Until(() => Find<Button>(repeater, "SeriesMissingStackToggle") != null, "fold buttons after expansion");
+            Invoke(Find<Button>(repeater, "SeriesMissingStackToggle")!);
+            await Until(() => RailItems(page) == 3, "refolded missing stack");
+
+            frame.Width = 390;
+            await Until(() => page.ActualWidth is > 0 and < 640, "narrow width");
+            await MediaParityNativeFixture.CaptureAsync(frame, "series-missing-upcoming-narrow.png");
+            await MediaParityNativeFixture.CaptureAsync(Field<StackPanel>(page, "_seriesNavigationPanel"), "series-navigation-narrow.png");
+            Invoke(Field<Button>(page, "_seriesMore"));
+            await Until(() => Field<Border>(page, "_seriesSeasonPanel").Child is ItemDetailPage season
+                && season.ViewModel.Item?.ContentId == "season-2", "season details panel");
+            await MediaParityNativeFixture.CaptureAsync(Field<Border>(page, "_seriesSeasonPanel"), "series-season-panel-narrow.png");
+            frame.GoBack();
+            Check(frame.Content is Page and not ItemDetailPage, "Back did not leave the series after in-page switches.");
+
+            frame.Navigate(typeof(ItemDetailPage), "season-single");
+            page = (ItemDetailPage)frame.Content;
+            await Until(() => page.ViewModel.Item?.ContentId == "series-single" && RailItems(page) == 1,
+                "season link opens the single-season series screen");
+            Check(Field<ScrollViewer>(page, "_seriesPillsScroll").Visibility == Visibility.Collapsed, "Single season shows redundant pills.");
+            await MediaParityNativeFixture.CaptureAsync(frame, "series-single-season-narrow.png");
+            Program.Log("PASS: shared series screen, season deep link, virtualized 50-card ranges, in-place episode, single season, missing stack, upcoming card and narrow season details.");
+        }
+        finally
+        {
+            frame.Navigate(typeof(Page));
+            frame.BackStack.Clear();
+            frame.ForwardStack.Clear();
+            host.Children.Remove(frame);
+            await Task.Delay(100);
+            servicesField.SetValue(null, original);
+        }
+    }
+
+    private static T Field<T>(ItemDetailPage page, string field) where T : class
+        => (T)typeof(ItemDetailPage).GetField(field, Private)!.GetValue(page)!;
+    private static StackPanel Pills(ItemDetailPage page) => Field<StackPanel>(page, "_seriesPills");
+    private static int RailItems(ItemDetailPage page) => Field<ItemsRepeater>(page, "_seriesRepeater")?.ItemsSource is Array items ? items.Length : 0;
+    private static T? Find<T>(DependencyObject root, string name) where T : FrameworkElement
+        => Descendants<T>(root).FirstOrDefault(element => element.Name == name);
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        if (root is T element) yield return element;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            foreach (var child in Descendants<T>(VisualTreeHelper.GetChild(root, i))) yield return child;
+    }
+    private static void Invoke(Button button)
+        => ((IInvokeProvider)FrameworkElementAutomationPeer.CreatePeerForElement(button)).Invoke();
+    private static async Task Until(Func<bool> condition, string name)
+    {
+        for (var i = 0; i < 250; i++)
+        {
+            if (condition()) return;
+            await Task.Delay(20);
+        }
+        throw new InvalidOperationException("Timed out waiting for " + name);
+    }
+    private static void Check(bool condition, string failure)
+    {
+        if (!condition) throw new InvalidOperationException(failure);
+    }
+
+    private sealed class Services : IServiceProvider, IDisposable
+    {
+        private readonly IServiceProvider _base;
+        private readonly HttpClient _http = new(new Wire());
+        private readonly SiloApiClient _api;
+        private readonly CatalogApi _catalog;
+        private readonly SettingsApi _settings;
+        private readonly RequestsApi _requests;
+        private readonly EpisodeSpoilerPreferences _spoilers;
+        private readonly ItemDetailPrefetchCache _cache;
+
+        public Services(IServiceProvider original)
+        {
+            _base = original;
+            _api = new(_http);
+            _api.SetBaseUrl("https://series-native-fixture.invalid");
+            _catalog = new(_api);
+            _settings = new(_api);
+            _requests = new(_api);
+            _spoilers = new(_settings);
+            _cache = new((id, _) => _catalog.GetItemDetailAsync(id));
+        }
+
+        public object? GetService(Type type)
+        {
+            if (type == typeof(ItemDetailViewModel)) return new ItemDetailViewModel(_catalog, _cache);
+            if (type == typeof(SiloApiClient)) return _api;
+            if (type == typeof(HttpClient)) return _http;
+            if (type == typeof(CatalogApi)) return _catalog;
+            if (type == typeof(SettingsApi)) return _settings;
+            if (type == typeof(RequestsApi)) return _requests;
+            if (type == typeof(EpisodeSpoilerPreferences)) return _spoilers;
+            if (type == typeof(ItemDetailPrefetchCache)) return _cache;
+            return _base.GetService(type);
+        }
+
+        public void Dispose()
+        {
+            _spoilers.Dispose();
+            _http.Dispose();
+        }
+    }
+
+    private sealed class Wire : HttpMessageHandler
+    {
+        private const string Catalog = "/api/v2/catalog/items/";
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            var past = today.AddDays(-4).ToString("yyyy-MM-dd");
+            var future = today.AddDays(2).ToString("yyyy-MM-dd");
+            object answer = path switch
+            {
+                Catalog + "series-long" => Series("series-long", "The Long Series", "e1", 2, 56),
+                Catalog + "series-single" => Series("series-single", "A Single Season", "single-e1", 1, 1),
+                Catalog + "season-2" => SeasonDetail("season-2", "series-long", 2),
+                Catalog + "season-single" => SeasonDetail("season-single", "series-single", 1),
+                Catalog + "e1" => new { content_id = "e1", type = "episode", title = "The first episode", series_id = "series-long",
+                    series_title = "The Long Series", season_number = 1, episode_number = 1, overview = "An opening chapter.", air_date = past, user_rating = 3 },
+                "/api/v2/catalog/series/series-long/seasons" => new { items = new[] { Season("season-1", 1, 55), Season("season-2", 2, 1) } },
+                "/api/v2/catalog/series/series-single/seasons" => new { items = new[] { Season("season-single", 1, 1) } },
+                Catalog + "season-1/episodes" => new { items = Enumerable.Range(1, 55).Select(number => Episode($"e{number}", 1, number, past, number == 1)) },
+                Catalog + "season-2/episodes" => new { items = new[] { Episode("e2x1", 2, 1, past, false) } },
+                Catalog + "season-single/episodes" => new { items = new[] { Episode("single-e1", 1, 1, past, false) } },
+                Catalog + "season-2/unavailable-episodes" => new { items = Enumerable.Range(2, 5)
+                    .Select(number => Episode($"unavailable{number}", 2, number, number == 6 ? future : past, false, playable: false)) },
+                Catalog + "season-2/request-state" => new { state = "requestable", season_number = 2,
+                    request = new { catalog_season_id = "season-2", media_type = "series", tmdb_id = 42, title = "The Long Series", seasons = new[] { 2 } } },
+                "/api/v2/capabilities/unavailable-episodes" => new { state = "available" },
+                _ when path.Contains("/settings/") => new { settings = Array.Empty<object>() },
+                _ => new { items = Array.Empty<object>() },
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(answer), Encoding.UTF8, "application/json"),
+            });
+        }
+
+        private static object Series(string id, string title, string target, int seasons, int count)
+            => new { content_id = id, type = "series", title, play_content_id = target, play_season_number = 1,
+                season_count = seasons, episode_count = count, overview = "A series about the discoveries that change an expedition.",
+                user_rating = 3, networks = new[] { "Silo" }, first_air_date = "2024-05-01", last_air_date = "2026-09-01" };
+        private static object Season(string id, int number, int count) => new { content_id = id, season_number = number,
+            episode_count = count, title = "Provider season title", user_data = new { watched_count = number == 1 ? 1 : 0 } };
+        private static object SeasonDetail(string id, string seriesId, int number) => new { content_id = id, type = "season",
+            series_id = seriesId, title = "Provider season title", season_number = number, overview = "A separate season overview.",
+            episode_count = 1, air_date = "2024-05-01", user_rating = 3 };
+        private static object Episode(string id, int season, int number, string date, bool played, bool playable = true)
+            => new { content_id = id, season_number = season, episode_number = number, air_date = date, title = $"Episode {number}",
+                runtime = 43, overview = "The crew follows a signal across an empty part of the sea.",
+                user_data = new { played }, files = playable ? new object[] { new { file_id = number, resolution = "1080p" } } : [] };
+    }
+}

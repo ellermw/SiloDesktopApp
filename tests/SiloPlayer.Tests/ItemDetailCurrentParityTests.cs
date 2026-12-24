@@ -841,16 +841,15 @@ public sealed class ItemDetailCurrentParityTests
     {
         var page = Read("src", "SiloPlayer", "Views", "ItemDetailPage.xaml.cs");
         var loadStart = page.IndexOf("await ViewModel.LoadSeasonsCommand.ExecuteAsync(null);", StringComparison.Ordinal);
-        var cardPaint = page.IndexOf("await UpdateSeriesLayoutAsync(contentId, navigationToken, reloadEpisodes: true);", loadStart, StringComparison.Ordinal);
+        var cardPaint = page.IndexOf("await LoadSeriesNavigationAsync(reload: false);", loadStart, StringComparison.Ordinal);
         var targetAction = page.IndexOf("await ApplySeriesActionAsync();", loadStart, StringComparison.Ordinal);
 
         Assert.True(loadStart >= 0);
         Assert.True(cardPaint > loadStart);
         Assert.True(targetAction > cardPaint);
-        var layoutStart = page.IndexOf("private Task UpdateSeriesLayoutAsync(", StringComparison.Ordinal);
-        var layoutEnd = page.IndexOf("private async Task<bool> ShowSingleSeasonEpisodesAsync(", layoutStart, StringComparison.Ordinal);
-        Assert.True(layoutStart >= 0 && layoutEnd > layoutStart);
-        Assert.Contains("if (!ViewModel.SeasonsLoadFailed) BuildSeasonCards();", page[layoutStart..layoutEnd]);
+        var navigation = Read("src", "SiloPlayer", "Views", "ItemDetailPage.SeriesNavigation.cs");
+        Assert.Contains("SeriesEpisodeNavigation.SelectSeason(screen.Seasons,", navigation);
+        Assert.Contains("GetItemEpisodesAsync(selected.ContentId, screen.Library, token)", navigation);
 
         // The wrapper also supports omitted legacy targets, but an explicit
         // detail target must still be applied before any companion read/await.
@@ -864,7 +863,7 @@ public sealed class ItemDetailCurrentParityTests
         Assert.Contains("if (item?.Type != \"series\" || ApplyAuthoritativeSeriesAction()) return;", action);
         Assert.DoesNotContain("await ", action[..authoritative]);
         Assert.DoesNotContain("FindSeriesContinueWatchingEpisodeAsync", page);
-        Assert.Contains("SeasonsLoadingSkeleton.Visibility = Visibility.Visible", page);
+        Assert.Contains("seriesVisit.Loading = true;", page);
         Assert.Contains("SeasonsLoadError.Visibility", page);
     }
 
