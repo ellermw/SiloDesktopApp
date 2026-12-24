@@ -275,7 +275,7 @@ public sealed partial class ItemDetailPage
                 {
                     var id = season != null && url == season.PosterUrl ? season.ContentId : screen.Id;
                     if (screen.UnavailablePosters.TryGetValue(id, out var cached) && cached.Url == resolved
-                        && !cached.Read.IsCanceled && !cached.Read.IsFaulted) read = cached.Read;
+                        && (!cached.Read.IsCompleted || cached.Read.IsCompletedSuccessfully && cached.Read.Result != null)) read = cached.Read;
                     else
                     {
                         var visitToken = _navigationCts?.Token ?? token;
