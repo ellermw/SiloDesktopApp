@@ -134,16 +134,18 @@ internal sealed partial class AdminPlaybackSettingsPanel : StackPanel, IDisposab
         editor.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); editor.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         editor.RowDefinitions.Add(new() { Height = GridLength.Auto }); editor.RowDefinitions.Add(new() { Height = GridLength.Auto });
         editor.Children.Add(_resumeValue); editor.Children.Add(_resumeUnit);
-        _resumeRow = new AdminSettingsRow(P("watch.minResume"), P("watch.minResumeDescription"), editor, nameEditor: false) { HelpTarget = _resumeValue };
+        _resumeRow = new AdminSettingsRow(P("watch.minResume"), P("watch.minResumeDescription"), editor, nameEditor: false) { HelpTarget = _resumeValue, WideAt = 744 }; // the 408px editor and its margins leave the label 240px
         AutomationProperties.SetAutomationId(_resumeRow, "PlaybackRow_resume");
         _resumeRow.AddStatus(_resumeError);
-        // Side by side from sm up; stacked at full width below it.
+        // Number and unit sit side by side from sm up, beside the label or under it; below that they stack at full width.
         _resumeRow.LayoutChanged += wide =>
         {
-            Grid.SetColumnSpan(_resumeValue, wide ? 1 : 2);
-            Grid.SetColumn(_resumeUnit, wide ? 1 : 0); Grid.SetRow(_resumeUnit, wide ? 0 : 1); Grid.SetColumnSpan(_resumeUnit, wide ? 1 : 2);
-            _resumeValue.Width = wide ? 160 : double.NaN; _resumeUnit.Width = wide ? 240 : double.NaN;
-            _resumeValue.HorizontalAlignment = _resumeUnit.HorizontalAlignment = wide ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+            var beside = wide || (_resumeRow.XamlRoot?.Size.Width ?? 0) >= 640 && _resumeRow.ActualWidth >= 420;
+            Grid.SetColumnSpan(_resumeValue, beside ? 1 : 2);
+            Grid.SetColumn(_resumeUnit, beside ? 1 : 0); Grid.SetRow(_resumeUnit, beside ? 0 : 1); Grid.SetColumnSpan(_resumeUnit, beside ? 1 : 2);
+            _resumeValue.Width = beside ? 160 : double.NaN; _resumeUnit.Width = beside ? 240 : double.NaN;
+            _resumeValue.HorizontalAlignment = _resumeUnit.HorizontalAlignment = wide ? HorizontalAlignment.Right
+                : beside ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
         };
         group.Add(_resumeRow);
     }

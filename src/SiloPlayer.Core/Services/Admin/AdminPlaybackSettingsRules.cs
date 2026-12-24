@@ -13,7 +13,9 @@ public static class AdminPlaybackSettingsRules
     /// <summary>"Show in Continue Watching after": a share of the runtime or a fixed time into playback, each with its own saved value.</summary>
     public const string MinResumePercentKey = "playback.min_resume_threshold", MinResumeUnitKey = "playback.min_resume_unit", MinResumeMinutesKey = "playback.min_resume_minutes";
     public const string MinResumeUnitPercent = "percent", MinResumeUnitMinutes = "minutes";
-    /// <summary>An older server reports no unit; it keeps the percentage field alone.</summary>
+    /// <summary>The combined row needs a server that reports both the unit and the minutes; with either missing the percentage field stays alone.</summary>
+    public static bool ResumeUnitReported(IReadOnlyDictionary<string, string> snapshot) => snapshot.ContainsKey(MinResumeUnitKey) && snapshot.ContainsKey(MinResumeMinutesKey);
+    /// <summary>Over page values, which leave the unit blank unless <see cref="ResumeUnitReported"/>.</summary>
     public static bool ResumeUnitOffered(IReadOnlyDictionary<string, string> values) => !string.IsNullOrEmpty(values.GetValueOrDefault(MinResumeUnitKey));
     public static bool ResumeInMinutes(IReadOnlyDictionary<string, string> values) => values.GetValueOrDefault(MinResumeUnitKey) == MinResumeUnitMinutes;
     /// <summary>The key whose number the unit shows.</summary>

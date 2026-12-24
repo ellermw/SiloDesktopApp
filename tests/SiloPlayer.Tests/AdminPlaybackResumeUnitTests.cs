@@ -19,9 +19,13 @@ public sealed class AdminPlaybackResumeUnitTests
         internal readonly AdminServerSettingsStore Store;
         internal readonly AdminPlaybackSettingsController Controller;
         internal readonly List<Dictionary<string, string>> Writes = [];
+        /// <summary>What the next settings read answers; the next write is refused as stale while <see cref="Stale"/>.</summary>
+        internal string Effective;
+        internal bool Stale;
 
         internal Harness(string effective)
         {
+            Effective = effective;
             Authority = new(Kit.Client, Kit.Auth);
             var api = new AdminServerSettingsApi(Kit.Client);
             Store = new(api, Authority, R.Keys, []);
@@ -30,13 +34,14 @@ public sealed class AdminPlaybackResumeUnitTests
             {
                 var path = request.RequestUri!.AbsolutePath;
                 string body;
+                if (request.Method == HttpMethod.Put && Stale) { Stale = false; return AdminMonitorKit.Json("{}", System.Net.HttpStatusCode.PreconditionFailed); }
                 if (request.Method == HttpMethod.Put)
                 {
                     using var sent = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
                     Writes.Add(sent.RootElement.GetProperty("values").EnumerateObject().ToDictionary(value => value.Name, value => value.Value.GetString()!));
                     body = JsonSerializer.Serialize(new { values = Writes[^1], restart_required = false });
                 }
-                else body = path.EndsWith("effective", StringComparison.Ordinal) ? effective
+                else body = path.EndsWith("effective", StringComparison.Ordinal) ? Effective
                     : path.EndsWith("restart-keys", StringComparison.Ordinal) ? """{"keys":[],"prefixes":[]}""" : """{"configured":[],"managed_by_env":[]}""";
                 var response = AdminMonitorKit.Json(body);
                 response.Headers.ETag = new($"\"settings-{Writes.Count + 1}\"");
@@ -73,6 +78,91 @@ public sealed class AdminPlaybackResumeUnitTests
         h.Controller.Set(R.MinResumePercentKey, "10");
         await h.Controller.SaveAsync();
         Assert.Equal(new Dictionary<string, string> { [R.MinResumePercentKey] = "10" }, Assert.Single(h.Writes));
+    }
+
+    // A server that reports only one of the two keys has no combined row, and neither key is staged or sent.
+    [Theory]
+    [InlineData("playback.min_resume_unit", "minutes")]
+    [InlineData("playback.min_resume_minutes", "3")]
+    public async Task AServerThatReportsOneOfTheTwoKeysKeepsThePercentageFieldAlone(string only, string saved)
+    {
+        using var h = new Harness(Older.Replace("}", $",\"{only}\":\"{saved}\"}}"));
+        await h.Controller.OpenAsync();
+        var values = h.Controller.State.Values;
+        Assert.False(R.ResumeUnitOffered(values));
+        Assert.True(R.IsShown(R.MinResumePercentKey, values, true, true, []));
+        Assert.False(R.IsShown(R.MinResumeUnitKey, values, true, true, []));
+        h.Controller.SetResumeUnit(R.MinResumeUnitPercent);
+        h.Controller.Set(R.MinResumeUnitKey, "minutes");
+        h.Controller.Set(R.MinResumeMinutesKey, "7");
+        Assert.Empty(h.Controller.State.DirtyKeys);
+        h.Controller.Set(R.MinResumePercentKey, "10");
+        await h.Controller.SaveAsync();
+        Assert.Equal(new Dictionary<string, string> { [R.MinResumePercentKey] = "10" }, Assert.Single(h.Writes));
+    }
+
+    [Theory]
+    [InlineData("playback.min_resume_unit")]
+    [InlineData("playback.min_resume_minutes")]
+    public async Task APreservedReloadThatLosesEitherKeyDropsBothDrafts(string lost)
+    {
+        using var h = new Harness(Newer);
+        await h.Controller.OpenAsync();
+        h.Controller.SetResumeUnit(R.MinResumeUnitMinutes);
+        h.Controller.Set(R.MinResumeMinutesKey, "7");
+        h.Controller.Set("playback.watched_threshold", "85");
+        h.Stale = true;
+        await h.Controller.SaveAsync();
+        Assert.True(h.Controller.State.Conflict);
+
+        var reported = JsonSerializer.Deserialize<Dictionary<string, string>>(Newer)!;
+        reported.Remove(lost);
+        h.Effective = JsonSerializer.Serialize(reported);
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.Equal(["playback.watched_threshold"], h.Controller.State.DirtyKeys);
+        Assert.False(R.ResumeUnitOffered(h.Controller.State.Values));
+        await h.Controller.SaveAsync();
+        Assert.Equal(new Dictionary<string, string> { ["playback.watched_threshold"] = "85" }, Assert.Single(h.Writes));
+    }
+
+    // Another admin changes the saved unit while this one holds a number: the number of the hidden unit is never sent.
+    [Theory]
+    [InlineData("percent", "minutes", R.MinResumePercentKey, "20")]
+    [InlineData("percent", "minutes", R.MinResumePercentKey, "not a number")]
+    [InlineData("minutes", "percent", R.MinResumeMinutesKey, "7")]
+    [InlineData("minutes", "percent", R.MinResumeMinutesKey, "99")]
+    public async Task AReloadThatChangesTheUnitDropsTheNumberItHides(string before, string after, string hidden, string typed)
+    {
+        using var h = new Harness(Newer.Replace("\"percent\"", $"\"{before}\""));
+        await h.Controller.OpenAsync();
+        h.Controller.Set(hidden, typed);
+        h.Controller.Set("playback.watched_threshold", "85");
+
+        h.Effective = Newer.Replace("\"percent\"", $"\"{after}\"");
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.Equal(["playback.watched_threshold"], h.Controller.State.DirtyKeys);
+        Assert.Empty(h.Controller.State.Errors);
+        Assert.Equal(after, h.Controller.State.Values[R.MinResumeUnitKey]);
+        await h.Controller.SaveAsync();
+        Assert.Equal(new Dictionary<string, string> { ["playback.watched_threshold"] = "85" }, Assert.Single(h.Writes));
+    }
+
+    // The unit this admin chose stays staged across a reload, with the number typed under it.
+    [Theory]
+    [InlineData("percent", "minutes", R.MinResumeMinutesKey, "7")]
+    [InlineData("minutes", "percent", R.MinResumePercentKey, "20")]
+    public async Task AReloadKeepsAStagedUnitAndTheNumberShownWithIt(string saved, string chosen, string shown, string typed)
+    {
+        var effective = Newer.Replace("\"percent\"", $"\"{saved}\"");
+        using var h = new Harness(effective);
+        await h.Controller.OpenAsync();
+        h.Controller.SetResumeUnit(chosen);
+        h.Controller.Set(shown, typed);
+
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.Equal(new[] { R.MinResumeUnitKey, shown }.Order(), h.Controller.State.DirtyKeys.Order());
+        await h.Controller.SaveAsync();
+        Assert.Equal(new Dictionary<string, string> { [R.MinResumeUnitKey] = chosen, [shown] = typed }, Assert.Single(h.Writes));
     }
 
     [Fact]

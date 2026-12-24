@@ -499,13 +499,33 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 1000)); await Task.Delay(350);
             row.UpdateLayout();
             var numberAt = number.TransformToVisual(row).TransformPoint(default); var unitAt = unit.TransformToVisual(row).TransformPoint(default);
-            var wide = row.XamlRoot.Size.Width >= 640 && row.ActualWidth >= 520;
-            Check(wide ? Math.Abs(numberAt.Y - unitAt.Y) < 1 && unitAt.X >= numberAt.X + number.ActualWidth + 7
+            var beside = row.XamlRoot.Size.Width >= 640 && row.ActualWidth >= 420;
+            Check(beside ? Math.Abs(numberAt.Y - unitAt.Y) < 1 && unitAt.X >= numberAt.X + number.ActualWidth + 7
                     : unitAt.Y >= numberAt.Y + number.ActualHeight + 7 && Math.Abs(number.ActualWidth - unit.ActualWidth) < 1,
                 $"number and unit sit side by side when wide and stack at full width when narrow ({width}px)");
             Check(numberAt.X >= -.5 && unitAt.X + unit.ActualWidth <= row.ActualWidth + .5, $"the unit row does not overflow at {width}px");
             await CaptureRow($"playback-resume-minutes-{width}.png");
         }
+        // The widths around the group's two-column threshold, at the default and the largest text size: the label is never squeezed.
+        var textSettings = new SettingsService(Path.Combine(Program.ResultDirectory, "resume-text-settings"));
+        var accessibility = new AccessibilityService(textSettings, new ThemeService(textSettings, new SettingsApi(new SiloApiClient(new HttpClient()))));
+        foreach (var scale in new[] { "default", "x-large" })
+        {
+            var prefs = textSettings.Load(); prefs.UiTextScale = scale; textSettings.Save(prefs);
+            foreach (var width in new[] { 1100, 1136, 1180, 1240 })
+            {
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 1000)); await Task.Delay(350);
+                accessibility.ApplySaved(playback); playback.UpdateLayout(); await Task.Delay(350);
+                var labels = (FrameworkElement)Field(row, "_labels")!;
+                var numberAt = number.TransformToVisual(row).TransformPoint(default); var labelsAt = labels.TransformToVisual(row).TransformPoint(default);
+                var below = numberAt.Y >= labelsAt.Y + labels.ActualHeight;
+                Program.Log($"resume row at {width}px {scale}: row {row.ActualWidth:0}, labels {labels.ActualWidth:0}x{labels.ActualHeight:0}, editor {(below ? "below" : "beside")} at x={numberAt.X:0}");
+                await CaptureRow($"playback-resume-threshold-{width}-{scale}.png");
+                Check((below || numberAt.X - 24 >= 239.5) && numberAt.X + number.ActualWidth <= row.ActualWidth + .5,
+                    $"the label keeps its room at {width}px with {scale} text");
+            }
+        }
+        { var prefs = textSettings.Load(); prefs.UiTextScale = "default"; textSettings.Save(prefs); accessibility.ApplySaved(playback); }
         window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(350);
         var writes = server.Writes;
         Invoke(Find<Button>(outer, "PlaybackSave"));
