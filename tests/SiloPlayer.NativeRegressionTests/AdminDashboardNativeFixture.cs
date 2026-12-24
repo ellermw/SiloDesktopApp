@@ -526,7 +526,22 @@ internal static partial class AdminDashboardNativeFixture
             }
             Check(tiles.Length >= 6 && clipped.Count == 0, $"{width}px step{resizeStep} shows every stat tile label inside its tile ({tiles.Length} tiles) " + string.Join("; ", clipped));
             if (width == 1024 && tiles.FirstOrDefault(tile => tile.Id == "stat-egress-now").Element is { } egress)
+            {
                 await CaptureAsync(egress, $"stat-egress-now-{width}x{height}-step{resizeStep}.png");
+                // An unusually long value shrinks only to its floor, then ends in an ellipsis inside the tile.
+                var value = Descendants(egress).OfType<TextBlock>().Single(text => text.FontSize >= 27);
+                var kept = value.Text;
+                value.Text = "123,456,789,012.3 Mbps";
+                await Task.Delay(200);
+                var origin = value.TransformToVisual(egress).TransformPoint(default);
+                var corner = value.TransformToVisual(egress).TransformPoint(new(value.ActualWidth, value.ActualHeight));
+                var scale = (corner.Y - origin.Y) / value.ActualHeight;
+                Check(scale >= 16d / 28 - .01 && value.IsTextTrimmed && corner.X <= egress.ActualWidth + .5,
+                    $"{width}px step{resizeStep} keeps a long stat value readable (scale {scale:0.###}, trimmed {value.IsTextTrimmed}, ends at {corner.X:0.#} of {egress.ActualWidth:0.#})");
+                await CaptureAsync(egress, $"stat-long-value-{width}x{height}-step{resizeStep}.png");
+                value.Text = kept;
+                await Task.Delay(200);
+            }
             // The header's actions, hidden-notices chip to Scan All Libraries, stay inside the header; its end inset is the activity button's.
             var pageHeader = (FrameworkElement)((ContentControl)typeof(AdminDashboardPage).GetField("_header", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!).Content;
             var headerActions = Descendants(pageHeader).OfType<Button>().Where(button => button.Visibility == Visibility.Visible)

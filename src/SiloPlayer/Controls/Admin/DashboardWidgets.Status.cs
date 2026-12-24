@@ -41,10 +41,10 @@ internal abstract class StatTileWidget(DashboardWidgetContext context) : Dashboa
         }
         else
         {
-            var big = Text(value, 28, ExtraBold, lineHeight: 28);
+            var big = Text(value, 28, ExtraBold, lineHeight: 28, trim: true);
             big.CharacterSpacing = -25;
             // The value stays on one line and shrinks in a narrow tile; two 28px lines do not fit the row the tile is given.
-            stack.Children.Add(new Viewbox { Child = big, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 2) });
+            stack.Children.Add(new DashboardStatValue(big) { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 2) });
             stack.Children.Add(Text(sub, 11, color: MutedForeground, wrap: true));
         }
         var tile = new Border
