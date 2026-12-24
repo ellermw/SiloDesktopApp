@@ -75,7 +75,7 @@ public sealed partial class ItemDetailPage
         if (_episodeSeriesLogoImage != null) _episodeSeriesLogoImage.Height = narrow ? 36 : 56;
         if (_seriesBackToSeries != null)
         {
-            _seriesBackToSeries.Margin = new Thickness(48, 24, 16, 0);
+            _seriesBackToSeries.Margin = new Thickness(48, BackButton.Margin.Top, 16, 0);
             _seriesBackToSeries.Visibility = episode ? Visibility.Visible : Visibility.Collapsed;
         }
         if (_seriesScreen != null)
