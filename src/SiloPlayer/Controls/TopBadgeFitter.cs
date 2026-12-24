@@ -73,7 +73,7 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original)
         Apply(border, content, label, badge, Decide(border, content, label, available, canSplit: false, canStack: false), available);
     }
 
-    private static OverlayLook Look(CardBadge badge) => OverlayAppearance.Resolve(badge.Preset, badge.Style, null);
+    private static OverlayAppearance Look(CardBadge badge) => OverlayAppearance.Resolve(badge.Preset, badge.Style, null);
     private static double Scale(CardBadge badge) => double.IsFinite(badge.Scale) && badge.Scale > 0 ? Math.Clamp(badge.Scale, .1, 8) : 1;
 
     private static void Reset(Border border, CardBadge badge)
