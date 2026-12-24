@@ -164,7 +164,7 @@ public sealed partial class ItemDetailPage : Page
         this.Loaded += OnPageLoaded;
         Loaded += (_, _) => ObserveVersionSelection();
         Unloaded += (_, _) => StopObservingVersionSelection();
-        Loaded += (_, _) => { if (!_isEmbeddedSeason) StartOverviewScopeWatch(); };
+        Loaded += (_, _) => StartOverviewScopeWatch();
         Unloaded += (_, _) => _overviewScopeTimer?.Stop();
         Unloaded += (_, _) => { if (!IsLoaded) RetireSiblingEpisodeScrollRequest(); };
         Loaded += (_, _) => ViewModel.SimilarItems.CollectionChanged += OnSimilarItemsChanged;
@@ -1372,7 +1372,7 @@ public sealed partial class ItemDetailPage : Page
         {
             _currentContentId = contentId;
             // Watch before the first read, so a change that lands during it is not lost.
-            if (!_isEmbeddedSeason) BeginServerMetadataWatch(contentId);
+            BeginServerMetadataWatch(contentId);
             if (preparedItem == null) ShowBookSkeleton(libraryId);
             await ViewModel.LoadRouteInLibraryAsync(contentId, libraryId,
                 _playerService?.PendingProgressSave ?? Task.CompletedTask, preparedItem, navigationToken);
@@ -1894,7 +1894,7 @@ public sealed partial class ItemDetailPage : Page
         // Portrait poster column. Only show for non-episode items — episodes
         // inherit the series backdrop and don't have a dedicated portrait.
         HeroPosterImage.Source = null;
-        HeroPosterFallback.Text = item.Title;
+        HeroPosterFallback.Text = _isEmbeddedSeason ? SeriesSeasonTitle(item.SeasonNumber, item.IsSpecials == true) : item.Title;
         HeroPosterFallback.Visibility = item.Type is "series" or "season" ? Visibility.Visible : Visibility.Collapsed;
         if (_seriesScreen == null && item.Type != "episode" && !string.IsNullOrEmpty(item.PosterUrl))
         {
@@ -1903,7 +1903,7 @@ public sealed partial class ItemDetailPage : Page
         }
         else
         {
-            HeroPosterContainer.Visibility = Visibility.Collapsed;
+            HeroPosterContainer.Visibility = _isEmbeddedSeason ? Visibility.Visible : Visibility.Collapsed;
             HeroPosterImage.Source = null;
         }
 
@@ -1983,7 +1983,7 @@ public sealed partial class ItemDetailPage : Page
                 : item.SeriesTitle;
             var seasonIndicator = item.IsSpecials == true || item.SeasonNumber == 0 ? "Specials" : $"Season {item.SeasonNumber ?? 0}";
             TaglineText.Text = seasonLabel != seasonIndicator ? seasonLabel : "";
-            TaglineText.Visibility = string.IsNullOrEmpty(TaglineText.Text) ? Visibility.Collapsed : Visibility.Visible;
+            TaglineText.Visibility = _isEmbeddedSeason || string.IsNullOrEmpty(TaglineText.Text) ? Visibility.Collapsed : Visibility.Visible;
             SeasonCountText.Text = seasonIndicator.ToUpperInvariant();
             SeasonCountBadge.Visibility = _isEmbeddedSeason ? Visibility.Collapsed : Visibility.Visible;
             YearText.Text = !string.IsNullOrWhiteSpace(item.AirDate) && item.AirDate.Length >= 4
@@ -4984,7 +4984,9 @@ public sealed partial class ItemDetailPage : Page
             return;
         }
 
+        var visit = _navigationCts;
         var contentId = await ResolvePlayableContentIdForPlaybackAsync();
+        if (IsPlaybackSuperseded(visit)) return;
         if (!string.IsNullOrEmpty(contentId))
         {
             NavigateToPlayer(contentId, fileId: _selectedVersion?.FileId);
@@ -5008,7 +5010,9 @@ public sealed partial class ItemDetailPage : Page
             return;
         }
 
+        var visit = _navigationCts;
         var contentId = await ResolvePlayableContentIdForPlaybackAsync();
+        if (IsPlaybackSuperseded(visit)) return;
         if (!string.IsNullOrEmpty(contentId))
         {
             NavigateToPlayer(contentId, fromStart: true, fileId: _selectedVersion?.FileId);
@@ -5160,6 +5164,10 @@ public sealed partial class ItemDetailPage : Page
 
         return item.ContentId;
     }
+
+    // Resolving can wait for the episode list. A page or episode chosen meanwhile is the newer request.
+    private bool IsPlaybackSuperseded(CancellationTokenSource? visit)
+        => !ReferenceEquals(_navigationCts, visit) || _seriesSelectionRead is { IsCancellationRequested: false };
 
     private static void ShowNoPlayableEpisodeToast(string? itemType)
     {
@@ -5553,7 +5561,9 @@ public sealed partial class ItemDetailPage : Page
 
     private async void StartResolvedPlayback(bool fromStart)
     {
+        var visit = _navigationCts;
         var contentId = await ResolvePlayableContentIdForPlaybackAsync();
+        if (IsPlaybackSuperseded(visit)) return;
         if (!string.IsNullOrEmpty(contentId))
             NavigateToPlayer(contentId, fromStart, _selectedVersion?.FileId);
         else

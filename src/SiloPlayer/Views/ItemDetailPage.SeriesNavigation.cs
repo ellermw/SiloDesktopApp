@@ -23,6 +23,7 @@ public sealed partial class ItemDetailPage
     {
         public string Id { get; } = id;
         public int? Library { get; } = library;
+        public ApiIdentityContext Identity { get; } = api.CaptureIdentityContext();
         public ApiRequestContext Context { get; } = api.CaptureContext();
         public long Language { get; } = api.MetadataLanguageGeneration;
         public bool? TitleArtEnabled;
@@ -150,8 +151,12 @@ public sealed partial class ItemDetailPage
         if (_seriesScreen is not { } screen || screen.Id != id || screen.Library != library
             || !api.IsCurrentContext(screen.Context) || screen.Language != api.MetadataLanguageGeneration)
         {
-            RetireSeriesNavigation(clear: true);
-            _seriesScreen = screen = new SeriesScreen(id, library, api);
+            // A reconnect or language change retires the rows. The chosen season and the switch
+            // that is loading this route still belong to the viewer.
+            var retained = _seriesScreen is { } previous && previous.Id == id && previous.Library == library
+                && api.IsCurrentIdentityContext(previous.Identity) ? previous : null;
+            RetireSeriesNavigation(clear: true, keepSwitch: retained != null);
+            _seriesScreen = screen = new SeriesScreen(id, library, api) { ExplicitSeason = retained?.ExplicitSeason };
         }
         if (_seriesRestore is { } prior && prior.SeriesId == id)
         {
@@ -986,16 +991,20 @@ public sealed partial class ItemDetailPage
         screen.RefreshQueued = false;
     }
 
-    private void RetireSeriesNavigation(bool clear)
+    private void RetireSeriesNavigation(bool clear, bool keepSwitch = false)
     {
         WeakReferenceMessenger.Default.Unregister<SeriesRequestChanged>(this);
         _seriesNavigationRead?.Cancel();
         _seriesNavigationRead?.Dispose();
         _seriesNavigationRead = null;
-        _seriesSelectionRead?.Cancel();
-        _seriesSelectionRead = null;
-        _seriesSwitchCommitting = false;
-        _pendingSeriesSelection = null;
+        if (!keepSwitch)
+        {
+            _seriesSelectionRead?.Cancel();
+            _seriesSelectionRead = null;
+            _seriesSwitchCommitting = false;
+            _pendingSeriesSelection = null;
+            if (_seriesTransitionStatus != null) _seriesTransitionStatus.Visibility = Visibility.Collapsed;
+        }
         _seriesRequestRead?.Cancel();
         _seriesRequestRead?.Dispose();
         _seriesRequestRead = null;
@@ -1018,7 +1027,7 @@ public sealed partial class ItemDetailPage
         }
         if (!clear) return;
         _seriesScreen = null;
-        _retainedSeriesRoute = null;
+        if (!keepSwitch) _retainedSeriesRoute = null;
         _renderedSeriesBackdrop = null;
         _seriesKeyboardFocusEpisode = null;
         HeroMetadataRow.MinHeight = 0;
