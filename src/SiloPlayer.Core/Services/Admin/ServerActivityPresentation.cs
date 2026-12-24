@@ -67,6 +67,9 @@ public static class ServerActivityPresentation
     public static double PopoverListMaxHeight(double windowHeight, double triggerBottom, double headerHeight) =>
         Math.Clamp(windowHeight - triggerBottom - 8 - 12 - headerHeight - 2, 0, 400);
 
+    /// <summary>The official popover: 320px wide, and never closer than 12px to either side of the window.</summary>
+    public static double PopoverWidth(double windowWidth) => Math.Clamp(windowWidth - 24, 0, 320);
+
     public static bool IsActiveScan(AdminIndicatorScanRun scan) => scan.Status is "accepted" or "running";
 
     public static long ActivePreparationCount(AdminIndicatorPreparationCounts? counts) =>

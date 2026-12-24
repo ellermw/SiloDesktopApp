@@ -193,6 +193,8 @@ internal sealed class LogsWrapPanel : Panel
     internal double RowSpacing { get; set; } = double.NaN;
     internal bool GrowFields { get; set; }
     internal bool CenterItemsVertically { get; set; }
+    /// <summary>One child to a row at the full width, for a panel that stacks on a phone-sized window.</summary>
+    internal bool Stacked { get; set; }
     internal UIElement? TrailingActions { get; set; }
     /// <summary>How far a row may exceed the offered width before the next child wraps (layout rounding on scaled displays).</summary>
     internal const double WrapTolerance = 1;
@@ -248,7 +250,7 @@ internal sealed class LogsWrapPanel : Panel
             child.Measure(new(width, double.PositiveInfinity));
             var element = child as FrameworkElement;
             var grow = GrowFields && child != TrailingActions && element != null && double.IsNaN(element.Width);
-            var basis = Math.Min(width, grow && element!.MinWidth > 0 ? element.MinWidth : child.DesiredSize.Width);
+            var basis = Stacked ? width : Math.Min(width, grow && element!.MinWidth > 0 ? element.MinWidth : child.DesiredSize.Width);
             // One pixel of tolerance: rounded desired sizes can sum to a fraction more than the rounded width they were sized from.
             if (row.Count > 0 && used + Spacing + basis > width + WrapTolerance) FinishRow();
             if (row.Count > 0) used += Spacing;

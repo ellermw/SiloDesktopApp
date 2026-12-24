@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using SiloPlayer;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Auth;
@@ -18,14 +19,15 @@ using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
+using SiloPlayer.ViewModels;
 using SiloPlayer.Views.Admin;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
 
 /// <summary>
 /// Every admin page in the production shell, with synthetic data only: each page header ends clear of the floating
-/// activity button (official <c>clear-activity-button</c>), the narrow header keeps its own sizes, and the activity
-/// popover stays inside a short window. Most reads are refused, so pages draw their headers over error states.
+/// activity button (official <c>clear-activity-button</c>), the narrow headers keep their own sizes, and the activity
+/// popover stays inside the window, also while the window is resized under it. Most reads are refused, so pages draw their headers over error states.
 /// </summary>
 internal static class AdminHeaderClearanceNativeFixture
 {
@@ -102,7 +104,13 @@ internal static class AdminHeaderClearanceNativeFixture
             .AddSingleton<EventChannelClient>().AddSingleton<LogsStreamClient>()
             .AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
             .AddSingleton<AdminInsightsApi>().AddSingleton<AdminInsightsRefreshGate>().AddSingleton<AdminPluginAppsApi>()
-            .AddSingleton<IDashboardLayoutCache, DashboardMemoryLayoutCache>();
+            .AddSingleton<IDashboardLayoutCache, DashboardMemoryLayoutCache>()
+            // What the main (viewer) shell adds, for its narrow title bar.
+            .AddSingleton<CredentialStore>().AddSingleton<NotificationsApi>().AddSingleton<PlaybackApi>().AddSingleton<HistoryImportApi>()
+            .AddSingleton<WatchProvidersApi>().AddSingleton<RecommendationsApi>().AddSingleton<CollectionsApi>()
+            .AddSingleton<MainViewModel>().AddSingleton<SettingsViewModel>().AddSingleton<UICustomizationService>()
+            .AddSingleton<EpisodeSpoilerPreferences>().AddSingleton<PlayerService>()
+            .AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>();
         // The same registrations App uses, never test-only pages.
         var app = typeof(SiloPlayer.App).Assembly;
         app.GetType("SiloPlayer.Services.AdminConfigureServices")!.GetMethod("Add", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!.Invoke(null, [collection]);
@@ -242,6 +250,45 @@ internal static class AdminHeaderClearanceNativeFixture
                 desktop.ClosePopover();
                 await Task.Delay(300);
             }
+
+            // An open popover follows the window, with no activity update to redraw it.
+            async Task<(StackPanel Popover, FlyoutPresenter Presenter)> OpenPopover(ServerActivityButton button)
+            {
+                var trigger = (Button)typeof(ServerActivityButton).GetField("_trigger", Private)!.GetValue(button)!;
+                var popover = (StackPanel)typeof(ServerActivityButton).GetField("_popover", Private)!.GetValue(button)!;
+                ((IInvokeProvider)new ButtonAutomationPeer(trigger).GetPattern(PatternInterface.Invoke)).Invoke();
+                await Until(() => popover.IsLoaded && popover.Children.OfType<ScrollViewer>().Any(), "popover open");
+                await Task.Delay(400);
+                for (DependencyObject? node = popover; node != null; node = VisualTreeHelper.GetParent(node))
+                    if (node is FlyoutPresenter presenter) return (popover, presenter);
+                throw new InvalidOperationException("The popover has no presenter.");
+            }
+            await Resize(1440, 900);
+            await Open(AdminRoute.Maintenance);
+            var (tall, _) = await OpenPopover(desktop);
+            await Resize(1440, 420);
+            var resized = tall.Children.OfType<ScrollViewer>().Single();
+            var resizedBottom = tall.TransformToVisual(null).TransformPoint(new(0, tall.ActualHeight)).Y;
+            Program.Log($"TRACE popover resized while open: shown={tall.IsLoaded}, listMax={resized.MaxHeight}, bottom={resizedBottom}, window={shell.XamlRoot.Size.Height}");
+            Check(tall.IsLoaded && resized.MaxHeight < 400 && resizedBottom <= shell.XamlRoot.Size.Height - 11,
+                $"resizing under the open popover re-caps its list ({resized.MaxHeight:0.#})");
+            desktop.ClosePopover();
+            await Task.Delay(300);
+
+            await Resize(330, 700);
+            await Open(AdminRoute.Maintenance);
+            await Until(() => narrow.IsTriggerShown, "narrow activity button");
+            var (small, frame) = await OpenPopover(narrow);
+            Program.Log($"TRACE popover at 330px: presenter={frame.ActualWidth}, content={small.ActualWidth}");
+            Check(frame.ActualWidth <= 306.5 && frame.ActualWidth > 280, $"330px window: the popover is the window less 24px ({frame.ActualWidth:0.#})");
+            await CaptureAsync(small, "header-popover-330.png");
+            await Resize(700, 700);
+            Check(small.IsLoaded && Math.Abs(frame.ActualWidth - 320) <= .5, $"a wider window gives the open popover its 320px back ({frame.ActualWidth:0.#})");
+            narrow.ClosePopover();
+            await Task.Delay(300);
+
+            // The main (viewer) shell's narrow title bar, with the 40px trigger beside Search and the profile.
+            await ViewerShellAsync(services);
         }
         finally
         {
@@ -254,6 +301,62 @@ internal static class AdminHeaderClearanceNativeFixture
             field.SetValue(null, previous);
         }
         if (Failures.Count > 0) throw new InvalidOperationException("Header clearance fixture failures: " + string.Join("; ", Failures));
+    }
+
+    private static async Task ViewerShellAsync(IServiceProvider services)
+    {
+        var local = services.GetRequiredService<SettingsService>();
+        var prefs = local.Load(); prefs.SiloCastEnabled = false; local.Save(prefs);
+        var mainProperty = typeof(SiloPlayer.App).GetProperty(nameof(SiloPlayer.App.MainWindowInstance))!;
+        var previousMain = mainProperty.GetValue(null);
+        SiloPlayer.MainWindow? main = null;
+        try
+        {
+            main = new SiloPlayer.MainWindow();
+            mainProperty.SetValue(null, main);
+            var root = (FrameworkElement)main.Content;
+            var nav = (NavigationView)root.FindName("NavView");
+            var loaded = (RoutedEventHandler)typeof(SiloPlayer.MainWindow).GetMethod("NavView_Loaded", Private)!.CreateDelegate(typeof(RoutedEventHandler), main);
+            nav.Loaded -= loaded; // never the installed account's startup path
+            main.Activate();
+            await Until(() => root.IsLoaded && root.XamlRoot != null, "viewer shell loaded");
+            async Task Resize(double width)
+            {
+                var scale = root.XamlRoot.RasterizationScale;
+                main.AppWindow.ResizeClient(new((int)Math.Round(width * scale), (int)Math.Round(800 * scale)));
+                await Until(() => Math.Abs(root.ActualWidth - width) < 2, $"viewer window {width}");
+                await Task.Delay(400);
+            }
+            await Resize(600);
+            main.ShowMainNavigation();
+            services.GetRequiredService<NavigationService>().Navigate(typeof(Page));
+            await Task.Delay(300);
+            typeof(SiloPlayer.MainWindow).GetField("_criticalContentLoaded", Private)!.SetValue(main, true);
+            typeof(SiloPlayer.MainWindow).GetMethod("UpdateAdminChrome", Private)!.Invoke(main, null);
+            var button = (ServerActivityButton)root.FindName("MobileServerActivityButton");
+            var bar = (FrameworkElement)root.FindName("MobileShellHeader");
+            await Until(() => button.IsTriggerShown && IsShown(bar), "viewer narrow activity button");
+            foreach (var width in new[] { 600d, 390d })
+            {
+                await Resize(width);
+                var items = Descendants(bar).OfType<Button>().Where(IsShown)
+                    .Select(item => (item.ActualWidth, item.ActualHeight, At: item.TransformToVisual(bar).TransformPoint(default)))
+                    .OrderBy(item => item.At.X).ToArray();
+                Program.Log($"TRACE viewer title bar {width}: bar {bar.ActualWidth:0}x{bar.ActualHeight:0}, "
+                    + string.Join(", ", items.Select(item => $"x={item.At.X:0} {item.ActualWidth:0}x{item.ActualHeight:0}")));
+                var trigger = (Button)typeof(ServerActivityButton).GetField("_trigger", Private)!.GetValue(button)!;
+                Check(trigger.ActualWidth == 40 && trigger.ActualHeight == 40, $"{width}px viewer title bar: the activity trigger is 40px");
+                Check(items.Length >= 4 && items.Zip(items.Skip(1)).All(pair => pair.First.At.X + pair.First.ActualWidth <= pair.Second.At.X + .5)
+                        && items[0].At.X >= 0 && items[^1].At.X + items[^1].ActualWidth <= bar.ActualWidth + .5,
+                    $"{width}px viewer title bar: nothing overlaps or leaves the bar");
+                await CaptureAsync(bar, $"header-viewer-titlebar-{width}.png");
+            }
+        }
+        finally
+        {
+            if (main != null) { main.Close(); await Task.Delay(200); }
+            mainProperty.SetValue(null, previousMain);
+        }
     }
 
     private static async Task CaptureAsync(FrameworkElement element, string name)

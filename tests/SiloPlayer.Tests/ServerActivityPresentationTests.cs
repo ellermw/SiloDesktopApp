@@ -191,6 +191,14 @@ public sealed class ServerActivityPresentationTests
     public void ThePopoverListNeverRunsPastTheWindow(double windowHeight, double listHeight) =>
         Assert.Equal(listHeight, ServerActivityPresentation.PopoverListMaxHeight(windowHeight, 56, 44));
 
+    [Theory]
+    [InlineData(1440, 320)]
+    [InlineData(344, 320)]
+    [InlineData(330, 306)]
+    [InlineData(10, 0)]
+    public void ThePopoverIsNeverWiderThanTheWindowAllows(double windowWidth, double popoverWidth) =>
+        Assert.Equal(popoverWidth, ServerActivityPresentation.PopoverWidth(windowWidth));
+
     /// <summary>A page that draws the settings title must also keep that header clear of the activity button.</summary>
     [Fact]
     public void EveryAdminPageTitleLeavesRoomForTheActivityButton()

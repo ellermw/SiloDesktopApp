@@ -40,6 +40,7 @@ public sealed class ServerActivityButton : UserControl
     private bool _hideWhenEmpty;
     private bool _open;
     private bool _loaded;
+    private XamlRoot? _openRoot;
 
     public ServerActivityButton()
     {
@@ -116,10 +117,16 @@ public sealed class ServerActivityButton : UserControl
         {
             Placement = FlyoutPlacementMode.BottomEdgeAlignedRight,
             Content = _popover,
-            FlyoutPresenterStyle = PresenterStyle(),
+            FlyoutPresenterStyle = PresenterStyle(320),
         };
-        _flyout.Opening += (_, _) => { _open = true; RenderPopover(); };
-        _flyout.Closed += (_, _) => { _open = false; ApplyVisibility(); };
+        _flyout.Opening += (_, _) =>
+        {
+            _open = true;
+            _flyout.FlyoutPresenterStyle = PresenterStyle(PopoverWidth());
+            FollowWindow(XamlRoot);
+            RenderPopover();
+        };
+        _flyout.Closed += (_, _) => { _open = false; FollowWindow(null); ApplyVisibility(); };
         _trigger.Flyout = _flyout;
         AppLocalization.Register(this, () => { if (_open) RenderPopover(); });
 
@@ -136,7 +143,7 @@ public sealed class ServerActivityButton : UserControl
         set { _hideWhenEmpty = value; ApplyVisibility(); }
     }
 
-    /// <summary>36 (desktop) or 44 (admin phone header and main narrow header use their own size).</summary>
+    /// <summary>36 (desktop), 40 (main narrow header) or 44 (admin phone header).</summary>
     public double ButtonSize
     {
         get => _trigger.Width;
@@ -222,6 +229,7 @@ public sealed class ServerActivityButton : UserControl
         AdminShellPage.RouteChanged -= OnAdminRouteChanged;
         _reads?.Dispose();
         _reads = null;
+        FollowWindow(null);
     }
 
     private void OnNavigated(object? sender, Microsoft.UI.Xaml.Navigation.NavigationEventArgs e) => ClosePopover();
@@ -267,11 +275,33 @@ public sealed class ServerActivityButton : UserControl
         Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private static Style PresenterStyle()
+    private double PopoverWidth() => XamlRoot is { } root ? ServerActivityPresentation.PopoverWidth(root.Size.Width) : 320;
+
+    /// <summary>While the popover is open its size follows the window; without this it keeps the size it opened at until the next activity update.</summary>
+    private void FollowWindow(XamlRoot? root)
+    {
+        if (_openRoot != null) _openRoot.Changed -= OnWindowChanged;
+        _openRoot = root;
+        if (root != null) root.Changed += OnWindowChanged;
+    }
+
+    // Low priority: the trigger has moved to its new place by then.
+    private void OnWindowChanged(XamlRoot sender, XamlRootChangedEventArgs args) =>
+        DispatcherQueue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, FitPopover);
+
+    private void FitPopover()
+    {
+        if (!_open || _popover.Children is not [FrameworkElement header, ScrollViewer list]) return;
+        for (DependencyObject? node = _popover; node != null; node = VisualTreeHelper.GetParent(node))
+            if (node is FlyoutPresenter presenter) { presenter.Width = presenter.MaxWidth = PopoverWidth(); break; }
+        list.MaxHeight = ListMaxHeight(header);
+    }
+
+    private static Style PresenterStyle(double width)
     {
         var style = new Style(typeof(FlyoutPresenter));
-        style.Setters.Add(new Setter(WidthProperty, 320d));
-        style.Setters.Add(new Setter(MaxWidthProperty, 320d));
+        style.Setters.Add(new Setter(WidthProperty, width));
+        style.Setters.Add(new Setter(MaxWidthProperty, width));
         style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
         style.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(20)));
         style.Setters.Add(new Setter(Control.BackgroundProperty, A.Solid(A.Surface, 0.95)));
@@ -346,7 +376,7 @@ public sealed class ServerActivityButton : UserControl
     {
         if (XamlRoot is not { } root || !IsLoaded) return 400;
         var triggerBottom = _trigger.TransformToVisual(null).TransformPoint(new(0, _trigger.ActualHeight)).Y;
-        header.Measure(new(320, double.PositiveInfinity));
+        header.Measure(new(PopoverWidth(), double.PositiveInfinity));
         return ServerActivityPresentation.PopoverListMaxHeight(root.Size.Height, triggerBottom, header.DesiredSize.Height);
     }
 

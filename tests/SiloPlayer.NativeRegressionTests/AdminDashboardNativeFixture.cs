@@ -495,6 +495,14 @@ internal static partial class AdminDashboardNativeFixture
             Check(heading.ActualWidth >= natural.DesiredSize.Width - 2, $"{width}px step{resizeStep} retains the full Dashboard title");
             var subtitle = Descendants(frame).OfType<TextBlock>().Single(text => text.Text == DashboardText.T("web.admin.dashboard.page.subtitle"));
             Check(subtitle.ActualWidth >= 300 && subtitle.ActualHeight <= 50, $"{width}px step{resizeStep} keeps a readable subtitle");
+            // The header's actions, hidden-notices chip to Scan All Libraries, stay inside the header; its end inset is the activity button's.
+            var pageHeader = (FrameworkElement)((ContentControl)typeof(AdminDashboardPage).GetField("_header", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!).Content;
+            var headerActions = Descendants(pageHeader).OfType<Button>().Where(button => button.Visibility == Visibility.Visible)
+                .Select(button => (button.ActualWidth, button.ActualHeight, At: button.TransformToVisual(pageHeader).TransformPoint(default))).ToArray();
+            Program.Log($"header actions at {width}px: header {pageHeader.ActualWidth:0}, end inset {pageHeader.Margin.Right:0}, "
+                + string.Join(", ", headerActions.Select(action => $"x={action.At.X:0}-{action.At.X + action.ActualWidth:0} y={action.At.Y:0}")));
+            Check(headerActions.Length >= 3 && headerActions.All(action => action.At.X >= -.5 && action.At.X + action.ActualWidth <= pageHeader.ActualWidth + .5),
+                $"{width}px step{resizeStep} keeps every header action inside the header");
             await CaptureAsync(frame, $"admin-dashboard-{width}x{height}-step{resizeStep++}.png");
             if (resizeStep <= 5 && Environment.GetEnvironmentVariable("SILO_ADMIN_CAPTURE_WIDGETS") == "1")
             {
