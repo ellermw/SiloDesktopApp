@@ -3622,8 +3622,12 @@ public sealed partial class LibraryPage : Page,
             var query = ViewModel.QueryVersion;
             ViewModel.DismissError();
             await EnsureVisibleRangeLoadedAsync(force: true);
+            if (!Current() || query != ViewModel.QueryVersion) return;
             // Read-ahead can satisfy this range without raising WindowLoaded.
-            if (Current() && query == ViewModel.QueryVersion) QueueRenderVirtualGrid(force: true);
+            QueueRenderVirtualGrid(force: true);
+            // A failed catch-up can retire the letter index while keeping the scroll extent.
+            if (ViewModel.HasCatalogResult && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
+                _ = ViewModel.EnsureLetterIndexAsync();
         }
         finally { _libraryRetrying = false; }
     }

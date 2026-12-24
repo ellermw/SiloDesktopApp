@@ -256,6 +256,9 @@ internal static class LibraryReconnectNativeFixture
             var failed = (FrameworkElement)page.FindName("LibraryLoadFailed");
             var partial = (FrameworkElement)page.FindName("LibraryPartialFailure");
             var empty = (FrameworkElement)page.FindName("LibraryEmptyText");
+            var rail = (FrameworkElement)page.FindName("LibraryLetterRail");
+            var letterF = ((Grid)page.FindName("LibraryLetterButtons")).Children.OfType<Button>().Single(button => button.Tag as string == "F");
+            bool RailReady() => rail.Visibility == Visibility.Visible && letterF.IsEnabled;
             void Press(string name) =>
                 ((IInvokeProvider)new ButtonAutomationPeer((Button)page.FindName(name)).GetPattern(PatternInterface.Invoke)).Invoke();
             string State() => $"failed={failed.Visibility} partial={partial.Visibility} error={page.ViewModel.ErrorMessage} window={page.ViewModel.WindowStartIndex}";
@@ -273,8 +276,9 @@ internal static class LibraryReconnectNativeFixture
             await Task.Delay(150);
             Check(wire.WindowSeeks.Count == failedReads + 1, "a failed first-window retry must not bootstrap a second read");
             wire.CatalogFails = false;
+            wire.LettersEnabled = true;
             Press("LibraryLoadRetry");
-            await Until(() => page.ViewModel.GetWindowItem(0) is not null && failed.Visibility == Visibility.Collapsed, State);
+            await Until(() => page.ViewModel.GetWindowItem(0) is not null && failed.Visibility == Visibility.Collapsed && RailReady(), State);
 
             var scroll = (ScrollViewer)page.FindName("LibraryScroller");
             const double far = 40000;
@@ -330,6 +334,7 @@ internal static class LibraryReconnectNativeFixture
             Press("LibraryPartialRetry");
             Press("LibraryPartialRetry");
             await Until(() => wire.WindowSeeks.Count > reads && partial.Visibility == Visibility.Collapsed && !page.ViewModel.IsLoading, State);
+            await Until(RailReady, () => "Partial refresh retry did not restore letter navigation. " + State());
             await Task.Delay(300);
             var retried = wire.WindowSeeks.Skip(reads).ToList();
             Check(retried.All(seek => seek > 0) && retried.Count(seek => seek == retried[0]) == 1 && Math.Abs(scroll.VerticalOffset - near) < 2,
@@ -349,6 +354,7 @@ internal static class LibraryReconnectNativeFixture
             reads = wire.WindowSeeks.Count;
             Press("LibraryLoadRetry");
             await Until(() => wire.WindowSeeks.Count > reads && page.ViewModel.WindowStartIndex > 0 && failed.Visibility == Visibility.Collapsed, State);
+            await Until(RailReady, () => "First-chunk retry did not restore letter navigation. " + State());
             await Task.Delay(300);
             Check(wire.WindowSeeks[reads] > 0 && canvas.Opacity == 1 && Math.Abs(scroll.VerticalOffset - near) < 2,
                 "a failed first chunk must retry at the retained offset, not at the top");
@@ -398,7 +404,7 @@ internal static class LibraryReconnectNativeFixture
     {
         private const int BaseTotal = 3000;
         internal int Inserted = -1;
-        internal bool RecommendedEnabled, RecommendedRevoked, RecommendedNoHero, CatalogFails, EmptyCatalog;
+        internal bool RecommendedEnabled, RecommendedRevoked, RecommendedNoHero, CatalogFails, EmptyCatalog, LettersEnabled;
         internal int? FailAfterWindowReads;
         internal string RecommendedFailure = "none";
         internal readonly List<int> WindowSeeks = [];
@@ -414,6 +420,13 @@ internal static class LibraryReconnectNativeFixture
             if (path == "/api/v2/user/libraries") return Reply(new { items = new[] { new { id = 41, name = "Fixture movies", type = "movie" }, new { id = 42, name = "Retry movies", type = "movie" } } });
             if (path == "/api/v2/settings/values/effective" && request.RequestUri.Query.Contains("ui.disabled_library_ids"))
                 return Reply(new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } });
+            if (path == "/api/v2/catalog/letters" && LettersEnabled)
+            {
+                if (CatalogFails) return Reply(new { detail = "Synthetic catalog failure" }, HttpStatusCode.ServiceUnavailable);
+                if (EmptyCatalog) return Reply(new { total = 0, letters = Array.Empty<object>(), runs = Array.Empty<object>() });
+                return Reply(new { total = Total, letters = new[] { new { letter = "F", count = Total, position = 0 } },
+                    runs = new[] { new { letter = "F", position = 0 } } });
+            }
             if (path == "/api/v2/catalog")
             {
                 var query = request.RequestUri.Query.TrimStart('?').Split('&').Select(pair => pair.Split('=', 2))
