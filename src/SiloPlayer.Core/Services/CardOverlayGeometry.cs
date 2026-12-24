@@ -26,9 +26,6 @@ public readonly record struct CardOverlayGeometry(
     public double WideWidth { get; init; }
     public double WideHeight { get; init; }
 
-    /// <summary>The tallest the watch-status mark gets at this size, which badges below it clear.</summary>
-    public double WatchStatusSize => WatchStatus(1).CountHeight;
-
     /// <summary>The watch-status mark's sizes (official <c>watchStatusMetrics</c>, #6456): bounded, not proportional.</summary>
     public WatchStatusMetrics WatchStatus(double textFactor)
     {

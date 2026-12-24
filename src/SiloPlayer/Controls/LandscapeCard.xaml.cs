@@ -182,8 +182,8 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
         left.MaxWidth = shown
             ? Math.Max(0, _cardWidth - 2 * 8 - _watchStatus.ReservedWidth - CardOverlayGeometry.WatchStatusGap)
             : double.PositiveInfinity;
-        var under = shown && service.ManifestRevision < 25 ? CardOverlayGeometry.ForWideCard().WatchStatusSize + 4 : 0;
-        ((FrameworkElement)FindName("OverlayTopRight")).Margin = new Thickness(8, 8 + under, 8, 8);
+        var below = shown && service.ManifestRevision < 25 ? Math.Max(8, _watchStatus.BottomEdge + 4) : 8;
+        ((FrameworkElement)FindName("OverlayTopRight")).Margin = new Thickness(8, below, 8, 8);
         if (refit) _badges.UpdateGeometry();
     }
 

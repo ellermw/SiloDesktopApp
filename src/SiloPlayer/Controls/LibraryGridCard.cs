@@ -884,7 +884,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         if (_watchStatus.Visibility == Visibility.Visible)
             _overlayTopLeft.MaxWidth = Math.Max(0, Width - 2 - 2 * edge - _watchStatus.ReservedWidth - CardOverlayGeometry.WatchStatusGap);
         if (overlays.ManifestRevision < 25 && _watchStatus.Visibility == Visibility.Visible)
-            _overlayTopRight.Margin = new Thickness(edge, edge + _overlayGeometry.WatchStatusSize + _overlayGeometry.StackGap, edge, edge);
+            _overlayTopRight.Margin = new Thickness(edge, Math.Max(edge, _watchStatus.BottomEdge + _overlayGeometry.StackGap), edge, edge);
         // Shown badges refit beside the mark; quick actions reset geometry after the bind.
         if (refit) _badges?.UpdateGeometry();
     }

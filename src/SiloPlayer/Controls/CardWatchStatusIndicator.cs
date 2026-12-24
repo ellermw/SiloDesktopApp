@@ -14,6 +14,8 @@ public sealed class CardWatchStatusIndicator : UserControl
     private readonly Border _circle = new();
     private (string? Name, WatchStatusMetrics Metrics, double EdgeInset, double BorderInset)? _shown;
     public double ReservedWidth { get; private set; }
+    /// <summary>How far down the shown mark reaches from the artwork's top, its text-scaled size and inset included.</summary>
+    public double BottomEdge => Visibility == Visibility.Visible ? Margin.Top + Height : 0;
     /// <summary>
     /// The watched check is black on the emerald circle: white on that green is 2.5:1, below the 3:1 a graphic needs, and black is 8.5:1
     /// (official CardWatchStatus, #5080). The remaining-episodes count stays white on its dark circle.
