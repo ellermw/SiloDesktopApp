@@ -415,6 +415,21 @@ internal sealed class DashboardStackedColumnChart : Grid
     public required string AccessibleLabel { get; init; }
     public double PlotHeight { get; init; } = double.NaN;
     public double MinPlotHeight { get; init; }
+    /// <summary>
+    /// The official <c>histogram</c> form: a count axis with dashed gridlines at half and full scale, columns that fill their band with
+    /// 1px between segments, up to seven date ticks, and a height that follows the width.
+    /// </summary>
+    public bool Histogram { get; init; }
+    /// <summary>The top of the histogram's axis.</summary>
+    public double ScaleMaximum { get; init; }
+    /// <summary>The series drawn at full strength; the others fade. Null draws all of them so.</summary>
+    public IReadOnlyList<int>? HighlightedSeries { get; init; }
+    public Func<int, Color>? SeriesColor { get; init; }
+    /// <summary>A shorter label under the axis when the readout spells out a range.</summary>
+    public Func<DateTimeOffset, string>? FormatTick { get; init; }
+    public bool HideLegend { get; init; }
+
+    private Color Series(int index) => SeriesColor?.Invoke(index) ?? Chart(index);
 
     private readonly Grid _bars = new() { ColumnSpacing = 2 };
     private readonly Canvas _overlay = new() { IsHitTestVisible = false };
@@ -428,10 +443,21 @@ internal sealed class DashboardStackedColumnChart : Grid
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = double.IsNaN(PlotHeight) ? new GridLength(1, GridUnitType.Star) : new GridLength(PlotHeight) });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        if (DashboardChartChrome.Legend(SeriesLabels.Select((label, i) => new DashboardLegendEntry(label, Chart(i))).ToList(), false,
+        if (!HideLegend && DashboardChartChrome.Legend(SeriesLabels.Select((label, i) => new DashboardLegendEntry(label, Series(i))).ToList(), false,
                 new Thickness(0, 0, 0, 10)) is { } legend) Children.Add(legend);
-        _scaleMax = Math.Max(1, Columns.Count > 0 ? Columns.Max(c => c.Total) : 0);
+        _scaleMax = Histogram ? Math.Max(1, ScaleMaximum) : Math.Max(1, Columns.Count > 0 ? Columns.Max(c => c.Total) : 0);
         var plot = new Grid { MinHeight = MinPlotHeight };
+        if (Histogram)
+        {
+            _bars.ColumnSpacing = 0;
+            var gridlines = new DashboardFractionPanel { Vertical = true, Fill = true, Fractions = [0.5, 1], IsHitTestVisible = false };
+            for (var line = 0; line < 2; line++)
+                gridlines.Children.Add(new Microsoft.UI.Xaml.Shapes.Line
+                {
+                    X2 = 1, Stretch = Stretch.Fill, Height = 1, Stroke = B(BorderColor, 0.7), StrokeThickness = 1, StrokeDashArray = [3, 3],
+                });
+            plot.Children.Add(gridlines);
+        }
         plot.Children.Add(_bars);
         plot.Children.Add(new Border { Height = 1, VerticalAlignment = VerticalAlignment.Bottom, Background = B(BorderColor, 0.7), IsHitTestVisible = false });
         plot.Children.Add(_overlay);
@@ -443,7 +469,9 @@ internal sealed class DashboardStackedColumnChart : Grid
         {
             if (_bars.Children.Count == 0 || e.NewSize.Height != e.PreviousSize.Height) DrawBars(e.NewSize.Height);
             else DrawTooltip();
+            if (Histogram) SizeColumns(e.NewSize.Width);
         };
+        if (Histogram) { BuildHistogramAxes(plot); return; }
 
         var ticks = new Canvas { Height = 14, Margin = new Thickness(0, 6, 0, 0) };
         var stride = Math.Max(1, (int)Math.Ceiling(Columns.Count / 4.0));
@@ -465,6 +493,44 @@ internal sealed class DashboardStackedColumnChart : Grid
         Children.Add(ticks);
     }
 
+    private void BuildHistogramAxes(Grid plot)
+    {
+        ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 36 });
+        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(plot, 1);
+        // The top label sits half above the plot.
+        Padding = new Thickness(0, 8, 8, 0);
+        var counts = new DashboardFractionPanel { Vertical = true, Fractions = [0, 0.5, 1], Margin = new Thickness(0, 0, 6, 0) };
+        foreach (var fraction in new[] { 0, 0.5, 1 }) counts.Children.Add(Text(FormatValue(_scaleMax * fraction), 11, color: MutedForeground, lineHeight: 14));
+        Grid.SetRow(counts, 1);
+        Children.Add(counts);
+        var shown = AdminInsightsProblemsTimeline.Ticks(Columns.Count);
+        var ticks = new DashboardFractionPanel
+        {
+            Fractions = shown.Select(index => (index + 0.5) / Columns.Count).ToArray(), ThinBelow = 460, Margin = new Thickness(0, 6, 0, 0),
+        };
+        foreach (var index in shown) ticks.Children.Add(Text((FormatTick ?? FormatBucket)(Columns[index].T), 11, color: MutedForeground, lineHeight: 14));
+        Grid.SetRow(ticks, 2);
+        Grid.SetColumn(ticks, 1);
+        Children.Add(ticks);
+        // Official height clamp(126px, 13cqw, 172px).
+        SizeChanged += (_, e) =>
+        {
+            var height = new GridLength(Math.Clamp(e.NewSize.Width * 0.13, 126, 172));
+            if (RowDefinitions[1].Height != height) RowDefinitions[1].Height = height;
+        };
+    }
+
+    /// <summary>Official column width: the wider of 65% of its band and the band less a gap that grows with the plot.</summary>
+    private void SizeColumns(double plotWidth)
+    {
+        if (Columns.Count == 0) return;
+        var band = plotWidth / Columns.Count;
+        var width = Math.Max(band * 0.65, band - Math.Clamp(plotWidth * 0.0115, 3, 18));
+        foreach (var cell in _bars.Children.OfType<ContentControl>())
+            if (cell.Content is Border { Child: StackPanel stack }) stack.Width = Math.Max(1, width);
+    }
+
     private void DrawBars(double height)
     {
         _bars.Children.Clear();
@@ -474,9 +540,10 @@ internal sealed class DashboardStackedColumnChart : Grid
             var index = i;
             var segments = DashboardChartMath.StackSegments(column.Segments.Take(SeriesLabels.Count).Concat(Enumerable.Repeat(0d, Math.Max(0, SeriesLabels.Count - column.Segments.Count))).ToArray());
             var positiveCount = segments.Count(s => s.Value > 0);
-            var segmentBudget = Math.Max(0, height - 2 * Math.Max(0, positiveCount - 1));
+            var gap = Histogram ? 1 : 2;
+            var segmentBudget = Math.Max(0, height - gap * Math.Max(0, positiveCount - 1));
             var topIndex = segments.Where(s => s.Value > 0).Select(s => s.Index).DefaultIfEmpty(-1).Last();
-            var stack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = 24, HorizontalAlignment = HorizontalAlignment.Stretch };
+            var stack = new StackPanel { Spacing = gap, VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = Histogram ? double.PositiveInfinity : 24, HorizontalAlignment = Histogram ? HorizontalAlignment.Center : HorizontalAlignment.Stretch };
             foreach (var segment in segments.Reverse())
             {
                 if (segment.Value <= 0) continue;
@@ -486,7 +553,8 @@ internal sealed class DashboardStackedColumnChart : Grid
                 stack.Children.Add(new Border
                 {
                     Height = segmentHeight,
-                    Background = B(Chart(segment.Index)),
+                    Background = B(Series(segment.Index)),
+                    Opacity = HighlightedSeries == null || HighlightedSeries.Contains(segment.Index) ? 1 : 0.45,
                     CornerRadius = segment.Index == topIndex ? new CornerRadius(topRadius, topRadius, 0, 0) : new CornerRadius(0),
                 });
             }
@@ -507,6 +575,7 @@ internal sealed class DashboardStackedColumnChart : Grid
             Grid.SetColumn(cell, i);
             _bars.Children.Add(cell);
         }
+        if (Histogram) SizeColumns(_bars.ActualWidth);
         DrawTooltip();
     }
 
@@ -526,10 +595,54 @@ internal sealed class DashboardStackedColumnChart : Grid
         _overlay.Children.Clear();
         if (_active is not { } index || index >= Columns.Count) return;
         var column = Columns[index];
-        var rows = SeriesLabels.Select((label, i) => ((Color?)Chart(i), label, FormatValue(i < column.Segments.Count ? Math.Max(0, column.Segments[i]) : 0)));
+        var rows = SeriesLabels.Select((label, i) => ((Color?)Series(i), label, FormatValue(i < column.Segments.Count ? Math.Max(0, column.Segments[i]) : 0)));
         var tooltip = DashboardChartChrome.Tooltip(FormatBucket(column.T), rows,
             TotalLabel == "" ? null : (TotalLabel ?? DashboardText.T("web.admin.dashboard.chart.total"), FormatValue(column.Total)));
         DashboardChartChrome.PlaceTooltip(_overlay, tooltip, (index + 0.5) / Columns.Count, _bars.ActualWidth);
+    }
+}
+
+/// <summary>
+/// Children placed at fractions of an axis: labels and gridlines up a column, or date ticks along a row. Positions follow the children's
+/// own size, so text that grows later (the app's text size) stays where it belongs.
+/// </summary>
+internal sealed class DashboardFractionPanel : Panel
+{
+    public required IReadOnlyList<double> Fractions { get; init; }
+    public bool Vertical { get; init; }
+    /// <summary>Vertical only: each child spans the panel's width (a gridline) instead of sitting against its end (a label).</summary>
+    public bool Fill { get; init; }
+    /// <summary>Horizontal only: under this width every second tick but the last is left out.</summary>
+    public double ThinBelow { get; init; }
+
+    protected override Size MeasureOverride(Size available)
+    {
+        double width = 0, height = 0;
+        foreach (var child in Children)
+        {
+            child.Measure(Fill ? new Size(available.Width, double.PositiveInfinity) : new Size(double.PositiveInfinity, double.PositiveInfinity));
+            width = Math.Max(width, child.DesiredSize.Width);
+            height = Math.Max(height, child.DesiredSize.Height);
+        }
+        return Vertical ? new Size(Fill ? 0 : width, 0) : new Size(0, height);
+    }
+
+    protected override Size ArrangeOverride(Size final)
+    {
+        for (var index = 0; index < Children.Count && index < Fractions.Count; index++)
+        {
+            var child = Children[index];
+            var size = child.DesiredSize;
+            if (Vertical)
+                child.Arrange(new Rect(Fill ? 0 : final.Width - size.Width, final.Height * (1 - Fractions[index]) - size.Height / 2, Fill ? final.Width : size.Width, size.Height));
+            else
+            {
+                var hidden = final.Width < ThinBelow && index % 2 != 0 && index < Children.Count - 1;
+                var centre = Math.Clamp(Fractions[index] * final.Width, Math.Min(20, final.Width / 2), Math.Max(final.Width - 20, final.Width / 2));
+                child.Arrange(hidden ? new Rect(0, 0, 0, 0) : new Rect(centre - size.Width / 2, 0, size.Width, size.Height));
+            }
+        }
+        return final;
     }
 }
 

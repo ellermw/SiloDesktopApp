@@ -84,8 +84,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         var history = ActionButton("web.admin.insights.action.history", "history", "AdminInsightsHistory", ghost: true);
         history.Click += (_, _) => AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory));
         _reset = ActionButton("web.admin.insights.filter.reset", "rotate-ccw", "AdminInsightsReset", ghost: true);
-        // Reset keeps the location's own tab, shown or not (official handleReset).
-        _reset.Click += (_, _) => ReplaceLocation(AdminInsightsFilters.Reset(Location, UrlTab));
+        _reset.Click += (_, _) => ResetFilters();
         _refresh = ActionButton("web.admin.insights.filter.refresh", "refresh-cw", "AdminInsightsRefresh");
         _refresh.MinWidth = 120;
         _refresh.Click += (_, _) => _ = RefreshAsync();
@@ -164,6 +163,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
     {
         if (!_active || request.Route != AdminRoute.Insights || request.Equals(Location)) return;
         if (!AdminShellPage.TryReplace(this, request)) return;
+        RememberProblems(request);
         Location = request;
         RenderLocation();
     }
@@ -178,8 +178,9 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
     private void RenderLocation()
     {
         _ = ReadCapabilitiesAsync();
+        RestoreProblems();
         var filters = Filters;
-        _reset.Visibility = filters.HasNonDefaultFilters(LocalTimezone) ? Visibility.Visible : Visibility.Collapsed;
+        _reset.Visibility = filters.HasNonDefaultFilters(LocalTimezone) || HasProblemsView ? Visibility.Visible : Visibility.Collapsed;
         RenderTabStrip(filters.Tab);
         RenderToolbar(filters);
         _ = ReadOptionsAsync();

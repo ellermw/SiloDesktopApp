@@ -71,6 +71,7 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
 
     public Task RefreshAsync()
     {
+        if (!_disposed) OnRefreshing();
         if (!_disposed) _reader?.Invalidate();
         return Request(force: true);
     }
@@ -85,7 +86,7 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
         try
         {
             key = KeyFor(filters);
-            load = ct => LoadAsync(_lease, filters, refresh, ct);
+            load = CreateLoad(_lease, filters, refresh);
         }
         catch (ArgumentException error)
         {
@@ -115,6 +116,16 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
         _ = Request(force: false);
         Render();
     }
+
+    /// <summary>
+    /// The read for the key just made. It may start later, behind another one, so a tab whose key holds more than the filters takes
+    /// what it needs here.
+    /// </summary>
+    protected virtual Func<CancellationToken, Task<T>> CreateLoad(MonitorAuthorityLease lease, AdminInsightsFilterState filters, bool refresh)
+        => ct => LoadAsync(lease, filters, refresh, ct);
+
+    /// <summary>Refresh was pressed, before the read it starts.</summary>
+    protected virtual void OnRefreshing() { }
 
     /// <summary>Re-draws from the current state.</summary>
     protected void Redraw()

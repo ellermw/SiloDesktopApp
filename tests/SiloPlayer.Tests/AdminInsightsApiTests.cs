@@ -215,6 +215,7 @@ public sealed class AdminInsightsApiTests
             (AdminInsightsWire.BandwidthNulls, typeof(AdminInsightsBandwidth)),
             (AdminInsightsWire.Ai, typeof(AdminInsightsAI)),
             (AdminInsightsWire.AiNulls, typeof(AdminInsightsAI)),
+            (AdminInsightsWire.ProblemsPage, typeof(AdminInsightsProblemsPage)),
             (AdminInsightsWire.HistoryCapabilities, typeof(AdminPlaybackHistoryCapabilities)),
         })
         {

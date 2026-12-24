@@ -172,6 +172,32 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
         AdminInsightsProblemsView? view = null, bool refresh = false, CancellationToken ct = default)
         => ReadAsync<AdminInsightsProblems>(lease, ProblemsPath(window, view, refresh), ct);
 
+    /// <summary>
+    /// One page of each Problems list (official <c>useAdminInsightsProblems</c>, #6431), only for a server whose capabilities report
+    /// <c>problems_page</c>. A node that does not have the route answers 404: <see cref="AdminInsightsUnsupportedException"/>.
+    /// </summary>
+    public Task<AdminInsightsProblemsPage> GetProblemsPageAsync(MonitorAuthorityLease lease, AdminInsightsWindow window,
+        AdminInsightsProblemsView view, AdminInsightsProblemsPageRequest pages, bool refresh = false, CancellationToken ct = default)
+        => ReadAsync<AdminInsightsProblemsPage>(lease, ProblemsPagePath(window, view, pages, refresh), ct);
+
+    /// <summary>The old read's parameters, then the page of each list and the two kind filters.</summary>
+    public static string ProblemsPagePath(AdminInsightsWindow window, AdminInsightsProblemsView view, AdminInsightsProblemsPageRequest pages, bool refresh = false)
+    {
+        var query = view.Query().ToList();
+        query.Add(("include_total", "true"));
+        void List(string name, AdminInsightsProblemsListPage page)
+        {
+            query.Add((name + "_limit", page.Size.ToString(CultureInfo.InvariantCulture)));
+            if (!string.IsNullOrEmpty(page.Cursor)) query.Add((name + "_cursor", page.Cursor));
+        }
+        List("groups", pages.Groups);
+        List("problems", pages.Problems);
+        List("refusals", pages.Refusals);
+        if (view.ProblemKind is { } problems) query.Add((AdminInsightsProblemsView.ProblemKindParameter, problems));
+        if (view.RefusalKind is { } refusals) query.Add((AdminInsightsProblemsView.RefusalKindParameter, refusals));
+        return Build("/problems/page", window, Scope.Account, refresh, query.ToArray());
+    }
+
     /// <summary>Token and audio usage of the AI providers. A server without the route answers 404, 405 or 501: <see cref="AdminInsightsUnsupportedException"/>.</summary>
     public Task<AdminInsightsAI> GetAiAsync(MonitorAuthorityLease lease, AdminInsightsWindow window, bool refresh = false,
         CancellationToken ct = default)

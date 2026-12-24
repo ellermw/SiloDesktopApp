@@ -203,13 +203,20 @@ internal static class AutoscanUi
         return button;
     }
 
-    /// <summary>The official <c>TablePagination</c>: summary, optional rows selector and first/previous/numbered/next/last buttons (hidden at one page).</summary>
+    /// <summary>
+    /// The official <c>TablePagination</c>: summary, optional rows selector and first/previous/numbered/next/last buttons (hidden at one page).
+    /// With <paramref name="cursor"/> the list is read by cursor (official <c>cursorPage</c>, #6431): it moves back through the pages it has
+    /// visited or on to the next one only, so it shows "Page n" and no numbers or last page.
+    /// </summary>
     internal static FrameworkElement Pagination(string id, long total, int page, int pageSize, Action<int> goTo, Action<int>? setSize, IReadOnlyList<int> sizes,
-        string? summaryKey, bool fetching = false, bool phone = false, int maxPages = int.MaxValue)
+        string? summaryKey, bool fetching = false, bool phone = false, int maxPages = int.MaxValue, (long Before, int Rows, bool HasMore)? cursor = null)
     {
+        var sequential = cursor.HasValue;
         var pageCount = (int)Math.Min(maxPages, Math.Max(1, (total + pageSize - 1) / pageSize));
-        var safe = Math.Min(Math.Max(page, 0), pageCount - 1);
-        var from = (long)safe * pageSize + 1; var to = Math.Min((long)(safe + 1) * pageSize, total);
+        var safe = sequential ? page : Math.Min(Math.Max(page, 0), pageCount - 1);
+        // Earlier rows can expire while a cursor still points at the same boundary, so a cursor list says how many precede the page.
+        var before = cursor?.Before ?? (long)safe * pageSize;
+        var from = before + 1; var to = Math.Min(before + (cursor?.Rows ?? pageSize), total);
         var grid = new Grid { ColumnSpacing = 16, RowSpacing = 8 };
         grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var left = new WrapPanel { HorizontalSpacing = 16, VerticalSpacing = 8 };
@@ -226,12 +233,18 @@ internal static class AutoscanUi
             rows.Children.Add(select); left.Children.Add(rows);
         }
         grid.Children.Add(left);
-        if (pageCount > 1)
+        if (sequential ? safe > 0 || cursor!.Value.HasMore : pageCount > 1)
         {
+            var more = sequential ? cursor!.Value.HasMore : safe < pageCount - 1;
             var nav = Inline(4); AutomationProperties.SetName(nav, A.T("web.ui.pagination.label"));
             nav.Children.Add(IconButton("chevrons-left", A.T("web.ui.pagination.first"), id + "First", () => goTo(0), safe > 0, size: 32));
             nav.Children.Add(IconButton("chevron-left", A.T("web.ui.pagination.previous"), id + "Previous", () => goTo(safe - 1), safe > 0, size: 32));
-            if (phone) nav.Children.Add(Text(A.T("web.ui.pagination.compact", new { page = safe + 1, pages = pageCount }), 12, true));
+            if (sequential)
+            {
+                var current = Text(A.T("web.ui.pagination.page", new { page = safe + 1 }), 12, true); current.VerticalAlignment = VerticalAlignment.Center; current.Margin = new(8, 0, 8, 0);
+                AutomationProperties.SetItemStatus(current, "current"); nav.Children.Add(current);
+            }
+            else if (phone) nav.Children.Add(Text(A.T("web.ui.pagination.compact", new { page = safe + 1, pages = pageCount }), 12, true));
             else
                 foreach (var entry in D.PageWindow(safe, pageCount))
                 {
@@ -243,8 +256,8 @@ internal static class AutoscanUi
                     button.Click += (_, _) => goTo(index);
                     nav.Children.Add(button);
                 }
-            nav.Children.Add(IconButton("chevron-right", A.T("web.ui.pagination.next"), id + "Next", () => goTo(safe + 1), safe < pageCount - 1, size: 32));
-            nav.Children.Add(IconButton("chevrons-right", A.T("web.ui.pagination.last"), id + "Last", () => goTo(pageCount - 1), safe < pageCount - 1, size: 32));
+            nav.Children.Add(IconButton("chevron-right", A.T("web.ui.pagination.next"), id + "Next", () => goTo(safe + 1), more, size: 32));
+            if (!sequential) nav.Children.Add(IconButton("chevrons-right", A.T("web.ui.pagination.last"), id + "Last", () => goTo(pageCount - 1), more, size: 32));
             if (phone) { Grid.SetRow(nav, 1); grid.RowDefinitions.Add(new() { Height = GridLength.Auto }); grid.RowDefinitions.Add(new() { Height = GridLength.Auto }); Grid.SetColumnSpan(left, 2); Grid.SetColumnSpan(nav, 2); }
             else Grid.SetColumn(nav, 1);
             grid.Children.Add(nav);
