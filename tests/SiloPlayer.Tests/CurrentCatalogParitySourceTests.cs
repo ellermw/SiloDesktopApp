@@ -112,7 +112,10 @@ public sealed class CurrentCatalogParitySourceTests
         var xaml = ReadRepoFile("src", "SiloPlayer", "Views", "CatalogPage.xaml");
         var code = ReadRepoFile("src", "SiloPlayer", "Views", "CatalogPage.xaml.cs");
 
-        Assert.Contains("FontSize=\"56\"", xaml);
+        // Official #6752: the shared page header replaced the 56px catalog heading and its count column.
+        Assert.Contains("<controls:PageHeaderPanel x:Name=\"HeaderGrid\"", xaml);
+        Assert.Contains("Style=\"{StaticResource PageHeaderTitleStyle}\"", xaml);
+        Assert.DoesNotContain("CountPanel", xaml);
         Assert.Contains("x:Name=\"FilterPanel\"", xaml);
         Assert.Contains("x:Name=\"FilterCountBadge\"", xaml);
         Assert.Contains("x:Name=\"FiltersSheet\"", xaml);

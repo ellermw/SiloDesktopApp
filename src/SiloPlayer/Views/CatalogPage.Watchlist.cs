@@ -129,8 +129,8 @@ public sealed partial class CatalogPage
         ExternalWatchlistScroller.Visibility = _externalWatchlist ? Visibility.Visible : Visibility.Collapsed;
         CatalogScrollViewer.Visibility = _externalWatchlist ? Visibility.Collapsed : Visibility.Visible;
         FilterPanel.Visibility = _externalWatchlist ? Visibility.Collapsed : Visibility.Visible;
-        CountPanel.Visibility = _externalWatchlist ? Visibility.Collapsed : Visibility.Visible;
-        HeaderGrid.RowSpacing = !_externalWatchlist && PageShell.ActualWidth < 640 ? 12 : 0;
+        // The titles outside the library have no count line.
+        ShowResultCount();
     }
 
     private void LibraryWatchlistTab_Click(object sender, RoutedEventArgs e) { _externalWatchlist = false; UpdateWatchlistTabs(); }

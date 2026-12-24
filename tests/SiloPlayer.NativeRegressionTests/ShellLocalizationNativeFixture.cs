@@ -223,7 +223,7 @@ internal static class ShellLocalizationNativeFixture
             await Show(new ChoosePasswordPage(), "web.auth.passwordRules.savePassword", page => (string)All<Button>(page).Single(button => Localized.GetContent(button) == "web.auth.passwordRules.savePassword" || Equals(button.Content, "Save password")).Content);
             await RequiredPasswordFailures(parent);
             var notificationsPage = new NotificationsPage();
-            await Show(notificationsPage, "web.notifications.inbox.title", page => ((TextBlock)((StackPanel)((Grid)page.FindName("HeaderGrid")).Children[0]).Children[1]).Text);
+            await Show(notificationsPage, "web.notifications.inbox.title", page => ((TextBlock)page.FindName("InboxTitleText")).Text);
             var notifications = provider.GetRequiredService<NotificationsViewModel>();
             var rawRow = new AppNotification { Id = "raw-row", Type = "episode.available", SeriesTitle = "Raw Series العربية", EpisodeTitle = "Raw Episode 日本語", SeasonNumber = 2, EpisodeNumber = 3,
                 CreatedAt = DateTimeOffset.UtcNow.ToString("O"), ReasonFlags = new() { Favorite = true, NextUp = true } };

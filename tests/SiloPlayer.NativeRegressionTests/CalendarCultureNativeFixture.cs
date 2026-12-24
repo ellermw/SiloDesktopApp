@@ -75,6 +75,8 @@ internal static class CalendarCultureNativeFixture
                                 Require(width >= 768 || CalendarViewModel.FormatShortDay(weekDays[2]).CompactLabel.Length < CalendarViewModel.FormatShortDay(weekDays[2]).Label.Length, "pl-PL must switch to the shortest names on a phone width.");
                                 await MediaParityNativeFixture.CaptureAsync(frame, $"calendar-week-pl-{width}.png");
                             }
+                            if (name == "en-US")
+                                await PageHeaderNativeCheck.RequireAsync((CalendarPage)frame.Content, "CalendarTitle", fullBleed: true, $"header-calendar-{width}.png");
                             // The compact preset is never opened here: its items and closed selection follow the page.
                             var preset = (ComboBox)((CalendarPage)frame.Content).FindName("CompactPresetComboBox");
                             RequirePresetLanguage(preset, name);
