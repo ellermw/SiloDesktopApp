@@ -111,6 +111,8 @@ public static class ExternalTitleCard
                 Margin = new Thickness(8), Padding = new Thickness(10, 4, 10, 4),
                 HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
             RoundedBadge.SetRadius(chip, 999);
+            // A card too narrow for the word keeps the library icon; the chip's accessible name stays.
+            if (width < 104) ((StackPanel)chip.Content).Children.RemoveAt(1);
             MediaItemCardActions.BindText(chip, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.requests.hub.openInLibraryFor", new Dictionary<string, object?> { ["title"] = item.Title })));
             chip.Click += (_, _) => { if (isCurrentPresentation?.Invoke() != false) navigation.Navigate<ItemDetailPage>(libraryId); };
             card.Children.Add(chip);
@@ -156,7 +158,11 @@ public static class ExternalTitleCard
                 badge.Background = attention ? new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(100, 245, 158, 11)) : new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(178, 0, 0, 0));
                 if (badge.Child is TextBlock text) { text.Text = label.ToUpperInvariant(); text.FontSize = 11; text.Foreground = new SolidColorBrush(Microsoft.UI.Colors.White); }
             }
-            badge.MaxWidth = width - (item.LibraryContentId is { Length: > 0 } ? 88 : 16);
+            var linked = item.LibraryContentId is { Length: > 0 };
+            // Beside the library chip where both fit; a narrow card has no room for two, so the badge goes under it.
+            var below = linked && width - 88 < 72;
+            if (below) badge.Margin = new Thickness(8, 40, 8, 8);
+            badge.MaxWidth = Math.Max(0, width - (linked && !below ? 88 : 16));
             card.Children.Add(badge);
         }
         var actions = new List<(Button Button, Func<bool> Pending)>();
