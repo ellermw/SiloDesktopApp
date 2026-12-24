@@ -411,7 +411,8 @@ internal static partial class AdminDashboardNativeFixture
         await Until(() => page.Store?.Get(DashboardDataStore.Sessions).As<IReadOnlyList<SiloPlayer.Core.Models.Admin.DashboardSession>>()?.Count == 3);
         await Task.Delay(800);
         var headingTop = ((FrameworkElement)typeof(AdminDashboardPage).GetField("_header", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!).TransformToVisual(frame).TransformPoint(new Windows.Foundation.Point()).Y;
-        Check(headingTop >= 60 && headingTop < 100, "desktop header uses the WebUI top gutter without decorative layout space");
+        // Official lg:pt-14 (#6752): the title starts 56px down, level with the end of the activity control.
+        Check(headingTop >= 55.5 && headingTop < 92, "desktop header uses the WebUI top gutter without decorative layout space");
         Check(page.PlacedWidgets().Count == 34, "all 34 widgets can be placed");
         foreach (var key in new[]
                  {
