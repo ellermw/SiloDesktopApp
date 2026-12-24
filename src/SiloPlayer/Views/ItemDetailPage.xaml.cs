@@ -8468,6 +8468,7 @@ public sealed partial class ItemDetailPage : Page
             {
                 var size = Math.Clamp(args.NewSize.Height * .125, 18, 24);
                 disc.Height = disc.Width = size;
+                disc.CornerRadius = new CornerRadius(size / 2);
                 disc.Margin = new Thickness(Math.Clamp(Math.Min(args.NewSize.Height, args.NewSize.Width) * .045, 5, 9));
                 ((FontIcon)disc.Child).FontSize = size * .7;
             };

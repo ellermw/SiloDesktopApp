@@ -28,13 +28,14 @@ internal static class SeriesScreenNativeFixture
         servicesField.SetValue(null, fixture);
         try
         {
+            Program.Log("Series screen fixture is opening the multi-season route.");
             frame.Navigate(typeof(Page));
             frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long"));
             var page = (ItemDetailPage)frame.Content;
             await Until(() => RailItems(page) == 50 && Pills(page).Children.Count == 2, "first 50 episodes and two season pills");
             var rail = Field<ScrollViewer>(page, "_seriesRail");
             var repeater = (ItemsRepeater)rail.Content;
-            await Until(() => repeater.TryGetElement(0) != null, "visible virtualized episode cards");
+            await Until(() => Find<Border>(repeater, "SeriesEpisodeWatchedCheck") != null, "visible virtualized episode cards");
             Check(repeater.TryGetElement(25) == null, "Distant episode card realized outside the visible viewport.");
             Check(Find<Border>(repeater, "SeriesEpisodeWatchedCheck")?.Visibility == Visibility.Visible,
                 "The first played episode is missing the still check.");
@@ -43,6 +44,7 @@ internal static class SeriesScreenNativeFixture
             await Until(() => ((TextBlock)page.FindName("PlayButtonText")).Text.Contains("S01E01"), "series play target code");
             var artwork = (BackdropImage)page.FindName("BackdropImage");
             await Until(() => artwork.Source != null, "series backdrop");
+            Program.Log("PASS: multi-season route, play code and visible episode still.");
             var seriesArtwork = artwork.Source;
             await MediaParityNativeFixture.CaptureAsync(frame, "series-multiple-seasons-wide.png");
 
@@ -51,7 +53,8 @@ internal static class SeriesScreenNativeFixture
             await Until(() => RailItems(page) == 5, "second page of the 55-episode season");
             await MediaParityNativeFixture.CaptureAsync(Field<StackPanel>(page, "_seriesNavigationPanel"), "series-second-range-wide.png");
             Invoke(Field<Button>(page, "_seriesPreviousRange"));
-            await Until(() => repeater.TryGetElement(0) != null && RailItems(page) == 50, "returned first episode card");
+            await Until(() => RailItems(page) == 50 && Find<Border>(repeater, "SeriesEpisodeWatchedCheck") != null,
+                "returned first episode card");
             var first = (FrameworkElement)repeater.TryGetElement(0);
             var firstButton = Descendants<Button>(first).First(button => Equals(button.Tag, "e1"));
             var history = frame.BackStackDepth;

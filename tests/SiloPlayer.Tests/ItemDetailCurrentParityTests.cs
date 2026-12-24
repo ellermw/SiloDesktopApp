@@ -36,7 +36,7 @@ public sealed class ItemDetailCurrentParityTests
         Assert.Contains("_companionLoadCts?.Dispose();", viewModel);
         Assert.Contains("_companionLoadCts = null;", viewModel);
         Assert.Contains("GetRatingAsync(contentId, ct)", viewModel);
-        Assert.Contains("GetSimilarAsync(contentId, ct)", viewModel);
+        Assert.Contains("GetSimilarAsync(seriesScope ?? contentId, ct)", viewModel);
         Assert.Contains("GetSeasonsAsync(contentId, libraryId, ct)", viewModel);
         Assert.Contains("GetEpisodesAsync(contentId, seasonNumber, libraryId, ct)", viewModel);
     }

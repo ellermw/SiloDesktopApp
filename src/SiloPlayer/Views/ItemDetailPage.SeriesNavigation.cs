@@ -219,22 +219,25 @@ public sealed partial class ItemDetailPage
             HorizontalCacheLength = 0,
             VerticalCacheLength = 0,
             Layout = new StackLayout { Orientation = Orientation.Horizontal, Spacing = 16 },
-            ItemTemplate = Microsoft.UI.Xaml.Markup.XamlReader.Load(
-                "<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><Grid /></DataTemplate>"),
+            ItemTemplate = Resources["SeriesEpisodeCardTemplate"],
             Margin = new Thickness(3, 3, 3, 3),
         };
         _seriesRepeater.ElementPrepared += (sender, args) =>
         {
-            if (args.Element is Grid cell && sender.ItemsSource is SeriesEpisodeCard[] slice
+            if (args.Element is SlicedContent cell && sender.ItemsSource is SeriesEpisodeCard[] slice
                 && args.Index >= 0 && args.Index < slice.Length)
             {
-                cell.Children.Clear();
-                cell.Children.Add(BuildSeriesRailCard(slice[args.Index]));
+                var index = args.Index;
+                var screen = _seriesScreen;
+                var card = slice[index];
+                cell.Prepare(() => BuildSeriesRailCard(card), () => screen != null && ReferenceEquals(screen, _seriesScreen)
+                    && ReferenceEquals(sender.ItemsSource, slice) && _navigationCts is { IsCancellationRequested: false });
+                SizeSeriesSlot(cell);
             }
         };
         _seriesRepeater.ElementClearing += (_, args) =>
         {
-            if (args.Element is Grid cell) cell.Children.Clear();
+            if (args.Element is SlicedContent cell) cell.Clear();
         };
         _seriesRail = new ScrollViewer
         {
@@ -575,15 +578,13 @@ public sealed partial class ItemDetailPage
             card.Kind == SeriesEpisodeKind.Playable && card.Episode.SpannedEpisodes?.Any(part => part.ContentId == _seriesRevealKey) == true);
         var offset = index < 0 ? screen.Offset : Math.Max(0, index - (ActualWidth >= 768 ? 1 : 0)) * (_seriesEpisodeWidth + 16);
         var repeated = _seriesRepeater;
-        if (changed || _seriesRevealKey != null) DispatcherQueue.TryEnqueue(() =>
+        if (changed || _seriesRevealKey != null) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
             if (!ReferenceEquals(_seriesScreen, screen) || repeated.ItemsSource != slice) return;
-            _seriesRail.UpdateLayout();
             _seriesRail.ChangeView(offset, null, null, disableAnimation: true);
             _seriesRevealKey = null;
-            if (_seriesFocusKey != null && index >= 0 && repeated.TryGetElement(index) is Grid { Children.Count: > 0 } cell
-                && cell.Children[0] is FrameworkElement card)
-                FocusSeriesCard(card);
+            if (_seriesFocusKey != null && index >= 0 && repeated.TryGetElement(index) is SlicedContent cell)
+                cell.WhenBuilt(element => { if (element is FrameworkElement card) FocusSeriesCard(card); });
         });
         UpdateSeriesNavigationSize(ActualWidth);
         UpdateSeriesArrowState();
@@ -611,8 +612,7 @@ public sealed partial class ItemDetailPage
             _seriesEpisodeWidth = cardWidth;
             if (_seriesRepeater!.ItemsSource is SeriesEpisodeCard[] cards)
                 for (var i = 0; i < cards.Length; i++)
-                    if (_seriesRepeater.TryGetElement(i) is Grid { Children.Count: > 0 } cell && cell.Children[0] is FrameworkElement card)
-                        card.Width = cardWidth;
+                    if (_seriesRepeater.TryGetElement(i) is SlicedContent cell) SizeSeriesSlot(cell);
         }
         foreach (var child in _seriesSkeleton!.Children.OfType<FrameworkElement>())
         {
@@ -628,6 +628,14 @@ public sealed partial class ItemDetailPage
                 ["watched"] = selected.UserData?.WatchedCount ?? 0, ["count"] = selected.EpisodeCount,
                 ["count_text"] = selected.EpisodeCount.ToString("N0", AppStrings.FormatCulture),
             });
+    }
+
+    private void SizeSeriesSlot(SlicedContent cell)
+    {
+        cell.Width = _seriesEpisodeWidth;
+        cell.MinHeight = _seriesEpisodeWidth * 9 / 16 + 105;
+        if (cell.BuiltContent is FrameworkElement card) card.Width = _seriesEpisodeWidth;
+        else cell.SetPosterPlaceholder(_seriesEpisodeWidth * 9 / 16, new CornerRadius(12));
     }
 
     private void UpdateSeriesArrowState()

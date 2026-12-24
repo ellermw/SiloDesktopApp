@@ -50,7 +50,7 @@ public sealed partial class ItemDetailPage
         };
         var badge = new Border
         {
-            Name = "SeriesEpisodeWatchedCheck", Width = 18, Height = 18, CornerRadius = new CornerRadius(99),
+            Name = "SeriesEpisodeWatchedCheck", Width = 18, Height = 18, CornerRadius = new CornerRadius(9),
             Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 5, 150, 105)),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(6), IsHitTestVisible = false, Child = tick,
