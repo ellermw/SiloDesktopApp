@@ -48,7 +48,7 @@ internal static class AdminSettingsUi
         var waiting = false;
         void Fit()
         {
-            if (shell == null || !header.IsLoaded) return;
+            if (shell == null) return;
             ActivityFitCount++;
             // Null while the header is not in the column on show (its page is leaving or arriving): its margin stays as it is.
             if (column == null && (column = shell.ActivityColumn(header)) != null) column.SizeChanged += Resized;
@@ -76,7 +76,8 @@ internal static class AdminSettingsUi
         header.Loaded += (_, _) => Attach();
         header.Unloaded += (_, _) =>
         {
-            if (header.IsLoaded || shell == null) return;
+            // IsLoaded is not enough: WinUI can report a header still in the column as unloaded. One that left the column is let go.
+            if (header.IsLoaded || shell == null || shell.ActivityColumn(header) != null) return;
             shell.SizeChanged -= Resized; header.SizeChanged -= Resized; shell.ActivityButtonVisibilityChanged -= Request;
             if (column != null) column.SizeChanged -= Resized;
             header.LayoutUpdated -= AfterLayout;

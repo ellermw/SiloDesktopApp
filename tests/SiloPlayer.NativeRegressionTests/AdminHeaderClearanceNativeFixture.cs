@@ -258,10 +258,14 @@ internal static class AdminHeaderClearanceNativeFixture
                 .MakeGenericMethod(typeof(StackPanel));
             var late = new StackPanel { Height = 4 };
             var sections = (StackPanel)typeof(AdminMaintenancePage).GetField("_body", Private)!.GetValue(inner.Content)!;
+            var events = new List<string>();
+            late.Loaded += (_, _) => events.Add("loaded " + late.IsLoaded);
+            late.Unloaded += (_, _) => events.Add("unloaded " + late.IsLoaded);
             sections.Children.Add(late);
             await Until(() => late.IsLoaded, "late header loaded");
             fit.Invoke(null, [late]);
-            await Until(() => late.Margin.Right > 0, "the late header is fitted", 2000);
+            for (var waited = 0; waited < 2000 && late.Margin.Right == 0; waited += 50) await Task.Delay(50);
+            Program.Log($"TRACE late header: margin {late.Margin.Right}, loaded {late.IsLoaded}, events " + string.Join(", ", events));
             Check(Math.Abs(late.Margin.Right - 34) <= 1, $"a header wired after it loaded gets its inset ({late.Margin.Right:0.#})");
             sections.Children.Remove(late);
 
