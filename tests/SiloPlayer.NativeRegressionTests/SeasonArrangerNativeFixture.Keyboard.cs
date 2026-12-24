@@ -80,7 +80,12 @@ internal static partial class EpisodeOrderDialogNativeFixture
         try
         {
             if (modified) Post(modifier, systemKey, down: true);
+            // Windows queues the typed character when the press is read. Posted together, the release
+            // would overtake it, and a command that moves focus on release would type into the new field.
             Post(key, systemKey, down: true);
+            await Until(() => delivered || handled?.Invoke() == true, $"native {modifier}+{key} press on {ControlName(control)}",
+                () => $"focused={ControlName(FocusManager.GetFocusedElement(root))}");
+            await DrainInputAsync(dispatcher);
             Post(key, systemKey, down: false);
             await Until(() => handled?.Invoke() == true || delivered && (!modified || handled == null),
                 $"native {modifier}+{key} on {ControlName(control)}", () =>
