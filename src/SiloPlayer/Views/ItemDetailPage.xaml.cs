@@ -1057,7 +1057,9 @@ public sealed partial class ItemDetailPage : Page
         {
             var change = args.PropertyName == nameof(ViewModel.Item) ? 1
                 : args.PropertyName == nameof(ViewModel.Episodes) ? 2 : 4;
-            _pendingDetailChanges |= change | (_seriesSwitchCommitting ? 0 : 8);
+            // The initial Item notification can be dispatched after the rail starts loading.
+            // Only invalidate a rail that was already loaded when the notification arrived.
+            _pendingDetailChanges |= change | (!_seriesSwitchCommitting && _seriesScreen is { Loaded: true } ? 8 : 0);
             var queued = _pendingDetailUpdate != null;
             // All notifications from a committed sweep share one dispatcher update.
             // The latest owner also retires updates queued by an older navigation.

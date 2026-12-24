@@ -281,8 +281,23 @@ internal static class SeriesScreenNativeFixture
                 "A realtime season change did not update Shuffle or preserve Episode Order.");
             await VerifyStartPartyTargetAsync(page, "single-e2");
             Program.Log("PASS: season retry and realtime changes update playback, Start Party, Shuffle, and Episode Order.");
-            frame.Navigate(typeof(ItemDetailPage), "series-dates", PageTransitionHelper.ForPageChange());
-            page = (ItemDetailPage)frame.Content;
+            async Task<ItemDetailPage> OpenDatedRouteAsync(string id)
+            {
+                var wire = fixture.Transport;
+                var seasons = Volatile.Read(ref wire.DatedSeasonReads);
+                var episodes = Volatile.Read(ref wire.DatedEpisodeReads);
+                frame.Navigate(typeof(ItemDetailPage), id, PageTransitionHelper.ForPageChange());
+                var opened = (ItemDetailPage)frame.Content;
+                await Until(() => opened.ViewModel.Item?.ContentId == id && RailItems(opened) == 2,
+                    $"{id} playable episode and folded missing run");
+                Check(opened.ViewModel.Item?.UserState != null, $"{id} must include profile state.");
+                await Task.Delay(1300); // Let the one-second rail refresh timer fire if incorrectly queued.
+                Check(Volatile.Read(ref wire.DatedSeasonReads) == seasons + 1 && Volatile.Read(ref wire.DatedEpisodeReads) == episodes + 1,
+                    $"Opening {id} should read seasons and episodes exactly once.");
+                return opened;
+            }
+            await OpenDatedRouteAsync("dated-e1");
+            page = await OpenDatedRouteAsync("series-dates");
             StackPanel? datedStack = null;
             await Until(() => (datedStack = Find<StackPanel>(page, "SeriesMissingStack")) != null, "air-date series folded run");
             var dates = new[] { DateTime.Today.AddDays(-8), DateTime.Today.AddDays(-2) };
@@ -913,6 +928,7 @@ internal static class SeriesScreenNativeFixture
         internal Held HoldRoomCreation() => _roomCreation = new();
         internal int RequestPosts;
         internal int FirstSeasonEpisodeReads, FirstSeasonUnavailableReads, LegacyWatchReads;
+        internal int DatedSeasonReads, DatedEpisodeReads;
         internal int SingleSeasonReads, CapabilityReads, FirstEpisodeDetailReads;
         private int _collectionReads, _similarReads, _titleArtReads;
         internal volatile bool HoldSecondSeason, SingleSeasonChanged;
@@ -931,6 +947,12 @@ internal static class SeriesScreenNativeFixture
             if (path == "/api/v2/settings/values/effective" && Uri.UnescapeDataString(request.RequestUri.Query).Contains("ui.title_art"))
                 Interlocked.Increment(ref _titleArtReads);
             if (path == Catalog + "e1") Interlocked.Increment(ref FirstEpisodeDetailReads);
+            if (path == "/api/v2/catalog/series/series-dates/seasons")
+            {
+                Interlocked.Increment(ref DatedSeasonReads);
+                await Task.Yield(); // Dispatch the initial Item update while the season read is pending.
+            }
+            if (path == Catalog + "season-dates/episodes") Interlocked.Increment(ref DatedEpisodeReads);
             var partPosition = PartPosition;
             if (path == Catalog + "e1-part" && PartSnapshot is { } snapshot) await snapshot.PassAsync(ct);
             if (path == "/api/v2/capabilities/unavailable-episodes") Interlocked.Increment(ref CapabilityReads);
@@ -1024,6 +1046,7 @@ internal static class SeriesScreenNativeFixture
             var today = DateOnly.FromDateTime(DateTime.Today);
             var past = today.AddDays(-4).ToString("yyyy-MM-dd");
             var future = today.AddDays(2).ToString("yyyy-MM-dd");
+            var userState = new { played = false, is_favorite = false, in_watchlist = false, not_interested = false };
             object answer = path switch
             {
                 Catalog + "series-long" => Series("series-long", "The Long Series", "e1", 2, 56),
@@ -1033,9 +1056,9 @@ internal static class SeriesScreenNativeFixture
                 Catalog + "series-legacy" => new { content_id = "series-legacy", type = "series", title = "An Older Server",
                     season_count = 2, episode_count = 2, user_rating = 3 },
                 Catalog + "series-dates" => new { content_id = "series-dates", type = "series", title = "By Air Date",
-                    season_count = 1, episode_count = 1, episode_labels = "air_date", user_rating = 3 },
+                    season_count = 1, episode_count = 1, episode_labels = "air_date", user_rating = 3, user_state = userState },
                 Catalog + "dated-e1" => new { content_id = "dated-e1", type = "episode", title = "A dated episode", series_id = "series-dates",
-                    series_title = "By Air Date", season_number = 1, episode_number = 1, episode_labels = "air_date", air_date = past, user_rating = 3 },
+                    series_title = "By Air Date", season_number = 1, episode_number = 1, episode_labels = "air_date", air_date = past, user_rating = 3, user_state = userState },
                 Catalog + "single-e2" => new { content_id = "single-e2", type = "episode", title = "The next season", series_id = "series-single",
                     season_number = 2, episode_number = 1, user_rating = 3 },
                 "/api/v2/capabilities/metadata-ai" when RailStatus != null => new { state = "available", allowed = true, on_view = "button" },
