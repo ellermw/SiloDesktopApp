@@ -134,6 +134,32 @@ public sealed class AdminNodesParityRefreshTests
         Assert.Empty(kit.Http.Requests);
     }
 
+    // Official #6444: a proxy takes a key too. No capability says so, so the line is left off only where it could mislead.
+    [Theory]
+    [InlineData("transcode", false, true, true)]
+    [InlineData("transcode", true, true, true)]
+    [InlineData("proxy", true, true, true)]
+    [InlineData("proxy", true, false, true)]
+    [InlineData("proxy", false, false, true)]
+    [InlineData("proxy", false, true, false)] // an older server's working proxy: it reports no key and needs none
+    [InlineData("proxy", null, false, false)]
+    public void TheKeyLineShowsWhereAKeyMatters(string type, bool? issued, bool healthy, bool shown)
+    {
+        var node = Node(type); node.KeyIssued = issued; node.Healthy = healthy;
+        Assert.Equal(shown, AdminPlaybackNodePresentation.ShowsKeyLine(node));
+    }
+
+    [Fact]
+    public async Task AKeyIsIssuedForAProxyNode()
+    {
+        using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var owner = authority.Capture();
+        kit.Http.Respond = (_, _) => Task.FromResult(AdminMonitorKit.Json("{\"node_key\":\"synthetic-key\"}", HttpStatusCode.Created));
+        string? shown = null;
+        await new AdminPlaybackAdministrationApi(kit.Client).IssueKeyAsync(owner, Node("proxy"), key => shown = key, default);
+        Assert.Equal("synthetic-key", shown);
+        Assert.Equal("POST /api/v2/admin/nodes/synthetic-node/key", Assert.Single(kit.Http.Requests));
+    }
+
     // ---- controller -------------------------------------------------------------------------------------------------------
 
     private static Task<HttpResponseMessage> Reads(HttpRequestMessage request, string row) => Task.FromResult(request.RequestUri!.AbsolutePath.EndsWith("capabilities")

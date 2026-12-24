@@ -320,7 +320,7 @@ public sealed partial class AdminNodesPage : Page, IAdminGutterScrollPage, IAdmi
         details.Children.Add(heading);
         var url = Mono(P(node.Url, 2000)); ToolTipService.SetToolTip(url, P(node.Url, 2000)); url.Margin = new(0, 4, 0, 0); details.Children.Add(url);
         if (!string.IsNullOrEmpty(node.PublicUrl)) details.Children.Add(PublicUrl(node));
-        if (node.Type == "transcode" && node.KeyIssued != null) details.Children.Add(KeyLine(node));
+        if (AdminPlaybackNodePresentation.ShowsKeyLine(node)) details.Children.Add(KeyLine(node));
         AddFolderLines(details, node);
         // ---- actions ----
         var actions = new LogsWrapPanel { Spacing = 4 }; var enabled = new ToggleSwitch { IsOn = node.Enabled, OffContent = "", OnContent = "", MinWidth = 0 };

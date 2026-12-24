@@ -211,7 +211,7 @@ public sealed partial class AdminNodesPage
         finally { controller.Changed -= NodesChanged; pane?.Close(); pane = null; kinds?.Detach(); }
         syncing = true; foreach (var box in fields.Values.OfType<TextBox>()) box.Text = ""; picker.Children.Clear(); mappings?.Clear(); dialogRef = null;
         editor.Name = editor.Url = editor.PublicUrl = editor.Group = editor.HwDeviceOverride = "";
-        if (saved && target == null && !proxy && controller.State.Capabilities is { Available: true, NodeKeys: true } && controller.State.CreatedNode is { } created && owner.IsCurrent)
+        if (saved && target == null && controller.State.Capabilities is { Available: true, NodeKeys: true } && controller.State.CreatedNode is { } created && owner.IsCurrent)
         {
             // Let the saved row's captured config validator own the follow-up, after the editor fully closes.
             var current = controller.State.Window.Items.FirstOrDefault(node => node.Id == created.Id); if (current != null) await ShowKey(current);
@@ -294,7 +294,7 @@ public sealed partial class AdminNodesPage
         var body = new StackPanel { Spacing = 12 }; var pending = false; var readAgain = false; string? issued = null;
         var description = U.Text(T(rotate ? "web.admin.nodes.key.rotateDescription" : "web.admin.nodes.key.offer", new { name })); body.Children.Add(description);
         TextBlock? drainHint = null;
-        if (rotate) { drainHint = U.Text(T("web.admin.nodes.key.rotateDrainHint"), 14); body.Children.Add(drainHint); }
+        if (rotate && target.Type == "transcode") { drainHint = U.Text(T("web.admin.nodes.key.rotateDrainHint"), 14); body.Children.Add(drainHint); }
         var error = U.Text("", 13); error.Foreground = new SolidColorBrush(Danger); AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Polite); body.Children.Add(error);
         var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = T(rotate ? "web.admin.nodes.key.rotateTitle" : "web.admin.nodes.key.dialogTitle", new { name }), Content = body, PrimaryButtonText = T(rotate ? "web.admin.nodes.key.rotate" : "web.admin.nodes.key.issue"), CloseButtonText = T(rotate ? "common.cancel" : "web.admin.nodes.key.later"), DefaultButton = ContentDialogButton.Close };
         if (rotate) dialog.PrimaryButtonStyle = DestructiveStyle();

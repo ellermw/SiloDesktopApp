@@ -40,6 +40,12 @@ public static class AdminPlaybackNodePresentation
     public static string StateLabel(AdminPlaybackNode node) => DashboardPresentation.NodeStateLabel(State(node));
     public static DashboardMetric Jobs(AdminPlaybackNode node) => DashboardPresentation.NodeJobs(ToDashboard(node));
     public static DashboardMetric Egress(AdminPlaybackNode node) => DashboardPresentation.NodeEgress(ToDashboard(node));
+    /// <summary>
+    /// Proxy and transcode nodes take keys (official #6444). No capability says whether the server keys proxies: an older one reports every
+    /// proxy as having none, so a proxy that is healthy without a key says nothing. A new server's keyless proxy cannot start, so it is not healthy.
+    /// </summary>
+    public static bool ShowsKeyLine(AdminPlaybackNode node) =>
+        node.KeyIssued != null && (node.Type != "proxy" || node.KeyIssued == true || !node.Healthy);
     /// <summary>Official nodeReportsAcceleration: a proxy reports no hardware, so it has no acceleration block and no re-probe.</summary>
     public static bool ReportsAcceleration(AdminPlaybackNode node) => node.Type != "proxy";
 
