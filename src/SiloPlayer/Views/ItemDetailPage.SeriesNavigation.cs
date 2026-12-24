@@ -39,6 +39,7 @@ public sealed partial class ItemDetailPage
         public bool SelectionChanged;
         public bool RefreshQueued;
         public bool RefreshPending;
+        public long MergeRevision;
         public DateOnly Today = DateOnly.FromDateTime(DateTime.Today);
         public CatalogSeasonRequestState? RequestState;
         public HashSet<string> RefusedRequests { get; } = new(StringComparer.Ordinal);
@@ -136,6 +137,11 @@ public sealed partial class ItemDetailPage
         if (item.Type == "series") screen.Series = item;
         if (item.Type == "episode") screen.ExplicitSeason = item.SeasonNumber;
         EnsureSeriesNavigationControls();
+        if (TranslateEpisodesButton.Parent is Panel translations && !ReferenceEquals(translations, _seriesNavigationPanel))
+        {
+            translations.Children.Remove(TranslateEpisodesButton);
+            _seriesNavigationPanel!.Children.Insert(1, TranslateEpisodesButton);
+        }
         _seriesEvents ??= App.Services.GetService<EventChannelClient>();
         if (_seriesEvents != null)
         {
@@ -287,8 +293,12 @@ public sealed partial class ItemDetailPage
     }
 
     private static string SeriesSeasonTitle(Season season)
-        => season.IsSpecials || season.SeasonNumber == 0 ? AppStrings.Get("web.detail.seasons.specials")
-            : AppStrings.Get("web.detail.seasons.numbered", new Dictionary<string, object?> { ["season"] = season.SeasonNumber });
+        => SeriesSeasonTitle(season.SeasonNumber, season.IsSpecials);
+
+    private static string SeriesSeasonTitle(int? number, bool specials)
+        => specials || number == 0 ? AppStrings.Get("web.detail.seasons.specials")
+            : number.HasValue ? AppStrings.Get("web.detail.seasons.numbered", new Dictionary<string, object?> { ["season"] = number })
+            : AppStrings.Get("web.detail.seasons.seasonFallback");
 
     private async Task LoadSeriesNavigationAsync(bool reload)
     {
@@ -364,6 +374,12 @@ public sealed partial class ItemDetailPage
             }
             if (screen.Selected?.ContentId != selected.ContentId)
             {
+                _episodesTranslationCts?.Cancel();
+                _episodesTranslationCts?.Dispose();
+                _episodesTranslationCts = null;
+                _episodesTranslationKey = null;
+                _isTranslatingEpisodes = false;
+                TranslateEpisodesButton.Visibility = Visibility.Collapsed;
                 screen.Unfolded.Clear();
                 screen.RequestState = null;
                 if (_seriesRestore == null)
@@ -384,6 +400,7 @@ public sealed partial class ItemDetailPage
             await MergeSeriesRailAsync(screen, Current, token, screen.SelectionChanged || !reload);
             if (!Current()) return;
             screen.SelectionChanged = false;
+            _ = ConfigureEpisodesTranslationAsync();
             if (screen.ShowSeason && _embeddedSeasonPage?._currentContentId != selected.ContentId)
                 _ = LoadEmbeddedSeasonAsync(screen, selected);
             var unavailable = await unavailableTask;
@@ -448,10 +465,11 @@ public sealed partial class ItemDetailPage
     {
         var episodes = screen.Episodes;
         var unavailable = screen.Unavailable;
+        var revision = ++screen.MergeRevision;
         var day = screen.Today = DateOnly.FromDateTime(DateTime.Today);
         var unfolded = screen.Unfolded.ToHashSet(StringComparer.Ordinal);
         var cards = await Task.Run(() => SeriesEpisodeNavigation.Merge(episodes, unavailable, day, unfolded), token);
-        if (!current()) return;
+        if (!current() || revision != screen.MergeRevision) return;
         screen.Cards = cards;
         if (align) ApplySeriesEpisodeSelection(screen);
         else RenderSeriesNavigation();
@@ -479,7 +497,7 @@ public sealed partial class ItemDetailPage
             screen.Offset = 0;
         }
         RenderSeriesNavigation();
-        UpdateSeriesPlayTargetLabel();
+        if (item?.Type == "series" && !ApplyAuthoritativeSeriesAction()) UpdateSeriesPlayTargetLabel();
     }
 
     private void RenderSeriesNavigation()
@@ -772,6 +790,11 @@ public sealed partial class ItemDetailPage
         }
         _seriesPlayLabelId = _seriesPlayLabelCode = null;
         if (_seriesNavigationPanel != null) _seriesNavigationPanel.Visibility = Visibility.Collapsed;
+        if (ReferenceEquals(TranslateEpisodesButton.Parent, _seriesNavigationPanel) && _seriesNavigationPanel != null)
+        {
+            _seriesNavigationPanel.Children.Remove(TranslateEpisodesButton);
+            EpisodesSection.Children.Insert(1, TranslateEpisodesButton);
+        }
         if (_seriesRepeater != null) _seriesRepeater.ItemsSource = null;
     }
 
@@ -812,7 +835,8 @@ public sealed partial class ItemDetailPage
         {
             if (_seriesScreen is not { } screen) return;
             if ((request && screen.Unavailable.Count > 0) || contentId == screen.Id || contentId == screen.Selected?.ContentId
-                || contentId != null && EpisodeRange.IndexOfRow(screen.Episodes, contentId) >= 0)
+                || contentId != null && (EpisodeRange.IndexOfRow(screen.Episodes, contentId) >= 0
+                    || screen.Unavailable.Any(episode => episode.ContentId == contentId)))
                 QueueSeriesRefresh();
         });
     }

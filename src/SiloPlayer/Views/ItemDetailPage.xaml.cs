@@ -1090,7 +1090,7 @@ public sealed partial class ItemDetailPage : Page
                     BuildMoreFlyout();
                     if (item is { Type: "season" })
                     {
-                        var seasonLabel = SeasonLabel(item);
+                        var seasonLabel = _isEmbeddedSeason ? SeriesSeasonTitle(item.SeasonNumber, item.IsSpecials == true) : SeasonLabel(item);
                         if (!_isEmbeddedSeason) BuildSeasonBreadcrumb(item, seasonLabel);
                         TitleText.Text = _isEmbeddedSeason || string.IsNullOrWhiteSpace(item.SeriesTitle) ? seasonLabel : item.SeriesTitle;
                     }
@@ -1952,7 +1952,7 @@ public sealed partial class ItemDetailPage : Page
         }
         else if (item.Type == "season")
         {
-            var seasonLabel = SeasonLabel(item);
+            var seasonLabel = _isEmbeddedSeason ? SeriesSeasonTitle(item.SeasonNumber, item.IsSpecials == true) : SeasonLabel(item);
             TitleText.Text = _isEmbeddedSeason || string.IsNullOrWhiteSpace(item.SeriesTitle)
                 ? seasonLabel
                 : item.SeriesTitle;
@@ -3096,6 +3096,11 @@ public sealed partial class ItemDetailPage : Page
 
     private Episode? PartyRow(string id)
     {
+        if (_seriesScreen is { } screen)
+        {
+            var railIndex = EpisodeRange.IndexOfRow(screen.Episodes, id);
+            if (railIndex >= 0) return screen.Episodes[railIndex];
+        }
         var episodes = ViewModel.Episodes.ToArray();
         var index = EpisodeRange.IndexOfRow(episodes, id);
         if (index >= 0) return episodes[index];
@@ -5156,7 +5161,9 @@ public sealed partial class ItemDetailPage : Page
     {
         var item = ViewModel.Item;
         IReadOnlyList<Episode> episodes;
-        if (ViewModel.IsSeries) episodes = ViewModel.Episodes.ToArray();
+        if (_seriesScreen is { } screen && EpisodeRange.IndexOfRow(screen.Episodes, currentContentId) >= 0)
+            episodes = screen.Episodes;
+        else if (ViewModel.IsSeries) episodes = ViewModel.Episodes.ToArray();
         else if (item?.Type == "episode" && _siblingEpisodes.Any(row => EpisodeRange.Count(row) > 1))
             episodes = _siblingEpisodes;
         else return;
@@ -8178,6 +8185,9 @@ public sealed partial class ItemDetailPage : Page
 
     private (string? SeasonId, string? Language) EpisodeTranslationTarget()
     {
+        if (_seriesScreen is { Selected: { } selected } screen)
+            return (selected.ContentId, screen.Episodes.FirstOrDefault(episode =>
+                !string.IsNullOrWhiteSpace(episode.PendingTranslationLanguage))?.PendingTranslationLanguage);
         var item = ViewModel.Item;
         var seasonId = item?.Type == "season" ? item.ContentId
             : item?.Type == "series" && ViewModel.Seasons.Count == 1 ? ViewModel.Seasons[0].ContentId : null;
@@ -8252,9 +8262,24 @@ public sealed partial class ItemDetailPage : Page
                 if (!Current()) return;
                 var response = await api.GetItemEpisodesAsync(seasonId, libraryId, ct);
                 if (!Current()) return;
-                ViewModel.Episodes.Clear();
-                foreach (var episode in response.Episodes) ViewModel.Episodes.Add(episode);
-                LayoutEpisodeGrid();
+                if (_seriesScreen is { } screen)
+                {
+                    screen.Episodes = response.Episodes;
+                    await MergeSeriesRailAsync(screen, Current, ct, align: false);
+                    if (!Current()) return;
+                    if (ViewModel.Item?.Type == "episode")
+                    {
+                        _siblingEpisodes.Clear();
+                        _siblingEpisodes.AddRange(screen.Episodes);
+                        UpdateEpisodeRangePresentation();
+                    }
+                }
+                else
+                {
+                    ViewModel.Episodes.Clear();
+                    foreach (var episode in response.Episodes) ViewModel.Episodes.Add(episode);
+                    LayoutEpisodeGrid();
+                }
                 if (!response.Episodes.Any(e => !string.IsNullOrWhiteSpace(e.PendingTranslationLanguage)))
                 { TranslateEpisodesButton.Visibility = Visibility.Collapsed; break; }
             }

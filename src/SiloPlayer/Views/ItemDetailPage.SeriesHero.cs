@@ -213,8 +213,8 @@ public sealed partial class ItemDetailPage
         }
         if (string.IsNullOrWhiteSpace(art.BackdropUrl)) return;
         var key = (art.ContentId, art.BackdropUrl);
-        if (_renderedSeriesBackdrop == key && BackdropImage.Source != null) return;
         var revision = ++_seriesBackdropRevision;
+        if (_renderedSeriesBackdrop == key && BackdropImage.Source != null) return;
         _ = ReadDetailCompanionAsync(item, token, async current =>
         {
             var selected = art;
