@@ -118,7 +118,7 @@ public sealed class AdminPlaybackAdministrationApi(SiloApiClient client)
     /// <summary>Never cache, return or log the issued key. The caller receives it only while its dialog owns authority.</summary>
     public async Task IssueKeyAsync(MonitorAuthorityLease owner, AdminPlaybackNode node, Action<string> reveal, CancellationToken ct)
     {
-        if (node.Type != "transcode") throw new ArgumentException("Only transcode nodes have keys.");
+        if (node.Type is not ("transcode" or "proxy")) throw new ArgumentException("Only transcode and proxy nodes have keys.");
         if (node.IsDeploymentManaged) throw new AdminPlaybackNodeActionNotOfferedException("deployment_managed");
         var result = (await Send<KeyReply>(owner, HttpMethod.Post, NodePath(node) + "/key", null, null, ct).ConfigureAwait(false)).Body;
         owner.ThrowIfRetired();
