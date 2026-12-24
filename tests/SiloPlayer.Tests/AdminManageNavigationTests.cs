@@ -341,7 +341,7 @@ public sealed class AdminManageNavigationTests
         Assert.DoesNotContain("_ => typeof(AdminDashboardPage)", shell, StringComparison.Ordinal);
         foreach (var motion in new[] { "SlideNavigationTransitionInfo", "DrillInNavigationTransitionInfo", "EntranceNavigationTransitionInfo", "EntranceThemeTransition", "ContentThemeTransition" })
             Assert.DoesNotContain(motion, shell, StringComparison.Ordinal);
-        Assert.Contains("if (!_active || PageType(request) is not { } type) return;", shell, StringComparison.Ordinal);
+        Assert.Contains("if (!_active || _frameOwner != CurrentPerson || PageType(request) is not { } type) return;", shell, StringComparison.Ordinal);
         Assert.Contains("_frame.Navigate(type, request with { }, new SuppressNavigationTransitionInfo());", shell, StringComparison.Ordinal);
         Assert.Contains("_frame.GoBack(new SuppressNavigationTransitionInfo())", shell, StringComparison.Ordinal);
         Assert.Contains("App.Services.GetServices<AdminPageRegistration>()", shell, StringComparison.Ordinal);

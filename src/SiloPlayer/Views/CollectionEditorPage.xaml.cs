@@ -257,8 +257,9 @@ public sealed partial class CollectionEditorPage : Page
     }
     private async void RetryCollection_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.IsLoading || _initializingEditor) return;
-        if (_editingCollectionId is { } id) await LoadEditorAsync(id);
+        if (ViewModel.IsLoading || ViewModel.IsSaving || _initializingEditor) return;
+        if (_retrySyncedLoad != null) await _retrySyncedLoad();
+        else if (_editingCollectionId is { } id) await LoadEditorAsync(id);
         else await InitializeNewEditorAsync(_creationRoute?.Kind ?? "manual");
     }
     private void AllCollections_Click(object sender, RoutedEventArgs e) => App.Services.GetRequiredService<NavigationService>().Navigate<CollectionsPage>();
