@@ -64,6 +64,7 @@ internal static class AdminPlaybackAuditNativeFixture
         private readonly object _gate = new();
         public List<string> Requests { get; } = [];
         public bool Healed { get; set; }
+        public bool FailCapabilities { get; set; }
         public bool ChangeTitle { get; set; }
         internal readonly DateTimeOffset HistoryNow = DateTimeOffset.UtcNow;
 
@@ -90,6 +91,11 @@ internal static class AdminPlaybackAuditNativeFixture
                     AdminRouteCatalog.TryResolve("/admin/history" + request.RequestUri.Query, out var resolved);
                     body = History(resolved.Request!);
                 }
+            }
+            else if (path == historyPath + "/capabilities" && FailCapabilities)
+            {
+                status = HttpStatusCode.InternalServerError;
+                body = "{\"title\":\"Synthetic capabilities failure\",\"status\":500}";
             }
             else if (path == historyPath + "/capabilities") body = """
                 {"allowed":true,"available":true,"client_identity":true,"client_ip":true,"device_identity":true,"end_reason":true,
@@ -531,6 +537,21 @@ internal static class AdminPlaybackAuditNativeFixture
             async Task<bool> FilterSettled(string key, string value, Func<AdminPlaybackHistoryRow, bool> match) =>
                 await Until(() => shell.CurrentRequest.Get(key) == value && history.Controller?.State is { Fetching: false, Rows.Count: > 0 } state &&
                     state.Rows.All(match) && server.Requests.Contains(AdminPlaybackHistoryApi.HistoryPath(state.Filter, state.PageSize)));
+
+            // A failed probe must not broaden the request. Account 8 has only regular plays.
+            server.FailCapabilities = true;
+            shell.Navigate(new AdminRouteRequest(AdminRoute.PlaybackHistory).WithQuery("user_id", "8").WithQuery("media_transport", "direct"));
+            const string removeTransport = "AdminHistoryRemove_media_transport";
+            Check(await Until(() => inner.Content is AdminPlaybackHistoryPage page && page.RenderedContent == "error" &&
+                page.Controller is { HistoryReadsStarted: 0, State.CapabilitiesKnown: false } &&
+                Find<Button>(page, removeTransport) is { IsLoaded: true, IsEnabled: true }),
+                "a failed capability probe leaves Silo Direct removable without fetching broader history");
+            Invoke(Find<Button>(root, removeTransport)!);
+            Check(await Until(() => shell.CurrentRequest.Get("media_transport") == null && shell.CurrentRequest.Get("user_id") == "8" &&
+                inner.Content is AdminPlaybackHistoryPage page && page.RenderedContent == "table" && Find<Button>(page, removeTransport) == null &&
+                page.Controller?.State is { Rows.Count: > 0 } state && state.Rows.All(row => row.UserId == "8")),
+                "removing only Silo Direct loads the account's basic history while capabilities still fail");
+            server.FailCapabilities = false;
 
             // Error and retry through the item filter route (push, a new page instance).
             AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory, new Dictionary<string, string> { ["media_item_id"] = "broken" }));

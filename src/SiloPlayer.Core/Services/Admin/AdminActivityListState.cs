@@ -76,11 +76,8 @@ public sealed class AdminActivityListState
     public IReadOnlyList<AdminActivitySession> Apply(IReadOnlyList<AdminActivitySession> sessions)
     {
         IEnumerable<AdminActivitySession> result = sessions;
-        if (Search.Length > 0)
-        {
-            var q = Search.ToLower(CultureInfo.CurrentCulture);
-            result = result.Where(s => Matches(s, q));
-        }
+        var q = Search;
+        if (q.Length > 0) result = result.Where(s => Matches(s, q));
         if (MethodFilter != null) result = result.Where(s => AdminActivityPresentation.ClassifyActivityMethod(s) == MethodFilter);
         if (NodeFilter != null) result = result.Where(s => AdminActivityPresentation.GetSessionRouteNodes(s).Any(n => n.Key == NodeFilter));
         if (SiloDirectOnly) result = result.Where(s => AdminActivityPresentation.IsSiloDirect(s.MediaTransport));
@@ -99,7 +96,7 @@ public sealed class AdminActivityListState
     }
 
     private static bool Contains(string? value, string q) =>
-        value != null && value.ToLower(CultureInfo.CurrentCulture).Contains(q, StringComparison.Ordinal);
+        value != null && value.Contains(q, StringComparison.OrdinalIgnoreCase);
 
     // AdminActivity.tsx: username, profile name, titles, full client label, user agent, IP, and each route node's "label name" in the shown
     // text and in English. The native catalog is English only, so the shown text is the English text and one pass covers both.

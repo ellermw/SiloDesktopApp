@@ -506,8 +506,8 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
         // The library picker already represents the scope unless the server cannot apply it.
         if (filter.RequestLibraryId == null && state.Filter.RequestLibraryId is { } unavailableLibrary)
             chips = [.. chips, new("library_id", U.T("admin.native.playbackAudit.libraryChip", ("value", unavailableLibrary)), ["library_id"])];
-        // The toggle represents the scope unless the server cannot apply it; then a chip lets the admin remove it.
-        if (filter.RequestMediaTransport == null && state.Filter.RequestMediaTransport != null)
+        // Keep the scope removable even if the capability probe fails and the toggle stays hidden.
+        if (state.Filter.RequestMediaTransport != null && (_siloDirect.Visibility != Visibility.Visible || !_siloDirect.IsEnabled))
             chips = [.. chips, new("media_transport", AdminText.T("web.player.routeBadge.siloDirect"), ["media_transport"])];
         RenderChips(chips);
     }
