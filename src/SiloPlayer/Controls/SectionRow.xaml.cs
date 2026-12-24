@@ -326,7 +326,8 @@ public sealed partial class SectionRow : UserControl
         // during F12 per-section fetch). Replaced by the real cards as soon
         // as Items gets populated and UpdateSection is called again.
         bool hasItems = section.Items != null && section.Items.Count > 0 || holdsCollections;
-        var compactStatusHeader = section.LoadFailed || (!hasItems && !section.LoadCompleted);
+        // A loading Home row already has its real heading, so nothing moves when its cards arrive (official #6555).
+        var compactStatusHeader = section.LoadFailed || (!IsHomeRow && !hasItems && !section.LoadCompleted);
         SectionTitle.FontSize = compactStatusHeader ? 14 : 20;
         TitleLinkTitle.FontSize = compactStatusHeader ? 14 : 20;
         SectionHeader.MinHeight = compactStatusHeader ? 20 : 28;
@@ -623,6 +624,11 @@ public sealed partial class SectionRow : UserControl
     /// </summary>
     private void BuildSkeletonRow()
     {
+        if (IsHomeRow)
+        {
+            SizeHomeSkeletonRow(ActualWidth);
+            return;
+        }
         if (SkeletonPanel.Children.Count > 0) return;
         for (int i = 0; i < 7; i++)
         {
@@ -631,6 +637,30 @@ public sealed partial class SectionRow : UserControl
             SkeletonPanel.Children.Add(skeleton);
         }
     }
+
+    // Home's loading row has the card width, artwork shape and caption of the row that replaces it (official #6555,
+    // SectionRowShape), and as many cards as reach its right edge.
+    private void SizeHomeSkeletonRow(double rowWidth)
+    {
+        if (Section is not { } section) return;
+        if (rowWidth <= 0) rowWidth = double.IsNaN(Width) ? 1280 : Width;
+        var viewport = WebUiViewport.Width(this, rowWidth);
+        var shape = SectionRowShape.For(section);
+        var cardWidth = shape.Card switch
+        {
+            SectionRowCard.AudiobookSquare => SectionSkeletonCard.AudiobookSquareWidth,
+            SectionRowCard.Landscape => LandscapeWidthForViewport(viewport),
+            _ => PosterWidthForViewport(viewport, _uiCustomizationService.CardPresentation.PosterSize),
+        };
+        var spacing = viewport < 1024 ? 16d : 20d;
+        SkeletonPanel.Spacing = spacing;
+        var count = Math.Clamp((int)Math.Ceiling(rowWidth / (cardWidth + spacing)), 1, 16);
+        while (SkeletonPanel.Children.Count > count) SkeletonPanel.Children.RemoveAt(SkeletonPanel.Children.Count - 1);
+        while (SkeletonPanel.Children.Count < count) SkeletonPanel.Children.Add(new SectionSkeletonCard());
+        foreach (var card in SkeletonPanel.Children.OfType<SectionSkeletonCard>()) card.SetShape(shape, cardWidth);
+    }
+
+    private static double LandscapeWidthForViewport(double width) => width < 640 ? 260d : 315d;
 
     // ─── Scroll bounds tracking ─────────────────────────────────────────
 
@@ -931,6 +961,7 @@ public sealed partial class SectionRow : UserControl
     private void ApplyResponsiveCardWidths(double width)
     {
         if (width <= 0) return;
+        if (IsHomeRow && SkeletonPanel.Children.Count > 0) SizeHomeSkeletonRow(width);
         width = WebUiViewport.Width(this, width);
 
         var gutter = width < 640 ? 16d
@@ -938,7 +969,7 @@ public sealed partial class SectionRow : UserControl
             : width < 1280 ? 40d
             : 48d;
         var posterWidth = PosterWidthForViewport(width, _uiCustomizationService.CardPresentation.PosterSize);
-        var landscapeWidth = width < 640 ? 260d : 315d;
+        var landscapeWidth = LandscapeWidthForViewport(width);
 
         var edgeMargin = new Thickness(gutter, 0, gutter, 0);
         SectionHeader.Margin = new Thickness(gutter, 0, gutter, 20);

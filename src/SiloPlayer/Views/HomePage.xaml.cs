@@ -27,6 +27,9 @@ public sealed partial class HomePage : Page
     private int _lastRenderedRevision = -1;
     private readonly EventChannelClient _eventChannel;
     private readonly AuthService _authService;
+    private readonly SettingsService _settings;
+    private readonly SiloPlayer.Services.UICustomizationService _uiCustomization;
+    private bool _heroSlotShown;
     private IDisposable? _realtimeSubscription;
 
     public HomePage()
@@ -34,6 +37,8 @@ public sealed partial class HomePage : Page
         ViewModel = App.Services.GetRequiredService<HomeViewModel>();
         _eventChannel = App.Services.GetRequiredService<EventChannelClient>();
         _authService = App.Services.GetRequiredService<AuthService>();
+        _settings = App.Services.GetRequiredService<SettingsService>();
+        _uiCustomization = App.Services.GetRequiredService<SiloPlayer.Services.UICustomizationService>();
         this.InitializeComponent();
         SiloPlayer.Services.AppLocalization.Register(this, () => { ViewModel.RefreshLocalization(); RefreshHeroLocale(); });
         ArtworkViewport.For(ContentScrollViewer);
@@ -62,6 +67,8 @@ public sealed partial class HomePage : Page
                 ViewModel.SetActive(true);
                 _isRefreshingLayout = true;
                 load = ViewModel.LoadCommand.ExecuteAsync(null);
+                // The load has already said whether it needs the skeleton.
+                ShowLoadingShape();
             }
             await load;
             if (!_pageActive || activation != _activationGeneration) return;
@@ -91,6 +98,7 @@ public sealed partial class HomePage : Page
         ViewModel.FeaturedSections.CollectionChanged += OnSectionsChanged;
         ViewModel.Sections.CollectionChanged += OnSectionsChanged;
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
+        _uiCustomization.Changed += UICustomization_Changed;
     }
 
     private void AttachRealtimeEvents()
@@ -142,41 +150,102 @@ public sealed partial class HomePage : Page
     {
         UpdateSectionRowWidths(e.NewSize.Width);
 
-        var ratio = e.NewSize.Width >= 1024 ? 0.66 : 0.54;
-        var heroHeight = Math.Clamp(e.NewSize.Height * ratio, 380, 760);
+        // Breakpoints follow the whole window, as the loaded rows' do.
+        var viewport = WebUiViewport.Width(this, e.NewSize.Width);
+        var heroHeight = HeroPlaceholderHeight(e.NewSize);
         InitialHeroSkeleton.Height = heroHeight;
         HeroLoadingSkeleton.Height = heroHeight;
         HeroErrorPanel.Height = heroHeight;
 
-        var gutter = e.NewSize.Width >= 1280 ? 48d
-            : e.NewSize.Width >= 1024 ? 40d
-            : e.NewSize.Width >= 640 ? 24d
+        var gutter = viewport >= 1280 ? 48d
+            : viewport >= 1024 ? 40d
+            : viewport >= 640 ? 24d
             : 16d;
-        var skeletonGutter = e.NewSize.Width >= 1024 ? 48d : e.NewSize.Width >= 640 ? 24d : 16d;
-        var sectionPadding = new Thickness(skeletonGutter, 0, skeletonGutter, 0);
+        var sectionPadding = new Thickness(gutter, 0, gutter, 0);
         LoadingSectionOne.Padding = sectionPadding;
         LoadingSectionTwo.Padding = sectionPadding;
         LoadingSectionThree.Padding = sectionPadding;
         EmptyHomeState.Margin = new Thickness(gutter, 0, gutter, 40);
+        SizeLoadingRows(e.NewSize.Width);
+        ApplyTopPadding(e.NewSize.Width);
 
-        var skeletonWidth = e.NewSize.Width < 640 ? 130d
-            : e.NewSize.Width < 1024 ? 150d
-            : 178d;
-        ResizeSkeletonPosters(LoadingSectionOne, skeletonWidth);
-        ResizeSkeletonPosters(LoadingSectionTwo, skeletonWidth);
-        ResizeSkeletonPosters(LoadingSectionThree, skeletonWidth);
-
-        var errorGutter = e.NewSize.Width >= 1024 ? 48 : e.NewSize.Width >= 640 ? 24 : 16;
-        var errorBottom = e.NewSize.Width >= 1024 ? 64 : e.NewSize.Width >= 640 ? 48 : 40;
+        var errorGutter = viewport >= 1024 ? 48 : viewport >= 640 ? 24 : 16;
+        var errorBottom = viewport >= 1024 ? 64 : viewport >= 640 ? 48 : 40;
         HeroErrorPanel.Padding = new Thickness(errorGutter, 0, errorGutter, errorBottom);
     }
 
-    private static void ResizeSkeletonPosters(Panel panel, double width)
+    // The height HeroCarousel gives itself: a share of the window, not of this page.
+    private double HeroPlaceholderHeight(Windows.Foundation.Size page)
     {
-        foreach (var poster in panel.Children.OfType<SkeletonPoster>())
-            poster.SetResponsiveWidth(width);
-        foreach (var nested in panel.Children.OfType<Panel>())
-            ResizeSkeletonPosters(nested, width);
+        var (width, height) = XamlRoot?.Content is FrameworkElement { ActualHeight: > 0 } root
+            ? (root.ActualWidth, root.ActualHeight) : (page.Width, page.Height);
+        return Math.Clamp(height * (width >= 1024 ? 0.66 : 0.54), 380, 760);
+    }
+
+    // Before the layout arrives: the banner only when this profile's Home had one last time.
+    private void ShowLoadingShape()
+    {
+        InitialHeroSkeleton.Visibility = HomeBannerHint.Get(
+            _settings.Load(), _authService.ConfiguredServerUrl, _authService.SelectedProfileId)
+            ? Visibility.Visible : Visibility.Collapsed;
+        SizeLoadingRows(ActualWidth);
+        ApplyTopPadding(ActualWidth);
+    }
+
+    // Three rows of poster placeholders, as many cards as reach the right edge.
+    private void SizeLoadingRows(double pageWidth)
+    {
+        if (!ViewModel.IsLoading)
+        {
+            // Nothing keeps pulsing behind the loaded page.
+            LoadingCardsOne.Children.Clear();
+            LoadingCardsTwo.Children.Clear();
+            LoadingCardsThree.Children.Clear();
+            return;
+        }
+        if (double.IsNaN(pageWidth) || pageWidth <= 0) return;
+        var viewport = WebUiViewport.Width(this, pageWidth);
+        var shape = SectionRowShape.For("recently_added", null);
+        var cardWidth = SectionRow.PosterWidthForViewport(viewport, _uiCustomization.CardPresentation.PosterSize);
+        var spacing = viewport < 1024 ? 16d : 20d;
+        var count = Math.Clamp((int)Math.Ceiling(pageWidth / (cardWidth + spacing)), 1, 16);
+        foreach (var cards in new[] { LoadingCardsOne, LoadingCardsTwo, LoadingCardsThree })
+        {
+            cards.Spacing = spacing;
+            while (cards.Children.Count > count) cards.Children.RemoveAt(cards.Children.Count - 1);
+            while (cards.Children.Count < count) cards.Children.Add(new SectionSkeletonCard());
+            foreach (var card in cards.Children.OfType<SectionSkeletonCard>()) card.SetShape(shape, cardWidth);
+        }
+    }
+
+    // Without a banner the page starts 24 down, 56 from 1024 (official Home: pt-6 lg:pt-14).
+    private void ApplyTopPadding(double pageWidth)
+    {
+        var top = WebUiViewport.Width(this, pageWidth) >= 1024 ? 56d : 24d;
+        ContentPanel.Padding = new Thickness(0, _heroSlotShown ? 0 : top, 0, 8);
+        LoadingSkeletonPanel.Padding = new Thickness(0, InitialHeroSkeleton.Visibility == Visibility.Visible ? 0 : top, 0, 8);
+    }
+
+    private void UICustomization_Changed(object? sender, EventArgs e)
+        => DispatcherQueue.TryEnqueue(() => { if (_pageActive) SizeLoadingRows(ActualWidth); });
+
+    // Remember whether this profile's Home has a banner once that is settled, keyed to the profile Home opened with
+    // (the active one can change while this Home is still loading), so its next cold load reserves one only then.
+    private void RecordHeroBannerHint()
+    {
+        if (!ViewModel.HasLoadedLayout || ViewModel.SurfaceContext is not { } surface) return;
+        var hero = ViewModel.FeaturedSections.FirstOrDefault();
+        if (hero is { LoadCompleted: false, LoadFailed: false }) return;
+        var shown = hero != null && (hero.LoadFailed || hero.Items.Count > 0);
+        var settings = _settings.Load();
+        if (HomeBannerHint.Set(settings, surface.BaseUrl, ViewModel.LoadedProfileId, shown))
+            _ = SaveBannerHintAsync(settings);
+    }
+
+    private async Task SaveBannerHintAsync(SiloPlayer.Core.Models.AppSettings settings)
+    {
+        try { await _settings.SaveInBackground(settings); }
+        catch (Exception ex) { LocalLog.AppendException("home_error.txt", ex, "banner_hint"); }
     }
 
     private void BuildContent()
@@ -250,6 +319,7 @@ public sealed partial class HomePage : Page
             EmptyHomeState.Visibility = ViewModel.HasConfiguredSections ? Visibility.Collapsed : Visibility.Visible;
         }
         _lastRenderedRevision = ViewModel.RenderRevision;
+        RecordHeroBannerHint();
         UpdateUndoBanner();
         ObserveStartupHome();
     }
@@ -326,9 +396,8 @@ public sealed partial class HomePage : Page
         HeroCarouselControl.LibraryId = heroSection?.LibraryId;
         var hasRenderableHero = heroSection != null
             && (!heroSection.LoadCompleted || heroSection.LoadFailed || heroSection.Items.Count > 0);
-        ContentPanel.Padding = hasRenderableHero
-            ? new Thickness(0, 0, 0, 8)
-            : new Thickness(0, 24, 0, 8);
+        _heroSlotShown = hasRenderableHero;
+        ApplyTopPadding(ActualWidth);
         if (heroSection == null) return;
 
         if (heroSection.LoadFailed)
@@ -417,7 +486,12 @@ public sealed partial class HomePage : Page
         var activation = _activationGeneration;
         var owner = ViewModel.SurfaceContext;
         bool IsCurrent() => _pageActive && activation == _activationGeneration && owner == ViewModel.SurfaceContext;
-        if (e.PropertyName == nameof(ViewModel.ShowUndoBanner))
+        if (e.PropertyName == nameof(ViewModel.IsLoading))
+        {
+            // A reload that shows the skeleton again (another profile) takes that profile's banner record.
+            DispatcherQueue.TryEnqueue(() => { if (IsCurrent()) ShowLoadingShape(); });
+        }
+        else if (e.PropertyName == nameof(ViewModel.ShowUndoBanner))
         {
             DispatcherQueue.TryEnqueue(() => { if (IsCurrent()) UpdateUndoBanner(); });
         }
@@ -447,6 +521,7 @@ public sealed partial class HomePage : Page
                 }
 
                 _lastRenderedRevision = Math.Max(_lastRenderedRevision, revision);
+                RecordHeroBannerHint();
                 ObserveStartupHome();
             });
         }
@@ -467,6 +542,7 @@ public sealed partial class HomePage : Page
             ViewModel.FeaturedSections.CollectionChanged -= OnSectionsChanged;
             ViewModel.Sections.CollectionChanged -= OnSectionsChanged;
             ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            _uiCustomization.Changed -= UICustomization_Changed;
             _eventsAttached = false;
         }
     }

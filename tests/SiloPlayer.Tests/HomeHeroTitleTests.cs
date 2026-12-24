@@ -58,4 +58,47 @@ public sealed class HomeHeroTitleTests
         Assert.Equal(height, HomeHeroTitle.LogoBoxHeight(width));
         Assert.Equal(maxWidth, HomeHeroTitle.LogoBoxMaxWidth(width));
     }
+
+    // Official #6545: an episode slide is headed by its series, with the episode's title beneath it.
+    [Theory]
+    [InlineData("episode", "The Pilot", "The Show", "The Show", "The Pilot")]
+    [InlineData("Episode", "The Pilot", "  The Show ", "The Show", "The Pilot")]
+    // The two read the same: one line is enough.
+    [InlineData("episode", " The Show ", "The Show", "The Show", null)]
+    // An older server sends no series title: the episode title stays the heading.
+    [InlineData("episode", "The Pilot", null, "The Pilot", null)]
+    [InlineData("episode", "The Pilot", "   ", "The Pilot", null)]
+    [InlineData("movie", "A Film", "Stray series", "A Film", null)]
+    public void The_heading_and_episode_title_follow_the_series_name(
+        string type, string title, string? seriesTitle, string heading, string? episodeTitle)
+    {
+        Assert.Equal(heading, HomeHeroTitle.Heading(type, title, seriesTitle));
+        Assert.Equal(episodeTitle, HomeHeroTitle.EpisodeTitle(type, title, seriesTitle));
+    }
+
+    [Fact]
+    public void An_episode_uses_its_series_logo_only_when_the_series_is_named()
+    {
+        Assert.Equal(Logo, HomeHeroTitle.UsableLogoUrl("episode", Logo, seriesTitle: "The Show"));
+        Assert.Null(HomeHeroTitle.UsableLogoUrl("episode", Logo, seriesTitle: " "));
+        Assert.Null(HomeHeroTitle.UsableLogoUrl("episode", Logo, _ => true, "The Show"));
+        Assert.Equal(HomeHeroTitleKind.Logo, HomeHeroTitle.Decide(true, "episode", Logo, false, "The Show"));
+        Assert.Equal(HomeHeroTitleKind.Reserved, HomeHeroTitle.Decide(null, "episode", Logo, false, "The Show"));
+        Assert.Equal(HomeHeroTitleKind.Text, HomeHeroTitle.Decide(false, "episode", Logo, false, "The Show"));
+    }
+
+    [Fact]
+    public void A_screen_reader_hears_the_series_and_the_episode()
+    {
+        Assert.Equal("The Show and The Pilot", HomeHeroTitle.SpokenHeading("The Show", "The Pilot"));
+        Assert.Equal("The Show", HomeHeroTitle.SpokenHeading("The Show", null));
+    }
+
+    [Theory]
+    [InlineData(480, 18, 28)]
+    [InlineData(640, 20, 28)]
+    [InlineData(1023, 20, 28)]
+    [InlineData(1024, 24, 32)]
+    public void The_episode_title_follows_the_web_breakpoints(double width, double size, double line)
+        => Assert.Equal((size, line), HomeHeroTitle.EpisodeTitleType(width));
 }

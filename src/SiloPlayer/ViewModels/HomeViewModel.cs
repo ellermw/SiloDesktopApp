@@ -344,6 +344,10 @@ public partial class HomeViewModel : ObservableObject,
 
     private void BumpRenderRevision() => RenderRevision++;
     public ApiRequestContext? SurfaceContext => _loadedContext;
+    /// <summary>The profile this surface was loaded for.</summary>
+    internal string? LoadedProfileId => _loadedProfileId;
+    /// <summary>True once the layout of this surface arrived.</summary>
+    internal bool HasLoadedLayout => _hasLoadedLayout;
     /// <summary>Changes only when the mounted owner's data is actually retired.</summary>
     public long SurfaceGeneration { get; private set; }
 
