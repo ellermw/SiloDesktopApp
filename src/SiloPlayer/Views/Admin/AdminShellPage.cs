@@ -432,7 +432,7 @@ public sealed partial class AdminShellPage : Page
         _closeSearch?.Invoke();
         _restartDialog?.Hide();
         _restartDialog = null;
-        _restartPending = false;
+        SetRestartPending(false);
         _restartBannerHost.Children.Clear();
         _restartBannerHost.Visibility = Visibility.Collapsed;
         _reads?.Dispose();
@@ -590,6 +590,7 @@ public sealed partial class AdminShellPage : Page
         var route = request.Route;
         ApplyContentGutter();
 
+        if (_frame.Content is AdminMaintenancePage maintenance) maintenance.AttachRestart(ConfirmRestartAsync, _restartPending);
         AttachRestartBanner();
         AttachLoggingHealth();
         _route = route;
@@ -1438,20 +1439,26 @@ public sealed partial class AdminShellPage : Page
         grid.Children.Add(text);
         var later = A.Plain(A.Text(AdminText.T("web.admin.common.restartBanner.later"), 12, A.Foreground, FontWeights.Medium), null, new Thickness(12, 6, 12, 6));
         later.Click += (_, _) => { _restartDismissedSignature = signature; RenderRestartBanner(); };
-        var restart = A.Outline(AdminText.T("web.admin.common.restartBanner.restart"), "rotate-ccw");
-        restart.IsEnabled = !_restartPending;
-        restart.Click += (_, _) => _ = ConfirmRestartAsync();
         var actions = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 8,
-            Children = { later, restart },
+            Children = { later },
         };
+        // Maintenance always offers the action in its header, even after Later (official RestartBanner.tsx).
+        if (_frame.Content is not AdminMaintenancePage)
+        {
+            var restart = A.Outline(AdminText.T("web.admin.common.restartBanner.restart"), "rotate-ccw");
+            restart.IsEnabled = !_restartPending;
+            restart.Click += (_, _) => _ = ConfirmRestartAsync();
+            actions.Children.Add(restart);
+        }
         grid.TrailingActions = actions;
         grid.Children.Add(actions);
         _restartBannerHost.Visibility = Visibility.Visible;
         _restartBannerHost.Children.Add(new Border
         {
-            Margin = new Thickness(0, 0, 0, (ActualWidth < 640 ? 16 : 24) - (_restartBannerHost.Parent is StackPanel owner ? owner.Spacing : 0)),
+            // lg:mt-2 keeps the banner off the activity control above its corner.
+            Margin = new Thickness(0, _narrow ? 0 : 8, 0, (ActualWidth < 640 ? 16 : 24) - (_restartBannerHost.Parent is StackPanel owner ? owner.Spacing : 0)),
             Padding = new Thickness(ActualWidth < 640 ? 16 : 20, 12, ActualWidth < 640 ? 16 : 20, 12),
             CornerRadius = new CornerRadius(16),
             BorderThickness = new Thickness(1),
@@ -1470,6 +1477,13 @@ public sealed partial class AdminShellPage : Page
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetLiveSetting(_restartBannerHost, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
     }
 
+    /// <summary>One restart intent at a time for both entry points: the banner and the Maintenance header.</summary>
+    private void SetRestartPending(bool pending)
+    {
+        _restartPending = pending;
+        if (_frame.Content is AdminMaintenancePage maintenance) maintenance.ShowRestartPending(pending);
+    }
+
     private async Task ConfirmRestartAsync()
     {
         // Capture the displayed owner's lease before showing confirmation.
@@ -1485,12 +1499,15 @@ public sealed partial class AdminShellPage : Page
         };
         if (Application.Current.Resources.TryGetValue("WebUiContentDialogStyle", out var style) && style is Style dialogStyle)
             dialog.Style = dialogStyle;
+        // variant="destructive"; a Windows contrast theme keeps the dialog's own button.
+        if (AdminNotificationSettingsPage.DestructiveConfirmStyle() is { } destructive)
+            dialog.PrimaryButtonStyle = destructive;
         _restartDialog = dialog;
         try
         {
             var answer = await dialog.ShowAsync();
             if (answer != ContentDialogResult.Primary || !_active || !ReferenceEquals(_lease, lease) || !lease.IsCurrent) return;
-            _restartPending = true;
+            SetRestartPending(true);
             RenderRestartBanner();
             var result = await _api.RequestMonitorServerRestartAsync(lease);
             if (!_active || !ReferenceEquals(_lease, lease) || !lease.IsCurrent) return;
@@ -1508,7 +1525,7 @@ public sealed partial class AdminShellPage : Page
             if (ReferenceEquals(_restartDialog, dialog)) _restartDialog = null;
             if (_active && ReferenceEquals(_lease, lease) && lease.IsCurrent)
             {
-                _restartPending = false;
+                SetRestartPending(false);
                 RenderRestartBanner();
                 await LoadServerStatusAsync(lease, force: true);
             }

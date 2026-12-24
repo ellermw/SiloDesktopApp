@@ -68,8 +68,8 @@ internal static class AdminMaintenanceNativeFixture
         internal readonly ConcurrentQueue<string> Requests = new();
         internal readonly ConcurrentQueue<string> Bodies = new();
         internal volatile bool LinkPublished, SyncLost, EmptyCatalog;
-        internal volatile bool EmptyLocalSources = true;
-        internal TaskCompletionSource? QueuedGate;
+        internal volatile bool EmptyLocalSources = true, RestartRequired;
+        internal TaskCompletionSource? QueuedGate, RestartGate;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -87,6 +87,9 @@ internal static class AdminMaintenanceNativeFixture
                     var accepted = Json(Job("i-new", "catalog_import", "queued"), HttpStatusCode.Accepted);
                     accepted.Headers.Location = new Uri("/api/v2/admin/jobs/i-new", UriKind.Relative);
                     return accepted;
+                case "POST /api/v2/admin/server/restart":
+                    if (RestartGate is { } held) await held.Task.WaitAsync(cancellationToken);
+                    return Json("""{"status":"restart_requested","message":"synthetic","notified_sessions":0}""");
                 case "POST /api/v2/admin/catalog/import":
                     if (SyncLost) throw new HttpRequestException("synthetic lost answer");
                     return Json("""{"items_created":2,"files_created":3}""");
@@ -111,7 +114,7 @@ internal static class AdminMaintenanceNativeFixture
                 "/api/v2/admin/catalog/local-import-sources?limit=50" => Json(EmptyLocalSources ? Page(null) : Page(null, """{"key":"/catalog-seeds/a.json.gz","size_bytes":10}""")),
                 "/api/v2/admin/catalog/import-sources?limit=50" => Json(Page("bucket-2", """{"key":"catalog-seeds/one.json.gz","size_bytes":10,"last_modified":"2026-11-15T10:00:00Z"}""")),
                 "/api/v2/admin/catalog/import-sources?limit=50&cursor=bucket-2" => Json(Page(null, """{"key":"catalog-seeds/two.json.gz","size_bytes":10}""")),
-                "/api/v2/admin/server/status" => Json("""{"restart_required":false,"restart_mark_count":0,"restart_requested":false}"""),
+                "/api/v2/admin/server/status" => Json("{\"restart_required\":" + (RestartRequired ? "true" : "false") + ",\"restart_mark_count\":1,\"restart_requested\":false}"),
                 "/api/v2/admin/system/build" => Json("""{"display":"synthetic","available":true,"build_number":1}"""),
                 _ => Json("{}"),
             };
@@ -401,6 +404,8 @@ internal static class AdminMaintenanceNativeFixture
             Invoke(retained);
             await Task.Delay(200);
             Check(launched.Count == before, "a retained Download from the retired owner does not launch for the replacement admin");
+
+            await VerifyRestartAsync(window, outer, shell, inner, page, server);
         }
         finally
         {
@@ -416,6 +421,90 @@ internal static class AdminMaintenanceNativeFixture
             field.SetValue(null, previous);
         }
         if (Failures.Count > 0) throw new InvalidOperationException("Maintenance fixture failures: " + string.Join("; ", Failures));
+    }
+
+    /// <summary>Official Restart Server: the header action, the banner without its own Restart on this route, the destructive
+    /// confirmation, and one in-flight guard shared with the banner on every other admin page.</summary>
+    private static async Task VerifyRestartAsync(Window window, Frame outer, AdminShellPage shell, Frame inner, AdminMaintenancePage page, Server server)
+    {
+        const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+        int Sent() => server.Requests.Count(sent => sent == "POST /api/v2/admin/server/restart");
+        var header = Find<Button>(page, "MaintenanceRestartServer")!;
+        Check(header is { IsLoaded: true, IsEnabled: true } && IsShown(header) && AutomationProperties.GetName(header) == "Restart Server",
+            "the header offers Restart Server, ready");
+
+        server.RestartRequired = true;
+        var lease = typeof(AdminShellPage).GetField("_lease", Private)!.GetValue(shell)!;
+        await (Task)typeof(AdminShellPage).GetMethod("LoadServerStatusAsync", Private)!.Invoke(shell, [lease, true])!;
+        var banner = (StackPanel)typeof(AdminShellPage).GetField("_restartBannerHost", Private)!.GetValue(shell)!;
+        await Until(() => banner.Visibility == Visibility.Visible && banner.IsLoaded, "restart banner shown");
+        static string[] Labels(StackPanel host) => Descendants(host).OfType<Button>()
+            .Select(button => Descendants(button).OfType<TextBlock>().Select(text => text.Text).FirstOrDefault() ?? "").ToArray();
+        foreach (var width in new[] { 1440, 1100, 800, 500 })
+        {
+            window.AppWindow.ResizeClient(new(width, 900)); await Task.Delay(350);
+            var narrow = shell.ActualWidth < AdminShellPage.DesktopBreakpoint;
+            Check(Labels(banner).SequenceEqual(["Later"]), $"the Maintenance banner offers Later only at {width}px (" + string.Join(", ", Labels(banner)) + ")");
+            Check(((Border)banner.Children[0]).Margin.Top == (narrow ? 0 : 8), $"the banner top margin is {(narrow ? 0 : 8)} at {width}px");
+            var title = Descendants(page).OfType<TextBlock>().Single(text => text.Text == "Maintenance"
+                && AutomationProperties.GetHeadingLevel(text) == Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
+            var panel = (FrameworkElement)VisualTreeHelper.GetParent(header);
+            var origin = header.TransformToVisual(panel).TransformPoint(default);
+            var titleTop = title.TransformToVisual(panel).TransformPoint(default).Y;
+            Check(Math.Abs(origin.X + header.ActualWidth - panel.ActualWidth) <= 1.5, $"Restart Server ends at the header's end at {width}px");
+            Check(origin.X >= -0.5 && origin.Y >= titleTop - 0.5, $"Restart Server stays inside the header at {width}px");
+            Program.Log($"TRACE restart header {width}: shell={shell.ActualWidth}, header={panel.ActualWidth}x{panel.ActualHeight}, button=({origin.X},{origin.Y}) {header.ActualWidth}x{header.ActualHeight}");
+            await CaptureSourceAsync(outer, banner, $"maintenance-restart-header-{width}.png");
+        }
+        window.AppWindow.ResizeClient(new(1440, 900)); await Task.Delay(300);
+
+        async Task<(ContentDialog Dialog, Button Primary, Button Close)> ConfirmAsync(Button source)
+        {
+            Invoke(source);
+            ContentDialog? found = null;
+            Button? Named(string name) => found == null ? null : Descendants(found).OfType<Button>().FirstOrDefault(button => button.Name == name);
+            await Until(() => (found = OpenDialog(page)) != null && Named("PrimaryButton") is { IsLoaded: true } && Named("CloseButton") is { IsLoaded: true }, "restart confirmation");
+            await Task.Delay(300);
+            return (found!, Named("PrimaryButton")!, Named("CloseButton")!);
+        }
+        async Task CloseAsync(ContentDialog dialog, Button button)
+        {
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            dialog.Closed += (_, _) => closed.TrySetResult();
+            Invoke(button);
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(6));
+        }
+
+        var first = await ConfirmAsync(header);
+        Check((string)first.Dialog.Title == "Restart server?" && first.Dialog.PrimaryButtonText == "Restart"
+            && Descendants(first.Dialog).OfType<TextBlock>().Any(text => text.Text.StartsWith("Silo will shut down.", StringComparison.Ordinal)),
+            "the confirmation uses the official words");
+        Check(first.Primary.Background is SolidColorBrush { Color: { R: 0xDC, G: 0x26, B: 0x26 } }, "the confirm button is destructive");
+        await CaptureSourceAsync(first.Dialog, first.Primary, "maintenance-restart-confirm.png");
+        await CloseAsync(first.Dialog, first.Close);
+        Check(Sent() == 0 && header.IsEnabled, "Cancel sends nothing");
+
+        server.RestartGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = await ConfirmAsync(header);
+        await CloseAsync(second.Dialog, second.Primary);
+        await Until(() => Sent() == 1, "restart sent");
+        Check(!header.IsEnabled, "the header button is disabled while the restart is pending");
+        await (Task)typeof(AdminShellPage).GetMethod("ConfirmRestartAsync", Private)!.Invoke(shell, null)!;
+        Check(OpenDialog(page) == null && Sent() == 1, "a second intent while pending opens nothing and sends nothing");
+        await CaptureSourceAsync(outer, banner, "maintenance-restart-pending.png");
+
+        shell.Navigate(new AdminRouteRequest(AdminRoute.Backups));
+        await Until(() => inner.Content is AdminBackupsPage && banner.IsLoaded && Labels(banner).Length == 2, "banner on another admin page");
+        var bannerRestart = Descendants(banner).OfType<Button>().Last();
+        Check(Labels(banner).SequenceEqual(["Later", "Restart server"]) && !bannerRestart.IsEnabled, "the banner elsewhere shares the pending restart");
+        shell.Navigate(new AdminRouteRequest(AdminRoute.Maintenance));
+        await Until(() => inner.Content is AdminMaintenancePage { IsLoaded: true }, "back on Maintenance");
+        page = (AdminMaintenancePage)inner.Content;
+        var returned = Find<Button>(page, "MaintenanceRestartServer")!;
+        Check(!returned.IsEnabled, "a returning Maintenance page starts with the pending restart");
+        server.RestartGate.SetResult();
+        await Until(() => returned.IsEnabled, "restart settled");
+        Check(Sent() == 1, "one restart was sent");
     }
 
     /// <summary>Opens Import Catalog through its button and returns the shown dialog once its content is loaded.</summary>

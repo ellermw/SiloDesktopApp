@@ -19,11 +19,12 @@ using UI = SiloPlayer.Views.Admin.AdminLibrariesUi;
 namespace SiloPlayer.Views.Admin;
 
 /// <summary>
-/// Configure › Server › Maintenance (official <c>AdminMaintenance.tsx</c> at 92ee0518): the page
-/// header, Catalog Import &amp; Export (<c>AdminCatalogMaintenance.tsx</c>: Start Export, the Import
-/// Catalog dialog, Recent Catalog Imports and Exports) and the read-only Job History
-/// (<c>AdminJobHistory.tsx</c>). No restart, repair, cancel, delete or run command exists here,
-/// and nothing polls: lists change on Refresh, Restart, Load older and command reconciliation.
+/// Configure › Server › Maintenance (official <c>AdminMaintenance.tsx</c> at cf27d946): the page
+/// header with Restart Server (the shell's confirmed restart, shared with its banner), Catalog
+/// Import &amp; Export (<c>AdminCatalogMaintenance.tsx</c>: Start Export, the Import Catalog dialog,
+/// Recent Catalog Imports and Exports) and the read-only Job History (<c>AdminJobHistory.tsx</c>).
+/// No repair, cancel, delete or run command exists here, and nothing polls: lists change on
+/// Refresh, Restart jobs, Load older and command reconciliation.
 /// Signed download and published links are opened or copied only for the current owner, never
 /// with account credentials, and are never logged or rendered.
 /// </summary>
@@ -36,6 +37,8 @@ public sealed partial class AdminMaintenancePage : Page, IAdminGutterScrollPage,
     private readonly TextBlock _accessText = UI.Text("", 13);
     private readonly Border _access;
     private readonly StackPanel _sections = new() { Spacing = 24 };
+    private readonly Button _restartServer;
+    private Func<Task>? _restart;
     private readonly Button _startExport;
     private readonly Button _importCatalog;
     private readonly StackPanel _catalogHeaderText = new() { Spacing = 4 };
@@ -65,12 +68,15 @@ public sealed partial class AdminMaintenancePage : Page, IAdminGutterScrollPage,
         _authority = App.Services.GetRequiredService<AdminMonitorAuthority>();
         AutomationProperties.SetAutomationId(this, "AdminMaintenancePage");
 
-        var header = new StackPanel { Spacing = 8 };
-        header.Children.Add(AdminSettingsUi.Title(T("web.admin.maintenance.page.title")));
-        var subtitle = UI.Text(T("web.admin.maintenance.page.subtitle"), 14, true);
-        subtitle.MaxWidth = 800; subtitle.HorizontalAlignment = HorizontalAlignment.Left;
-        header.Children.Add(subtitle);
-        _body.Children.Add(header);
+        // Official RestartServerButton: outline, small, 14px rotate-ccw with its own margin on top of the button gap.
+        var restartLabel = T("web.admin.common.restartServer.button");
+        _restartServer = SiloPlayer.Controls.AdminMonitorUi.Outline(restartLabel, "rotate-ccw", fontSize: 14);
+        ((StackPanel)_restartServer.Content).Spacing = 12;
+        _restartServer.IsEnabled = false;
+        AutomationProperties.SetName(_restartServer, restartLabel);
+        AutomationProperties.SetAutomationId(_restartServer, "MaintenanceRestartServer");
+        _restartServer.Click += async (_, _) => { if (_restart is { } restart) await restart(); };
+        _body.Children.Add(LogsNativeUi.Header(T("web.admin.maintenance.page.title"), T("web.admin.maintenance.page.subtitle"), _restartServer));
 
         AutomationProperties.SetAutomationId(_accessText, "MaintenanceAccessText");
         AutomationProperties.SetLiveSetting(_accessText, AutomationLiveSetting.Polite);
@@ -116,6 +122,17 @@ public sealed partial class AdminMaintenancePage : Page, IAdminGutterScrollPage,
     }
 
     private static string T(string key, params (string Name, object? Value)[] values) => AdminMaintenanceText.T(key, values);
+
+    // ── Restart ───────────────────────────────────────────────────────────
+
+    /// <summary>The shell owns the confirmed restart and its single in-flight guard.</summary>
+    internal void AttachRestart(Func<Task> restart, bool pending)
+    {
+        _restart = restart;
+        ShowRestartPending(pending);
+    }
+
+    internal void ShowRestartPending(bool pending) => _restartServer.IsEnabled = _restart != null && !pending;
 
     // ── Lifetime ──────────────────────────────────────────────────────────
 
