@@ -1287,7 +1287,8 @@ public sealed partial class ItemDetailPage : Page
         if (_seriesRestore != null) contentId = _seriesRestore.ContentId;
         else if (e.NavigationMode == NavigationMode.Back && _retainedSeriesRoute != null)
             contentId = _retainedSeriesRoute;
-        await LoadDetailRouteAsync(contentId, route?.LibraryId);
+        var libraryId = _seriesRestore != null ? _seriesRestore.DetailLibraryId : route?.LibraryId;
+        await LoadDetailRouteAsync(contentId, libraryId);
         if (_seriesRestore == null && _seriesScreen != null) SaveSeriesVisit();
     }
 
@@ -8249,14 +8250,15 @@ public sealed partial class ItemDetailPage : Page
         var owner = _currentContentId;
         var api = App.Services.GetRequiredService<CatalogApi>();
         var context = api.CaptureContext();
-        var libraryId = ViewModel.LibraryId;
+        var detailLibrary = ViewModel.LibraryId;
+        var libraryId = _seriesScreen is { } selectedSeries ? selectedSeries.Library : detailLibrary;
         _episodesTranslationCts?.Cancel();
         _episodesTranslationCts?.Dispose();
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_navigationCts?.Token ?? default);
         _episodesTranslationCts = cts;
         cts.CancelAfter(TimeSpan.FromSeconds(45));
         var ct = cts.Token;
-        bool Current() => !ct.IsCancellationRequested && api.IsCurrentContext(context) && owner != null && IsCurrentDetail(owner) && ViewModel.LibraryId == libraryId && EpisodeTranslationTarget().SeasonId == seasonId;
+        bool Current() => !ct.IsCancellationRequested && api.IsCurrentContext(context) && owner != null && IsCurrentDetail(owner) && ViewModel.LibraryId == detailLibrary && EpisodeTranslationTarget().SeasonId == seasonId;
         _isTranslatingEpisodes = true;
         TranslateEpisodesButton.Visibility = Visibility.Visible;
         SiloPlayer.Controls.MediaItemCardActions.BindText(TranslateEpisodesButton, "Content", element => element.Content = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.translation.translating", fallback: "Translating descriptions…"));
@@ -8401,14 +8403,15 @@ public sealed partial class ItemDetailPage : Page
         var identity = api.CaptureIdentityContext();
         var ownerItem = ViewModel.Item;
         var ownerSeason = _seriesScreen?.Selected?.ContentId;
-        var libraryId = ViewModel.LibraryId;
+        var detailLibrary = ViewModel.LibraryId;
+        var libraryId = seriesRail && _seriesScreen is { } screen ? screen.Library : detailLibrary;
         var contentId = episode.ContentId;
         var navigationToken = _navigationCts?.Token ?? CancellationToken.None;
         var actionLifetime = CancellationTokenSource.CreateLinkedTokenSource(navigationToken);
         var actionToken = actionLifetime.Token;
         var retired = false;
         bool IsCurrentPageOwner() => !navigationToken.IsCancellationRequested && IsLoaded &&
-            api.IsCurrentIdentityContext(identity) && ReferenceEquals(ViewModel.Item, ownerItem) && ViewModel.LibraryId == libraryId;
+            api.IsCurrentIdentityContext(identity) && ReferenceEquals(ViewModel.Item, ownerItem) && ViewModel.LibraryId == detailLibrary;
         bool IsCurrentCardOwner() => !retired && !actionToken.IsCancellationRequested && IsCurrentPageOwner()
             && (!seriesRail || ownerSeason == _seriesScreen?.Selected?.ContentId);
         void RetireAction()
@@ -8421,7 +8424,7 @@ public sealed partial class ItemDetailPage : Page
         }
         void OnOwnerChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
         {
-            if (!ReferenceEquals(ViewModel.Item, ownerItem) || ViewModel.LibraryId != libraryId) RetireAction();
+            if (!ReferenceEquals(ViewModel.Item, ownerItem) || ViewModel.LibraryId != detailLibrary) RetireAction();
         }
         ViewModel.PropertyChanged += OnOwnerChanged;
         var presentation = EpisodeCardPresentation.Create(
@@ -8550,7 +8553,7 @@ public sealed partial class ItemDetailPage : Page
         cardBorder.PointerEntered += (s, _) =>
         {
             App.Services.GetRequiredService<ItemDetailPrefetchCache>()
-                .Prefetch(episode.ContentId, EpisodeLinkLibraryPolicy.LibraryFor(episode, ViewModel.LibraryId));
+                .Prefetch(episode.ContentId, EpisodeLinkLibraryPolicy.LibraryFor(episode, seriesRail ? libraryId : ViewModel.LibraryId));
             if (s is Border b)
                 b.Opacity = 0.9;
         };
@@ -8585,7 +8588,7 @@ public sealed partial class ItemDetailPage : Page
         };
         button.GotFocus += (_, _) => App.Services
             .GetRequiredService<ItemDetailPrefetchCache>()
-            .Prefetch(episode.ContentId, EpisodeLinkLibraryPolicy.LibraryFor(episode, ViewModel.LibraryId));
+            .Prefetch(episode.ContentId, EpisodeLinkLibraryPolicy.LibraryFor(episode, seriesRail ? libraryId : ViewModel.LibraryId));
         void RefreshActionState()
         {
             // Only sibling snapshots live outside the view model's reducer.

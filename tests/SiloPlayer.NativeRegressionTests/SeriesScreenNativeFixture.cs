@@ -30,7 +30,7 @@ internal static class SeriesScreenNativeFixture
         {
             Program.Log("Series screen fixture is opening the multi-season route.");
             frame.Navigate(typeof(Page), null, PageTransitionHelper.ForPageChange());
-            frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long"), PageTransitionHelper.ForPageChange());
+            frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long", 73), PageTransitionHelper.ForPageChange());
             var page = (ItemDetailPage)frame.Content;
             await Until(() => RailItems(page) == 50 && Pills(page).Children.Count == 2, "first 50 episodes and two season pills");
             var rail = Field<ScrollViewer>(page, "_seriesRail");
@@ -78,6 +78,8 @@ internal static class SeriesScreenNativeFixture
                 "in-place episode hero and back to series");
             Check(ReferenceEquals(frame.Content, page) && frame.BackStackDepth == history,
                 "Episode selection added a navigation entry or replaced the page.");
+            Check(page.ViewModel.LibraryId == null && RailItems(page) == 50,
+                "An episode with no file in the current library did not open unscoped while preserving the scoped rail.");
             await Until(() => Find<Border>(repeater, "SelectedSeriesEpisodeOutline") != null, "selected episode outline");
             Check(ReferenceEquals(seriesArtwork, artwork.Source), "Series backdrop was replaced before the selected episode artwork loaded.");
             fixture.Transport.EpisodeArtRelease.TrySetResult();
@@ -86,6 +88,7 @@ internal static class SeriesScreenNativeFixture
             var back = Descendants<Button>(page).First(button => button.Content is string text && text.Contains("Back to The Long Series"));
             Invoke(back);
             await Until(() => page.ViewModel.Item?.ContentId == "series-long", "series hero restored");
+            Check(page.ViewModel.LibraryId == 73, "Returning to the series lost its originating library.");
 
             Invoke(Pills(page).Children.OfType<Button>().Single(button => Equals(button.Content, "Season 2")));
             await Until(() => RailItems(page) == 3 && Find<StackPanel>(repeater, "SeriesMissingStack") != null,
@@ -250,7 +253,8 @@ internal static class SeriesScreenNativeFixture
                     backdrop_url = "https://series-native-fixture.invalid/art/episode.png", backdrop_is_episode_still = true, user_data = new { played = true } },
                 "/api/v2/catalog/series/series-long/seasons" => new { items = new[] { Season("season-1", 1, 55), Season("season-2", 2, 1) } },
                 "/api/v2/catalog/series/series-single/seasons" => new { items = new[] { Season("season-single", 1, 1) } },
-                Catalog + "season-1/episodes" => new { items = Enumerable.Range(1, 55).Select(number => Episode($"e{number}", 1, number, past, number == 1)) },
+                Catalog + "season-1/episodes" => new { items = Enumerable.Range(1, 55)
+                    .Select(number => Episode($"e{number}", 1, number, past, number == 1, playable: number != 1)) },
                 Catalog + "season-2/episodes" => new { items = new[] { Episode("e2x1", 2, 1, past, false) } },
                 Catalog + "season-single/episodes" => new { items = new[] { Episode("single-e1", 1, 1, past, false) } },
                 Catalog + "season-2/unavailable-episodes" => new { items = Enumerable.Range(2, 5)

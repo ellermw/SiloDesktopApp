@@ -128,10 +128,14 @@ public sealed partial class ItemDetailPage
             return;
         }
 
-        if (_seriesScreen is not { } screen || screen.Id != id || screen.Library != ViewModel.LibraryId)
+        var library = ViewModel.LibraryId;
+        if (_seriesRestore is { } saved && saved.SeriesId == id) library = saved.SeriesLibraryId;
+        else if (_seriesSwitchCommitting && _seriesScreen is { } switching && switching.Id == id)
+            library = switching.Library;
+        if (_seriesScreen is not { } screen || screen.Id != id || screen.Library != library)
         {
             RetireSeriesNavigation(clear: true);
-            _seriesScreen = screen = new SeriesScreen(id, ViewModel.LibraryId);
+            _seriesScreen = screen = new SeriesScreen(id, library);
         }
         if (_seriesRestore is { } prior && prior.SeriesId == id)
         {
@@ -341,9 +345,10 @@ public sealed partial class ItemDetailPage
         var api = App.Services.GetRequiredService<CatalogApi>();
         var context = api.CaptureContext();
         var parentRevision = ViewModel.ParentPlaybackRevision;
+        var detailLibrary = ViewModel.LibraryId;
         bool Current() => !token.IsCancellationRequested && ReferenceEquals(_seriesNavigationRead, read)
             && ReferenceEquals(_seriesScreen, screen) && IsCurrentDetail(item.ContentId)
-            && ViewModel.LibraryId == screen.Library && api.IsCurrentContext(context)
+            && ViewModel.LibraryId == detailLibrary && api.IsCurrentContext(context)
             && ViewModel.ParentPlaybackRevision == parentRevision;
         screen.Loading = true;
         screen.Failed = screen.SeasonMissing = false;
@@ -745,7 +750,7 @@ public sealed partial class ItemDetailPage
         if (_seriesScreen is not { } screen) return;
         var id = partId ?? episode.ContentId;
         if (id == ViewModel.Item?.ContentId) return;
-        _ = SwitchSeriesDetailAsync(id, screen.Library);
+        _ = SwitchSeriesDetailAsync(id, EpisodeLinkLibraryPolicy.LibraryFor(episode, screen.Library));
     }
 
     private async Task SwitchSeriesDetailAsync(string contentId, int? library)
@@ -898,8 +903,8 @@ public sealed partial class ItemDetailPage
         if (_seriesRoute == null || _seriesScreen is not { } screen || ViewModel.Item?.ContentId is not { } current
             || !IsCurrentDetail(current) || _seriesRestore != null) return;
         var identity = App.Services.GetRequiredService<SiloApiClient>().CaptureIdentityContext();
-        _seriesRoute.SeriesVisit = new SeriesVisitState(identity, screen.Id, current, screen.ExplicitSeason,
-            screen.ShowSeason, screen.Page, screen.Offset, ContentScroll.VerticalOffset);
+        _seriesRoute.SeriesVisit = new SeriesVisitState(identity, screen.Id, current, screen.Library, ViewModel.LibraryId,
+            screen.ExplicitSeason, screen.ShowSeason, screen.Page, screen.Offset, ContentScroll.VerticalOffset);
     }
 
     private void RestoreSeriesVisit(SeriesScreen screen, MediaItemDetail item)

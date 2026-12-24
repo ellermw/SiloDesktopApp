@@ -10,7 +10,8 @@ public sealed record ItemDetailNavigationArgs(string ContentId, int? LibraryId =
 }
 
 internal sealed record SeriesVisitState(SiloPlayer.Core.Api.ApiIdentityContext Identity, string SeriesId, string ContentId,
-    int? SeasonNumber, bool SeasonDetailsOpen, int Range, double RailOffset, double PageOffset);
+    int? SeriesLibraryId, int? DetailLibraryId, int? SeasonNumber, bool SeasonDetailsOpen, int Range,
+    double RailOffset, double PageOffset);
 
 public sealed record BoxSetNavigationArgs(string Id, string LibraryId);
 

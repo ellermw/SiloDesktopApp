@@ -110,9 +110,9 @@ public sealed partial class ItemDetailPage
     {
         if (EpisodePartOfLink.Tag is string id)
         {
-            if (_seriesScreen is { } screen)
+            if (_seriesScreen != null && _episodeRangeRow is { } row && row.ContentId == id)
             {
-                _ = SwitchSeriesDetailAsync(id, screen.Library);
+                OpenSeriesEpisode(row);
                 return;
             }
             App.Services.GetRequiredService<NavigationService>()

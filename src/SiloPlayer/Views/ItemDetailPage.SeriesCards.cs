@@ -310,9 +310,10 @@ public sealed partial class ItemDetailPage
         var token = read.Token;
         var api = App.Services.GetRequiredService<CatalogApi>();
         var context = api.CaptureContext();
+        var detailLibrary = ViewModel.LibraryId;
         bool Current() => !token.IsCancellationRequested && ReferenceEquals(_seriesRequestRead, read)
             && ReferenceEquals(_seriesScreen, screen) && ReferenceEquals(screen.Selected, season)
-            && api.IsCurrentContext(context) && ViewModel.LibraryId == screen.Library;
+            && api.IsCurrentContext(context) && ViewModel.LibraryId == detailLibrary;
         screen.RequestState = null;
         try
         {
