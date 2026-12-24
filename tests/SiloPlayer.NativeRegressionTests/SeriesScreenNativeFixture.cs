@@ -210,6 +210,7 @@ internal static class SeriesScreenNativeFixture
         mpv.SetProperty("ao", "null");
         var nativePlayer = typeof(PlayerService).GetField("_mpv", Private)!;
         nativePlayer.SetValue(fixture.Player, mpv);
+        var flushPlaybackLogs = typeof(PlayerService).GetMethod("FlushLogs", BindingFlags.Static | BindingFlags.NonPublic)!;
         var wire = fixture.Transport;
         try
         {
@@ -218,6 +219,8 @@ internal static class SeriesScreenNativeFixture
                 var reads = wire.LegacyWatchReads;
                 typeof(ItemDetailPage).GetMethod(action, Private)!.Invoke(page, [page, new RoutedEventArgs()]);
                 await Until(() => Volatile.Read(ref wire.LegacyWatchReads) > reads, action + " reaches the selected episode's watch endpoint");
+                await Until(() => !fixture.Player.IsLoading, action + " completes the fixture's rejected watch");
+                await Task.Run(() => flushPlaybackLogs.Invoke(null, null));
                 var trace = File.ReadAllText(Path.Combine(Program.ResultDirectory, "state_trace.txt"));
                 Check(trace.Contains($"PlayAsync called: contentId=single-e1 fromStart={restart}", StringComparison.Ordinal),
                     action + " did not preserve whether to restart the selected episode.");
