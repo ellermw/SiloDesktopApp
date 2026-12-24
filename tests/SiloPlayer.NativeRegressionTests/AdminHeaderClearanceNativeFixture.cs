@@ -541,7 +541,8 @@ internal static class AdminHeaderClearanceNativeFixture
             await Task.Delay(1500);
             var walks = Walks();
             await Task.Delay(2000);
-            Check(walks > 0 && Walks() == walks, $"a still page is not walked again ({walks} then {Walks()})");
+            // Any layout in the window asks for a look, so a passing change elsewhere can cost one; walking on every tick would cost twenty.
+            Check(walks > 0 && Walks() - walks <= 3, $"a still page is not walked over and over ({walks} then {Walks()} after two seconds)");
             await Task.Delay(8000);
             Check(typeof(AdminShellPage).GetField("_textSizePage", Private)!.GetValue(shell) == null, "the watch ends with the settle window");
 
