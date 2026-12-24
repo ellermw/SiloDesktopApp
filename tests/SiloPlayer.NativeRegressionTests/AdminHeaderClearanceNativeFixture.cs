@@ -246,44 +246,49 @@ internal static class AdminHeaderClearanceNativeFixture
                 Check(height == 900 ? list.MaxHeight == 400 : list.MaxHeight < 400 && list.MaxHeight > 100, $"{height}px: the list is capped to the window ({list.MaxHeight:0.#})");
                 Check(bottom <= shell.XamlRoot.Size.Height - 11 && top > 0, $"{height}px: the popover stays inside the window");
                 Check(list.ScrollableHeight > 0, $"{height}px: the list scrolls");
+                var presenter = Presenter(popover);
+                Check(Math.Abs(presenter.ActualWidth - 320) <= .5 && popover.ActualWidth >= 316, $"{height}px: the popover is the official 320px wide ({presenter.ActualWidth:0.#})");
                 await CaptureAsync(popover, $"header-popover-{height}.png");
                 desktop.ClosePopover();
                 await Task.Delay(300);
             }
 
-            // An open popover follows the window, with no activity update to redraw it.
-            async Task<(StackPanel Popover, FlyoutPresenter Presenter)> OpenPopover(ServerActivityButton button)
+            // Resizing the window closes an open popover (WinUI light dismiss), so it never keeps a height cap from the old window.
+            async Task<StackPanel> OpenPopover(ServerActivityButton button)
             {
                 var trigger = (Button)typeof(ServerActivityButton).GetField("_trigger", Private)!.GetValue(button)!;
                 var popover = (StackPanel)typeof(ServerActivityButton).GetField("_popover", Private)!.GetValue(button)!;
                 ((IInvokeProvider)new ButtonAutomationPeer(trigger).GetPattern(PatternInterface.Invoke)).Invoke();
                 await Until(() => popover.IsLoaded && popover.Children.OfType<ScrollViewer>().Any(), "popover open");
                 await Task.Delay(400);
-                for (DependencyObject? node = popover; node != null; node = VisualTreeHelper.GetParent(node))
-                    if (node is FlyoutPresenter presenter) return (popover, presenter);
-                throw new InvalidOperationException("The popover has no presenter.");
+                return popover;
             }
             await Resize(1440, 900);
             await Open(AdminRoute.Maintenance);
-            var (tall, _) = await OpenPopover(desktop);
+            var tall = await OpenPopover(desktop);
             await Resize(1440, 420);
-            var resized = tall.Children.OfType<ScrollViewer>().Single();
-            var resizedBottom = tall.TransformToVisual(null).TransformPoint(new(0, tall.ActualHeight)).Y;
-            Program.Log($"TRACE popover resized while open: shown={tall.IsLoaded}, listMax={resized.MaxHeight}, bottom={resizedBottom}, window={shell.XamlRoot.Size.Height}");
-            Check(tall.IsLoaded && resized.MaxHeight < 400 && resizedBottom <= shell.XamlRoot.Size.Height - 11,
-                $"resizing under the open popover re-caps its list ({resized.MaxHeight:0.#})");
+            Check(!tall.IsLoaded, "resizing the window closes the open popover");
+            var reopened = await OpenPopover(desktop);
+            var cap = reopened.Children.OfType<ScrollViewer>().Single().MaxHeight;
+            Check(cap < 400 && cap > 100, $"reopened after the resize it is capped to the new height ({cap:0.#})");
             desktop.ClosePopover();
             await Task.Delay(300);
 
             await Resize(330, 700);
             await Open(AdminRoute.Maintenance);
             await Until(() => narrow.IsTriggerShown, "narrow activity button");
-            var (small, frame) = await OpenPopover(narrow);
-            Program.Log($"TRACE popover at 330px: presenter={frame.ActualWidth}, content={small.ActualWidth}");
-            Check(frame.ActualWidth <= 306.5 && frame.ActualWidth > 280, $"330px window: the popover is the window less 24px ({frame.ActualWidth:0.#})");
+            var small = await OpenPopover(narrow);
+            var frame = Presenter(small);
+            var left = frame.TransformToVisual(null).TransformPoint(default).X;
+            Program.Log($"TRACE popover at 330px: presenter={frame.ActualWidth}, x={left}, content={small.ActualWidth}");
+            Check(Math.Abs(frame.ActualWidth - 306) <= .5 && left >= -.5 && left + frame.ActualWidth <= 330.5,
+                $"330px window: the popover is the window less 24px and inside it ({frame.ActualWidth:0.#} at {left:0.#})");
             await CaptureAsync(small, "header-popover-330.png");
+            narrow.ClosePopover();
+            await Task.Delay(300);
             await Resize(700, 700);
-            Check(small.IsLoaded && Math.Abs(frame.ActualWidth - 320) <= .5, $"a wider window gives the open popover its 320px back ({frame.ActualWidth:0.#})");
+            var wider = Presenter(await OpenPopover(narrow));
+            Check(Math.Abs(wider.ActualWidth - 320) <= .5, $"in a wider window it opens at 320px again ({wider.ActualWidth:0.#})");
             narrow.ClosePopover();
             await Task.Delay(300);
 
@@ -301,6 +306,13 @@ internal static class AdminHeaderClearanceNativeFixture
             field.SetValue(null, previous);
         }
         if (Failures.Count > 0) throw new InvalidOperationException("Header clearance fixture failures: " + string.Join("; ", Failures));
+    }
+
+    private static FlyoutPresenter Presenter(DependencyObject content)
+    {
+        for (var node = content; node != null; node = VisualTreeHelper.GetParent(node))
+            if (node is FlyoutPresenter presenter) return presenter;
+        throw new InvalidOperationException("The popover has no presenter.");
     }
 
     private static async Task ViewerShellAsync(IServiceProvider services)
