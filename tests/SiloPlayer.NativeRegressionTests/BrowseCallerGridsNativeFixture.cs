@@ -31,7 +31,7 @@ internal static class BrowseCallerGridsNativeFixture
         serviceField.SetValue(null,new Services(previous,new()
         {
             [typeof(SiloApiClient)]=()=>client,[typeof(AuthService)]=()=>auth,[typeof(CatalogApi)]=()=>catalog,[typeof(SettingsApi)]=()=>settings,
-            [typeof(CollectionsApi)]=()=>new CollectionsApi(client),[typeof(NavigationService)]=()=>navigation,[typeof(SettingsService)]=()=>new SettingsService(Path.Combine(Program.ResultDirectory,"grid-settings")),
+            [typeof(CollectionsApi)]=()=>new CollectionsApi(client),[typeof(HomeApi)]=()=>new HomeApi(client),[typeof(ItemDetailPrefetchCache)]=()=>new ItemDetailPrefetchCache(catalog, auth),[typeof(ToastService)]=()=>new ToastService(),[typeof(NavigationService)]=()=>navigation,[typeof(SettingsService)]=()=>new SettingsService(Path.Combine(Program.ResultDirectory,"grid-settings")),
             [typeof(UICustomizationService)]=()=>presentation,[typeof(CardOverlayService)]=()=>overlays,[typeof(EventChannelClient)]=()=>events,
             [typeof(ImageService)]=()=>images,[typeof(HttpClient)]=()=>http,[typeof(LibraryViewModel)]=()=>new LibraryViewModel(catalog),
             [typeof(SearchViewModel)]=()=>new SearchViewModel(catalog,new PeopleApi(client),new RequestsApi(client),settings),
