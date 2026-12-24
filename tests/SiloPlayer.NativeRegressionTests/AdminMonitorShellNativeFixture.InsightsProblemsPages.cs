@@ -44,7 +44,8 @@ internal static partial class AdminMonitorShellNativeFixture
         string Summary(string list) => Find<TextBlock>($"AdminInsightsProblemsPage_{list}_Summary")?.Text ?? "";
         async Task Wait(Func<bool> condition, int milliseconds = 8000) => await Until(() => { try { return condition(); } catch (Exception) { return false; } }, milliseconds);
         string[] Reads(string needle) { lock (data.Calls) return data.Calls.Where(call => call.Contains(needle, StringComparison.Ordinal)).ToArray(); }
-        string LastPage() => Reads("/insights/problems/page?").LastOrDefault() ?? "";
+        // After a Refresh earlier in the run, reads carry refresh=true for a few seconds; that flag is not what these checks are about.
+        string LastPage() => (Reads("/insights/problems/page?").LastOrDefault() ?? "").Replace("&refresh=true", "", StringComparison.Ordinal);
         bool Has(DependencyObject? root, string text) => root != null && Descendants(root).OfType<TextBlock>().Any(label => label.Text == text);
         async Task Resize(int width)
         {
