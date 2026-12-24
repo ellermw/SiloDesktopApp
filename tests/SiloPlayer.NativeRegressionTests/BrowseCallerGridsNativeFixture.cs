@@ -132,7 +132,7 @@ internal static class BrowseCallerGridsNativeFixture
                 if(kind=="Library"&&size=="standard")
                 {
                     var factory=typeof(LibraryPage).GetMethod("CreateCollectionCard",BindingFlags.Instance|BindingFlags.NonPublic)!;
-                    var fallback=(FrameworkElement)factory.Invoke(page,[new LibraryTabCollectionDisplay{Id="missing-art",Title="A long user collection title that should wrap across the missing artwork",IsUserCollection=true,ItemCount=3},160d])!;
+                    var fallback=(FrameworkElement)factory.Invoke(page,[new LibraryTabCollectionDisplay{Id="missing-art",Title="A long user collection title that should wrap across the missing artwork",IsUserCollection=true,ItemCount=3},160d,Activator.CreateInstance(factory.GetParameters()[2].ParameterType,nonPublic:true)])!;
                     var overlay=new Grid{HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Top};overlay.Children.Add(fallback);owner.Children.Add(overlay);page.UpdateLayout();await Task.Delay(100);
                     var label=Descendants<TextBlock>(fallback).Single(text=>text.Text.StartsWith("A long user collection")&&text.TextWrapping==TextWrapping.Wrap);
                     var caption=Descendants<TextBlock>(fallback).Single(text=>text.Text=="User collection");
