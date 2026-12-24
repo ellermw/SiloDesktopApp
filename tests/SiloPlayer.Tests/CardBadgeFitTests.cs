@@ -113,8 +113,9 @@ public class CardBadgeFitTests
     [InlineData(2, 52, false)]   // at double size the padding is 6 a side, not 3
     public void TheCompactThresholdIsTheWidthTheBadgeIsDrawnAt(double scale, double available, bool fitsWithoutCondensing)
     {
-        var (padding, gap) = TopBadgeFit.Compact(8, 4, scale);
-        var decision = TopBadgeFit.Select(new TopBadgeMeasure(available, 1, 16 * scale, 2 * padding, 0, 40, 0, gap, false, false, false));
+        var padding = TopBadgeFit.Compact(8, 4, scale).Padding;
+        // A label alone has no icon gap.
+        var decision = TopBadgeFit.Select(new TopBadgeMeasure(available, 1, 16 * scale, 2 * padding, 0, 40, 0, 0, false, false, false));
 
         Assert.Equal(TopBadgeForm.Single, decision.Form);
         Assert.Equal(fitsWithoutCondensing, decision.ScaleX == 1 && !decision.Truncate);

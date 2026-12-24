@@ -323,7 +323,7 @@ internal static class CardBadgeFitNativeFixture
         try
         {
             var document = Prefs(("resolution_hdr_audio", OverlayPosition.TopLeft));
-            document.Items["resolution_hdr_audio"] = document.Items["resolution_hdr_audio"] with { ValueImages = new() { ["2160p DV HDR10 Atmos"] = wire.Ref } };
+            document.Items["resolution_hdr_audio"] = document.Items["resolution_hdr_audio"] with { ValueImages = new Dictionary<string, string> { ["2160p DV HDR10 Atmos"] = wire.Ref } };
             Set(overlays, "_document", document);
             page.Children.Clear();
             var card = new PosterCard { SuppressImageLoading = true, MediaItem = Item("long-count", States[2].State) };
