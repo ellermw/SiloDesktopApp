@@ -54,6 +54,19 @@ public static class ServerActivityPresentation
     public static readonly TimeSpan ConnectionProblemDelay = TimeSpan.FromSeconds(4);
     private const string DetailSeparator = " · ";
 
+    /// <summary>
+    /// The official <c>clear-activity-button</c> rule (4.625rem): the floating button is 20px from the window's end and 36px wide,
+    /// and a header keeps 18px to it. <paramref name="inset"/> is how far the header already ends from the window's edge.
+    /// </summary>
+    public static double HeaderEndPadding(double inset) => Math.Max(0, 74 - inset);
+
+    /// <summary>
+    /// The popover list's height: at most 400px, and never past the window less the 8px gap under the trigger, the 12px collision
+    /// padding, the popover's own header and its 1px borders.
+    /// </summary>
+    public static double PopoverListMaxHeight(double windowHeight, double triggerBottom, double headerHeight) =>
+        Math.Clamp(windowHeight - triggerBottom - 8 - 12 - headerHeight - 2, 0, 400);
+
     public static bool IsActiveScan(AdminIndicatorScanRun scan) => scan.Status is "accepted" or "running";
 
     public static long ActivePreparationCount(AdminIndicatorPreparationCounts? counts) =>

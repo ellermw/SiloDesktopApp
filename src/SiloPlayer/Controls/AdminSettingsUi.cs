@@ -26,6 +26,49 @@ internal static class AdminSettingsUi
                 ?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
+    private static readonly DependencyProperty ClearsActivityButtonProperty =
+        DependencyProperty.RegisterAttached("ClearsActivityButton", typeof(bool), typeof(AdminSettingsUi), new PropertyMetadata(false));
+
+    /// <summary>
+    /// The official <c>clear-activity-button</c> class (#6559, #6752) for a page header: while the Admin shell's floating activity
+    /// button shows, the header ends far enough short that its title and actions stay clear of it. The column's end is the header's
+    /// start plus the width its parent offers it, so full-width, 1120px settings and centred columns follow the one rule, and the
+    /// result never depends on the header's own content (no layout feedback). Outside the Admin shell it does nothing.
+    /// </summary>
+    internal static T ClearActivityButton<T>(T header) where T : FrameworkElement
+    {
+        if (header.GetValue(ClearsActivityButtonProperty) is true) return header;
+        header.SetValue(ClearsActivityButtonProperty, true);
+        SiloPlayer.Views.Admin.AdminShellPage? shell = null;
+        var listening = false;
+        void Fit(object? sender, object args)
+        {
+            if (shell == null) return;
+            var margin = header.Margin;
+            var padding = 0d;
+            var offered = Microsoft.UI.Xaml.Controls.Primitives.LayoutInformation.GetAvailableSize(header).Width;
+            if (shell.ActivityButtonFloatsOverContent && double.IsFinite(offered) && offered > 0)
+            {
+                var start = header.TransformToVisual(shell).TransformPoint(new(-margin.Left, 0)).X;
+                padding = ServerActivityPresentation.HeaderEndPadding(shell.ActualWidth - start - offered);
+            }
+            if (Math.Abs(margin.Right - padding) > 0.5) header.Margin = new(margin.Left, margin.Top, padding, margin.Bottom);
+        }
+        header.Loaded += (_, _) =>
+        {
+            for (DependencyObject? node = header; node != null; node = VisualTreeHelper.GetParent(node))
+                if (node is SiloPlayer.Views.Admin.AdminShellPage found) { shell = found; break; }
+            // LayoutUpdated follows every cause: window size, the narrow layout, and the button showing or going.
+            if (shell != null && !listening) { listening = true; header.LayoutUpdated += Fit; }
+        };
+        header.Unloaded += (_, _) =>
+        {
+            if (header.IsLoaded || !listening) return;
+            listening = false; header.LayoutUpdated -= Fit; shell = null;
+        };
+        return header;
+    }
+
     // SettingField and SecretField explicitly override the global --input token.
     private static Brush FieldBorder => AdminMonitorUi.Solid(AdminMonitorUi.Muted, .25);
     internal static Brush Accent => new SolidColorBrush(Color.FromArgb(255, 167, 139, 250));

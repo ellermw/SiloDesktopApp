@@ -140,6 +140,7 @@ internal sealed class LogsPageHeader : Panel
         if (subtitle.Length > 0) { var description = LogsNativeUi.Text(subtitle, 14, true); description.MaxWidth = 800; description.LineHeight = 22.75; _titles.Children.Add(description); }
         Children.Add(_titles); _actions = actions;
         if (actions != null) Children.Add(actions);
+        SiloPlayer.Controls.AdminSettingsUi.ClearActivityButton(this);
     }
     protected override Size MeasureOverride(Size available)
     {

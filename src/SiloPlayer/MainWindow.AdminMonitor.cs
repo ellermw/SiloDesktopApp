@@ -51,6 +51,7 @@ public sealed partial class MainWindow
         MainServerActivityButton.HideWhenEmpty = true;
         MobileServerActivityButton.HideWhenEmpty = true;
         MobileServerActivityButton.ButtonSize = 36;
+        MobileServerActivityButton.Compact = true;
         AdminFooterButton.Click += AdminFooter_Click;
         _navigationService.Navigated += OnNavigated_AdminMonitor;
         ContentFrame.Navigating += OnAdminNavigating;

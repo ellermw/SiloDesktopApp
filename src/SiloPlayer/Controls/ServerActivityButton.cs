@@ -143,6 +143,24 @@ public sealed class ServerActivityButton : UserControl
         set { _trigger.Width = value; _trigger.Height = value; }
     }
 
+    /// <summary>
+    /// The below-1024px face (<c>max-lg:</c>): a 20px glyph, and a 16px count badge 2px inside the corner rather than
+    /// 2px outside it. Set by the hosts of the narrow headers.
+    /// </summary>
+    public bool Compact
+    {
+        set
+        {
+            foreach (var icon in new[] { _idleIcon, _activeIcon }) icon.Width = icon.Height = value ? 20 : 18;
+            // The margin is the outer edge of the 2px ring around the badge.
+            _badge.Margin = value ? new Thickness(0) : new Thickness(0, -4, -4, 0);
+            _badge.CornerRadius = new CornerRadius(value ? 10 : 11);
+            var count = (Border)_badge.Child;
+            count.Height = count.MinWidth = value ? 16 : 18;
+            count.CornerRadius = new CornerRadius(value ? 8 : 9);
+        }
+    }
+
     /// <summary>The host's mount rule (acting admin, critical content, shell context). Drives reads and visibility.</summary>
     public bool Eligible
     {
@@ -279,10 +297,11 @@ public sealed class ServerActivityButton : UserControl
             status.HorizontalAlignment = HorizontalAlignment.Right;
             header.Children.Add(status);
         }
-        _popover.Children.Add(new Border
+        var headerFrame = new Border
         {
             BorderBrush = A.Solid(A.Border, 0.5), BorderThickness = new Thickness(0, 0, 0, 1), Child = header,
-        });
+        };
+        _popover.Children.Add(headerFrame);
 
         var body = new StackPanel();
         if (view.ShowEmptyState)
@@ -317,9 +336,18 @@ public sealed class ServerActivityButton : UserControl
         }
         _popover.Children.Add(new ScrollViewer
         {
-            MaxHeight = 400, Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            MaxHeight = ListMaxHeight(headerFrame), Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         });
+    }
+
+    /// <summary>The official popover takes no more than the room under its trigger; the list scrolls inside it.</summary>
+    private double ListMaxHeight(FrameworkElement header)
+    {
+        if (XamlRoot is not { } root || !IsLoaded) return 400;
+        var triggerBottom = _trigger.TransformToVisual(null).TransformPoint(new(0, _trigger.ActualHeight)).Y;
+        header.Measure(new(320, double.PositiveInfinity));
+        return ServerActivityPresentation.PopoverListMaxHeight(root.Size.Height, triggerBottom, header.DesiredSize.Height);
     }
 
     private void OpenActivity()

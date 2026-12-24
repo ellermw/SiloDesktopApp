@@ -166,8 +166,8 @@ public sealed partial class AdminCollectionsPage : Page, IAdminNavigationGuard, 
     private void ReturnToList() => AdminShellPage.Open(_route with { Segments = [] });
     private void RenderList()
     {
-        _surface.Children.Clear(); _surface.Children.Add(Text("Collections", 28));
-        _surface.Children.Add(Text("Server collections everyone can browse on each library’s Collections tab and use in Sections.", 14, true));
+        _surface.Children.Clear(); _surface.Children.Add(SiloPlayer.Controls.AdminSettingsUi.ClearActivityButton(Text("Collections", 28)));
+        _surface.Children.Add(SiloPlayer.Controls.AdminSettingsUi.ClearActivityButton(Text("Server collections everyone can browse on each library’s Collections tab and use in Sections.", 14, true)));
         var toolbar = Wrap();
         toolbar.Children.Add(Select("CollectionsView", [("list", "List"), ("arrange", "Arrange")], _arrange ? "arrange" : "list", async value =>
         { _arrange = value == "arrange"; _selecting = false; _selected.Clear(); _page = 0; ReplaceQuery(); await InitializeAsync(); }));

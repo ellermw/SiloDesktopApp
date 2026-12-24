@@ -147,6 +147,7 @@ public sealed partial class AdminBackupsPage
         else Grid.SetColumn(actions, 1);
         titleRow.Children.Add(actions);
         _header.Children.Add(titleRow);
+        UiKit.ClearActivityButton(_header);
 
         // The server lists nothing when it can't read the destination, which says nothing about what the destination holds:
         // the status area's warning says why no backups are listed, so neither "No backups yet." nor the list is drawn.

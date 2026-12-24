@@ -172,6 +172,44 @@ public sealed class ServerActivityPresentationTests
         Assert.Equal("under 1 min left", ServerActivityPresentation.FormatRemaining(30));
     }
 
+    [Theory]
+    // inset = max(gutter, (content area - 1560) / 2); padding = max(0, 74 - inset).
+    [InlineData(32, 42)]
+    [InlineData(40, 34)]
+    [InlineData(74, 0)]
+    [InlineData(520, 0)]
+    [InlineData(0, 74)]
+    public void PageHeadersEndClearOfTheFloatingButton(double inset, double padding) =>
+        Assert.Equal(padding, ServerActivityPresentation.HeaderEndPadding(inset));
+
+    [Theory]
+    // 8px under the trigger (bottom 56), 12px from the window's edge, a 44px header and 2px of border.
+    [InlineData(900, 400)]
+    [InlineData(522, 400)]
+    [InlineData(420, 298)]
+    [InlineData(100, 0)]
+    public void ThePopoverListNeverRunsPastTheWindow(double windowHeight, double listHeight) =>
+        Assert.Equal(listHeight, ServerActivityPresentation.PopoverListMaxHeight(windowHeight, 56, 44));
+
+    /// <summary>A page that draws the settings title must also keep that header clear of the activity button.</summary>
+    [Fact]
+    public void EveryAdminPageTitleLeavesRoomForTheActivityButton()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory != null && !File.Exists(Path.Combine(directory.FullName, "SiloPlayer.sln"))) directory = directory.Parent;
+        var views = Path.Combine(directory!.FullName, "src", "SiloPlayer", "Views", "Admin");
+        var titled = Directory.EnumerateFiles(views, "*.cs", SearchOption.AllDirectories)
+            .Where(path => System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(path), @"\b(U|UiKit|AdminSettingsUi)\.Title\("))
+            .ToArray();
+        Assert.True(titled.Length >= 20, "the titled admin pages were found");
+        // A partial page draws its title in one file and may add the header to the page in another.
+        static string Page(string path) => Path.GetFileName(path).Split('.')[0];
+        var cleared = Directory.EnumerateFiles(views, "*.cs", SearchOption.AllDirectories)
+            .Where(path => File.ReadAllText(path).Contains("ClearActivityButton(", StringComparison.Ordinal)).Select(Page).ToHashSet();
+        Assert.Empty(titled.Select(Page).Where(page => !cleared.Contains(page)));
+        Assert.Contains("ClearActivityButton(this)", File.ReadAllText(Path.Combine(views, "LogsNativeUi.cs")));
+    }
+
     [Fact]
     public void ConnectionHeaderReportsConnectingAndDisconnected()
     {

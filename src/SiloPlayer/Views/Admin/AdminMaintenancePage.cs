@@ -110,6 +110,7 @@ public sealed partial class AdminMaintenancePage : Page, IAdminGutterScrollPage,
         _body.Children.Add(_sections);
 
         _scrollContent.Children.Add(_body); _scroller.Content = _scrollContent; Content = _scroller;
+        AdminSettingsUi.ClearActivityButton((FrameworkElement)_body.Children[0]);
         Loaded += (_, _) => Activate();
         Unloaded += (_, _) => Close();
         SizeChanged += (_, args) => { var wide = args.NewSize.Width >= WideWidth; if (wide != _wide) { _wide = wide; Layout(); QueueRender(); } };

@@ -52,7 +52,7 @@ public sealed partial class AdminNodesPage : Page, IAdminGutterScrollPage, IAdmi
         _authority = App.Services.GetRequiredService<AdminMonitorAuthority>();
         AutomationProperties.SetAutomationId(this, "AdminNodesPage");
         // Official PageHeader: the title and its subtitle sit 8 px apart; the sections below are 32 px apart.
-        var header = new StackPanel { Spacing = 8 }; header.Children.Add(U.Title(T("web.admin.nodes.page.title"))); header.Children.Add(U.Text(T("web.admin.nodes.page.subtitle"), 14, true)); _body.Children.Add(header);
+        var header = new StackPanel { Spacing = 8 }; header.Children.Add(U.Title(T("web.admin.nodes.page.title"))); header.Children.Add(U.Text(T("web.admin.nodes.page.subtitle"), 14, true)); _body.Children.Add(U.ClearActivityButton(header));
         _status.Visibility = Visibility.Collapsed; _groups.Visibility = Visibility.Collapsed;
         _body.Children.Add(_status); _body.Children.Add(_reload); _body.Children.Add(_groups); _body.Children.Add(_cards);
         _scroll.Content = _body; _root.Children.Add(_scroll); Content = _root;

@@ -69,7 +69,7 @@ public sealed partial class AdminShellPage : Page
     private readonly StackPanel _restartBannerHost = new() { Visibility = Visibility.Collapsed };
     private bool _activityButtonSuppressed;
     private readonly ServerActivityButton _desktopActivity = new();
-    private readonly ServerActivityButton _narrowActivity = new() { ButtonSize = 44 };
+    private readonly ServerActivityButton _narrowActivity = new() { ButtonSize = 44, Compact = true };
     private readonly AdminNavTopicState _topics;
     private readonly AdminPageRegistry _registry;
     private readonly IReadOnlyList<IAdminNavBadgeSource> _badgeSources;
@@ -875,7 +875,7 @@ public sealed partial class AdminShellPage : Page
 
     private static Button SquareButton(string icon, string name, bool bordered)
     {
-        var button = A.Plain(A.Icon(icon, bordered ? 16 : 20, A.Muted), name);
+        var button = A.Plain(A.Icon(icon, 20, A.Muted), name);
         button.Width = 44;
         button.Height = 44;
         button.CornerRadius = new CornerRadius(12);
@@ -889,6 +889,9 @@ public sealed partial class AdminShellPage : Page
         ToolTipService.SetToolTip(button, bordered ? AdminText.T("web.admin.shell.search.title", new { shortcut = "Ctrl K" }) : null);
         return button;
     }
+
+    /// <summary>True while the desktop activity button floats over the content column, so page headers leave room for it.</summary>
+    internal bool ActivityButtonFloatsOverContent => !_narrow && _desktopActivity.IsTriggerShown;
 
     internal void SetActivityButtonSuppressed(bool suppressed)
     {
@@ -954,7 +957,8 @@ public sealed partial class AdminShellPage : Page
     /// </summary>
     private void ApplyContentGutter()
     {
-        var top = _narrow ? 16 : 64;
+        // lg:pt-14: level with the end of the activity control (top-5, h-9).
+        var top = _narrow ? 16 : 56;
         var bottom = _narrow ? 16 : 32;
         if (_frame.Content is IAdminGutterScrollPage page)
         {
