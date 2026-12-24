@@ -725,7 +725,7 @@ public partial class CollectionsViewModel : ObservableObject
         }
     }
 
-    public async Task<Collection?> ImportTemplateAsync(TemplateImportDraft draft)
+    public async Task<Collection?> ImportTemplateAsync(TemplateImportDraft draft, CancellationToken ct = default)
     {
         if (draft.Template == null)
         {
@@ -746,7 +746,8 @@ public partial class CollectionsViewModel : ObservableObject
         try
         {
             var template = draft.Template;
-            var capabilities = await _collectionsApi.GetCollectionCapabilitiesAsync();
+            var capabilities = await _collectionsApi.GetCollectionCapabilitiesAsync(ct);
+            ct.ThrowIfCancellationRequested();
             if (!CollectionImportPolicy.CanCreateTemplate(capabilities, template))
             {
                 TemplateErrorMessage = "This source is no longer available for new collections. Return to templates to choose a supported source. Existing collections can still sync.";
@@ -765,7 +766,7 @@ public partial class CollectionsViewModel : ObservableObject
                         Title = request.Title, Description = request.Description, Limit = request.Limit, SyncSchedule = request.SyncSchedule,
                         IsShared = request.IsShared, LibraryIds = request.LibraryIds, PosterUrl = request.PosterUrl,
                         DisplayQueryDefinition = request.DisplayQueryDefinition, SortConfig = request.SortConfig, Url = listUrl!
-                    });
+                    }, ct);
                     break;
                 case "mdblist":
                     var mdblistUrl = !string.IsNullOrWhiteSpace(draft.MDBListUrl)
@@ -790,7 +791,7 @@ public partial class CollectionsViewModel : ObservableObject
                         DisplayQueryDefinition = request.DisplayQueryDefinition,
                         SortConfig = request.SortConfig,
                         Url = MDBListOrder.WithOrder(CollectionImportPolicy.CleanMDBListLink(mdblistUrl), draft.MdbListOrder)
-                    });
+                    }, ct);
                     break;
 
                 case "tmdb":
@@ -814,7 +815,7 @@ public partial class CollectionsViewModel : ObservableObject
                         Preset = template.Tmdb.Preset,
                         MediaType = template.Tmdb.MediaType,
                         TimeWindow = template.Tmdb.TimeWindow
-                    });
+                    }, ct);
                     break;
 
                 default:

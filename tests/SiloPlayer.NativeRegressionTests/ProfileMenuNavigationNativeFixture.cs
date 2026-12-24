@@ -13,6 +13,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
@@ -64,6 +65,8 @@ internal static class ProfileMenuNavigationNativeFixture
             .AddSingleton(_ => new IssuesApi(client)).AddSingleton(sp => new IssueStatusStore(sp.GetRequiredService<IssuesApi>(), client, auth))
             .AddTransient(sp => new IssuesListViewModel(sp.GetRequiredService<IssuesApi>()))
             .AddTransient<CollectionEditorViewModel>();
+        if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-history")
+            serviceCollection.AddSingleton<PeopleApi>().AddSingleton(new AdminPageRegistration(AdminRoute.Users, typeof(Page)));
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_UPDATES") == "1")
             AppUpdateNativeFixture.Configure(serviceCollection);
         await using var provider = serviceCollection.BuildServiceProvider();
@@ -92,7 +95,7 @@ internal static class ProfileMenuNavigationNativeFixture
             await Task.Delay(160); window.RestoreMainPane(); navigation.Navigate<Page>();
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-history")
             {
-                await HistoryAsync(window, auth, navigation);
+                await HistoryAsync(window, auth, navigation, wire);
                 return;
             }
             if (Environment.GetEnvironmentVariable("SILO_PROFILE_MENU_CASE") == "header-picture")
@@ -357,7 +360,7 @@ internal static class ProfileMenuNavigationNativeFixture
     }
     /// <summary>Official #6668: Back and Forward belong to the person the pages were shown to. Drives the real
     /// shell through a same-person refresh, a profile switch, an account switch, a cleared profile and sign-out.</summary>
-    private static async Task HistoryAsync(MainWindow window, AuthService auth, NavigationService navigation)
+    private static async Task HistoryAsync(MainWindow window, AuthService auth, NavigationService navigation, Wire wire)
     {
         var frame = (Frame)((FrameworkElement)window.Content).FindName("ContentFrame");
         string Stacks() => $"back=[{string.Join(",", frame.BackStack.Select(entry => entry.SourcePageType.Name))}] forward={frame.ForwardStack.Count} on {frame.Content?.GetType().Name}";
@@ -376,9 +379,26 @@ internal static class ProfileMenuNavigationNativeFixture
             Require(navigation.Navigate<TPage>(parameter), typeof(TPage).Name + " must open");
             await Task.Delay(200);
         }
+        ContentDialog? OpenDialog() => VisualTreeHelper.GetOpenPopupsForXamlRoot(frame.XamlRoot)
+            .SelectMany(popup => new[] { popup.Child }.Concat(Descendants<DependencyObject>(popup.Child))).OfType<ContentDialog>().FirstOrDefault();
+        async Task CheckShortcut(string expected, string query)
+        {
+            Task Toggle() => (Task)typeof(MainWindow).GetMethod("ToggleGlobalSearchAsync", Instance)!.Invoke(window, null)!;
+            var shown = Toggle();
+            await Until(() => OpenDialog() is SiloPlayer.Controls.GlobalSearchDialog { IsLoaded: true });
+            var palette = (SiloPlayer.Controls.GlobalSearchDialog)OpenDialog()!;
+            var input = (TextBox)palette.FindName("SearchBox");
+            await Until(() => input.IsLoaded && input.Text == expected);
+            Require(palette.InitialQuery == expected, "Ctrl+K must restore only this person's query");
+            input.Text = query;
+            await Toggle();
+            await shown;
+        }
 
         await Enter();
         var firstHome = frame.Content;
+        await CheckShortcut("", "private-search");
+        await CheckShortcut("private-search", "private-search");
         await Visit<SettingsPage>();
         Require(navigation.CanGoBack && frame.BackStack.Count > 0, "the first profile must have history");
         var held = frame.BackStack.Count;
@@ -397,6 +417,8 @@ internal static class ProfileMenuNavigationNativeFixture
         Require(frame.BackStack.Count == 0 && frame.ForwardStack.Count == 0 && !navigation.CanGoBack && !ShellBack(),
             "Back must be empty after a profile switch");
         Require(!ReferenceEquals(frame.Content, firstHome), "the first profile's kept Home must be dropped");
+        await CheckShortcut("", "");
+        Program.Log("PASS: Ctrl+K remembers a query only for the profile that entered it.");
         Program.Log("PASS: a profile switch leaves nothing behind Back and no kept page of the last profile.");
 
         // Another account on the same page stack.
@@ -468,27 +490,49 @@ internal static class ProfileMenuNavigationNativeFixture
         Require(refused, "the case no longer reaches the refused stack edit");
         Program.Log("PASS: a refused stack edit keeps Back closed until a navigation has cleared both stacks.");
 
+        async Task<CollectionEditorPage> DirtyEditor()
+        {
+            await Visit<CollectionEditorPage>(new CollectionEditorNavigationArgs("manual"));
+            var page = (CollectionEditorPage)frame.Content;
+            var baseline = typeof(CollectionEditorPage).GetField("_draftBaseline", Instance)!;
+            await Until(() => baseline.GetValue(page) != null);
+            page.ViewModel.Name = "Private draft";
+            return page;
+        }
+        void OpenPrivateCollection() => navigation.Navigate<CollectionBrowsePage>(new CollectionBrowsePage.NavArgs
+            { CollectionId = "private", Title = "Private collection", IsUserCollection = true });
+        var openedCollection = false;
+        frame.Navigated += (_, args) => openedCollection |= args.Content is CollectionBrowsePage;
+
         // The profile expires while a dirty collection editor asks about its draft: Discard must not replay the Back.
         await Visit<SettingsPage>();
-        await Visit<CollectionEditorPage>(new CollectionEditorNavigationArgs("manual"));
-        var editor = (CollectionEditorPage)frame.Content;
-        var baseline = typeof(CollectionEditorPage).GetField("_draftBaseline", Instance)!;
-        await Until(() => baseline.GetValue(editor) != null);
-        baseline.SetValue(editor, new Dictionary<string, string>());
+        var editor = await DirtyEditor();
         navigation.GoBack();
-        ContentDialog? Departure() => VisualTreeHelper.GetOpenPopupsForXamlRoot(editor.XamlRoot)
-            .SelectMany(popup => new[] { popup.Child }.Concat(Descendants<DependencyObject>(popup.Child))).OfType<ContentDialog>().FirstOrDefault();
-        await Until(() => Departure() != null);
-        var dialog = Departure()!;
+        await Until(() => OpenDialog() != null);
+        var dialog = OpenDialog()!;
         auth.ClearSelectedProfile();
         await Task.Delay(400);
         Require(ReferenceEquals(frame.Content, editor), "the dirty editor holds the picker while its question is open");
+        Require(editor.Visibility == Visibility.Collapsed, "the expired profile's draft must already be hidden");
         await Until(() => Descendants<Button>(dialog).Any(button => button.Name == "PrimaryButton"));
         ((IInvokeProvider)new ButtonAutomationPeer(Descendants<Button>(dialog).Single(button => button.Name == "PrimaryButton"))
             .GetPattern(PatternInterface.Invoke)).Invoke();
         await Until(() => frame.Content is ProfileSelectPage);
         Require(!navigation.CanGoBack && !ShellBack(), "the picker must not lead back to the old pages");
         Program.Log("PASS: confirming a discard after the profile expired goes to the picker, not back.");
+        auth.SelectProfile("third", profile: new() { Id = "third", Name = "Third" });
+        await Task.Delay(200);
+
+        await Enter();
+        editor = await DirtyEditor();
+        OpenPrivateCollection();
+        await Until(() => OpenDialog() != null);
+        dialog = OpenDialog()!;
+        auth.ClearSelectedProfile();
+        await Until(() => editor.Visibility == Visibility.Collapsed && Descendants<Button>(dialog).Any(b => b.Name == "PrimaryButton"));
+        Click(Descendants<Button>(dialog).Single(b => b.Name == "PrimaryButton"));
+        await Until(() => frame.Content is ProfileSelectPage);
+        Require(!openedCollection && !navigation.CanGoBack && !ShellBack(), "Discard must not replay a private New route after expiry");
         auth.SelectProfile("third", profile: new() { Id = "third", Name = "Third" });
         await Task.Delay(200);
 
@@ -501,11 +545,89 @@ internal static class ProfileMenuNavigationNativeFixture
         Require(frame.Content is ServerSelectPage && frame.BackStack.Count == 0 && !navigation.CanGoBack && !ShellBack(),
             "Back must be empty after signing out");
         Program.Log("PASS: signing out drops the history.");
+
+        async Task SignIn(string role = "user")
+        {
+            auth.SetTokens("fixture-access", "fixture-refresh", 86400);
+            auth.SetCurrentUser(new() { Id = "fixture", Username = "Fixture", Role = role });
+            auth.SelectProfile("first", profile: new() { Id = "first", Name = "First", IsPrimary = true });
+            await Enter();
+        }
+
+        // The nested frame must not inherit either stack or the current filter, even if both users are admins.
+        await SignIn("admin");
+        await Visit<AdminShellPage>();
+        var admin = (AdminShellPage)frame.Content;
+        Frame Inner() => (Frame)typeof(AdminShellPage).GetField("_frame", Instance)!.GetValue(admin)!;
+        admin.Navigate(new(AdminRoute.Users, new Dictionary<string, string> { ["q"] = "private-filter" }));
+        await Until(() => admin.CurrentRoute == AdminRoute.Users);
+        admin.Navigate(new(AdminRoute.Dashboard));
+        await Until(() => admin.CurrentRoute == AdminRoute.Dashboard);
+        Require(admin.TryGoBack(), "Admin Back must work for the original owner");
+        await Until(() => admin.CurrentRequest.Get("q") == "private-filter" && Inner().CanGoBack && Inner().CanGoForward);
+        auth.SetCurrentUser(new() { Id = "other", Username = "Other", Role = "admin" });
+        await Until(() => admin.CurrentRoute == AdminRoute.Dashboard && Inner().Content is AdminDashboardPage);
+        Require(ReferenceEquals(frame.Content, admin) && !Inner().CanGoBack && !Inner().CanGoForward && !admin.TryGoBack(),
+            "the replacement admin must start at a clean Dashboard");
+        await Visit<HomePage>();
+        await auth.LogoutAsync();
+        await Until(() => frame.Content is ServerSelectPage);
+
+        foreach (var scenario in new[] { "dirty", "cancel", "new", "delete", "saving" })
+        {
+            await SignIn();
+            editor = await DirtyEditor();
+            Task? save = null;
+            if (scenario == "saving")
+            {
+                editor.ViewModel.Description = "Requires a second write";
+                wire.HoldCreate = true;
+                save = editor.ViewModel.SaveCommand.ExecuteAsync(null);
+                await Until(() => wire.CreateStarted.Task.IsCompleted);
+                Require(editor.ViewModel.IsSaving, "the create request must still be in flight");
+            }
+            else if (scenario == "delete")
+            {
+                typeof(CollectionEditorPage).GetMethod("DeleteCollection_Click", Instance)!.Invoke(editor, [editor, null]);
+                await Until(() => OpenDialog() != null);
+            }
+            else if (scenario is "cancel" or "new")
+            {
+                OpenPrivateCollection();
+                await Until(() => OpenDialog() is { } prompt && Descendants<Button>(prompt).Any(b => b.Name == "CloseButton"));
+                if (scenario == "cancel") Click(Descendants<Button>(OpenDialog()!).Single(b => b.Name == "CloseButton"));
+            }
+            auth.Logout();
+            await Until(() => frame.Content is ServerSelectPage && OpenDialog() == null);
+            Require(!openedCollection && frame.BackStack.Count == 0 && frame.ForwardStack.Count == 0 && !ShellBack(),
+                $"sign-out must retire the {scenario} editor and its dialogs");
+            if (save != null)
+            {
+                await SignIn();
+                wire.ReleaseCreate.TrySetResult();
+                await save;
+                Require(wire.FollowUps == 0 && editor.ViewModel.CollectionId == null && frame.Content is HomePage,
+                    "a retired create must not continue saving or navigating in the new session");
+            }
+            Program.Log($"PASS: sign-out retires the collection editor ({scenario}).");
+        }
     }
 
     private sealed class Wire : HttpMessageHandler
     {
         internal int Logouts, ProfileCount = 2;
+        internal bool HoldCreate;
+        internal int FollowUps;
+        internal readonly TaskCompletionSource CreateStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource ReleaseCreate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private async Task<HttpResponseMessage> HoldCreateAsync()
+        {
+            CreateStarted.TrySetResult();
+            await ReleaseCreate.Task.ConfigureAwait(false);
+            return new HttpResponseMessage(HttpStatusCode.Created) { Content = new StringContent(
+                """{"id":"held-create","name":"Private draft","collection_type":"manual","creator_profile_id":"first"}""",
+                System.Text.Encoding.UTF8, "application/json") };
+        }
         internal int? Maximum;
         internal bool PrimaryPin, FailProfiles;
         internal readonly TaskCompletionSource PictureStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -521,6 +643,8 @@ internal static class ProfileMenuNavigationNativeFixture
         {
             if (request.RequestUri?.Host != "profile-menu.fixture.invalid") throw new InvalidOperationException("External network access blocked.");
             var path = request.RequestUri.AbsolutePath;
+            if (HoldCreate && path == "/api/v2/collections" && request.Method == HttpMethod.Post) return HoldCreateAsync();
+            if (path.StartsWith("/api/v2/collections/held-create", StringComparison.Ordinal)) Interlocked.Increment(ref FollowUps);
             if (path.StartsWith("/fixture-pictures/held-", StringComparison.Ordinal)) return HoldPictureAsync(request);
             if (ProfilePictureProbe.Answer(request) is { } picture) return Task.FromResult(picture);
             if (path == "/api/v2/profiles" && FailProfiles)

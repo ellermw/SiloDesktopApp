@@ -304,7 +304,7 @@ public sealed partial class CollectionEditorPage
             };
             if (_creationCapabilities?.CollectionDefaultSort == true)
                 draft.SortConfig = ViewModel.CaptureSortConfig();
-            var created = await _syncedImports.ImportTemplateAsync(draft);
+            var created = await _syncedImports.ImportTemplateAsync(draft, ViewModel.EditorLifetime);
             if (!_editorActive || !client.IsCurrentContext(context)) return;
             if (created == null) { _syncedError.Text = _syncedImports.TemplateErrorMessage ?? "Couldn't create the list."; return; }
             // The import is durable: retain its ID before artwork or preference
@@ -315,6 +315,7 @@ public sealed partial class CollectionEditorPage
             ViewModel.CollectionId = created.Id; ViewModel.IsEditing = true; ViewModel.CollectionType = created.CollectionType;
             _editingCollectionId = created.Id;
             await LoadEditorAsync(created.Id);
+            if (!_editorActive || !client.IsCurrentContext(context)) return;
             ViewModel.IncludeInServerCollections = visible;
             if (poster is { Length: > 0 } && fileName != null) ViewModel.SetPosterFile(fileName, poster, contentType);
             if (visible || poster is { Length: > 0 }) { ViewModel.IsSaving = false; await ViewModel.SaveCommand.ExecuteAsync(null); }

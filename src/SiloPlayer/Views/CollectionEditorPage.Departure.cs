@@ -11,11 +11,53 @@ public sealed partial class CollectionEditorPage
 {
     private bool _confirmingDeparture;
     private bool _allowDeparture;
+    private string? _editorOwner;
+    private ContentDialog? _departureDialog;
+    private ContentDialog? _editorDialog;
+
+    private async Task<ContentDialogResult> ShowEditorDialogAsync(ContentDialog dialog)
+    {
+        if (!_editorActive) return ContentDialogResult.None;
+        _editorDialog = dialog;
+        try
+        {
+            var result = await dialog.ShowAsync();
+            return _editorActive ? result : ContentDialogResult.None;
+        }
+        finally { _editorDialog = null; }
+    }
+
+    internal void ReconcileEditorOwner(NavigationService navigation)
+    {
+        if (navigation.CurrentPerson?.Invoke() is not { } now ||
+            (now.SignedIn && now.Person != null && _editorOwner == now.Person)) return;
+        Visibility = Visibility.Collapsed;
+        StopEditor();
+        // Only the generic discard question may finish during PIN recovery. Neither answer
+        // can restore the draft. A logout or a different verified person closes it too.
+        if ((!now.SignedIn || now.Person != null) && _departureDialog is { } dialog)
+        {
+            _departureDialog = null;
+            dialog.Hide();
+        }
+        if (now.SignedIn && now.Person != null) navigation.LeaveDroppedHistory();
+    }
 
     protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
     {
         base.OnNavigatingFrom(e);
-        if (_allowDeparture || !_editorActive || ViewModel.IsReadOnly || _draftBaseline == null) return;
+        if (_allowDeparture) return;
+        var navigation = App.Services.GetRequiredService<NavigationService>();
+        var requester = ReferenceEquals(navigation.Frame, Frame) ? navigation.CurrentPerson?.Invoke() : null;
+        if (requester is { } now && (!now.SignedIn || now.Person == null))
+        {
+            ReconcileEditorOwner(navigation);
+            var destination = now.SignedIn ? typeof(ProfileSelectPage) : typeof(ServerSelectPage);
+            if (e.NavigationMode != NavigationMode.New || e.SourcePageType != destination ||
+                (now.SignedIn && _departureDialog != null)) e.Cancel = true;
+            return;
+        }
+        if (!_editorActive || ViewModel.IsReadOnly || _draftBaseline == null) return;
         if (ViewModel.IsSaving) { e.Cancel = true; return; }
         if (!CaptureDraft().Any(pair => _draftBaseline.GetValueOrDefault(pair.Key) != pair.Value)) return;
         e.Cancel = true;
@@ -29,18 +71,21 @@ public sealed partial class CollectionEditorPage
         {
             try
             {
-                var dialog = CreateDepartureDialog(XamlRoot);
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary || !ReferenceEquals(frame.Content, this) || ViewModel.IsSaving) return;
+                if (!_editorActive || !ReferenceEquals(frame.Content, this) || XamlRoot == null) return;
+                _departureDialog = CreateDepartureDialog(XamlRoot);
+                var result = await _departureDialog.ShowAsync();
+                if (!ReferenceEquals(frame.Content, this)) return;
+                // New routes can carry private titles too, even after both stacks have been purged.
+                var retired = !_editorActive || (requester != null && requester != navigation.CurrentPerson?.Invoke());
+                if (!retired && (result != ContentDialogResult.Primary || ViewModel.IsSaving)) return;
                 _allowDeparture = true;
-                // The profile may have expired while the dialog was open: the earlier Back or Forward then no longer applies.
-                var navigation = App.Services.GetRequiredService<NavigationService>();
-                if (mode != NavigationMode.New && ReferenceEquals(navigation.Frame, frame) && navigation.HistoryBlocked)
+                if (retired || (ReferenceEquals(navigation.Frame, frame) && navigation.HistoryBlocked))
                     navigation.LeaveDroppedHistory();
                 else if (mode == NavigationMode.Back && frame.CanGoBack) frame.GoBack(PageTransitionHelper.ForPageChange());
                 else if (mode == NavigationMode.Forward && frame.CanGoForward) frame.GoForward();
                 else if (mode == NavigationMode.New) frame.Navigate(target, parameter, PageTransitionHelper.ForPageChange());
             }
-            finally { _allowDeparture = false; _confirmingDeparture = false; }
+            finally { _departureDialog = null; _allowDeparture = false; _confirmingDeparture = false; }
         });
     }
     private static ContentDialog CreateDepartureDialog(XamlRoot root)

@@ -64,7 +64,9 @@ public sealed partial class AdminShellPage : Page
     private readonly Grid _drawerPanelHost = new();
     private readonly Grid _contentColumn = new();
     private readonly Grid _contentHost = new();
-    private readonly Frame _frame = new();
+    private Frame _frame;
+    private string? _frameOwner;
+    private string? CurrentPerson => _navigation?.CurrentPerson?.Invoke().Person;
     private readonly UiStallNavigation _stallNavigation = new();
     private readonly StackPanel _restartBannerHost = new() { Visibility = Visibility.Collapsed };
     private bool _activityButtonSuppressed;
@@ -125,8 +127,7 @@ public sealed partial class AdminShellPage : Page
         catch (InvalidOperationException) { }
         _badgeSources = badgeSources.Where(source => _registry.IsRegistered(source.Route)).ToArray();
         _topics = new AdminNavTopicState(ReadTopics, WriteTopics, null);
-        _frame.Navigated += OnFrameNavigated;
-        _navigation?.Guard(_frame);
+        _frame = CreateFrame();
         BuildLayout();
         Content = _root;
         SizeChanged += (_, e) => ApplyResponsiveLayout(e.NewSize.Width);
@@ -146,6 +147,40 @@ public sealed partial class AdminShellPage : Page
             }
             if (DispatcherQueue?.TryEnqueue(Release) != true) Release();
         };
+    }
+
+    private Frame CreateFrame()
+    {
+        _frameOwner = CurrentPerson;
+        var frame = new Frame();
+        frame.Navigated += OnFrameNavigated;
+        _navigation?.Guard(frame);
+        frame.Navigating += (_, args) =>
+        {
+            // The outer history may already have accepted the new owner before our dispatcher callback.
+            if (frame != _frame || _frameOwner != CurrentPerson) args.Cancel = true;
+        };
+        return frame;
+    }
+
+    internal bool ReconcileFrameOwner()
+    {
+        if (!_active || _frameOwner == CurrentPerson || _authority?.IsAvailable != true) return false;
+        // A frame also retains its current request and page-local Back state. Replace it rather
+        // than editing stacks that WinUI can lock after a cancelled navigation.
+        Depart();
+        _frame.Navigated -= OnFrameNavigated;
+        _contentColumn.Children.Remove(_frame);
+        _frame = CreateFrame();
+        Grid.SetRow(_frame, 1);
+        _contentColumn.Children.Add(_frame);
+        _shownParameter = null;
+        _route = AdminRoute.Dashboard;
+        _request = new(_route);
+        _active = true;
+        Attach();
+        Navigate(_request, initialMount: true);
+        return true;
     }
 
     /// <summary>The route currently shown (tests and MainWindow chrome).</summary>
@@ -294,6 +329,8 @@ public sealed partial class AdminShellPage : Page
 
     public bool TryGoBack()
     {
+        if (!_active || _frameOwner != CurrentPerson || _navigation?.HistoryBlocked == true) return false;
+        var frame = _frame;
         if (_drawerLayer.Visibility == Visibility.Visible) { CloseDrawer(); return true; }
         var users = _frame.Content as AdminUsersPage;
         var localBack = users?.CanGoBackToUsers == true;
@@ -303,7 +340,7 @@ public sealed partial class AdminShellPage : Page
 
         async Task GoBackAsync()
         {
-            if (!await CanLeaveAsync() || !_active) return;
+            if (!await CanLeaveAsync() || !_active || frame != _frame || _frameOwner != CurrentPerson) return;
             if (localBack)
             {
                 if (ReferenceEquals(_frame.Content, users)) users!.GoBackToUsers();
@@ -369,6 +406,7 @@ public sealed partial class AdminShellPage : Page
             LeaveAdmin();
             return;
         }
+        if (ReconcileFrameOwner()) return;
         Attach();
         if (!_active) return;
         // Depart suspended the page under the shell, and several pages do not come back from a suspension. The
@@ -456,7 +494,7 @@ public sealed partial class AdminShellPage : Page
 
     private void OnAvailabilityChanged() => DispatcherQueue?.TryEnqueue(() =>
     {
-        if (!_active) return;
+        if (!_active || ReconcileFrameOwner()) return;
         Retire();
         if (_authority?.IsAvailable != true)
         {
@@ -553,8 +591,9 @@ public sealed partial class AdminShellPage : Page
     {
         request = AdminRouteCatalog.RedirectLegacyActivity(request);
         // A route without a native page is never opened and never falls back to another page.
-        if (!_active || PageType(request) is not { } type) return;
-        if (!await CanLeaveAsync() || !_active) return;
+        var frame = _frame;
+        if (!_active || _frameOwner != CurrentPerson || PageType(request) is not { } type) return;
+        if (!await CanLeaveAsync() || !_active || frame != _frame || _frameOwner != CurrentPerson) return;
         CloseDrawer();
         // A fresh instance per entry lets a replaced location find its own stack entry.
         // The outer frame owns the logical action when opening or remounting the shell.

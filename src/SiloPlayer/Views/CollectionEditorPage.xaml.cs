@@ -135,6 +135,7 @@ public sealed partial class CollectionEditorPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e); _editorActive = true;
+        _editorOwner = App.Services.GetService<NavigationService>()?.CurrentPerson?.Invoke().Person;
         _creationRoute = e.Parameter as CollectionEditorNavigationArgs;
 
         var collectionId = e.Parameter as string ?? _creationRoute?.CollectionId;
@@ -179,13 +180,37 @@ public sealed partial class CollectionEditorPage : Page
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
-    { _editorActive = false; ++_editorLoadGeneration; _smartPreviewDelay.Stop(); ViewModel.InvalidateEditorLoads(); _usageCancellation?.Cancel(); _listSearchDebounce?.Cancel(); _manualSearchDelay.Stop(); ViewModel.CancelItemSearch(); DetachWatchProviderSignal(); base.OnNavigatedFrom(e); }
+    {
+        StopEditor();
+        base.OnNavigatedFrom(e);
+    }
+
+    private void StopEditor()
+    {
+        if (!_editorActive) return;
+        _editorActive = false;
+        ++_editorLoadGeneration;
+        _smartPreviewDelay.Stop();
+        ViewModel.RetireEditor();
+        _usageCancellation?.Cancel();
+        _listSearchDebounce?.Cancel();
+        _manualSearchDelay.Stop();
+        ViewModel.CancelItemSearch();
+        DetachWatchProviderSignal();
+        if (_editorDialog is { } dialog)
+        {
+            // A delete click can still hold a deferral while its request is settling.
+            dialog.Visibility = Visibility.Collapsed;
+            dialog.Hide();
+        }
+    }
 
     private async Task LoadEditorAsync(string collectionId)
     {
         _editingCollectionId = collectionId;
         var generation = ++_editorLoadGeneration;
         await ViewModel.LoadExistingCommand.ExecuteAsync(collectionId);
+        if (!_editorActive || generation != _editorLoadGeneration) return;
         _shownRatingSources = await SiloPlayer.Controls.CatalogSortChoices.LoadShownSourcesAsync(App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>());
         if (!_editorActive || generation != _editorLoadGeneration) return;
         UpdateRecoveryShell();
@@ -257,7 +282,7 @@ public sealed partial class CollectionEditorPage : Page
     }
 
     private void OnDeleted() => DispatcherQueue.TryEnqueue(() =>
-    { _draftBaseline = null; App.Services.GetRequiredService<NavigationService>().Navigate<CollectionsPage>(); });
+    { if (!_editorActive) return; _draftBaseline = null; App.Services.GetRequiredService<NavigationService>().Navigate<CollectionsPage>(); });
 
     private async void Discard_Click(object sender, RoutedEventArgs e)
     {
@@ -757,6 +782,7 @@ public sealed partial class CollectionEditorPage : Page
         });
         dialog.PrimaryButtonClick += async (_, args) =>
         {
+            if (!_editorActive) return;
             args.Cancel = true;
             var deferral = args.GetDeferral();
             try
@@ -765,7 +791,7 @@ public sealed partial class CollectionEditorPage : Page
                 dialog.PrimaryButtonText = "Deleting...";
                 error.Visibility = Visibility.Collapsed;
                 await ViewModel.DeleteCommand.ExecuteAsync(null);
-                if (string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
+                if (!_editorActive || string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
                 {
                     args.Cancel = false;
                     return;
@@ -781,7 +807,7 @@ public sealed partial class CollectionEditorPage : Page
                 deferral.Complete();
             }
         };
-        await dialog.ShowAsync();
+        await ShowEditorDialogAsync(dialog);
     }
 
     // ===== Navigation =====
@@ -801,7 +827,7 @@ public sealed partial class CollectionEditorPage : Page
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (_initializingEditor || ViewModel.IsLoading || ViewModel.IsLoadUnavailable) return;
+        if (!_editorActive || _initializingEditor || ViewModel.IsLoading || ViewModel.IsLoadUnavailable) return;
         CommitSmartLimit();
         if (_newSynced) { await SaveSyncedCreationAsync(); return; }
         if (_rulesEditor?.IsValid == false) return;
