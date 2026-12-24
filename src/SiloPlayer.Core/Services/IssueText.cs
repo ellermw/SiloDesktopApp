@@ -197,6 +197,12 @@ public static class IssueText
     public static IssueTarget TargetOfItem(MediaItemDetail item, string kind)
     {
         var target = new IssueTarget { Kind = kind, ContentId = item.ContentId, Title = item.Title };
+        // A season with no series title is named by its number, not by its stored title.
+        if (kind == "season" && string.IsNullOrEmpty(item.SeriesTitle) && item.SeasonNumber is { } number)
+        {
+            target.Title = SeasonLabels.DisplayName(item.IsSpecials == true ? 0 : number);
+            return target;
+        }
         if (kind is not ("season" or "episode") || string.IsNullOrEmpty(item.SeriesTitle)) return target;
         target.Title = item.SeriesTitle;
         target.SeasonNumber = item.SeasonNumber;

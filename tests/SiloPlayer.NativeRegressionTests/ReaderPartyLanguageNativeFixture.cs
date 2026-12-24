@@ -299,9 +299,12 @@ internal static class ReaderPartyLanguageNativeFixture
             Require(Descendants<Button>((FrameworkElement)room.FindName("ShelfChipsPanel")).Any(chip => Equals(chip.Content, Translated("web.watchTogether.browse.chipAll"))), "browse chips not translated");
             var shelves = ((StackPanel)room.FindName("BrowseShelfRows")).Children.OfType<StackPanel>().Select(shelf => ((TextBlock)shelf.Children[0]).Text).ToList();
             Require(shelves.Contains(Translated("web.watchTogether.browse.togetherTitle")) && shelves.Contains("Raw Discovery Row"), "picker shelf titles not keyed or raw row changed: " + string.Join(",", shelves));
-            Invoke(room, "BuildPickerSeasons", new List<Season> { new() { SeasonNumber = 0 }, new() { SeasonNumber = 1, UserData = new SeasonUserData { WatchedCount = 0, UnplayedCount = 3 } } });
+            Invoke(room, "BuildPickerSeasons", new List<Season> { new() { SeasonNumber = 0 }, new() { SeasonNumber = 1, UserData = new SeasonUserData { WatchedCount = 0, UnplayedCount = 3 } },
+                // Marked as specials by the server although it is numbered.
+                new() { SeasonNumber = 4, IsSpecials = true } });
             var seasons = ((StackPanel)room.FindName("PickerSeasons")).Children.OfType<Button>().Select(AutomationProperties.GetName).ToList();
-            Require(seasons.Contains(Translated("web.watchTogether.common.specials")) && seasons.Contains(Translated("web.watchTogether.common.season", new() { ["number"] = "1" })), "picker season labels not keyed: " + string.Join(",", seasons));
+            // Official: the shared season label (not the watch party's own strings), and the specials mark first.
+            Require(seasons.Count(name => name == Translated("web.detail.seasons.specials")) == 2 && seasons.Contains(Translated("web.detail.seasons.numbered", new() { ["season"] = "1" })), "picker season labels not keyed: " + string.Join(",", seasons));
             var activity = Texts((FrameworkElement)room.FindName("ActivityList"));
             Require(activity.Any(text => text.Contains(AppStrings.Get("web.watchTogether.activity.joined", new Dictionary<string, object?> { ["who"] = "Zoë Guest" }))), "activity not keyed: " + string.Join(",", activity));
             await MediaParityNativeFixture.CaptureAsync(room, "reader-party-language-room-ja.png");
@@ -309,7 +312,7 @@ internal static class ReaderPartyLanguageNativeFixture
             Apply("ar"); await Settle(room);
             Require(((TextBlock)room.FindName("PhaseText")).Text == AppStrings.Get("web.watchTogether.strip.live", new Dictionary<string, object?> { ["count"] = 2, ["count_text"] = 2.ToString("N0", AppStrings.FormatCulture) }), "retained room strip did not refresh to Arabic");
             Require(((StackPanel)room.FindName("BrowseShelfRows")).Children.OfType<StackPanel>().Select(shelf => ((TextBlock)shelf.Children[0]).Text).Contains(Translated("web.watchTogether.browse.togetherTitle")), "retained shelf title did not refresh to Arabic: " + string.Join(",", ((StackPanel)room.FindName("BrowseShelfRows")).Children.OfType<StackPanel>().Select(shelf => ((TextBlock)shelf.Children[0]).Text)));
-            Require(((StackPanel)room.FindName("PickerSeasons")).Children.OfType<Button>().Select(AutomationProperties.GetName).Contains(Translated("web.watchTogether.common.specials")), "retained picker seasons did not refresh to Arabic");
+            Require(((StackPanel)room.FindName("PickerSeasons")).Children.OfType<Button>().Select(AutomationProperties.GetName).Contains(Translated("web.detail.seasons.specials")), "retained picker seasons did not refresh to Arabic");
             Require(Texts((FrameworkElement)room.FindName("ActivityList")).Any(text => text.Contains(AppStrings.Get("web.watchTogether.activity.joined", new Dictionary<string, object?> { ["who"] = "Zoë Guest" }))), "retained activity did not refresh to Arabic");
             Require(room.FlowDirection == FlowDirection.RightToLeft, "room did not follow Arabic direction");
 
