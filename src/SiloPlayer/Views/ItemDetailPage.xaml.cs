@@ -1050,8 +1050,9 @@ public sealed partial class ItemDetailPage : Page
             DispatcherQueue.TryEnqueue(() => { if (Current()) { UpdateFavoriteButton(); BuildMoreFlyout(); } });
         else if (args.PropertyName is nameof(ViewModel.Item) or nameof(ViewModel.Episodes) or nameof(ViewModel.Seasons))
         {
-            _pendingDetailChanges |= args.PropertyName == nameof(ViewModel.Item) ? 1
+            var change = args.PropertyName == nameof(ViewModel.Item) ? 1
                 : args.PropertyName == nameof(ViewModel.Episodes) ? 2 : 4;
+            _pendingDetailChanges |= change | (_seriesSwitchCommitting ? 0 : 8);
             var queued = _pendingDetailUpdate != null;
             // All notifications from a committed sweep share one dispatcher update.
             // The latest owner also retires updates queued by an older navigation.
@@ -1062,7 +1063,7 @@ public sealed partial class ItemDetailPage : Page
                 if (!Current()) return;
                 // Empty series rows may still own a loading/error presentation.
                 // Let the series layout preserve or retry it, rather than hiding it.
-                if (_seriesScreen != null && (changes & 7) != 0 && item != null)
+                if (_seriesScreen != null && (changes & 8) != 0 && item != null)
                     QueueSeriesRefresh();
                 if (_seriesScreen == null && ((changes & 4) != 0 || (changes & 2) != 0 && ViewModel.Episodes.Count == 0)
                     && item is { Type: "series" } && navigation != null)
@@ -1292,8 +1293,12 @@ public sealed partial class ItemDetailPage : Page
         if (_seriesRestore == null && _seriesScreen != null) SaveSeriesVisit();
     }
 
-    private async Task LoadDetailRouteAsync(string? contentId, int? libraryId, MediaItemDetail? preparedItem = null)
+    private async Task LoadDetailRouteAsync(string? contentId, int? libraryId, MediaItemDetail? preparedItem = null,
+        IReadOnlyList<Episode>? preparedSeasonEpisodes = null)
     {
+        var seriesSwitch = _seriesSwitchCommitting ? _seriesSelectionRead : null;
+        var ownsCollectionsAtLoad = ViewModel.OwnsSeriesEpisodeSelection;
+        if (seriesSwitch != null) _pendingDetailChanges = 0;
         // Navigation away removes this subscription; cached revisits need it too.
         ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
@@ -1325,6 +1330,8 @@ public sealed partial class ItemDetailPage : Page
         ++_versionQualityRevision;
         _siblingEpisodes.Clear();
         UpdateEpisodeRangePresentation();
+        _selectedEpisodePart = null;
+        _episodePartsContentId = null;
         _selectedVersion = null;
         _selectedVersionWasExplicit = false;
         _selectedVersionOwner = null;
@@ -1388,6 +1395,7 @@ public sealed partial class ItemDetailPage : Page
             // episode queries are companion requests in the WebUI and must not
             // hold the entire page behind another network round trip.
             UpdateUI();
+            if (seriesSwitch != null) FinishSeriesSwitch(seriesSwitch);
             _serverMetadataWatch?.Resume();
             AdvisoryAgeBadge.Visibility = Visibility.Collapsed;
             _ = RefreshVersionQualityAsync();
@@ -1426,7 +1434,7 @@ public sealed partial class ItemDetailPage : Page
                 var episodesLoaded = await LoadSeasonEpisodesAsync(
                     ViewModel.Item.ContentId,
                     ViewModel.Item.SeasonNumber ?? 0,
-                    navigationToken);
+                    navigationToken, preparedSeasonEpisodes);
                 if (_currentContentId != contentId || ViewModel.Item?.ContentId != contentId)
                     return;
                 if (navigationToken.IsCancellationRequested)
@@ -1470,7 +1478,7 @@ public sealed partial class ItemDetailPage : Page
                 SimilarLoadError.Visibility = Visibility.Collapsed;
                 SimilarPanel.Visibility = Visibility.Collapsed;
                 _ = LoadSimilarItemsAsync();
-                if (ViewModel.Item?.Type == "episode") _ = ViewModel.RefreshItemCollectionsAsync();
+                if (ViewModel.Item?.Type == "episode" && !ownsCollectionsAtLoad) _ = ViewModel.RefreshItemCollectionsAsync();
             }
 
             // Load sibling episodes if this is an episode (non-blocking)
@@ -1496,7 +1504,9 @@ public sealed partial class ItemDetailPage : Page
                     RenderSeriesNavigation();
                 }
 
-                await ViewModel.LoadSeasonsCommand.ExecuteAsync(null);
+                if (seriesSwitch != null && seriesVisit is { Seasons.Count: > 0 })
+                    ViewModel.AdoptSeriesSeasons(seriesVisit.Seasons);
+                else await ViewModel.LoadSeasonsCommand.ExecuteAsync(null);
 
                 if (_currentContentId != contentId || ViewModel.Item?.ContentId != contentId)
                     return;
@@ -5021,7 +5031,7 @@ public sealed partial class ItemDetailPage : Page
         IReadOnlyList<Episode>? railEpisodes = null;
         if (season != null && _seriesScreen is { Selected: { } selected } screen && selected.ContentId == season.ContentId)
         {
-            if (screen.Loading && !screen.Loaded) return;
+            if (screen.Loading && !screen.Loaded) { _playableContentId = null; return; }
             if (screen.Loaded && !screen.Failed) railEpisodes = screen.Episodes;
         }
         if (railEpisodes == null && season != null && !ViewModel.IsSeasonsLoading && !ViewModel.IsEpisodesLoading
@@ -5078,8 +5088,9 @@ public sealed partial class ItemDetailPage : Page
             await ApplySeriesActionAsync();
             if (!ReferenceEquals(ViewModel.Item, item) || item.SeriesId != parentId
                 || !ReferenceEquals(_navigationCts, navigation) || navigation?.IsCancellationRequested == true) return null;
-            if (!item.HasAuthoritativePlayTarget && ViewModel.EpisodesSeasonContentId
-                != SeriesPrimaryActionResolver.Resolve(ViewModel.Seasons).TargetSeasonId) return null;
+            var targetSeason = SeriesPrimaryActionResolver.Resolve(ViewModel.Seasons).TargetSeasonId;
+            if (!item.HasAuthoritativePlayTarget && ViewModel.EpisodesSeasonContentId != targetSeason
+                && !(_seriesScreen is { Loaded: true, Failed: false } screen && screen.Selected?.ContentId == targetSeason)) return null;
             return _playableContentId;
         }
 
@@ -7088,7 +7099,8 @@ public sealed partial class ItemDetailPage : Page
     private async Task<bool> LoadSeasonEpisodesAsync(
         string seasonContentId,
         int seasonNumber,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyList<Episode>? preparedEpisodes = null)
     {
         ++_seasonEpisodesLoads;
         try
@@ -7100,13 +7112,13 @@ public sealed partial class ItemDetailPage : Page
             var parentId = item?.SeriesId;
             var parentRevision = ViewModel.ParentPlaybackRevision;
             var context = catalogApi.CaptureContext();
-            EpisodesResponse response;
+            IReadOnlyList<Episode>? episodes;
             var attempt = 0;
             while (true)
             {
                 var revision = ViewModel.WatchedStateRevision;
                 var remoteRevision = ViewModel.RemoteStateRevision;
-                response = await catalogApi.GetItemEpisodesAsync(seasonContentId, libraryId, ct);
+                episodes = preparedEpisodes ?? (await catalogApi.GetItemEpisodesAsync(seasonContentId, libraryId, ct)).Episodes;
                 if (ct.IsCancellationRequested || _currentContentId != ownerContentId || ViewModel.LibraryId != libraryId
                     || !ReferenceEquals(ViewModel.Item, item) || item?.SeriesId != parentId
                     || ViewModel.ParentPlaybackRevision != parentRevision
@@ -7114,12 +7126,12 @@ public sealed partial class ItemDetailPage : Page
                 if (revision == ViewModel.WatchedStateRevision && remoteRevision == ViewModel.RemoteStateRevision) break;
                 if (++attempt == 3) return false;
             }
-            if (response?.Episodes != null)
+            if (episodes != null)
             {
                 ViewModel.SelectedSeasonNumber = seasonNumber;
                 ViewModel.EpisodesSeasonContentId = seasonContentId;
                 ViewModel.Episodes.Clear();
-                foreach (var ep in response.Episodes)
+                foreach (var ep in episodes)
                     ViewModel.Episodes.Add(ep);
             }
             return true;
@@ -7337,37 +7349,7 @@ public sealed partial class ItemDetailPage : Page
 
     private async Task LoadBackdropAsync(MediaItemDetail item, CancellationToken ct)
     {
-        // Show thumbhash placeholder first
-        if (!string.IsNullOrEmpty(item.BackdropThumbhash))
-        {
-            try
-            {
-                var decoded = ThumbhashDecoder.Decode(item.BackdropThumbhash);
-                var bitmap = new WriteableBitmap(decoded.Width, decoded.Height);
-
-                var bgra = new byte[decoded.Rgba.Length];
-                for (int i = 0; i < decoded.Rgba.Length; i += 4)
-                {
-                    bgra[i] = decoded.Rgba[i + 2];
-                    bgra[i + 1] = decoded.Rgba[i + 1];
-                    bgra[i + 2] = decoded.Rgba[i];
-                    bgra[i + 3] = decoded.Rgba[i + 3];
-                }
-
-                System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.CopyTo(bgra, bitmap.PixelBuffer);
-                bitmap.Invalidate();
-                BackdropImage.Source = bitmap;
-
-                // Extract dominant color from thumbhash for ambient glow
-                var dominantColor = ExtractDominantColor(decoded.Rgba, decoded.Width, decoded.Height);
-                AmbientGlowColor.Color = dominantColor;
-            }
-            catch
-            {
-                BackdropImage.ClearValue(Image.SourceProperty);
-            }
-        }
-
+        if (!TryApplyBackdropThumbhash(item, paint: true)) BackdropImage.ClearValue(Image.SourceProperty);
         if (string.IsNullOrEmpty(item.BackdropUrl)) return;
 
         await ReadDetailCompanionAsync(item, ct, async current =>
@@ -7389,6 +7371,35 @@ public sealed partial class ItemDetailPage : Page
             BackdropImage.Source = bitmapImage;
             return true;
         });
+    }
+
+    private bool TryApplyBackdropThumbhash(MediaItemDetail item, bool paint)
+    {
+        if (string.IsNullOrEmpty(item.BackdropThumbhash)) return true;
+        try
+        {
+            var decoded = ThumbhashDecoder.Decode(item.BackdropThumbhash);
+            if (paint)
+            {
+                var bitmap = new WriteableBitmap(decoded.Width, decoded.Height);
+
+                var bgra = new byte[decoded.Rgba.Length];
+                for (int i = 0; i < decoded.Rgba.Length; i += 4)
+                {
+                    bgra[i] = decoded.Rgba[i + 2];
+                    bgra[i + 1] = decoded.Rgba[i + 1];
+                    bgra[i + 2] = decoded.Rgba[i];
+                    bgra[i + 3] = decoded.Rgba[i + 3];
+                }
+
+                System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.CopyTo(bgra, bitmap.PixelBuffer);
+                bitmap.Invalidate();
+                BackdropImage.Source = bitmap;
+            }
+            AmbientGlowColor.Color = ExtractDominantColor(decoded.Rgba, decoded.Width, decoded.Height);
+            return true;
+        }
+        catch { return false; }
     }
 
     /// <summary>

@@ -1756,10 +1756,7 @@ public partial class ItemDetailViewModel : ObservableObject,
                     return;
                 }
             }
-            Seasons.Clear();
-            foreach (var season in response.Seasons)
-                Seasons.Add(season);
-            _seasonsLoaded = true;
+            AdoptSeriesSeasons(response.Seasons);
             committed = true;
 
             // Auto-select the first season
@@ -1779,6 +1776,13 @@ public partial class ItemDetailViewModel : ObservableObject,
                 && Item?.ContentId == contentId)
                 IsSeasonsLoading = false;
         }
+    }
+
+    internal void AdoptSeriesSeasons(IReadOnlyList<Season> seasons)
+    {
+        Seasons.Clear();
+        foreach (var season in seasons) Seasons.Add(season);
+        _seasonsLoaded = true;
     }
 
     [RelayCommand]

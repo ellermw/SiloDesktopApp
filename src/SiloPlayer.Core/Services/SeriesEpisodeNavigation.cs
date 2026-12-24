@@ -10,6 +10,8 @@ public enum SeriesEpisodeKind { Playable, Upcoming, Missing, MissingStack }
 public sealed record SeriesEpisodeCard(Episode Episode, SeriesEpisodeKind Kind = SeriesEpisodeKind.Playable,
     IReadOnlyList<Episode>? Run = null)
 {
+    public Episode? EarliestAiring { get; init; }
+    public Episode? LatestAiring { get; init; }
     public string Key => Kind == SeriesEpisodeKind.MissingStack ? $"stack:{Episode.ContentId}" : Episode.ContentId;
     public Episode Last => Kind == SeriesEpisodeKind.MissingStack && Run is { Count: > 0 } ? Run[^1] : Episode;
 }
@@ -180,7 +182,11 @@ public static partial class SeriesEpisodeNavigation
             if (run.Count == 0) return;
             var members = run.Count > 3 ? run.ToArray() : null;
             if (members != null && unfolded?.Contains($"stack:{run[0].ContentId}") != true)
-                cards.Add(new(run[0], SeriesEpisodeKind.MissingStack, members));
+                cards.Add(new(run[0], SeriesEpisodeKind.MissingStack, members)
+                {
+                    EarliestAiring = members.MinBy(row => row.AirDate, StringComparer.Ordinal),
+                    LatestAiring = members.MaxBy(row => row.AirDate, StringComparer.Ordinal),
+                });
             else
                 foreach (var row in run) cards.Add(new(row, SeriesEpisodeKind.Missing, members));
             run.Clear();

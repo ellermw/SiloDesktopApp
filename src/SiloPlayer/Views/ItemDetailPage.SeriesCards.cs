@@ -68,15 +68,25 @@ public sealed partial class ItemDetailPage
         var aspect = new EpisodeStillAspectPanel();
         var frame = new Grid();
         aspect.Children.Add(frame);
+        var artworkLayout = new Grid();
+        artworkLayout.RowDefinitions.Add(new() { Height = GridLength.Auto });
         if (stack)
         {
-            foreach (var inset in new[] { 0, 4 })
-                frame.Children.Add(new Border
+            artworkLayout.RowDefinitions.Add(new() { Height = new GridLength(8) });
+            foreach (var depth in new[] { 2, 1 })
+            {
+                var inset = _seriesEpisodeWidth * .04 * depth;
+                var layer = new Border
                 {
-                    Margin = new Thickness(8 - inset, 8 - inset, inset, inset), CornerRadius = new CornerRadius(12),
-                    BorderThickness = new Thickness(2), BorderBrush = amber, Background = SeriesBrush("SurfaceBrush"),
-                });
+                    Margin = new Thickness(inset, 6 * depth, inset, depth == 1 ? 4 : 0), CornerRadius = new CornerRadius(12),
+                    BorderThickness = new Thickness(1), BorderBrush = amber, Background = SeriesBrush("SurfaceBrush"),
+                    Opacity = depth == 1 ? .75 : .5, IsHitTestVisible = false,
+                };
+                Grid.SetRowSpan(layer, 2);
+                artworkLayout.Children.Add(layer);
+            }
         }
+        artworkLayout.Children.Add(aspect);
         var image = new Image { Stretch = Stretch.UniformToFill, Opacity = upcoming ? .25 : .4 };
         var blur = new Image { Stretch = Stretch.UniformToFill, Opacity = upcoming ? .13 : .22 };
         var calendar = new FontIcon
@@ -89,7 +99,7 @@ public sealed partial class ItemDetailPage
         {
             CornerRadius = new CornerRadius(12), Background = SeriesBrush("CardBackgroundBrush"),
             BorderThickness = upcoming ? new Thickness(0) : new Thickness(2), BorderBrush = amber,
-            Margin = stack ? new Thickness(0, 0, 8, 8) : new Thickness(0), Child = still,
+            Child = still,
         };
         frame.Children.Add(border);
         if (upcoming)
@@ -120,30 +130,66 @@ public sealed partial class ItemDetailPage
             };
         }
 
-        var firstDate = FormatDetailDate(episode.AirDate);
-        var lastDate = FormatDetailDate(card.Last.AirDate);
+        var byAirDate = EpisodeLabels.UsesAirDate(screen.Series?.EpisodeLabels ?? ViewModel.Item?.EpisodeLabels);
+        var start = byAirDate ? card.EarliestAiring ?? episode : episode;
+        var end = byAirDate ? card.LatestAiring ?? card.Last : card.Last;
+        var firstDate = FormatDetailDate(start.AirDate);
+        var lastDate = FormatDetailDate(end.AirDate);
         var day = SeriesEpisodeNavigation.AirDay(episode.AirDate);
         var sameDay = firstDate == lastDate;
         var dateArgs = new Dictionary<string, object?> { ["date"] = firstDate, ["first"] = firstDate, ["last"] = lastDate };
         var dateKey = upcoming ? day == screen.Today ? "web.detail.upcoming.airsToday" : "web.detail.upcoming.airs"
             : stack && !sameDay ? "web.detail.missing.stackAired" : "web.detail.missing.aired";
+        var countArgs = new Dictionary<string, object?> { ["count"] = card.Run?.Count ?? 1 };
+        var foreground = upcoming ? SeriesBrush("AccentForegroundBrush") : new SolidColorBrush(Microsoft.UI.Colors.Black);
         var pill = new Border
         {
-            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(8), Padding = new Thickness(8, 3, 8, 3), CornerRadius = new CornerRadius(12),
-            Background = SeriesBrush("SurfaceBrush"), MaxWidth = Math.Max(120, _seriesEpisodeWidth - 24),
-            Child = new TextBlock
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8), Padding = new Thickness(12, 4, 12, 4), CornerRadius = new CornerRadius(16),
+            Background = upcoming ? SeriesBrush("AccentBrush") : new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 245, 158, 11)),
+            MaxWidth = Math.Max(120, _seriesEpisodeWidth - 20),
+            Child = new StackPanel
             {
-                FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = upcoming ? SeriesBrush("AccentBrush") : amber, TextWrapping = TextWrapping.Wrap,
-                Text = AppStrings.Get(dateKey, dateArgs),
+                Orientation = Orientation.Horizontal, Spacing = 6,
+                Children =
+                {
+                    new FontIcon { FontSize = 13, Glyph = upcoming ? "\uE787" : "\uE946", Foreground = foreground },
+                    new TextBlock { FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = foreground,
+                        Text = stack ? AppStrings.Get("web.detail.missing.stackCount", countArgs) : AppStrings.Get(dateKey, dateArgs),
+                        MaxWidth = Math.Max(90, _seriesEpisodeWidth - 70), TextTrimming = TextTrimming.CharacterEllipsis },
+                },
             },
         };
-        still.Children.Add(pill);
+        if (stack)
+        {
+            var date = new TextBlock { Text = AppStrings.Get(dateKey, dateArgs), HorizontalAlignment = HorizontalAlignment.Center, FontSize = 11 };
+            var badges = new StackPanel { Children = { pill, date },
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+            var expand = new Button { Name = "SeriesMissingStackStill", Content = badges, Padding = new Thickness(0),
+                HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
+                Style = (Style)Application.Current.Resources["GhostButtonStyle"] };
+            expand.Click += (_, _) => _ = ToggleMissingStackAsync(screen, card);
+            still.Children.Add(expand);
+            still.SizeChanged += (_, args) =>
+            {
+                badges.VerticalAlignment = args.NewSize.Width <= 224 ? VerticalAlignment.Top : VerticalAlignment.Center;
+                date.Visibility = args.NewSize.Width <= 224 ? Visibility.Collapsed : Visibility.Visible;
+            };
+        }
+        else
+        {
+            still.Children.Add(pill);
+            if (!upcoming) still.SizeChanged += (_, args) => pill.VerticalAlignment = args.NewSize.Width <= 224
+                ? VerticalAlignment.Top : VerticalAlignment.Center;
+        }
         if (!upcoming && CreateSeriesRequestChip(screen) is { } requestChip) still.Children.Add(requestChip);
         var leading = SeriesEpisodeCode(episode) ?? "";
+        var range = new Dictionary<string, object?> { ["first"] = SeriesEpisodeCode(start), ["last"] = SeriesEpisodeCode(end) };
         var title = stack
-            ? $"\u200E{leading}–E{card.Last.EpisodeNumber:00}\u200E"
+            ? byAirDate
+                ? sameDay ? (string?)range["first"] ?? firstDate : AppStrings.Get("web.detail.missing.stackDateRange", range)
+                : $"\u200E{leading}–E{card.Last.EpisodeNumber:00}\u200E"
             : string.IsNullOrWhiteSpace(episode.Title) ? leading : $"\u200E{leading}\u200E · {episode.Title}";
         var summary = new StackPanel { Spacing = 4, Margin = new Thickness(0, 8, 0, 0) };
         summary.Children.Add(new TextBlock
@@ -153,29 +199,37 @@ public sealed partial class ItemDetailPage
             Foreground = SeriesBrush(upcoming ? "SecondaryTextBrush" : "PrimaryTextBrush"),
             MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis,
         });
-        var detail = AppStrings.Get(upcoming ? "web.detail.upcoming.tag" : "web.detail.missing.tag");
+        var details = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        details.Children.Add(new Border { BorderThickness = new Thickness(1), BorderBrush = upcoming ? SeriesBrush("AccentBrush") : amber,
+            CornerRadius = new CornerRadius(3), Padding = new Thickness(5, 1, 5, 1), VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                Text = AppStrings.Get(upcoming ? "web.detail.upcoming.tag" : "web.detail.missing.tag").ToUpper(AppStrings.FormatCulture),
+                Foreground = upcoming ? SeriesBrush("AccentBrush") : amber } });
         if (upcoming && day is { } air && air > screen.Today)
         {
             var days = air.DayNumber - screen.Today.DayNumber;
-            detail += " · " + (days == 1 ? AppStrings.Get("web.detail.upcoming.tomorrow")
-                : AppStrings.Get("web.detail.upcoming.inDays", new Dictionary<string, object?> { ["count"] = days }));
+            details.Children.Add(new TextBlock { FontSize = 12, Foreground = SeriesBrush("SecondaryTextBrush"),
+                Text = days == 1 ? AppStrings.Get("web.detail.upcoming.tomorrow")
+                    : AppStrings.Get("web.detail.upcoming.inDays", new Dictionary<string, object?> { ["count"] = days }) });
         }
-        if (stack)
-            detail = AppStrings.Get("web.detail.missing.stackCount", new Dictionary<string, object?> { ["count"] = card.Run!.Count });
-        summary.Children.Add(new TextBlock { Text = detail, FontSize = 12, Foreground = upcoming ? SeriesBrush("SecondaryTextBrush") : amber });
+        summary.Children.Add(details);
         if (card.Run is { Count: > 0 } run && (stack || ReferenceEquals(episode, run[0]) || ReferenceEquals(episode, run[^1])))
         {
             var button = SeriesButton(stack ? "web.detail.missing.showAll" : "web.detail.missing.fold",
                 () => _ = ToggleMissingStackAsync(screen, card));
             button.Name = "SeriesMissingStackToggle";
-            summary.Children.Add(button);
+            button.Padding = new Thickness(5, 1, 5, 1);
+            button.MinHeight = 24;
+            details.Children.Add(button);
         }
         var result = new StackPanel { Name = upcoming ? "SeriesUpcomingEpisode" : stack ? "SeriesMissingStack" : "SeriesMissingEpisode" };
-        result.Children.Add(aspect);
+        result.Children.Add(artworkLayout);
         result.Children.Add(summary);
-        var labelArgs = new Dictionary<string, object?>(dateArgs) { ["title"] = title, ["count"] = card.Run?.Count ?? 1 };
-        AutomationProperties.SetName(result, AppStrings.Get(upcoming ? "web.detail.upcoming.cardLabel" : !stack ? "web.detail.missing.cardLabel"
-            : sameDay ? "web.detail.missing.stackLabelOneDay" : "web.detail.missing.stackLabel", labelArgs));
+        var labelArgs = new Dictionary<string, object?>(range) { ["date"] = firstDate, ["title"] = title, ["count"] = card.Run?.Count ?? 1 };
+        var label = AppStrings.Get(upcoming ? "web.detail.upcoming.cardLabel" : !stack ? "web.detail.missing.cardLabel"
+            : byAirDate && sameDay ? "web.detail.missing.stackLabelOneDay" : "web.detail.missing.stackLabel", labelArgs);
+        AutomationProperties.SetName(result, label);
+        if (stack && still.Children.OfType<Button>().FirstOrDefault() is { } stackButton) AutomationProperties.SetName(stackButton, label);
         CancellationTokenSource? artwork = null;
         result.Loaded += (_, _) =>
         {
@@ -254,12 +308,19 @@ public sealed partial class ItemDetailPage
 
     private void FocusSeriesCard(FrameworkElement card)
     {
-        if (card is StackPanel stack && stack.Children.OfType<StackPanel>().SelectMany(row => row.Children)
-            .OfType<Button>().FirstOrDefault(button => button.Name == "SeriesMissingStackToggle") is { } toggle)
+        if (FindSeriesCardButton(card, button => button.Name is "SeriesMissingStackStill" or "SeriesMissingStackToggle") is { } toggle)
         {
             toggle.Focus(FocusState.Programmatic);
             _seriesFocusKey = null;
         }
+    }
+
+    private static Button? FindSeriesCardButton(DependencyObject node, Func<Button, bool> match)
+    {
+        if (node is Button button && match(button)) return button;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(node); index++)
+            if (FindSeriesCardButton(VisualTreeHelper.GetChild(node, index), match) is { } found) return found;
+        return null;
     }
 
     private Button? CreateSeriesRequestChip(SeriesScreen screen)
@@ -345,11 +406,10 @@ public sealed partial class ItemDetailPage
         {
             if (offer == SeasonRequestOffer.Request)
             {
-                await requests.CreateCatalogSeasonRequestAsync(state.Request, identity, visit.Token);
-                _seriesPendingRequestLabel = "web.detail.missing.requested";
+                await requests.CreateCatalogSeasonRequestAsync(state.Request, identity, CancellationToken.None);
             }
             else if (offer is SeasonRequestOffer.Follow or SeasonRequestOffer.Unfollow && state.TmdbId is int tmdbId)
-                await requests.SetCatalogSeasonFollowAsync(season.ContentId, tmdbId, offer == SeasonRequestOffer.Follow, identity, visit.Token);
+                await requests.SetCatalogSeasonFollowAsync(season.ContentId, tmdbId, offer == SeasonRequestOffer.Follow, identity, CancellationToken.None);
         }
         catch (ApiException ex) when (ex.StatusCode == 409) { }
         catch (OperationCanceledException) { }
@@ -357,17 +417,20 @@ public sealed partial class ItemDetailPage
         {
             if (offer == SeasonRequestOffer.Request && ex is ApiException refusal && SeriesEpisodeNavigation.IsRequestRefusal(refusal.StatusCode))
                 screen.RefusedRequests.Add(SeriesEpisodeNavigation.RequestKey(season.ContentId, state.Request));
-            if (ReferenceEquals(_seriesScreen, screen) && _navigationCts != null && api.IsCurrentIdentityContext(identity))
+            if (ReferenceEquals(_seriesScreen, screen) && ReferenceEquals(_navigationCts, visit)
+                && !visit.IsCancellationRequested && api.IsCurrentIdentityContext(identity))
                 App.Services.GetRequiredService<ToastService>().Error(ex, MediaItemCardActions.Problem(ex));
         }
         finally
         {
             // State is only cached for the visible season. Any other season starts a fresh read when opened.
-            if (ReferenceEquals(_seriesScreen, screen) && _navigationCts != null && api.IsCurrentIdentityContext(identity))
-                await RefreshSeriesRequestStateAsync(screen);
             SeriesWrites.TryRemove(key, out _);
-            _seriesPendingRequestLabel = null;
-            if (ReferenceEquals(_seriesScreen, screen) && _navigationCts != null) RefreshRealizedSeriesCards();
+            if (ReferenceEquals(_seriesScreen, screen))
+            {
+                _seriesPendingRequestLabel = null;
+                if (_navigationCts is { IsCancellationRequested: false } && api.IsCurrentIdentityContext(identity))
+                    await RefreshSeriesRequestStateAsync(screen);
+            }
         }
     }
 

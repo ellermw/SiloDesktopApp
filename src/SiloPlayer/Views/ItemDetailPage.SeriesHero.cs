@@ -227,14 +227,16 @@ public sealed partial class ItemDetailPage
                 art = screen.Series;
             }
         }
-        if (string.IsNullOrWhiteSpace(art.BackdropUrl)) return;
-        var key = (art.ContentId, art.BackdropUrl);
         var revision = ++_seriesBackdropRevision;
+        var url = art.BackdropUrl;
+        var key = (art.ContentId, url);
         if (_renderedSeriesBackdrop == key && BackdropImage.Source != null) return;
+        TryApplyBackdropThumbhash(art, paint: BackdropImage.Source == null);
+        if (string.IsNullOrWhiteSpace(url)) return;
         _ = ReadDetailCompanionAsync(item, token, async current =>
         {
             var selected = art;
-            var bitmap = await ReadSeriesArtAsync(art.ContentId, "backdrop", art.BackdropUrl, 1920, token);
+            var bitmap = await ReadSeriesArtAsync(art.ContentId, "backdrop", url, 1920, token);
             if (!current() || _seriesBackdropRevision != revision) return false;
             if (bitmap == null && !ReferenceEquals(art, screen.Series) && screen.Series is { BackdropUrl: { Length: > 0 } } parent)
             {
@@ -242,6 +244,7 @@ public sealed partial class ItemDetailPage
                 selected = parent;
             }
             if (!current() || _seriesBackdropRevision != revision || bitmap == null) return false;
+            if (!ReferenceEquals(selected, art)) TryApplyBackdropThumbhash(selected, paint: false);
             BackdropImage.Source = bitmap;
             _renderedSeriesBackdrop = (selected.ContentId, selected.BackdropUrl!);
             return true;
@@ -291,6 +294,7 @@ public sealed partial class ItemDetailPage
             if (SeriesEpisodeCode(row, targetId) is { } code) Display(code);
             return;
         }
+        if (!screen.Loaded && !screen.Failed) return;
         if (_seriesPlayLabelId == targetId && _seriesPlayLabelRead is { IsCancellationRequested: false }) return;
         _seriesPlayLabelRead?.Cancel();
         _seriesPlayLabelRead?.Dispose();
@@ -350,7 +354,8 @@ public sealed partial class ItemDetailPage
         panel.ContentScroll.VerticalScrollMode = ScrollMode.Disabled;
         panel.ContentScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
         _seriesSeasonPanel.Child = panel;
-        await panel.LoadDetailRouteAsync(season.ContentId, screen.Library);
+        await panel.LoadDetailRouteAsync(season.ContentId, screen.Library,
+            preparedSeasonEpisodes: screen.Loaded ? screen.Episodes : null);
         if (!ReferenceEquals(_embeddedSeasonPage, panel) || !screen.ShowSeason || screen.Selected?.ContentId != season.ContentId) return;
         if (panel.ViewModel.Item is not { Type: "season" })
         {

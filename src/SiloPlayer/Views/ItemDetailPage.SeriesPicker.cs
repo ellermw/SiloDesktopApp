@@ -17,6 +17,10 @@ public sealed partial class ItemDetailPage
     {
         // VK_OEM_2 does not have a named VirtualKey member.
         if ((int)args.Key != 0xBF || args.OriginalSource is TextBox or RichEditBox
+            || XamlRoot is { } root && FocusManager.GetFocusedElement(root) is TextBox or RichEditBox
+            || new[] { VirtualKey.Control, VirtualKey.Menu, VirtualKey.Shift, VirtualKey.LeftWindows, VirtualKey.RightWindows }
+                .Any(key => Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key)
+                    .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down))
             || _seriesScreen is not { Cards.Count: > SeriesEpisodeNavigation.PageSize }) return;
         args.Handled = true;
         _ = ShowSeriesPickerAsync(true);
