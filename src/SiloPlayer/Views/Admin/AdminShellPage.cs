@@ -126,6 +126,7 @@ public sealed partial class AdminShellPage : Page
         _badgeSources = badgeSources.Where(source => _registry.IsRegistered(source.Route)).ToArray();
         _topics = new AdminNavTopicState(ReadTopics, WriteTopics, null);
         _frame.Navigated += OnFrameNavigated;
+        _navigation?.Guard(_frame);
         BuildLayout();
         Content = _root;
         SizeChanged += (_, e) => ApplyResponsiveLayout(e.NewSize.Width);

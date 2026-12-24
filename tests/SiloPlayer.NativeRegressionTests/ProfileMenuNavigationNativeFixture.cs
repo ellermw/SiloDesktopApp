@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Navigation;
 using SiloPlayer;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Auth;
@@ -419,6 +420,76 @@ internal static class ProfileMenuNavigationNativeFixture
         await Task.Delay(200);
         Require(navigation.CanGoBack && frame.BackStack.Count > 0, "the same person must get the history back");
         Program.Log("PASS: with no profile chosen Back waits, and the same person gets the history back.");
+
+        // A caller that goes to the Frame itself is held to the same rule, Forward included.
+        await Visit<SettingsPage>();
+        navigation.GoBack();
+        await Task.Delay(300);
+        Require(frame.ForwardStack.Count > 0 && navigation.CanGoForward, "Forward must be populated");
+        auth.ClearSelectedProfile();
+        await Task.Delay(400);
+        var shown = frame.Content;
+        navigation.GoForwardImmediately();
+        if (frame.CanGoForward) frame.GoForward();
+        if (frame.CanGoBack) frame.GoBack();
+        await Task.Delay(300);
+        Require(ReferenceEquals(frame.Content, shown) && !navigation.CanGoForward, "no caller may go Back or Forward with no profile chosen");
+        auth.SelectProfile("second", profile: new() { Id = "second", Name = "Second" });
+        await Task.Delay(200);
+        Require(navigation.CanGoForward, "the same person must get Forward back");
+        Program.Log("PASS: direct Back and Forward calls are cancelled while the history is not the current person's.");
+
+        // A cancelled navigation makes the Frame refuse stack edits; the owner then changes.
+        await Enter();
+        await Visit<SettingsPage>();
+        Require(frame.BackStack.Count > 0, "history before the cancelled navigation");
+        NavigatingCancelEventHandler cancel = (_, args) => args.Cancel = true;
+        frame.Navigating += cancel;
+        navigation.Navigate<HomePage>();
+        frame.Navigating -= cancel;
+        await Task.Delay(200);
+        var pending = typeof(NavigationService).GetField("_purgePending", Instance)!;
+        var onScreen = frame.Content;
+        auth.SelectProfile("third", profile: new() { Id = "third", Name = "Third" });
+        var refused = (bool)pending.GetValue(navigation)!;
+        Program.Log($"INFO: profile history, stack edit refused after the cancelled navigation: {refused}; {Stacks()}");
+        if (refused)
+        {
+            Require(!navigation.CanGoBack && !navigation.CanGoForward, "Back and Forward must stay closed while the purge is pending");
+            navigation.GoBackImmediately();
+            if (frame.CanGoBack) frame.GoBack();
+            Require(ReferenceEquals(frame.Content, onScreen), "Back must not commit the previous person's page");
+        }
+        Require(!navigation.CanGoBack && !ShellBack(), "Back must be closed after the switch");
+        await Visit<HomePage>();
+        Require(frame.BackStack.Count == 0 && frame.ForwardStack.Count == 0 && !(bool)pending.GetValue(navigation)!,
+            "the next navigation must clear both stacks");
+        Require(refused, "the case no longer reaches the refused stack edit");
+        Program.Log("PASS: a refused stack edit keeps Back closed until a navigation has cleared both stacks.");
+
+        // The profile expires while a dirty collection editor asks about its draft: Discard must not replay the Back.
+        await Visit<SettingsPage>();
+        await Visit<CollectionEditorPage>(new CollectionEditorNavigationArgs("manual"));
+        var editor = (CollectionEditorPage)frame.Content;
+        var baseline = typeof(CollectionEditorPage).GetField("_draftBaseline", Instance)!;
+        await Until(() => baseline.GetValue(editor) != null);
+        baseline.SetValue(editor, new Dictionary<string, string>());
+        navigation.GoBack();
+        ContentDialog? Departure() => VisualTreeHelper.GetOpenPopupsForXamlRoot(editor.XamlRoot)
+            .SelectMany(popup => new[] { popup.Child }.Concat(Descendants<DependencyObject>(popup.Child))).OfType<ContentDialog>().FirstOrDefault();
+        await Until(() => Departure() != null);
+        var dialog = Departure()!;
+        auth.ClearSelectedProfile();
+        await Task.Delay(400);
+        Require(ReferenceEquals(frame.Content, editor), "the dirty editor holds the picker while its question is open");
+        await Until(() => Descendants<Button>(dialog).Any(button => button.Name == "PrimaryButton"));
+        ((IInvokeProvider)new ButtonAutomationPeer(Descendants<Button>(dialog).Single(button => button.Name == "PrimaryButton"))
+            .GetPattern(PatternInterface.Invoke)).Invoke();
+        await Until(() => frame.Content is ProfileSelectPage);
+        Require(!navigation.CanGoBack && !ShellBack(), "the picker must not lead back to the old pages");
+        Program.Log("PASS: confirming a discard after the profile expired goes to the picker, not back.");
+        auth.SelectProfile("third", profile: new() { Id = "third", Name = "Third" });
+        await Task.Delay(200);
 
         // Signing out: nothing of theirs stays behind the sign-in pages.
         await Enter();

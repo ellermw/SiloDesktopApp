@@ -49,6 +49,20 @@ public class HistoryOwnerTests
     }
 
     [Fact]
+    public void TheHistoryIsForeignToAnyoneButTheOneItWasShownTo()
+    {
+        var owner = HistoryOwner.Person(Server, Account("1"), "a");
+        var history = new HistoryOwner();
+        Assert.False(history.IsForeign(signedIn: false, null)); // nobody's yet
+        history.Observe(true, owner);
+        Assert.False(history.IsForeign(true, owner));
+        Assert.True(history.IsForeign(true, HistoryOwner.Person(Server, Account("1"), "b")));
+        Assert.True(history.IsForeign(true, null)); // no profile chosen
+        Assert.True(history.IsForeign(false, null)); // signed out
+        Assert.False(history.IsForeign(true, owner)); // asking changes nothing
+    }
+
+    [Fact]
     public void SigningOutDropsTheHistoryOnce()
     {
         var history = Shown(HistoryOwner.Person(Server, Account("1"), "a"));

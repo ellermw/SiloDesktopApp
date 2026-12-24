@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml.Navigation;
 using Microsoft.UI.Xaml.Media.Animation;
 using SiloPlayer.Helpers;
@@ -31,7 +32,11 @@ public sealed partial class CollectionEditorPage
                 var dialog = CreateDepartureDialog(XamlRoot);
                 if (await dialog.ShowAsync() != ContentDialogResult.Primary || !ReferenceEquals(frame.Content, this) || ViewModel.IsSaving) return;
                 _allowDeparture = true;
-                if (mode == NavigationMode.Back && frame.CanGoBack) frame.GoBack(PageTransitionHelper.ForPageChange());
+                // The profile may have expired while the dialog was open: the earlier Back or Forward then no longer applies.
+                var navigation = App.Services.GetRequiredService<NavigationService>();
+                if (mode != NavigationMode.New && ReferenceEquals(navigation.Frame, frame) && navigation.HistoryBlocked)
+                    navigation.LeaveDroppedHistory();
+                else if (mode == NavigationMode.Back && frame.CanGoBack) frame.GoBack(PageTransitionHelper.ForPageChange());
                 else if (mode == NavigationMode.Forward && frame.CanGoForward) frame.GoForward();
                 else if (mode == NavigationMode.New) frame.Navigate(target, parameter, PageTransitionHelper.ForPageChange());
             }

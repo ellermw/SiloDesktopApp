@@ -11,7 +11,10 @@ public sealed class HistoryOwner
 {
     private string? _person;
 
-    public bool HasOwner => _person is not null;
+    /// <summary>Whether the history is somebody's and that person is not the one using the app now: another one,
+    /// nobody signed in, or no profile chosen yet. Changes nothing.</summary>
+    public bool IsForeign(bool signedIn, string? person)
+        => _person is not null && (!signedIn || !string.Equals(_person, person, StringComparison.Ordinal));
 
     /// <summary>The person using the app, or null until a profile is chosen. An administrator viewing as an
     /// account is not that account's own person.</summary>
