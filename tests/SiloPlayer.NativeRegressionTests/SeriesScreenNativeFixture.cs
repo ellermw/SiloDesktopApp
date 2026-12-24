@@ -1,3 +1,5 @@
+using CommunityToolkit.Mvvm.Messaging;
+using SiloPlayer.Messaging;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -74,9 +76,12 @@ internal static class SeriesScreenNativeFixture
             Invoke(Field<Button>(page, "_seriesPreviousRange"));
             await Until(() => RailItems(page) == 50 && Find<Border>(repeater, "SeriesEpisodeWatchedCheck") != null,
                 "returned first episode card");
+            await Until(() => repeater.TryGetElement(0) is FrameworkElement cell && Descendants<Button>(cell)
+                .Any(button => button.Content is FontIcon { Glyph: "\uE768" }), "unscoped file enables Quick Play on the scoped card");
             var first = (FrameworkElement)repeater.TryGetElement(0);
             var firstButton = Descendants<Button>(first).First(button => Equals(button.Tag, "e1"));
             var firstEpisode = ((SeriesEpisodeCard[])repeater.ItemsSource)[0].Episode;
+            Check(firstEpisode.Files.Count == 0, "Playback inventory replaced the scoped display row.");
             var history = frame.BackStackDepth;
             await Until(() => Volatile.Read(ref fixture.Transport.FirstSeasonUnavailableReads) == 1, "unavailable read held after playable cards appear");
             Invoke(firstButton);
@@ -111,8 +116,16 @@ internal static class SeriesScreenNativeFixture
             await (Task)switchDetail.Invoke(page, ["e1-part", null, null])!;
             fixture.Transport.SecondEpisodeRelease.TrySetResult();
             await earlier;
-            await Until(() => page.ViewModel.Item?.ContentId == "e1-part"
-                && Field<SpannedEpisode>(page, "_selectedEpisodePart")?.ContentId == "e1-part", "later part wins rapid selection");
+            bool LaterTabSelected() => Descendants<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>((FrameworkElement)page.FindName("EpisodePartsTabs"))
+                .Any(tab => tab.Tag is SpannedEpisode { ContentId: "e1-part" } && tab.IsChecked == true);
+            var overview = (ExpandableDescription)page.FindName("OverviewText");
+            await Until(() => page.ViewModel.Item?.ContentId == "e1-part" && LaterTabSelected()
+                && overview.Text == "A different chapter.", "later part wins rapid selection and shows its resolved detail");
+            var selectPart = typeof(ItemDetailPage).GetMethod("SelectEpisodePart", Private)!;
+            selectPart.Invoke(page, [0]);
+            Check(overview.Text == firstEpisode.Overview && !LaterTabSelected(), "The first tab showed the linked part's overview.");
+            selectPart.Invoke(page, [1]);
+            Check(LaterTabSelected() && overview.Text == "A different chapter.", "The linked tab showed the list overview instead of the detail.");
             Invoke((HyperlinkButton)page.FindName("EpisodePartOfLink"));
             await Until(() => page.ViewModel.Item?.ContentId == "e1"
                 && Field<SpannedEpisode>(page, "_selectedEpisodePart") == null
@@ -122,7 +135,17 @@ internal static class SeriesScreenNativeFixture
 
             var settlement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             fixture.Cache.TrackProgressSave(settlement.Task, "e1-part");
+            var snapshot = fixture.Transport.PartSnapshot = new Wire.Held();
+            double? committedPosition = null;
+            void ObserveCommit(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+            {
+                if (args.PropertyName == nameof(ItemDetailViewModel.Item) && page.ViewModel.Item is { ContentId: "e1-part" } part)
+                    committedPosition ??= part.UserData?.PositionSeconds;
+            }
+            page.ViewModel.PropertyChanged += ObserveCommit;
             var committing = (Task)switchDetail.Invoke(page, ["e1-part", null, null])!;
+            await Until(() => snapshot.Entered.Task.IsCompleted, "prepared detail read while the save is pending");
+            snapshot.Release.TrySetResult();
             await Until(() => (bool)typeof(ItemDetailPage).GetField("_seriesSwitchCommitting", Private)!.GetValue(page)!,
                 "episode switch is committing while progress settles");
             try
@@ -130,8 +153,10 @@ internal static class SeriesScreenNativeFixture
                 await (Task)switchDetail.Invoke(page, ["e1", null, null])!;
                 await (Task)switchDetail.Invoke(page, ["e2x1", 73, null])!;
             }
-            finally { settlement.TrySetResult(); }
+            finally { fixture.Transport.PartPosition = 42; settlement.TrySetResult(); }
             await committing;
+            page.ViewModel.PropertyChanged -= ObserveCommit;
+            Check(committedPosition == 42, "The committed detail used the position read before final progress settled.");
             await Until(() => page.ViewModel.Item?.ContentId == "e2x1" && RailItems(page) > 0, "newest queued episode opens after settlement");
             frame.Width = 390;
             await Until(() => page.ActualWidth is > 0 and < 640, "narrow episode hero");
@@ -276,6 +301,7 @@ internal static class SeriesScreenNativeFixture
             await VerifyOwnedHistoryAsync(host, frame, fixture);
             await VerifyTextSizeAsync(frame, fixture);
             await VerifyPartyFollowsNewestChoiceAsync(frame, fixture);
+            await VerifyRailRefreshAsync(frame, fixture);
             Program.Log("PASS: shared series screen, season deep link, virtualized 50-card ranges, in-place episode, single season, missing stack, upcoming card and narrow season details.");
         }
         finally
@@ -287,6 +313,108 @@ internal static class SeriesScreenNativeFixture
             await Task.Delay(100);
             servicesField.SetValue(null, original);
         }
+    }
+
+    private static async Task VerifyProtectedStillAsync(ItemDetailPage page, MediaItemDetail parent, Services fixture)
+    {
+        var preferences = (EpisodeSpoilerPreferences)fixture.GetService(typeof(EpisodeSpoilerPreferences))!;
+        await preferences.EnsureLoadedAsync();
+        var hide = typeof(EpisodeSpoilerPreferences).GetField("_hideImages", Private)!;
+        var previous = preferences.HideImages;
+        var url = parent.BackdropUrl;
+        var episode = page.ViewModel.Item!;
+        var art = (BackdropImage)page.FindName("BackdropImage");
+        var load = typeof(ItemDetailPage).GetMethod("LoadSeriesHeroBackdrop", Private)!;
+        void Paint() => load.Invoke(page, [episode, Field<CancellationTokenSource>(page, "_imageCts").Token]);
+        try
+        {
+            hide.SetValue(preferences, true);
+            foreach (var fallback in new[] { null, "https://series-native-fixture.invalid/art/broken.png" })
+            {
+                parent.BackdropUrl = fallback;
+                episode.UserData!.Played = true;
+                Paint();
+                await Until(() => art.Source != null && typeof(ItemDetailPage).GetField("_renderedSeriesBackdrop", Private)!
+                    .GetValue(page) is ValueTuple<string, string> key && key.Item1 == episode.ContentId, "watched still visible");
+                var still = art.Source;
+                episode.UserData.Played = false;
+                Paint();
+                Check(!ReferenceEquals(art.Source, still), "A prohibited still remained while parent artwork was missing or failing.");
+            }
+        }
+        finally
+        {
+            parent.BackdropUrl = url;
+            episode.UserData!.Played = true;
+            hide.SetValue(preferences, previous);
+        }
+    }
+
+    private static async Task VerifyRailRefreshAsync(Frame frame, Services fixture)
+    {
+        var wire = fixture.Transport;
+        var status = wire.RailStatus = new Wire.Held();
+        var poll = wire.RailPoll = new Wire.Held();
+        wire.RailTranslationPending = true;
+        frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long", 73), PageTransitionHelper.ForPageChange());
+        var page = (ItemDetailPage)frame.Content;
+        Task Switch(string id) => (Task)typeof(ItemDetailPage).GetMethod("SwitchSeriesDetailAsync", Private)!.Invoke(page, [id, null, null])!;
+        await Until(() => status.Entered.Task.IsCompleted && RailItems(page) == 50, "rail translation capability pending");
+        var parent = page.ViewModel.Item!;
+        await Switch("e1");
+        status.Release.TrySetResult();
+        var translate = Field<Button>(page, "_seriesTranslateEpisodes");
+        await Until(() => translate.IsEnabled && translate.Visibility == Visibility.Visible, "translation button after a same-season switch");
+        Invoke(translate);
+        await Until(() => poll.Entered.Task.IsCompleted, "accepted translation polling");
+        await VerifyProtectedStillAsync(page, parent, fixture);
+        await Switch("e1-part");
+        wire.RailTranslationPending = false;
+        poll.Release.TrySetResult();
+        await Until(() => translate.IsEnabled && translate.Visibility == Visibility.Collapsed, "translation finishes after another switch");
+        Check(wire.RailPosts == 1, "Switching episodes repeated an accepted translation.");
+
+        Invoke(Field<Button>(page, "_seriesMore"));
+        await Until(() => Field<ItemDetailPage>(page, "_embeddedSeasonPage")?.ViewModel.Item?.ContentId == "season-1", "embedded first season");
+        var panel = Field<ItemDetailPage>(page, "_embeddedSeasonPage");
+        var repeater = Field<ItemsRepeater>(page, "_seriesRepeater");
+        var progress = Field<TextBlock>(page, "_seriesWatchedProgress");
+        var tabs = (Panel)page.FindName("EpisodePartsTabs");
+        wire.WatchedCount = 55;
+        wire.SplitParts = true;
+        await panel.ViewModel.ToggleWatchedCommand.ExecuteAsync(null);
+        await Until(() => page.ViewModel.IsWatched && page.ViewModel.Item?.UserData?.Played == true
+            && tabs.Children.Count == 0 && ((HyperlinkButton)page.FindName("EpisodePartOfLink")).Tag == null
+            && ((SeriesEpisodeCard[])repeater.ItemsSource).All(card => card.Episode.UserData?.Played == true),
+            "season mark updates the linked episode and reloads split rows");
+        var marked = progress.Text;
+        wire.WatchedCount = 54;
+        wire.SplitParts = false;
+        var api = (CatalogApi)fixture.GetService(typeof(CatalogApi))!;
+        WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.WatchedCleared, "e3", context: api.CaptureContext()));
+        await Until(() => tabs.Children.Count == 2 && progress.Text != marked && page.ViewModel.IsWatched
+            && ((SeriesEpisodeCard[])repeater.ItemsSource)[2].Episode.UserData?.Played == false,
+            "sibling clear updates the count and rejoined row without clearing the open episode");
+        Invoke(Field<Button>(page, "_seriesMore"));
+
+        Invoke(Field<Button>(page, "_seriesSearch"));
+        await Until(() => Field<ContentDialog>(page, "_seriesPicker") is { IsLoaded: true }, "picker before rail reload");
+        var picker = Field<ContentDialog>(page, "_seriesPicker");
+        var late = wire.LateMissing = new Wire.Held();
+        typeof(ItemDetailPage).GetMethod("OnSeriesEvent", Private)!.Invoke(page,
+            ["catalog", "catalog.item.changed", JsonSerializer.SerializeToElement(new { content_id = "season-1" })]);
+        await Until(() => late.Entered.Task.IsCompleted && ((SeriesEpisodeCard[])repeater.ItemsSource)[0].Key == "e2",
+            "same season replaced under the open picker");
+        Find<TextBox>(picker, "SeriesEpisodeSearch")!.Text = "S01E51";
+        Button? result = null;
+        await Until(() => (result = Descendants<Button>(picker).FirstOrDefault(button => button.Content is string text
+            && text.Contains("Episode 51"))) != null, "search after reload");
+        Invoke(result!);
+        await Until(() => page.ViewModel.Item?.ContentId == "e51" && RailItems(page) == 50
+            && Find<Border>(repeater, "SelectedSeriesEpisodeOutline") != null, "E51 selected at index 49");
+        late.Release.TrySetResult();
+        await Until(() => RailItems(page) == 5 && ((SeriesEpisodeCard[])repeater.ItemsSource)[0].Key == "e51"
+            && Find<Border>(repeater, "SelectedSeriesEpisodeOutline") != null, "late E1 moves the selection to page two");
     }
 
     /// <summary>How often the player was asked to start, from its own trace: this fixture has no open media.</summary>
@@ -722,6 +850,12 @@ internal static class SeriesScreenNativeFixture
         internal readonly TaskCompletionSource HeldEpisodeRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal volatile string SeasonOverview = "A separate season overview.";
         internal volatile bool SeasonTranslationPending;
+        internal volatile Held? RailStatus, RailPoll, LateMissing;
+        internal volatile bool RailTranslationPending, SplitParts;
+        internal int RailPosts;
+        internal volatile int WatchedCount = 1;
+        internal volatile Held? PartSnapshot;
+        internal volatile int PartPosition;
         internal int TranslationStatusReads, RoomWrites;
         /// <summary>A reply that waits until the fixture releases it.</summary>
         internal sealed class Held
@@ -755,6 +889,8 @@ internal static class SeriesScreenNativeFixture
             if (path == "/api/v2/settings/values/effective" && Uri.UnescapeDataString(request.RequestUri.Query).Contains("ui.title_art"))
                 Interlocked.Increment(ref _titleArtReads);
             if (path == Catalog + "e1") Interlocked.Increment(ref FirstEpisodeDetailReads);
+            var partPosition = PartPosition;
+            if (path == Catalog + "e1-part" && PartSnapshot is { } snapshot) await snapshot.PassAsync(ct);
             if (path == "/api/v2/capabilities/unavailable-episodes") Interlocked.Increment(ref CapabilityReads);
             if (path == "/api/v2/catalog/series/series-single/seasons" && Interlocked.Increment(ref SingleSeasonReads) == 1)
                 return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
@@ -771,18 +907,34 @@ internal static class SeriesScreenNativeFixture
                 Interlocked.Increment(ref LegacyWatchReads);
                 return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
             }
-            if (path == Catalog + "season-1/episodes") Interlocked.Increment(ref FirstSeasonEpisodeReads);
+            if (path == "/api/v2/watched/season-1" && request.Method == HttpMethod.Post)
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            if (path == Catalog + "season-1/translate-description" && request.Method == HttpMethod.Post)
+            {
+                Interlocked.Increment(ref RailPosts);
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+            if (path == Catalog + "season-1/episodes")
+            {
+                Interlocked.Increment(ref FirstSeasonEpisodeReads);
+                if (RailPosts > 0 && RailPoll is { } poll) await poll.PassAsync(ct);
+            }
             if (path == Catalog + "season-1/unavailable-episodes")
             {
                 Interlocked.Increment(ref FirstSeasonUnavailableReads);
                 await UnavailableRelease.Task.WaitAsync(ct);
+                if (LateMissing is { } late) await late.PassAsync(ct);
             }
             if (path == Catalog + "e2")
             {
                 SecondEpisodeEntered.TrySetResult();
                 await SecondEpisodeRelease.Task.WaitAsync(ct);
             }
-            if (path == "/api/v2/capabilities/metadata-ai") Interlocked.Increment(ref TranslationStatusReads);
+            if (path == "/api/v2/capabilities/metadata-ai")
+            {
+                Interlocked.Increment(ref TranslationStatusReads);
+                if (RailStatus is { } status) await status.PassAsync(ct);
+            }
             if (path == "/api/v2/watch-together/capabilities" && _partyCapabilities is { } party) await party.PassAsync(ct);
             if (path == "/api/v2/watch-together/rooms" && request.Method == HttpMethod.Post && _roomCreation is { } creation)
             {
@@ -810,6 +962,7 @@ internal static class SeriesScreenNativeFixture
                 SecondSeasonEntered.TrySetResult();
                 await SecondSeasonRelease.Task.WaitAsync(ct);
             }
+            if (path == "/art/broken.png") return new HttpResponseMessage(HttpStatusCode.NotFound);
             if (path is "/art/series.png" or "/art/episode.png")
             {
                 if (path == "/art/episode.png") await EpisodeArtRelease.Task.WaitAsync(ct);
@@ -843,13 +996,18 @@ internal static class SeriesScreenNativeFixture
                     series_title = "By Air Date", season_number = 1, episode_number = 1, episode_labels = "air_date", air_date = past, user_rating = 3 },
                 Catalog + "single-e2" => new { content_id = "single-e2", type = "episode", title = "The next season", series_id = "series-single",
                     season_number = 2, episode_number = 1, user_rating = 3 },
+                "/api/v2/capabilities/metadata-ai" when RailStatus != null => new { state = "available", allowed = true, on_view = "button" },
+                Catalog + "season-1" => SeasonDetail("season-1", "series-long", 1, SeasonOverview),
+                Catalog + "e51" => new { content_id = "e51", type = "episode", title = "Episode 51", series_id = "series-long",
+                    series_title = "The Long Series", season_number = 1, episode_number = 51, user_rating = 3 },
                 Catalog + "season-2" => SeasonDetail("season-2", "series-long", 2, SeasonOverview, SeasonTranslationPending ? "fr" : null),
                 Catalog + "season-single" => SeasonDetail("season-single", "series-single", 1, SeasonOverview),
                 Catalog + "e1" => new { content_id = "e1", type = "episode", title = "The first episode", series_id = "series-long",
                     series_title = "The Long Series", season_number = 1, episode_number = 1, overview = "An opening chapter.", air_date = past, user_rating = 3,
                     backdrop_url = "https://series-native-fixture.invalid/art/episode.png", backdrop_is_episode_still = true, user_data = new { played = true } },
                 Catalog + "e1-part" => new { content_id = "e1-part", type = "episode", title = "The next part", series_id = "series-long",
-                    series_title = "The Long Series", season_number = 1, episode_number = 2, overview = "A different chapter.", user_rating = 3 },
+                    series_title = "The Long Series", season_number = 1, episode_number = 2, overview = "A different chapter.", user_rating = 3,
+                    user_data = new { position_seconds = partPosition } },
                 Catalog + "e2x1" => new { content_id = "e2x1", type = "episode", title = "Second season", series_id = "series-long",
                     series_title = "The Long Series", season_number = 2, episode_number = 1, user_rating = 3 },
                 "/api/v2/catalog/series/series-long/seasons" => new { items = new[] { Season("season-1", 1, 55), Season("season-2", 2, 1) } },
@@ -861,8 +1019,12 @@ internal static class SeriesScreenNativeFixture
                 Catalog + "season-legacy-2/episodes" or "/api/v2/catalog/series/series-legacy/seasons/2/episodes"
                     => new { items = new[] { Episode("legacy-2e1", 2, 1, past, false) } },
                 "/api/v2/catalog/series/series-dates/seasons" => new { items = new[] { Season("season-dates", 1, 1) } },
-                Catalog + "season-1/episodes" => new { items = Enumerable.Range(1, 55)
-                    .Select(number => Episode($"e{number}", 1, number, past, number == 1, playable: number != 1)) },
+                "/api/v2/catalog/series/series-long/seasons/1/episodes" when request.RequestUri.Query.Length == 0
+                    => new { items = new[] { Episode("e1", 1, 1, past, true) } },
+                Catalog + "season-1/unavailable-episodes" when LateMissing != null => new { items = new[] { Episode("e1", 1, 1, past, false, false) } },
+                Catalog + "season-1/episodes" => new { items = Enumerable.Range(1, 55).Skip(LateMissing == null ? 0 : 1)
+                    .Select(number => Episode(SplitParts && number == 2 ? "e1-part" : $"e{number}", 1, number, past,
+                        number == 1 || WatchedCount == 55 || WatchedCount == 54 && number != 3, playable: number != 1)) },
                 Catalog + "season-2/episodes" => new { items = new[] { Episode("e2x1", 2, 1, past, false) } },
                 Catalog + "season-single/episodes" => new { items = new[] { Episode("single-e1", 1, 1, past, false) } },
                 Catalog + "season-single-2/episodes" or "/api/v2/catalog/series/series-single/seasons/2/episodes"
@@ -901,19 +1063,20 @@ internal static class SeriesScreenNativeFixture
                 season_count = seasons, episode_count = count, overview = "A series about the discoveries that change an expedition.",
                 user_rating = 3, networks = new[] { "Silo" }, first_air_date = "2024-05-01", last_air_date = "2026-09-01",
                 backdrop_url = "https://series-native-fixture.invalid/art/series.png", logo_url = "https://series-native-fixture.invalid/art/series.png" };
-        private static object Season(string id, int number, int count) => new { content_id = id, season_number = number,
-            episode_count = count, title = "Provider season title", user_data = new { watched_count = id == "season-1" ? 1 : 0 } };
+        private object Season(string id, int number, int count) => new { content_id = id, season_number = number,
+            episode_count = count, title = "Provider season title", user_data = new { watched_count = id == "season-1" ? WatchedCount : 0 } };
         private static object UnwatchedSeason(string id, int number, bool specials = false) => new { content_id = id, season_number = number, is_specials = specials,
             episode_count = 1, title = "Provider season title", user_data = new { watched_count = 0, unplayed_count = 1 } };
         private static object SeasonDetail(string id, string seriesId, int number, string overview, string? pending = null) => new { content_id = id, type = "season", pending_translation_language = pending,
             series_id = seriesId, title = "Provider season title", season_number = number, overview,
             episode_count = 1, air_date = "2024-05-01", user_rating = 3 };
-        private static object Episode(string id, int season, int number, string date, bool played, bool playable = true)
-            => new { content_id = id, season_number = season, episode_number = number, episode_number_end = id == "e1" ? 2 : (int?)null,
+        private object Episode(string id, int season, int number, string date, bool played, bool playable = true)
+            => new { content_id = id, season_number = season, episode_number = number, episode_number_end = id == "e1" && !SplitParts ? 2 : (int?)null,
+                pending_translation_language = RailTranslationPending ? "fr" : null,
                 air_date = date, title = $"Episode {number}",
                 runtime = 43, overview = "The crew follows a signal across an empty part of the sea.",
-                spanned_episodes = id == "e1" ? new object[] { new { content_id = "e1-part", episode_number = 2,
-                    title = "The next part", overview = "A different chapter." } } : [],
+                spanned_episodes = id == "e1" && !SplitParts ? new object[] { new { content_id = "e1-part", episode_number = 2,
+                    title = "The next part", overview = "List description for the next part." } } : [],
                 user_data = new { played }, files = playable ? new object[] { new { file_id = number, resolution = "1080p" } } : [] };
     }
 }

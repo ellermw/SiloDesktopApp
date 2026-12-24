@@ -12,6 +12,7 @@ using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
+using SiloPlayer.Messaging;
 using SiloPlayer.Services;
 using Windows.System;
 
@@ -34,11 +35,14 @@ public sealed partial class ItemDetailPage
         public Season? Selected;
         public IReadOnlyList<Episode> Episodes = [];
         public IReadOnlyList<Episode> Unavailable = [];
+        public Dictionary<string, Episode>? PlaybackEpisodes;
+        public bool PlaybackFailed;
         public SeriesEpisodeRail Rail = SeriesEpisodeRail.Empty;
         public IReadOnlyList<SeriesEpisodeCard> Cards => Rail.Cards;
         public HashSet<string> Unfolded { get; } = new(StringComparer.Ordinal);
         public int Page;
         public double Offset;
+        public bool Browsed;
         public bool ShowSeason;
         public bool Loaded;
         public bool UnavailableLoaded;
@@ -59,6 +63,8 @@ public sealed partial class ItemDetailPage
 
     private SeriesScreen? _seriesScreen;
     private CancellationTokenSource? _seriesNavigationRead;
+    private CancellationTokenSource? _seriesSeasonLifetime;
+    private CancellationTokenSource? _seriesPlaybackRead;
     private CancellationTokenSource? _seriesSelectionRead;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _seriesDayTimer;
     private StackPanel? _seriesNavigationPanel;
@@ -171,6 +177,9 @@ public sealed partial class ItemDetailPage
         WeakReferenceMessenger.Default.Unregister<SeriesRequestChanged>(this);
         WeakReferenceMessenger.Default.Register<ItemDetailPage, SeriesRequestChanged>(this,
             static (page, change) => page.OnSeriesRequestChanged(change));
+        WeakReferenceMessenger.Default.Unregister<MediaSurfaceChanged>(this);
+        WeakReferenceMessenger.Default.Register<ItemDetailPage, MediaSurfaceChanged>(this,
+            static (page, change) => page.OnSeriesWatchedChange(change));
         _seriesEvents ??= App.Services.GetService<EventChannelClient>();
         if (_seriesEvents != null)
         {
@@ -266,7 +275,12 @@ public sealed partial class ItemDetailPage
         _seriesNavigationPanel.Children.Add(_seriesSkeleton);
         _seriesRailStatus = new TextBlock { FontSize = 14, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         _seriesNavigationPanel.Children.Add(_seriesRailStatus);
-        _seriesRetry = SeriesButton("common.tryAgain", () => _ = LoadSeriesNavigationAsync(reload: true));
+        _seriesRetry = SeriesButton("common.tryAgain", () =>
+        {
+            if (_seriesScreen is { PlaybackFailed: true, Failed: false, SeasonMissing: false } screen)
+                _ = LoadSeriesPlaybackAsync(screen);
+            else _ = LoadSeriesNavigationAsync(reload: true);
+        });
         _seriesNavigationPanel.Children.Add(_seriesRetry);
         _seriesEpisodeOrderSummary = new ContentControl
         {
@@ -306,6 +320,20 @@ public sealed partial class ItemDetailPage
             HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
             VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
+        // Programmatic reveals and layout changes also raise ViewChanged. Only user input
+        // should stop a late availability merge from following the selected episode.
+        void Browse() { if (_seriesScreen is { } screen) screen.Browsed = true; }
+        _seriesRail.DirectManipulationStarted += (_, _) => Browse();
+        _seriesRail.AddHandler(PointerWheelChangedEvent, new PointerEventHandler((_, args) =>
+        {
+            if (args.GetCurrentPoint(_seriesRail).Properties.IsHorizontalMouseWheel
+                || Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                    .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) Browse();
+        }), true);
+        _seriesRail.AddHandler(KeyDownEvent, new KeyEventHandler((_, args) =>
+        {
+            if (args.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Home or VirtualKey.End) Browse();
+        }), true);
         _seriesRail.ViewChanged += (_, _) =>
         {
             if (_seriesScreen is { } screen && _seriesRevealKey == null) screen.Offset = _seriesRail.HorizontalOffset;
@@ -326,6 +354,7 @@ public sealed partial class ItemDetailPage
                 OpenSeriesEpisode(row, target);
             else
             {
+                screen.Browsed = false;
                 screen.Page = screen.Rail.PageFor(target);
                 _seriesRevealKey = target;
                 RenderSeriesNavigation();
@@ -384,6 +413,10 @@ public sealed partial class ItemDetailPage
             && (item.Type != "episode" || screen.Selected?.SeasonNumber == item.SeasonNumber);
         if (reuse)
         {
+            _seriesSeasonLifetime ??= new();
+            if (_seriesPlaybackRead == null && screen.PlaybackEpisodes == null && !screen.PlaybackFailed)
+                _ = LoadSeriesPlaybackAsync(screen);
+            _ = ConfigureEpisodesTranslationAsync();
             ApplySeriesEpisodeSelection(screen);
             if (screen.ShowSeason && screen.Selected is { } selectedSeason) _ = LoadEmbeddedSeasonAsync(screen, selectedSeason);
             _ = RefreshSeriesLocalDayAsync();
@@ -464,9 +497,11 @@ public sealed partial class ItemDetailPage
                 var selected = SeriesEpisodeNavigation.SelectSeason(screen.Seasons, screen.Series ?? item, screen.ExplicitSeason);
                 if (selected == null)
                 {
+                    RetireSeriesSeason();
                     screen.Selected = null;
                     screen.Episodes = screen.Unavailable = [];
                     screen.Rail = SeriesEpisodeRail.Empty;
+                    if (item.Type == "episode") UpdateEpisodeRangePresentation();
                     screen.SeasonMissing = screen.ExplicitSeason != null;
                     screen.UnavailableLoaded = screen.Loaded = true;
                     if (item.Type == "series") await ApplySeriesActionAsync();
@@ -476,6 +511,7 @@ public sealed partial class ItemDetailPage
                 screen.Selected = selected;
             }
             if (screen.Selected is not { } season) return;
+            _seriesSeasonLifetime ??= new();
             screen.UnavailableLoaded = false;
             var unavailableTask = ReadSeriesUnavailableAsync(api, season, screen.Library, token);
             if (!reuse)
@@ -483,10 +519,12 @@ public sealed partial class ItemDetailPage
                 var episodes = await api.GetItemEpisodesAsync(season.ContentId, screen.Library, token);
                 if (!Current()) return;
                 screen.Episodes = episodes.Episodes;
+                _ = LoadSeriesPlaybackAsync(screen);
                 await MergeSeriesRailAsync(screen, Current, token, align: false);
                 if (!Current()) return;
                 screen.Loaded = true;
-                if (screen.SelectionChanged || !reload) ApplySeriesEpisodeSelection(screen);
+                if (screen.SelectionChanged || !reload || !screen.Browsed) ApplySeriesEpisodeSelection(screen);
+                else if (item.Type == "episode") UpdateEpisodeRangePresentation();
                 primary?.TrySetResult();
                 screen.SelectionChanged = false;
                 RestoreSeriesVisit(screen, item);
@@ -500,7 +538,7 @@ public sealed partial class ItemDetailPage
             if (unavailable.Count > 0 || screen.Unavailable.Count > 0)
             {
                 screen.Unavailable = unavailable;
-                await MergeSeriesRailAsync(screen, Current, token, align: false);
+                await MergeSeriesRailAsync(screen, Current, token, align: true);
                 if (!Current()) return;
                 StartSeriesDayWatch(screen);
             }
@@ -531,6 +569,45 @@ public sealed partial class ItemDetailPage
                 }
             }
         }
+    }
+
+    // Version scoping can leave a display row empty even though another library has a
+    // playable file. Keep the optional inventory independent of the current hero.
+    private async Task LoadSeriesPlaybackAsync(SeriesScreen screen)
+    {
+        _seriesPlaybackRead?.Cancel();
+        _seriesPlaybackRead = null;
+        screen.PlaybackEpisodes = null;
+        screen.PlaybackFailed = false;
+        if (screen.Library == null || screen.Selected is not { } season || _seriesSeasonLifetime == null
+            || !screen.Episodes.Any(row => row.Files is not { Count: > 0 })) return;
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(_seriesSeasonLifetime.Token);
+        _seriesPlaybackRead = read;
+        _seriesRetry!.Visibility = Visibility.Collapsed;
+        var api = App.Services.GetRequiredService<CatalogApi>();
+        var context = api.CaptureContext();
+        bool Current() => !read.IsCancellationRequested && ReferenceEquals(_seriesPlaybackRead, read)
+            && ReferenceEquals(screen, _seriesScreen) && screen.Selected?.ContentId == season.ContentId
+            && api.IsCurrentContext(context) && api.IsCurrentIdentityContext(screen.Identity)
+            && api.MetadataLanguageGeneration == screen.Language;
+        try
+        {
+            var response = await api.GetEpisodesAsync(screen.Id, season.SeasonNumber, null, read.Token);
+            if (!Current()) return;
+            var playback = new Dictionary<string, Episode>(StringComparer.Ordinal);
+            foreach (var row in response.Episodes) playback.TryAdd(row.ContentId, row);
+            screen.PlaybackEpisodes = playback;
+        }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            if (!Current()) return;
+            screen.PlaybackFailed = true;
+        }
+        finally
+        {
+            if (ReferenceEquals(_seriesPlaybackRead, read)) _seriesPlaybackRead = null;
+        }
+        RefreshRealizedSeriesCards();
     }
 
     private static async Task<MediaItemDetail?> ReadSeriesParentAsync(CatalogApi api, SeriesScreen screen, CancellationToken token)
@@ -566,12 +643,13 @@ public sealed partial class ItemDetailPage
             SeriesEpisodeNavigation.Merge(episodes, unavailable, day, unfolded)), token);
         if (!current() || revision != screen.MergeRevision) return;
         screen.Rail = rail;
-        if (align) ApplySeriesEpisodeSelection(screen);
+        if (align && !screen.Browsed) ApplySeriesEpisodeSelection(screen);
         else RenderSeriesNavigation();
     }
 
     private void ApplySeriesEpisodeSelection(SeriesScreen screen)
     {
+        screen.Browsed = false;
         var item = ViewModel.Item;
         if (item?.Type == "episode") UpdateEpisodeRangePresentation();
         var target = _seriesRestore != null ? null : item?.Type == "episode" ? item.ContentId : SeriesRailPlayTarget(screen);
@@ -639,7 +717,7 @@ public sealed partial class ItemDetailPage
         _seriesMore!.Visibility = screen.Selected != null ? Visibility.Visible : Visibility.Collapsed;
         _seriesMore.IsEnabled = screen.Loaded && !screen.Failed;
         _seriesSeasonPanel!.Visibility = screen.ShowSeason && screen.Selected != null ? Visibility.Visible : Visibility.Collapsed;
-        _seriesRetry!.Visibility = screen.Failed || screen.SeasonMissing ? Visibility.Visible : Visibility.Collapsed;
+        _seriesRetry!.Visibility = screen.Failed || screen.SeasonMissing || screen.PlaybackFailed ? Visibility.Visible : Visibility.Collapsed;
         var showStatus = !screen.Loading && (screen.Failed || screen.SeasonMissing
             || screen.Loaded && screen.Selected != null && screen.Cards.Count == 0);
         _seriesRailStatus!.Visibility = showStatus ? Visibility.Visible : Visibility.Collapsed;
@@ -827,6 +905,7 @@ public sealed partial class ItemDetailPage
             if (screen.Page + 1 < SeriesEpisodeNavigation.PageCount(screen.Cards.Count)) ChangeSeriesRange(1);
             return;
         }
+        screen.Browsed = true;
         var step = Math.Max(1, Math.Floor(_seriesRail.ViewportWidth / (_seriesEpisodeWidth + 16)));
         _seriesRail.ChangeView(Math.Clamp(_seriesRail.HorizontalOffset + direction * step * (_seriesEpisodeWidth + 16),
             0, _seriesRail.ScrollableWidth), null, null, disableAnimation: true);
@@ -835,6 +914,8 @@ public sealed partial class ItemDetailPage
     private void ChangeSeriesRange(int delta, bool fromEnd = false)
     {
         if (_seriesScreen is not { } screen) return;
+        screen.Browsed = true;
+        _seriesRevealKey = null;
         screen.Page = Math.Clamp(screen.Page + delta, 0, Math.Max(0, SeriesEpisodeNavigation.PageCount(screen.Cards.Count) - 1));
         screen.Offset = fromEnd ? SeriesEpisodeNavigation.PageSize * (_seriesEpisodeWidth + 16) : 0;
         _renderedSeriesPage = -1;
@@ -869,18 +950,33 @@ public sealed partial class ItemDetailPage
         screen.Episodes = screen.Unavailable = [];
         screen.Rail = SeriesEpisodeRail.Empty;
         if (_seriesRestore == null) screen.ShowSeason = false;
+        RetireSeriesSeason();
+        if (_seriesRestore == null)
+        {
+            screen.Offset = 0;
+            screen.Page = 0;
+        }
+    }
+
+    private void RetireSeriesSeason()
+    {
+        if (_seriesPicker?.IsLoaded == true) _seriesPicker.Hide();
         RetireEmbeddedSeason();
+        _seriesPlaybackRead = null;
+        if (_seriesScreen is { } screen)
+        {
+            screen.PlaybackEpisodes = null;
+            screen.PlaybackFailed = false;
+        }
+        _seriesSeasonLifetime?.Cancel();
+        _seriesSeasonLifetime?.Dispose();
+        _seriesSeasonLifetime = null;
         _episodesTranslationCts?.Cancel();
         _episodesTranslationCts?.Dispose();
         _episodesTranslationCts = null;
         _episodesTranslationKey = null;
         _isTranslatingEpisodes = false;
         EpisodesTranslationButton.Visibility = Visibility.Collapsed;
-        if (_seriesRestore == null)
-        {
-            screen.Offset = 0;
-            screen.Page = 0;
-        }
     }
 
     private void OpenSeriesEpisode(Episode episode, string? partId = null)
@@ -891,6 +987,7 @@ public sealed partial class ItemDetailPage
         {
             ++_seriesSelectionRevision;
             _seriesSelectionRead?.Cancel();
+            screen.Browsed = false;
             screen.Page = screen.Rail.PageFor(id);
             _seriesRevealKey = id;
             RenderSeriesNavigation();
@@ -923,6 +1020,7 @@ public sealed partial class ItemDetailPage
         try
         {
             var cache = App.Services.GetRequiredService<ItemDetailPrefetchCache>();
+            var preparedProgress = cache.CaptureSettledProgressSaves();
             var item = library == null || cache.SupportsLibraryScope
                 ? await cache.GetSnapshotAsync(contentId, library, read.Token)
                 : await api.GetItemDetailAsync(contentId, library, read.Token);
@@ -948,7 +1046,7 @@ public sealed partial class ItemDetailPage
                 }
                 if (fromSeries) ContentScroll.ChangeView(null, 0, null, disableAnimation: true);
             }
-            await LoadDetailRouteAsync(contentId, library, item);
+            await LoadDetailRouteAsync(contentId, library, item, preparedProgress: preparedProgress);
             if (IsCurrentDetail(contentId)) SaveSeriesVisit();
         }
         catch (OperationCanceledException) when (!Current()) { }
@@ -995,6 +1093,7 @@ public sealed partial class ItemDetailPage
     private void RetireSeriesNavigation(bool clear, bool keepSwitch = false)
     {
         WeakReferenceMessenger.Default.Unregister<SeriesRequestChanged>(this);
+        WeakReferenceMessenger.Default.Unregister<MediaSurfaceChanged>(this);
         _seriesNavigationRead?.Cancel();
         _seriesNavigationRead?.Dispose();
         _seriesNavigationRead = null;
@@ -1012,15 +1111,14 @@ public sealed partial class ItemDetailPage
         _seriesPlayLabelRead?.Cancel();
         _seriesPlayLabelRead?.Dispose();
         _seriesPlayLabelRead = null;
-        if (_seriesPicker?.IsLoaded == true) _seriesPicker.Hide();
         HeroContentGrid.IsHitTestVisible = true;
         _seriesDayTimer?.Stop();
         _seriesRefreshTimer?.Stop();
         if (_seriesEvents != null) _seriesEvents.EventReceived -= OnSeriesEvent;
         _seriesEvents = null;
-        RetireEmbeddedSeason();
         if (_seriesScreen is { } screen)
         {
+            RetireSeriesSeason();
             screen.Loading = false;
             screen.RequestState = null;
             screen.RefreshQueued = false;
@@ -1077,6 +1175,25 @@ public sealed partial class ItemDetailPage
         _seriesRefreshTimer.Start();
     }
 
+    private void OnSeriesWatchedChange(MediaSurfaceChanged change)
+    {
+        if (change.Kind is not (MediaSurfaceChangeKind.WatchedMarked or MediaSurfaceChangeKind.WatchedCleared)) return;
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => OnSeriesWatchedChange(change));
+            return;
+        }
+        if (_seriesScreen is not { } screen || _navigationCts is not { IsCancellationRequested: false }
+            || change.Context is { } context && !App.Services.GetRequiredService<CatalogApi>().IsCurrentContext(context)) return;
+        if (change.SeriesId != screen.Id && change.ContentId != screen.Id && change.ContentId != screen.Selected?.ContentId
+            && !screen.Rail.ContainsEpisode(change.ContentId)) return;
+        // The episode detail has no Seasons collection. Supply its parent to the normal cascade reducer.
+        if (screen.Selected is { } season && season.ContentId == change.ContentId
+            && ViewModel.Item is { Type: "episode" } item && item.SeriesId == screen.Id)
+            ViewModel.ApplyWatchedChange(change, season);
+        QueueSeriesRefresh(recoverFailed: true);
+    }
+
     private void OnSeriesEvent(string channel, string eventName, System.Text.Json.JsonElement data)
     {
         var contentId = DetailMetadataChangeHub.ChangedItemId(channel, eventName, data);
@@ -1106,6 +1223,7 @@ public sealed partial class ItemDetailPage
     {
         if (_seriesRestore is not { } prior || prior.SeriesId != screen.Id) return;
         _seriesRestore = null;
+        screen.Browsed = true;
         screen.Page = prior.Range;
         screen.Offset = prior.RailOffset;
         RenderSeriesNavigation();

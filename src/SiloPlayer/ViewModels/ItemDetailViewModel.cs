@@ -64,13 +64,14 @@ public partial class ItemDetailViewModel : ObservableObject,
         => LoadRouteInLibraryAsync(contentId, libraryId, pendingProgressSave, null, CancellationToken.None);
 
     internal async Task LoadRouteInLibraryAsync(string contentId, int? libraryId, Task? pendingProgressSave,
-        MediaItemDetail? preparedItem, CancellationToken cancellationToken)
+        MediaItemDetail? preparedItem, CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, long>? preparedProgress = null)
     {
         // A new page can miss the close message while the final write is still pending.
         var refreshAfterSave = pendingProgressSave is { IsCompleted: false };
         var owner = _catalogApi.CaptureIdentityContext();
         LibraryId = libraryId;
-        var loading = LoadRouteAsync(contentId, preparedItem, cancellationToken);
+        var loading = LoadRouteAsync(contentId, preparedItem, cancellationToken, preparedProgress);
         var lifetime = _boxSetLifetime;
         await loading;
         if (refreshAfterSave && !_boxSetRetired && _boxSetLifetime == lifetime
@@ -814,14 +815,15 @@ public partial class ItemDetailViewModel : ObservableObject,
         catch (Exception) { }
     }
 
-    private void ApplyWatchedChange(MediaSurfaceChanged message)
+    internal void ApplyWatchedChange(MediaSurfaceChanged message, Season? containingSeason = null)
     {
         if (!_stateRefreshActive || ReferenceEquals(message, _suppressedWatchedFeedback)) return;
         var item = Item;
         if (item == null) return;
         var played = message.Kind == MediaSurfaceChangeKind.WatchedMarked;
         var own = item.ContentId == message.ContentId;
-        var ancestor = item.SeriesId == message.ContentId;
+        var ancestor = item.SeriesId == message.ContentId || item.Type == "episode"
+            && containingSeason != null && containingSeason.ContentId == message.ContentId && containingSeason.SeasonNumber == item.SeasonNumber;
         var cascade = (own && item.Type is "series" or "season") || ancestor;
         var season = Seasons.FirstOrDefault(s => s.ContentId == message.ContentId);
         var changedEpisodes = Episodes.Where(e => cascade
@@ -1178,7 +1180,8 @@ public partial class ItemDetailViewModel : ObservableObject,
     private Task LoadAsync(string contentId)
         => LoadRouteAsync(contentId, null, CancellationToken.None);
 
-    private async Task LoadRouteAsync(string contentId, MediaItemDetail? preparedItem, CancellationToken cancellationToken)
+    private async Task LoadRouteAsync(string contentId, MediaItemDetail? preparedItem, CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, long>? preparedProgress = null)
     {
         // Translation polling reloads the same movie; it does not retire its
         // visible membership row or detach focused controls below that row.
@@ -1245,7 +1248,8 @@ public partial class ItemDetailViewModel : ObservableObject,
             using var progressWait = CancellationTokenSource.CreateLinkedTokenSource(ct, progressDeadline.Token);
             var progressSettled = await WaitForInitialProgressSettlementAsync(contentId, null, progressWait.Token, ct);
             if (!Current()) return;
-            var settledProgressSaves = _detailPrefetchCache.CaptureSettledProgressSaves();
+            // A prepared GET may predate a save that settled during the wait above.
+            var settledProgressSaves = preparedProgress ?? _detailPrefetchCache.CaptureSettledProgressSaves();
             MediaItemDetail item;
             try { item = preparedItem ?? await ReadDetailAsync(contentId, ct); }
             catch (UserStateChangedException) when (!ct.IsCancellationRequested)

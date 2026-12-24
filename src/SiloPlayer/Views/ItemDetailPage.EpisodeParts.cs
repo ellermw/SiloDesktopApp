@@ -88,17 +88,20 @@ public sealed partial class ItemDetailPage
             return;
         }
 
+        if (selectedId == null || selectedId != first.ContentId && !parts.Any(part => part.ContentId == selectedId))
+            selectedId = item?.ContentId;
         var selectedIndex = 0;
         AddEpisodePartTab(first.SeasonNumber, new SpannedEpisode
         {
             ContentId = first.ContentId,
             EpisodeNumber = first.EpisodeNumber,
             Title = first.Title,
+            Overview = first.Overview,
+            MachineTranslatedFields = first.MachineTranslatedFields,
         });
         foreach (var part in parts)
         {
-            if ((_episodePartsContentId == first.ContentId && selectedId == part.ContentId)
-                || selectedId == null && item?.ContentId == part.ContentId)
+            if (selectedId == part.ContentId)
                 selectedIndex = EpisodePartsTabs.Children.Count;
             AddEpisodePartTab(first.SeasonNumber, part);
         }
@@ -210,7 +213,8 @@ public sealed partial class ItemDetailPage
     private void SelectEpisodePart(int index)
     {
         var selected = (ToggleButton)EpisodePartsTabs.Children[index];
-        _selectedEpisodePart = index == 0 ? null : (SpannedEpisode)selected.Tag;
+        var part = (SpannedEpisode)selected.Tag;
+        _selectedEpisodePart = part.ContentId == ViewModel.Item?.ContentId ? null : part;
         var resources = Application.Current.Resources;
         var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         foreach (var tab in EpisodePartsTabs.Children.OfType<ToggleButton>())

@@ -246,6 +246,7 @@ public sealed partial class ItemDetailPage
     private void LoadSeriesHeroBackdrop(MediaItemDetail item, CancellationToken token)
     {
         if (_seriesScreen is not { } screen) return;
+        var revision = ++_seriesBackdropRevision;
         var art = item;
         if (item.Type == "episode")
         {
@@ -255,11 +256,16 @@ public sealed partial class ItemDetailPage
                 _episodeSpoilerPreferences?.IsLoadedForCurrentContext != true || _episodeSpoilerPreferences.HideImages);
             if (hidden || string.IsNullOrWhiteSpace(item.BackdropUrl))
             {
+                // A protected still (including its thumbhash) cannot wait for the parent read.
+                if (hidden && _renderedSeriesBackdrop?.Id != screen.Id)
+                {
+                    _renderedSeriesBackdrop = null;
+                    BackdropImage.ClearValue(SiloPlayer.Controls.BackdropImage.SourceProperty);
+                }
                 if (screen.Series == null) return;
                 art = screen.Series;
             }
         }
-        var revision = ++_seriesBackdropRevision;
         var url = art.BackdropUrl;
         var key = (art.ContentId, url);
         if (_renderedSeriesBackdrop == key && BackdropImage.Source != null) return;

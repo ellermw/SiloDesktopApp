@@ -31,7 +31,7 @@ public sealed partial class ItemDetailPage
         if (_seriesPicker != null || _seriesScreen is not { } screen || XamlRoot is not { } root
             || _navigationCts is not { } owner || screen.Cards.Count <= SeriesEpisodeNavigation.PageSize) return;
         var token = owner.Token;
-        var selectedSeason = screen.Selected;
+        var seasonId = screen.Selected?.ContentId;
         var rail = screen.Rail;
         var episodes = rail.Episodes;
         var labels = screen.Series?.EpisodeLabels ?? ViewModel.Item?.EpisodeLabels;
@@ -43,7 +43,7 @@ public sealed partial class ItemDetailPage
         };
         _seriesPicker = dialog;
         bool Current() => ReferenceEquals(_seriesPicker, dialog) && !token.IsCancellationRequested
-            && ReferenceEquals(_seriesScreen, screen) && ReferenceEquals(screen.Selected, selectedSeason);
+            && ReferenceEquals(_seriesScreen, screen) && screen.Selected?.ContentId == seasonId;
         var searchBox = new TextBox { PlaceholderText = AppStrings.Get("web.search.placeholder"), Name = "SeriesEpisodeSearch" };
         AutomationProperties.SetName(searchBox, AppStrings.Get("web.search.label"));
         var shortcuts = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 };
@@ -62,14 +62,13 @@ public sealed partial class ItemDetailPage
         const int rangesPerGroup = 16;
         var firstRange = screen.Page / rangesPerGroup * rangesPerGroup;
         var page = (int?)null;
-        Episode? chosen = null;
+        string? revealId = null;
         string? chosenId = null;
         IReadOnlyList<SeriesEpisodeMatch> matches = [];
         var limit = 20;
         CancellationTokenSource? searchRead = null;
-        void Choose(Episode episode, string id)
+        void Choose(string id)
         {
-            chosen = episode;
             chosenId = id;
             dialog.Hide();
         }
@@ -87,17 +86,16 @@ public sealed partial class ItemDetailPage
                 {
                     if (ViewModel.Item is { Type: "episode" } episode && episode.ContentId != target)
                     {
-                        Choose(targetEpisode, target);
+                        Choose(target);
                         return;
                     }
-                    page = rail.PageFor(target);
-                    _seriesRevealKey = target;
+                    revealId = target;
                     dialog.Hide();
                 }));
         }
         if (latest != null)
             shortcuts.Children.Add(LabeledButton($"{AppStrings.Get("web.notifications.series.sortLatestEpisode")} {SeriesEpisodeCode(latest)}",
-                () => Choose(latest, latest.ContentId)));
+                () => Choose(latest.ContentId)));
 
         void RenderRanges()
         {
@@ -152,7 +150,7 @@ public sealed partial class ItemDetailPage
             foreach (var match in matches.Take(limit))
             {
                 var button = LabeledButton($"\u200E{SeriesEpisodeCode(match.Row, match.ContentId)}\u200E  {match.Title}",
-                    () => Choose(match.Row, match.ContentId));
+                    () => Choose(match.ContentId));
                 button.HorizontalAlignment = HorizontalAlignment.Stretch;
                 button.HorizontalContentAlignment = HorizontalAlignment.Left;
                 results.Children.Add(button);
@@ -174,7 +172,8 @@ public sealed partial class ItemDetailPage
             if (string.IsNullOrWhiteSpace(term)) { RenderRanges(); return; }
             try
             {
-                var found = await Task.Run(() => SeriesEpisodeNavigation.Search(episodes, term,
+                var rowsToSearch = screen.Rail.Episodes;
+                var found = await Task.Run(() => SeriesEpisodeNavigation.Search(rowsToSearch, term,
                     air => DateTimeDisplay.EpisodeAirDate(labels, air), current), current);
                 if (!Current() || current.IsCancellationRequested) return;
                 matches = found;
@@ -186,7 +185,7 @@ public sealed partial class ItemDetailPage
         {
             if (args.Key != VirtualKey.Enter || matches.FirstOrDefault() is not { } first) return;
             args.Handled = true;
-            Choose(first.Row, first.ContentId);
+            Choose(first.ContentId);
         };
         if (search) dialog.Opened += (_, _) => searchBox.Focus(FocusState.Programmatic);
         try { await dialog.ShowAsync(); }
@@ -199,8 +198,21 @@ public sealed partial class ItemDetailPage
             searchRead?.Dispose();
             if (current)
             {
-                if (chosen != null && chosenId != null) OpenSeriesEpisode(chosen, chosenId);
-                else if (page.HasValue) ChangeSeriesRange(page.Value - screen.Page);
+                if (chosenId != null && screen.Rail.EpisodeById(chosenId) is { } chosen)
+                    OpenSeriesEpisode(chosen, chosenId);
+                else if (revealId != null && screen.Rail.CardIndex(revealId) >= 0)
+                {
+                    screen.Browsed = false;
+                    screen.Page = screen.Rail.PageFor(revealId);
+                    _seriesRevealKey = revealId;
+                    RenderSeriesNavigation();
+                }
+                else if (page is int range)
+                {
+                    var anchor = rail.Cards[range * SeriesEpisodeNavigation.PageSize].Key;
+                    var destination = screen.Rail.CardIndex(anchor) >= 0 ? screen.Rail.PageFor(anchor) : range;
+                    ChangeSeriesRange(destination - screen.Page);
+                }
                 (search ? _seriesSearch : _seriesRange)?.Focus(FocusState.Programmatic);
             }
         }

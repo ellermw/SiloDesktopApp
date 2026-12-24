@@ -317,6 +317,7 @@ public sealed partial class ItemDetailPage
         var key = $"stack:{run[0].ContentId}";
         if (!screen.Unfolded.Add(key)) screen.Unfolded.Remove(key);
         var destination = screen.Unfolded.Contains(key) ? run[0].ContentId : key;
+        screen.Browsed = true;
         try
         {
             await MergeSeriesRailAsync(screen, () => ReferenceEquals(screen, _seriesScreen)

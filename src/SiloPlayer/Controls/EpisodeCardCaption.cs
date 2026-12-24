@@ -16,15 +16,17 @@ public sealed partial class EpisodeCardCaption : StackPanel
     public EpisodeCaptionPresentation Presentation { get; private set; }
     private readonly FrameworkElement _translationIndicator;
     private readonly bool _seriesRail;
+    private readonly Episode? _playbackEpisode;
 
     public EpisodeCardCaption(Episode episode, string? formattedAirDate, bool hideOverview,
-        bool compactTv, bool current, string? episodeLabels = null, bool seriesRail = false)
-        : this(episode, formattedAirDate, hideOverview, compactTv, current, episode.UserData?.Played == true, episodeLabels, seriesRail) { }
+        bool compactTv, bool current, string? episodeLabels = null, bool seriesRail = false, Episode? playbackEpisode = null)
+        : this(episode, formattedAirDate, hideOverview, compactTv, current, episode.UserData?.Played == true, episodeLabels, seriesRail, playbackEpisode) { }
 
     public EpisodeCardCaption(Episode episode, string? formattedAirDate, bool hideOverview,
-        bool compactTv, bool current, bool watched, string? episodeLabels = null, bool seriesRail = false)
+        bool compactTv, bool current, bool watched, string? episodeLabels = null, bool seriesRail = false, Episode? playbackEpisode = null)
     {
         Name = "EpisodeCardCaption";
+        _playbackEpisode = playbackEpisode;
         _seriesRail = seriesRail;
         Presentation = Present(episode, formattedAirDate, hideOverview, episodeLabels);
         Spacing = 4;
