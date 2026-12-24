@@ -422,6 +422,73 @@ public static class AdminBackupRestoreModel
         return caveats;
     }
 
+    // ── Explanations (restoreExplanation.ts) ─────────────────────────
+
+    /// <summary>What a settings page leaves out or clears, by setting status, in the order shown.</summary>
+    private static readonly (string Status, string Key)[] SettingNotes =
+    [
+        ("needs_another_key", "web.admin.backups.restore.caveat.otherKeySettings"),
+        ("cleared", "web.admin.backups.restore.caveat.credentialsCleared"),
+        ("unverified_backup", "web.admin.backups.restore.caveat.unverifiedSettings"),
+        ("kept_stricter", "web.admin.backups.restore.caveat.stricterSettings"),
+        ("managed_by_environment", "web.admin.backups.restore.caveat.environmentSettings"),
+    ];
+
+    /// <summary>Whether this build has words for every status, so the server's own text isn't needed.</summary>
+    private static bool KnowsStatuses(IEnumerable<string?> statuses) => statuses.All(status =>
+        status is "on_this_server" or "differs" or "restored" || SettingNotes.Any(note => note.Status == status));
+
+    private static IReadOnlyList<(string Status, string Text)> Notes(IReadOnlyCollection<string?> statuses) => SettingNotes
+        .Select(note => (note.Status, note.Key, Count: statuses.Count(status => status == note.Status)))
+        .Where(note => note.Count > 0).Select(note => (note.Status, Counted(note.Key, note.Count))).ToArray();
+
+    /// <summary>
+    /// What a preview row says about an item, one sentence per line. A settings page's comes from its settings; the server's
+    /// text stands in for a status this build doesn't know.
+    /// </summary>
+    public static IReadOnlyList<string> ItemExplanation(AdminBackupRestoreItem item)
+    {
+        var statuses = (item.Settings ?? []).Select(setting => setting.Status).ToArray();
+        if (KnowsStatuses(statuses) && Notes(statuses) is { Count: > 0 } notes) return notes.Select(note => note.Text).ToArray();
+        if (item.Message is { Length: > 0 } message) return [AdminBackupText.Plain(message, 500)];
+        return item.Reason is { Length: > 0 } reason && KnownReasonSentence(reason) is { } sentence ? [sentence] : [];
+    }
+
+    /// <summary>What the report says happened to an item, one sentence per line, besides its error.</summary>
+    public static IReadOnlyList<string> ReportExplanation(AdminBackupRestoreReportItem item)
+    {
+        var settings = item.Settings ?? [];
+        var statuses = settings.Select(setting => setting.Status).ToArray();
+        if (settings.Length == 0 || !KnowsStatuses(statuses))
+        {
+            // Another kind of item, a page left out because it changed, an older report, or a status this build doesn't know.
+            // For the changed page the server's message adds nothing to the reason.
+            var changed = item.Section == "settings" && item.Reason == "changed_since_preview";
+            return new[] { item.Outcome == "left_out" && item.Reason is { Length: > 0 } reason ? KnownReasonSentence(reason) : null,
+                    changed || item.Message == null ? null : AdminBackupText.Plain(item.Message, 500) }
+                .Concat((item.Notes ?? []).Select(note => AdminBackupText.Plain(note, 500)))
+                .Where(line => !string.IsNullOrEmpty(line)).Select(line => line!).ToArray();
+        }
+        // Identifiers, so a plain comma.
+        string KeysOf(string status) => string.Join(", ", settings.Where(setting => setting.Status == status).Select(setting => AdminBackupText.Plain(setting.Key, 400)));
+        var lines = new List<string>();
+        if (KeysOf("restored") is { Length: > 0 } restored) lines.Add(T("web.admin.backups.restore.run.restoredKeys", new { keys = restored }));
+        // The report has no settings table, so it names what was cleared.
+        lines.AddRange(Notes(statuses).Select(note => note.Status == "cleared"
+            ? T("web.admin.backups.restore.run.clearedKeys", new { keys = KeysOf("cleared") }) : note.Text));
+        return lines;
+    }
+
+    /// <summary>
+    /// Whether a settings page's settings are kept back for more than one reason. A status this build doesn't know may be
+    /// another reason, so it counts as one.
+    /// </summary>
+    public static bool HasMixedReasons(AdminBackupRestoreItem item)
+    {
+        var statuses = (item.Settings ?? []).Select(setting => setting.Status).ToArray();
+        return !KnowsStatuses(statuses) || Notes(statuses).Count > 1;
+    }
+
     public static string ReportHeadline(AdminBackupRestoreCounts counts)
     {
         var parts = new List<string>
@@ -494,9 +561,11 @@ public static class AdminBackupRestoreModel
             {
                 case AdminRestoreItemState.Same: same.Add(item); break;
                 case AdminRestoreItemState.Blocked:
-                    var key = item.Reason ?? "status:" + item.Status;
+                    // A page kept back for several reasons names each in its row, under the general heading.
+                    var mixed = HasMixedReasons(item);
+                    var key = mixed ? "mixed" : item.Reason ?? "status:" + item.Status;
                     var title = BlockedTitleKey(item);
-                    if (!AdminText.Has(title)) title = "web.admin.backups.restore.blocked.fallback";
+                    if (mixed || !AdminText.Has(title)) title = "web.admin.backups.restore.blocked.fallback";
                     if (!blocked.TryGetValue(key, out var group)) { group = (title, []); blocked[key] = group; order.Add(key); }
                     group.Items.Add(item); break;
                 default: restorable.Add(item); break;

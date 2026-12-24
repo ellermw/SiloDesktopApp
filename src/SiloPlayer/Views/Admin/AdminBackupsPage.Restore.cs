@@ -612,8 +612,7 @@ public sealed partial class AdminBackupsPage
     private FrameworkElement ItemDetails(AdminBackupRestoreItem item)
     {
         var details = new StackPanel { Spacing = 6, Margin = new(28, 0, 0, 0) };
-        var why = item.Message is { Length: > 0 } message ? AdminBackupText.Plain(message, 500) : item.Reason is { Length: > 0 } reason ? Model.KnownReasonSentence(reason) : null;
-        if (why != null) details.Children.Add(Status(why, item.Selectable == true ? "muted" : "warn"));
+        foreach (var why in Model.ItemExplanation(item)) details.Children.Add(Status(why, item.Selectable == true ? "muted" : "warn"));
         if (item.Library?.Paths is { Length: > 1 } paths) foreach (var path in paths) details.Children.Add(Text(AdminPathText.Whole(AdminBackupText.Plain(path, 400)), 12, true));
         if (item.Library?.MissingPaths is { Length: > 0 } missingPaths) details.Children.Add(Text(T("web.admin.backups.restore.rows.cantOpen", new { paths = string.Join(", ", missingPaths.Select(path => AdminPathText.Whole(AdminBackupText.Plain(path, 400)))) }), 12));
         if (item.MissingBlobs!.Length > 0) details.Children.Add(Status(T("web.admin.backups.restore.rows.filesMissing", AdminBackupText.Counted(item.MissingBlobs.Length)), "warn"));
@@ -998,12 +997,8 @@ public sealed partial class AdminBackupsPage
             var outcome = T("web.admin.backups.restore.outcome." + Model.Camel(item.Outcome!));
             var entry = new StackPanel { Spacing = 2 };
             entry.Children.Add(Rich(AdminBackupText.Runs("web.admin.backups.restore.run.itemLine", new { label = Model.DisplayLabel(item.Kind, item.Label), section = Model.SectionTitle(item.Section!), outcome }), 14));
-            var details = new List<string?>
-            {
-                item.Outcome == "left_out" && item.Reason is { Length: > 0 } reason ? Model.KnownReasonSentence(reason) : null,
-                item.Error is { } error ? AdminBackupValidation.SafeServerText(error) : null, item.Message is { } reportMessage ? AdminBackupText.Plain(reportMessage, 500) : null,
-            };
-            details.AddRange(item.Notes!.Select(note => AdminBackupText.Plain(note, 500)));
+            var details = new List<string?> { item.Error is { } error ? AdminBackupValidation.SafeServerText(error) : null };
+            details.AddRange(Model.ReportExplanation(item));
             if (item.MissingBlobs!.Length > 0) details.Add(T("web.admin.backups.restore.run.filesMissing", AdminBackupText.Counted(item.MissingBlobs.Length)));
             details.Add(item.RestartKeys!.Length > 0 ? T("web.admin.backups.restore.run.restartKeys", new { keys = string.Join(", ", item.RestartKeys.Select(restartKey => AdminBackupText.Plain(restartKey, 400))) })
                 : item.RestartRequired == true ? T("web.admin.backups.restore.run.restart") : null);

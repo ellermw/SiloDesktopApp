@@ -29,6 +29,8 @@ public sealed record AdminBackupsState
     public bool SettingsLoaded { get; init; }
     public bool SettingsLoading { get; init; }
     public bool SettingsLoadFailed { get; init; }
+    /// <summary>The server reports <c>backup.before_upgrade</c>; an older one has no such backup to turn on or off.</summary>
+    public bool BeforeUpgradeOffered { get; init; }
     public IReadOnlyDictionary<string, string> Values { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> PersistedValues { get; init; } = new Dictionary<string, string>();
     public IReadOnlyCollection<string> DirtyKeys { get; init; } = [];
@@ -921,6 +923,7 @@ public sealed class AdminBackupsController : IDisposable
                 {
                     Values = values, PersistedValues = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(persisted),
                     DirtyKeys = dirty, Errors = Validate(values, dirty),
+                    BeforeUpgradeOffered = _snapshot?.Values.ContainsKey(Present.BeforeUpgradeKey) == true,
                 };
             }
         }
