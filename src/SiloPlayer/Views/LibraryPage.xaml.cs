@@ -2135,6 +2135,7 @@ public sealed partial class LibraryPage : Page,
             // A filter or viewport recovery can publish the first result instead of LoadCommand.
             if (!_libraryCatalogLoaded && ViewModel.HasCatalogResult && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
                 _libraryCatalogLoaded = true;
+            RestoreRetryLetters();
             UpdateVirtualGridMetrics();
             // An empty recovery seek can be followed by a smaller exact count.
             // Clamp and load the new viewport even if native scrolling hasn't caught up.
@@ -3595,6 +3596,20 @@ public sealed partial class LibraryPage : Page,
     }
 
     private bool _libraryRetrying;
+    private Func<bool>? _retryLetterOwner;
+
+    private void RestoreRetryLetters()
+    {
+        if (_retryLetterOwner is not { } current) return;
+        if (!current() || !string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
+        {
+            _retryLetterOwner = null;
+            return;
+        }
+        if (!ViewModel.HasCatalogResult) return;
+        _retryLetterOwner = null;
+        _ = ViewModel.EnsureLetterIndexAsync();
+    }
 
     private async void LibraryRetry_Click(object sender, RoutedEventArgs e)
     {
@@ -3621,13 +3636,14 @@ public sealed partial class LibraryPage : Page,
 
             var query = ViewModel.QueryVersion;
             ViewModel.DismissError();
+            // Scrolling can replace this read after a failed catch-up retired the index.
+            // Let the first successful window for this retry restore it, whichever read wins.
+            _retryLetterOwner = () => Current() && query == ViewModel.QueryVersion;
             await EnsureVisibleRangeLoadedAsync(force: true);
             if (!Current() || query != ViewModel.QueryVersion) return;
             // Read-ahead can satisfy this range without raising WindowLoaded.
             QueueRenderVirtualGrid(force: true);
-            // A failed catch-up can retire the letter index while keeping the scroll extent.
-            if (ViewModel.HasCatalogResult && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
-                _ = ViewModel.EnsureLetterIndexAsync();
+            RestoreRetryLetters();
         }
         finally { _libraryRetrying = false; }
     }

@@ -342,15 +342,19 @@ internal static class LibraryReconnectNativeFixture
             Program.Log("PASS: a failed background refresh keeps the grid and position, and Try again reads the viewport once.");
 
             // This time not even the first chunk is confirmed. Only the extent survives.
-            wire.CatalogFails = true;
-            reads = wire.WindowSeeks.Count;
-            Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true), "reconnect before first-chunk failure");
-            await page.CatchUpAfterReconnectAsync();
-            await Until(() => wire.WindowSeeks.Count >= reads + 2 && failed.Visibility == Visibility.Visible && !page.ViewModel.IsLoading, State);
             var canvas = (Canvas)page.FindName("VirtualGridCanvas");
-            Check(canvas.Opacity == 0 && page.ViewModel.TotalCount == total && !page.ViewModel.HasRenderableContent,
-                "unconfirmed placeholders must not show through the failure panel");
-            wire.CatalogFails = false;
+            async Task FailFirstChunkAsync()
+            {
+                wire.CatalogFails = true;
+                var before = wire.WindowSeeks.Count;
+                Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true), "reconnect before first-chunk failure");
+                await page.CatchUpAfterReconnectAsync();
+                await Until(() => wire.WindowSeeks.Count >= before + 2 && failed.Visibility == Visibility.Visible && !page.ViewModel.IsLoading, State);
+                Check(canvas.Opacity == 0 && page.ViewModel.TotalCount == total && !page.ViewModel.HasRenderableContent,
+                    "unconfirmed placeholders must not show through the failure panel");
+                wire.CatalogFails = false;
+            }
+            await FailFirstChunkAsync();
             reads = wire.WindowSeeks.Count;
             Press("LibraryLoadRetry");
             await Until(() => wire.WindowSeeks.Count > reads && page.ViewModel.WindowStartIndex > 0 && failed.Visibility == Visibility.Collapsed, State);
@@ -358,6 +362,23 @@ internal static class LibraryReconnectNativeFixture
             await Task.Delay(300);
             Check(wire.WindowSeeks[reads] > 0 && canvas.Opacity == 1 && Math.Abs(scroll.VerticalOffset - near) < 2,
                 "a failed first chunk must retry at the retained offset, not at the top");
+
+            // Hold both windows until scrolling has replaced the retry and its click handler has returned.
+            await FailFirstChunkAsync();
+            reads = wire.WindowSeeks.Count;
+            var retrying = typeof(LibraryPage).GetField("_libraryRetrying", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var gate = wire.WindowGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                Press("LibraryLoadRetry");
+                await Until(() => wire.WindowSeeks.Count > reads && retrying.GetValue(page) is true, State);
+                scroll.ChangeView(null, 18000, null, true);
+                await Until(() => wire.WindowSeeks[^1] > wire.WindowSeeks[reads] && retrying.GetValue(page) is false, State);
+                Check(page.ViewModel.WindowStartIndex < 0 && !RailReady(), "the replacement window is still pending");
+            }
+            finally { wire.WindowGate = null; gate.TrySetResult(); }
+            await Until(() => page.ViewModel.WindowStartIndex > wire.WindowSeeks[reads] && !page.ViewModel.IsLoading && RailReady(),
+                () => "Scrolling during Try again did not restore cards and letter navigation. " + State());
 
             // Repopulate the failed range through read-ahead, which doesn't publish WindowLoaded.
             var cards = (Dictionary<int, LibraryGridCard>)typeof(LibraryPage)
@@ -408,6 +429,7 @@ internal static class LibraryReconnectNativeFixture
         internal int? FailAfterWindowReads;
         internal string RecommendedFailure = "none";
         internal readonly List<int> WindowSeeks = [];
+        internal TaskCompletionSource? WindowGate;
         internal int RecommendedLayoutReads;
         internal TaskCompletionSource? RecommendedLayoutGate;
         internal TaskCompletionSource RecommendedLayoutStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -420,6 +442,7 @@ internal static class LibraryReconnectNativeFixture
             if (path == "/api/v2/user/libraries") return Reply(new { items = new[] { new { id = 41, name = "Fixture movies", type = "movie" }, new { id = 42, name = "Retry movies", type = "movie" } } });
             if (path == "/api/v2/settings/values/effective" && request.RequestUri.Query.Contains("ui.disabled_library_ids"))
                 return Reply(new { items = new[] { new { key = "ui.disabled_library_ids", value = Array.Empty<int>() } } });
+            if (path == "/api/v2/catalog/search/capabilities") return Reply(new { letter_index = true });
             if (path == "/api/v2/catalog/letters" && LettersEnabled)
             {
                 if (CatalogFails) return Reply(new { detail = "Synthetic catalog failure" }, HttpStatusCode.ServiceUnavailable);
@@ -434,14 +457,16 @@ internal static class LibraryReconnectNativeFixture
                 var limit = int.Parse(query["limit"]); var offset = query.TryGetValue("seek", out var seek) ? int.Parse(seek) : 0;
                 if (query.TryGetValue("cursor", out var cursor) && !query.ContainsKey("seek") && cursor.StartsWith("next:", StringComparison.Ordinal))
                     offset = int.Parse(cursor[5..]);
-                if (query.ContainsKey("skip_total")) WindowSeeks.Add(offset);
+                var window = query.ContainsKey("skip_total");
+                if (window) WindowSeeks.Add(offset);
                 if (CatalogFails) return Reply(new { detail = "Synthetic catalog failure" }, HttpStatusCode.ServiceUnavailable);
                 if (FailAfterWindowReads is { } allowed && WindowSeeks.Count > allowed) return Reply(new { detail = "Synthetic chunk failure" }, HttpStatusCode.ServiceUnavailable);
                 var total = EmptyCatalog ? 0 : Total;
                 var count = Math.Max(0, Math.Min(limit, total - offset));
                 return Reply(new { items = Enumerable.Range(offset, count).Select(index => new { content_id = Id(index), title = "Fixture " + Id(index), type = "movie" }),
                     total, total_exact = !query.ContainsKey("skip_total"), window_cursor = "window",
-                    page = new { has_more = offset + count < total, next_cursor = "next:" + (offset + count) } });
+                    page = new { has_more = offset + count < total, next_cursor = "next:" + (offset + count) } },
+                    gate: window ? WindowGate : null, ct: ct);
             }
             if (path.EndsWith("/layout") && RecommendedEnabled)
             {
@@ -478,7 +503,11 @@ internal static class LibraryReconnectNativeFixture
             return await Reply(body);
         }
 
-        private static Task<HttpResponseMessage> Reply(object body, HttpStatusCode status = HttpStatusCode.OK)
-            => Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json") });
+        private static async Task<HttpResponseMessage> Reply(object body, HttpStatusCode status = HttpStatusCode.OK,
+            TaskCompletionSource? gate = null, CancellationToken ct = default)
+        {
+            if (gate is not null) await gate.Task.WaitAsync(ct);
+            return new HttpResponseMessage(status) { Content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json") };
+        }
     }
 }
