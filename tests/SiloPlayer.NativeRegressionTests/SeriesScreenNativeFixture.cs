@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
@@ -317,6 +318,7 @@ internal static class SeriesScreenNativeFixture
             await VerifyTextSizeAsync(frame, fixture);
             await VerifyPartyFollowsNewestChoiceAsync(frame, fixture);
             await VerifyWatchedRailRefreshAsync(frame, fixture);
+            await VerifyPlaybackInventoryAsync(frame, fixture);
             await VerifyRailRefreshAsync(frame, fixture);
             Program.Log("PASS: shared series screen, season deep link, virtualized 50-card ranges, in-place episode, single season, missing stack, upcoming card and narrow season details.");
         }
@@ -405,6 +407,75 @@ internal static class SeriesScreenNativeFixture
             && Eighth()?.FocusState == FocusState.Keyboard && Math.Abs(rail.HorizontalOffset - offset) < 1,
             "watched and playback refreshes preserve the browsed offset and keyboard focus");
         wire.WatchedCount = 1;
+    }
+
+    /// <summary>
+    /// The rail reads which episodes another library can play apart from its own rows. That answer must outlive a
+    /// refresh of the rail, a failed refresh of the answer itself, and a first failure must say what can be retried.
+    /// </summary>
+    private static async Task VerifyPlaybackInventoryAsync(Frame frame, Services fixture)
+    {
+        var failures = new List<string>();
+        var wire = fixture.Transport;
+        wire.FailPlaybackInventory = true;
+        frame.Width = 1200;
+        frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long", 73), PageTransitionHelper.ForPageChange());
+        var page = (ItemDetailPage)frame.Content;
+        await Until(() => RailItems(page) == 50 && wire.PlaybackInventoryReads > 0, "rail beside a failing playback read");
+        var repeater = Field<ItemsRepeater>(page, "_seriesRepeater");
+        var retry = Field<Button>(page, "_seriesRetry");
+        var status = Field<TextBlock>(page, "_seriesRailStatus");
+        FrameworkElement? FirstCard() => repeater.TryGetElement(0) is FrameworkElement cell
+            && Descendants<Button>(cell).Any(button => Equals(button.Tag, "e1")) ? cell : null;
+        bool Playable() => FirstCard() is { } card && Descendants<Button>(card).Any(button => button.Content is FontIcon { Glyph: "\uE768" });
+        bool ReadSettled() => typeof(ItemDetailPage).GetField("_seriesPlaybackRead", Private)!.GetValue(page) == null;
+        await Until(() => ReadSettled() && FirstCard() != null, "failed playback read settles");
+        Check(!Playable(), "The fixture's first card must have no file in its own library.");
+        // The web page keeps this to the open season panel, with the reason beside the button.
+        if (retry.Visibility == Visibility.Visible) failures.Add("A failed optional playback read put a button without a reason above a loaded rail.");
+        Invoke(Field<Button>(page, "_seriesMore"));
+        await Until(() => Field<Border>(page, "_seriesSeasonPanel").Visibility == Visibility.Visible, "season panel opens");
+        if (retry.Visibility != Visibility.Visible || status.Visibility != Visibility.Visible || status.Text.Length == 0)
+            failures.Add("The open season panel did not offer the failed playback read with its reason.");
+        wire.FailPlaybackInventory = false;
+        Invoke(retry);
+        await Until(() => Playable() && retry.Visibility == Visibility.Collapsed && status.Visibility == Visibility.Collapsed,
+            "retry restores Quick Play and withdraws the notice");
+        Invoke(Field<Button>(page, "_seriesMore"));
+
+        async Task RefreshRailAsync(string content)
+        {
+            var slice = repeater.ItemsSource;
+            typeof(ItemDetailPage).GetMethod("OnSeriesEvent", Private)!.Invoke(page,
+                ["catalog", "catalog.item.changed", JsonSerializer.SerializeToElement(new { content_id = content })]);
+            await Until(() => !ReferenceEquals(repeater.ItemsSource, slice) && FirstCard() is { ActualWidth: > 0 }, "rail refreshed with new cards");
+        }
+        var held = wire.PlaybackInventory = new Wire.Held();
+        await RefreshRailAsync("season-1");
+        await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (!Playable()) failures.Add("A rail refresh removed Quick Play until the playback read answered again.");
+        wire.FailPlaybackInventory = true;
+        held.Release.TrySetResult();
+        wire.PlaybackInventory = null;
+        await Until(() => ReadSettled() && FirstCard() != null, "failed playback refresh settles");
+        if (!Playable()) failures.Add("A failed playback refresh removed Quick Play that already worked.");
+        wire.FailPlaybackInventory = false;
+
+        // Keyboard focus on a part of a multi-episode video stays there while the rows behind it refresh.
+        await (Task)typeof(ItemDetailPage).GetMethod("SwitchSeriesDetailAsync", Private)!.Invoke(page, ["e1", null, null])!;
+        var tabs = (Panel)page.FindName("EpisodePartsTabs");
+        await Until(() => page.ViewModel.Item?.ContentId == "e1" && tabs.Children.Count == 2 && ((Control)tabs.Children[1]).IsLoaded, "episode part tabs");
+        typeof(ItemDetailPage).GetMethod("SelectEpisodePart", Private)!.Invoke(page, [1]);
+        var tab = (Control)tabs.Children[1];
+        Check(tab.Focus(FocusState.Keyboard), "Could not focus an episode part with the keyboard.");
+        await RefreshRailAsync("season-1");
+        await Until(() => tabs.Children.Count == 2 && !ReferenceEquals(tabs.Children[1], tab), "refreshed episode part tabs");
+        await Task.Delay(200);
+        if (!ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), tabs.Children[1]))
+            failures.Add("A rail refresh took keyboard focus away from the selected episode part.");
+
+        Check(failures.Count == 0, string.Join(" | ", failures));
+        Program.Log("PASS: Quick Play from another library, the playback retry and the focused episode part survive rail refreshes.");
     }
 
     private static async Task VerifyRailRefreshAsync(Frame frame, Services fixture)
@@ -912,6 +983,9 @@ internal static class SeriesScreenNativeFixture
         internal int RailPosts;
         internal volatile int WatchedCount = 1;
         internal volatile Held? PartSnapshot;
+        internal volatile Held? PlaybackInventory;
+        internal volatile bool FailPlaybackInventory;
+        internal volatile int PlaybackInventoryReads;
         internal volatile int PartPosition;
         internal int TranslationStatusReads, RoomWrites;
         /// <summary>A reply that waits until the fixture releases it.</summary>
@@ -1025,6 +1099,12 @@ internal static class SeriesScreenNativeFixture
             {
                 SecondSeasonEntered.TrySetResult();
                 await SecondSeasonRelease.Task.WaitAsync(ct);
+            }
+            if (path == "/api/v2/catalog/series/series-long/seasons/1/episodes" && request.RequestUri.Query.Length == 0)
+            {
+                Interlocked.Increment(ref PlaybackInventoryReads);
+                if (PlaybackInventory is { } inventory) await inventory.PassAsync(ct);
+                if (FailPlaybackInventory) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
             }
             if (path == "/art/broken.png") return new HttpResponseMessage(HttpStatusCode.NotFound);
             if (path is "/art/series.png" or "/art/episode.png")
