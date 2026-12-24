@@ -458,9 +458,12 @@ internal static class AdminMaintenanceNativeFixture
             var titleTop = title.TransformToVisual(panel).TransformPoint(default).Y;
             Check(Math.Abs(origin.X + header.ActualWidth - panel.ActualWidth) <= 1.5, $"Restart Server ends at the header's end at {width}px");
             Check(origin.X >= -0.5 && origin.Y >= titleTop - 0.5, $"Restart Server stays inside the header at {width}px");
-            // The official subtitle stops at 72ch, so the button stays beside the title until the column is narrower than both.
-            if (width >= 1100) Check(origin.Y < titleTop + title.ActualHeight, $"Restart Server is level with the title at {width}px");
-            if (width <= 800) Check(origin.Y >= titleTop + title.ActualHeight, $"Restart Server wraps under the title at {width}px");
+            // The official subtitle stops at 72ch, so the actions wrap only once the header is narrower than it, the gap and the button.
+            var subtitle = Descendants(panel).OfType<TextBlock>().Single(text => text.Text.StartsWith("Operational tools", StringComparison.Ordinal));
+            var fits = subtitle.MaxWidth + 24 + header.ActualWidth <= panel.ActualWidth + 1;
+            var level = origin.Y < titleTop + title.ActualHeight;
+            Check(subtitle.MaxWidth is > 450 and < 750, $"the subtitle stops at 72ch ({subtitle.MaxWidth:0})");
+            Check(level == fits, $"Restart Server is {(fits ? "level with" : "under")} the title at {width}px");
             Program.Log($"TRACE restart header {width}: shell={shell.ActualWidth}, header={panel.ActualWidth}x{panel.ActualHeight}, button=({origin.X},{origin.Y}) {header.ActualWidth}x{header.ActualHeight}");
             await CaptureSourceAsync(outer, banner, $"maintenance-restart-header-{width}.png");
         }
