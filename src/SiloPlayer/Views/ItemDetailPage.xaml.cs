@@ -5168,14 +5168,16 @@ public sealed partial class ItemDetailPage : Page
     {
         var item = ViewModel.Item;
         IReadOnlyList<Episode> episodes;
-        if (_seriesScreen is { } screen && EpisodeRange.IndexOfRow(screen.Episodes, currentContentId) >= 0)
-            episodes = screen.Episodes;
-        else if (ViewModel.IsSeries) episodes = ViewModel.Episodes.ToArray();
-        else if (item?.Type == "episode" && _siblingEpisodes.Any(row => EpisodeRange.Count(row) > 1))
-            episodes = _siblingEpisodes;
-        else return;
-
-        var currentIdx = EpisodeRange.IndexOfRow(episodes, currentContentId);
+        var currentIdx = _seriesScreen?.Rail.EpisodeIndex(currentContentId) ?? -1;
+        if (currentIdx >= 0) episodes = _seriesScreen!.Rail.Episodes;
+        else
+        {
+            if (ViewModel.IsSeries) episodes = ViewModel.Episodes;
+            else if (item?.Type == "episode" && _siblingEpisodes.Any(row => EpisodeRange.Count(row) > 1))
+                episodes = _siblingEpisodes;
+            else return;
+            currentIdx = EpisodeRange.IndexOfRow(episodes, currentContentId);
+        }
         if (currentIdx < 0 || currentIdx >= episodes.Count - 1) return;
 
         var next = episodes[currentIdx + 1];
@@ -8193,8 +8195,7 @@ public sealed partial class ItemDetailPage : Page
     private (string? SeasonId, string? Language) EpisodeTranslationTarget()
     {
         if (_seriesScreen is { Selected: { } selected } screen)
-            return (selected.ContentId, screen.Episodes.FirstOrDefault(episode =>
-                !string.IsNullOrWhiteSpace(episode.PendingTranslationLanguage))?.PendingTranslationLanguage);
+            return (selected.ContentId, screen.Rail.PendingTranslationLanguage);
         var item = ViewModel.Item;
         var seasonId = item?.Type == "season" ? item.ContentId
             : item?.Type == "series" && ViewModel.Seasons.Count == 1 ? ViewModel.Seasons[0].ContentId : null;
@@ -8269,25 +8270,23 @@ public sealed partial class ItemDetailPage : Page
                 if (!Current()) return;
                 var response = await api.GetItemEpisodesAsync(seasonId, libraryId, ct);
                 if (!Current()) return;
+                bool pending;
                 if (_seriesScreen is { } screen)
                 {
                     screen.Episodes = response.Episodes;
                     await MergeSeriesRailAsync(screen, Current, ct, align: false);
                     if (!Current()) return;
-                    if (ViewModel.Item?.Type == "episode")
-                    {
-                        _siblingEpisodes.Clear();
-                        _siblingEpisodes.AddRange(screen.Episodes);
-                        UpdateEpisodeRangePresentation();
-                    }
+                    if (ViewModel.Item?.Type == "episode") UpdateEpisodeRangePresentation();
+                    pending = screen.Rail.PendingTranslationLanguage != null;
                 }
                 else
                 {
                     ViewModel.Episodes.Clear();
                     foreach (var episode in response.Episodes) ViewModel.Episodes.Add(episode);
                     LayoutEpisodeGrid();
+                    pending = response.Episodes.Any(e => !string.IsNullOrWhiteSpace(e.PendingTranslationLanguage));
                 }
-                if (!response.Episodes.Any(e => !string.IsNullOrWhiteSpace(e.PendingTranslationLanguage)))
+                if (!pending)
                 { TranslateEpisodesButton.Visibility = Visibility.Collapsed; break; }
             }
         }

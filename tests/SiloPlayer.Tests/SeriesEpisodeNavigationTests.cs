@@ -36,11 +36,20 @@ public sealed class SeriesEpisodeNavigationTests
     {
         var episodes = Enumerable.Range(700, 51).Select(number => Row(number)).ToArray();
         episodes[0].Title = "751 stories";
+        episodes[0].PendingTranslationLanguage = "es";
+        foreach (var episode in episodes.Take(50)) episode.UserData = new() { Played = true };
         episodes[^1].AirDate = "2026-12-23";
         episodes[^1].SpannedEpisodes = [new() { ContentId = "part", EpisodeNumber = 751, Title = "Finale" }];
         var cards = SeriesEpisodeNavigation.Merge(episodes, [], new(2026, 12, 23));
+        var rail = new SeriesEpisodeRail(episodes, [], cards);
         Assert.Equal(2, SeriesEpisodeNavigation.PageCount(cards.Count));
-        Assert.Equal(1, SeriesEpisodeNavigation.PageFor(cards, "part"));
+        Assert.Equal(1, rail.PageFor("part"));
+        Assert.Same(episodes[^1], rail.EpisodeById("part"));
+        Assert.Equal(50, rail.Slice(0).Length);
+        Assert.Same(cards[^1], Assert.Single(rail.Slice(1)));
+        Assert.True(rail.IsRangeWatched(0));
+        Assert.False(rail.IsRangeWatched(1));
+        Assert.Equal("es", rail.PendingTranslationLanguage);
         Assert.Equal(["part", "700"], SeriesEpisodeNavigation.Search(episodes, "751").Select(match => match.ContentId));
         Assert.Equal("part", Assert.Single(SeriesEpisodeNavigation.Search(episodes, "S01E751")).ContentId);
         Assert.Empty(SeriesEpisodeNavigation.Search(episodes, "S02E751"));
@@ -58,6 +67,10 @@ public sealed class SeriesEpisodeNavigationTests
         ];
         var today = new DateOnly(2026, 12, 23);
         var cards = SeriesEpisodeNavigation.Merge([playable], unavailable, today);
+        var rail = new SeriesEpisodeRail([playable], unavailable, cards);
+        Assert.True(rail.HasMissingEpisodes);
+        Assert.True(rail.ContainsEpisode("4"));
+        Assert.Equal(1, rail.CardIndex("stack:3"));
         Assert.Equal(["1", "stack:3", "10", "11"], cards.Select(card => card.Key));
         Assert.Equal("9", cards[1].Last.ContentId);
         Assert.Equal(SeriesEpisodeKind.Upcoming, cards[2].Kind);

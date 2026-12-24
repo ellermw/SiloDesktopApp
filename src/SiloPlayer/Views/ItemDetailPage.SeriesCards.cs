@@ -246,7 +246,7 @@ public sealed partial class ItemDetailPage
                 && ReferenceEquals(season, screen.Selected) && ReferenceEquals(visit, _navigationCts), visit.Token, align: false);
             if (!ReferenceEquals(visit, _navigationCts) || !ReferenceEquals(season, screen.Selected)) return;
             _seriesRevealKey = _seriesFocusKey = destination;
-            screen.Page = SeriesEpisodeNavigation.PageFor(screen.Cards, destination);
+            screen.Page = screen.Rail.PageFor(destination);
             RenderSeriesNavigation();
         }
         catch (OperationCanceledException) { }
@@ -396,7 +396,7 @@ public sealed partial class ItemDetailPage
                 await MergeSeriesRailAsync(screen, () => ReferenceEquals(screen, _seriesScreen)
                     && ReferenceEquals(visit, _navigationCts), visit.Token, align: false);
                 if (ReferenceEquals(screen, _seriesScreen) && ReferenceEquals(visit, _navigationCts)
-                    && screen.Cards.Any(card => card.Kind is SeriesEpisodeKind.Missing or SeriesEpisodeKind.MissingStack))
+                    && screen.Rail.HasMissingEpisodes)
                     await RefreshSeriesRequestStateAsync(screen);
             }
             if (ReferenceEquals(screen, _seriesScreen) && ReferenceEquals(visit, _navigationCts)) StartSeriesDayWatch(screen);

@@ -35,8 +35,13 @@ public sealed partial class ItemDetailPage
     private void UpdateEpisodeRangePresentation()
     {
         var item = ViewModel.Item;
-        var index = item?.Type == "episode" ? EpisodeRange.IndexOfRow(_siblingEpisodes, item.ContentId) : -1;
-        var row = index >= 0 ? _siblingEpisodes[index] : null;
+        Episode? row = null;
+        if (item?.Type == "episode")
+        {
+            if (_seriesScreen is { } screen) row = screen.Rail.EpisodeById(item.ContentId);
+            else if (EpisodeRange.IndexOfRow(_siblingEpisodes, item.ContentId) is var index && index >= 0)
+                row = _siblingEpisodes[index];
+        }
         _episodeRangeRow = row is not null && (_seriesScreen != null || row.ContentId == item?.ContentId) && EpisodeRange.Count(row) > 1
             ? row : null;
         if (item?.EpisodeNumber is { } episode && _episodeBreadcrumb is { } breadcrumb)

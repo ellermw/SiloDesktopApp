@@ -273,9 +273,7 @@ public sealed partial class ItemDetailPage
             || string.IsNullOrWhiteSpace(_playableContentId) || _navigationCts is not { } visit) return;
         var targetId = _playableContentId;
         var labels = item.EpisodeLabels;
-        var episodes = screen.Episodes;
-        var index = EpisodeRange.IndexOfRow(episodes, targetId);
-        var row = index >= 0 ? episodes[index] : ViewModel.Episodes.FirstOrDefault(value => value.ContentId == targetId);
+        var row = screen.Rail.EpisodeById(targetId);
         var targetSeason = row == null ? null : screen.Seasons.FirstOrDefault(season => season.SeasonNumber == row.SeasonNumber);
         var mode = item.UserData?.InProgressCount > 0 || !item.HasAuthoritativePlayTarget && row?.UserData?.IsInProgress == true ? "resume"
             : (item.UserData is { WatchedCount: > 0, Played: false }

@@ -18,6 +18,73 @@ public sealed record SeriesEpisodeMatch(Episode Row, string ContentId, long Numb
 
 public enum SeasonRequestOffer { None, Request, Requested, Follow, Unfollow }
 
+public sealed class SeriesEpisodeRail
+{
+    private readonly Dictionary<string, int> _episodeIndices = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _cardIndices = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _unavailableIds = new(StringComparer.Ordinal);
+    private readonly bool[] _watchedRanges;
+
+    public static SeriesEpisodeRail Empty { get; } = new([], [], []);
+
+    public SeriesEpisodeRail(IReadOnlyList<Episode> episodes, IReadOnlyList<Episode> unavailable,
+        IReadOnlyList<SeriesEpisodeCard> cards)
+    {
+        Episodes = episodes;
+        Cards = cards;
+        _watchedRanges = new bool[SeriesEpisodeNavigation.PageCount(cards.Count)];
+        Array.Fill(_watchedRanges, true);
+
+        for (var index = 0; index < episodes.Count; index++)
+        {
+            var row = episodes[index];
+            if (!string.IsNullOrWhiteSpace(row.ContentId)) _episodeIndices.TryAdd(row.ContentId, index);
+            if (PendingTranslationLanguage == null && !string.IsNullOrWhiteSpace(row.PendingTranslationLanguage))
+                PendingTranslationLanguage = row.PendingTranslationLanguage;
+        }
+        for (var index = 0; index < episodes.Count; index++)
+            foreach (var part in episodes[index].SpannedEpisodes ?? [])
+                if (!string.IsNullOrWhiteSpace(part.ContentId)) _episodeIndices.TryAdd(part.ContentId, index);
+
+        foreach (var row in unavailable) _unavailableIds.Add(row.ContentId);
+        for (var index = 0; index < cards.Count; index++)
+        {
+            var card = cards[index];
+            if (!string.IsNullOrWhiteSpace(card.Key)) _cardIndices.TryAdd(card.Key, index);
+            if (card.Kind == SeriesEpisodeKind.Playable)
+                foreach (var part in card.Episode.SpannedEpisodes ?? [])
+                    if (!string.IsNullOrWhiteSpace(part.ContentId)) _cardIndices.TryAdd(part.ContentId, index);
+            if (card.Kind != SeriesEpisodeKind.Playable || card.Episode.UserData?.Played != true)
+                _watchedRanges[index / SeriesEpisodeNavigation.PageSize] = false;
+            HasMissingEpisodes |= card.Kind is SeriesEpisodeKind.Missing or SeriesEpisodeKind.MissingStack;
+        }
+    }
+
+    public IReadOnlyList<Episode> Episodes { get; }
+    public IReadOnlyList<SeriesEpisodeCard> Cards { get; }
+    public bool HasMissingEpisodes { get; }
+    public string? PendingTranslationLanguage { get; }
+
+    public int EpisodeIndex(string? id) => id != null && _episodeIndices.TryGetValue(id, out var index) ? index : -1;
+    public Episode? EpisodeById(string? id)
+    {
+        var index = EpisodeIndex(id);
+        return index >= 0 ? Episodes[index] : null;
+    }
+    public int CardIndex(string? id) => id != null && _cardIndices.TryGetValue(id, out var index) ? index : -1;
+    public int PageFor(string? id) => Math.Max(0, CardIndex(id)) / SeriesEpisodeNavigation.PageSize;
+    public bool ContainsEpisode(string id) => _episodeIndices.ContainsKey(id) || _unavailableIds.Contains(id);
+    public bool IsRangeWatched(int page) => _watchedRanges[page];
+
+    public SeriesEpisodeCard[] Slice(int page)
+    {
+        var start = page * SeriesEpisodeNavigation.PageSize;
+        var slice = new SeriesEpisodeCard[Math.Min(Cards.Count - start, SeriesEpisodeNavigation.PageSize)];
+        for (var index = 0; index < slice.Length; index++) slice[index] = Cards[start + index];
+        return slice;
+    }
+}
+
 public static partial class SeriesEpisodeNavigation
 {
     public const int PageSize = 50;
@@ -35,24 +102,11 @@ public static partial class SeriesEpisodeNavigation
 
     public static int PageCount(int cardCount) => (cardCount + PageSize - 1) / PageSize;
 
-    public static int PageFor(IReadOnlyList<SeriesEpisodeCard> cards, string? contentId)
-    {
-        if (string.IsNullOrEmpty(contentId)) return 0;
-        for (var i = 0; i < cards.Count; i++)
-        {
-            var card = cards[i];
-            if (card.Key == contentId || card.Kind == SeriesEpisodeKind.Playable
-                && card.Episode.SpannedEpisodes?.Any(part => part.ContentId == contentId) == true)
-                return i / PageSize;
-        }
-        return 0;
-    }
-
     [GeneratedRegex(@"^(?:s(\d+)\s*)?(?:e(?:p(?:isode)?)?\.?|#)?\s*(\d+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex EpisodeCode();
 
     public static IReadOnlyList<SeriesEpisodeMatch> Search(IReadOnlyList<Episode> episodes, string query,
-        Func<string?, string?>? formatDate = null)
+        Func<string?, string?>? formatDate = null, CancellationToken cancellationToken = default)
     {
         var term = query.Trim();
         var code = EpisodeCode().Match(term);
@@ -63,6 +117,7 @@ public static partial class SeriesEpisodeNavigation
         var matches = new List<SeriesEpisodeMatch>();
         foreach (var row in episodes)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (hasSeason && row.SeasonNumber != season) continue;
             var dateMatches = searchText && (row.AirDate?.Contains(term, StringComparison.OrdinalIgnoreCase) == true
                 || formatDate?.Invoke(row.AirDate)?.Contains(term, StringComparison.CurrentCultureIgnoreCase) == true);

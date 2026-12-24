@@ -28,7 +28,8 @@ public sealed partial class ItemDetailPage
         public Season? Selected;
         public IReadOnlyList<Episode> Episodes = [];
         public IReadOnlyList<Episode> Unavailable = [];
-        public IReadOnlyList<SeriesEpisodeCard> Cards = [];
+        public SeriesEpisodeRail Rail = SeriesEpisodeRail.Empty;
+        public IReadOnlyList<SeriesEpisodeCard> Cards => Rail.Cards;
         public HashSet<string> Unfolded { get; } = new(StringComparer.Ordinal);
         public int Page;
         public double Offset;
@@ -377,7 +378,7 @@ public sealed partial class ItemDetailPage
             {
                 screen.Selected = null;
                 screen.Episodes = screen.Unavailable = [];
-                screen.Cards = [];
+                screen.Rail = SeriesEpisodeRail.Empty;
                 screen.SeasonMissing = screen.ExplicitSeason != null;
                 screen.Loaded = true;
                 return;
@@ -422,7 +423,7 @@ public sealed partial class ItemDetailPage
                 if (!Current()) return;
                 StartSeriesDayWatch(screen);
             }
-            if (screen.Cards.Any(card => card.Kind is SeriesEpisodeKind.Missing or SeriesEpisodeKind.MissingStack))
+            if (screen.Rail.HasMissingEpisodes)
                 _ = RefreshSeriesRequestStateAsync(screen);
         }
         catch (OperationCanceledException) when (!Current()) { }
@@ -478,9 +479,10 @@ public sealed partial class ItemDetailPage
         var revision = ++screen.MergeRevision;
         var day = screen.Today = DateOnly.FromDateTime(DateTime.Today);
         var unfolded = screen.Unfolded.ToHashSet(StringComparer.Ordinal);
-        var cards = await Task.Run(() => SeriesEpisodeNavigation.Merge(episodes, unavailable, day, unfolded), token);
+        var rail = await Task.Run(() => new SeriesEpisodeRail(episodes, unavailable,
+            SeriesEpisodeNavigation.Merge(episodes, unavailable, day, unfolded)), token);
         if (!current() || revision != screen.MergeRevision) return;
-        screen.Cards = cards;
+        screen.Rail = rail;
         if (align) ApplySeriesEpisodeSelection(screen);
         else RenderSeriesNavigation();
     }
@@ -488,17 +490,12 @@ public sealed partial class ItemDetailPage
     private void ApplySeriesEpisodeSelection(SeriesScreen screen)
     {
         var item = ViewModel.Item;
-        if (item?.Type == "episode")
-        {
-            _siblingEpisodes.Clear();
-            _siblingEpisodes.AddRange(screen.Episodes);
-            UpdateEpisodeRangePresentation();
-        }
+        if (item?.Type == "episode") UpdateEpisodeRangePresentation();
         var target = _seriesRestore != null ? null : item?.Type == "episode" ? item.ContentId :
             screen.ExplicitSeason == null ? item?.PlayContentId : null;
         if (target != null)
         {
-            screen.Page = SeriesEpisodeNavigation.PageFor(screen.Cards, target);
+            screen.Page = screen.Rail.PageFor(target);
             _seriesRevealKey = target;
         }
         else if (screen.SelectionChanged)
@@ -561,9 +558,9 @@ public sealed partial class ItemDetailPage
             if (_seriesFooter.Children[1] is Button target)
             {
                 var targetId = ViewModel.Item?.Type == "episode" ? ViewModel.Item.ContentId : screen.Series?.PlayContentId;
-                var targetIndex = EpisodeRange.IndexOfRow(screen.Episodes, targetId);
-                target.Visibility = targetIndex < 0 ? Visibility.Collapsed : Visibility.Visible;
-                if (targetIndex >= 0) target.Content = SeriesEpisodeCode(screen.Episodes[targetIndex], targetId);
+                var targetEpisode = screen.Rail.EpisodeById(targetId);
+                target.Visibility = targetEpisode == null ? Visibility.Collapsed : Visibility.Visible;
+                if (targetEpisode != null) target.Content = SeriesEpisodeCode(targetEpisode, targetId);
             }
         }
         _seriesRail!.Visibility = screen.Cards.Count > 0 && !screen.Failed ? Visibility.Visible : Visibility.Collapsed;
@@ -573,15 +570,15 @@ public sealed partial class ItemDetailPage
             || _renderedSeriesItem != active || _seriesRepeater!.ItemsSource is not SeriesEpisodeCard[];
         if (changed)
         {
-            _seriesRepeater!.ItemsSource = screen.Cards.Skip(screen.Page * SeriesEpisodeNavigation.PageSize)
-                .Take(SeriesEpisodeNavigation.PageSize).ToArray();
+            _seriesRepeater!.ItemsSource = screen.Rail.Slice(screen.Page);
             _renderedSeriesCards = screen.Cards;
             _renderedSeriesPage = screen.Page;
             _renderedSeriesItem = active;
         }
         var slice = (SeriesEpisodeCard[])_seriesRepeater!.ItemsSource;
-        var index = _seriesRevealKey == null ? -1 : Array.FindIndex(slice, card => card.Key == _seriesRevealKey ||
-            card.Kind == SeriesEpisodeKind.Playable && card.Episode.SpannedEpisodes?.Any(part => part.ContentId == _seriesRevealKey) == true);
+        var cardIndex = screen.Rail.CardIndex(_seriesRevealKey);
+        var index = cardIndex < 0 ? -1 : cardIndex - screen.Page * SeriesEpisodeNavigation.PageSize;
+        if (index >= slice.Length) index = -1;
         var offset = index < 0 ? screen.Offset : Math.Max(0, index - (ActualWidth >= 768 ? 1 : 0)) * (_seriesEpisodeWidth + 16);
         var repeated = _seriesRepeater;
         if (changed || _seriesRevealKey != null) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
@@ -596,10 +593,11 @@ public sealed partial class ItemDetailPage
         UpdateSeriesArrowState();
     }
 
-    private string SeriesRangeLabel(SeriesScreen screen, int page)
+    private string SeriesRangeLabel(SeriesScreen screen, int page, IReadOnlyList<SeriesEpisodeCard>? snapshot = null)
     {
-        var first = screen.Cards[page * SeriesEpisodeNavigation.PageSize].Episode;
-        var last = screen.Cards[Math.Min(screen.Cards.Count, (page + 1) * SeriesEpisodeNavigation.PageSize) - 1].Last;
+        var cards = snapshot ?? screen.Cards;
+        var first = cards[page * SeriesEpisodeNavigation.PageSize].Episode;
+        var last = cards[Math.Min(cards.Count, (page + 1) * SeriesEpisodeNavigation.PageSize) - 1].Last;
         var labels = screen.Series?.EpisodeLabels ?? ViewModel.Item?.EpisodeLabels;
         var from = DateTimeDisplay.EpisodeAirDate(labels, first.AirDate) ?? first.EpisodeNumber.ToString("00");
         var to = DateTimeDisplay.EpisodeAirDate(labels, last.AirDate) ?? (EpisodeRange.End(last) ?? last.EpisodeNumber).ToString("00");
@@ -883,8 +881,7 @@ public sealed partial class ItemDetailPage
         {
             if (_seriesScreen is not { } screen) return;
             if ((request && screen.Unavailable.Count > 0) || contentId == screen.Id || contentId == screen.Selected?.ContentId
-                || contentId != null && (EpisodeRange.IndexOfRow(screen.Episodes, contentId) >= 0
-                    || screen.Unavailable.Any(episode => episode.ContentId == contentId)))
+                || contentId != null && screen.Rail.ContainsEpisode(contentId))
                 QueueSeriesRefresh();
         });
     }

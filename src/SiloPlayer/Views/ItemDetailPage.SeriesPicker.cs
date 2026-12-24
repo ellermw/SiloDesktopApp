@@ -28,8 +28,8 @@ public sealed partial class ItemDetailPage
             || _navigationCts is not { } owner || screen.Cards.Count <= SeriesEpisodeNavigation.PageSize) return;
         var token = owner.Token;
         var selectedSeason = screen.Selected;
-        var episodes = screen.Episodes;
-        var cards = screen.Cards;
+        var rail = screen.Rail;
+        var episodes = rail.Episodes;
         var labels = screen.Series?.EpisodeLabels ?? ViewModel.Item?.EpisodeLabels;
         var dialog = new ContentDialog
         {
@@ -53,8 +53,10 @@ public sealed partial class ItemDetailPage
         if (root.Size.Width > 440) content.MinWidth = 360;
         dialog.Content = content;
         var target = screen.Series?.PlayContentId ?? (ViewModel.Item?.Type == "series" ? _playableContentId : null);
-        var targetIndex = EpisodeRange.IndexOfRow(episodes, target);
-        var latest = episodes.LastOrDefault();
+        var targetEpisode = rail.EpisodeById(target);
+        var latest = episodes.Count > 0 ? episodes[^1] : null;
+        const int rangesPerGroup = 16;
+        var firstRange = screen.Page / rangesPerGroup * rangesPerGroup;
         var page = (int?)null;
         Episode? chosen = null;
         string? chosenId = null;
@@ -74,13 +76,12 @@ public sealed partial class ItemDetailPage
             return button;
         }
 
-        if (targetIndex >= 0)
+        if (targetEpisode != null)
         {
-            var episode = episodes[targetIndex];
-            shortcuts.Children.Add(LabeledButton($"{AppStrings.Get("web.home.rows.kinds.nextUp")} {SeriesEpisodeCode(episode, target)}",
+            shortcuts.Children.Add(LabeledButton($"{AppStrings.Get("web.home.rows.kinds.nextUp")} {SeriesEpisodeCode(targetEpisode, target)}",
                 () =>
                 {
-                    page = SeriesEpisodeNavigation.PageFor(cards, target);
+                    page = rail.PageFor(target);
                     _seriesRevealKey = target;
                     dialog.Hide();
                 }));
@@ -96,14 +97,14 @@ public sealed partial class ItemDetailPage
             var columns = EpisodeLabels.UsesAirDate(labels) ? width < 640 ? 1 : 2 : width < 380 ? 2 : width < 640 ? 3 : 4;
             var grid = new Grid { ColumnSpacing = 6, RowSpacing = 6 };
             for (var col = 0; col < columns; col++) grid.ColumnDefinitions.Add(new());
-            var count = SeriesEpisodeNavigation.PageCount(cards.Count);
-            for (var index = 0; index < count; index++)
+            var count = SeriesEpisodeNavigation.PageCount(rail.Cards.Count);
+            var end = Math.Min(firstRange + rangesPerGroup, count);
+            for (var index = firstRange; index < end; index++)
             {
-                if (index % columns == 0) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                var cell = index - firstRange;
+                if (cell % columns == 0) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
                 var range = index;
-                var watched = cards.Skip(index * SeriesEpisodeNavigation.PageSize).Take(SeriesEpisodeNavigation.PageSize)
-                    .All(card => card.Kind == SeriesEpisodeKind.Playable && card.Episode.UserData?.Played == true);
-                var text = SeriesRangeLabel(screen, index) + (watched ? " ✓" : "");
+                var text = SeriesRangeLabel(screen, index, rail.Cards) + (rail.IsRangeWatched(index) ? " ✓" : "");
                 var button = LabeledButton(text, () => { page = range; dialog.Hide(); });
                 button.MinHeight = 44;
                 button.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -114,11 +115,21 @@ public sealed partial class ItemDetailPage
                     AutomationProperties.SetItemStatus(button, AppStrings.Get("web.detail.episodes.nowViewing"));
                     if (!search) dialog.Opened += (_, _) => button.Focus(FocusState.Programmatic);
                 }
-                Grid.SetColumn(button, index % columns);
-                Grid.SetRow(button, index / columns);
+                Grid.SetColumn(button, cell % columns);
+                Grid.SetRow(button, cell / columns);
                 grid.Children.Add(button);
             }
+            if (firstRange > 0) results.Children.Add(SeriesButton("web.ui.pagination.previous", () =>
+            {
+                firstRange -= rangesPerGroup;
+                RenderRanges();
+            }));
             results.Children.Add(grid);
+            if (end < count) results.Children.Add(SeriesButton("web.common.ui.loadMore.button", () =>
+            {
+                firstRange += rangesPerGroup;
+                RenderRanges();
+            }));
         }
 
         void RenderMatches()
@@ -155,7 +166,7 @@ public sealed partial class ItemDetailPage
             try
             {
                 var found = await Task.Run(() => SeriesEpisodeNavigation.Search(episodes, term,
-                    air => DateTimeDisplay.EpisodeAirDate(labels, air)), current);
+                    air => DateTimeDisplay.EpisodeAirDate(labels, air), current), current);
                 if (!Current() || current.IsCancellationRequested) return;
                 matches = found;
                 RenderMatches();
