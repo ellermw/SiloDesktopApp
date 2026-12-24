@@ -16,6 +16,10 @@ public class NavigationService
     private long _committedNavigations;
     private readonly UiStallNavigation _stallNavigation = new();
     private readonly List<WeakReference<Page>> _localizedPages = [];
+    private readonly HistoryOwner _history = new();
+    private bool _dropNextEntry;
+    // Another person's entries are still on the stacks: the Frame refused the edit.
+    private bool _purgePending;
     private sealed record Replacement(Frame Frame, Type? Origin, object? OriginParameter, Type Target, object? TargetParameter);
 
     /// <summary>
@@ -32,10 +36,14 @@ public class NavigationService
         set
         {
             if (_frame != null)
+            {
                 _frame.Navigated -= OnNavigated;
+                _frame.Navigating -= GuardHistory;
+            }
             _frame = value;
             if (_frame != null)
             {
+                Guard(_frame);
                 _frame.Navigated += OnNavigated;
                 if (_frame.Content is Page page) PageBackdrop.SetEnabled(page, true);
             }
@@ -44,7 +52,74 @@ public class NavigationService
 
     public event EventHandler<NavigationEventArgs>? Navigated;
 
-    public bool CanGoBack => Frame?.CanGoBack ?? false;
+    public bool CanGoBack => !HistoryBlocked && (Frame?.CanGoBack ?? false);
+    public bool CanGoForward => !HistoryBlocked && (Frame?.CanGoForward ?? false);
+
+    /// <summary>Who is using the app (the shell answers): whether anyone is signed in, and the person once a
+    /// profile is chosen.</summary>
+    public Func<(bool SignedIn, string? Person)>? CurrentPerson { get; set; }
+
+    /// <summary>
+    /// Whether Back and Forward are closed: what is behind them is not the current person's (official pageOwner).
+    /// That is so while no profile is chosen, and while another person's entries could not be removed yet.
+    /// </summary>
+    public bool HistoryBlocked
+        => _purgePending || CurrentPerson?.Invoke() is { } now && _history.IsForeign(now.SignedIn, now.Person);
+
+    /// <summary>Holds a frame to that rule, whoever calls its GoBack or GoForward.</summary>
+    public void Guard(Frame frame)
+    {
+        frame.Navigating -= GuardHistory;
+        frame.Navigating += GuardHistory;
+    }
+
+    // No stack is edited here: the Frame is in the middle of a navigation.
+    private void GuardHistory(object sender, NavigatingCancelEventArgs e)
+    {
+        if (e.NavigationMode is NavigationMode.Back or NavigationMode.Forward && HistoryBlocked) e.Cancel = true;
+    }
+
+    /// <summary>Where a page goes when the Back or Forward it was waiting to replay has since been closed.</summary>
+    public void LeaveDroppedHistory()
+    {
+        if (CurrentPerson?.Invoke() is not { } now) return;
+        if (!now.SignedIn) Navigate<SiloPlayer.Views.ServerSelectPage>();
+        else if (now.Person is null) Navigate<SiloPlayer.Views.ProfileSelectPage>();
+        else Navigate<SiloPlayer.Views.HomePage>();
+    }
+
+    /// <summary>
+    /// Drops the history and the kept pages of whoever used the app before, when the person really changed
+    /// (official #6668). The shell calls it when the identity changes; every navigation calls it too.
+    /// </summary>
+    public void ReconcileHistory()
+    {
+        if (CurrentPerson?.Invoke() is not { } now || !_history.Observe(now.SignedIn, now.Person)) return;
+        // A cached page would otherwise come back with the last person's titles, search or filters.
+        foreach (var reference in _localizedPages)
+            if (reference.TryGetTarget(out var page)) page.NavigationCacheMode = NavigationCacheMode.Disabled;
+        // The page on screen is theirs too and would enter the history with the next navigation. Settings
+        // switches the person in place and belongs to nobody, unless the session ended.
+        _dropNextEntry = !now.SignedIn || Frame?.Content is not SiloPlayer.Views.SettingsPage;
+        ClearHistory();
+    }
+
+    private void ClearHistory()
+    {
+        if (Frame is not { } frame) return;
+        _purgePending = true;
+        try
+        {
+            frame.BackStack.Clear();
+            frame.ForwardStack.Clear();
+            _purgePending = false;
+        }
+        catch (System.Runtime.InteropServices.COMException failure) when (failure.HResult == unchecked((int)0x800710DD))
+        {
+            // The Frame refuses stack edits after a cancelled navigation. Back and Forward stay closed, and the
+            // next navigation it commits clears both.
+        }
+    }
     public bool IsRefreshingCurrentEntry { get; private set; }
 
     /// <summary>
@@ -66,7 +141,8 @@ public class NavigationService
 
     public void GoBack()
     {
-        if (Frame?.CanGoBack != true)
+        ReconcileHistory();
+        if (!CanGoBack)
             return;
         if (BackNavigationRequestHandler?.Invoke() == true)
             return;
@@ -76,7 +152,8 @@ public class NavigationService
 
     public void GoBackImmediately()
     {
-        if (Frame is not { CanGoBack: true } frame) return;
+        ReconcileHistory();
+        if (HistoryBlocked || Frame is not { CanGoBack: true } frame) return;
         var target = frame.BackStack.LastOrDefault();
         using var stall = _stallNavigation.Begin(NavigationMode.Back, UiStallMonitor.LocationOf(frame.Content),
             StallDestination(target?.SourcePageType, target?.Parameter));
@@ -85,7 +162,8 @@ public class NavigationService
 
     public void GoForwardImmediately()
     {
-        if (Frame is not { CanGoForward: true } frame) return;
+        ReconcileHistory();
+        if (HistoryBlocked || Frame is not { CanGoForward: true } frame) return;
         var target = frame.ForwardStack.LastOrDefault();
         using var stall = _stallNavigation.Begin(NavigationMode.Forward, UiStallMonitor.LocationOf(frame.Content),
             StallDestination(target?.SourcePageType, target?.Parameter));
@@ -124,6 +202,7 @@ public class NavigationService
                 _replacement = replacement with { TargetParameter = parameter };
         }
 
+        ReconcileHistory();
         // Route changes swap in place (PageTransitionHelper), like the in-place
         // refresh of the current route below.
         using var stall = _stallNavigation.Begin(NavigationMode.New, UiStallMonitor.LocationOf(Frame.Content), StallDestination(pageType, parameter));
@@ -171,7 +250,9 @@ public class NavigationService
             _ = requests.ViewModel.RefreshAsync();
             return true;
         }
-        var forward = frame.ForwardStack.ToArray();
+        ReconcileHistory();
+        // Another person's Forward entries are never put back after the refresh.
+        PageStackEntry[] forward = _purgePending ? [] : frame.ForwardStack.ToArray();
         if (frame.Content is Page current) current.NavigationCacheMode = NavigationCacheMode.Disabled;
         _replacement = new(frame, pageType, parameter, pageType, parameter);
         IsRefreshingCurrentEntry = true;
@@ -253,6 +334,12 @@ public class NavigationService
             Frame.BackStack.RemoveAt(Frame.BackStack.Count - 1);
         _currentPageType = e.SourcePageType;
         _currentParameter = e.Parameter;
+        ReconcileHistory();
+        if (_dropNextEntry || _purgePending)
+        {
+            _dropNextEntry = false;
+            ClearHistory();
+        }
         Navigated?.Invoke(this, e);
     }
 

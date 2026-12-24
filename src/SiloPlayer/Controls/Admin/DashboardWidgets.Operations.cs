@@ -49,6 +49,15 @@ internal static class DashboardSessionBadges
             ToolTipService.SetToolTip(jf, DashboardText.T("web.player.jellyfinSession.title"));
             yield return jf;
         }
+        // Ahead of the client, so a narrow card's one line keeps it; the network badge below is then left out.
+        var direct = AdminActivityPresentation.IsSiloDirect(session.MediaTransport);
+        if (direct)
+        {
+            var silo = Tag(Pill(DashboardText.T("web.player.routeBadge.siloDirect"), Alpha(Primary, 0.1), Primary, Alpha(Primary, 0.2)));
+            ToolTipService.SetToolTip(silo, DashboardText.T("web.player.routeBadge.siloDirectTitle"));
+            AutomationProperties.SetAutomationId(silo, "SiloDirectBadge");
+            yield return silo;
+        }
         var client = DashboardPresentation.ClientLabel(session);
         if (client != "")
         {
@@ -71,7 +80,7 @@ internal static class DashboardSessionBadges
         ToolTipService.SetToolTip(network, !string.IsNullOrEmpty(provider) ? DashboardText.T("web.player.routeBadge.networkTitle", ("name", provider))
             : provider == "" ? DashboardText.T("web.player.routeBadge.defaultNetworkTitle") : DashboardText.T("web.player.routeBadge.unknownNetworkTitle"));
         AutomationProperties.SetName(network, DashboardText.T("web.player.routeBadge.networkAria", ("name", networkName)));
-        yield return network;
+        if (!direct) yield return network;
         foreach (var node in DashboardPresentation.RouteNodes(session))
         {
             var (nbg, nfg, nborder) = node.Kind switch
@@ -633,6 +642,7 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
             && DashboardPresentation.ClientLabel(before) == DashboardPresentation.ClientLabel(after)
             && before.ClientUserAgent == after.ClientUserAgent
             && before.StreamLocation == after.StreamLocation
+            && before.MediaTransport == after.MediaTransport
             && before.RoutingNetworkProvider == after.RoutingNetworkProvider
             && before.ProfileId == after.ProfileId && before.ProfileName == after.ProfileName
             && DashboardPresentation.RouteNodes(before).SequenceEqual(DashboardPresentation.RouteNodes(after));

@@ -52,7 +52,7 @@ public sealed partial class AdminBackupsPage
     {
         _body.Children.Clear();
         _body.Children.Add(BackLink());
-        _body.Children.Add(UiKit.Title(T("web.admin.backups.restore.heading.default")));
+        _body.Children.Add(UiKit.ClearActivityButton(UiKit.Title(T("web.admin.backups.restore.heading.default"))));
         _body.Children.Add(Alert(T("web.admin.backups.restore.openFailed", new { reason = T("web.admin.backups.error.notFound") })));
     }
 
@@ -166,7 +166,7 @@ public sealed partial class AdminBackupsPage
         var header = new StackPanel { Spacing = 8 };
         header.Children.Add(UiKit.Title(title));
         if (subtitle != null) header.Children.Add(Text(subtitle, 14, true));
-        _body.Children.Add(header);
+        _body.Children.Add(UiKit.ClearActivityButton(header));
         _body.Children.Add(Steps(state.Step));
         _body.Children.Add(RestoreBody(state));
         RestoreFocus(focused);

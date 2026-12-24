@@ -177,9 +177,9 @@ internal sealed class AdminUsersProfileForm : IDisposable
         _avatars?.Show(id, hint: !kept);
         // An upload the server cannot address (its store is unavailable) reads as initials, as on the web.
         var stored = !_avatarChanged && _saved != null ? _client.ResolveServerUrl(_saved.Text("avatar_url")) : null;
-        var address = chosen?.Url(_client.BaseUrl) ?? stored;
+        var address = FarmAvatarPicker.PreviewUrl(_avatars, _client.BaseUrl, id, chosen, stored);
         var picture = address == null ? null : Pictures.Convert(address, typeof(ImageSource), 96d, "") as ImageSource;
-        FarmAvatarPicker.ShowPreview(_previewImage, picture, _initial);
+        FarmAvatarPicker.ShowPreview(_previewImage, picture, _initial, _avatars);
         _previewLabel.Text = chosen?.Label ?? (stored == null ? S("web.profiles.editor.initialsFallback", "Initials fallback")
             : kept ? S("web.profiles.editor.customUpload", "Custom upload") : S("web.profiles.editor.avatarAlt", "Profile avatar"));
     }

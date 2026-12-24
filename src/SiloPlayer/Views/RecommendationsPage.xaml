@@ -26,41 +26,22 @@
             HorizontalScrollBarVisibility="Disabled"
             VerticalScrollBarVisibility="Auto">
             <StackPanel Padding="0,0,0,40">
-        <!-- Header: title + subtitle on left, TasteProfile card on right (web parity) -->
-        <Grid x:Name="HeaderGrid" Margin="40,24,40,20" SizeChanged="HeaderGrid_SizeChanged">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <StackPanel x:Name="HeaderTitlePanel" Grid.Row="0" Grid.Column="0" Spacing="4">
-                <TextBlock
-                    x:Name="HeaderTitleText"
-                    Text="For You"
-                    FontSize="30"
-                    FontWeight="Bold"
-                    Foreground="{StaticResource PrimaryTextBrush}"  loc:Localized.Text="web.recommendations.title"/>
-                <TextBlock
-                    x:Name="HeaderSubtitleText"
-                    Visibility="Collapsed"
-                    TextWrapping="Wrap"
-                    FontSize="14"
-                    Foreground="{StaticResource SecondaryTextBrush}" />
+        <!-- The shared page header: title and subtitle, with the taste profile card as its actions. -->
+        <controls:PageHeaderPanel x:Name="HeaderGrid" Margin="40,56,40,32" SizeChanged="HeaderGrid_SizeChanged">
+            <StackPanel x:Name="HeaderTitlePanel" Spacing="8">
+                <TextBlock x:Name="HeaderTitleText" Text="For You" Style="{StaticResource PageHeaderTitleStyle}" loc:Localized.Text="web.recommendations.title"/>
+                <TextBlock x:Name="HeaderSubtitleText" Visibility="Collapsed" Style="{StaticResource PageHeaderSubtitleStyle}" />
             </StackPanel>
 
+            <Grid x:Name="HeaderActions">
             <Border
                 x:Name="TasteProfileLoadingPanel"
-                Grid.Row="0"
-                Grid.Column="1"
                 Background="{StaticResource SurfaceBrush}"
                 CornerRadius="12"
                 Padding="20"
                 MinWidth="260"
                 VerticalAlignment="Top"
+                HorizontalAlignment="Right"
                 Visibility="{x:Bind ViewModel.IsTasteProfileLoading, Mode=OneWay, Converter={StaticResource BoolToVis}}">
                 <StackPanel Spacing="12">
                     <controls:SkeletonText Width="130" Height="16" HorizontalAlignment="Left" />
@@ -71,8 +52,7 @@
             <!-- Taste Profile card (web: TasteProfileCard) -->
             <Border
                 x:Name="TasteProfilePanel"
-                Grid.Row="0"
-                Grid.Column="1"
+                HorizontalAlignment="Right"
                 Background="{StaticResource SurfaceBrush}"
                 CornerRadius="12"
                 Padding="20"
@@ -116,7 +96,8 @@
                     </StackPanel>
                 </StackPanel>
             </Border>
-        </Grid>
+            </Grid>
+        </controls:PageHeaderPanel>
 
         <!-- Skeleton while recommendations load (approximates row layout). -->
         <StackPanel x:Name="LoadingState"
@@ -221,7 +202,8 @@
         </Border>
 
         <!-- All recommendation rows (web: rows.map(row => <MediaCarousel title={row.label}>)) -->
-        <StackPanel x:Name="RowsPanel" Spacing="8" Visibility="Collapsed" />
+        <!-- Rows are 40 apart, as on Home: each SectionRow keeps its own bottom margin (official #6404). -->
+        <StackPanel x:Name="RowsPanel" Spacing="0" Visibility="Collapsed" />
 
         <!-- Empty state (web: DiscoverEmptyState) -->
         <StackPanel

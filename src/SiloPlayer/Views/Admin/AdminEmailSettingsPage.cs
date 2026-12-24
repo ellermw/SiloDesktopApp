@@ -74,7 +74,7 @@ public sealed partial class AdminEmailSettingsPage : Page, IAdminGutterScrollPag
         AutomationProperties.SetName(_scroller, T("web.admin.settings.layout.regionLabel", new { label = T("web.admin.settings.email.title") }));
         _header.Children.Add(U.Title(T("web.admin.settings.email.title")));
         var subtitle = U.Text(T("web.admin.settings.search.email.description"), 14, true);
-        subtitle.MaxWidth = 800; subtitle.LineHeight = 22.75; subtitle.HorizontalAlignment = HorizontalAlignment.Left; _header.Children.Add(subtitle); _body.Children.Add(_header);
+        subtitle.MaxWidth = 800; subtitle.LineHeight = 22.75; subtitle.HorizontalAlignment = HorizontalAlignment.Left; _header.Children.Add(subtitle); _body.Children.Add(U.ClearActivityButton(_header));
         AutomationProperties.SetName(_loading, T("web.admin.settings.email.loading"));
         AutomationProperties.SetLiveSetting(_loading, AutomationLiveSetting.Polite);
         _loading.Children.Add(U.Skeleton(32, 192));

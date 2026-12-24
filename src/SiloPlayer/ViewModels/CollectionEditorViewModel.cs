@@ -28,6 +28,13 @@ public partial class CollectionEditorViewModel : ObservableObject
     private readonly HashSet<string> _originalManualItemIds = new(StringComparer.Ordinal);
     private bool _itemReorderSupported;
     private int _editorLoadGeneration;
+    private readonly CancellationTokenSource _editorLifetime = new();
+    internal CancellationToken EditorLifetime => _editorLifetime.Token;
+    internal void RetireEditor()
+    {
+        _editorLifetime.Cancel();
+        InvalidateEditorLoads();
+    }
     public void InvalidateEditorLoads() { ++_editorLoadGeneration; CancelPreview(); }
     [ObservableProperty] private bool _isManualMutationPending;
     [ObservableProperty] private bool _canReorderManualItems;
@@ -378,7 +385,18 @@ public partial class CollectionEditorViewModel : ObservableObject
     [RelayCommand]
     private async Task SaveAsync()
     {
-        if (IsReadOnly || IsSaving) return;
+        if (IsReadOnly || IsSaving || EditorLifetime.IsCancellationRequested) return;
+        var session = _authService.SessionGeneration;
+        var owner = CurrentPerson();
+        string? CurrentPerson() => HistoryOwner.Person(_authService.ConfiguredServerUrl, _authService.CurrentUser, _authService.SelectedProfileId);
+        // A response can arrive after sign-out but before the UI processes the mandatory departure.
+        // A read-cache refresh, on the other hand, must not lose a successfully created ID.
+        CancellationToken SaveToken()
+        {
+            EditorLifetime.ThrowIfCancellationRequested();
+            if (_authService.SessionGeneration != session || owner != CurrentPerson()) throw new OperationCanceledException();
+            return EditorLifetime;
+        }
         if (string.IsNullOrWhiteSpace(Name))
         {
             ErrorMessage = "Collection name is required.";
@@ -462,12 +480,12 @@ public partial class CollectionEditorViewModel : ObservableObject
                 }
 
                 if (PosterFileBytes is { Length: > 0 } poster && !string.IsNullOrWhiteSpace(PosterFileName))
-                    await _collectionsApi.UpdateCollectionAsync(CollectionId, request, PosterFileName, poster, PosterContentType);
+                    await _collectionsApi.UpdateCollectionAsync(CollectionId, request, PosterFileName, poster, PosterContentType, SaveToken());
                 else
-                    await _collectionsApi.UpdateCollectionAsync(CollectionId, request);
+                    await _collectionsApi.UpdateCollectionAsync(CollectionId, request, SaveToken());
 
                 if (CollectionType == "manual")
-                    await SaveManualItemsAsync(CollectionId);
+                    await SaveManualItemsAsync(CollectionId, SaveToken);
             }
             else
             {
@@ -493,7 +511,8 @@ public partial class CollectionEditorViewModel : ObservableObject
                 var description = request.Description;
                 var sourcePoster = request.PosterSourceUrl;
                 request.Description = null; request.PosterSourceUrl = null;
-                var created = await _collectionsApi.CreateCollectionAsync(request);
+                var created = await _collectionsApi.CreateCollectionAsync(request, SaveToken());
+                SaveToken();
 
                 // Creation is already durable at this point. Switch to edit mode before
                 // any follow-up item request so a retry cannot create a second collection.
@@ -501,9 +520,9 @@ public partial class CollectionEditorViewModel : ObservableObject
                 IsEditing = true;
                 _originalManualItemIds.Clear();
                 if (description != null || !string.IsNullOrWhiteSpace(sourcePoster))
-                    await _collectionsApi.UpdateCollectionAsync(created.Id, new() { Description = description, PosterSourceUrl = sourcePoster });
+                    await _collectionsApi.UpdateCollectionAsync(created.Id, new() { Description = description, PosterSourceUrl = sourcePoster }, SaveToken());
                 if (PosterFileBytes is { Length: > 0 } poster && !string.IsNullOrWhiteSpace(PosterFileName))
-                    await _collectionsApi.UpdateCollectionAsync(created.Id, new(), PosterFileName, poster, PosterContentType);
+                    await _collectionsApi.UpdateCollectionAsync(created.Id, new(), PosterFileName, poster, PosterContentType, SaveToken());
 
                 // For manual collections, add items after creation
                 if (CollectionType == "manual" && ManualItems.Count > 0)
@@ -516,18 +535,19 @@ public partial class CollectionEditorViewModel : ObservableObject
                     {
                         try
                         {
-                            await _collectionsApi.AddCollectionItemAtAsync(created.Id, item.MediaItemId, position++);
+                            await _collectionsApi.AddCollectionItemAtAsync(created.Id, item.MediaItemId, position++, SaveToken());
                             addedIds.Add(item.MediaItemId);
                             _originalManualItemIds.Add(item.MediaItemId);
                         }
                         catch
                         {
+                            SaveToken();
                             failed++;
                         }
                     }
 
                     if (addedIds.Count > 0)
-                        await _collectionsApi.ReorderCollectionItemsAsync(created.Id, addedIds);
+                        await _collectionsApi.ReorderCollectionItemsAsync(created.Id, addedIds, SaveToken());
                     if (failed > 0)
                     {
                         ErrorMessage = $"{failed} item(s) could not be added to the collection. Retry to add the remaining items.";
@@ -538,14 +558,16 @@ public partial class CollectionEditorViewModel : ObservableObject
 
             if (RemovePosterOnSave && PosterFileBytes is not { Length: > 0 } && string.IsNullOrWhiteSpace(PosterSourceUrl) && CollectionId is { } savedId)
             {
-                await _collectionsApi.DeleteCollectionImageAsync(savedId);
+                await _collectionsApi.DeleteCollectionImageAsync(savedId, SaveToken());
                 RemovePosterOnSave = false;
             }
+            SaveToken();
             PosterFileBytes = null;
             PosterFileName = null;
             if (!keepEditorOpen)
                 Saved?.Invoke();
         }
+        catch (OperationCanceledException) when (EditorLifetime.IsCancellationRequested) { }
         catch (Exception ex)
         {
             ErrorMessage = $"Failed to save collection: {LocalProblem(ex)}";
@@ -595,7 +617,7 @@ public partial class CollectionEditorViewModel : ObservableObject
             ? element.ValueKind == JsonValueKind.String ? element.GetString() ?? "" : element.ToString()
             : value?.ToString() ?? "";
 
-    private async Task SaveManualItemsAsync(string collectionId)
+    private async Task SaveManualItemsAsync(string collectionId, Func<CancellationToken> saveToken)
     {
         var currentIds = ManualItems
             .Select(item => item.MediaItemId)
@@ -604,13 +626,13 @@ public partial class CollectionEditorViewModel : ObservableObject
         var currentSet = currentIds.ToHashSet(StringComparer.Ordinal);
 
         foreach (var removed in _originalManualItemIds.Where(id => !currentSet.Contains(id)).ToList())
-            await _collectionsApi.RemoveCollectionItemAsync(collectionId, removed);
+            await _collectionsApi.RemoveCollectionItemAsync(collectionId, removed, saveToken());
 
         foreach (var added in currentIds.Where(id => !_originalManualItemIds.Contains(id)))
-            await _collectionsApi.AddCollectionItemAsync(collectionId, added);
+            await _collectionsApi.AddCollectionItemAsync(collectionId, added, saveToken());
 
         if (!IsEditing && _itemReorderSupported && currentIds.Count > 0)
-            await _collectionsApi.ReorderCollectionItemsAsync(collectionId, currentIds);
+            await _collectionsApi.ReorderCollectionItemsAsync(collectionId, currentIds, saveToken());
 
         _originalManualItemIds.Clear();
         foreach (var id in currentIds) _originalManualItemIds.Add(id);
@@ -693,13 +715,14 @@ public partial class CollectionEditorViewModel : ObservableObject
     [RelayCommand]
     private async Task DeleteAsync()
     {
-        if (IsReadOnly || string.IsNullOrWhiteSpace(CollectionId)) return;
+        if (EditorLifetime.IsCancellationRequested || IsReadOnly || string.IsNullOrWhiteSpace(CollectionId)) return;
+        var context = _catalogApi.CaptureContext();
         IsSaving = true;
         ErrorMessage = null;
         try
         {
-            await _collectionsApi.DeleteCollectionAsync(CollectionId);
-            Deleted?.Invoke();
+            await _collectionsApi.DeleteCollectionAsync(CollectionId, EditorLifetime);
+            if (!EditorLifetime.IsCancellationRequested && _catalogApi.IsCurrentContext(context)) Deleted?.Invoke();
         }
         catch (Exception ex) { ErrorMessage = $"Failed to delete collection: {LocalProblem(ex)}"; }
         finally { IsSaving = false; }

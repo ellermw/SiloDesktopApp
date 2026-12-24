@@ -154,6 +154,18 @@
                     Visibility="Collapsed" />
             </Grid>
 
+            <!-- An episode's own title under its series name (official #6545): semibold, white 90%, with the same
+                 offset dark copy as the heading. -->
+            <Grid x:Name="HeroEpisodeTitleHost" Margin="0,0,0,16" Visibility="Collapsed">
+                <TextBlock x:Name="HeroEpisodeTitleShadow" HorizontalAlignment="Left" Style="{StaticResource DisplayTextStyle}"
+                    FontSize="24" FontWeight="SemiBold" LineHeight="32" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
+                    CharacterSpacing="0" Foreground="#99000000" Margin="1,1,0,0" IsHitTestVisible="False"
+                    AutomationProperties.AccessibilityView="Raw" />
+                <TextBlock x:Name="HeroEpisodeTitle" HorizontalAlignment="Left" Style="{StaticResource DisplayTextStyle}"
+                    FontSize="24" FontWeight="SemiBold" LineHeight="32" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"
+                    CharacterSpacing="0" Foreground="#E6FFFFFF" AutomationProperties.AccessibilityView="Raw" />
+            </Grid>
+
             <!-- Metadata pills row: year · IMDb badge · first 3 genres.
                  Dark-glass pills matching webui .metadata-badge pattern.
                  Populated in code-behind ShowCurrentItem(). -->

@@ -169,7 +169,7 @@ internal static partial class AdminIssuesNativeFixture
             issue["reports"] = System.Text.Json.Nodes.JsonNode.Parse("""
                 [{"id":"r1","reporter_name":"Avery","description":"Subtitles lag during the opening scene.","position_ms":64000,
                   "created_at":"2026-11-29T10:30:00Z","client_observations":{"subtitle_delay_ms":-180,"dropped_frames":8,"decode_engine":"libmpv"},
-                  "playback_context":{"session_id":"sample-session","ended":true,"play_method":"transcode","client_name":"Desktop Player","client_version":"1.2.3",
+                  "playback_context":{"session_id":"sample-session","ended":true,"play_method":"transcode","client_name":"Desktop Player","client_version":"1.2.3","client_build":"31",
                    "device_platform":"Windows","video_decision":"transcode","audio_decision":"copy","target_video_codec":"h264","target_audio_codec":"aac",
                    "target_resolution":"1080p","target_bitrate_kbps":7600,"output_container":"mpegts","output_protocol":"hls","hardware_accel":"qsv",
                    "tone_map_mode":"bt2390","audio_track_index":0,"adaptation_reasons":["bandwidth"],"end_reason":"stop","plan_id":"sample-plan",
@@ -461,6 +461,7 @@ internal static partial class AdminIssuesNativeFixture
         Find<Expander>(sheet, "AdminIssuePlayback_r1")!.IsExpanded = true;
         Find<Expander>(sheet, "AdminIssueClient_r1")!.IsExpanded = true;
         await Until(() => HasText(sheet, "kbps") && HasText(sheet, "libmpv"), "expanded playback and client details");
+        Check(HasText(sheet, "Desktop Player 1.2.3 (31)"), "the playback facts name the app with its build");
         await Captures(window, host, accessibility, "sheet-playback", sheet, offset: 560);
         await Captures(window, host, accessibility, "sheet-timeline", sheet, offset: double.PositiveInfinity);
         // The copy confirmation (a toast and a check mark) comes after the captures so it does not cover the heading in them.

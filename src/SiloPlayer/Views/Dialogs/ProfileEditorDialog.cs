@@ -80,6 +80,7 @@ public sealed partial class ProfileEditorDialog
     private readonly StackPanel _libraryRows = new() { Spacing = 8 };
     private readonly StackPanel _presetHost = new() { Visibility = Visibility.Collapsed };
     private FarmAvatarPicker? _avatarPicker;
+    private bool _farmAvatarsConfigured;
     private readonly Ellipse _avatarPreview = new() { Width = 96, Height = 96, Visibility = Visibility.Collapsed };
     private readonly TextBlock _avatarFallback = new()
     {
@@ -293,7 +294,6 @@ public sealed partial class ProfileEditorDialog
         root.Children.Add(_validationText);
 
         BuildLibraryRows();
-        UpdateAvatarPreview();
 
         return SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer
         {
@@ -498,6 +498,7 @@ public sealed partial class ProfileEditorDialog
     /// <summary>The farm pictures, only on a server that accepts them (official #6220).</summary>
     private void ConfigureFarmAvatars(bool supported)
     {
+        _farmAvatarsConfigured = true;
         _presetHost.Children.Clear();
         _avatarPicker = null;
         _presetHost.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
@@ -804,6 +805,7 @@ public sealed partial class ProfileEditorDialog
 
     private void UpdateAvatarPreview()
     {
+        if (!_farmAvatarsConfigured) return;
         _avatarNamePreview.Text = string.IsNullOrWhiteSpace(_nameBox.Text) ? AppStrings.Get("web.profiles.editor.preview") : _nameBox.Text.Trim();
         var pending = _avatarFileBytes != null;
         var chosen = _avatarPicker?.Find(_selectedAvatar) ?? FarmAvatars.Find(_selectedAvatar);
@@ -816,23 +818,21 @@ public sealed partial class ProfileEditorDialog
             picture = _avatarFileImage;
             _avatarStatus.Text = AppStrings.Get("web.profiles.editor.customUploadSelected", fallback: "Custom upload selected");
         }
-        else if (chosen != null)
+        else if (chosen != null || (!_avatarChanged && !string.IsNullOrWhiteSpace(_profile?.AvatarUrl)))
         {
-            // A stored icon is drawn whether or not the server offers the picker, as the web preview does.
-            picture = RemoteImageConverter.Convert(chosen.Url(App.Services.GetRequiredService<SiloApiClient>().BaseUrl)!, typeof(ImageSource), 96d, "") as ImageSource;
-            _avatarStatus.Text = chosen.Label;
-        }
-        else if (!_avatarChanged && !string.IsNullOrWhiteSpace(_profile?.AvatarUrl))
-        {
-            picture = (ImageSource)RemoteImageConverter.Convert(_profile.AvatarUrl, typeof(ImageSource), null!, string.Empty);
-            _avatarStatus.Text = AppStrings.Get(KeepsUpload ? "web.profiles.editor.customUpload" : "web.profiles.editor.avatarAlt");
+            var client = App.Services.GetRequiredService<SiloApiClient>();
+            var stored = _avatarChanged ? null : client.ResolveServerUrl(_profile?.AvatarUrl);
+            var address = FarmAvatarPicker.PreviewUrl(_avatarPicker, client.BaseUrl, _selectedAvatar, chosen, stored);
+            if (address != null)
+                picture = RemoteImageConverter.Convert(address, typeof(ImageSource), chosen == null ? null! : 96d, "") as ImageSource;
+            _avatarStatus.Text = chosen?.Label ?? AppStrings.Get(KeepsUpload ? "web.profiles.editor.customUpload" : "web.profiles.editor.avatarAlt");
         }
         else
         {
             _avatarStatus.Text = AppStrings.Get("web.profiles.editor.initialsFallback");
         }
 
-        FarmAvatarPicker.ShowPreview(_avatarPreview, picture, _avatarFallback);
+        FarmAvatarPicker.ShowPreview(_avatarPreview, picture, _avatarFallback, _avatarPicker);
         _avatarFallback.Text = AvatarInitials.One(_nameBox.Text);
     }
     private void ShowValidation(string message)

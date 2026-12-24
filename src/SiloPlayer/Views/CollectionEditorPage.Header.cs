@@ -51,7 +51,8 @@ public sealed partial class CollectionEditorPage
         var allowanceVisit = _editorLoadGeneration;
         if (ViewModel.LoadedCollection is { } allowanceCollection)
             SiloPlayer.Controls.CollectionAllowanceMenu.Attach(menu, this, allowanceCollection,
-                () => _editorActive && allowanceVisit == _editorLoadGeneration && ViewModel.CollectionId == id && ReferenceEquals(ViewModel.LoadedCollection, allowanceCollection));
+                () => _editorActive && allowanceVisit == _editorLoadGeneration && ViewModel.CollectionId == id && ReferenceEquals(ViewModel.LoadedCollection, allowanceCollection),
+                ShowEditorDialogAsync);
         if (ViewModel.IsImportedCollection && ViewModel.Capabilities?.Imports != false)
         {
             var dirty = _draftBaseline != null && CaptureDraft().Any(pair => _draftBaseline.GetValueOrDefault(pair.Key) != pair.Value);
@@ -72,7 +73,7 @@ public sealed partial class CollectionEditorPage
                 dialog.PrimaryButtonText = CollectionText.Get("web.collections.deleteDialog.delete", "Delete");
                 dialog.CloseButtonText = CollectionText.Get("common.cancel", "Cancel");
             });
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            if (await ShowEditorDialogAsync(dialog) != ContentDialogResult.Primary) return;
             await ViewModel.DeleteCommand.ExecuteAsync(null);
         };
         menu.Items.Add(delete);

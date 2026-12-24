@@ -40,6 +40,12 @@ public static class AdminPlaybackNodePresentation
     public static string StateLabel(AdminPlaybackNode node) => DashboardPresentation.NodeStateLabel(State(node));
     public static DashboardMetric Jobs(AdminPlaybackNode node) => DashboardPresentation.NodeJobs(ToDashboard(node));
     public static DashboardMetric Egress(AdminPlaybackNode node) => DashboardPresentation.NodeEgress(ToDashboard(node));
+    /// <summary>
+    /// Older servers report working proxies as keyless. Disabling a node preserves its last health sample and stops routine checks,
+    /// so a disabled proxy must still offer its key even if it was healthy before an upgrade.
+    /// </summary>
+    public static bool ShowsKeyLine(AdminPlaybackNode node) =>
+        node.KeyIssued != null && (node.Type != "proxy" || node.KeyIssued == true || !node.Enabled || !node.Healthy);
     /// <summary>Official nodeReportsAcceleration: a proxy reports no hardware, so it has no acceleration block and no re-probe.</summary>
     public static bool ReportsAcceleration(AdminPlaybackNode node) => node.Type != "proxy";
 

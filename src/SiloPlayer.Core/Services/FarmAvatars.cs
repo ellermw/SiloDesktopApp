@@ -5,16 +5,17 @@ using System.Text.RegularExpressions;
 
 namespace SiloPlayer.Core.Services;
 
-/// <summary>One bundled farm icon (official <c>profile-avatars.ts</c>). <see cref="Id"/> is the server's preset id, e.g. <c>farm-cow</c>.</summary>
-public sealed record FarmAvatar(string Id, string LabelKey, string EnglishLabel)
+/// <summary>One bundled farm icon (official <c>profile-avatars.ts</c>). <see cref="Id"/> is the server's preset id, e.g. <c>farm-cow</c>.
+/// <see cref="SignedPath"/> is the catalog's signed link to the picture (#6775), null on a server without one.</summary>
+public sealed record FarmAvatar(string Id, string LabelKey, string EnglishLabel, string? SignedPath = null)
 {
     public string Label => LabelKey.Length == 0 ? EnglishLabel : AppStrings.Get(LabelKey, fallback: EnglishLabel);
     /// <summary>What a profile write stores.</summary>
     public string Reference => "preset:" + Id;
-    /// <summary>The server-relative picture: a 256x256 PNG the server serves.</summary>
+    /// <summary>The public server-relative picture (a 256x256 PNG), which servers before signed links serve alone.</summary>
     public string Path => "/profile-avatars/" + Id + ".png";
     /// <summary>The picture's address on a server, resolved the way the profile's own <c>avatar_url</c> is.</summary>
-    public string? Url(string serverBaseUrl) => SiloApiClient.ResolveServerUrl(Path, serverBaseUrl);
+    public string? Url(string serverBaseUrl) => SiloApiClient.ResolveServerUrl(SignedPath ?? Path, serverBaseUrl);
 }
 
 public sealed record FarmAvatarCategory(string Id, string LabelKey, string EnglishLabel, IReadOnlyList<FarmAvatar> Avatars)
@@ -59,7 +60,33 @@ public static class FarmAvatars
         return id != null && PresetId.IsMatch(id) ? id : "";
     }
 
-    /// <summary>Accept the whole localized inventory or none. Never follow a URL supplied by a catalog.</summary>
+    // The server's signed preset route serves one file: the preset id and a 32-digit hexadecimal revision
+    // (official apiv2/preset_avatars.go). Anything longer or different is another route.
+    private static readonly Regex SignedPresetRoute = new(
+        @"\A/api/v2/profile-avatars/(farm-[a-z0-9-]+)\.[0-9a-f]{32}\.png\z", RegexOptions.NonBacktracking);
+
+    /// <summary>The preset whose signed picture this server path (without its query) is; null for any other path.</summary>
+    internal static string? SignedPresetId(string path)
+        => SignedPresetRoute.Match(path) is { Success: true } match ? match.Groups[1].Value : null;
+
+    private static readonly Regex PublicPresetRoute = new(
+        @"\A/profile-avatars/farm-[a-z0-9-]+\.png\z", RegexOptions.NonBacktracking);
+
+    internal static bool IsPresetPath(string path) => SignedPresetId(path) != null || PublicPresetRoute.IsMatch(path);
+
+    // Match only the configured deployment, not an arbitrary path ending in the same route.
+    public static string? SignedPresetId(Uri picture, string? serverBaseUrl)
+    {
+        if (string.IsNullOrEmpty(serverBaseUrl)) return SignedPresetId(picture.AbsolutePath);
+        if (!Uri.TryCreate(serverBaseUrl, UriKind.Absolute, out var server) ||
+            picture.Scheme != server.Scheme || picture.IdnHost != server.IdnHost || picture.Port != server.Port) return null;
+        var prefix = server.AbsolutePath.TrimEnd('/');
+        return picture.AbsolutePath.StartsWith(prefix, StringComparison.Ordinal)
+            ? SignedPresetId(picture.AbsolutePath[prefix.Length..]) : null;
+    }
+
+    /// <summary>Accept the whole localized inventory or none. The only address followed from a catalog is this server's
+    /// own signed link for the preset it names.</summary>
     public static IReadOnlyList<FarmAvatarCategory> FromCatalog(JsonElement catalog)
     {
         static string? Text(JsonElement row, string name) =>
@@ -83,7 +110,10 @@ public static class FarmAvatars
                 if (Text(preset, "id") is not { } id || !PresetId.IsMatch(id) || !presetIds.Add(id) ||
                     Text(preset, "label") is not { } label || Text(preset, "url") != $"/profile-avatars/{id}.png")
                     return Categories;
-                icons.Add(new(id, "", label));
+                // A signed link must be exactly this preset's file on this server's route; anything else is ignored,
+                // so a response cannot name another origin or walk to another route.
+                var signed = Text(preset, "image_url") is { } link && SignedPresetId(link.Split('?', 2)[0]) == id ? link : null;
+                icons.Add(new(id, "", label, signed));
             }
             result.Add(new(key, "", title, icons));
         }

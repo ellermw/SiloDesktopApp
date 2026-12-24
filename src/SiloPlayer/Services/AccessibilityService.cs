@@ -93,6 +93,19 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
         }
     }
 
+    /// <summary>
+    /// A size chosen by a page's layout, such as a heading that changes with the window: the text scale applies on top of
+    /// it, and stays on it when the typography is applied again.
+    /// </summary>
+    public void SetLayoutTextSize(TextBlock text, double fontSize, double lineHeight)
+    {
+        var baseline = (Baseline?)text.GetValue(BaselineProperty);
+        var scale = TextScaleFactor;
+        text.SetValue(BaselineProperty, new Baseline(fontSize, baseline?.FontWeight ?? text.FontWeight, lineHeight));
+        text.FontSize = fontSize * scale;
+        text.LineHeight = lineHeight * scale;
+    }
+
     private static string NormalizeScale(string? value) => value is "large" or "x-large" ? value : "default";
     private static FontWeight StrongWeight(FontWeight baseline) => new()
     {

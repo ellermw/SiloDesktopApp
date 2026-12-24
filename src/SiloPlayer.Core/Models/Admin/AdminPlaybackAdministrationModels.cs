@@ -23,6 +23,12 @@ public sealed class AdminPlaybackNode
     public bool? DrainRequested { get; set; }
     public string? DrainState { get; set; }
     public bool? KeyIssued { get; set; }
+    internal AdminPlaybackNode WithKeyIssued()
+    {
+        var copy = (AdminPlaybackNode)MemberwiseClone();
+        copy.KeyIssued = true;
+        return copy;
+    }
     /// <summary>The API servers' deployment configuration owns this transcode node and its key (official #4654). Absent on older servers: not managed.</summary>
     public bool? DeploymentManaged { get; set; }
     /// <summary>Update-body field names the node declares from its own environment (official #4499). Absent or empty: nothing is managed.</summary>

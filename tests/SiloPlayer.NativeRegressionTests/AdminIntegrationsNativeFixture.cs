@@ -645,7 +645,7 @@ internal static class AdminIntegrationsNativeFixture
             var writesBeforeGrant = handler.Writes.Count;
             Check(!grantSwitch.IsOn && settingsController.State.DirtyKeys.Count == 0 && AutomationProperties.GetName(grantSwitch) == "Allow playback without sign-in from the same IP address",
                 "the same-address stream switch opens off with its official label and its realization stages nothing");
-            Check(Descendants(page).OfType<TextBlock>().Any(text => text.Text.StartsWith("For apps like Findroid that open direct-play and download links without signing in.", StringComparison.Ordinal)
+            Check(Descendants(page).OfType<TextBlock>().Any(text => text.Text.StartsWith("For apps like Findroid that open direct-play and download links without signing in, and older Rivulet versions that load subtitles that way.", StringComparison.Ordinal)
                     && text.Text.Contains("Anyone sharing that IP", StringComparison.Ordinal) && text.Text.EndsWith("turn this on only if you use one of those apps.", StringComparison.Ordinal)),
                 "the official warning is shown with the same-address stream switch");
             await settingsController.ReloadAsync(false); await Idle(page);

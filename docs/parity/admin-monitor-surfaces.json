@@ -610,6 +610,7 @@
     "src/SiloPlayer/Views/Admin/Users/AdminUsersRequestLimitEditor.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersSettingForm.cs",
     "src/SiloPlayer/Views/Admin/Users/AdminUsersUi.cs",
+    "src/SiloPlayer.Core/Services/Admin/AdminAppVersion.cs",
     "src/SiloPlayer.Core/Api/AdminUserResourcesApi.cs",
     "src/SiloPlayer.Core/Api/AdminUserResourcesApi.Devices.cs",
     "src/SiloPlayer.Core/Api/AdminUserResourcesApi.HistoryImport.cs",

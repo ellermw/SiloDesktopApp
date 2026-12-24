@@ -300,12 +300,19 @@ internal static class HomeCurrentNativeFixture
 
     private static void ResponsiveSkeletons()
     {
-        var poster = new SkeletonPoster();
-        var row = new StackPanel(); row.Children.Add(poster);
-        var section = new StackPanel(); section.Children.Add(row);
-        typeof(SiloPlayer.Views.HomePage).GetMethod("ResizeSkeletonPosters", BindingFlags.NonPublic | BindingFlags.Static)!
-            .Invoke(null, new object[] { section, 130d });
-        if (poster.Width != 130) throw new InvalidOperationException("Responsive Home skeleton width must reach posters nested inside each row.");
+        var card = new SectionSkeletonCard();
+        foreach (var (title, type, width, artwork) in new[]
+        {
+            ((string?)null, "recently_added", 120d, 180d),
+            ("home.section.continueReading", "continue_watching", 140d, 210d),
+            ("home.section.continueListening", "continue_watching", 140d, 140d),
+            (null, "next_up", 320d, 180d),
+        })
+        {
+            card.SetShape(SectionRowShape.For(type, title), width);
+            if (card.Width != width || Math.Abs(card.ArtworkHeight - artwork) > .1)
+                throw new InvalidOperationException($"The {type} placeholder must take width {width} and artwork height {artwork}, got {card.Width} and {card.ArtworkHeight}.");
+        }
     }
 
     private static async Task WaitUntil(Func<bool> ready)

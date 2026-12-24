@@ -194,7 +194,7 @@ public sealed class AdminInsightsApiTests
     [Fact]
     public void EveryModelFieldIsAWireFieldOfTheSchemaAndTheOtherWayRound()
     {
-        // The fixtures are generated from schema.ts at c59798116, so equality here means the models have exactly the schema's wire names.
+        // The fixtures follow schema.ts (c59798116, plus the members AdminInsightsWire names), so equality here means the models have exactly the schema's wire names.
         foreach (var (json, type) in new (string, Type)[]
         {
             (AdminInsightsWire.Capabilities, typeof(AdminInsightsCapabilities)),

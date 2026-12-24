@@ -352,7 +352,7 @@ internal static class HeroTitleLogoNativeFixture
         await CheckCatchUpAsync(() => image.Visibility == Visibility.Visible && ReferenceEquals(image.Source, shownLogo), "decoded logo");
     }
 
-    private static async Task<byte[]> LogoPngAsync(StackPanel parent, string text, double fontSize, Windows.UI.Color color)
+    internal static async Task<byte[]> LogoPngAsync(StackPanel parent, string text, double fontSize, Windows.UI.Color color)
     {
         var block = new TextBlock
         {

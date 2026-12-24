@@ -65,7 +65,7 @@ public sealed partial class AdminGeneralSettingsPage : Page, IAdminGutterScrollP
         AutomationProperties.SetName(_scroller, T("web.admin.settings.layout.regionLabel", new { label = T("web.admin.settings.general.title") }));
         _header.Children.Add(U.Title(T("web.admin.settings.general.title")));
         var subtitle = U.Text(T("web.admin.settings.search.general.description"), 14, true);
-        subtitle.MaxWidth = 800; subtitle.LineHeight = 22.75; subtitle.HorizontalAlignment = HorizontalAlignment.Left; _header.Children.Add(subtitle); _body.Children.Add(_header);
+        subtitle.MaxWidth = 800; subtitle.LineHeight = 22.75; subtitle.HorizontalAlignment = HorizontalAlignment.Left; _header.Children.Add(subtitle); _body.Children.Add(U.ClearActivityButton(_header));
         AutomationProperties.SetName(_loading, T("web.admin.settings.fields.loadingSettings"));
         AutomationProperties.SetLiveSetting(_loading, AutomationLiveSetting.Polite);
         _loading.Children.Add(Skeleton(32, 192));

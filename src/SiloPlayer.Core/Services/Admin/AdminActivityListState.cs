@@ -25,7 +25,11 @@ public sealed class AdminActivityListState
     public ActivitySortField SortField { get; private set; } = ActivitySortField.Started;
     public bool SortAscending { get; private set; }
 
-    public int ActiveFilterCount => new[] { MethodFilter, NodeFilter, TypeFilter }.Count(value => value != null);
+    public bool SiloDirectOnly { get; private set; }
+    public void ToggleSiloDirect() => SiloDirectOnly = !SiloDirectOnly;
+    public static int SiloDirectCount(IEnumerable<AdminActivitySession> sessions) => sessions.Count(s => AdminActivityPresentation.IsSiloDirect(s.MediaTransport));
+
+    public int ActiveFilterCount => new[] { MethodFilter, NodeFilter, TypeFilter }.Count(value => value != null) + (SiloDirectOnly ? 1 : 0);
     public bool ShowsFilterStatus => Search.Length > 0 || ActiveFilterCount > 0;
 
     /// <summary>Same field flips direction; new fields start ascending except Time and Bitrate.</summary>
@@ -46,6 +50,7 @@ public sealed class AdminActivityListState
         MethodFilter = null;
         NodeFilter = null;
         TypeFilter = null;
+        SiloDirectOnly = false;
     }
 
     public static IReadOnlyList<ActivityMethodCount> MethodCounts(IEnumerable<AdminActivitySession> sessions) =>
@@ -71,13 +76,11 @@ public sealed class AdminActivityListState
     public IReadOnlyList<AdminActivitySession> Apply(IReadOnlyList<AdminActivitySession> sessions)
     {
         IEnumerable<AdminActivitySession> result = sessions;
-        if (Search.Length > 0)
-        {
-            var q = Search.ToLower(CultureInfo.CurrentCulture);
-            result = result.Where(s => Matches(s, q));
-        }
+        var q = Search;
+        if (q.Length > 0) result = result.Where(s => Matches(s, q));
         if (MethodFilter != null) result = result.Where(s => AdminActivityPresentation.ClassifyActivityMethod(s) == MethodFilter);
         if (NodeFilter != null) result = result.Where(s => AdminActivityPresentation.GetSessionRouteNodes(s).Any(n => n.Key == NodeFilter));
+        if (SiloDirectOnly) result = result.Where(s => AdminActivityPresentation.IsSiloDirect(s.MediaTransport));
         // A file linked to a show with no matching episode row is reported as the show itself, so the episode choice keeps both.
         if (TypeFilter != null) result = result.Where(s => TypeFilter == "episode" ? s.MediaType is "episode" or "series" : s.MediaType == TypeFilter);
         var list = result.ToList();
@@ -93,7 +96,7 @@ public sealed class AdminActivityListState
     }
 
     private static bool Contains(string? value, string q) =>
-        value != null && value.ToLower(CultureInfo.CurrentCulture).Contains(q, StringComparison.Ordinal);
+        value != null && value.Contains(q, StringComparison.OrdinalIgnoreCase);
 
     // AdminActivity.tsx: username, profile name, titles, full client label, user agent, IP, and each route node's "label name" in the shown
     // text and in English. The native catalog is English only, so the shown text is the English text and one pass covers both.
@@ -102,6 +105,8 @@ public sealed class AdminActivityListState
         Contains(s.ProfileName, q) ||
         Contains(s.MediaTitle, q) ||
         Contains(s.SeriesTitle, q) ||
+        // The label the row shows ("1.3.0 (31)") and the exact one, which adds the channel and answers "build 31".
+        Contains(AdminActivityPresentation.GetSessionClientLabel(s), q) ||
         Contains(AdminActivityPresentation.GetSessionClientLabelFull(s), q) ||
         Contains(s.ClientUserAgent, q) ||
         Contains(s.ClientIp, q) ||

@@ -21,7 +21,7 @@ internal static partial class ProfileAvatarNativeFixture
         var previous = (IServiceProvider)field.GetValue(null)!;
         using var wire = new Wire(); using var http = new HttpClient(wire);
         var client = new SiloApiClient(http); client.SetBaseUrl("https://avatars.invalid");
-        using var images = new ImageService(Path.Combine(Program.ResultDirectory, "avatar-images"));
+        using var images = new ImageService(Path.Combine(Program.ResultDirectory, "avatar-images", Guid.NewGuid().ToString("N")));
         var replacements = new Dictionary<Type, object>
         {
             [typeof(AuthApi)] = new AuthApi(client), [typeof(SettingsApi)] = new SettingsApi(client),
@@ -88,6 +88,9 @@ internal static partial class ProfileAvatarNativeFixture
         internal string? Catalog { get; set; }
         internal Task? CatalogDelay { get; set; }
         internal List<string> CatalogReads { get; } = [];
+        internal System.Collections.Concurrent.ConcurrentBag<string> SignedPictures { get; } = [];
+        internal System.Collections.Concurrent.ConcurrentBag<string> ExpiredPictures { get; } = [];
+        internal System.Collections.Concurrent.ConcurrentBag<string> PublicPictures { get; } = [];
         internal JsonObject? LastWrite { get; set; }
         internal byte[]? Upload { get; set; }
         internal int Deletes { get; set; }
@@ -95,17 +98,31 @@ internal static partial class ProfileAvatarNativeFixture
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var uri = request.RequestUri!;
-            if (uri.Host != "avatars.invalid") throw new InvalidOperationException("External avatar fixture request refused.");
+            if (uri.Host is not ("avatars.invalid" or "signed.avatars.invalid")) throw new InvalidOperationException("External avatar fixture request refused.");
             if (uri.AbsolutePath == "/api/v2/profiles/avatar-catalog")
             {
+                var catalog = Catalog;
                 if (CatalogDelay is { } delay) await delay.WaitAsync(ct);
                 CatalogReads.Add(uri.Query);
-                return Catalog == null ? new(HttpStatusCode.NotFound)
-                    : new(HttpStatusCode.OK) { Content = new StringContent(Catalog, Encoding.UTF8, "application/json") };
+                return catalog == null ? new(HttpStatusCode.NotFound)
+                    : new(HttpStatusCode.OK) { Content = new StringContent(catalog, Encoding.UTF8, "application/json") };
+            }
+            if (uri.AbsolutePath.StartsWith("/api/v2/profile-avatars/", StringComparison.Ordinal) && uri.Query.Contains("sig=fixture", StringComparison.Ordinal))
+            {
+                var preset = uri.AbsolutePath.Split('/')[^1].Split('.')[0];
+                var expired = uri.Query.Contains("sig=fixture-expired", StringComparison.Ordinal);
+                (expired ? ExpiredPictures : SignedPictures).Add(preset);
+                if (!expired && preset != "farm-hen") return FarmAvatarArt.Response("/profile-avatars/" + preset + ".png");
+                var rejected = new HttpResponseMessage(HttpStatusCode.NotFound);
+                rejected.Headers.CacheControl = new() { NoStore = true };
+                return rejected;
             }
             // One picture the server cannot deliver, for the tile that falls back to its name.
-            if (uri.AbsolutePath == "/profile-avatars/farm-hen.png") return new(HttpStatusCode.NotFound);
-            if (uri.AbsolutePath.StartsWith("/profile-avatars/farm-", StringComparison.Ordinal)) return FarmAvatarArt.Response(uri.AbsolutePath);
+            if (uri.AbsolutePath.StartsWith("/profile-avatars/farm-", StringComparison.Ordinal))
+            {
+                PublicPictures.Add(uri.AbsolutePath);
+                return uri.AbsolutePath == "/profile-avatars/farm-hen.png" ? new(HttpStatusCode.NotFound) : FarmAvatarArt.Response(uri.AbsolutePath);
+            }
             byte[] bytes; string contentType;
             // The server removes an avatar with a plain 204.
             if (request.Method == HttpMethod.Delete && uri.AbsolutePath.EndsWith("/avatar", StringComparison.Ordinal)) { Deletes++; return new(HttpStatusCode.NoContent); }

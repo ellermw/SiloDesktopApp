@@ -210,6 +210,9 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             await OpenDialog(nodes, () => Find<Button>(nodes, "NodesAdd_proxy"), "proxy creation dialog opened");
             dialog = (ContentDialog)Field(nodes, "_dialog")!; Find<TextBox>(dialog, "Node_name").Text = "Created proxy"; Find<TextBox>(dialog, "Node_url").Text = "https://proxy.invalid"; await Task.Delay(300);
             Invoke(DialogButton(dialog, "Save")); await Until(() => !dialog.IsLoaded && server.AddedNode != null, "proxy create saved");
+            // Official #6444: a new proxy is offered its key, as a transcode node is; it can be left for later.
+            await Until(() => Field(nodes, "_dialog") is ContentDialog { IsLoaded: true } offer && All(offer).OfType<Button>().Any(button => button.Content?.ToString() == "Issue key"), "the new proxy is offered its key");
+            Invoke(DialogButton((ContentDialog)Field(nodes, "_dialog")!, "Not now"));
             await Until(() => Field(nodes, "_dialog") == null && NodeIdle(nodes) && All(nodes).OfType<Button>().Any(b => AutomationProperties.GetAutomationId(b) == "NodeDelete_created-node" && b.IsEnabled), "created proxy is settled and its editor fully closed before delete");
             await OpenDialog(nodes, () => Find<Button>(nodes, "NodeDelete_created-node"), "delete confirmation opened");
             dialog = (ContentDialog)Field(nodes, "_dialog")!; Invoke(DialogButton(dialog, "Delete")); await Until(() => !dialog.IsLoaded && server.AddedNode == null, "guarded delete accepts empty 204");

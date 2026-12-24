@@ -54,6 +54,8 @@ public sealed class AdminActivitySession
     public string? ClientLabel { get; set; }
     public string? ClientLabelFull { get; set; }
     public string? ClientUserAgent { get; set; }
+    /// <summary><c>direct</c> when the media travels over a direct connection (official #6856); absent on older servers.</summary>
+    public string? MediaTransport { get; set; }
     public string? DeviceId { get; set; }
     public string? DevicePlatform { get; set; }
     public bool? IsJellyfinClient { get; set; }

@@ -84,7 +84,7 @@ public sealed partial class AdminHomeSectionsPage : Page, IAdminGutterScrollPage
         titles.Children.Add(U.Text(T("web.admin.homeRows.page.subtitle"), 14, true)); heading.Children.Add(titles);
         Grid.SetColumn(_headerActions, 1); heading.Children.Add(_headerActions);
         _add.Click += (_, _) => OpenAdd(); _more.Click += MoreClick;
-        _body.Children.Add(heading);
+        _body.Children.Add(U.ClearActivityButton(heading));
         // PillSwitcher: the pages as pills, with the row count at the right (below the pills on a phone).
         _pillsRow.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); _pillsRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         _pillsRow.RowDefinitions.Add(new() { Height = GridLength.Auto }); _pillsRow.RowDefinitions.Add(new() { Height = GridLength.Auto });

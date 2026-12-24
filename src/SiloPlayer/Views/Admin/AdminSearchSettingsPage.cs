@@ -89,7 +89,7 @@ public sealed partial class AdminSearchSettingsPage : Page, IAdminGutterScrollPa
         AutomationProperties.SetName(_scroller, T("web.admin.settings.layout.regionLabel", new { label = T("web.admin.settings.search.title") }));
         _header.Children.Add(U.Title(T("web.admin.settings.search.title")));
         var subtitle = U.Text(T("web.admin.settings.search.search.description"), 14, true);
-        subtitle.MaxWidth = 800; subtitle.LineHeight = 22.75; subtitle.HorizontalAlignment = HorizontalAlignment.Left; _header.Children.Add(subtitle); _body.Children.Add(_header);
+        subtitle.MaxWidth = 800; subtitle.LineHeight = 22.75; subtitle.HorizontalAlignment = HorizontalAlignment.Left; _header.Children.Add(subtitle); _body.Children.Add(U.ClearActivityButton(_header));
         AutomationProperties.SetName(_loading, T("web.admin.settings.fields.loadingSettings"));
         AutomationProperties.SetLiveSetting(_loading, AutomationLiveSetting.Polite);
         _loading.Children.Add(U.Skeleton(32, 192));

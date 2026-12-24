@@ -81,7 +81,7 @@ public sealed partial class AdminPluginsPage
         var line = new LogsWrapPanel { Spacing = 16, RowSpacing = 4 }; foreach (var item in meta) line.Children.Add(item); stack.Children.Add(line);
         var buttons = new LogsWrapPanel { Spacing = 10, RowSpacing = 8 }; foreach (var item in actions) buttons.Children.Add(item); stack.Children.Add(buttons);
         Grid.SetColumn(stack, 1); grid.Children.Add(stack);
-        return grid;
+        return SiloPlayer.Controls.AdminSettingsUi.ClearActivityButton(grid);
     }
 
     private static TextBlock Meta(string text) => Text(text, 13.5, true);

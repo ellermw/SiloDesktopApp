@@ -61,7 +61,17 @@ public sealed partial class AdminCollectionsPage : Page, IAdminNavigationGuard, 
         _previewTimer.Tick += async (_, _) => { _previewTimer.Stop(); try { await RefreshPreviewAsync(); } catch (Exception) { } };
         Controller.Retired += Retired;
         Unloaded += (_, _) => { SuspendAdminPage(); Controller.Retired -= Retired; Controller.Dispose(); };
-        SizeChanged += (_, args) => _body.Margin = new(args.NewSize.Width < 640 ? 16 : 24, 24, args.NewSize.Width < 640 ? 16 : 24, 32);
+        SizeChanged += (_, args) =>
+        {
+            var side = args.NewSize.Width < 640 ? 16 : 24;
+            _body.Margin = new(side, _body.Margin.Top, side, 32);
+        };
+    }
+
+    internal void SetListTopInset(double top)
+    {
+        var margin = _body.Margin;
+        _body.Margin = new(margin.Left, top, margin.Right, margin.Bottom);
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -166,8 +176,8 @@ public sealed partial class AdminCollectionsPage : Page, IAdminNavigationGuard, 
     private void ReturnToList() => AdminShellPage.Open(_route with { Segments = [] });
     private void RenderList()
     {
-        _surface.Children.Clear(); _surface.Children.Add(Text("Collections", 28));
-        _surface.Children.Add(Text("Server collections everyone can browse on each library’s Collections tab and use in Sections.", 14, true));
+        _surface.Children.Clear(); _surface.Children.Add(SiloPlayer.Controls.AdminSettingsUi.ClearActivityButton(Text("Collections", 28)));
+        _surface.Children.Add(SiloPlayer.Controls.AdminSettingsUi.ClearActivityButton(Text("Server collections everyone can browse on each library’s Collections tab and use in Sections.", 14, true)));
         var toolbar = Wrap();
         toolbar.Children.Add(Select("CollectionsView", [("list", "List"), ("arrange", "Arrange")], _arrange ? "arrange" : "list", async value =>
         { _arrange = value == "arrange"; _selecting = false; _selected.Clear(); _page = 0; ReplaceQuery(); await InitializeAsync(); }));

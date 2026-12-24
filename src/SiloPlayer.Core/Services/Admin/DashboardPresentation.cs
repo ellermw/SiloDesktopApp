@@ -465,14 +465,8 @@ public static class DashboardPresentation
         _ => (T("web.common.activity.method.unknown.label"), "muted"),
     };
 
-    public static string ClientLabel(DashboardSession session)
-    {
-        if (!string.IsNullOrWhiteSpace(session.ClientLabel)) return session.ClientLabel.Trim();
-        var name = session.ClientName?.Trim();
-        var version = session.ClientVersion?.Trim();
-        if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(version)) return name + " " + version;
-        return name ?? "";
-    }
+    public static string ClientLabel(DashboardSession session) =>
+        AdminActivityPresentation.SessionClientLabel(session.ClientName, session.ClientVersion, session.ClientBuild, session.ClientLabel);
 
     public static bool IsEpisode(DashboardSession session)
         => !string.IsNullOrEmpty(session.SeriesTitle) && session.SeasonNumber != null && session.EpisodeNumber != null;

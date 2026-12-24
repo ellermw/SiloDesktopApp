@@ -55,7 +55,7 @@ public sealed partial class AdminBackupsPage
     private void BuildListSkeleton()
     {
         _body.Children.Clear();
-        _body.Children.Add(_header);
+        _body.Children.Add(UiKit.ClearActivityButton(_header));
         _body.Children.Add(_statusArea);
         _body.Children.Add(_savedSection);
         _body.Children.Add(_uploadsSection);

@@ -333,35 +333,24 @@ public sealed partial class RecommendationsPage : Page
 
     private void HeaderGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        var width = e.NewSize.Width;
-        var pageWidth = ActualWidth > 0 ? ActualWidth : width;
-        var gutter = pageWidth < 640 ? 16d
-            : pageWidth < 1024 ? 24d
-            : pageWidth < 1280 ? 40d
-            : 48d;
+        var pageWidth = ActualWidth > 0 ? ActualWidth : e.NewSize.Width;
+        var viewport = SiloPlayer.Helpers.WebUiViewport.Width(this, pageWidth);
+        var gutter = PageHeaderMetrics.Gutter(viewport);
 
-        HeaderGrid.Margin = new Thickness(gutter, 24, gutter, 16);
-        LoadingState.Padding = new Thickness(gutter, 2, gutter, 24);
-        HeaderTitleText.FontSize = pageWidth < 640 ? 24 : 30;
+        // Official FullBleedPageHeader: 24 below the header and the page's 8 before its content.
+        HeaderGrid.Margin = new Thickness(gutter, PageHeaderMetrics.FullBleedTop(viewport), gutter, 32);
+        LoadingState.Padding = new Thickness(gutter, 0, gutter, 24);
+        PageHeaderPanel.SizeTitle(HeaderTitleText, viewport);
 
-        var stackHeader = pageWidth < 640;
         RefreshNotice.Margin = new Thickness(gutter, 0, gutter, 16);
-        RefreshLayout.RowSpacing = stackHeader ? 12 : 0;
-        Grid.SetRow(RefreshRetry, stackHeader ? 1 : 0);
-        Grid.SetColumn(RefreshRetry, stackHeader ? 0 : 1);
-        Grid.SetRow(TasteProfileLoadingPanel, stackHeader ? 1 : 0);
-        Grid.SetColumn(TasteProfileLoadingPanel, stackHeader ? 0 : 1);
-        Grid.SetRow(TasteProfilePanel, stackHeader ? 1 : 0);
-        Grid.SetColumn(TasteProfilePanel, stackHeader ? 0 : 1);
+        var stackNotice = pageWidth < 640;
+        RefreshLayout.RowSpacing = stackNotice ? 12 : 0;
+        Grid.SetRow(RefreshRetry, stackNotice ? 1 : 0);
+        Grid.SetColumn(RefreshRetry, stackNotice ? 0 : 1);
 
-        var profileMargin = stackHeader ? new Thickness(0, 24, 0, 0) : new Thickness(24, 0, 0, 0);
-        TasteProfileLoadingPanel.Margin = profileMargin;
-        TasteProfilePanel.Margin = profileMargin;
-        TasteProfileLoadingPanel.HorizontalAlignment = stackHeader
-            ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
-        TasteProfilePanel.HorizontalAlignment = stackHeader
-            ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
-        TasteProfilePanel.MaxWidth = stackHeader ? Math.Max(260, pageWidth - gutter * 2) : 360;
+        var cardWidth = Math.Min(360, Math.Max(260, pageWidth - gutter * 2));
+        TasteProfileLoadingPanel.MaxWidth = cardWidth;
+        TasteProfilePanel.MaxWidth = cardWidth;
         foreach (var slot in RowsPanel.Children.OfType<SlicedContent>().Where(slot => slot.Children.Count == 0))
             SizeRowSlot(slot);
     }

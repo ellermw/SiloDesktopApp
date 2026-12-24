@@ -97,7 +97,7 @@ public sealed partial class HeroCarousel : UserControl
     public HeroCarousel()
     {
         this.InitializeComponent();
-        SiloPlayer.Services.AppLocalization.Register(this, () => { RefreshPrimaryAction(); SetCarouselPaused(_isPaused); if (_items != null && _currentIndex < _items.Count) UpdateLocalizedMetadata(_items[_currentIndex]); });
+        SiloPlayer.Services.AppLocalization.Register(this, () => { RefreshPrimaryAction(); SetCarouselPaused(_isPaused); if (_items != null && _currentIndex < _items.Count) { ApplyHeroHeading(_items[_currentIndex]); UpdateLocalizedMetadata(_items[_currentIndex]); } });
         SetPrimaryIcon("play");
         MoreInfoIcon.Children.Add(WebUiIcon.Create("info", 16, new SolidColorBrush(Microsoft.UI.Colors.White)));
         CreateProgressRail();
@@ -213,6 +213,9 @@ public sealed partial class HeroCarousel : UserControl
             // text-4xl has40px leading; the larger display sizes use1em.
             HeroTitle.LineHeight = HeroTitleShadow.LineHeight = width < 640 ? 40 : titleSize;
             HeroTitle.LineStackingStrategy = HeroTitleShadow.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            var (episodeSize, episodeLine) = HomeHeroTitle.EpisodeTitleType(width);
+            SizeHeroText(HeroEpisodeTitle, episodeSize, episodeLine);
+            SizeHeroText(HeroEpisodeTitleShadow, episodeSize, episodeLine);
 
             var gutter = width >= 1280 ? 48d
                 : width >= 1024 ? 40d
@@ -452,8 +455,7 @@ public sealed partial class HeroCarousel : UserControl
                 0xFF, ambient.Value.R, ambient.Value.G, ambient.Value.B);
         }
 
-        HeroTitle.Text = item.Title;
-        HeroTitleShadow.Text = item.Title;
+        ApplyHeroHeading(item);
         BalanceTitle();
         ApplyHeroTitle(item);
         HeroOverview.Text = item.Overview ?? "";
@@ -491,6 +493,35 @@ public sealed partial class HeroCarousel : UserControl
             var version = _imageLoadGate.BeginNextLoad();
             _ = LoadBackdropAsync(item, version, _imageCts.Token);
         }
+    }
+
+    private bool HasEpisodeTitle => HeroEpisodeTitleHost.Visibility == Visibility.Visible;
+
+    // A size the window's width chooses, run again on every slide and resize: the profile's text size stays on top.
+    private static void SizeHeroText(TextBlock text, double fontSize, double lineHeight)
+    {
+        if (App.Services.GetService<SiloPlayer.Services.AccessibilityService>() is { } accessibility)
+        {
+            accessibility.SetLayoutTextSize(text, fontSize, lineHeight);
+            return;
+        }
+        text.FontSize = fontSize;
+        text.LineHeight = lineHeight;
+    }
+
+    // Official #6545: an episode slide is headed by its series, with the episode's own title beneath. A server
+    // that sends no series title keeps the episode title as the heading.
+    private void ApplyHeroHeading(MediaItem item)
+    {
+        var heading = HomeHeroTitle.Heading(item.Type, item.Title, item.SeriesTitle);
+        var episodeTitle = HomeHeroTitle.EpisodeTitle(item.Type, item.Title, item.SeriesTitle);
+        HeroTitle.Text = heading;
+        HeroTitleShadow.Text = heading;
+        HeroEpisodeTitle.Text = episodeTitle ?? "";
+        HeroEpisodeTitleShadow.Text = episodeTitle ?? "";
+        HeroEpisodeTitleHost.Visibility = episodeTitle is null ? Visibility.Collapsed : Visibility.Visible;
+        // A screen reader hears both, also when the next slide is another episode of the same series.
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(HeroTitle, HomeHeroTitle.SpokenHeading(heading, episodeTitle));
     }
 
     private void UpdateLocalizedMetadata(MediaItem item)

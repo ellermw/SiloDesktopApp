@@ -80,7 +80,7 @@ public sealed partial class AdminSecuritySettingsPage : Page, IAdminGutterScroll
         AutomationProperties.SetName(_scroller, T("web.admin.settings.layout.regionLabel", new { label = T("web.admin.settings.security.title") }));
         _header.Children.Add(U.Title(T("web.admin.settings.security.title")));
         var subtitle = U.Text(T("web.admin.settings.search.security.description"), 14, true);
-        subtitle.MaxWidth = 800; subtitle.LineHeight = 22.75; subtitle.HorizontalAlignment = HorizontalAlignment.Left; _header.Children.Add(subtitle); _body.Children.Add(_header);
+        subtitle.MaxWidth = 800; subtitle.LineHeight = 22.75; subtitle.HorizontalAlignment = HorizontalAlignment.Left; _header.Children.Add(subtitle); _body.Children.Add(U.ClearActivityButton(_header));
         // Official loading state: a 32x192 title bar and two blocks of two 40px bars.
         AutomationProperties.SetName(_loading, T("web.admin.settings.security.loading"));
         AutomationProperties.SetLiveSetting(_loading, AutomationLiveSetting.Polite);

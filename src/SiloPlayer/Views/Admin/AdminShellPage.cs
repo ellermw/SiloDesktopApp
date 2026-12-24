@@ -64,12 +64,14 @@ public sealed partial class AdminShellPage : Page
     private readonly Grid _drawerPanelHost = new();
     private readonly Grid _contentColumn = new();
     private readonly Grid _contentHost = new();
-    private readonly Frame _frame = new();
+    private Frame _frame;
+    private string? _frameOwner;
+    private string? CurrentPerson => _navigation?.CurrentPerson?.Invoke().Person;
     private readonly UiStallNavigation _stallNavigation = new();
     private readonly StackPanel _restartBannerHost = new() { Visibility = Visibility.Collapsed };
     private bool _activityButtonSuppressed;
     private readonly ServerActivityButton _desktopActivity = new();
-    private readonly ServerActivityButton _narrowActivity = new() { ButtonSize = 44 };
+    private readonly ServerActivityButton _narrowActivity = new() { ButtonSize = 44, Compact = true };
     private readonly AdminNavTopicState _topics;
     private readonly AdminPageRegistry _registry;
     private readonly IReadOnlyList<IAdminNavBadgeSource> _badgeSources;
@@ -125,7 +127,7 @@ public sealed partial class AdminShellPage : Page
         catch (InvalidOperationException) { }
         _badgeSources = badgeSources.Where(source => _registry.IsRegistered(source.Route)).ToArray();
         _topics = new AdminNavTopicState(ReadTopics, WriteTopics, null);
-        _frame.Navigated += OnFrameNavigated;
+        _frame = CreateFrame();
         BuildLayout();
         Content = _root;
         SizeChanged += (_, e) => ApplyResponsiveLayout(e.NewSize.Width);
@@ -145,6 +147,40 @@ public sealed partial class AdminShellPage : Page
             }
             if (DispatcherQueue?.TryEnqueue(Release) != true) Release();
         };
+    }
+
+    private Frame CreateFrame()
+    {
+        _frameOwner = CurrentPerson;
+        var frame = new Frame();
+        frame.Navigated += OnFrameNavigated;
+        _navigation?.Guard(frame);
+        frame.Navigating += (_, args) =>
+        {
+            // The outer history may already have accepted the new owner before our dispatcher callback.
+            if (frame != _frame || _frameOwner != CurrentPerson) args.Cancel = true;
+        };
+        return frame;
+    }
+
+    internal bool ReconcileFrameOwner()
+    {
+        if (!_active || _frameOwner == CurrentPerson || _authority?.IsAvailable != true) return false;
+        // A frame also retains its current request and page-local Back state. Replace it rather
+        // than editing stacks that WinUI can lock after a cancelled navigation.
+        Depart();
+        _frame.Navigated -= OnFrameNavigated;
+        _contentColumn.Children.Remove(_frame);
+        _frame = CreateFrame();
+        Grid.SetRow(_frame, 1);
+        _contentColumn.Children.Add(_frame);
+        _shownParameter = null;
+        _route = AdminRoute.Dashboard;
+        _request = new(_route);
+        _active = true;
+        Attach();
+        Navigate(_request, initialMount: true);
+        return true;
     }
 
     /// <summary>The route currently shown (tests and MainWindow chrome).</summary>
@@ -293,6 +329,8 @@ public sealed partial class AdminShellPage : Page
 
     public bool TryGoBack()
     {
+        if (!_active || _frameOwner != CurrentPerson || _navigation?.HistoryBlocked == true) return false;
+        var frame = _frame;
         if (_drawerLayer.Visibility == Visibility.Visible) { CloseDrawer(); return true; }
         var users = _frame.Content as AdminUsersPage;
         var localBack = users?.CanGoBackToUsers == true;
@@ -302,7 +340,7 @@ public sealed partial class AdminShellPage : Page
 
         async Task GoBackAsync()
         {
-            if (!await CanLeaveAsync() || !_active) return;
+            if (!await CanLeaveAsync() || !_active || frame != _frame || _frameOwner != CurrentPerson) return;
             if (localBack)
             {
                 if (ReferenceEquals(_frame.Content, users)) users!.GoBackToUsers();
@@ -368,6 +406,7 @@ public sealed partial class AdminShellPage : Page
             LeaveAdmin();
             return;
         }
+        if (ReconcileFrameOwner()) return;
         Attach();
         if (!_active) return;
         // Depart suspended the page under the shell, and several pages do not come back from a suspension. The
@@ -455,7 +494,7 @@ public sealed partial class AdminShellPage : Page
 
     private void OnAvailabilityChanged() => DispatcherQueue?.TryEnqueue(() =>
     {
-        if (!_active) return;
+        if (!_active || ReconcileFrameOwner()) return;
         Retire();
         if (_authority?.IsAvailable != true)
         {
@@ -552,8 +591,9 @@ public sealed partial class AdminShellPage : Page
     {
         request = AdminRouteCatalog.RedirectLegacyActivity(request);
         // A route without a native page is never opened and never falls back to another page.
-        if (!_active || PageType(request) is not { } type) return;
-        if (!await CanLeaveAsync() || !_active) return;
+        var frame = _frame;
+        if (!_active || _frameOwner != CurrentPerson || PageType(request) is not { } type) return;
+        if (!await CanLeaveAsync() || !_active || frame != _frame || _frameOwner != CurrentPerson) return;
         CloseDrawer();
         // A fresh instance per entry lets a replaced location find its own stack entry.
         // The outer frame owns the logical action when opening or remounting the shell.
@@ -804,6 +844,7 @@ public sealed partial class AdminShellPage : Page
         Grid.SetRowSpan(_desktopActivity, 2);
         Canvas.SetZIndex(_desktopActivity, 40);
         _root.Children.Add(_desktopActivity);
+        _desktopActivity.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => ActivityButtonVisibilityChanged?.Invoke());
 
         // Drawer overlay (narrow): scrim + 320px panel.
         var scrim = new Border { Background = A.Solid(Microsoft.UI.Colors.Black, 0.5) };
@@ -878,7 +919,7 @@ public sealed partial class AdminShellPage : Page
 
     private static Button SquareButton(string icon, string name, bool bordered)
     {
-        var button = A.Plain(A.Icon(icon, bordered ? 16 : 20, A.Muted), name);
+        var button = A.Plain(A.Icon(icon, 20, A.Muted), name);
         button.Width = 44;
         button.Height = 44;
         button.CornerRadius = new CornerRadius(12);
@@ -891,6 +932,37 @@ public sealed partial class AdminShellPage : Page
         }
         ToolTipService.SetToolTip(button, bordered ? AdminText.T("web.admin.shell.search.title", new { shortcut = "Ctrl K" }) : null);
         return button;
+    }
+
+    /// <summary>Raised when the floating desktop activity button shows or goes.</summary>
+    internal event Action? ActivityButtonVisibilityChanged;
+
+    /// <summary>The column on show (a page's own scroll content, or the shell's) when the header sits in it; otherwise null.</summary>
+    internal FrameworkElement? ActivityColumn(FrameworkElement header)
+    {
+        // During a navigation the frame already names the incoming page while the outgoing header is still there.
+        var column = (_frame.Content as IAdminGutterScrollPage)?.ScrollContent ?? _contentColumn;
+        if (!column.IsLoaded) return null;
+        for (DependencyObject? node = header; node != null; node = VisualTreeHelper.GetParent(node))
+            if (ReferenceEquals(node, column)) return column;
+        return null;
+    }
+
+    /// <summary>
+    /// The end padding a page header needs for the official <c>--activity-inset</c>: how far its column ends from the window's end while
+    /// the activity button floats over the content. Null when the header is not in the column on show. It is read from layout widths and
+    /// the header's place within the page's column, never from window coordinates: a ScrollViewer centres its content outside the layout
+    /// pass, so those can be stale when the layout is updated.
+    /// </summary>
+    internal double? ActivityHeaderPadding(FrameworkElement header, double startMargin, double offeredWidth)
+    {
+        if (ActivityColumn(header) is not { } column) return null;
+        if (_narrow || !_desktopActivity.IsTriggerShown) return 0;
+        var area = ActualWidth - SidebarWidth;
+        // A left-aligned column (Home Sections) starts at the gutter; the others are centred once the area outgrows them.
+        var columnStart = column.HorizontalAlignment == HorizontalAlignment.Left ? _gutter : Math.Max(_gutter, (area - ContentMaxWidth) / 2);
+        var start = columnStart + header.TransformToVisual(column).TransformPoint(new(-startMargin, 0)).X;
+        return ServerActivityPresentation.HeaderEndPadding(area - start - offeredWidth);
     }
 
     internal void SetActivityButtonSuppressed(bool suppressed)
@@ -925,7 +997,7 @@ public sealed partial class AdminShellPage : Page
         SetActivityButtonSuppressed(_activityButtonSuppressed);
         if (!narrow) CloseDrawer();
 
-        // Gutter: 1rem / 1.5rem (≥640) / 2rem (≥1024) / 2.5rem (≥1280); lg:pt-16 lg:pb-8; ms-[240px].
+        // Gutter: 1rem / 1.5rem (≥640) / 2rem (≥1024) / 2.5rem (≥1280); lg:pt-14 lg:pb-8; ms-[240px].
         _gutter = width >= 1280 ? 40 : width >= 1024 ? 32 : width >= 640 ? 24 : 16;
         _contentHost.Margin = narrow ? new Thickness(0) : new Thickness(SidebarWidth, 0, 0, 0);
         ApplyContentGutter();
@@ -957,8 +1029,12 @@ public sealed partial class AdminShellPage : Page
     /// </summary>
     private void ApplyContentGutter()
     {
-        var top = _narrow ? 16 : 64;
+        // lg:pt-14: level with the end of the activity control (top-5, h-9).
+        var top = _narrow ? 16 : 56;
         var bottom = _narrow ? 16 : 32;
+        // Only narrow layouts keep the extra inset above these page headers. Editors have their own layout.
+        if (_frame.Content is AdminIntegrationsPage integrations) integrations.SetHeaderTopInset(_narrow ? 24 : 0);
+        if (_frame.Content is AdminCollectionsPage collections && _request.Segments.Count == 0) collections.SetListTopInset(_narrow ? 24 : 0);
         if (_frame.Content is IAdminGutterScrollPage page)
         {
             _contentColumn.MaxWidth = double.PositiveInfinity;
