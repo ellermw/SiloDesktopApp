@@ -69,11 +69,11 @@ public static partial class SeriesEpisodeNavigation
             Add(row.ContentId, row.EpisodeNumber, row.Title);
             foreach (var part in row.SpannedEpisodes ?? []) Add(part.ContentId, part.EpisodeNumber, part.Title);
 
-            void Add(string id, long number, string title)
+            void Add(string id, long number, string? title)
             {
                 var byNumber = hasEpisode && number == episode;
-                if (byNumber || dateMatches || searchText && title.Contains(term, StringComparison.CurrentCultureIgnoreCase))
-                    (byNumber ? exact : matches).Add(new(row, id, number, title));
+                if (byNumber || dateMatches || searchText && title?.Contains(term, StringComparison.CurrentCultureIgnoreCase) == true)
+                    (byNumber ? exact : matches).Add(new(row, id, number, title ?? ""));
             }
         }
         exact.AddRange(matches);

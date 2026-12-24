@@ -119,7 +119,7 @@ public sealed class ShellNavigationReentrancySourceTests
         foreach (var (method, navigation, border, revision) in new[]
         {
             ("private async Task LoadSeasonPosterAsync(", "navigation", "posterBorder", "revision"),
-            ("private async Task LoadEpisodeStillAsync(", "navigationOwner", "stillBorder", "stillRevision")
+            ("private async Task LoadEpisodeCardStillAsync(", "navigationOwner", "stillBorder", "stillRevision")
         })
         {
             var load = MethodBody(page, method);

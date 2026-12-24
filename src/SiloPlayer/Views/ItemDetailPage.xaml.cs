@@ -40,6 +40,8 @@ public sealed partial class ItemDetailPage : Page
         && _overviewTranslationStatusReads == 0 && !_overviewTranslationInterrupted
         && _detailArtworkLoads == 0 && !_detailArtworkInterrupted
         && !_interruptedCardArtwork.Any(border => border.IsLoaded)
+        && _seriesScreen is not { Loading: true } && _seriesScreen is not { Failed: true }
+        && _seriesSelectionRead == null
         && _detailCompanionLoads == 0 && !_detailCompanionInterrupted
         && !ViewModel.SeasonsLoadFailed && !ViewModel.EpisodesLoadFailed && !ViewModel.SimilarLoadFailed
         && EpisodesLoadError.Visibility != Visibility.Visible
@@ -1149,7 +1151,7 @@ public sealed partial class ItemDetailPage : Page
     private void OnRootSizeChanged(object sender, SizeChangedEventArgs e)
     {
         UpdateBackdropHeight();
-        UpdateResponsiveLayout(e.NewSize.Width);
+        UpdateResponsiveLayout(_isEmbeddedSeason ? ActualWidth : e.NewSize.Width);
     }
 
     private bool IsActiveAudiobook() => ViewModel.Item?.Type == "audiobook" && _playerService?.IsAudiobook == true
@@ -1196,6 +1198,7 @@ public sealed partial class ItemDetailPage : Page
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         RetireSiblingEpisodeScrollRequest();
+        SaveSeriesVisit();
         var music = App.Services.GetService<SiloPlayer.Services.ThemeMusicService>();
         if (e.SourcePageType == typeof(ItemDetailPage)) music?.Suspend(); else music?.Stop();
         base.OnNavigatedFrom(e);
@@ -1278,9 +1281,14 @@ public sealed partial class ItemDetailPage : Page
         base.OnNavigatedTo(e);
         var route = e.Parameter as ItemDetailNavigationArgs;
         var contentId = e.Parameter as string ?? route?.ContentId;
-        if (e.NavigationMode == NavigationMode.Back && _retainedSeriesRoute != null)
+        _seriesRoute = route;
+        _seriesRestore = route?.SeriesVisit is { } prior &&
+            App.Services.GetRequiredService<SiloApiClient>().IsCurrentIdentityContext(prior.Identity) ? prior : null;
+        if (_seriesRestore != null) contentId = _seriesRestore.ContentId;
+        else if (e.NavigationMode == NavigationMode.Back && _retainedSeriesRoute != null)
             contentId = _retainedSeriesRoute;
         await LoadDetailRouteAsync(contentId, route?.LibraryId);
+        if (_seriesRestore == null && _seriesScreen != null) SaveSeriesVisit();
     }
 
     private async Task LoadDetailRouteAsync(string? contentId, int? libraryId, MediaItemDetail? preparedItem = null)
@@ -1430,8 +1438,11 @@ public sealed partial class ItemDetailPage : Page
                     EpisodesLoadingSkeleton.Visibility = Visibility.Collapsed;
                     if (!episodesLoaded)
                     {
-                        if (!_isEmbeddedSeason) ShowSeasonEpisodesFatalError(ViewModel.Item);
-                        return;
+                        if (!_isEmbeddedSeason)
+                        {
+                            ShowSeasonEpisodesFatalError(ViewModel.Item);
+                            return;
+                        }
                     }
                     EpisodesLoadError.Visibility = Visibility.Collapsed;
                     EpisodesPanel.Visibility = Visibility.Visible;
@@ -2086,7 +2097,7 @@ public sealed partial class ItemDetailPage : Page
         // Build crew (directors + writers)
         BuildCrew(item.Crew ?? new());
         if (_seriesScreen?.Series is { } series && item.Type == "episode") RenderSeriesSections(series);
-        else if (_seriesCastSection != null) _seriesCastSection.Visibility = Visibility.Collapsed;
+        else RestoreSeriesSections();
 
         // Hero crew line: "Directed by X · Written by Y"
         BuildHeroCrewLine(item);
@@ -7404,6 +7415,12 @@ public sealed partial class ItemDetailPage : Page
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!IsLoaded || !client.IsCurrentContext(authority) || ViewModel.Item is not { } item || _imageCts == null) return;
+            if (_isEmbeddedSeason) return;
+            if (_seriesScreen != null && item.Type == "episode")
+            {
+                RenderSeriesEpisodeHero(item);
+                return;
+            }
             _ = LoadTitleArtPreferenceAsync(item, _imageCts.Token);
         });
     }

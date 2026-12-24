@@ -83,6 +83,8 @@ public sealed partial class ItemDetailPage
     private string? _renderedSeriesItem;
     private EventChannelClient? _seriesEvents;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _seriesRefreshTimer;
+    private ItemDetailNavigationArgs? _seriesRoute;
+    private SeriesVisitState? _seriesRestore;
 
     private async Task<MediaItemDetail?> ResolveSeriesRouteAsync(MediaItemDetail item, int? library, CancellationToken token)
     {
@@ -123,6 +125,13 @@ public sealed partial class ItemDetailPage
         {
             RetireSeriesNavigation(clear: true);
             _seriesScreen = screen = new SeriesScreen(id, ViewModel.LibraryId);
+        }
+        if (_seriesRestore is { } prior && prior.SeriesId == id)
+        {
+            screen.ExplicitSeason = prior.SeasonNumber;
+            screen.ShowSeason = prior.SeasonDetailsOpen;
+            screen.Page = prior.Range;
+            screen.Offset = prior.RailOffset;
         }
         if (item.Type == "series") screen.Series = item;
         if (item.Type == "episode") screen.ExplicitSeason = item.SeasonNumber;
@@ -292,6 +301,7 @@ public sealed partial class ItemDetailPage
             if (screen.ShowSeason && screen.Selected is { } selectedSeason) _ = LoadEmbeddedSeasonAsync(screen, selectedSeason);
             _ = RefreshSeriesLocalDayAsync();
             if (screen.Unavailable.Count > 0) _ = RefreshSeriesRequestStateAsync(screen);
+            RestoreSeriesVisit(screen, item);
             return;
         }
 
@@ -356,8 +366,11 @@ public sealed partial class ItemDetailPage
             {
                 screen.Unfolded.Clear();
                 screen.RequestState = null;
-                screen.Offset = 0;
-                screen.Page = 0;
+                if (_seriesRestore == null)
+                {
+                    screen.Offset = 0;
+                    screen.Page = 0;
+                }
             }
             screen.Selected = selected;
             screen.RequestState = null;
@@ -402,6 +415,7 @@ public sealed partial class ItemDetailPage
                 if (Current())
                 {
                     RenderSeriesNavigation();
+                    RestoreSeriesVisit(screen, item);
                     if (screen.RefreshPending) QueueSeriesRefresh();
                 }
             }
@@ -452,7 +466,7 @@ public sealed partial class ItemDetailPage
             _siblingEpisodes.AddRange(screen.Episodes);
             UpdateEpisodeRangePresentation();
         }
-        var target = item?.Type == "episode" ? item.ContentId :
+        var target = _seriesRestore != null ? null : item?.Type == "episode" ? item.ContentId :
             screen.ExplicitSeason == null ? item?.PlayContentId : null;
         if (target != null)
         {
@@ -693,6 +707,7 @@ public sealed partial class ItemDetailPage
                 if (screen.Selected?.SeasonNumber != item.SeasonNumber) screen.Loaded = false;
             }
             await LoadDetailRouteAsync(contentId, library, item);
+            if (IsCurrentDetail(contentId)) SaveSeriesVisit();
         }
         catch (OperationCanceledException) when (!Current()) { }
         catch (Exception ex)
@@ -745,6 +760,16 @@ public sealed partial class ItemDetailPage
         _seriesScreen = null;
         _retainedSeriesRoute = null;
         _renderedSeriesBackdrop = null;
+        if (_originalSeriesScrim != null)
+        {
+            DetailLeftGradient.Background = _originalSeriesScrim;
+            DetailLeftGradient.Visibility = Visibility.Visible;
+            _originalSeriesScrim = null;
+            DetailBackdropTint.Opacity = .1;
+            BackdropImage.Height = double.NaN;
+            BackdropImage.VerticalAlignment = VerticalAlignment.Stretch;
+            BackdropImage.Margin = new Thickness(0);
+        }
         _seriesPlayLabelId = _seriesPlayLabelCode = null;
         if (_seriesNavigationPanel != null) _seriesNavigationPanel.Visibility = Visibility.Collapsed;
         if (_seriesRepeater != null) _seriesRepeater.ItemsSource = null;
@@ -789,6 +814,31 @@ public sealed partial class ItemDetailPage
             if ((request && screen.Unavailable.Count > 0) || contentId == screen.Id || contentId == screen.Selected?.ContentId
                 || contentId != null && EpisodeRange.IndexOfRow(screen.Episodes, contentId) >= 0)
                 QueueSeriesRefresh();
+        });
+    }
+
+    private void SaveSeriesVisit()
+    {
+        if (_seriesRoute == null || _seriesScreen is not { } screen || ViewModel.Item?.ContentId is not { } current
+            || !IsCurrentDetail(current) || _seriesRestore != null) return;
+        var identity = App.Services.GetRequiredService<SiloApiClient>().CaptureIdentityContext();
+        _seriesRoute.SeriesVisit = new SeriesVisitState(identity, screen.Id, current, screen.ExplicitSeason,
+            screen.ShowSeason, screen.Page, screen.Offset, ContentScroll.VerticalOffset);
+    }
+
+    private void RestoreSeriesVisit(SeriesScreen screen, MediaItemDetail item)
+    {
+        if (_seriesRestore is not { } prior || prior.SeriesId != screen.Id) return;
+        _seriesRestore = null;
+        screen.Page = prior.Range;
+        screen.Offset = prior.RailOffset;
+        RenderSeriesNavigation();
+        var owner = _navigationCts;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (!ReferenceEquals(owner, _navigationCts) || !IsCurrentDetail(item.ContentId)) return;
+            ContentScroll.UpdateLayout();
+            ContentScroll.ChangeView(null, Math.Min(prior.PageOffset, ContentScroll.ScrollableHeight), null, disableAnimation: true);
         });
     }
 

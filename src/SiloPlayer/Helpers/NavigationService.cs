@@ -123,6 +123,15 @@ public class NavigationService
             if (_replacement is { } replacement && replacement.Target == pageType && ParametersEqual(replacement.TargetParameter, previous))
                 _replacement = replacement with { TargetParameter = parameter };
         }
+        if (pageType == typeof(ItemDetailPage) && parameter is string or ItemDetailNavigationArgs)
+        {
+            var previous = parameter;
+            parameter = parameter is ItemDetailNavigationArgs detail
+                ? new ItemDetailNavigationArgs(detail.ContentId, detail.LibraryId)
+                : new ItemDetailNavigationArgs((string)parameter);
+            if (_replacement is { } replacement && replacement.Target == pageType && ParametersEqual(replacement.TargetParameter, previous))
+                _replacement = replacement with { TargetParameter = parameter };
+        }
 
         // Route changes swap in place (PageTransitionHelper), like the in-place
         // refresh of the current route below.
@@ -267,9 +276,17 @@ public class NavigationService
         new(pageType?.Name ?? "none", pageType == typeof(AdminShellPage)
             ? ((parameter as AdminRouteRequest)?.Route ?? AdminRoute.Dashboard).ToString() : null);
 
-    private static bool SameRouteParameter(Type pageType, object? left, object? right) =>
-        ParametersEqual(left, right) || (pageType == typeof(PersonDetailPage) && PersonDetailPage.PersonKey(left) is { } personId
+    private static bool SameRouteParameter(Type pageType, object? left, object? right)
+    {
+        if (pageType == typeof(ItemDetailPage))
+        {
+            static (string? Id, int? Library) DetailRoute(object? value) => value is ItemDetailNavigationArgs args
+                ? (args.SeriesVisit?.ContentId ?? args.ContentId, args.LibraryId) : (value as string, null);
+            return DetailRoute(left) == DetailRoute(right);
+        }
+        return ParametersEqual(left, right) || (pageType == typeof(PersonDetailPage) && PersonDetailPage.PersonKey(left) is { } personId
             && personId == PersonDetailPage.PersonKey(right));
+    }
 
     private static bool ParametersEqual(object? left, object? right) =>
         ReferenceEquals(left, right) || Equals(left, right);

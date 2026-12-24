@@ -718,7 +718,7 @@ public sealed class ItemDetailCurrentParityTests
     public void EpisodeStillPaintRechecksSpoilerPolicyAfterAsynchronousImageWork()
     {
         var page = Read("src", "SiloPlayer", "Views", "ItemDetailPage.xaml.cs");
-        var start = page.IndexOf("private async Task LoadEpisodeStillAsync(", StringComparison.Ordinal);
+        var start = page.IndexOf("private async Task LoadEpisodeCardStillAsync(", StringComparison.Ordinal);
         Assert.True(start >= 0);
         var still = page[start..];
         var policy = still.IndexOf("bool HideStill() => EpisodeSpoilerPolicy.HideImage(", StringComparison.Ordinal);

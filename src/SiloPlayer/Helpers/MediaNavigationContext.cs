@@ -4,7 +4,13 @@ using SiloPlayer.Views;
 
 namespace SiloPlayer.Helpers;
 
-public sealed record ItemDetailNavigationArgs(string ContentId, int? LibraryId = null);
+public sealed record ItemDetailNavigationArgs(string ContentId, int? LibraryId = null)
+{
+    internal SeriesVisitState? SeriesVisit { get; set; }
+}
+
+internal sealed record SeriesVisitState(SiloPlayer.Core.Api.ApiIdentityContext Identity, string SeriesId, string ContentId,
+    int? SeasonNumber, bool SeasonDetailsOpen, int Range, double RailOffset, double PageOffset);
 
 public sealed record BoxSetNavigationArgs(string Id, string LibraryId);
 

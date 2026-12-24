@@ -380,8 +380,9 @@ public sealed partial class ItemDetailPage
         }
         _seriesDayTimer.Stop();
         if (screen.Unavailable.Count == 0) return;
-        var localNow = DateTime.Now;
-        _seriesDayTimer.Interval = localNow.Date.AddDays(1) - localNow;
+        var localNow = DateTimeOffset.Now;
+        var next = localNow.Date.AddDays(1);
+        _seriesDayTimer.Interval = new DateTimeOffset(next, TimeZoneInfo.Local.GetUtcOffset(next)) - localNow;
         _seriesDayTimer.Start();
     }
 
@@ -391,8 +392,13 @@ public sealed partial class ItemDetailPage
         try
         {
             if (screen.Today != DateOnly.FromDateTime(DateTime.Today))
+            {
                 await MergeSeriesRailAsync(screen, () => ReferenceEquals(screen, _seriesScreen)
                     && ReferenceEquals(visit, _navigationCts), visit.Token, align: false);
+                if (ReferenceEquals(screen, _seriesScreen) && ReferenceEquals(visit, _navigationCts)
+                    && screen.Cards.Any(card => card.Kind is SeriesEpisodeKind.Missing or SeriesEpisodeKind.MissingStack))
+                    await RefreshSeriesRequestStateAsync(screen);
+            }
             if (ReferenceEquals(screen, _seriesScreen) && ReferenceEquals(visit, _navigationCts)) StartSeriesDayWatch(screen);
         }
         catch (OperationCanceledException) { }

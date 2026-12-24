@@ -21,6 +21,8 @@ public sealed partial class ItemDetailPage
     private CancellationTokenSource? _seriesPlayLabelRead;
     private StackPanel? _seriesCastSection;
     private StackPanel? _seriesCastCards;
+    private Brush? _originalSeriesScrim;
+    private long _seriesBackdropRevision;
 
     private void SizeSeriesHero(double width)
     {
@@ -37,6 +39,23 @@ public sealed partial class ItemDetailPage
         BackdropImage.Height = narrow ? Math.Clamp(width * .72, 240, 512) : double.NaN;
         BackdropImage.VerticalAlignment = narrow ? VerticalAlignment.Top : VerticalAlignment.Stretch;
         BackdropImage.Margin = narrow ? new Thickness(0) : new Thickness(width * .12, 0, 0, 0);
+        if (!_isEmbeddedSeason)
+        {
+            _originalSeriesScrim ??= DetailLeftGradient.Background;
+            var pageColor = (SeriesBrush("AppBackgroundBrush") as SolidColorBrush)?.Color ?? Microsoft.UI.Colors.Black;
+            DetailLeftGradient.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+            var scrim = new LinearGradientBrush { StartPoint = new(0, 0), EndPoint = new(1, 0) };
+            scrim.GradientStops.Add(new GradientStop { Color = pageColor, Offset = .12 });
+            scrim.GradientStops.Add(new GradientStop
+            {
+                Color = Microsoft.UI.ColorHelper.FromArgb(168, pageColor.R, pageColor.G, pageColor.B), Offset = .36,
+            });
+            scrim.GradientStops.Add(new GradientStop
+            {
+                Color = Microsoft.UI.ColorHelper.FromArgb(0, pageColor.R, pageColor.G, pageColor.B), Offset = .73,
+            });
+            DetailLeftGradient.Background = scrim;
+        }
         HeroContentGrid.VerticalAlignment = VerticalAlignment.Bottom;
         HeroContentGrid.Margin = _isEmbeddedSeason ? new Thickness(0) : narrow
             ? new Thickness(16, Math.Clamp(width * .32, 96, 256), 16, 12)
@@ -116,6 +135,8 @@ public sealed partial class ItemDetailPage
 
     private void RenderSeriesSections(MediaItemDetail series)
     {
+        MoveSeriesSectionBefore(CastSection, ExtrasSection);
+        MoveSeriesSectionBefore(CrewSection, ExtrasSection);
         BuildTrailers(series.Videos ?? []);
         BuildExtras(series.Extras ?? []);
         if (_seriesCastSection == null)
@@ -135,6 +156,24 @@ public sealed partial class ItemDetailPage
         }
         var groups = CastCrewPresentation.BuildGroups("series", series.Crew ?? [], series.Cast ?? []);
         _seriesCastSection.Visibility = BuildCastCards(groups, _seriesCastCards!) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void RestoreSeriesSections()
+    {
+        if (_seriesCastSection == null) return;
+        _seriesCastSection.Visibility = Visibility.Collapsed;
+        MoveSeriesSectionBefore(ExtrasSection, CastSection);
+        MoveSeriesSectionBefore(TrailersSection, CastSection);
+    }
+
+    private void MoveSeriesSectionBefore(FrameworkElement section, FrameworkElement anchor)
+    {
+        var children = DetailContentPanel.Children;
+        var from = children.IndexOf(section);
+        var to = children.IndexOf(anchor);
+        if (from < 0 || to < 0 || from + 1 == to) return;
+        children.RemoveAt(from);
+        children.Insert(from < to ? to - 1 : to, section);
     }
 
     private async Task LoadEpisodeSeriesLogoAsync(MediaItemDetail item, SeriesScreen screen, string url,
@@ -175,17 +214,18 @@ public sealed partial class ItemDetailPage
         if (string.IsNullOrWhiteSpace(art.BackdropUrl)) return;
         var key = (art.ContentId, art.BackdropUrl);
         if (_renderedSeriesBackdrop == key && BackdropImage.Source != null) return;
+        var revision = ++_seriesBackdropRevision;
         _ = ReadDetailCompanionAsync(item, token, async current =>
         {
             var selected = art;
             var bitmap = await ReadSeriesArtAsync(art.ContentId, "backdrop", art.BackdropUrl, 1920, token);
-            if (!current()) return false;
+            if (!current() || _seriesBackdropRevision != revision) return false;
             if (bitmap == null && !ReferenceEquals(art, screen.Series) && screen.Series is { BackdropUrl: { Length: > 0 } } parent)
             {
                 bitmap = await ReadSeriesArtAsync(parent.ContentId, "backdrop", parent.BackdropUrl, 1920, token);
                 selected = parent;
             }
-            if (!current() || bitmap == null) return false;
+            if (!current() || _seriesBackdropRevision != revision || bitmap == null) return false;
             BackdropImage.Source = bitmap;
             _renderedSeriesBackdrop = (selected.ContentId, selected.BackdropUrl!);
             return true;

@@ -7,8 +7,10 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Helpers;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
 
@@ -27,7 +29,7 @@ internal static class SeriesScreenNativeFixture
         try
         {
             frame.Navigate(typeof(Page));
-            frame.Navigate(typeof(ItemDetailPage), "series-long");
+            frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long"));
             var page = (ItemDetailPage)frame.Content;
             await Until(() => RailItems(page) == 50 && Pills(page).Children.Count == 2, "first 50 episodes and two season pills");
             var rail = Field<ScrollViewer>(page, "_seriesRail");
@@ -38,7 +40,10 @@ internal static class SeriesScreenNativeFixture
                 "The first played episode is missing the still check.");
             Check(((FrameworkElement)page.FindName("HeroPosterContainer")).Visibility == Visibility.Collapsed,
                 "The series hero contains a portrait.");
-            Check(((TextBlock)page.FindName("PlayButtonText")).Text.Contains("S01E01"), "Series play target label lacks its episode code.");
+            await Until(() => ((TextBlock)page.FindName("PlayButtonText")).Text.Contains("S01E01"), "series play target code");
+            var artwork = (BackdropImage)page.FindName("BackdropImage");
+            await Until(() => artwork.Source != null, "series backdrop");
+            var seriesArtwork = artwork.Source;
             await MediaParityNativeFixture.CaptureAsync(frame, "series-multiple-seasons-wide.png");
 
             var rangeNext = Field<Button>(page, "_seriesNextRange");
@@ -56,6 +61,9 @@ internal static class SeriesScreenNativeFixture
                 "in-place episode hero and back to series");
             Check(ReferenceEquals(frame.Content, page) && frame.BackStackDepth == history,
                 "Episode selection added a navigation entry or replaced the page.");
+            Check(ReferenceEquals(seriesArtwork, artwork.Source), "Series backdrop was replaced before the selected episode artwork loaded.");
+            fixture.Transport.EpisodeArtRelease.TrySetResult();
+            await Until(() => artwork.Source != null && !ReferenceEquals(seriesArtwork, artwork.Source), "selected episode backdrop");
             await MediaParityNativeFixture.CaptureAsync(frame, "series-episode-selected-wide.png");
             var back = Descendants<Button>(page).First(button => button.Content is string text && text.Contains("Back to The Long Series"));
             Invoke(back);
@@ -71,6 +79,10 @@ internal static class SeriesScreenNativeFixture
             await Until(() => Find<Button>(repeater, "SeriesMissingStackToggle") != null, "fold buttons after expansion");
             Invoke(Find<Button>(repeater, "SeriesMissingStackToggle")!);
             await Until(() => RailItems(page) == 3, "refolded missing stack");
+            await Until(() => Find<Button>(repeater, "SeriesSeasonRequest") is { IsEnabled: true }, "request chip on folded stack");
+            Invoke(Find<Button>(repeater, "SeriesSeasonRequest")!);
+            await Until(() => fixture.Transport.RequestPosts == 1 &&
+                Find<Button>(repeater, "SeriesSeasonRequest") is { Content: "Requested", IsEnabled: false }, "409 reloads the season offer");
 
             frame.Width = 390;
             await Until(() => page.ActualWidth is > 0 and < 640, "narrow width");
@@ -82,6 +94,11 @@ internal static class SeriesScreenNativeFixture
             await MediaParityNativeFixture.CaptureAsync(Field<Border>(page, "_seriesSeasonPanel"), "series-season-panel-narrow.png");
             frame.GoBack();
             Check(frame.Content is Page and not ItemDetailPage, "Back did not leave the series after in-page switches.");
+            frame.GoForward();
+            page = (ItemDetailPage)frame.Content;
+            await Until(() => page.ViewModel.Item?.ContentId == "series-long" && RailItems(page) == 3,
+                "forward navigation restores the selected season");
+            frame.GoBack();
 
             frame.Navigate(typeof(ItemDetailPage), "season-single");
             page = (ItemDetailPage)frame.Content;
@@ -133,17 +150,19 @@ internal static class SeriesScreenNativeFixture
     private sealed class Services : IServiceProvider, IDisposable
     {
         private readonly IServiceProvider _base;
-        private readonly HttpClient _http = new(new Wire());
+        private readonly HttpClient _http;
         private readonly SiloApiClient _api;
         private readonly CatalogApi _catalog;
         private readonly SettingsApi _settings;
         private readonly RequestsApi _requests;
         private readonly EpisodeSpoilerPreferences _spoilers;
         private readonly ItemDetailPrefetchCache _cache;
+        internal Wire Transport { get; } = new();
 
         public Services(IServiceProvider original)
         {
             _base = original;
+            _http = new(Transport);
             _api = new(_http);
             _api.SetBaseUrl("https://series-native-fixture.invalid");
             _catalog = new(_api);
@@ -176,9 +195,25 @@ internal static class SeriesScreenNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         private const string Catalog = "/api/v2/catalog/items/";
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        internal readonly TaskCompletionSource EpisodeArtRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int RequestPosts;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path is "/art/series.png" or "/art/episode.png")
+            {
+                if (path == "/art/episode.png") await EpisodeArtRelease.Task.WaitAsync(ct);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")) };
+            }
+            if (path == "/api/v2/requests" && request.Method == HttpMethod.Post)
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                Check(body.RootElement.GetProperty("catalog_season_id").GetString() == "season-2",
+                    "A season chip submitted a request without its season identity.");
+                Interlocked.Increment(ref RequestPosts);
+                return new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+            }
             var today = DateOnly.FromDateTime(DateTime.Today);
             var past = today.AddDays(-4).ToString("yyyy-MM-dd");
             var future = today.AddDays(2).ToString("yyyy-MM-dd");
@@ -189,7 +224,8 @@ internal static class SeriesScreenNativeFixture
                 Catalog + "season-2" => SeasonDetail("season-2", "series-long", 2),
                 Catalog + "season-single" => SeasonDetail("season-single", "series-single", 1),
                 Catalog + "e1" => new { content_id = "e1", type = "episode", title = "The first episode", series_id = "series-long",
-                    series_title = "The Long Series", season_number = 1, episode_number = 1, overview = "An opening chapter.", air_date = past, user_rating = 3 },
+                    series_title = "The Long Series", season_number = 1, episode_number = 1, overview = "An opening chapter.", air_date = past, user_rating = 3,
+                    backdrop_url = "https://series-native-fixture.invalid/art/episode.png", backdrop_is_episode_still = true, user_data = new { played = true } },
                 "/api/v2/catalog/series/series-long/seasons" => new { items = new[] { Season("season-1", 1, 55), Season("season-2", 2, 1) } },
                 "/api/v2/catalog/series/series-single/seasons" => new { items = new[] { Season("season-single", 1, 1) } },
                 Catalog + "season-1/episodes" => new { items = Enumerable.Range(1, 55).Select(number => Episode($"e{number}", 1, number, past, number == 1)) },
@@ -197,22 +233,24 @@ internal static class SeriesScreenNativeFixture
                 Catalog + "season-single/episodes" => new { items = new[] { Episode("single-e1", 1, 1, past, false) } },
                 Catalog + "season-2/unavailable-episodes" => new { items = Enumerable.Range(2, 5)
                     .Select(number => Episode($"unavailable{number}", 2, number, number == 6 ? future : past, false, playable: false)) },
+                Catalog + "season-2/request-state" when RequestPosts > 0 => new { state = "requested", season_number = 2, requested_by_viewer = true },
                 Catalog + "season-2/request-state" => new { state = "requestable", season_number = 2,
                     request = new { catalog_season_id = "season-2", media_type = "series", tmdb_id = 42, title = "The Long Series", seasons = new[] { 2 } } },
                 "/api/v2/capabilities/unavailable-episodes" => new { state = "available" },
                 _ when path.Contains("/settings/") => new { settings = Array.Empty<object>() },
                 _ => new { items = Array.Empty<object>() },
             };
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(JsonSerializer.Serialize(answer), Encoding.UTF8, "application/json"),
-            });
+            };
         }
 
         private static object Series(string id, string title, string target, int seasons, int count)
             => new { content_id = id, type = "series", title, play_content_id = target, play_season_number = 1,
                 season_count = seasons, episode_count = count, overview = "A series about the discoveries that change an expedition.",
-                user_rating = 3, networks = new[] { "Silo" }, first_air_date = "2024-05-01", last_air_date = "2026-09-01" };
+                user_rating = 3, networks = new[] { "Silo" }, first_air_date = "2024-05-01", last_air_date = "2026-09-01",
+                backdrop_url = "https://series-native-fixture.invalid/art/series.png" };
         private static object Season(string id, int number, int count) => new { content_id = id, season_number = number,
             episode_count = count, title = "Provider season title", user_data = new { watched_count = number == 1 ? 1 : 0 } };
         private static object SeasonDetail(string id, string seriesId, int number) => new { content_id = id, type = "season",
