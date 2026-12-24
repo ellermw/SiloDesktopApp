@@ -264,7 +264,36 @@ internal static class AutoscanUi
             else Grid.SetColumn(nav, 1);
             grid.Children.Add(nav);
         }
+        if (sequential) FitCursorPager(grid);
         return grid;
+    }
+
+    /// <summary>The width under which the official pager stacks (its <c>sm</c> breakpoint, less the page and card padding).</summary>
+    private const double StackedPagerWidth = 560;
+
+    /// <summary>
+    /// A cursor pager follows its own width (official <c>flex-col sm:flex-row</c>): narrow, the buttons sit under the summary from the
+    /// start edge and the "Rows" label is hidden; the rows menu keeps that name for assistive technology.
+    /// </summary>
+    private static void FitCursorPager(Grid grid)
+    {
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        var left = (WrapPanel)grid.Children[0];
+        var label = left.Children.Count > 1 ? ((Panel)left.Children[1]).Children[0] : null;
+        var nav = grid.Children.Count > 1 ? (FrameworkElement)grid.Children[1] : null;
+        grid.SizeChanged += (_, args) =>
+        {
+            var narrow = args.NewSize.Width < StackedPagerWidth;
+            if (label != null) label.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+            Grid.SetColumnSpan(left, narrow ? 2 : 1);
+            grid.RowSpacing = narrow ? 12 : 8;
+            if (nav == null) return;
+            Grid.SetRow(nav, narrow ? 1 : 0);
+            Grid.SetColumn(nav, narrow ? 0 : 1);
+            Grid.SetColumnSpan(nav, narrow ? 2 : 1);
+            nav.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        };
     }
 
     /// <summary>The summary text of a pager built by <see cref="Pagination"/>, so a fetch can dim it without rebuilding the pager.</summary>

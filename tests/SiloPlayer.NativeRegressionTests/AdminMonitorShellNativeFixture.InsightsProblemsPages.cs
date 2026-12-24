@@ -104,10 +104,10 @@ internal static partial class AdminMonitorShellNativeFixture
             cells[^1].Focus(FocusState.Keyboard);
             await Task.Delay(200);
             var chartRoot = Part("Chart_Problems")!;
-            Check(Has(chartRoot, "Failed start") && Has(chartRoot, "Ended before picture"), "pages: a focused column reads out its counts");
+            Check(Has(chartRoot, "Failed start") && Has(chartRoot, "Ended before picture") && Has(chartRoot, "Total"), "pages: a focused column reads out its counts and their total");
             await CaptureAsync((FrameworkElement)Part("Recent")!, "insights-problems-pages-readout-1440.png");
             Check(Part("Legend_Problems_failed_start") is Button { } legend && AutomationProperties.GetItemStatus(legend) == "" &&
-                Part("Legend_Refusals_policy") != null && Has(Part("Recent"), "Sessions  51"), "pages: the legend and the total count the whole window, not the list");
+                Part("Legend_Refusals_policy") != null && Has(Part("Recent"), "Sessions  23") && Has(Part("Refused"), "Attempts  12"), "pages: the legend and the total count the whole window, not the list");
 
             // ── Turning one list leaves the rest alone ───────
             var groupsBefore = Part("Groups")!;
@@ -150,10 +150,12 @@ internal static partial class AdminMonitorShellNativeFixture
             await Wait(() => !LastPage().Contains("play_method", StringComparison.Ordinal));
 
             // ── Legend, menu and card jumps ──────────────────
+            var filterMenu = Find<Button>("AdminInsightsFilter_problemsPlayMethod");
             await Press(() => (Button?)Part("Legend_Problems_heavy_buffering"), "pages: the heavy buffering legend");
             await Wait(() => shell.CurrentRequest.Get("problem_kind") == "heavy_buffering" && Summary("Problems") == "Showing 1–8 of 8 items");
             Check(LastPage().EndsWith("&problem_kind=heavy_buffering", StringComparison.Ordinal) && Part("Legend_Problems_heavy_buffering") is Button pressed &&
-                AutomationProperties.GetItemStatus(pressed) == "pressed" && Has(Part("Recent"), "Sessions  51"), $"pages: the legend filters the list and keeps the window's counts: {Summary("Problems")}");
+                AutomationProperties.GetItemStatus(pressed) == "pressed" && Has(Part("Recent"), "Sessions  23"), $"pages: the legend filters the list and keeps the window's counts: {Summary("Problems")}");
+            Check(filterMenu != null && ReferenceEquals(Find<Button>("AdminInsightsFilter_problemsPlayMethod"), filterMenu), "pages: a kind filter leaves the filter row as it was");
             await Press(() => (Button?)Part("Legend_Problems_heavy_buffering"), "pages: the pressed legend");
             await Wait(() => shell.CurrentRequest.Get("problem_kind") == null);
             Check(shell.CurrentRequest.Get("problem_kind") == null, "pages: a second press clears the filter");
@@ -227,6 +229,89 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(Summary("Problems") == "Showing 1–10 of 23 items" && Has(Part("Pager_Problems"), "Page 1"), $"pages: an empty page after the first returns to page 1 ({Summary("Problems")})");
             data.SweptProblemPages = false;
 
+            // ── Back from a session ──────────────────────────
+            await Press(() => Pager("Groups", "Next"), "pages: the groups' second page");
+            await Wait(() => Summary("Groups") == "Showing 11–14 of 14 items");
+            await Press(() => Pager("Problems", "Next"), "pages: the second page before a session");
+            await Wait(() => Summary("Problems") == "Showing 11–20 of 23 items");
+            await Press(() => Pager("Problems", "Next"), "pages: the third page before a session");
+            await Wait(() => Summary("Problems") == "Showing 21–23 of 23 items");
+            var left = (ScrollViewer)Field(insights, "_scroll")!;
+            var session = Find<Button>("AdminInsightsProblemsSession_page-21_ended_before_picture")!;
+            session.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.5 });
+            await Task.Delay(400);
+            var offset = left.VerticalOffset;
+            var leaving = insights;
+            Invoke(session);
+            await Wait(() => shell.CurrentRequest.Route == AdminRoute.PlaybackHistory);
+            await Task.Delay(400);
+            inner.GoBack();
+            await Wait(() => inner.Content is AdminInsightsPage page && !ReferenceEquals(page, leaving));
+            insights = (AdminInsightsPage)inner.Content;
+            await Loaded();
+            var returned = (ScrollViewer)Field(insights, "_scroll")!;
+            await Wait(() => Math.Abs(returned.VerticalOffset - offset) <= 2, 4000);
+            Check(offset > 0 && Summary("Problems") == "Showing 21–23 of 23 items" && Summary("Groups") == "Showing 11–14 of 14 items" &&
+                Summary("Refusals") == "Showing 1–10 of 12 items", $"pages: Back from a session returns to each list's page: {Summary("Groups")} | {Summary("Problems")} | {Summary("Refusals")}");
+            Check(Math.Abs(returned.VerticalOffset - offset) <= 2, $"pages: and to the scroll position ({returned.VerticalOffset:0} of {offset:0})");
+            await CaptureAsync(frame, "insights-problems-pages-returned-page3-1440.png");
+            await Press(() => Pager("Problems", "Previous"), "pages: Previous after returning");
+            await Wait(() => Summary("Problems") == "Showing 11–20 of 23 items");
+            Check(Summary("Problems") == "Showing 11–20 of 23 items", "pages: the returned-to list still knows the page before");
+            await Open(Request(("tab", "problems")));
+            await Loaded();
+            Check(Summary("Problems") == "Showing 1–10 of 23 items" && Summary("Groups") == "Showing 1–10 of 14 items" &&
+                ((ScrollViewer)Field(insights, "_scroll")!).VerticalOffset == 0, "pages: a new visit starts on page 1 at the top");
+
+            // ── A card whose rows are cached and stale ───────
+            await Press(() => (Button?)Part("Jump_failed"), "pages: the Failed starts card once");
+            await Wait(() => FocusedId(insights) == "AdminInsightsProblemsRecentHeading");
+            await Choose("AdminInsightsFilter_problemsProblemKind", "All types");
+            await Wait(() => shell.CurrentRequest.Get("problem_kind") == null);
+            await Task.Delay(AdminInsightsIntervals.TabStale + TimeSpan.FromSeconds(1));
+            var jumpScroll = (ScrollViewer)Field(insights, "_scroll")!;
+            jumpScroll.ChangeView(null, 0, null, true);
+            await Task.Delay(300);
+            var reread = data.HoldProblemKind = new TaskCompletionSource();
+            await Press(() => (Button?)Part("Jump_failed"), "pages: the card over stale rows");
+            await Wait(() => shell.CurrentRequest.Get("problem_kind") == "failed_start" && Summary("Problems") == "Showing 1–8 of 8 items");
+            await Task.Delay(800);
+            Check(Pager("Problems", "Next") is not { } early || !PagerEnabled(early), "pages: the cached rows are being read again");
+            Check(jumpScroll.VerticalOffset == 0 && FocusedId(insights) != "AdminInsightsProblemsRecentHeading",
+                $"pages: the card waits for that read before moving ({jumpScroll.VerticalOffset:0}, {FocusedId(insights)})");
+            reread.SetResult();
+            data.HoldProblemKind = null;
+            await Wait(() => FocusedId(insights) == "AdminInsightsProblemsRecentHeading" && jumpScroll.VerticalOffset > 0);
+            Check(FocusedId(insights) == "AdminInsightsProblemsRecentHeading" && jumpScroll.VerticalOffset > 0,
+                $"pages: and then scrolls to its list ({jumpScroll.VerticalOffset:0}, {FocusedId(insights)})");
+            await Press(() => Find<Button>("AdminInsightsReset"), "pages: Reset after the card");
+            await Wait(() => shell.CurrentRequest.Href == "/admin/insights?tab=problems");
+
+            // ── The pager follows its width ──────────────────
+            bool Stacked(out string seen)
+            {
+                var pager = Part("Pager_Problems")!;
+                var next = Pager("Problems", "Next")!;
+                var previous = Pager("Problems", "First")!;
+                var summary = Find<TextBlock>("AdminInsightsProblemsPage_Problems_Summary")!;
+                var rows = Descendants(pager).OfType<TextBlock>().FirstOrDefault(text => text.Text == "Rows" && text.FontSize > 0);
+                var shownRows = rows is { Visibility: Visibility.Visible };
+                var start = previous.TransformToVisual(pager).TransformPoint(default);
+                var top = start.Y - summary.TransformToVisual(pager).TransformPoint(default).Y;
+                seen = $"width {pager.ActualWidth:0}, buttons at {start.X:0} and {top:0} under the summary, Rows label {(shownRows ? "shown" : "hidden")}";
+                return start.X < 2 && top > 20 && !shownRows && next.ActualWidth > 0;
+            }
+            await Open(Request(("tab", "problems")));
+            await Loaded();
+            Check(!Stacked(out var wide), "pages: a wide pager is one row with its Rows label: " + wide);
+            await Resize(560);
+            await Task.Delay(300);
+            Check(Stacked(out var narrow) && AutomationProperties.GetName(Find<ComboBox>("AdminInsightsProblemsPage_Problems_Size")!) == "Rows",
+                "pages: narrowed, the same pager stacks from the start edge and hides the label: " + narrow);
+            await Resize(1440);
+            await Task.Delay(300);
+            Check(!Stacked(out var again), "pages: widened again it is one row: " + again);
+
             // ── Widths and text sizes ────────────────────────
             var settings = SiloPlayer.App.Services.GetRequiredService<SettingsService>();
             var accessibility = SiloPlayer.App.Services.GetRequiredService<AccessibilityService>();
@@ -249,6 +334,13 @@ internal static partial class AdminMonitorShellNativeFixture
                     }
                     if (scale == "x-large")
                         Check(Find<TextBlock>("AdminInsightsProblemsPage_Problems_Summary")!.FontSize > 14.9, $"pages {width}: the pager takes the largest text");
+                    if (width == 560)
+                    {
+                        Check(Stacked(out var seen), $"pages {width} {scale}: the pager is stacked: {seen}");
+                        Part("Pager_Problems")!.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.5 });
+                        await Task.Delay(400);
+                        await CaptureAsync(Part("Recent")!, $"insights-problems-pages-pager-{scale}-560.png");
+                    }
                     var view = (ScrollViewer)Field(insights, "_scroll")!;
                     var step = Math.Max(200, view.ViewportHeight - 120);
                     var shot = 0;
@@ -278,6 +370,8 @@ internal static partial class AdminMonitorShellNativeFixture
         {
             data.HoldProblemCursor?.TrySetResult();
             data.HoldProblemCursor = null;
+            data.HoldProblemKind?.TrySetResult();
+            data.HoldProblemKind = null;
             data.HasProblems = data.HasProblemPages = data.SweptProblemPages = data.ProblemPageMissing = false;
             frame.Navigate(typeof(Page));
             navigation.Frame = null;
@@ -321,10 +415,26 @@ internal static partial class AdminMonitorShellNativeFixture
             var groups = Enumerable.Range(1, 14).Select(index => Copy(groupSample, ("key", $"Client {index:00}"), ("sessions", 200 - index))).ToList();
             string[] kinds = ["failed_start", "heavy_buffering", "ended_before_picture"];
             var problems = Enumerable.Range(1, 23).Select(index => Copy(problemSample, ("kind", kinds[(index - 1) % 3]), ("session_id", "page-" + index),
-                ("title", $"Synthetic session {index}"), ("series_title", ""), ("started_at", Iso(now.AddHours(-index))), ("client_version", "1.3.0"), ("client_build", "31"))).ToList();
+                ("title", $"Synthetic session {index}"), ("series_title", ""), ("started_at", Iso(now.AddHours(-1 - (index - 1) * 29))), ("client_version", "1.3.0"), ("client_build", "31"))).ToList();
             string[] refusalKinds = ["fault", "not_supported", "policy"];
             var refusals = Enumerable.Range(1, 12).Select(index => Copy(refusalSample, ("kind", refusalKinds[(index - 1) % 3]), ("title", $"Synthetic refusal {index}"),
-                ("last_at", Iso(now.AddHours(-index))), ("client_version", "2.0"))).ToList();
+                ("count", 1), ("last_at", Iso(now.AddHours(-1 - (index - 1) * 53))), ("client_version", "2.0"))).ToList();
+            // The cards and the distributions count the same rows the lists page through, kind filters aside.
+            long Sessions(string name) => problems.Count(row => row["kind"]!.GetValue<string>() == name);
+            long Attempts(string name) => refusals.Count(row => row["kind"]!.GetValue<string>() == name);
+            body["totals"] = new JsonObject
+            {
+                ["problems"] = Sessions("failed_start") + Sessions("heavy_buffering"), ["failed_starts"] = Sessions("failed_start"),
+                ["refused_starts"] = new JsonObject { ["fault"] = Attempts("fault"), ["not_supported"] = Attempts("not_supported"), ["policy"] = Attempts("policy") },
+                ["heavy_buffering"] = Sessions("heavy_buffering"), ["ended_before_picture"] = Sessions("ended_before_picture"),
+            };
+            body["not_supported_reasons"] = new JsonArray(new JsonObject
+            {
+                ["reason"] = "client_hls_unsupported", ["count"] = Attempts("not_supported"), ["clients"] = new JsonArray("Silo Roku", "Silo Web"),
+            });
+            string Day(JsonNode row, string field) => row[field]!.GetValue<string>()[..10];
+            var startedOn = problems.Select(row => (Day: Day(row, "started_at"), Kind: row["kind"]!.GetValue<string>())).ToArray();
+            var refusedOn = refusals.Select(row => (Day: Day(row, "last_at"), Kind: row["kind"]!.GetValue<string>())).ToArray();
             var kind = Value("problem_kind");
             if (kind == "problems") problems = problems.Where(row => row["kind"]!.GetValue<string>() != "ended_before_picture").ToList();
             else if (kind != null) problems = problems.Where(row => row["kind"]!.GetValue<string>() == kind).ToList();
@@ -351,11 +461,18 @@ internal static partial class AdminMonitorShellNativeFixture
             // Thirty whole days, the last one today.
             body["from"] = Iso(new DateTimeOffset(today.AddDays(-29).ToDateTime(default), TimeSpan.Zero));
             body["to"] = Iso(now);
-            body["timeline"] = new JsonArray(Enumerable.Range(0, 30).Select(back => (JsonNode)new JsonObject
+            body["timeline"] = new JsonArray(Enumerable.Range(0, 30).Select(back =>
             {
-                ["date"] = today.AddDays(-back).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                ["failed_starts"] = back % 4 == 0 ? 2 : 0, ["heavy_buffering"] = back % 3, ["ended_before_picture"] = back % 7 == 0 ? 1 : 0,
-                ["fault"] = back % 9 == 0 ? 1 : 0, ["not_supported"] = back % 5, ["policy"] = back % 6 == 0 ? 3 : 0,
+                var date = today.AddDays(-back).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                return (JsonNode)new JsonObject
+                {
+                    ["date"] = date,
+                    ["failed_starts"] = startedOn.Count(row => row == (date, "failed_start")),
+                    ["heavy_buffering"] = startedOn.Count(row => row == (date, "heavy_buffering")),
+                    ["ended_before_picture"] = startedOn.Count(row => row == (date, "ended_before_picture")),
+                    ["fault"] = refusedOn.Count(row => row == (date, "fault")), ["not_supported"] = refusedOn.Count(row => row == (date, "not_supported")),
+                    ["policy"] = refusedOn.Count(row => row == (date, "policy")),
+                };
             }).Reverse().ToArray());
             return body.ToJsonString();
         }

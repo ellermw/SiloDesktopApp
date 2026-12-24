@@ -319,15 +319,24 @@ internal static partial class AdminMonitorShellNativeFixture
             await Wait(() => Has(Part("Groups"), "tvos"));
             Check(Has(Part("Groups"), "Platform") && Has(Part("Groups"), "tvos"), $"{width}: platform grouping");
 
+            // A server without the paged read: once the choice has settled, later draws leave the keyboard where the viewer put it.
+            var elsewhere = Find<Button>(insights, "AdminInsightsRefresh")!;
+            elsewhere.Focus(FocusState.Keyboard);
+            await Task.Delay(150);
+            await Click(() => Find<Button>(insights, "AdminInsightsRefresh"));
+            await Task.Delay(1200);
+            Check(FocusedId(insights) == "AdminInsightsRefresh", $"{width}: a later redraw does not pull the focus back to the menu ({FocusedId(insights)})");
+
             // ── A recent problem ─────────────────────────────
             await Click(() => Find<Button>(insights, "AdminInsightsProblemsSession_problem-1_heavy_buffering"));
             await Wait(() => shell.CurrentRequest.Route == AdminRoute.PlaybackHistory);
             Check(shell.CurrentRequest.Route == AdminRoute.PlaybackHistory && shell.CurrentRequest.Get("session") == "problem-1", $"{width}: a recent problem opens that session in Playback History");
             var history = (AdminPlaybackHistoryPage)inner.Content;
-            await Click(() => Find<Button>(history, "AdminHistoryDetailNext"));
+            // The open session's sheet is moved to the shell's overlay, so its controls are not under the History page.
+            await Click(() => Find<Button>((Grid)Field(shell, "_root")!, "AdminHistoryDetailNext"));
             await Wait(() => shell.CurrentRequest.Get("session") == "problem-2");
             Check(shell.CurrentRequest.Get("session") == "problem-2", $"{width}: Next follows the Problems list outside the History page");
-            await Click(() => Find<Button>(history, "AdminHistoryDetailPrevious"));
+            await Click(() => Find<Button>((Grid)Field(shell, "_root")!, "AdminHistoryDetailPrevious"));
             await Wait(() => shell.CurrentRequest.Get("session") == "problem-1");
             Check(shell.CurrentRequest.Get("session") == "problem-1", $"{width}: Previous returns to the first problem");
             inner.GoBack();

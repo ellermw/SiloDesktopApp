@@ -36,7 +36,9 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     private static readonly Windows.UI.Color Indigo = Windows.UI.Color.FromArgb(255, 0x81, 0x8C, 0xF8);
     private static readonly Windows.UI.Color IndigoLabel = Windows.UI.Color.FromArgb(255, 0xA5, 0xB4, 0xFC);
 
-    private readonly AdminInsightsProblemsCursors _cursors = new();
+    private AdminInsightsProblemsCursors? _kept;
+    /// <summary>The pages of the three lists: a visit returned to through history takes up the ones it left.</summary>
+    internal AdminInsightsProblemsCursors Cursors => _kept ??= Page.TakeProblemsReturn() ?? new();
     private readonly StackPanel _body = new() { Spacing = 20 };
     private readonly Dictionary<string, (string Key, FrameworkElement? View)> _parts = new(StringComparer.Ordinal);
     private readonly AccessibilityService? _accessibility = App.Services.GetService<AccessibilityService>();
@@ -45,6 +47,8 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     private string? _focusId;
     /// <summary>A card or refused count was pressed: scroll to its list once the answer for that filter is here.</summary>
     private AdminInsightsProblemsJump? _jump;
+    /// <summary>A part was built since the last layout and text size pass.</summary>
+    private bool _rebuilt;
 
     private V View => V.Parse(Page.Location.Query);
     private AdminInsightsProblemsSaved Saved => Page.ProblemsSaved;
@@ -55,7 +59,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     private bool Updating => IsPlaceholder || IsFetching;
 
     private AdminInsightsProblemsPageRequest Pages(AdminInsightsWindow window, V view) =>
-        _cursors.Request(AdminInsightsApi.ProblemsPath(window, view), view, Saved.Groups, Saved.Problems, Saved.Refusals);
+        Cursors.Request(AdminInsightsApi.ProblemsPath(window, view), view, Saved.Groups, Saved.Problems, Saved.Refusals);
 
     protected override string KeyFor(AdminInsightsFilterState filters)
     {
@@ -86,7 +90,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         };
     }
 
-    protected override void OnRefreshing() => _cursors.Clear();
+    protected override void OnRefreshing() => Cursors.Clear();
 
     protected override FrameworkElement BuildSkeleton()
     {
@@ -108,6 +112,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         var key = JsonSerializer.Serialize(inputs);
         if (_parts.TryGetValue(name, out var kept) && kept.Key == key) return kept.View;
         var view = build();
+        _rebuilt = true;
         _parts[name] = (key, view);
         return view;
     }
@@ -122,7 +127,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         void Add(FrameworkElement? section) { if (section != null) sections.Add(section); }
 
         Add(Part("status", [page == null, view.ProblemKind, view.RefusalKind], () => page == null && (view.ProblemKind ?? view.RefusalKind) != null ? Unsupported() : null));
-        Add(Part("filters", [view], () => FilterRow(view)));
+        Add(Part("filters", [view.PlayMethod, view.AdaptationReason, P.Chips(view)], () => FilterRow(view)));
         // Keyed by what each shows, so a response that differs only in its timestamps leaves them alone.
         Add(Part("cards", [page != null, data.Totals, data.Coverage.Sessions, data.Coverage.UnverifiedWebSessions, data.NotSupportedReasons], () => Cards(data, page != null)));
         Add(Part("notes", [page != null, data.Totals.RefusedStarts.Policy, P.Notes(data)], () => Notes(data, page != null)));
@@ -157,25 +162,36 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         AutoscanUi.SetChildren(_body, sections);
         foreach (var card in new[] { _groupsCard, _problemsCard, _refusalsCard }) card?.SetUpdating(Updating);
         if (page != null && !Updating) LeaveEmptyPages(page);
-        var settled = !Updating;
-        _body.DispatcherQueue.TryEnqueue(() => AfterRender(page != null && settled));
+        _body.DispatcherQueue.TryEnqueue(() => AfterRender(page != null));
         return _body;
     }
 
-    /// <summary>What waits for the new controls to be in the tree: the app's text size, the focus, and a jump to a list.</summary>
+    /// <summary>The read asked for failed, or the server's last answer is an old one: nothing to jump to.</summary>
+    protected override void OnReadFailed() => _jump = null;
+
+    /// <summary>
+    /// What waits for the new controls to be in the tree: the app's text size, the focus, a jump to a list, and the scroll position
+    /// of a visit returned to. A jump and the scroll wait for the read on its way, a re-read of cached rows included.
+    /// </summary>
     private void AfterRender(bool paged)
     {
         if (!_body.IsLoaded) return;
-        _body.UpdateLayout();
-        _accessibility?.ApplySaved(_body);
-        RestoreFocus(paged);
+        if (_rebuilt)
+        {
+            _rebuilt = false;
+            _body.UpdateLayout();
+            _accessibility?.ApplySaved(_body);
+        }
+        RestoreFocus();
+        if (Updating) return;
+        Page.RestoreProblemsScroll();
         var view = View;
-        if (_jump is not { } jump || IsPlaceholder || (jump.Refused ? view.RefusalKind : view.ProblemKind) != jump.Kind) return;
+        if (_jump is not { } jump || (jump.Refused ? view.RefusalKind : view.ProblemKind) != jump.Kind) return;
         _jump = null;
         if (paged) (jump.Refused ? _refusalsCard : _problemsCard)?.Reveal();
     }
 
-    private void RestoreFocus(bool settled)
+    private void RestoreFocus()
     {
         if (_focusId is not { } id) return;
         var control = Descendants(_body).OfType<Control>().FirstOrDefault(element => AutomationProperties.GetAutomationId(element) == id);
@@ -184,7 +200,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
             control = Descendants(_body).OfType<Button>().FirstOrDefault(button => button.IsEnabled &&
                 AutomationProperties.GetAutomationId(button).StartsWith(id[..(id.LastIndexOf('_') + 1)], StringComparison.Ordinal));
         if (control is { IsEnabled: true }) control.Focus(FocusState.Programmatic);
-        if (settled && !Updating) _focusId = null;
+        if (!Updating) _focusId = null;
     }
 
     private static void FocusHeading(ContentControl heading) => heading.Focus(FocusState.Programmatic);
@@ -204,7 +220,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     {
         var moved = false;
         foreach (var (list, rows) in new[] { (L.Groups, page.Groups.Count), (L.Problems, page.Problems.Count), (L.Refusals, page.Refusals.Count) })
-            if (rows == 0 && _cursors.Page(list) > 0) moved |= _cursors.Go(list, 0);
+            if (rows == 0 && Cursors.Page(list) > 0) moved |= Cursors.Go(list, 0);
         if (moved) _body.DispatcherQueue.TryEnqueue(Reload);
     }
 
@@ -279,7 +295,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         var view = View;
         if ((jump.Refused ? view.RefusalKind : view.ProblemKind) == jump.Kind)
         {
-            _cursors.Go(jump.Refused ? L.Refusals : L.Problems, 0);
+            Cursors.Go(jump.Refused ? L.Refusals : L.Problems, 0);
             Reload();
         }
         else Page.ReplaceLocation(V.With(Page.Location, jump.Refused ? V.RefusalKindParameter : V.ProblemKindParameter, jump.Kind));
@@ -446,7 +462,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
             var chart = new DashboardStackedColumnChart
             {
                 Columns = buckets.Select(bucket => new DashboardChartColumn(Instant(bucket.First), bucket.Counts.Select(count => (double)count).ToArray())).ToArray(),
-                SeriesLabels = labels, AccessibleLabel = title, Histogram = true, HideLegend = true, TotalLabel = "",
+                SeriesLabels = labels, AccessibleLabel = title, Histogram = true, HideLegend = true,
                 ScaleMaximum = Timeline.ScaleMax(buckets), HighlightedSeries = Timeline.Highlighted(selected, kinds), SeriesColor = SeriesColor,
                 FormatBucket = at => ranges.TryGetValue(at, out var range) ? range : Date(DateOnly.FromDateTime(at.UtcDateTime), year: true),
                 FormatTick = at => Date(DateOnly.FromDateTime(at.UtcDateTime), year: false),
@@ -521,16 +537,15 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
 
     private FrameworkElement? Pager(L list, AdminInsightsPageInfo info, long? total, long? before, int rows, int size)
     {
-        var page = _cursors.Page(list);
-        var phone = (Page.XamlRoot?.Size.Width ?? 1440) < 640;
-        return Part("pager" + list, [total, before, rows, size, page, info.HasMore, info.NextCursor, phone], () =>
+        var page = Cursors.Page(list);
+        return Part("pager" + list, [total, before, rows, size, page, info.HasMore, info.NextCursor], () =>
         {
             if (total is not > 0 || rows == 0) return null;
             var id = $"AdminInsightsProblemsPage_{list}_";
             var next = info.NextCursor;
             var pager = AutoscanUi.Pagination(id, total.Value, page, size, target =>
                 {
-                    if (Updating || !_cursors.Go(list, target, next)) return;
+                    if (Updating || !Cursors.Go(list, target, next)) return;
                     _focusId = id + (target == 0 ? "First" : target > page ? "Next" : "Previous");
                     Reload();
                 },
@@ -540,7 +555,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
                     _focusId = id + "Size";
                     Page.SetProblemsPageSize(list, chosen);
                 },
-                AdminInsightsProblemsPreferences.Sizes, summaryKey: null, phone: phone,
+                AdminInsightsProblemsPreferences.Sizes, summaryKey: null,
                 cursor: (before ?? 0, rows, info.HasMore && !string.IsNullOrEmpty(next)));
             AutomationProperties.SetAutomationId(pager, "AdminInsightsProblemsPager_" + list);
             return pager;

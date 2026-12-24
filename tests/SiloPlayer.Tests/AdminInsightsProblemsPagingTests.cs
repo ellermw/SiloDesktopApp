@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Admin;
@@ -44,6 +45,29 @@ public sealed class AdminInsightsProblemsPagingTests
     {
         Assert.Equal("policy", V.Parse(new Dictionary<string, string> { [V.RefusalKindParameter] = "policy" }).RefusalKind);
         Assert.Null(V.Parse(new Dictionary<string, string> { [V.RefusalKindParameter] = "problems" }).RefusalKind);
+    }
+
+    [Theory]
+    [InlineData("th-TH")]
+    [InlineData("ar-SA")]
+    [InlineData("fa-IR")]
+    public void TheTimelinesWireDatesAreReadTheSameInEveryCalendar(string culture)
+    {
+        var data = new AdminInsightsProblemsPage
+        {
+            From = "2026-11-24T00:00:00Z", To = "2026-12-24T00:00:00Z", Tz = "UTC",
+            Timeline = [new() { Date = "2026-12-01", FailedStarts = 2, HeavyBuffering = 3 }],
+        };
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo(culture);
+            var buckets = AdminInsightsProblemsTimeline.Build(data, refused: false);
+            Assert.Equal(30, buckets.Count);
+            Assert.Equal(5, buckets.Sum(bucket => bucket.Total));
+            Assert.Equal(5, buckets.Single(bucket => bucket.First == new DateOnly(2026, 12, 1)).Total);
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
     }
 
     [Fact]

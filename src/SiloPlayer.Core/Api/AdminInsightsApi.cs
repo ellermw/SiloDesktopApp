@@ -174,11 +174,13 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
 
     /// <summary>
     /// One page of each Problems list (official <c>useAdminInsightsProblems</c>, #6431), only for a server whose capabilities report
-    /// <c>problems_page</c>. A node that does not have the route answers 404: <see cref="AdminInsightsUnsupportedException"/>.
+    /// <c>problems_page</c>. A node that does not have the route answers 404: <see cref="AdminInsightsUnsupportedException"/>. Any
+    /// other failure of a route the server advertises keeps its status, so it is shown and the lists are never replaced by
+    /// unfiltered ones.
     /// </summary>
     public Task<AdminInsightsProblemsPage> GetProblemsPageAsync(MonitorAuthorityLease lease, AdminInsightsWindow window,
         AdminInsightsProblemsView view, AdminInsightsProblemsPageRequest pages, bool refresh = false, CancellationToken ct = default)
-        => ReadAsync<AdminInsightsProblemsPage>(lease, ProblemsPagePath(window, view, pages, refresh), ct);
+        => ReadAsync<AdminInsightsProblemsPage>(lease, ProblemsPagePath(window, view, pages, refresh), ct, onlyMissingRoute: true);
 
     /// <summary>The old read's parameters, then the page of each list and the two kind filters.</summary>
     public static string ProblemsPagePath(AdminInsightsWindow window, AdminInsightsProblemsView view, AdminInsightsProblemsPageRequest pages, bool refresh = false)
@@ -207,7 +209,8 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
 
     private sealed class TitleNotFoundSignal : Exception;
 
-    private async Task<T> ReadAsync<T>(MonitorAuthorityLease lease, string path, CancellationToken ct, bool titleNotFoundIsNull = false)
+    private async Task<T> ReadAsync<T>(MonitorAuthorityLease lease, string path, CancellationToken ct, bool titleNotFoundIsNull = false,
+        bool onlyMissingRoute = false)
         where T : class
     {
         lease.ThrowIfRetired();
@@ -223,7 +226,8 @@ public sealed class AdminInsightsApi(SiloApiClient client, TimeSpan? readDeadlin
             lease.ThrowIfRetired();
             throw new TitleNotFoundSignal();
         }
-        catch (ApiException error) when (error.StatusCode is 404 or 405 or 501 || error.ProblemType == "capability_unsupported")
+        catch (ApiException error) when (error.StatusCode == 404 ||
+            !onlyMissingRoute && (error.StatusCode is 405 or 501 || error.ProblemType == "capability_unsupported"))
         {
             lease.ThrowIfRetired();
             throw new AdminInsightsUnsupportedException(path.Split('?', 2)[0]);

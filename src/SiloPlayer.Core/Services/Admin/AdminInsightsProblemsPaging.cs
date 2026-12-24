@@ -1,3 +1,4 @@
+using System.Globalization;
 using SiloPlayer.Core.Models.Admin;
 
 namespace SiloPlayer.Core.Services.Admin;
@@ -92,7 +93,8 @@ public static class AdminInsightsProblemsTimeline
         for (var index = 0; index < counts.Length; index++) counts[index] = new long[3];
         foreach (var day in data.Timeline)
         {
-            if (!DateOnly.TryParseExact(day.Date, "yyyy-MM-dd", out var date)) continue;
+            // A wire date, whatever calendar the user's culture counts in.
+            if (!DateOnly.TryParseExact(day.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) continue;
             var offset = date.DayNumber - first.DayNumber;
             if (offset < 0 || offset / stride >= counts.Length) continue;
             var bucket = counts[offset / stride];

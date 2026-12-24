@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Xaml.Navigation;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services.Admin;
 
@@ -15,6 +17,53 @@ public sealed partial class AdminInsightsPage
     private readonly AdminInsightsProblemsPreferences _problemPreferences =
         App.Services.GetService<AdminInsightsProblemsPreferences>() ?? new AdminInsightsProblemsPreferences();
     private readonly string _serverAddress = App.Services.GetService<SiloApiClient>()?.BaseUrl ?? "";
+
+    /// <summary>
+    /// Where the Problems lists stood when a visit was left: the pages and the scroll position, with the authority that read them.
+    /// Held in memory against that history entry only, so Back returns to it and a new navigation starts at the top.
+    /// </summary>
+    private sealed record ProblemsReturn(string AccountId, long Epoch, AdminInsightsProblemsCursors Cursors, double Offset);
+    private static readonly ConditionalWeakTable<AdminRouteRequest, ProblemsReturn> ProblemsReturns = new();
+    private ProblemsReturn? _returning;
+    private double? _returnOffset;
+
+    private void KeepProblemsReturn()
+    {
+        if (_tab is AdminInsightsProblemsTab tab && _capabilitiesLease is { IsCurrent: true } lease)
+            ProblemsReturns.AddOrUpdate(Location, new(lease.AccountId, lease.Epoch, tab.Cursors, _scroll.VerticalOffset));
+    }
+
+    private void TakeProblemsEntry(NavigationEventArgs e)
+    {
+        if (e.NavigationMode == NavigationMode.New || e.Parameter is not AdminRouteRequest entry) return;
+        if (!ProblemsReturns.TryGetValue(entry, out _returning)) return;
+        ProblemsReturns.Remove(entry);
+    }
+
+    /// <summary>The pages to take up again, only under the account, server and profile that read them.</summary>
+    internal AdminInsightsProblemsCursors? TakeProblemsReturn()
+    {
+        if (_returning is not { } kept) return null;
+        _returning = null;
+        if (_capabilitiesLease is not { IsCurrent: true } lease || lease.AccountId != kept.AccountId || lease.Epoch != kept.Epoch) return null;
+        _returnOffset = kept.Offset;
+        return kept.Cursors;
+    }
+
+    /// <summary>Scrolls back once the returned-to lists are drawn; their height settles over a few layout passes.</summary>
+    internal async void RestoreProblemsScroll()
+    {
+        if (_returnOffset is not { } offset) return;
+        _returnOffset = null;
+        for (var attempt = 0; attempt < 10 && _active; attempt++)
+        {
+            await Task.Delay(50);
+            _scroll.UpdateLayout();
+            if (_scroll.ScrollableHeight + 0.5 < offset && attempt < 9) continue;
+            _scroll.ChangeView(null, offset, null, true);
+            return;
+        }
+    }
 
     private bool RemembersProblems => HasProblemPages && _capabilitiesLease is { IsCurrent: true };
 

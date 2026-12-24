@@ -58,6 +58,9 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
     /// <summary>What the body shows of the location beyond the page's filters (the Problems grouping and filters); a change draws it again.</summary>
     protected virtual object? OwnState => null;
 
+    /// <summary>A read ended in failure, with or without an earlier result to keep on screen.</summary>
+    protected virtual void OnReadFailed() { }
+
     /// <summary>
     /// The load error of a first read that failed. A tab whose controls must stay on screen to recover (People keeps its search box) draws
     /// its own around the error; everything else shows the section error in place of the tab.
@@ -161,6 +164,7 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
         _rendered = signature;
         IsPlaceholder = view.IsPlaceholder;
         IsFetching = view.IsFetching;
+        if (!view.IsFetching && (view.Error ?? view.RefreshError) != null) OnReadFailed();
         _refreshNotice.Child = view.RefreshError is { } refreshError
             ? AdminInsightsUi.Notice(AdminInsightsText.T("web.admin.insights.loadError") + " " + refreshError.Message)
             : null;

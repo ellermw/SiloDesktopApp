@@ -126,12 +126,14 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         Location = e.Parameter as AdminRouteRequest ?? new(AdminRoute.Insights);
         _active = true;
         if (_authority != null) _authority.AvailabilityChanged += OnAuthorityChanged;
+        TakeProblemsEntry(e);
         RenderLocation();
         StartPins();
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        KeepProblemsReturn();
         SuspendMonitor();
         base.OnNavigatedFrom(e);
     }

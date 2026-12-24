@@ -43,7 +43,7 @@ internal static partial class AdminMonitorShellNativeFixture
         public TaskCompletionSource? HoldProblems, HoldCapabilities;
         /// <summary>Problems with the paged read (official #6431), a node that lacks its route, pages swept after their cursor, and a held next page.</summary>
         public bool HasProblemPages, ProblemPageMissing, SweptProblemPages;
-        public TaskCompletionSource? HoldProblemCursor;
+        public TaskCompletionSource? HoldProblemCursor, HoldProblemKind;
         public DateTimeOffset? ProblemCutoff;
         /// <summary>Every Insights read and layout call in order, "GET /path?query" or "PUT /path".</summary>
         public readonly List<string> Calls = [];
@@ -127,6 +127,7 @@ internal static partial class AdminMonitorShellNativeFixture
             {
                 if (state.ProblemPageMissing || !state.HasProblemPages) return Problem(HttpStatusCode.NotFound, "not_found");
                 if (state.HoldProblemCursor is { } holdCursor && query.Contains("_cursor=", StringComparison.Ordinal)) await holdCursor.Task.WaitAsync(ct);
+                if (state.HoldProblemKind is { } holdKind && query.Contains("&problem_kind=", StringComparison.Ordinal)) await holdKind.Task.WaitAsync(ct);
                 return Json(InsightsProblemPagesData.Page(now, query, state));
             }
             if (path.EndsWith("/problems", StringComparison.Ordinal))
