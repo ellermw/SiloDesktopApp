@@ -705,9 +705,9 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     private void BackButton_Click(object sender, RoutedEventArgs e)
     {
         var nav = App.Services.GetRequiredService<NavigationService>();
-        if (nav.Frame?.CanGoBack == true)
+        if (nav.CanGoBack)
         {
-            nav.Frame.GoBack(PageTransitionHelper.ForPageChange());
+            nav.GoBack();
         }
         else
         {

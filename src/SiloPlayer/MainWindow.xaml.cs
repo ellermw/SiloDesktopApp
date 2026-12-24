@@ -74,6 +74,7 @@ public sealed partial class MainWindow : Window
     private Style? _profileFlyoutBaseStyle;
     private Controls.GlobalSearchDialog? _activeGlobalSearch;
     private string _globalSearchQuery = "";
+    private string? _globalSearchOwner;
 
     public MainWindow()
     {
@@ -163,6 +164,9 @@ public sealed partial class MainWindow : Window
         UpdateSidebarPanePresentation(NavView.IsPaneOpen);
 
         _navigationService.Frame = ContentFrame;
+        // Back and Forward belong to the person the pages were shown to (official #6668).
+        _navigationService.CurrentPerson = () => (_authService.IsLoggedIn,
+            HistoryOwner.Person(_authService.ConfiguredServerUrl, _authService.CurrentUser, _authService.SelectedProfileId));
 
         // F7: update window title on every navigation.
         _navigationService.Navigated += OnNavigated_UpdateWindowTitle;
@@ -1429,16 +1433,35 @@ public sealed partial class MainWindow : Window
     private async void GlobalSearchAccelerator_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
+        await ToggleGlobalSearchAsync();
+    }
+
+    private string? CurrentSearchOwner => _navigationService.CurrentPerson?.Invoke() is { SignedIn: true } now ? now.Person : null;
+
+    private void RetireForeignSearch()
+    {
+        if (_globalSearchOwner == CurrentSearchOwner) return;
+        _globalSearchOwner = null;
+        _globalSearchQuery = "";
+        _activeGlobalSearch?.Hide();
+    }
+
+    private async Task ToggleGlobalSearchAsync()
+    {
+        RetireForeignSearch();
         if (_activeGlobalSearch != null)
         {
-            _activeGlobalSearch.CloseFromShortcut();
+            if (_globalSearchOwner != null) _activeGlobalSearch.CloseFromShortcut();
             return;
         }
         if (FocusSettingsSidebarSearch()) return;
         if (TryAdminShellSearch()) return;
+        if (CurrentSearchOwner is not { } owner) return;
+        var initialQuery = _globalSearchOwner == owner ? _globalSearchQuery : "";
+        _globalSearchOwner = owner;
         try
         {
-            var dlg = new Controls.GlobalSearchDialog { XamlRoot = this.Content.XamlRoot, InitialQuery = _globalSearchQuery };
+            var dlg = new Controls.GlobalSearchDialog { XamlRoot = this.Content.XamlRoot, InitialQuery = initialQuery };
             _activeGlobalSearch = dlg;
             await dlg.ShowAsync();
         }
@@ -1448,7 +1471,8 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
-            _globalSearchQuery = _activeGlobalSearch?.ReopenQuery ?? "";
+            _globalSearchQuery = _globalSearchOwner == owner && CurrentSearchOwner == owner
+                ? _activeGlobalSearch?.ReopenQuery ?? "" : "";
             _activeGlobalSearch = null;
         }
     }
@@ -2085,6 +2109,11 @@ public sealed partial class MainWindow : Window
     {
         void Refresh()
         {
+            // A switch in place (Settings) has no navigation of its own to drop the last person's history.
+            _navigationService.ReconcileHistory();
+            if (ContentFrame.Content is Views.Admin.AdminShellPage admin) admin.ReconcileFrameOwner();
+            if (ContentFrame.Content is CollectionEditorPage editor) editor.ReconcileEditorOwner(_navigationService);
+            RetireForeignSearch();
             DecodedArtworkCache.RetirePreviousOwners();
             RefreshAppLanguageForOwner();
             // Finishing artwork loaded for one profile is not shown to the next.
@@ -4620,6 +4649,8 @@ public sealed partial class MainWindow : Window
     {
         DispatcherQueue.TryEnqueue(async () =>
         {
+            RetireForeignSearch();
+            if (ContentFrame.Content is CollectionEditorPage editor) editor.ReconcileEditorOwner(_navigationService);
             try
             {
                 await _playerService.CloseAsync();

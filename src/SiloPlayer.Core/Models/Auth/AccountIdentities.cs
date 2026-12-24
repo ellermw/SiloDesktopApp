@@ -27,4 +27,7 @@ public sealed class AccountIdentityLinkTicket
 public sealed class AccountImpersonation
 {
     public bool Active { get; set; }
+
+    /// <summary>The administrator account acting as this account. Kept as sent (the API documents a string).</summary>
+    public System.Text.Json.JsonElement? ImpersonatorUserId { get; set; }
 }

@@ -14,6 +14,7 @@ namespace SiloPlayer.Views;
 public sealed partial class CollectionEditorPage
 {
     private bool _newSynced;
+    private Func<Task>? _retrySyncedLoad;
     private string _syncedSource = "mdblist";
     private readonly Border _syncedCreatePanel = new();
     private readonly StackPanel _syncedBody = new() { Spacing = 16 };
@@ -287,7 +288,9 @@ public sealed partial class CollectionEditorPage
     {
         if (ViewModel.IsSaving || _syncedImports == null) return;
         CommitSyncedLimit();
-        var client = App.Services.GetRequiredService<SiloApiClient>(); var context = client.CaptureContext();
+        var client = App.Services.GetRequiredService<SiloApiClient>();
+        var identity = client.CaptureIdentityContext();
+        bool StillOwned() => _editorActive && client.IsCurrentIdentityContext(identity);
         if (_creationCapabilities?.ImportSources?.Contains(_syncedSource) != true) { _syncedError.Text = CollectionText.Get("web.collections.copy.syncedOff", "Synced lists are off on this server."); return; }
         var pick = _syncedSource == "tmdb" ? new CollectionTemplate { Source = "tmdb", Tmdb = new() { Preset = (_chartPreset.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "", MediaType = (_chartMedia.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "", TimeWindow = (_chartPreset.SelectedItem as ComboBoxItem)?.Tag?.ToString() == "trending" ? (_chartWindow.SelectedItem as ComboBoxItem)?.Tag?.ToString() : null } } : _syncedPick ?? new CollectionTemplate { Source = _syncedSource };
         if (pick.Source == "tmdb" && string.IsNullOrEmpty(pick.Tmdb?.Preset)) { _syncedError.Text = CollectionText.Get("web.collections.copy.pickAChart", "Pick a chart first."); return; }
@@ -304,8 +307,8 @@ public sealed partial class CollectionEditorPage
             };
             if (_creationCapabilities?.CollectionDefaultSort == true)
                 draft.SortConfig = ViewModel.CaptureSortConfig();
-            var created = await _syncedImports.ImportTemplateAsync(draft);
-            if (!_editorActive || !client.IsCurrentContext(context)) return;
+            var created = await _syncedImports.ImportTemplateAsync(draft, ViewModel.EditorLifetime);
+            if (!StillOwned()) return;
             if (created == null) { _syncedError.Text = _syncedImports.TemplateErrorMessage ?? "Couldn't create the list."; return; }
             // The import is durable: retain its ID before artwork or preference
             // requests. Their failure must never repeat the creation POST.
@@ -314,10 +317,39 @@ public sealed partial class CollectionEditorPage
             Body(ImportedSourceSection).Children.Add(Field("web.collections.copy.fieldOrder", "Order", ImportedDefaultSortCombo));
             ViewModel.CollectionId = created.Id; ViewModel.IsEditing = true; ViewModel.CollectionType = created.CollectionType;
             _editingCollectionId = created.Id;
-            await LoadEditorAsync(created.Id);
-            ViewModel.IncludeInServerCollections = visible;
-            if (poster is { Length: > 0 } && fileName != null) ViewModel.SetPosterFile(fileName, poster, contentType);
+            await LoadCreatedAsync();
+            if (!StillOwned() || _retrySyncedLoad != null) return;
             if (visible || poster is { Length: > 0 }) { ViewModel.IsSaving = false; await ViewModel.SaveCommand.ExecuteAsync(null); }
+
+            async Task LoadCreatedAsync()
+            {
+                if (!StillOwned()) return;
+                // A reconnect retires both in-flight reads and the collection's ETag, not the
+                // import. Refresh the editor once, never the POST, before applying local edits.
+                var context = client.CaptureContext();
+                await LoadEditorAsync(created.Id);
+                if (!StillOwned()) return;
+                if (!client.IsCurrentContext(context))
+                {
+                    context = client.CaptureContext();
+                    await LoadEditorAsync(created.Id);
+                    if (!StillOwned()) return;
+                }
+
+                ViewModel.IncludeInServerCollections = visible;
+                if (poster is { Length: > 0 } && fileName != null) ViewModel.SetPosterFile(fileName, poster, contentType);
+                if (!client.IsCurrentContext(context) || ViewModel.IsLoadUnavailable || ViewModel.IsNotFound || ViewModel.LoadedCollection?.Id != created.Id)
+                {
+                    // Retry must restore the edits after the server baseline is captured, too.
+                    _retrySyncedLoad = LoadCreatedAsync;
+                    ViewModel.IsLoadUnavailable = !ViewModel.IsNotFound;
+                    ViewModel.ErrorMessage ??= "The list was created, but couldn't be loaded. Retry to finish editing it.";
+                    if (visible) _draftBaseline?.Remove("visible");
+                    if (poster is { Length: > 0 }) _draftBaseline?.Remove("poster_file");
+                    return;
+                }
+                _retrySyncedLoad = null;
+            }
         }
         finally { ViewModel.IsSaving = false; UpdateCurrentEditor(); }
     }

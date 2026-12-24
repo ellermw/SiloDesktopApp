@@ -149,8 +149,15 @@ public class CollectionsApi(SiloApiClient client)
     public Task<CollectionPreviewResponse> PreviewCollectionAsync(CollectionPreviewRequest request, CancellationToken ct = default)
         => client.PostAsync<CollectionPreviewResponse>("/api/v2/collections/preview", V2Json.Body(request), ct);
 
+    private void EnsureWriteCurrent(ApiRequestContext context, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Collection context changed.", ct);
+    }
+
     public async Task<Collection> UpdateCollectionAsync(string id, UpdateCollectionRequest request, CancellationToken ct = default)
     {
+        var context = client.CaptureContext();
         var path = $"/api/v2/collections/{Uri.EscapeDataString(id)}";
         var body = JsonNode.Parse(V2Json.Body(request).GetRawText())!.AsObject();
         body.Remove("poster_source_url");
@@ -158,8 +165,11 @@ public class CollectionsApi(SiloApiClient client)
             ? await PatchAsync<Collection>(path, JsonSerializer.SerializeToElement(body), ct, affectsServerCollections: true)
             : await GetCollectionAsync(id, ct);
         if (!string.IsNullOrWhiteSpace(request.PosterSourceUrl))
+        {
+            EnsureWriteCurrent(context, ct);
             result = await RecordServerCollectionsWriteAsync(client.PutMultipartFieldsAsync<Collection>(path + "/poster",
                 new Dictionary<string, string> { ["source_url"] = request.PosterSourceUrl }, ct));
+        }
         return result;
     }
 
@@ -167,7 +177,9 @@ public class CollectionsApi(SiloApiClient client)
         string id, UpdateCollectionRequest request, string posterFileName,
         byte[] posterBytes, string contentType, CancellationToken ct = default)
     {
+        var context = client.CaptureContext();
         await UpdateCollectionAsync(id, request, ct);
+        EnsureWriteCurrent(context, ct);
         return await UploadCollectionPosterAsync(id, posterFileName, posterBytes, contentType, ct);
     }
 
@@ -385,6 +397,7 @@ public class CollectionsApi(SiloApiClient client)
     {
         var context = client.CaptureContext();
         var tag = await RevisionAsync(path, ct);
+        EnsureWriteCurrent(context, ct);
         try
         {
             var result = await client.PatchWithETagResponseAsync<T>(path, body, tag, ct);
@@ -408,6 +421,7 @@ public class CollectionsApi(SiloApiClient client)
         var context = client.CaptureContext();
         var readPath = revisionPath ?? path;
         var tag = await RevisionAsync(readPath, ct);
+        EnsureWriteCurrent(context, ct);
         try
         {
             await client.PutWithETagAsync<JsonElement>(path, V2Json.Body(body), tag, ct);
@@ -425,6 +439,7 @@ public class CollectionsApi(SiloApiClient client)
     {
         var context = client.CaptureContext();
         var tag = await RevisionAsync(path, ct);
+        EnsureWriteCurrent(context, ct);
         try
         {
             await client.DeleteWithETagAsync(path, tag, ct);
