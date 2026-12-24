@@ -2110,7 +2110,10 @@ public sealed partial class ItemDetailPage : Page
         BuildMediaLocationsSection(canCurateMetadata, item.Versions);
 
         // Load backdrop
-        if (_seriesScreen != null && item.Type != "episode") LoadSeriesHeroBackdrop(item, imageToken);
+        if (_seriesScreen != null)
+        {
+            if (item.Type != "episode") LoadSeriesHeroBackdrop(item, imageToken);
+        }
         else if (!_isEmbeddedSeason) _ = LoadBackdropAsync(item, imageToken);
 
         BuildTrailers(item.Videos ?? []);
