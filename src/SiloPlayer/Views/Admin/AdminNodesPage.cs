@@ -423,7 +423,7 @@ public sealed partial class AdminNodesPage : Page, IAdminGutterScrollPage, IAdmi
     }
     private FrameworkElement KeyLine(AdminPlaybackNode node)
     {
-        var issued = node.KeyIssued == true; var row = new LogsWrapPanel { Spacing = 8, RowSpacing = 4 };
+        var issued = node.KeyIssued == true; var row = new LogsWrapPanel { Spacing = 8, RowSpacing = 4, CenterItemsVertically = true };
         var color = issued ? U.Brush("SecondaryTextBrush") : new SolidColorBrush(Warning);
         var icon = AdminPlaybackNodeIcons.Icon("key-round", 12, color); icon.VerticalAlignment = VerticalAlignment.Center; row.Children.Add(icon);
         // A deployment-managed node's key comes from the server's deployment configuration: that is all the line says, and it offers no Issue or Rotate.

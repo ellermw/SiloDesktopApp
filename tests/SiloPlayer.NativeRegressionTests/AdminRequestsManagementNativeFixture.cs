@@ -214,7 +214,8 @@ internal static partial class AdminRequestsManagementNativeFixture
         var navigation = new NavigationService();
         var collection = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authority)
             .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory))
-            .AddSingleton(new HomeApi(client)).AddSingleton(new SettingsApi(client));
+            .AddSingleton(new HomeApi(client)).AddSingleton(new SettingsApi(client))
+            .AddAdminPlugins(); // The same production registration as App, so the no-plugin notice links to it.
         var registration = typeof(AdminShellPage).Assembly.GetType("SiloPlayer.Views.Admin.AdminRequestsRegistration");
         if (registration == null) throw new InvalidOperationException("Admin Requests registration is missing.");
         registration.GetMethod("AddAdminRequests")!.Invoke(null, [collection]);
@@ -393,6 +394,7 @@ internal static partial class AdminRequestsManagementNativeFixture
                     "the no-plugin notice replaces both server cards and the ordinary empty state");
             }
             CheckNoPluginState();
+            Check(hint.Inlines.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Count() == 1, "with the Plugins page registered, its name is a link");
             foreach (var (width, name) in new[] { (1440, "wide"), (760, "compact") })
             {
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900)); await Task.Delay(250);
@@ -404,6 +406,13 @@ internal static partial class AdminRequestsManagementNativeFixture
             await Until(() => Find(frame, "AdminRequestNoPlugin") is TextBlock { IsLoaded: true } current && !ReferenceEquals(current, hint));
             hint = (TextBlock)Find(frame, "AdminRequestNoPlugin")!;
             CheckNoPluginState();
+            // The link is followed as UI Automation reports it, and opens the Plugins page.
+            var invoke = FrameworkElementAutomationPeer.CreatePeerForElement(hint).GetChildren()?
+                .Select(child => child.GetPattern(PatternInterface.Invoke)).OfType<IInvokeProvider>().SingleOrDefault();
+            Check(invoke != null, "the Plugins link can be invoked");
+            invoke!.Invoke();
+            await Until(() => shell.CurrentRequest.Route == AdminRoute.Plugins && CurrentPage(shell) is AdminPluginsPage);
+            Check(true, "the Plugins link opens the Plugins page");
         }
         finally
         {

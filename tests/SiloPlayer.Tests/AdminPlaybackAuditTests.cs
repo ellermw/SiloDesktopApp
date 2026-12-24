@@ -346,6 +346,22 @@ public sealed class AdminPlaybackAuditTests
         Assert.Throws<InvalidDataException>(() => Row(Entry(1).Replace("\"watched_seconds\":3000,", "")));
     }
 
+    // Transport is its own capability: a server without the rich filters still takes it.
+    [Fact]
+    public async Task SiloDirectDoesNotWaitForRichFilters()
+    {
+        using var h = new Harness();
+        const string history = "/api/v2/admin/playback-history";
+        h.Server.Respond = path => path.StartsWith(history + "/capabilities")
+            ? AdminMonitorKit.Json(AdminInsightsWire.HistoryCapabilities.Replace("\"rich_filters\":true", "\"rich_filters\":false"))
+            : path.StartsWith(history + "?") ? AdminMonitorKit.Json(HistoryPage(1)) : null;
+        h.History.Open(new AdminPlaybackHistoryFilter(MediaTransport: "direct"));
+        await Until(() => h.History.State is { CapabilitiesKnown: true, Fetching: false, Window: not null });
+        Assert.False(h.History.State.SupportsRichFilters);
+        Assert.Equal("direct", h.History.State.SupportedFilter.MediaTransport);
+        Assert.Equal(1, h.Server.Count(history + "?limit=25&media_transport=direct"));
+    }
+
     // Official #6861: an older server answers 422 to an unknown query parameter, so it is never asked.
     [Theory]
     [InlineData(true)]

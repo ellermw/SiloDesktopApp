@@ -1004,6 +1004,10 @@ internal static class AdminCollectionsNativeFixture
                 Check(JsonNode.Parse(server.Sent("PATCH", "/api/v2/admin/collections/" + created).Last().Body)!["hide_watched"]!.GetValue<bool>(), "the save carries hide_watched");
                 await Until(() => Find<ToggleSwitch>(Current(), "CollectionEditorHideWatched") is { IsOn: true, IsLoaded: true } && Find<Button>(Current(), "CollectionEditorSave")?.IsEnabled == true, "the saved switch is read back");
                 page = Current();
+                var headings = Tree(page).OfType<TextBlock>().ToArray();
+                double LeftEdge(FrameworkElement element) => element.TransformToVisual(page).TransformPoint(default).X;
+                var collectionName = headings.First(t => t.FontSize == 28); var kindLine = headings.First(t => t.Text == "Manual");
+                Check(Math.Abs(LeftEdge(collectionName) - LeftEdge(kindLine)) < 1, $"the collection's name starts at the column's edge (off by {LeftEdge(collectionName) - LeftEdge(kindLine):0.##})");
                 await CaptureAsync(shell, "admin-collections-manual-editor-1440.png");
                 await CaptureWidthsAsync(shell, "admin-collections-manual-editor");
                 // The server stops taking the switch while the editor is open: the conflict review reads that again.
