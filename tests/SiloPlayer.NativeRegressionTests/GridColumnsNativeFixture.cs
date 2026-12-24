@@ -109,7 +109,9 @@ internal static class GridColumnsNativeFixture
         T[] TopRow<T>() where T : FrameworkElement
         {
             var page = (UIElement)frame.Content;
+            // A repeater parks its recycled cards far off the page; they are not in any row.
             var cards = Visible<T>().Select(card => (Card: card, Point: card.TransformToVisual(page).TransformPoint(new())))
+                .Where(value => value.Point.X > -1 && value.Point.Y > -1)
                 .OrderBy(value => value.Point.Y).ThenBy(value => value.Point.X).ToArray();
             return cards.Where(value => Math.Abs(value.Point.Y - cards[0].Point.Y) < 1).Select(value => value.Card).ToArray();
         }
@@ -165,10 +167,21 @@ internal static class GridColumnsNativeFixture
             .Invoke(library, [Anchor / Layout().Columns * Layout().RowHeight + 4, true, null]);
         await Until(() => scroller.VerticalOffset > 1000, "the deep scroll");
         await Task.Delay(400);
+        string Position()
+        {
+            const BindingFlags field = BindingFlags.Instance | BindingFlags.NonPublic;
+            var (columns, rowHeight) = Layout();
+            return $"offset {scroller.VerticalOffset:0.##} of {scroller.ScrollableHeight:0}, {columns} columns, row {rowHeight:0.##}, "
+                + $"page offset {typeof(LibraryPage).GetField("_libraryVerticalOffset", field)!.GetValue(library):0.##}, "
+                + $"pending {typeof(LibraryPage).GetField("_pendingLibraryOffset", field)!.GetValue(library) ?? "none"}, "
+                + $"held {typeof(LibraryPage).GetField("_heldTopItem", field)!.GetValue(library) ?? "none"}";
+        }
+        Program.Log("INFO: before resizing: " + Position());
         foreach (var width in new[] { 1024, 1280, 1600, 1024, 1600, 1280 })
         {
             await ResizeAsync(width);
             await Task.Delay(300);
+            Program.Log($"INFO: at {width}px: " + Position());
             var (columns, rowHeight) = Layout();
             var first = (int)Math.Floor(scroller.VerticalOffset / rowHeight) * columns;
             var line = $"library at {width}px after scrolling to title {Anchor}: top row {first}..{first + columns - 1}";

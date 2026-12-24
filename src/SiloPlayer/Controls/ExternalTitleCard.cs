@@ -161,7 +161,7 @@ public static class ExternalTitleCard
             var linked = item.LibraryContentId is { Length: > 0 };
             // Beside the library chip where both fit; a narrow card has no room for two, so the badge goes under it.
             var below = linked && width - 88 < 72;
-            if (below) badge.Margin = new Thickness(8, 40, 8, 8);
+            if (below) badge.Margin = new Thickness(8, 44, 8, 8); // under the chip's 8px margin and 32px button
             badge.MaxWidth = Math.Max(0, width - (linked && !below ? 88 : 16));
             card.Children.Add(badge);
         }
