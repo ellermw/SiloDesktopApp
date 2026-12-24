@@ -101,11 +101,15 @@ internal static partial class EpisodeOrderDialogNativeFixture
             client.SetBaseUrl("http://episode-order-native.invalid");
             page = await Navigate("series-http");
             Check(Entry(page) == null && !SummaryVisible(page), "An HTTP server shows Episode Order.");
-            client.SetBaseUrl("https://episode-order-native.invalid");
             auth.SetCurrentUser(new() { Id = "viewer", Role = "user" });
+            client.SetBaseUrl("https://episode-order-native.invalid");
             var beforeViewer = wire.OrderReads;
             page = await Navigate("series-viewer");
-            Check(Entry(page) == null && !SummaryVisible(page) && wire.OrderReads == beforeViewer, "A viewer sees or requests Episode Order.");
+            var viewerMenu = Entry(page) != null;
+            var viewerSummary = SummaryVisible(page);
+            Check(!viewerMenu && !viewerSummary && wire.OrderReads == beforeViewer,
+                $"A viewer sees or requests Episode Order. Menu={viewerMenu}, summary={viewerSummary}, " +
+                $"reads={beforeViewer}->{wire.OrderReads}, last item={wire.LastOrderItem}.");
             await CaptureHiddenSummaryAsync(page, "episode-order-viewer");
             auth.SetCurrentUser(new() { Id = "curator", Role = "user", Permissions = ["metadata_curation"] });
             wire.Curator = true;
@@ -318,9 +322,9 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
         async Task<ItemDetailPage> Navigate(string id)
         {
-            frame.Navigate(typeof(ItemDetailPage), id);
+            frame.Navigate(typeof(ItemDetailPage), id, PageTransitionHelper.ForPageChange());
             var page = (ItemDetailPage)frame.Content;
-            await Until(() => page.ViewModel.Item?.ContentId == id && page.ViewModel.Seasons.Count > 0, "detail " + id);
+            await Until(() => page.IsLoaded && page.ViewModel.Item?.ContentId == id && page.ViewModel.Seasons.Count > 0, "detail " + id);
             return page;
         }
 
@@ -637,6 +641,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         private EpisodeOrderChoice _choice = new();
         private int _revision = 1;
         internal int CapabilityReads, OrderReads, MissingRouteReads, DetailReads, SeasonReads, EpisodeReads, Refreshes, Writes;
+        internal string? LastOrderItem;
         internal bool CapabilitySupported, Curator, OrderLoadFails, PreviewFails, JobFails;
         internal string NextWrite = "", LastIfMatch = "", ProviderMode = "";
         internal TaskCompletionSource? JobGate, ConflictReadGate, PreviewGate;
@@ -653,6 +658,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             }
             if (path.EndsWith("/episode-order"))
             {
+                LastOrderItem = path.Split('/')[^2];
                 OrderReads++;
                 if (path.Contains("series-no-route")) { MissingRouteReads++; return Problem(404); }
                 if (request.Method == HttpMethod.Put)
