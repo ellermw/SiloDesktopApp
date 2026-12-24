@@ -935,6 +935,7 @@ public sealed partial class ItemDetailPage
         _seriesScreen = null;
         _retainedSeriesRoute = null;
         _renderedSeriesBackdrop = null;
+        HeroMetadataRow.MinHeight = 0;
         if (_seriesBackToSeries != null) _seriesBackToSeries.Visibility = Visibility.Collapsed;
         if (_originalSeriesScrim != null)
         {

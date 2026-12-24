@@ -82,6 +82,18 @@ public sealed class SeriesEpisodeNavigationTests
     }
 
     [Fact]
+    public void FoldedAirDateStacksKnowChronologicalEndpointsEvenWhenEpisodeNumbersDisagree()
+    {
+        Episode[] unavailable = [Row(1, "2026-12-22"), Row(2, "2026-12-19"), Row(3, "2026-12-24"), Row(4, "2026-12-20")];
+        var stack = Assert.Single(SeriesEpisodeNavigation.Merge([], unavailable, new(2026, 12, 25)));
+        Assert.Equal(SeriesEpisodeKind.MissingStack, stack.Kind);
+        Assert.Same(unavailable[0], stack.Episode);
+        Assert.Same(unavailable[3], stack.Last);
+        Assert.Same(unavailable[1], stack.EarliestAiring);
+        Assert.Same(unavailable[2], stack.LatestAiring);
+    }
+
+    [Fact]
     public void ArtworkFallbackSkipsSpoilerStillsAndDuplicatedPosters()
     {
         var row = Row(1);

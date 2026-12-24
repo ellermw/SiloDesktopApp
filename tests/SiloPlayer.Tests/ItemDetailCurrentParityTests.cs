@@ -849,7 +849,7 @@ public sealed class ItemDetailCurrentParityTests
         Assert.True(targetAction > cardPaint);
         var navigation = Read("src", "SiloPlayer", "Views", "ItemDetailPage.SeriesNavigation.cs");
         Assert.Contains("SeriesEpisodeNavigation.SelectSeason(screen.Seasons,", navigation);
-        Assert.Contains("GetItemEpisodesAsync(selected.ContentId, screen.Library, token)", navigation);
+        Assert.Contains("GetItemEpisodesAsync(season.ContentId, screen.Library, token)", navigation);
 
         // The wrapper also supports omitted legacy targets, but an explicit
         // detail target must still be applied before any companion read/await.

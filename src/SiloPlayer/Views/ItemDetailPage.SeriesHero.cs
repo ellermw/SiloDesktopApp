@@ -70,6 +70,7 @@ public sealed partial class ItemDetailPage
         TitleText.MaxLines = 2;
         HeroLogoImage.Height = HeroLogoImage.MaxHeight = TitleArtPending.Height = narrow ? 56 : 80;
         HeroLogoImage.MaxWidth = TitleArtPending.MaxWidth = narrow ? Math.Min(width * .78, 320) : 480;
+        HeroMetadataRow.MinHeight = !narrow && ViewModel.Item is { Type: "series", SeasonCount: > 0 } ? 24 : 0;
         if (_episodeSeriesLogoImage != null) _episodeSeriesLogoImage.Height = narrow ? 36 : 56;
         if (_seriesBackToSeries != null)
         {

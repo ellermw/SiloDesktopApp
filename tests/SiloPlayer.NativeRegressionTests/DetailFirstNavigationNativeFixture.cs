@@ -146,7 +146,7 @@ internal static class DetailFirstNavigationNativeFixture
             await MediaParityNativeFixture.CaptureAsync(frame, $"series-loading-{metadataCount}-{returnedCount}-after.png");
             if (Math.Abs(resolvedTitle.Y - finalTitle.Y) > 2 || poster.Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("Unrelated recommendations response changed the resolved series hero composition.");
-            if (Math.Abs(initialHeight - viewport.ActualHeight) > 2 || returnedCount > 0 && Math.Abs(initialTitle.Y - finalTitle.Y) > 2)
+            if (Math.Abs(initialHeight - viewport.ActualHeight) > 2 || Math.Abs(initialTitle.Y - finalTitle.Y) > 2)
                 throw new InvalidOperationException("Known single-season detail first uses a different hero composition, then snaps when companion results repaint it.");
             // An authoritative empty season list removes the preliminary count badges.
             // It still keeps the hero's full height and changes its content only when the count resolves.
