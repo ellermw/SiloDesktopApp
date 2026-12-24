@@ -357,6 +357,14 @@ public sealed class AdminDirectConnectionsRulesTests
         Assert.Equal(["Public IP: 192.0.2.10"], Row(P.Present(host, at => "t").NetworkFeatures, "NAT mapping").Details);
     }
 
+    // Official HostDiagnostics shows each public IP once, however many ports it was seen on.
+    [Fact]
+    public void ThePublicIpIsListedOnceHoweverManyPortsItWasSeenOn()
+    {
+        var host = HostOf(features: [new("nat_mapping", "on", null, null, null, "203.0.113.9:40000,203.0.113.9:40001,[2001:db8::1]:40000,[2001:db8::1]:40002", null, "network")]);
+        Assert.Equal(["Public IP: 203.0.113.9, 2001:db8::1"], Row(P.Present(host, at => "t").NetworkFeatures, "NAT mapping").Details);
+    }
+
     // ── the summary tiles ────────────────────────────────
 
     [Fact]

@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
@@ -21,6 +23,28 @@ public sealed partial class AdminRequestsPage
     private static string ServerKind(JsonObject server) => J.Text(server["plugin_config"], "service_kind").ToLowerInvariant();
     private static bool ServerMedia(JsonObject server, string media) => ServerKind(server) switch { "radarr" => media == "movie", "sonarr" => media == "series", _ => J.Items(server, "supported_media_types").Count == 0 || J.Items(server, "supported_media_types").Any(node => node?.ToString() == media) };
     private static bool ServerTier(JsonObject server, string tier) => ServerKind(server) is not ("radarr" or "sonarr") || Is4K(server["plugin_config"]) == (tier == "uhd");
+    /// <summary>Official RequestServers.tsx: "Plugins" inside the sentence opens the plugin page.</summary>
+    private static TextBlock NoRequestPlugin()
+    {
+        var wording = S("web.admin.settings.requests.servers.noPlugin");
+        var start = wording.IndexOf("<link>", StringComparison.Ordinal);
+        var end = wording.IndexOf("</link>", StringComparison.Ordinal);
+        var text = U.Text("", 13, true);
+        AutomationProperties.SetAutomationId(text, "AdminRequestNoPlugin");
+        if (start < 0 || end < start) { text.Text = wording; return text; }
+        var label = wording[(start + 6)..end];
+        text.Inlines.Add(new Run { Text = wording[..start] });
+        if (AdminShellPage.CanOpen(new AdminRouteRequest(AdminRoute.Plugins)))
+        {
+            var link = new Hyperlink { UnderlineStyle = UnderlineStyle.Single, Foreground = U.Brush("PrimaryTextBrush"), Inlines = { new Run { Text = label } } };
+            link.Click += (_, _) => AdminShellPage.Open(new(AdminRoute.Plugins));
+            text.Inlines.Add(link);
+        }
+        else text.Inlines.Add(new Run { Text = label });
+        text.Inlines.Add(new Run { Text = wording[(end + 7)..] });
+        return text;
+    }
+
     private void RenderServers()
     {
         _settingsServers.Children.Clear();
@@ -34,7 +58,7 @@ public sealed partial class AdminRequestsPage
         var choices = RouterTypes().ToArray();
         var add = Button(S("web.admin.settings.requests.servers.addServer"), "AdminRequestServerAdd", () => EditServerAsync(null), true); add.IsEnabled = choices.Length > 0;
         _settingsServers.Children.Add(add);
-        if (choices.Length == 0) _settingsServers.Children.Add(U.Text(S("web.admin.settings.requests.servers.noPlugin"), 13, true));
+        if (choices.Length == 0) _settingsServers.Children.Add(NoRequestPlugin());
         if (_servers.Count == 0) _settingsServers.Children.Add(U.Text(S("web.admin.settings.requests.servers.empty"), 14, true));
         foreach (var document in _servers)
         {
@@ -94,7 +118,7 @@ public sealed partial class AdminRequestsPage
         if (!Current(owner)) return;
         if (current != null) ClearReadNotice();
         var data = current?.Value ?? new JsonObject { ["name"] = "", ["enabled"] = true, ["base_url"] = "", ["supported_media_types"] = new JsonArray(), ["plugin_config"] = new JsonObject() };
-        var types = RouterTypes().ToArray(); if (types.Length == 0) { Notice(S("web.admin.settings.requests.servers.noPlugin")); return; }
+        var types = RouterTypes().ToArray(); if (types.Length == 0) { Notice(S("web.admin.settings.requests.servers.noPlugin").Replace("<link>", "").Replace("</link>", "")); return; }
         var form = new RequestForm(data); form.Text("name", S("web.admin.settings.requests.serverEditor.name"), "AdminRequestServerName", maximum: 200);
         form.Flag("enabled", S("web.admin.settings.requests.serverEditor.enabled"), "AdminRequestServerEnabled");
         var savedType = J.Text(data, "installation_id") + ":" + J.Text(data, "capability_id");

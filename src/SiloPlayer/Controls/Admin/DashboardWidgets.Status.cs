@@ -41,13 +41,13 @@ internal abstract class StatTileWidget(DashboardWidgetContext context) : Dashboa
         }
         else
         {
-            var big = Text(value, 28, ExtraBold, wrap: true, lineHeight: 28);
+            var big = Text(value, 28, ExtraBold, lineHeight: 28);
             big.CharacterSpacing = -25;
-            big.Margin = new Thickness(0, 0, 0, 2);
-            stack.Children.Add(big);
+            // The value stays on one line and shrinks in a narrow tile; two 28px lines do not fit the row the tile is given.
+            stack.Children.Add(new Viewbox { Child = big, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 2) });
             stack.Children.Add(Text(sub, 11, color: MutedForeground, wrap: true));
         }
-        return new Border
+        var tile = new Border
         {
             Background = SurfacePanel,
             CornerRadius = new CornerRadius(20),
@@ -56,6 +56,12 @@ internal abstract class StatTileWidget(DashboardWidgetContext context) : Dashboa
             MinHeight = Fixed ? 0 : 96,
             Child = stack,
         };
+        // Centred while it fits. A taller column (large text) starts at the top, so its label is never the part cut off.
+        void Place() => stack.VerticalAlignment = stack.ActualHeight > tile.ActualHeight - tile.Padding.Top - tile.Padding.Bottom + .5
+            ? VerticalAlignment.Top : VerticalAlignment.Center;
+        stack.SizeChanged += (_, _) => Place();
+        tile.SizeChanged += (_, _) => Place();
+        return tile;
     }
 }
 

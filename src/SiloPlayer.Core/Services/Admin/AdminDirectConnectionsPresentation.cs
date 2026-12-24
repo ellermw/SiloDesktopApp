@@ -261,7 +261,7 @@ public static class AdminDirectConnectionsPresentation
         if (!string.IsNullOrEmpty(feature.Detail))
         {
             var entries = feature.Detail.Split(',');
-            details.Add(Array.IndexOf(PublicIpFeatures, feature.Feature) >= 0 ? T.T(Prefix + "publicIp", new { address = JoinList(entries.Select(IpOnly)) })
+            details.Add(Array.IndexOf(PublicIpFeatures, feature.Feature) >= 0 ? T.T(Prefix + "publicIp", new { address = JoinList(entries.Select(IpOnly).Distinct(StringComparer.Ordinal)) })
                 : feature.Feature == "port_mapping" ? JoinList(entries.Select(protocol => PortMappingLabels.TryGetValue(protocol, out var label) ? label : protocol.ToUpperInvariant()))
                 : feature.Detail);
         }

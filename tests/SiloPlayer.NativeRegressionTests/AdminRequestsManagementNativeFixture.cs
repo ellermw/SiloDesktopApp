@@ -35,6 +35,7 @@ internal static partial class AdminRequestsManagementNativeFixture
         internal bool StoredPluginSecret, FractionalNumbers, PreviewOverrides, RulesForReorder, LoseReorder, FailConfigurationReads, QueuedProgress, ProgressOnTarget;
         internal bool ConditionalPluginSecret, OverlapPreviews, HoldPreviewOptions, LoseCreate, CreateWithoutIdentity, FailEarlierPreview;
         internal bool FailQueueReads, RejectLayoutWrites, PagedQueue, RetiredServerType;
+        internal bool NoPlugins;
         internal HttpStatusCode? DeleteRejection;
         internal readonly TaskCompletionSource<bool> PreviewReadStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource<bool> ReleasePreviewRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -51,6 +52,7 @@ internal static partial class AdminRequestsManagementNativeFixture
         {
             var path = request.RequestUri!.AbsolutePath;
             Calls.Add(request.Method + " " + path);
+            if (NoPlugins && path == "/api/v2/admin/plugins/installations") return Json("{\"items\":[],\"page\":{\"has_more\":false}}");
             if (Corrections)
             {
                 if (path == "/api/v2/admin/requests") QueueReads++;
@@ -374,6 +376,20 @@ internal static partial class AdminRequestsManagementNativeFixture
             shell.Navigate(new AdminRouteRequest(AdminRoute.RequestDiscover));
             await Until(() => Find(frame, "AdminRequestsNotice") is TextBlock message && message.Text.Contains("Discover", StringComparison.OrdinalIgnoreCase));
             Check(Find(frame, "AdminDiscoverAdd") == null && server.Calls.Count(call => call.EndsWith("request-discover/layout")) == layoutsBefore, "Discover capability absence performs no layout reads and offers no writes");
+
+            // Official RequestServers.tsx: with no request plugin the section says so, naming Plugins inside the sentence.
+            server.NoPlugins = true;
+            window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
+            shell.Navigate(new AdminRouteRequest(AdminRoute.RequestSettings));
+            await Until(() => Find(frame, "AdminRequestNoPlugin") is TextBlock { IsLoaded: true });
+            var hint = (TextBlock)Find(frame, "AdminRequestNoPlugin")!;
+            Check(hint.Text == "To connect a request server, install a request plugin in Plugins.", "the official no-plugin sentence: " + hint.Text);
+            foreach (var (width, name) in new[] { (1440, "wide"), (760, "compact") })
+            {
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 900)); await Task.Delay(250);
+                hint = (TextBlock)Find(frame, "AdminRequestNoPlugin")!; hint.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); await Task.Delay(250);
+                await CaptureAsync(frame, $"admin-requests-no-plugin-{name}.png");
+            }
         }
         finally
         {
