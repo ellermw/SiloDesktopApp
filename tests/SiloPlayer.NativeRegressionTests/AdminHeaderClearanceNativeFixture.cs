@@ -31,6 +31,11 @@ internal static class AdminHeaderClearanceNativeFixture
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     private static readonly List<string> Failures = [];
+    private static readonly AdminRoute[] NoHeaderWhileRefused =
+    [
+        AdminRoute.Collections, AdminRoute.RequestQueue, AdminRoute.RequestDiscover, AdminRoute.RequestSettings,
+        AdminRoute.Users, AdminRoute.AccessGroups, AdminRoute.Devices, AdminRoute.HistoryImport,
+    ];
 
     private static void Check(bool condition, string label)
     {
@@ -166,6 +171,13 @@ internal static class AdminHeaderClearanceNativeFixture
                 {
                     await Open(route);
                     var headers = Headers();
+                    if (headers.Count == 0 && NoHeaderWhileRefused.Contains(route))
+                    {
+                        // These draw their header only from data this fixture refuses; their own fixtures cover them.
+                        var titles = Descendants((DependencyObject)inner.Content).OfType<TextBlock>().Where(text => IsShown(text) && text.FontSize >= 26).Select(text => text.Text).ToArray();
+                        Check(titles.Length == 0, $"{width}px {route}: no title is drawn without room for the button (" + string.Join(", ", titles) + ")");
+                        continue;
+                    }
                     Check(headers.Count > 0, $"{width}px {route}: the page header leaves room for the activity button");
                     foreach (var header in headers)
                     {

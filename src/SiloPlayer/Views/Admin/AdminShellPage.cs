@@ -890,8 +890,19 @@ public sealed partial class AdminShellPage : Page
         return button;
     }
 
-    /// <summary>True while the desktop activity button floats over the content column, so page headers leave room for it.</summary>
-    internal bool ActivityButtonFloatsOverContent => !_narrow && _desktopActivity.IsTriggerShown;
+    /// <summary>
+    /// Official <c>--activity-inset</c>: how far a page header's column ends from the window's end, or null while no activity button floats over
+    /// the content. It is read from layout widths and the header's place within the page's column, never from window coordinates: a ScrollViewer
+    /// centres its content outside the layout pass, so those can be stale when the layout is updated.
+    /// </summary>
+    internal double? ActivityHeaderInset(FrameworkElement header, double startMargin, double offeredWidth)
+    {
+        if (_narrow || !_desktopActivity.IsTriggerShown) return null;
+        var column = (_frame.Content as IAdminGutterScrollPage)?.ScrollContent ?? _contentColumn;
+        var area = ActualWidth - SidebarWidth;
+        var start = Math.Max(_gutter, (area - ContentMaxWidth) / 2) + header.TransformToVisual(column).TransformPoint(new(-startMargin, 0)).X;
+        return area - start - offeredWidth;
+    }
 
     internal void SetActivityButtonSuppressed(bool suppressed)
     {

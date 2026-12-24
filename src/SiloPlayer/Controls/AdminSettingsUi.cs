@@ -32,8 +32,9 @@ internal static class AdminSettingsUi
     /// <summary>
     /// The official <c>clear-activity-button</c> class (#6559, #6752) for a page header: while the Admin shell's floating activity
     /// button shows, the header ends far enough short that its title and actions stay clear of it. The column's end is the header's
-    /// start plus the width its parent offers it, so full-width, 1120px settings and centred columns follow the one rule, and the
-    /// result never depends on the header's own content (no layout feedback). Outside the Admin shell it does nothing.
+    /// place in the page's column plus the width its parent offers it, so full-width, 1120px settings and centred columns follow
+    /// the one rule, and the result never depends on the header's own content (no layout feedback). Outside the Admin shell it
+    /// does nothing.
     /// </summary>
     internal static T ClearActivityButton<T>(T header) where T : FrameworkElement
     {
@@ -41,30 +42,30 @@ internal static class AdminSettingsUi
         header.SetValue(ClearsActivityButtonProperty, true);
         SiloPlayer.Views.Admin.AdminShellPage? shell = null;
         var listening = false;
-        void Fit(object? sender, object args)
+        void Fit()
         {
-            if (shell == null) return;
+            if (shell == null || !header.IsLoaded) return;
             var margin = header.Margin;
-            var padding = 0d;
             var offered = Microsoft.UI.Xaml.Controls.Primitives.LayoutInformation.GetAvailableSize(header).Width;
-            if (shell.ActivityButtonFloatsOverContent && double.IsFinite(offered) && offered > 0)
-            {
-                var start = header.TransformToVisual(shell).TransformPoint(new(-margin.Left, 0)).X;
-                padding = ServerActivityPresentation.HeaderEndPadding(shell.ActualWidth - start - offered);
-            }
+            var padding = double.IsFinite(offered) && offered > 0 && shell.ActivityHeaderInset(header, margin.Left, offered) is { } inset
+                ? ServerActivityPresentation.HeaderEndPadding(inset) : 0;
             if (Math.Abs(margin.Right - padding) > 0.5) header.Margin = new(margin.Left, margin.Top, padding, margin.Bottom);
         }
+        void Follow(object? sender, object args) => Fit();
         header.Loaded += (_, _) =>
         {
             for (DependencyObject? node = header; node != null; node = VisualTreeHelper.GetParent(node))
                 if (node is SiloPlayer.Views.Admin.AdminShellPage found) { shell = found; break; }
-            // LayoutUpdated follows every cause: window size, the narrow layout, and the button showing or going.
-            if (shell != null && !listening) { listening = true; header.LayoutUpdated += Fit; }
+            if (shell == null) return;
+            // LayoutUpdated follows every later cause: window size, the narrow layout, and the button showing or going.
+            if (!listening) { listening = true; header.LayoutUpdated += Follow; }
+            // A page that is already at rest may have no further layout pass, so measure once now.
+            header.DispatcherQueue.TryEnqueue(Fit);
         };
         header.Unloaded += (_, _) =>
         {
             if (header.IsLoaded || !listening) return;
-            listening = false; header.LayoutUpdated -= Fit; shell = null;
+            listening = false; header.LayoutUpdated -= Follow; shell = null;
         };
         return header;
     }
