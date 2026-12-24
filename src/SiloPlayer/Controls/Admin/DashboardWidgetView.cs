@@ -235,12 +235,14 @@ internal abstract class DashboardWidgetView : Grid
     /// <summary>
     /// The app's text size for content drawn after the page was walked: a tile that loads or redraws later would be at the default size.
     /// </summary>
-    private static void ApplyTextSize(FrameworkElement content)
+    internal static void ApplyTextSize(FrameworkElement content)
     {
         AccessibilityService? accessibility;
         try { accessibility = App.Services.GetService<AccessibilityService>(); }
         catch (InvalidOperationException) { return; }
         if (accessibility is not { NeedsApplySaved: true }) return;
+        // Chart labels have no template and need their final size before the canvas measures them.
+        if (content is TextBlock) { accessibility.ApplySaved(content); return; }
         // Templates are applied first, so a control's text is sized from its own value and not from an already scaled parent.
         void Apply() { content.UpdateLayout(); accessibility.ApplySaved(content); }
         if (content.IsLoaded) { Apply(); return; }

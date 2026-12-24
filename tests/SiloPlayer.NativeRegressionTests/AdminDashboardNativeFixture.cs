@@ -721,6 +721,25 @@ internal static partial class AdminDashboardNativeFixture
         try
         {
             accessibility.ApplySaved(page); page.UpdateLayout(); await Task.Delay(300);
+            var nodes = Descendants(page).Single(element => element.GetType().Name == "TranscodeNodesWidget");
+            TextBlock NodeName() => Descendants(nodes).OfType<TextBlock>().Single(text => text.Text == "gpu-transcoder-3");
+            var originalName = NodeName();
+            var nodeSize = originalName.FontSize;
+            nodes.GetType().GetMethod("RefreshClock")!.Invoke(nodes, null);
+            var refreshedName = NodeName();
+            Check(!ReferenceEquals(originalName, refreshedName) && Math.Abs(nodeSize - 15) < .01 && Math.Abs(refreshedName.FontSize - nodeSize) < .01,
+                $"a clock refill keeps the largest node row text ({nodeSize:0.##} -> {refreshedName.FontSize:0.##})");
+
+            var chart = Descendants(page).First(element => element.GetType().Name == "DashboardLineChart");
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+            var plot = (Canvas)chart.GetType().GetField("_plot", instance)!.GetValue(chart)!;
+            var ticks = (Canvas)chart.GetType().GetField("_ticks", instance)!.GetValue(chart)!;
+            chart.GetType().GetMethod("Draw", instance)!.Invoke(chart, [plot.ActualWidth, plot.ActualHeight]);
+            var labels = ticks.Children.OfType<TextBlock>().ToArray();
+            Check(labels.Length > 0 && labels.All(label => Math.Abs(label.FontSize - 12.5) < .01 &&
+                Math.Abs(Canvas.GetLeft(label) + label.DesiredSize.Width - ticks.Width) < .01),
+                "a redrawn line chart measures and aligns its ticks at the largest text size");
+
             var tiles = Descendants(page).OfType<FrameworkElement>().Where(element => element.GetType().Name.EndsWith("Tile", StringComparison.Ordinal)).ToArray();
             TextBlock[] Values(FrameworkElement tile) => Descendants(tile).OfType<TextBlock>().Where(text => text.FontSize >= 27).ToArray();
             var egress = tiles.Single(tile => tile.GetType().Name == "EgressNowTile");

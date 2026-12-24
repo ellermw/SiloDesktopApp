@@ -674,6 +674,7 @@ internal sealed class TranscodeNodesWidget(DashboardWidgetContext c) : Dashboard
         // Anything but a loaded list has a render queued that replaces the table.
         if (state.IsLoading || state.Error != null || nodes.Count == 0) return;
         Table(nodes, Revision(), _table);
+        ApplyTextSize(_table);
     }
 
     private string? Revision()
