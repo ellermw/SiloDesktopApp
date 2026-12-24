@@ -91,7 +91,6 @@ public sealed class CardWatchStatusIndicator : UserControl
                 : name is null ? "" : AppStrings.Get("web.common.overlays.watched")));
         var played = state?.Played == true;
         var height = played ? metrics.CheckDiameter : metrics.CountHeight;
-        Margin = new Thickness(borderInset + metrics.Inset);
         MinWidth = Height = height;
         _circle.Width = played ? height : double.NaN;
         _circle.CornerRadius = new CornerRadius(height / 2);
@@ -111,6 +110,13 @@ public sealed class CardWatchStatusIndicator : UserControl
         else accessibility.SetLayoutTextSize(_text, size, line);
         _text.Measure(new Windows.Foundation.Size(double.PositiveInfinity, height));
         var width = played ? height : Math.Max(height, _text.DesiredSize.Width + _circle.Padding.Left + _circle.Padding.Right + 2);
+        var corner = borderInset + metrics.Inset;
+        var artwork = geometry.Wide ? geometry.WideWidth : geometry.Scale * CardOverlayGeometry.PosterReferenceWidth;
+        var left = Math.Min(corner, artwork + 2 * borderInset - corner - width);
+        Margin = new Thickness(left, corner, corner, corner);
+        // Too wide for its card, the mark stays against the right and the artwork's edge cuts it, as the web's
+        // overlay layer does; its digits never shrink.
+        Clip = left < 0 ? new RectangleGeometry { Rect = new(-left, 0, Math.Max(0, width + left), height) } : null;
         // Callers leave "two corner insets plus this" free beside the badges; the mark has its own inset.
         ReservedWidth = width + metrics.Inset - geometry.EdgeInset;
     }
