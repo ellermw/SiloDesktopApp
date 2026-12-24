@@ -303,10 +303,10 @@ internal static class SeriesScreenNativeFixture
         await Until(() => page.ViewModel.Item?.ContentId == "e1" && RailItems(page) == 50, "episode before a reconnect");
         fixture.Reconnect();
         Invoke(Pills(page).Children.OfType<Button>().Single(button => Equals(button.Content, "Season 2")));
-        await Until(() => page.ViewModel.Item?.ContentId == "series-long" && RailItems(page) > 0, "series after a reconnect");
-        Check(RailItems(page) == 3 && Field<TextBlock>(page, "_seriesTransitionStatus").Visibility == Visibility.Collapsed,
-            $"A reconnect lost the chosen season or left the loading label: cards={RailItems(page)}, " +
-            $"label={Field<TextBlock>(page, "_seriesTransitionStatus").Visibility}.");
+        // Season 2 has one playable card, then the missing run and the upcoming one. Season 1 would show 50.
+        await Until(() => page.ViewModel.Item?.ContentId == "series-long" && RailItems(page) == 3, "the season chosen after a reconnect");
+        Check(Field<TextBlock>(page, "_seriesTransitionStatus").Visibility == Visibility.Collapsed,
+            "A reconnect left the loading label on the series page.");
         Program.Log("PASS: a season chosen after a reconnect opens, and its loading label goes away.");
 
         Invoke(Field<Button>(page, "_seriesMore"));

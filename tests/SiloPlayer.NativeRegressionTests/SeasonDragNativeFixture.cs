@@ -159,6 +159,11 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await Wait(() => root.XamlRoot.Size.Width < 500 && VisiblePart<ScrollViewer>(dialog, "episode-order-body-scroll") != null,
                 "narrow arranger uses its single scroll column");
             var outer = VisiblePart<ScrollViewer>(dialog, "episode-order-body-scroll")!;
+            // The redraw returns focus to the active season in a later callback and scrolls to it, which
+            // would move the row under test away from the pointer.
+            await Wait(() => Season("Season 3 · Archive") is { } active
+                && ReferenceEquals(FocusManager.GetFocusedElement(dialog.XamlRoot), active), "narrow redraw returns focus to the active season");
+            await DrainInputAsync(dialog.DispatcherQueue);
             await RevealAsync(Grip("season", bridge), outer);
             await VerifySeasonInputModesAsync(bridge, "narrow");
             await TapHeaderAsync(dialog);
