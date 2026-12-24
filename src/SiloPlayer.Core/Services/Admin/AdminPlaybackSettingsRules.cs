@@ -10,12 +10,25 @@ public static class AdminPlaybackSettingsRules
 {
     public const string DefaultFfmpegPath = "/opt/silo-ffmpeg/bin/ffmpeg";
     public const string DefaultTranscodeDir = "/tmp/silo-transcode";
+    /// <summary>"Show in Continue Watching after": a share of the runtime or a fixed time into playback, each with its own saved value.</summary>
+    public const string MinResumePercentKey = "playback.min_resume_threshold", MinResumeUnitKey = "playback.min_resume_unit", MinResumeMinutesKey = "playback.min_resume_minutes";
+    public const string MinResumeUnitPercent = "percent", MinResumeUnitMinutes = "minutes";
+    /// <summary>The combined row needs a server that reports both the unit and the minutes; with either missing the percentage field stays alone.</summary>
+    public static bool ResumeUnitReported(IReadOnlyDictionary<string, string> snapshot) => snapshot.ContainsKey(MinResumeUnitKey) && snapshot.ContainsKey(MinResumeMinutesKey);
+    /// <summary>Over page values, which leave the unit blank unless <see cref="ResumeUnitReported"/>.</summary>
+    public static bool ResumeUnitOffered(IReadOnlyDictionary<string, string> values) => !string.IsNullOrEmpty(values.GetValueOrDefault(MinResumeUnitKey));
+    public static bool ResumeInMinutes(IReadOnlyDictionary<string, string> values) => values.GetValueOrDefault(MinResumeUnitKey) == MinResumeUnitMinutes;
+    /// <summary>The key whose number the unit shows.</summary>
+    public static string ResumeValueKey(IReadOnlyDictionary<string, string> values) => ResumeInMinutes(values) ? MinResumeMinutesKey : MinResumePercentKey;
     public static string PathDefault(string key) => key == "playback.ffmpeg_path" ? DefaultFfmpegPath : DefaultTranscodeDir;
 
     public static IReadOnlyList<AdminPlaybackField> Fields { get; } = Array.AsReadOnly(new AdminPlaybackField[]
     {
         new("playback.watched_threshold", "watch", "watch.markWatched", "watch.markWatchedDescription", "number", "90", 1, 100),
-        new("playback.min_resume_threshold", "watch", "watch.minResume", "watch.minResumeDescription", "number", "5", 1, 99),
+        new(MinResumePercentKey, "watch", "watch.minResume", "watch.minResumeDescription", "number", "5", 1, 99),
+        // Official MinResumeField.tsx: these two share one row with the percentage.
+        new(MinResumeUnitKey, "watch", "watch.minResumeUnit.label", "", "select", MinResumeUnitPercent, Options: [MinResumeUnitPercent, MinResumeUnitMinutes]),
+        new(MinResumeMinutesKey, "watch", "watch.minResume", "watch.minResumeDescription", "number", "1", 1, 60),
         new(NewProfileSubtitles.Key, "newProfileSubtitles", "newProfileSubtitles.heading", "newProfileSubtitles.description", "subtitles", "{}"),
         // Official PausedPlaybackGroup.tsx (#5180): minutes a native video may stay paused before the server ends its session; 0 turns it off.
         new("playback.paused_session_timeout_minutes", "pausedPlayback", "pausedPlayback.timeout", "pausedPlayback.timeoutDescription", "number", "15", 0, 1440),
@@ -69,6 +82,9 @@ public static class AdminPlaybackSettingsRules
     public static bool IsShown(string key, IReadOnlyDictionary<string, string> values, bool supportsTrickplay, bool detectionKinds, IReadOnlyCollection<string>? dirty)
     {
         if (key == NewProfileSubtitles.Key) return !string.IsNullOrEmpty(values.GetValueOrDefault(key));
+        // The percentage has its own row only where the server offers no unit; otherwise the combined row shows it.
+        if (key == MinResumePercentKey) return !ResumeUnitOffered(values);
+        if (key is MinResumeUnitKey or MinResumeMinutesKey) return ResumeUnitOffered(values);
         if (CapabilityHidden(key, supportsTrickplay, detectionKinds)) return false;
         var mode = Get(values, "markers.mode"); var online = mode is "both" or "online"; var local = mode is "both" or "local";
         var shown = key switch
@@ -105,6 +121,9 @@ public static class AdminPlaybackSettingsRules
         };
         return new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(RoutingKeys.Zip(values).ToDictionary(pair => pair.First, pair => pair.Second));
     }
+    public static bool TryParseInteger(string? value, out int number) =>
+        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out number);
+
     public static IReadOnlyDictionary<string, string> Validate(IReadOnlyDictionary<string, string> values, IReadOnlyCollection<string> dirty)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -118,13 +137,15 @@ public static class AdminPlaybackSettingsRules
                 errors[key] = error;
             if (field.Kind == "toggle" && value is not ("true" or "false")) errors[key] = "Choose on or off.";
             if (field.Options != null && !field.Options.Contains(value)) errors[key] = "Choose one of the supported values.";
-            if (field.Kind == "number" && (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) || number < field.Min || number > field.Max)) errors[key] = $"Enter a whole number from {field.Min} to {field.Max}.";
+            if (field.Kind == "number" && (!TryParseInteger(value, out var number) || number < field.Min || number > field.Max)) errors[key] = $"Enter a whole number from {field.Min} to {field.Max}.";
             if (key == "playback.preview_image_width" && int.TryParse(value, out var width) && width % 2 != 0) errors[key] = "Enter an even number of pixels.";
             if (key == "playback.segment_retention_seconds" && int.TryParse(value, out var seconds) && seconds is > 0 and < 120) errors[key] = "Enter 0 or a whole number from 120 to 86400.";
             if (value.Length > 8192 || value.Any(char.IsControl)) errors[key] = "Enter a single-line value of at most 8192 characters.";
         }
-        if (dirty.Contains("playback.min_resume_threshold") || dirty.Contains("playback.watched_threshold"))
-            if (int.TryParse(Get(values, "playback.min_resume_threshold"), out var resume) && int.TryParse(Get(values, "playback.watched_threshold"), out var watched) && resume >= watched) errors["playback.min_resume_threshold"] = "Minimum resume progress must be less than the watched threshold.";
+        // A fixed time into playback has no percentage to compare.
+        if (!ResumeInMinutes(values) && (dirty.Contains(MinResumePercentKey) || dirty.Contains(MinResumeUnitKey) || dirty.Contains("playback.watched_threshold")))
+            if (TryParseInteger(Get(values, MinResumePercentKey), out var resume) && TryParseInteger(Get(values, "playback.watched_threshold"), out var watched) && resume >= watched)
+                errors[MinResumePercentKey] = "Minimum resume progress must be less than the watched threshold.";
         return new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(errors);
     }
     /// <summary>

@@ -114,7 +114,7 @@ public sealed class AdminPlaybackSecondReviewTests
     {
         internal readonly AdminMonitorKit Kit = AdminMonitorKit.Create();
         internal readonly AdminMonitorAuthority Authority; internal readonly AdminServerSettingsStore Store; internal readonly AdminPlaybackSettingsController Controller;
-        internal SettingsHarness()
+        internal SettingsHarness(string effective = "{\"markers.mode\":\"both\",\"playback.preview_image_width\":\"300\"}")
         {
             Authority = new(Kit.Client, Kit.Auth); var api = new AdminServerSettingsApi(Kit.Client);
             Store = new(api, Authority, AdminPlaybackSettingsRules.Keys, []);
@@ -122,7 +122,7 @@ public sealed class AdminPlaybackSecondReviewTests
             Kit.Http.Respond = (request, _) =>
             {
                 var path = request.RequestUri!.AbsolutePath;
-                var response = AdminMonitorKit.Json(path.EndsWith("effective") ? "{\"markers.mode\":\"both\",\"playback.preview_image_width\":\"300\"}" : path.EndsWith("restart-keys") ? "{\"keys\":[],\"prefixes\":[]}" : "{\"configured\":[],\"managed_by_env\":[]}");
+                var response = AdminMonitorKit.Json(path.EndsWith("effective") ? effective : path.EndsWith("restart-keys") ? "{\"keys\":[],\"prefixes\":[]}" : "{\"configured\":[],\"managed_by_env\":[]}");
                 response.Headers.ETag = new("\"settings-1\""); return Task.FromResult(response);
             };
         }
