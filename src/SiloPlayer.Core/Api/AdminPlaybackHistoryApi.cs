@@ -76,6 +76,7 @@ public sealed class AdminPlaybackHistoryApi(SiloApiClient client)
         Add("play_method", filter.RequestPlayMethod);
         Add("stream_location", filter.RequestStreamLocation);
         if (filter.SubtitleBurnIn) Add("subtitle_burn_in", "true");
+        Add("media_transport", filter.RequestMediaTransport);
         Add("client_name", Bounded(filter.RequestClientName, MaxClientNameLength));
         Add("device_platform", Bounded(filter.RequestDevicePlatform, MaxDevicePlatformLength));
         Add("source_video_codec", Bounded(filter.RequestSourceVideoCodec, MaxSourceVideoCodecLength));
@@ -221,6 +222,8 @@ public sealed class AdminPlaybackHistoryApi(SiloApiClient client)
             DevicePlatform = entry.DevicePlatform,
             ClientName = entry.ClientName,
             ClientVersion = entry.ClientVersion,
+            ClientBuild = entry.ClientBuild,
+            MediaTransport = entry.MediaTransport,
             VideoDecision = entry.VideoDecision,
             AudioDecision = entry.AudioDecision,
             EndReason = entry.EndReason,

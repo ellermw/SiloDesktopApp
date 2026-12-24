@@ -498,7 +498,9 @@ public sealed record DashboardSession
     [JsonPropertyName("client_label")] public string? ClientLabel { get; set; }
     [JsonPropertyName("client_name")] public string? ClientName { get; set; }
     [JsonPropertyName("client_version")] public string? ClientVersion { get; set; }
+    [JsonPropertyName("client_build")] public string? ClientBuild { get; set; }
     [JsonPropertyName("client_user_agent")] public string? ClientUserAgent { get; set; }
+    [JsonPropertyName("media_transport")] public string? MediaTransport { get; set; }
     [JsonPropertyName("stream_location")] public string? StreamLocation { get; set; }
     [JsonPropertyName("routing_network_provider")] public string? RoutingNetworkProvider { get; set; }
     [JsonPropertyName("routing_workload")] public string? RoutingWorkload { get; set; }

@@ -71,7 +71,7 @@ public sealed partial class AdminIssueSheet : IDisposable
 
     public static IReadOnlyList<(string Label, string Value)> PlaybackFacts(AdminIssuePlayback playback) => Present(
         (T("playback.playMethod"), playback.PlayMethod),
-        (T("playback.client"), string.Join(" ", new[] { playback.ClientName, playback.ClientVersion }.Where(HasText))),
+        (T("playback.client"), AdminActivityPresentation.ClientVersionLabel(playback.ClientName, playback.ClientVersion, playback.ClientBuild)),
         (T("playback.platform"), playback.DevicePlatform),
         (T("playback.videoDecision"), playback.VideoDecision),
         (T("playback.audioDecision"), playback.AudioDecision),
