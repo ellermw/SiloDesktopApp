@@ -95,6 +95,8 @@ internal static class SeriesScreenNativeFixture
             fixture.Transport.EpisodeArtRelease.TrySetResult();
             await Until(() => artwork.Source != null && !ReferenceEquals(seriesArtwork, artwork.Source), "selected episode backdrop");
             await Until(() => ((TextBlock)page.FindName("TitleText")).Text.Contains("S01E01\u2013E02"), "multi-part hero range code");
+            Check(((FrameworkElement)page.FindName("SimilarSection")).Visibility == Visibility.Visible,
+                "Selecting an episode hid the existing series recommendations.");
             Check(fixture.Transport.SeriesCompanionReads() == companionReads, "An in-place episode selection re-read series companions.");
             await MediaParityNativeFixture.CaptureAsync(frame, "series-episode-selected-wide.png");
             Invoke(rangeNext);

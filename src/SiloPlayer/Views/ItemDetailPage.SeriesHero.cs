@@ -151,7 +151,7 @@ public sealed partial class ItemDetailPage
     private void UpdateSeriesEpisodeTitle(MediaItemDetail item)
     {
         if (_seriesScreen is not { } screen || item.Type != "episode") return;
-        var date = DateTimeDisplay.EpisodeAirDate(screen.Series?.EpisodeLabels ?? item.EpisodeLabels, item.AirDate);
+        var date = DateTimeDisplay.EpisodeAirDate(item.EpisodeLabels ?? screen.Series?.EpisodeLabels, item.AirDate);
         if (date != null)
         {
             TitleText.Text = string.IsNullOrWhiteSpace(item.Title) ? date : item.Title;
@@ -160,7 +160,7 @@ public sealed partial class ItemDetailPage
         var code = _episodeRangeRow is { } row && row.ContentId == item.ContentId ? EpisodeRange.Code(row)
             : item.SeasonNumber is int season && item.EpisodeNumber is int episode ? EpisodeLabels.Code(season, episode) : null;
         TitleText.Text = string.IsNullOrEmpty(code) || string.IsNullOrWhiteSpace(item.Title) ? code ?? item.Title
-            : $"\u200E{code}\u200E · {item.Title}";
+            : $"\u200E{code}\u200E {AppStrings.Get("web.detail.separator.dot")} {item.Title}";
     }
 
     private void RenderSeriesSections(MediaItemDetail series)

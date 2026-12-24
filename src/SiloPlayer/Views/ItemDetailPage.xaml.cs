@@ -2281,7 +2281,7 @@ public sealed partial class ItemDetailPage : Page
 
         if (itemType is not ("movie" or "episode" or "ebook"))
             MediaLocationsSection.Visibility = Visibility.Collapsed;
-        if (itemType is not ("movie" or "series"))
+        if (itemType is not ("movie" or "series") && !(_seriesScreen != null && itemType == "episode"))
         {
             TrailersSection.Visibility = Visibility.Collapsed;
             ExtrasSection.Visibility = Visibility.Collapsed;
