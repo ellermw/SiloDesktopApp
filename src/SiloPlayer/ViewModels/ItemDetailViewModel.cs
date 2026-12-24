@@ -1192,6 +1192,8 @@ public partial class ItemDetailViewModel : ObservableObject,
         } : null;
         var collectionsLibrary = HasSeriesCollectionsLibrary ? SeriesCollectionsLibraryId : LibraryId;
         var keepSeriesCollections = seriesId != null && CanKeepAlsoIn(seriesId, collectionsLibrary);
+        // A refresh this load cancels was asked for by a library change, so it must run again.
+        var collectionsRefreshDue = _itemCollectionsCts != null;
         var keepSeriesSimilar = seriesId != null && HasLoadedSeriesRecommendations && _seriesSimilarOwner?.SeriesId == seriesId;
         if (_alsoInContentId != contentId && !keepSeriesCollections) RetireItemCollections();
         else CancelItemCollectionsRead();
@@ -1318,7 +1320,7 @@ public partial class ItemDetailViewModel : ObservableObject,
                 _initialProgressSaves.Clear();
             }
             _ = RefreshBoxSetAsync();
-            if (!keepSeriesCollections) _ = RefreshItemCollectionsAsync();
+            if (collectionsRefreshDue || seriesId == null || !CanKeepAlsoIn(seriesId, collectionsLibrary)) _ = RefreshItemCollectionsAsync();
 
             // Server commit 4172a16 inlines favorite/watchlist/rating on the item
             // detail response via `user_state` + `user_rating`. Prefer those over

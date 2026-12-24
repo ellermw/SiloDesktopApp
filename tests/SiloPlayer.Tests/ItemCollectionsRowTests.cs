@@ -222,6 +222,79 @@ public sealed class ItemCollectionsRowTests
     }
 
     [Fact]
+    public async Task ARefreshCancelledByAnEpisodeSwitchRunsAgainWithoutHidingTheSeriesRow()
+    {
+        var wire = new Wire { Reply = TwoCollections }; using var http = new HttpClient(wire);
+        var vm = Vm(http, "series", "show", 12);
+        vm.OwnsSeriesEpisodeSelection = true;
+        await vm.RefreshItemCollectionsAsync();
+        var shown = vm.AlsoIn; Assert.NotNull(shown);
+        var hidden = false;
+        vm.PropertyChanged += (_, change) => hidden |= change.PropertyName == nameof(vm.AlsoIn) && vm.AlsoIn == null;
+
+        // The library changed: its refresh is still in flight when the viewer opens an episode.
+        wire.Hold = true;
+        var refresh = vm.RefreshItemCollectionsAsync();
+        await wire.Started.Task.WaitAsync(Patience);
+        wire.Hold = false; wire.Reply = OneCollection;
+        await vm.LoadRouteInLibraryAsync("e1", 12, null, EpisodeOf("show"), CancellationToken.None).WaitAsync(Patience);
+        await refresh.WaitAsync(Patience);
+        await Settled(() => vm.AlsoIn?.Mode == ItemCollectionsRowMode.Preview);
+        Assert.False(hidden);
+        Assert.All(wire.Requests, request => Assert.Equal("/api/v2/catalog/items/show/collections?library_id=12", request.Target));
+        Assert.Equal(3, wire.Requests.Count);
+    }
+
+    [Fact]
+    public async Task ARefreshThatArrivesWhileAnEpisodeSwitchSettlesDoesNotLoseTheSeriesRow()
+    {
+        var wire = new Wire { Reply = TwoCollections }; using var http = new HttpClient(wire);
+        var cache = new ItemDetailPrefetchCache((_, _) => throw new InvalidOperationException());
+        var vm = Vm(http, "series", "show", 12, cache: cache);
+        vm.OwnsSeriesEpisodeSelection = true;
+        await vm.RefreshItemCollectionsAsync();
+        var saving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cache.TrackProgressSave(saving.Task, "e1");
+        var opening = vm.LoadRouteInLibraryAsync("e1", 12, null, EpisodeOf("show"), CancellationToken.None);
+        Assert.Null(vm.Item);
+        await vm.RefreshItemCollectionsAsync(); // no title is mounted yet
+        wire.Reply = OneCollection;
+        saving.TrySetResult();
+        await opening.WaitAsync(Patience);
+        await Settled(() => vm.AlsoIn?.Mode == ItemCollectionsRowMode.Preview);
+    }
+
+    [Fact]
+    public async Task AnEpisodeSwitchKeepsTheSeriesRowWithoutAnotherRead()
+    {
+        var wire = new Wire { Reply = TwoCollections }; using var http = new HttpClient(wire);
+        var vm = Vm(http, "series", "show", 12);
+        vm.OwnsSeriesEpisodeSelection = true;
+        await vm.RefreshItemCollectionsAsync();
+        var shown = vm.AlsoIn;
+        await vm.LoadRouteInLibraryAsync("e1", 12, null, EpisodeOf("show"), CancellationToken.None).WaitAsync(Patience);
+        Assert.Same(shown, vm.AlsoIn);
+        Assert.Single(wire.Requests);
+        // Another series never inherits it.
+        wire.Reply = None;
+        await vm.LoadRouteInLibraryAsync("e1", 12, null, EpisodeOf("other"), CancellationToken.None).WaitAsync(Patience);
+        Assert.Null(vm.AlsoIn);
+    }
+
+    private static MediaItemDetail EpisodeOf(string series) => new()
+        { ContentId = "e1", Type = "episode", SeriesId = series, SeasonNumber = 1, EpisodeNumber = 1, UserState = new() };
+
+    private static async Task Settled(Func<bool> ready)
+    {
+        var deadline = DateTime.UtcNow + Patience;
+        while (!ready())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The collections row did not settle.");
+            await Task.Delay(10);
+        }
+    }
+
+    [Fact]
     public void TheRowSitsWhereTheWebUiPutsItAndTheViewModelFeedsIt()
     {
         var xaml = Source("src", "SiloPlayer", "Views", "ItemDetailPage.xaml");
@@ -244,9 +317,9 @@ public sealed class ItemCollectionsRowTests
         return File.ReadAllText(Path.Combine([dir, .. parts]));
     }
 
-    private static ItemDetailViewModel Vm(HttpClient http, string type, string id, int? library, SiloApiClient? client = null)
+    private static ItemDetailViewModel Vm(HttpClient http, string type, string id, int? library, SiloApiClient? client = null, ItemDetailPrefetchCache? cache = null)
     {
-        var vm = new ItemDetailViewModel(new CatalogApi(client ?? Client(http)), new ItemDetailPrefetchCache((_, _) => throw new InvalidOperationException()));
+        var vm = new ItemDetailViewModel(new CatalogApi(client ?? Client(http)), cache ?? new ItemDetailPrefetchCache((_, _) => throw new InvalidOperationException()));
         typeof(ItemDetailViewModel).GetProperty(nameof(vm.LibraryId))!.SetValue(vm, library);
         vm.Item = new MediaItemDetail { ContentId = id, Type = type };
         return vm;
