@@ -42,7 +42,7 @@ public class HistoryOwnerTests
         var history = Shown(HistoryOwner.Person(Server, Account("1"), "a"));
         Assert.Null(HistoryOwner.Person(Server, Account("1"), null));
         Assert.False(history.Observe(true, null));
-        Assert.True(history.HasOwner);
+        Assert.True(history.IsForeign(true, null)); // still theirs
         Assert.False(history.Observe(true, HistoryOwner.Person(Server, Account("1"), "a")));
         Assert.False(history.Observe(true, null));
         Assert.True(history.Observe(true, HistoryOwner.Person(Server, Account("1"), "b")));
@@ -67,7 +67,7 @@ public class HistoryOwnerTests
     {
         var history = Shown(HistoryOwner.Person(Server, Account("1"), "a"));
         Assert.True(history.Observe(signedIn: false, null));
-        Assert.False(history.HasOwner);
+        Assert.False(history.IsForeign(false, null)); // nobody's now
         // The sign-in pages keep their own Back, and whoever signs in next starts clean.
         Assert.False(history.Observe(false, null));
         Assert.False(history.Observe(true, HistoryOwner.Person(Server, Account("2"), "c")));

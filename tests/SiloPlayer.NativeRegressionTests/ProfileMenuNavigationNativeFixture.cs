@@ -62,7 +62,8 @@ internal static class ProfileMenuNavigationNativeFixture
             .AddSingleton<ItemDetailPrefetchCache>()
             // Issues: the shell reads the reporting status for its sidebar entry (issues-list drives the answers).
             .AddSingleton(_ => new IssuesApi(client)).AddSingleton(sp => new IssueStatusStore(sp.GetRequiredService<IssuesApi>(), client, auth))
-            .AddTransient(sp => new IssuesListViewModel(sp.GetRequiredService<IssuesApi>()));
+            .AddTransient(sp => new IssuesListViewModel(sp.GetRequiredService<IssuesApi>()))
+            .AddTransient<CollectionEditorViewModel>();
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_UPDATES") == "1")
             AppUpdateNativeFixture.Configure(serviceCollection);
         await using var provider = serviceCollection.BuildServiceProvider();
