@@ -411,8 +411,23 @@ internal static partial class AdminDashboardNativeFixture
         await Until(() => page.Store?.Get(DashboardDataStore.Sessions).As<IReadOnlyList<SiloPlayer.Core.Models.Admin.DashboardSession>>()?.Count == 3);
         await Task.Delay(800);
         var headingTop = ((FrameworkElement)typeof(AdminDashboardPage).GetField("_header", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!).TransformToVisual(frame).TransformPoint(new Windows.Foundation.Point()).Y;
-        Check(headingTop >= 60 && headingTop < 100, "desktop header uses the WebUI top gutter without decorative layout space");
+        // Official lg:pt-14 (#6752): the title starts 56px down, level with the end of the activity control.
+        Check(headingTop >= 55.5 && headingTop < 92, "desktop header uses the WebUI top gutter without decorative layout space");
         Check(page.PlacedWidgets().Count == 34, "all 34 widgets can be placed");
+        {
+            // The header is fitted when something that moves it changes, not on every layout pass of a live page.
+            var fits = typeof(AdminShellPage).Assembly.GetType("SiloPlayer.Controls.AdminSettingsUi")!.GetProperty("ActivityFitCount", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var first = (int)fits.GetValue(null)!; await Task.Delay(10000);
+            var idle = (int)fits.GetValue(null)! - first;
+            Program.Log($"FITS all widgets, three sessions: {idle} in 10 s");
+            Check(idle <= 2, $"ten idle seconds on the Dashboard fit the header at most twice ({idle})");
+            var shellElement = (FrameworkElement)frame.Content;
+            first = (int)fits.GetValue(null)!;
+            for (var pass = 0; pass < 20; pass++) { shellElement.InvalidateArrange(); shellElement.UpdateLayout(); await Task.Delay(50); }
+            var unrelated = (int)fits.GetValue(null)! - first;
+            Program.Log($"FITS 20 unrelated layout passes: {unrelated}");
+            Check(unrelated <= 2, $"a layout pass that moves no header does not fit it ({unrelated} in 20 passes)");
+        }
         foreach (var key in new[]
                  {
                      DashboardDataStore.Stats, DashboardDataStore.Timeseries(24), DashboardDataStore.Timeseries(1), DashboardDataStore.Playback(24),
@@ -494,6 +509,14 @@ internal static partial class AdminDashboardNativeFixture
             Check(heading.ActualWidth >= natural.DesiredSize.Width - 2, $"{width}px step{resizeStep} retains the full Dashboard title");
             var subtitle = Descendants(frame).OfType<TextBlock>().Single(text => text.Text == DashboardText.T("web.admin.dashboard.page.subtitle"));
             Check(subtitle.ActualWidth >= 300 && subtitle.ActualHeight <= 50, $"{width}px step{resizeStep} keeps a readable subtitle");
+            // The header's actions, hidden-notices chip to Scan All Libraries, stay inside the header; its end inset is the activity button's.
+            var pageHeader = (FrameworkElement)((ContentControl)typeof(AdminDashboardPage).GetField("_header", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!).Content;
+            var headerActions = Descendants(pageHeader).OfType<Button>().Where(button => button.Visibility == Visibility.Visible)
+                .Select(button => (button.ActualWidth, button.ActualHeight, At: button.TransformToVisual(pageHeader).TransformPoint(default))).ToArray();
+            Program.Log($"header actions at {width}px: header {pageHeader.ActualWidth:0}, end inset {pageHeader.Margin.Right:0}, "
+                + string.Join(", ", headerActions.Select(action => $"x={action.At.X:0}-{action.At.X + action.ActualWidth:0} y={action.At.Y:0}")));
+            Check(headerActions.Length >= 3 && headerActions.All(action => action.At.X >= -.5 && action.At.X + action.ActualWidth <= pageHeader.ActualWidth + .5),
+                $"{width}px step{resizeStep} keeps every header action inside the header");
             await CaptureAsync(frame, $"admin-dashboard-{width}x{height}-step{resizeStep++}.png");
             if (resizeStep <= 5 && Environment.GetEnvironmentVariable("SILO_ADMIN_CAPTURE_WIDGETS") == "1")
             {

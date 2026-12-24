@@ -90,7 +90,7 @@ public sealed partial class AdminStorageSettingsPage : Page, IAdminGutterScrollP
         _header.Children.Add(U.Title(T("web.admin.settings.storage.title")));
         var subtitle = U.Text(T("web.admin.settings.search.storage.description"), 14, true);
         subtitle.MaxWidth = 800; subtitle.LineHeight = 22.75; subtitle.HorizontalAlignment = HorizontalAlignment.Left;
-        _header.Children.Add(subtitle); _body.Children.Add(_header);
+        _header.Children.Add(subtitle); _body.Children.Add(U.ClearActivityButton(_header));
 
         // Official skeleton: a 32×192 title bar then six full-width 40 DIP bars.
         AutomationProperties.SetName(_loading, T("web.admin.settings.storage.loading"));

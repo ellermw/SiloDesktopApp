@@ -133,7 +133,7 @@ public sealed partial class AdminScheduledTasksPage
             _listAlert.Children.Add(AdminSettingsUi.Alert(_listAlertText));
             _listAlert.Children.Add(_listRetry);
         }
-        _body.Children.Add(_listHeader);
+        _body.Children.Add(AdminSettingsUi.ClearActivityButton(_listHeader));
         _body.Children.Add(_listLoading);
         _body.Children.Add(_listAlert);
         _body.Children.Add(_groupsHost);

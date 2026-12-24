@@ -57,7 +57,7 @@ public sealed partial class AdminAutoscanSourcesPage : Page, IAdminGutterScrollP
         var toggleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         toggleRow.Children.Add(U.Text(T("page.switchLabel"), 14, true)); toggleRow.Children.Add(_enabled); _actions.Children.Add(toggleRow); _actions.Children.Add(_run);
         AutomationProperties.SetName(_enabled, T("page.enableAria")); AutomationProperties.SetAutomationId(_enabled, "AutoscanEnabled");
-        _header.Children.Add(_actions); _body.Children.Add(_header);
+        _header.Children.Add(_actions); _body.Children.Add(U.ClearActivityButton(_header));
         AutomationProperties.SetAutomationId(_feedback, "AutoscanFeedback"); AutomationProperties.SetLiveSetting(_feedback, AutomationLiveSetting.Polite);
         _body.Children.Add(_feedback); _body.Children.Add(_retry); _body.Children.Add(_loading);
         var toolbar = new Grid { ColumnSpacing = 12, RowSpacing = 8 };

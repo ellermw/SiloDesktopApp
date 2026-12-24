@@ -35,7 +35,7 @@ public sealed partial class AdminPlaybackSettingsPage : Page, IAdminGutterScroll
         InitializeComponent(); NavigationCacheMode = NavigationCacheMode.Disabled;
         _authority = App.Services.GetRequiredService<AdminMonitorAuthority>();
         AutomationProperties.SetAutomationId(this, "AdminPlaybackSettingsPage");
-        _body.Children.Add(U.Title(AdminPlaybackAdministrationText.T("web.admin.settings.playback.title")));
+        _body.Children.Add(U.ClearActivityButton(U.Title(AdminPlaybackAdministrationText.T("web.admin.settings.playback.title"))));
         _scroll.Content = _body; _root.Children.Add(_scroll); Content = _root;
         _scroll.SizeChanged += (_, _) => Fit(); Loaded += async (_, _) => { Fit(); await Activate(); }; Unloaded += (_, _) => SuspendAdminPage();
         _taskPoll.Tick += async (_, _) => await RefreshTasks();

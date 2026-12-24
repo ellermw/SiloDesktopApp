@@ -84,7 +84,7 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
         AutomationProperties.SetName(_scroller, T("web.admin.settings.layout.regionLabel", new { label = T("web.admin.settings.libraryMetadata.title") }));
 
         _header.Children.Add(U.Title(T("web.admin.settings.libraryMetadata.title")));
-        _body.Children.Add(_header);
+        _body.Children.Add(U.ClearActivityButton(_header));
         AutomationProperties.SetName(_loading, T("web.admin.settings.fields.loadingSettings"));
         AutomationProperties.SetLiveSetting(_loading, AutomationLiveSetting.Polite);
         _loading.Children.Add(U.Skeleton(32, 210));

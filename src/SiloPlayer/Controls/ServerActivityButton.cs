@@ -61,17 +61,21 @@ public sealed class ServerActivityButton : UserControl
             FontSize = 10, FontWeight = FontWeights.Bold, Foreground = A.Brush("AppBackgroundBrush"),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
         };
+        // Minimum sizes, not fixed ones: the count follows the Windows text size, and the pill grows with it and stays round.
+        var count = new Border
+        {
+            MinHeight = 18, MinWidth = 18, Padding = new Thickness(4, 0, 4, 0),
+            Background = A.Brush("PrimaryTextBrush"), Child = _badgeText,
+        };
         _badge = new Border
         {
-            Padding = new Thickness(2), CornerRadius = new CornerRadius(11), Background = A.Brush("AppBackgroundBrush"),
+            Padding = new Thickness(2), Background = A.Brush("AppBackgroundBrush"),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, -4, -4, 0), Visibility = Visibility.Collapsed, IsHitTestVisible = false,
-            Child = new Border
-            {
-                Height = 18, MinWidth = 18, Padding = new Thickness(4, 0, 4, 0), CornerRadius = new CornerRadius(9),
-                Background = A.Brush("PrimaryTextBrush"), Child = _badgeText,
-            },
+            Child = count,
         };
+        count.SizeChanged += (_, e) => count.CornerRadius = new CornerRadius(e.NewSize.Height / 2);
+        _badge.SizeChanged += (_, e) => _badge.CornerRadius = new CornerRadius(e.NewSize.Height / 2);
         _problemDot = new Border
         {
             Width = 10, Height = 10, CornerRadius = new CornerRadius(5), Background = A.Solid(A.Red500),
@@ -116,9 +120,10 @@ public sealed class ServerActivityButton : UserControl
         {
             Placement = FlyoutPlacementMode.BottomEdgeAlignedRight,
             Content = _popover,
-            FlyoutPresenterStyle = PresenterStyle(),
+            FlyoutPresenterStyle = PresenterStyle(320),
         };
-        _flyout.Opening += (_, _) => { _open = true; RenderPopover(); };
+        _flyout.Opening += (_, _) => { _open = true; _flyout.FlyoutPresenterStyle = PresenterStyle(PopoverWidth()); RenderPopover(); };
+        _flyout.Opened += (_, _) => KeepClearOfWindowEdges();
         _flyout.Closed += (_, _) => { _open = false; ApplyVisibility(); };
         _trigger.Flyout = _flyout;
         AppLocalization.Register(this, () => { if (_open) RenderPopover(); });
@@ -136,11 +141,27 @@ public sealed class ServerActivityButton : UserControl
         set { _hideWhenEmpty = value; ApplyVisibility(); }
     }
 
-    /// <summary>36 (desktop) or 44 (admin phone header and main narrow header use their own size).</summary>
+    /// <summary>36 (desktop), 40 (main narrow header) or 44 (admin phone header).</summary>
     public double ButtonSize
     {
         get => _trigger.Width;
         set { _trigger.Width = value; _trigger.Height = value; }
+    }
+
+    /// <summary>
+    /// The below-1024px face (<c>max-lg:</c>): a 20px glyph, and a 16px count badge 2px inside the corner rather than
+    /// 2px outside it. Set by the hosts of the narrow headers.
+    /// </summary>
+    public bool Compact
+    {
+        set
+        {
+            foreach (var icon in new[] { _idleIcon, _activeIcon }) icon.Width = icon.Height = value ? 20 : 18;
+            // The margin is the outer edge of the 2px ring around the badge.
+            _badge.Margin = value ? new Thickness(0) : new Thickness(0, -4, -4, 0);
+            var count = (Border)_badge.Child;
+            count.MinHeight = count.MinWidth = value ? 16 : 18;
+        }
     }
 
     /// <summary>The host's mount rule (acting admin, critical content, shell context). Drives reads and visibility.</summary>
@@ -249,11 +270,31 @@ public sealed class ServerActivityButton : UserControl
         Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private static Style PresenterStyle()
+    private double PopoverWidth() => XamlRoot is { } root ? ServerActivityPresentation.PopoverWidth(root.Size.Width) : 320;
+
+    /// <summary>
+    /// Official <c>collisionPadding={12}</c>. A flyout is only kept inside the window, so an edge-aligned popover that does not fit lands
+    /// flush against the window's edge; this moves its popup to leave the official gap on both sides.
+    /// </summary>
+    private void KeepClearOfWindowEdges()
+    {
+        if (XamlRoot is not { } root) return;
+        for (DependencyObject? node = _popover; node != null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is not FlyoutPresenter presenter) continue;
+            if (VisualTreeHelper.GetOpenPopupsForXamlRoot(root).FirstOrDefault(popup => ReferenceEquals(popup.Child, presenter)) is not { } popup) return;
+            var left = presenter.TransformToVisual(null).TransformPoint(default).X;
+            popup.HorizontalOffset += ServerActivityPresentation.PopoverLeft(left, presenter.ActualWidth, root.Size.Width) - left;
+            return;
+        }
+    }
+
+    private static Style PresenterStyle(double width)
     {
         var style = new Style(typeof(FlyoutPresenter));
-        style.Setters.Add(new Setter(WidthProperty, 320d));
-        style.Setters.Add(new Setter(MaxWidthProperty, 320d));
+        // Not Width: the flyout clears it when it places the presenter, which then shrinks to its content.
+        style.Setters.Add(new Setter(MinWidthProperty, width));
+        style.Setters.Add(new Setter(MaxWidthProperty, width));
         style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
         style.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(20)));
         style.Setters.Add(new Setter(Control.BackgroundProperty, A.Solid(A.Surface, 0.95)));
@@ -279,10 +320,11 @@ public sealed class ServerActivityButton : UserControl
             status.HorizontalAlignment = HorizontalAlignment.Right;
             header.Children.Add(status);
         }
-        _popover.Children.Add(new Border
+        var headerFrame = new Border
         {
             BorderBrush = A.Solid(A.Border, 0.5), BorderThickness = new Thickness(0, 0, 0, 1), Child = header,
-        });
+        };
+        _popover.Children.Add(headerFrame);
 
         var body = new StackPanel();
         if (view.ShowEmptyState)
@@ -317,9 +359,18 @@ public sealed class ServerActivityButton : UserControl
         }
         _popover.Children.Add(new ScrollViewer
         {
-            MaxHeight = 400, Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            MaxHeight = ListMaxHeight(headerFrame), Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         });
+    }
+
+    /// <summary>The official popover takes no more than the room under its trigger; the list scrolls inside it.</summary>
+    private double ListMaxHeight(FrameworkElement header)
+    {
+        if (XamlRoot is not { } root || !IsLoaded) return 400;
+        var triggerBottom = _trigger.TransformToVisual(null).TransformPoint(new(0, _trigger.ActualHeight)).Y;
+        header.Measure(new(PopoverWidth(), double.PositiveInfinity));
+        return ServerActivityPresentation.PopoverListMaxHeight(root.Size.Height, triggerBottom, header.DesiredSize.Height);
     }
 
     private void OpenActivity()
