@@ -883,8 +883,9 @@ public sealed class DetailMetadataRefreshTests
 
         var progress = catalog[catalog.IndexOf("public void Receive(PlaybackProgressUpdated message)", StringComparison.Ordinal)..];
         progress = progress[..progress.IndexOf("private void RefreshRealizedItemState", StringComparison.Ordinal)];
-        Assert.Contains("visit != _navigationCts", progress);
+        Assert.Contains("visit == _navigationCts", progress);
         Assert.Contains("!_api.IsCurrentIdentityContext(owner)", progress);
+        Assert.Contains("ReadServerProgressAsync(_api, owner, libraryId, Current, visit.Token)", progress);
         Assert.True(progress.IndexOf("_pendingProgressSaves.Track(message.Persisted);", StringComparison.Ordinal) <
             progress.IndexOf("if (item == null) return;", StringComparison.Ordinal));
 
