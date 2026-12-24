@@ -1255,7 +1255,8 @@ public sealed partial class WatchTogetherRoomPage : Page
     private async Task ShowEpisodesAsync(SiloPlayer.Core.Models.Home.MediaItem season)
     {
         if (string.IsNullOrWhiteSpace(_drillDownSeriesId)) return;
-        _pickerSeasonNumber = season.Year;
+        var seasonNumber = season.Year;
+        _pickerSeasonNumber = seasonNumber;
         UpdatePickerSeasonButtons();
         if (_seriesPicked != null) { ++_candidateStateRevision; _candidateStateLoading = true; CandidatePlayBtn.IsEnabled = false; UpdatePickerConfirmation(); }
         _pickerNextUpId = null;
@@ -1264,7 +1265,7 @@ public sealed partial class WatchTogetherRoomPage : Page
         _pickerNextCaptions.Clear();
         _pickerStills.Clear();
         _pickerActions.Clear();
-        LocalizeText(DrillDownTitle, () => season.Title);
+        LocalizeText(DrillDownTitle, () => SeasonLabel(seasonNumber));
         DrillDownSubtitle.Visibility = Visibility.Collapsed;
         DrillDownBackText.Text = "Back to seasons";
         _showingEpisodes = true;
@@ -1279,7 +1280,6 @@ public sealed partial class WatchTogetherRoomPage : Page
         CapturePickerAuthority();
         try
         {
-            var seasonNumber = season.Year;
             var catalogApi = App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>();
             var response = await catalogApi.GetEpisodesAsync(_drillDownSeriesId, seasonNumber, ct);
             if (revision != _browseRevision || ct.IsCancellationRequested || !HasCurrentBrowseState()) return;

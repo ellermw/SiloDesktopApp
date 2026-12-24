@@ -342,6 +342,15 @@ internal static class ReaderPartyLanguageNativeFixture
                 Require(Equals(dialog.Title, Translated("web.watchTogether.endDialog.title")) && dialog.FlowDirection == FlowDirection.RightToLeft, "open End dialog did not refresh to Arabic");
             }
             finally { dialog?.Hide(); await Task.Delay(150); }
+
+            Apply("en"); await Settle(room);
+            await (Task)Invoke(room, "SelectBrowseItemAsync", new MediaItem { ContentId = "together-series", Type = "series", Title = "Raw Together Series" }, 2)!;
+            var heading = (TextBlock)room.FindName("DrillDownTitle");
+            Require(heading.Text == "Season 2" && ((TextBlock)room.FindName("DrillDownEmptyText")).Visibility == Visibility.Visible,
+                "Failed episode request did not leave the season heading above the empty state");
+            Apply("ja"); await Settle(room);
+            Require(heading.Text == Translated("web.detail.seasons.numbered", new() { ["season"] = "2" }),
+                "Retained season heading did not refresh after episode loading failed");
         }
         finally
         {
@@ -434,6 +443,9 @@ internal static class ReaderPartyLanguageNativeFixture
             if (path.EndsWith("/member-state")) return Task.FromResult(Reply(new WatchTogetherMemberStateResponse()));
             if (path.EndsWith("/home/layout")) return Task.FromResult(Reply(new HomeLayoutResponse { Sections = [new HomeSection { Id = "discovery", SectionType = "popular", Title = "Raw Discovery Row" }] }));
             if (path.Contains("/home/sections/")) return Task.FromResult(Reply(new { title = "Raw Discovery Row", items = new[] { new MediaItem { ContentId = "discovery-movie", Type = "movie", Title = "Raw Discovery Movie" } } }));
+            if (path.EndsWith("/together-series/seasons")) return Task.FromResult(Reply(new { items = new[] { new Season { ContentId = "season-two", SeasonNumber = 2, Title = "The Final Act" } } }));
+            if (path.EndsWith("/together-series/seasons/2/episodes")) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            if (path.EndsWith("/items/together-series")) return Task.FromResult(Reply(new { content_id = "together-series", type = "series", title = "Raw Together Series" }));
             if (path.StartsWith("/api/v2/catalog/items/")) return Task.FromResult(Reply(new { content_id = "fixture-movie", type = "movie", title = "Raw Movie Title" }));
             if (path == "/api/v2/catalog") return Task.FromResult(Reply(new { items = Array.Empty<MediaItem>() }));
             throw new InvalidOperationException("Unexpected party language route " + path);
