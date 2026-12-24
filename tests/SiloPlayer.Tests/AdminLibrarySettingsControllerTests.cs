@@ -91,6 +91,37 @@ public sealed class AdminLibrarySettingsControllerTests
         Assert.Empty(state.DirtyKeys);
     }
 
+    // Official #6235 and #6855: the two General toggles exist only where the effective settings carry their keys.
+    [Fact]
+    public async Task AnOlderServerOffersNeitherNewGeneralSettingAndANewerOneSavesThemByKey()
+    {
+        using (var older = new Harness())
+        {
+            await older.Controller.OpenAsync();
+            Assert.Equal([R.ShowUnavailableEpisodes, R.LocalizedTitles], older.Controller.State.UnreportedKeys);
+        }
+        using var h = new Harness
+        {
+            Effective = EffectiveJson.Replace("\"branding.server_name\"", "\"catalog.show_unavailable_episodes\":\"true\",\"metadata.localized_titles\":\"false\",\"branding.server_name\""),
+        };
+        string? body = null;
+        h.Write = async request =>
+        {
+            body = await request.Content!.ReadAsStringAsync();
+            return Saved("""{"catalog.show_unavailable_episodes":"false","metadata.localized_titles":"true"}""");
+        };
+        await h.Controller.OpenAsync();
+        Assert.Empty(h.Controller.State.UnreportedKeys);
+        h.Controller.Set(R.ShowUnavailableEpisodes, "false");
+        h.Controller.Set(R.LocalizedTitles, "true");
+        await h.Controller.SaveAsync();
+        Assert.Contains("\"catalog.show_unavailable_episodes\":\"false\"", body);
+        Assert.Contains("\"metadata.localized_titles\":\"true\"", body);
+        Assert.DoesNotContain("scope_versions_to_library", body);
+        Assert.Empty(h.Controller.State.DirtyKeys);
+        Assert.Empty(h.Controller.State.UnreportedKeys);
+    }
+
     [Fact]
     public async Task OlderServerHidesRatingsAndTransientNodeFailureLeavesNodeModesReachable()
     {

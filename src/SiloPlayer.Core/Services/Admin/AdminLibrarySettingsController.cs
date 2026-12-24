@@ -22,6 +22,8 @@ public sealed record AdminLibrarySettingsState
     public IReadOnlyDictionary<string, string> Values { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> PersistedValues { get; init; } = new Dictionary<string, string>();
     public IReadOnlyCollection<string> DirtyKeys { get; init; } = [];
+    /// <summary>Keys of <see cref="AdminLibrarySettingsRules.OfferedOnlyWhenReported"/> this server does not report.</summary>
+    public IReadOnlyCollection<string> UnreportedKeys { get; init; } = [];
     public IReadOnlyCollection<string> ManagedByEnv { get; init; } = [];
     /// <summary>The same keys with the variable that sets each; drives the row notes.</summary>
     public AdminEnvManagedSettings EnvManaged { get; init; } = AdminEnvManagedSettings.None;
@@ -130,6 +132,7 @@ public sealed class AdminLibrarySettingsController : IDisposable
                     Error = null, ErrorCode = null, Failure = null, SensitiveStatusError = sensitiveError,
                     ManagedByEnv = environment.Keys, EnvManaged = environment,
                     RestartKeys = restartKeys,
+                    UnreportedKeys = Array.AsReadOnly(AdminLibrarySettingsRules.OfferedOnlyWhenReported.Where(key => !snapshot.Values.ContainsKey(key)).ToArray()),
                 };
             });
         }

@@ -3,17 +3,17 @@ using R = SiloPlayer.Core.Services.Admin.AdminLibrarySettingsRules;
 
 namespace SiloPlayer.Tests;
 
-/// <summary>Official LibraryMetadataSettings.tsx/admin_settings.go contract at silo-server 217ff25a.</summary>
+/// <summary>Official LibraryMetadataSettings.tsx/admin_settings.go contract at silo-server 217ff25a; the two General toggles at cf27d9468.</summary>
 public sealed class AdminLibrarySettingsRulesTests
 {
     private static IReadOnlyDictionary<string, string> Values(params (string Key, string Value)[] values) =>
         values.ToDictionary(value => value.Key, value => value.Value, StringComparer.Ordinal);
 
     [Fact]
-    public void OwnsExactlyTheThirteenOfficialLibraryMetadataKeysInPageOrder()
+    public void OwnsExactlyTheFifteenOfficialLibraryMetadataKeysInPageOrder()
     {
         Assert.Equal([
-            R.ScopeVersionsToLibrary, R.FallbackLanguage,
+            R.ScopeVersionsToLibrary, R.ShowUnavailableEpisodes, R.FallbackLanguage, R.LocalizedTitles,
             R.RealtimeMonitoring, R.ScannerWorkers, R.MatcherWorkers, R.ImageWorkers, R.PersonRefreshPerMinute, R.MatcherBatchSize,
             R.UnratedContent, R.ExtraRatingSources,
             R.SubtitleAutoSync, R.SubtitleSyncExecution, R.SubtitleSyncNodeCapacity,

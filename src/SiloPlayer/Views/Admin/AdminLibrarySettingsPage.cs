@@ -101,10 +101,14 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
 
         AddToggle(_general, R.ScopeVersionsToLibrary, "web.admin.settings.libraryMetadata.general.allVersions.label",
             "web.admin.settings.libraryMetadata.general.allVersions.description", inverse: true);
+        AddToggle(_general, R.ShowUnavailableEpisodes, "web.admin.settings.libraryMetadata.general.unavailableEpisodes.label",
+            "web.admin.settings.libraryMetadata.general.unavailableEpisodes.description");
         AddSelect(_general, R.FallbackLanguage, "web.admin.settings.libraryMetadata.general.fallbackLanguage.label",
             "web.admin.settings.libraryMetadata.general.fallbackLanguage.description",
             AdminLibraryPresentation.MetadataLanguages().Select(option => (option.Code, option.Label))
                 .Append(("original", T("web.admin.settings.libraryMetadata.general.fallbackLanguage.original"))));
+        AddToggle(_general, R.LocalizedTitles, "web.admin.settings.libraryMetadata.general.localizedTitles.label",
+            "web.admin.settings.libraryMetadata.general.localizedTitles.description");
 
         AddToggle(_scanning, R.RealtimeMonitoring, "web.admin.settings.libraryMetadata.scanning.realtime.label",
             "web.admin.settings.libraryMetadata.scanning.realtime.description");
@@ -324,6 +328,7 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
                         {
                             R.ScopeVersionsToLibrary => value != "true",
                             R.RealtimeMonitoring or R.SubtitleAutoSync => value.Length == 0 || value == "true",
+                            R.ShowUnavailableEpisodes => value != "false",
                             _ => value == "true",
                         };
                         toggle.IsEnabled = enabled;
@@ -361,6 +366,11 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
         _rows[R.RealtimeMonitoring].Visibility = current && R.ShowRealtimeMonitoring(
             state.PersistedValues.GetValueOrDefault(R.RealtimeMonitoring, "true"), Dirty(R.RealtimeMonitoring)) ? Visibility.Visible : Visibility.Collapsed;
         _scanning.RefreshRules();
+        // An older server has no such setting, so the row is not offered.
+        foreach (var key in R.OfferedOnlyWhenReported)
+            _rows[key].Visibility = state.UnreportedKeys.Contains(key) ? Visibility.Collapsed : Visibility.Visible;
+        _general.RefreshRules();
+        var generalKeys = R.GeneralKeys.Where(key => !state.UnreportedKeys.Contains(key)).ToArray();
         var execution = state.Values.GetValueOrDefault(R.SubtitleSyncExecution, "");
         if (execution.Length == 0) execution = R.DefaultSubtitleSyncExecution;
         var capacityVisible = R.ShowSubtitleCapacity(execution, Dirty(R.SubtitleSyncNodeCapacity));
@@ -380,7 +390,7 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
 
         RenderRatings(state, editable && !Managed(R.ExtraRatingSources));
 
-        SetGroup(_general, R.GeneralKeys, "", state);
+        SetGroup(_general, generalKeys, "", state);
         SetGroup(_scanning, R.ScanningKeys, "", state);
         SetGroup(_maturity, R.MaturityKeys, T("web.admin.settings.libraryMetadata.maturity.description"), state, showDirty: false);
         SetGroup(_ratings, R.RatingsKeys, T("web.admin.settings.libraryMetadata.ratings.description"), state, showDirty: false);
@@ -388,7 +398,7 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
         foreach (var key in R.Keys.Where(_rows.ContainsKey))
         {
             var groupKeys = key == R.ExtraRatingSources ? R.RatingsKeys : key is R.SubtitleAutoSync or R.SubtitleSyncExecution or R.SubtitleSyncNodeCapacity ? R.SubtitleKeys
-                : key == R.UnratedContent ? R.MaturityKeys : R.ScanningKeys.Contains(key) ? R.ScanningKeys : R.GeneralKeys;
+                : key == R.UnratedContent ? R.MaturityKeys : R.ScanningKeys.Contains(key) ? R.ScanningKeys : generalKeys;
             var allRestart = groupKeys.All(state.RestartKeys.Has);
             _rows[key].State((key is R.SubtitleAutoSync or R.SubtitleSyncExecution or R.SubtitleSyncNodeCapacity) && Dirty(key),
                 !allRestart && state.RestartKeys.Has(key));

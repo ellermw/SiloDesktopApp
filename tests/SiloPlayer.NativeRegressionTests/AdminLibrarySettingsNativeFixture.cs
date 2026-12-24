@@ -195,6 +195,29 @@ internal static class AdminLibrarySettingsNativeFixture
             Check(Toggle(page, R.RealtimeMonitoring).Visibility == Visibility.Visible && !Toggle(page, R.RealtimeMonitoring).IsOn,
                 "the server-wide realtime switch is shown while its saved value is off");
             Check(Select(page, R.FallbackLanguage).SelectedValue?.ToString() == "en", "fallback metadata language loads the saved language");
+
+            // Official #6235 and #6855: an older server reports neither new General setting, so neither row is offered.
+            Check(!IsEffectivelyVisible(Toggle(page, R.ShowUnavailableEpisodes)) && !IsEffectivelyVisible(Toggle(page, R.LocalizedTitles)),
+                "a server without the two General settings offers neither");
+            server.Values[R.ShowUnavailableEpisodes] = "true"; server.Values[R.LocalizedTitles] = "false";
+            await controller.ReloadAsync(false);
+            await Eventually(() => IsEffectivelyVisible(Toggle(page, R.ShowUnavailableEpisodes)) && IsEffectivelyVisible(Toggle(page, R.LocalizedTitles)),
+                "a server with them shows both");
+            Check(Toggle(page, R.ShowUnavailableEpisodes).IsOn && !Toggle(page, R.LocalizedTitles).IsOn,
+                "missing episodes is on unless false; titles in all languages is on only when true");
+            outer.UpdateLayout();
+            var order = new FrameworkElement[] { Toggle(page, R.ScopeVersionsToLibrary), Toggle(page, R.ShowUnavailableEpisodes), Select(page, R.FallbackLanguage), Toggle(page, R.LocalizedTitles) }
+                .Select(control => control.TransformToVisual(page).TransformPoint(default).Y).ToArray();
+            Check(order.Zip(order.Skip(1)).All(pair => pair.First < pair.Second), "the General group keeps the official order");
+            Check(Descendants(page).OfType<TextBlock>().Any(text => text.Text == "Show missing and upcoming episodes")
+                && Descendants(page).OfType<TextBlock>().Any(text => text.Text == "Save titles in all languages"), "both rows carry the official labels");
+            var general = (FrameworkElement)typeof(AdminLibrarySettingsPage).GetField("_general", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+            foreach (var width in new[] { 1440, 560 })
+            {
+                window.AppWindow.ResizeClient(new(width, 900)); await Task.Delay(300);
+                await CaptureAsync(general, $"library-settings-general-{width}.png");
+            }
+            window.AppWindow.ResizeClient(new(1440, 900)); await Task.Delay(300);
             Check(Select(page, R.UnratedContent).SelectedValue?.ToString() == "hide", "unrated maturity policy loads the saved choice");
             Check(Select(page, R.SubtitleSyncExecution).SelectedValue?.ToString() == "transcode_nodes_only", "subtitle execution loads its saved node-only mode");
             Check(Descendants(page).OfType<TextBlock>().Any(text => text.Text == "No transcode nodes are connected"),
