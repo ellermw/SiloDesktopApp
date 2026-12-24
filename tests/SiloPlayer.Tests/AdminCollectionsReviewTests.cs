@@ -453,8 +453,9 @@ public sealed class AdminCollectionsReviewTests
 
     // 1 - Removing the rows moves the collection's own counters and revision. Only a changed definition needs new consent.
     [Theory]
-    [InlineData("{\"id\":\"c\",\"title\":\"Test\",\"visibility\":\"visible\",\"row_count\":0,\"home_row_count\":0,\"item_count\":4,\"updated_at\":\"2026-11-20T10:00:01Z\",\"last_sync_status\":\"success\"}", true)]
-    [InlineData("{\"id\":\"c\",\"title\":\"Renamed elsewhere\",\"visibility\":\"visible\",\"row_count\":0,\"home_row_count\":0,\"item_count\":3,\"updated_at\":\"2026-11-20T10:00:01Z\",\"last_sync_status\":\"running\"}", false)]
+    [InlineData("{\"id\":\"c\",\"title\":\"Test\",\"visibility\":\"visible\",\"hide_watched\":false,\"row_count\":0,\"home_row_count\":0,\"item_count\":4,\"updated_at\":\"2026-11-20T10:00:01Z\",\"last_sync_status\":\"success\"}", true)]
+    [InlineData("{\"id\":\"c\",\"title\":\"Renamed elsewhere\",\"visibility\":\"visible\",\"hide_watched\":false,\"row_count\":0,\"home_row_count\":0,\"item_count\":3,\"updated_at\":\"2026-11-20T10:00:01Z\",\"last_sync_status\":\"running\"}", false)]
+    [InlineData("{\"id\":\"c\",\"title\":\"Test\",\"visibility\":\"visible\",\"hide_watched\":true,\"row_count\":0,\"home_row_count\":0,\"item_count\":4,\"updated_at\":\"2026-11-20T10:00:01Z\",\"last_sync_status\":\"success\"}", false)]
     public async Task DeleteWithRowsIgnoresServerCountersButNotAChangedDefinition(string afterRows, bool deleted)
     {
         using var kit = AdminMonitorKit.Create(); using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth); using var owner = authority.Capture();
@@ -470,7 +471,7 @@ public sealed class AdminCollectionsReviewTests
             if (path.EndsWith("/sections")) return Task.FromResult(Tagged("{\"items\":[{\"id\":\"s\",\"title\":\"Row\"}]}"));
             if (path.Contains("/sections/")) return Task.FromResult(Tagged("{\"id\":\"s\",\"section_type\":\"collection\",\"config\":{\"library_collection_id\":\"c\"}}", "\"s1\""));
             return Task.FromResult(rowRemoved ? Tagged(afterRows, "\"r2\"")
-                : Tagged("{\"id\":\"c\",\"title\":\"Test\",\"visibility\":\"visible\",\"row_count\":1,\"home_row_count\":1,\"item_count\":3,\"updated_at\":\"2026-11-20T10:00:00Z\",\"last_sync_status\":\"running\"}"));
+                : Tagged("{\"id\":\"c\",\"title\":\"Test\",\"visibility\":\"visible\",\"hide_watched\":false,\"row_count\":1,\"home_row_count\":1,\"item_count\":3,\"updated_at\":\"2026-11-20T10:00:00Z\",\"last_sync_status\":\"running\"}"));
         };
         var api = new AdminCollectionsApi(kit.Client); var plan = await api.PrepareDeleteAsync(owner, "c", true);
         if (deleted) await api.DeleteAsync(owner, plan, true);

@@ -182,8 +182,18 @@ public sealed partial class AdminCollectionsPage
     private async Task ReviewConflictAsync()
     {
         var owner = Controller.Owner!; var id = Controller.Editor?.Value["id"]?.ToString(); if (id == null) return;
-        var latest = await Controller.ReadForReviewAsync(id); if (!Current(owner)) return;
-        if (Controller.Capabilities?.HideWatched != true) HideWatchedSwitchOff();
+        var previous = Controller.Capabilities;
+        AdminCollectionSnapshot latest;
+        IsEnabled = false;
+        try { latest = await Controller.ReadForReviewAsync(id); }
+        finally
+        {
+            IsEnabled = true;
+            // The capability read still applies if the snapshot fails or the admin keeps editing.
+            if (Current(owner) && (previous?.HideWatched != Controller.Capabilities?.HideWatched || previous?.Artwork != Controller.Capabilities?.Artwork))
+                RenderEditor();
+        }
+        if (!Current(owner)) return;
         var body = Stack(12); body.Children.Add(Text("This collection changed elsewhere. Choose which of your edits to keep, then Save after reviewing the result."));
         var fields = Controller.ChangedDraftFields(); var keep = new HashSet<string>();
         foreach (var key in fields)

@@ -25,14 +25,11 @@ public sealed partial class AdminCollectionsPage
     private QueryRulesEditor? _rules;
     private bool _invalidRules;
     private readonly HashSet<string> _invalidFields = [];
-    // One editor run at a time: a Save with its staged titles and images, a title change, or Sync now. Controller.Busy covers only each command
+    // One editor run at a time: Reload, a Save with its staged titles and images, a title change, or Sync now. Controller.Busy covers only each command
     // inside a run, and a focused button still answers Enter and Space while the page takes no pointer input.
     private bool _editorBusy;
-    private UIElement[] _hideWatched = [];
-    private void HideWatchedSwitchOff() { foreach (var element in _hideWatched) element.Visibility = Visibility.Collapsed; }
     private void RenderEditor()
     {
-        _hideWatched = [];
         // The select bar is a row of the page, not of the list: the editor leaves select mode so no bulk action runs over it.
         _surface.Children.Clear(); HideSelectBar(); _selecting = false; _selected.Clear();
         var draft = Controller.Draft; if (draft == null) return;
@@ -46,21 +43,29 @@ public sealed partial class AdminCollectionsPage
         top.Children.Add(ActionButton("Reload and review", "CollectionEditorReload", async () =>
         {
             // A confirmed create whose canonical read failed reloads by its identity; it is never started again as a blank draft.
-            if (!await CanLeaveAsync()) return;
-            var owner = Controller.Owner; ClearStaged();
+            if (_editorBusy || Controller.Busy || !await CanLeaveAsync()) return;
+            var owner = Controller.Owner;
+            _editorBusy = true; IsEnabled = false;
             try
             {
+                ClearStaged();
                 await Controller.ReloadEditorAsync(type, _library);
+                if (!Current(owner)) return;
                 // A reloaded confirmed create is a saved collection: /new gives way to its identity.
                 if (Controller.Editor?.Value["id"]?.ToString() is { } reloaded && _route.Segment(0) == "new") { _route = _route with { Segments = [reloaded, "edit"] }; AdminShellPage.TryReplace(this, _route); }
             }
             // Leaving may have discarded the draft these inputs write into, so a failed reload still renders the current one.
-            finally { if (Current(owner)) RenderEditor(); }
+            finally { IsEnabled = true; _editorBusy = false; if (Current(owner)) RenderEditor(); }
             if (Current(owner)) Notice("");
         }));
         if (Controller.OutcomeUnknown) top.Children.Add(ActionButton("Check the collections list", "CollectionEditorCheckList", CheckListAfterUnknownAsync));
         if (id != null) top.Children.Add(ActionButton("Delete…", "CollectionEditorDelete", () => DeleteDialogAsync(id)));
         _surface.Children.Add(top);
+        if (Controller.Capabilities?.Artwork != true && _artwork.Count > 0)
+        {
+            _surface.Children.Add(Text("This server can’t apply your staged artwork changes. Save will keep them staged without sending them."));
+            _surface.Children.Add(ActionButton("Discard staged artwork", "CollectionDiscardArtwork", () => { _artwork.Clear(); RenderEditor(); return Task.CompletedTask; }));
+        }
         _surface.Children.Add(id == null ? Text("New collection", 28) : NameBlock(draft["title"]?.GetValue<string>() is { Length: > 0 } heading ? heading : "Collection", 28, 960));
         _surface.Children.Add(Text(manual ? "Manual" : smart ? "Smart" : "Synced list", 14, true));
         var details = Stack(12); details.Children.Add(Text("Details", 20));
@@ -78,7 +83,6 @@ public sealed partial class AdminCollectionsPage
             hide.Toggled += (_, _) => draft["hide_watched"] = hide.IsOn;
             var explanation = Text(help, 13, true);
             details.Children.Add(hide); details.Children.Add(explanation);
-            _hideWatched = [hide, explanation];
         }
         _surface.Children.Add(Card(details));
 
@@ -160,7 +164,7 @@ public sealed partial class AdminCollectionsPage
         {
             _editorBusy = true; IsHitTestVisible = false;
             var existed = Controller.Editor != null;
-            var id = await Controller.SaveAsync(posterStaged: _artwork.ContainsKey("poster"));
+            var id = await Controller.SaveAsync(posterStaged: Controller.Capabilities?.Artwork == true && _artwork.ContainsKey("poster"));
             if (!Current(owner)) return;
             // Replace /new immediately, even if a later membership or artwork operation fails.
             _route = _route with { Segments = [id, "edit"] }; AdminShellPage.TryReplace(this, _route);
@@ -177,10 +181,13 @@ public sealed partial class AdminCollectionsPage
                     catch (Exception error) when (error is ArgumentException or ApiException { StatusCode: 400 or 404 or 422 }) { rejected.Add(title); reason ??= AdminCollectionsController.Message(error); }
                     _pendingTitles.Remove(item);
                 }
-                foreach (var (slot, art) in _artwork.ToArray())
+                if (Controller.Capabilities?.Artwork == true)
                 {
-                    await Controller.CommandAsync(async lease => await _api.ArtworkAsync(lease, id, slot, art.Source, art.Bytes, art.MediaType));
-                    _artwork.Remove(slot);
+                    foreach (var (slot, art) in _artwork.ToArray())
+                    {
+                        await Controller.CommandAsync(async lease => await _api.ArtworkAsync(lease, id, slot, art.Source, art.Bytes, art.MediaType));
+                        _artwork.Remove(slot);
+                    }
                 }
                 await Controller.EditAsync(id);
             }

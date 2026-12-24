@@ -103,7 +103,7 @@ public sealed class AdminCollectionsController : IDisposable
         }
         finally { lock (_stateGate) { if (generation == _readGeneration && owner.IsCurrent) Loading = false; if (ReferenceEquals(_reads, reads)) _reads = null; } reads.Dispose(); }
     }
-    private static readonly string[] EditableFields = ["title", "description", "slug", "library_ids", "collection_type", "visibility", "query_definition", "sort_config", "source_config", "source_url", "sync_schedule", "hide_watched"];
+    private static IReadOnlyList<string> EditableFields => AdminCollectionsApi.EditableFields;
     public async Task EditAsync(string? id, string kind = "manual", string? library = null, string? importSource = null, bool refreshCapabilities = false)
     {
         // A confirmed create whose canonical read failed is reloaded by identity. A fresh draft here would create it again.
@@ -162,7 +162,7 @@ public sealed class AdminCollectionsController : IDisposable
     {
         var owner = Owner ?? throw new MonitorAuthorityRetiredException();
         var capabilities = await _api.CapabilitiesAsync(owner, owner.Token).ConfigureAwait(false);
-        var latest = await _api.GetAsync(owner, id, owner.Token).ConfigureAwait(false);
+        // A failed snapshot must not undo a capability downgrade on the next Save.
         lock (_stateGate)
         {
             owner.ThrowIfRetired();
@@ -173,7 +173,7 @@ public sealed class AdminCollectionsController : IDisposable
                 if (_savedDraft != null && JsonNode.Parse(_savedDraft) is JsonObject saved && saved.Remove(field)) _savedDraft = saved.ToJsonString();
             }
         }
-        return latest;
+        return await _api.GetAsync(owner, id, owner.Token).ConfigureAwait(false);
     }
     /// <summary>False for a member an older server refuses.</summary>
     private bool Takes(string field) => field != "hide_watched" || Capabilities?.HideWatched == true;
