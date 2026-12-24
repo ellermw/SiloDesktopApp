@@ -88,7 +88,7 @@ public static partial class AdminLibrarySettingsRules
                 PersonRefreshPerMinute => Integer(value, 1, 6000),
                 MatcherBatchSize => Integer(value, 1, 100000),
                 SubtitleSyncNodeCapacity => Integer(value, 1, 1024),
-                ScopeVersionsToLibrary or RealtimeMonitoring or SubtitleAutoSync => Choice(value, "true", "false"),
+                ScopeVersionsToLibrary or ShowUnavailableEpisodes or LocalizedTitles or RealtimeMonitoring or SubtitleAutoSync => Choice(value, "true", "false"),
                 UnratedContent => Choice(value, "hide", "allow"),
                 SubtitleSyncExecution => Choice(value, "local", "prefer_transcode_nodes", "transcode_nodes_only"),
                 FallbackLanguage => FallbackLanguageValue(value),

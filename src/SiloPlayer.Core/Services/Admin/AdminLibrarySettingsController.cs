@@ -126,13 +126,16 @@ public sealed class AdminLibrarySettingsController : IDisposable
                 // A key the environment sets now loses its draft, and is never sent.
                 var environment = AdminEnvManagedSettings.Resolve(status, _state.EnvManaged);
                 _form.ApplyEnvironment(environment);
+                // A reload can reach a server without a key the page holds a draft for. The row goes, so the draft goes too and is never sent.
+                var unreported = AdminLibrarySettingsRules.OfferedOnlyWhenReported.Where(key => !snapshot.Values.ContainsKey(key)).ToArray();
+                foreach (var key in unreported) _form.Reset(key);
                 _state = _state with
                 {
                     Loading = false, Loaded = true, Conflict = false, OutcomeUnknown = false,
                     Error = null, ErrorCode = null, Failure = null, SensitiveStatusError = sensitiveError,
                     ManagedByEnv = environment.Keys, EnvManaged = environment,
                     RestartKeys = restartKeys,
-                    UnreportedKeys = Array.AsReadOnly(AdminLibrarySettingsRules.OfferedOnlyWhenReported.Where(key => !snapshot.Values.ContainsKey(key)).ToArray()),
+                    UnreportedKeys = Array.AsReadOnly(unreported),
                 };
             });
         }
@@ -207,7 +210,7 @@ public sealed class AdminLibrarySettingsController : IDisposable
 
     // An unread environment-managed status locks every key: any of them may be set by the environment.
     private bool CanEdit(string key) => _form != null && _state.Loaded && !_state.Loading && !_state.SensitiveStatusError &&
-        !_state.ManagedByEnv.Contains(key);
+        !_state.ManagedByEnv.Contains(key) && !_state.UnreportedKeys.Contains(key);
 
     public void Set(string key, string value)
     {

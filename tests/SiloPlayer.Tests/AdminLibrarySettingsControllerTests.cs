@@ -122,6 +122,46 @@ public sealed class AdminLibrarySettingsControllerTests
         Assert.Empty(h.Controller.State.UnreportedKeys);
     }
 
+    // A conflict or unknown-outcome reload keeps drafts, and can reach a node without one of the new keys.
+    [Theory]
+    [InlineData("catalog.show_unavailable_episodes", "metadata.localized_titles")]
+    [InlineData("metadata.localized_titles", "catalog.show_unavailable_episodes")]
+    public async Task APreservedReloadDropsTheDraftOfASettingTheServerNoLongerReports(string dropped, string kept)
+    {
+        var values = new Dictionary<string, string> { ["catalog.show_unavailable_episodes"] = "true", ["metadata.localized_titles"] = "false" };
+        var draft = new Dictionary<string, string> { ["catalog.show_unavailable_episodes"] = "false", ["metadata.localized_titles"] = "true" };
+        string With(params string[] keys) => EffectiveJson.Replace("\"branding.server_name\"",
+            string.Concat(keys.Select(key => $"\"{key}\":\"{values[key]}\",")) + "\"branding.server_name\"");
+        using var h = new Harness { Effective = With(dropped, kept) };
+        var bodies = new List<string>();
+        h.Write = async request =>
+        {
+            bodies.Add(await request.Content!.ReadAsStringAsync());
+            return bodies.Count == 1
+                ? AdminMonitorKit.Json("""{"type":"precondition_failed","status":412}""", HttpStatusCode.PreconditionFailed)
+                : Saved("{}");
+        };
+        await h.Controller.OpenAsync();
+        h.Controller.Set(dropped, draft[dropped]);
+        h.Controller.Set(kept, draft[kept]);
+        h.Controller.Set(R.MatcherWorkers, "12");
+        await h.Controller.SaveAsync();
+        Assert.True(h.Controller.State.Conflict);
+
+        h.Effective = With(kept);
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.Equal([dropped], h.Controller.State.UnreportedKeys);
+        Assert.Equal(new[] { kept, R.MatcherWorkers }.Order(), h.Controller.State.DirtyKeys.Order());
+        // The hidden row cannot be edited either.
+        h.Controller.Set(dropped, draft[dropped]);
+        Assert.Equal(new[] { kept, R.MatcherWorkers }.Order(), h.Controller.State.DirtyKeys.Order());
+
+        await h.Controller.SaveAsync();
+        using var sent = JsonDocument.Parse(bodies[^1]);
+        var written = sent.RootElement.GetProperty("values").EnumerateObject().ToDictionary(value => value.Name, value => value.Value.GetString()!);
+        Assert.Equal(new Dictionary<string, string> { [kept] = draft[kept], [R.MatcherWorkers] = "12" }.OrderBy(pair => pair.Key), written.OrderBy(pair => pair.Key));
+    }
+
     [Fact]
     public async Task OlderServerHidesRatingsAndTransientNodeFailureLeavesNodeModesReachable()
     {

@@ -65,6 +65,10 @@ public sealed class AdminLibrarySettingsRulesTests
     [InlineData("subtitles.sync_execution", "prefer_transcode_nodes", true)]
     [InlineData("subtitles.sync_execution", "transcode_nodes_only", true)]
     [InlineData("subtitles.sync_execution", "remote", false)]
+    [InlineData("catalog.show_unavailable_episodes", "false", true)]
+    [InlineData("catalog.show_unavailable_episodes", "off", false)]
+    [InlineData("metadata.localized_titles", "true", true)]
+    [InlineData("metadata.localized_titles", "", false)]
     public void SelectFieldsAcceptOnlyOfficialValues(string key, string value, bool valid) =>
         Assert.Equal(valid, R.Validate(Values((key, value)), [key]).Count == 0);
 
