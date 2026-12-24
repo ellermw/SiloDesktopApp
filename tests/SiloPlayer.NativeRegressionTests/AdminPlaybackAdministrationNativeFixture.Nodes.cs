@@ -159,19 +159,28 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             Check(!Has("NodeKey_n-proxy") && !Has("NodeReprobe_n-proxy") && Has("NodeReprobe_n-plain") && Has("NodeDrain_n-plain"), "[nodes refresh] a proxy has no key, re-probe or drain; a transcode node has them");
             Check(texts().Contains("Proxy Nodes") && texts().Contains("Transcode Nodes") && texts().Contains("Routing"), "[nodes refresh] both sections and the routing section are titled");
             Check(texts().Contains("Plain GPU") && texts().Contains("Deployment GPU") && texts().Contains("Env proxy") && Has("NodeEnabled_n-legacy"), "[nodes refresh] proxy, transcode, environment-managed, deployment-managed and legacy nodes are all listed");
-            foreach (var width in new[] { 1440, 1024, 800, 560 })
+            // Official NodeKeyLine is one centred line box: the status and its action share a middle wherever they share a row.
+            void CheckKeyLines(string where, bool proxy)
             {
-                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 1000)); await Task.Delay(400);
-                // Official NodeKeyLine is one centred line box: the status and its action share a middle wherever they share a row.
-                var offsets = new List<double>();
+                var offsets = new List<double>(); var measured = new List<string>(); var cut = new List<string>();
                 foreach (var key in All(nodes).OfType<Button>().Where(b => AutomationProperties.GetAutomationId(b).StartsWith("NodeKey_", StringComparison.Ordinal)).ToArray())
                 {
                     var row = (Panel)Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(key);
                     var status = row.Children.OfType<TextBlock>().Single(); var label = All(key).OfType<TextBlock>().Single();
-                    double Top(FrameworkElement element) => element.TransformToVisual(row).TransformPoint(default).Y;
-                    if (Top(key) < Top(status) + status.ActualHeight) offsets.Add(Math.Abs(Top(status) + status.ActualHeight / 2 - Top(label) - label.ActualHeight / 2));
+                    double Top(FrameworkElement element, UIElement within) => element.TransformToVisual(within).TransformPoint(default).Y;
+                    if (Top(label, key) < -.5 || Top(label, key) + label.ActualHeight > key.ActualHeight + .5)
+                        cut.Add($"{AutomationProperties.GetAutomationId(key)} {Top(label, key):0.#}+{label.ActualHeight:0.#} in {key.ActualHeight:0.#}");
+                    if (Top(key, row) >= Top(status, row) + status.ActualHeight) continue;
+                    offsets.Add(Math.Abs(Top(status, row) + status.ActualHeight / 2 - Top(label, row) - label.ActualHeight / 2)); measured.Add(AutomationProperties.GetAutomationId(key));
                 }
-                Check(offsets.Count > 0 && offsets.Max() <= 1, $"[nodes refresh] at {width} the key action is centred on its status line (off by {(offsets.Count == 0 ? double.NaN : offsets.Max()):0.##})");
+                Check(offsets.Count > 0 && offsets.Max() <= 1 && (!proxy || measured.Contains("NodeKey_n-proxy")),
+                    $"[nodes refresh] at {where} the key action is centred on its status line{(proxy ? ", the proxy's too" : "")} (off by {(offsets.Count == 0 ? double.NaN : offsets.Max()):0.##})");
+                Check(cut.Count == 0, $"[nodes refresh] at {where} no key action cuts its text {string.Join("; ", cut)}");
+            }
+            foreach (var width in new[] { 1440, 1024, 800, 560 })
+            {
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 1000)); await Task.Delay(400);
+                CheckKeyLines(width.ToString(), proxy: false);
                 await Capture(outer, "nodes-refresh-list-" + width + ".png"); await Capture((FrameworkElement)nodes.GetType().GetProperty("ScrollContent")!.GetValue(nodes)!, "nodes-refresh-full-" + width + ".png");
             }
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(300);
@@ -333,10 +342,27 @@ internal static partial class AdminPlaybackAdministrationNativeFixture
             proxyRow["enabled"] = true; proxyRow["healthy"] = false; await Reread();
             await Until(() => Has("NodeKey_n-proxy"), "[nodes refresh] an unhealthy proxy without a key offers one");
             Btn("NodeKey_n-proxy").StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); await Task.Delay(300);
+            CheckKeyLines("1440 with an unkeyed proxy", proxy: true);
             await Capture(outer, "nodes-refresh-proxy-key-missing-1440.png");
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(560, 1000)); await Task.Delay(400);
             Btn("NodeKey_n-proxy").StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); await Task.Delay(300);
+            CheckKeyLines("560 with an unkeyed proxy", proxy: true);
             await Capture(outer, "nodes-refresh-proxy-key-missing-560.png");
+            // The app's largest text size on the key line.
+            var keyText = new SettingsService(Path.Combine(Program.ResultDirectory, "nodes-key-text"));
+            var keyAccessibility = new AccessibilityService(keyText, new ThemeService(keyText, new SettingsApi(client)));
+            { var prefs = keyText.Load(); prefs.UiTextScale = "x-large"; keyText.Save(prefs); }
+            foreach (var width in new[] { 560, 1440 })
+            {
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, 1000)); await Task.Delay(300);
+                keyAccessibility.ApplySaved(nodes); nodes.UpdateLayout(); await Task.Delay(300);
+                Check(All(Btn("NodeKey_n-proxy")).OfType<TextBlock>().Single().FontSize > 14.9, "[nodes refresh] the key action takes the largest text");
+                Btn("NodeKey_n-proxy").StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); await Task.Delay(300);
+                CheckKeyLines(width + " with the largest text", proxy: true);
+                await Capture(outer, "nodes-refresh-key-line-x-large-" + width + ".png");
+            }
+            { var prefs = keyText.Load(); prefs.UiTextScale = "default"; keyText.Save(prefs); }
+            keyAccessibility.ApplySaved(nodes);
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 1000)); await Task.Delay(300);
             server.RefuseKey = true; keys0 = server.Keys;
             await OpenDialog(nodes, () => Btn("NodeKey_n-proxy"), "[nodes refresh] proxy key offer opened"); dialog = (ContentDialog)Field(nodes, "_dialog")!;

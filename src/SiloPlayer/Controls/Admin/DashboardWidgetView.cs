@@ -1,9 +1,11 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Helpers;
+using SiloPlayer.Services;
 using static SiloPlayer.Controls.Admin.DashboardUi;
 
 namespace SiloPlayer.Controls.Admin;
@@ -226,7 +228,24 @@ internal abstract class DashboardWidgetView : Grid
             Children.Clear();
             Children.Add(content);
         }
+        ApplyTextSize(content);
         RenderCount++;
+    }
+
+    /// <summary>
+    /// The app's text size for content drawn after the page was walked: a tile that loads or redraws later would be at the default size.
+    /// </summary>
+    private static void ApplyTextSize(FrameworkElement content)
+    {
+        AccessibilityService? accessibility;
+        try { accessibility = App.Services.GetService<AccessibilityService>(); }
+        catch (InvalidOperationException) { return; }
+        if (accessibility is not { NeedsApplySaved: true }) return;
+        // Templates are applied first, so a control's text is sized from its own value and not from an already scaled parent.
+        void Apply() { content.UpdateLayout(); accessibility.ApplySaved(content); }
+        if (content.IsLoaded) { Apply(); return; }
+        void OnLoaded(object sender, RoutedEventArgs args) { content.Loaded -= OnLoaded; Apply(); }
+        content.Loaded += OnLoaded;
     }
 
     private static IEnumerable<ScrollViewer> Scrollers(UIElement element)

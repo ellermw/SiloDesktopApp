@@ -47,10 +47,18 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
     {
         var settings = settingsService.Load();
         root ??= App.MainWindowInstance?.Content;
-        if (root == null || !AccessibilityTypographyPolicy.RequiresTreeWalk(
-                settings.UiTextScale, settings.UiTextWeight, _typographyModified))
-            return;
+        if (root == null || !NeedsApplySaved) return;
         ApplyTypography(root, TextScaleFactor, settings.UiTextWeight == "strong");
+    }
+
+    /// <summary>Whether <see cref="ApplySaved"/> has anything to do; false with default text that was never changed.</summary>
+    public bool NeedsApplySaved
+    {
+        get
+        {
+            var settings = settingsService.Load();
+            return AccessibilityTypographyPolicy.RequiresTreeWalk(settings.UiTextScale, settings.UiTextWeight, _typographyModified);
+        }
     }
 
     private void ApplyTypography(DependencyObject node, double scale, bool strong)

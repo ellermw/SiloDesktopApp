@@ -315,6 +315,8 @@ internal static partial class AdminDashboardNativeFixture
             .AddSingleton<TimeProvider>(clock).AddSingleton(http)
             .AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "dashboard-images")))
             .AddSingleton(new ToastService()).AddSingleton(new SiloPlayer.Helpers.NavigationService()).AddSingleton(new SettingsService(Program.ResultDirectory)).AddSingleton<IDashboardLayoutCache>(cache)
+            .AddSingleton(provider => new AccessibilityService(provider.GetRequiredService<SettingsService>(),
+                new ThemeService(provider.GetRequiredService<SettingsService>(), new SettingsApi(client))))
             .BuildServiceProvider();
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var previous = field.GetValue(null);
@@ -525,23 +527,27 @@ internal static partial class AdminDashboardNativeFixture
                     clipped.Add($"{id}: '{label.Text}' at {top:0.#}+{label.ActualHeight:0.#} in {element.ActualHeight:0.#}, value {value?.ActualHeight:0.#}");
             }
             Check(tiles.Length >= 6 && clipped.Count == 0, $"{width}px step{resizeStep} shows every stat tile label inside its tile ({tiles.Length} tiles) " + string.Join("; ", clipped));
-            if (width == 1024 && tiles.FirstOrDefault(tile => tile.Id == "stat-egress-now").Element is { } egress)
+            if (tiles.FirstOrDefault(tile => tile.Id == "stat-egress-now").Element is { } egress)
             {
-                await CaptureAsync(egress, $"stat-egress-now-{width}x{height}-step{resizeStep}.png");
-                // An unusually long value shrinks only to its floor, then ends in an ellipsis inside the tile.
+                if (width == 1024) await CaptureAsync(egress, $"stat-egress-now-{width}x{height}-step{resizeStep}.png");
+                // An unusually long value shrinks only to its floor, then ends in an ellipsis inside the tile, with all of it in a tooltip.
                 var value = Descendants(egress).OfType<TextBlock>().Single(text => text.FontSize >= 27);
                 var kept = value.Text;
-                value.Text = "123,456,789,012.3 Mbps";
+                Check(!value.IsTextTrimmed && ToolTipService.GetToolTip(value) == null, $"{width}px step{resizeStep} gives a value that fits no tooltip");
+                const string longValue = "123,456,789,012,345,678,901,234,567,890.5 Mbps";
+                value.Text = longValue;
                 await Task.Delay(200);
                 var origin = value.TransformToVisual(egress).TransformPoint(default);
                 var corner = value.TransformToVisual(egress).TransformPoint(new(value.ActualWidth, value.ActualHeight));
                 var scale = (corner.Y - origin.Y) / value.ActualHeight;
-                Check(scale >= 16d / 28 - .01 && value.IsTextTrimmed && corner.X <= egress.ActualWidth + .5,
+                Check(scale >= 16d / 28 - .01 && value.IsTextTrimmed && corner.X <= egress.ActualWidth + .5 && ToolTipService.GetToolTip(value) as string == longValue,
                     $"{width}px step{resizeStep} keeps a long stat value readable (scale {scale:0.###}, trimmed {value.IsTextTrimmed}, ends at {corner.X:0.#} of {egress.ActualWidth:0.#})");
-                await CaptureAsync(egress, $"stat-long-value-{width}x{height}-step{resizeStep}.png");
+                if (width == 1024) await CaptureAsync(egress, $"stat-long-value-{width}x{height}-step{resizeStep}.png");
                 value.Text = kept;
                 await Task.Delay(200);
+                Check(!value.IsTextTrimmed && ToolTipService.GetToolTip(value) == null, $"{width}px step{resizeStep} drops the tooltip with the long value");
             }
+            else Check(false, $"{width}px step{resizeStep} has the Egress tile");
             // The header's actions, hidden-notices chip to Scan All Libraries, stay inside the header; its end inset is the activity button's.
             var pageHeader = (FrameworkElement)((ContentControl)typeof(AdminDashboardPage).GetField("_header", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!).Content;
             var headerActions = Descendants(pageHeader).OfType<Button>().Where(button => button.Visibility == Visibility.Visible)
@@ -589,6 +595,7 @@ internal static partial class AdminDashboardNativeFixture
         page.ViewportWidthOverride = 1440;
         window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1440, 900));
         await Task.Delay(300);
+        await VerifyStatTextSizeAsync(page);
 
         // Customize: chrome, keyboard-equivalent edits and a debounced guarded save.
         page.ToggleCustomize();
@@ -704,6 +711,42 @@ internal static partial class AdminDashboardNativeFixture
         window.Content = null;
     }
 
+
+    /// <summary>The app's largest text size: navigation walks the page once, and a tile that redraws afterwards keeps the size.</summary>
+    private static async Task VerifyStatTextSizeAsync(AdminDashboardPage page)
+    {
+        var accessibility = SiloPlayer.App.Services.GetRequiredService<AccessibilityService>();
+        var settings = SiloPlayer.App.Services.GetRequiredService<SettingsService>();
+        var prefs = settings.Load(); prefs.UiTextScale = "x-large"; settings.Save(prefs);
+        try
+        {
+            accessibility.ApplySaved(page); page.UpdateLayout(); await Task.Delay(300);
+            var tiles = Descendants(page).OfType<FrameworkElement>().Where(element => element.GetType().Name.EndsWith("Tile", StringComparison.Ordinal)).ToArray();
+            TextBlock[] Values(FrameworkElement tile) => Descendants(tile).OfType<TextBlock>().Where(text => text.FontSize >= 27).ToArray();
+            var egress = tiles.Single(tile => tile.GetType().Name == "EgressNowTile");
+            var before = Values(egress).Single();
+            // The clock redraws this tile from the start every 30 seconds.
+            egress.GetType().GetMethod("RefreshClock")!.Invoke(egress, null);
+            await Task.Delay(300);
+            var after = Values(egress).Single();
+            Check(!ReferenceEquals(before, after) && Math.Abs(after.FontSize - 35) < .01, $"a redrawn Egress tile keeps the largest text ({after.FontSize:0.##})");
+            egress.GetType().GetMethod("RefreshClock")!.Invoke(egress, null);
+            await Task.Delay(300);
+            Check(Math.Abs(Values(egress).Single().FontSize - 35) < .01, "a second redraw does not compound the size");
+            var redraw = tiles.Select(tile => (Tile: tile, Method: tile.GetType().GetMethod("RenderNow", BindingFlags.Instance | BindingFlags.NonPublic)!)).ToArray();
+            foreach (var (tile, method) in redraw) method.Invoke(tile, null);
+            await Task.Delay(300);
+            var sizes = tiles.SelectMany(Values).Select(text => text.FontSize).ToArray();
+            Check(tiles.Length >= 6 && sizes.Length >= 6 && sizes.All(size => Math.Abs(size - 35) < .01),
+                $"every redrawn stat tile keeps the largest text ({sizes.Length} values of {tiles.Length} tiles: {string.Join(", ", sizes.Select(size => size.ToString("0.##")))})");
+            await CaptureAsync(egress, "stat-egress-now-x-large.png");
+        }
+        finally
+        {
+            prefs = settings.Load(); prefs.UiTextScale = "default"; settings.Save(prefs);
+            accessibility.ApplySaved(page); page.UpdateLayout(); await Task.Delay(200);
+        }
+    }
 
     private static async Task VerifyStableInteractionsAsync(AdminDashboardPage page)
     {

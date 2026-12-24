@@ -15,7 +15,14 @@ internal sealed class DashboardStatValue : Panel
     private readonly TextBlock _text;
     private double _scale = 1;
 
-    internal DashboardStatValue(TextBlock text) { _text = text; Children.Add(text); }
+    internal DashboardStatValue(TextBlock text)
+    {
+        _text = text; Children.Add(text);
+        // The whole value is in a tooltip only while the ellipsis hides part of it.
+        void Tip() => ToolTipService.SetToolTip(text, text.IsTextTrimmed ? text.Text : null);
+        text.IsTextTrimmedChanged += (_, _) => Tip();
+        text.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => Tip());
+    }
 
     protected override Size MeasureOverride(Size available)
     {
