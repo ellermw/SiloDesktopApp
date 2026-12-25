@@ -181,6 +181,9 @@ public sealed partial class ItemDetailPage
         WeakReferenceMessenger.Default.Unregister<MediaSurfaceChanged>(this);
         WeakReferenceMessenger.Default.Register<ItemDetailPage, MediaSurfaceChanged>(this,
             static (page, change) => page.OnSeriesWatchedChange(change));
+        WeakReferenceMessenger.Default.Unregister<MediaStateInvalidated>(this);
+        WeakReferenceMessenger.Default.Register<ItemDetailPage, MediaStateInvalidated>(this,
+            static (page, change) => page.OnSeriesStateInvalidated(change));
         _seriesEvents ??= App.Services.GetService<EventChannelClient>();
         if (_seriesEvents != null)
         {
@@ -519,7 +522,7 @@ public sealed partial class ItemDetailPage
             {
                 var episodes = await api.GetItemEpisodesAsync(season.ContentId, screen.Library, token);
                 if (!Current()) return;
-                screen.Episodes = episodes.Episodes;
+                AdoptSeriesEpisodes(screen, episodes.Episodes);
                 _ = LoadSeriesPlaybackAsync(screen);
                 await MergeSeriesRailAsync(screen, Current, token, align: false);
                 if (!Current()) return;
@@ -572,6 +575,16 @@ public sealed partial class ItemDetailPage
         }
     }
 
+    // The inventory below may still be waiting for its own answer, or never get one: the newer rows decide their own files.
+    private static void AdoptSeriesEpisodes(SeriesScreen screen, IReadOnlyList<Episode> episodes)
+    {
+        screen.PlaybackEpisodes = EpisodePlaybackInventory.Reconcile(screen.PlaybackEpisodes, screen.Episodes, episodes);
+        screen.Episodes = episodes;
+    }
+
+    private static bool NeedsSeriesPlayback(SeriesScreen screen)
+        => screen.Library != null && screen.Episodes.Any(row => row.Files is not { Count: > 0 });
+
     // Version scoping can leave a display row empty even though another library has a
     // playable file. Keep the optional inventory independent of the current hero.
     private async Task LoadSeriesPlaybackAsync(SeriesScreen screen)
@@ -579,13 +592,12 @@ public sealed partial class ItemDetailPage
         _seriesPlaybackRead?.Cancel();
         _seriesPlaybackRead = null;
         screen.PlaybackFailed = false;
-        if (screen.Library == null || screen.Selected is not { } season || _seriesSeasonLifetime == null
-            || !screen.Episodes.Any(row => row.Files is not { Count: > 0 }))
+        if (screen.Selected is not { } season || _seriesSeasonLifetime == null || !NeedsSeriesPlayback(screen))
         {
             screen.PlaybackEpisodes = null;
             return;
         }
-        // Until the new answer arrives, cards keep the last one: a refresh must not take Play away.
+        // Until the new answer arrives, cards keep the reconciled last one: a refresh must not take Play away.
         using var read = CancellationTokenSource.CreateLinkedTokenSource(_seriesSeasonLifetime.Token);
         _seriesPlaybackRead = read;
         _seriesRetry!.Visibility = _seriesRailStatus!.Visibility = Visibility.Collapsed;
@@ -724,10 +736,11 @@ public sealed partial class ItemDetailPage
         _seriesMore!.Visibility = screen.Selected != null ? Visibility.Visible : Visibility.Collapsed;
         _seriesMore.IsEnabled = screen.Loaded && !screen.Failed;
         _seriesSeasonPanel!.Visibility = screen.ShowSeason && screen.Selected != null ? Visibility.Visible : Visibility.Collapsed;
-        // As on the web page, a failed playback answer belongs to the open season panel, with its reason.
+        // As on the web page, a failed playback answer belongs to the open season panel, with its reason. Both show and
+        // hide together, whatever else the rail is still reading.
         var playbackFailed = screen.PlaybackFailed && screen.ShowSeason;
         _seriesRetry!.Visibility = screen.Failed || screen.SeasonMissing || playbackFailed ? Visibility.Visible : Visibility.Collapsed;
-        var showStatus = !screen.Loading && (screen.Failed || screen.SeasonMissing || playbackFailed
+        var showStatus = playbackFailed || !screen.Loading && (screen.Failed || screen.SeasonMissing
             || screen.Loaded && screen.Selected != null && screen.Cards.Count == 0);
         _seriesRailStatus!.Visibility = showStatus ? Visibility.Visible : Visibility.Collapsed;
         if (showStatus)
@@ -787,6 +800,7 @@ public sealed partial class ItemDetailPage
         });
         UpdateSeriesNavigationSize(ActualWidth);
         UpdateSeriesArrowState();
+        _embeddedSeasonPage?.RefreshEmbeddedPlayback();
     }
 
     private static int SeriesCardActionIndex(Button button)
@@ -1115,6 +1129,7 @@ public sealed partial class ItemDetailPage
     {
         WeakReferenceMessenger.Default.Unregister<SeriesRequestChanged>(this);
         WeakReferenceMessenger.Default.Unregister<MediaSurfaceChanged>(this);
+        WeakReferenceMessenger.Default.Unregister<MediaStateInvalidated>(this);
         _seriesNavigationRead?.Cancel();
         _seriesNavigationRead?.Dispose();
         _seriesNavigationRead = null;
@@ -1214,6 +1229,24 @@ public sealed partial class ItemDetailPage
             && ViewModel.Item is { Type: "episode" } item && item.SeriesId == screen.Id)
             ViewModel.ApplyWatchedChange(change, season);
         QueueSeriesRefresh(recoverFailed: true);
+    }
+
+    // Watched and progress changes made elsewhere arrive here, already batched. An episode's own view model
+    // ignores those of its siblings, and a series' only follows its totals.
+    private void OnSeriesStateInvalidated(MediaStateInvalidated change)
+    {
+        if (!change.RefreshDetails) return; // The immediate copy retires reads; the batched one that follows refreshes.
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => OnSeriesStateInvalidated(change));
+            return;
+        }
+        if (_seriesScreen is not { } screen || !App.Services.GetRequiredService<CatalogApi>().IsCurrentContext(change.Context)) return;
+        var played = change.PlaybackStateContentIds ?? change.ContentIds;
+        var related = played.Count > 0 && (change.SeriesIds.Contains(screen.Id) || played.Contains(screen.Id)
+            || screen.Selected != null && played.Contains(screen.Selected.ContentId) || played.Any(screen.Rail.ContainsEpisode));
+        // Events can be lost while the connection was down. Rows read since it came back already include them.
+        if (related || change.CatchUp && screen.Context != change.Context) QueueSeriesRefresh(recoverFailed: true);
     }
 
     private void OnSeriesEvent(string channel, string eventName, System.Text.Json.JsonElement data)
