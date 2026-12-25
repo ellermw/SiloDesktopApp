@@ -605,6 +605,9 @@ public sealed partial class MainWindow : Window
             catch (Exception ex) { LocalLog.AppendLine("silocast.txt", $"shutdown_failed | {ex.GetType().Name}"); }
             finally
             {
+                // A completed save and an idle receiver can drain synchronously. Let
+                // WinUI finish the canceled AppWindow.Closing callback before closing again.
+                await Task.Yield();
                 _receiverShutdownComplete = true;
                 Close();
             }
