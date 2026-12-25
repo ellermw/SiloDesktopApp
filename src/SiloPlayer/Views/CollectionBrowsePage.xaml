@@ -49,7 +49,9 @@
         <controls:CollectionHeroBackdrop x:Name="HeroBackdrop" Grid.Row="0" Grid.RowSpan="2" Margin="0,0,0,-96" />
 
         <!-- Header (pinned WebUI CollectionPageHero): back, eyebrow, title, byline, description, then Shuffle and the owner/Home actions. -->
-        <Grid x:Name="CollectionHeaderGrid" Grid.Row="0" MaxWidth="1400" HorizontalAlignment="Stretch" Margin="40,24,40,20" RowSpacing="16" ColumnSpacing="16">
+        <ScrollViewer x:Name="CollectionHeaderScroll" Grid.Row="0" HorizontalContentAlignment="Stretch"
+                      HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <Grid x:Name="CollectionHeaderGrid" MaxWidth="1400" HorizontalAlignment="Stretch" Margin="40,24,40,20" RowSpacing="16" ColumnSpacing="16">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -166,6 +168,7 @@
                 </Button>
             </controls:WrapPanel>
         </Grid>
+        </ScrollViewer>
 
         <Grid x:Name="CollectionToolbar" Grid.Row="1" MaxWidth="1400" HorizontalAlignment="Stretch" Margin="40,0,40,16" ColumnSpacing="10">
             <Grid.ColumnDefinitions>

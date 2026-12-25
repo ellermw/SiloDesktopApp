@@ -144,6 +144,7 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
         _kept.Forget();
         _currentArgs = args;
         CollectionToolbar.Visibility = Visibility.Visible;
+        CollectionHeaderScroll.ChangeView(null, 0, null, true);
         TitleText.Text = args.Title;
 
         // Pinning is exposed on the library collection cards, matching the
@@ -611,6 +612,8 @@ public sealed partial class CollectionBrowsePage : Page, IKeptForBack
     private void CollectionBrowsePage_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         var gutter = e.NewSize.Width < 640 ? 16 : e.NewSize.Width < 1024 ? 24 : 40;
+        // Keep the toolbar and posters reachable even when the wrapped title is taller than the page.
+        CollectionHeaderScroll.MaxHeight = e.NewSize.Height / 2;
         CollectionHeaderGrid.Margin = new Thickness(gutter, e.NewSize.Width < 640 ? 16 : 24, gutter, 16);
         CollectionToolbar.Margin = new Thickness(gutter, 0, gutter, 14);
         ContentScroll.Padding = new Thickness(gutter, 0, gutter, 24);

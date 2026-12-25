@@ -60,6 +60,7 @@ internal static partial class CollectionsPresentationNativeFixture
             await fixture.GroupsSurviveRebuildAsync();
             await fixture.ServerPaginationAsync();
             await fixture.HeroAsync();
+            await fixture.LongTitleViewportAsync();
             await fixture.HeroMoreActionsAsync();
             await fixture.CollectionPickerPartialFailuresAsync();
         }
@@ -417,6 +418,41 @@ internal static partial class CollectionsPresentationNativeFixture
             await HeroOwnerAndFallbacksAsync();
             await HeroArtworkOwnershipAsync();
             Log("PASS: collection page hero at 1280/460: thumbhash then backdrop, description clamp, eyebrow, count in filter bar, actions and plain fallbacks.");
+        }
+
+        internal async Task LongTitleViewportAsync()
+        {
+            wire.Reset(own: 1, shared: 0, libraries: 0);
+            var name = string.Join(" ", Enumerable.Repeat(new string('W', 12), 12));
+            var (frame, page) = await OpenCollection(1280, 640, new CollectionBrowsePage.NavArgs { CollectionId = "own-1", Title = name, IsUserCollection = true });
+            try
+            {
+                var title = (TextBlock)page.FindName("TitleText");
+                var header = (ScrollViewer)page.FindName("CollectionHeaderScroll");
+                var toolbar = (Grid)page.FindName("CollectionToolbar");
+                var content = (ScrollViewer)page.FindName("ContentScroll");
+                var posters = (ItemsRepeater)page.FindName("PosterRepeater");
+                Windows.Foundation.Rect Bounds(FrameworkElement element) => element.TransformToVisual(page).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+                var edit = (Button)page.FindName("CollectionEditButton");
+                await Until(() => edit.Visibility == Visibility.Visible && content.ViewportHeight > 0 && posters.TryGetElement(0) is PosterCard);
+                foreach (var (width, height) in new[] { (1280, 640), (900, 480) })
+                {
+                    frame.Width = width;
+                    frame.Height = height;
+                    await Layout(frame, width, height);
+                    Check(title.Text == name && title.ActualHeight > height && header.ScrollableHeight > 0, $"The full title must wrap and scroll at {width}x{height}.");
+                    header.ChangeView(null, 0, null, true);
+                    await Until(() => Bounds(title).Top >= 0 && Bounds(title).Top < Bounds(header).Bottom);
+                    header.ChangeView(null, header.ScrollableHeight, null, true);
+                    await Until(() => Bounds(title).Bottom <= Bounds(header).Bottom + 1 && Bounds(title).Bottom > 0);
+                    Check(toolbar.ActualHeight > 0 && Bounds(toolbar).Top >= Bounds(header).Bottom - 1
+                        && Bounds(toolbar).Bottom <= Bounds(content).Top + 1 && content.ViewportHeight >= 100,
+                        $"The toolbar and poster viewport must remain usable at {width}x{height}.");
+                    content.ChangeView(null, content.ScrollableHeight, null, true);
+                    await Until(() => posters.TryGetElement(5) is PosterCard last && Bounds(last).Bottom <= height + 1 && Bounds(last).Bottom > Bounds(content).Top);
+                }
+            }
+            finally { parent.Children.Remove(frame); }
         }
 
         private async Task HeroOwnerAndFallbacksAsync()
