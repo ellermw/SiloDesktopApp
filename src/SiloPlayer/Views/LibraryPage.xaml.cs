@@ -1033,7 +1033,7 @@ public sealed partial class LibraryPage : Page,
         var owner = message.Identity ?? catalog.CaptureIdentityContext();
         var visit = _libraryVisit;
         if (!catalog.IsCurrentIdentityContext(owner)) return;
-        DispatcherQueue.TryEnqueue(async () =>
+        DispatcherQueue.TryEnqueue(() => _ = ViewModel.ProgressReads.RunAsync(message.ContentId, async ownsRead =>
         {
             var query = ViewModel.QueryVersion;
             bool Current() => _isNavigated && visit == _libraryVisit && query == ViewModel.QueryVersion &&
@@ -1044,8 +1044,8 @@ public sealed partial class LibraryPage : Page,
             {
                 if (ViewModel.HasCachedItem(message.ContentId))
                 {
-                    var data = await message.ReadServerProgressAsync(catalog, owner, ViewModel.Library?.Id, Current);
-                    if (data != null && ViewModel.UpdateCachedItems(message.ContentId,
+                    var data = await message.ReadServerProgressAsync(catalog, owner, ViewModel.Library?.Id, () => ownsRead() && Current());
+                    if (data != null && ownsRead() && Current() && ViewModel.UpdateCachedItems(message.ContentId,
                         item => MediaItemStateUpdater.ApplyPlaybackProgress(item, data, message.UpdatedAt)) > 0)
                         RefreshVisibleItemState(message.ContentId);
                 }
@@ -1061,7 +1061,7 @@ public sealed partial class LibraryPage : Page,
                     message.UpdatedAt));
             if (changed > 0) RefreshVisibleItemState(message.ContentId);
             QueueRecommendedRefresh();
-        });
+        }));
     }
 
     private void RefreshVisibleItemState(string contentId)

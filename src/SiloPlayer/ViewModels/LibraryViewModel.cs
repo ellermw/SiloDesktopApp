@@ -488,6 +488,7 @@ public partial class LibraryViewModel : ObservableObject
 
     /// <summary>Changes with every new query, so read-ahead queued for an earlier one can be skipped.</summary>
     internal int QueryVersion => _queryVersion;
+    internal SiloPlayer.Messaging.CardProgressReads ProgressReads { get; } = new();
 
     // A bounded neighborhood: one screen behind and three ahead in the direction of travel, worked
     // nearest-first, then behind. Never one request per wheel tick or a fan-out across the library.
@@ -538,6 +539,7 @@ public partial class LibraryViewModel : ObservableObject
         // An absent item can be present in a pending refresh response, and a
         // mutation can change filtered membership even when no held DTO changed.
         _cardMutationRevision++;
+        ProgressReads.Invalidate(contentId);
 
         var matches = CachedItems(contentId)
             .Distinct<MediaItem>(ReferenceEqualityComparer.Instance)

@@ -3417,9 +3417,9 @@ public partial class PlayerService : IDisposable
             var retiringIdentity = ProgressIdentityFor(retiringManager);
             var multipartProgress = retiringManager.UsesMultipartTimeline;
             var canCompleteMultipartItem = retiringManager.IsFinalMultipartPart;
-            var finalPosition = multipartProgress ? PlaybackRecoveryPosition : CurrentMediaPosition;
+            var (finalPosition, retiringDuration) = ProgressSample(retiringManager,
+                multipartProgress ? PlaybackRecoveryPosition : CurrentMediaPosition, CurrentMediaDuration);
             var retiringContentId = ContentId;
-            var retiringDuration = CurrentMediaDuration;
             _mpv?.Stop();
             RefreshAfterPlayback();
             retiringSessionTask = retiringManager.TryRetireSessionAsync(
@@ -4030,7 +4030,7 @@ public partial class PlayerService : IDisposable
                 "Reconnecting playback",
                 "The server connection was interrupted. Resuming from your current position…",
                 "warning");
-            _ = RecoverInterruptedStreamAsync(CurrentMediaPosition, "progress-reporting-failed");
+            _ = RecoverInterruptedStreamAsync(ProgressSample(_playbackManager, CurrentMediaPosition).Position, "progress-reporting-failed");
         };
         if (dispatcher != null)
             dispatcher.TryEnqueue(() => handle());
@@ -4740,8 +4740,9 @@ public partial class PlayerService : IDisposable
         var roomStartupPosition = IsWatchTogetherPlayback && !_transportHasFirstOutput
             ? RoomPlaybackStartPosition?.Invoke() : null;
         var completedBook = _completedAudiobook;
+        var hadOutput = _transportHasFirstOutput && _nativeOutputOwner?.Session?.SessionId == session.SessionId;
         var resumePosition = roomStartupPosition ?? completedBook?.ReloadPosition
-            ?? Math.Max(0, currentPosition - (_transportHasFirstOutput ? 2 : 0));
+            ?? Math.Max(0, currentPosition - (hadOutput ? 2 : 0));
         // Player state uses whole-book time; session requests and native loads use the current part's clock.
         var sessionPosition = ToSessionPosition(resumePosition);
         var loadingOwner = _playbackCts;
@@ -5915,6 +5916,17 @@ public partial class PlayerService : IDisposable
             _canSeekAnywhere ? "true" : "false");
     }
 
+    // A replacement starts reporting before subtitle reconciliation and native load.
+    // Until then both mpv's clock and its duration belong to the outgoing file.
+    private (double Position, double Duration) ProgressSample(PlaybackManager? manager, double position, double duration = 0)
+    {
+        if (manager?.CurrentSession is not { } session || _nativeOutputOwner?.Session?.SessionId == session.SessionId)
+            return (position, duration);
+        return IsAudiobook
+            ? (_audiobookPartOffsetSeconds + session.Position, duration)
+            : (session.Position, session.DurationSeconds ?? 0);
+    }
+
     private double CurrentMediaPosition
         => _completedAudiobook?.Position ?? (_mpv != null
             ? PlaybackTimeline.ToMediaTime(_mpv.Position, _timelineOffsetSeconds) +
@@ -6237,7 +6249,7 @@ public partial class PlayerService : IDisposable
             var end = suppressed ?? CaptureEpisodeEnd(trigger);
             _suppressedEpisodeEnd = null;
             if (CurrentEpisodeBoundary(end) && IsCurrentPlaybackSeriesEpisode() && !IsAudiobook &&
-                PlaybackPartSequence.NextFileId(WatchDetail, ActiveMediaFileId) == null)
+                !PlaybackPartSequence.HasLaterPart(WatchDetail, ActiveMediaFileId))
             {
                 // A seek can start before we sample mpv. Carry an ordinary signal
                 // as unverified so refusal still checks for a genuine media end.
@@ -6379,6 +6391,12 @@ public partial class PlayerService : IDisposable
         if (ContentId != null && PlaybackPartSequence.NextFileId(WatchDetail, ActiveMediaFileId) is int nextPartFileId)
         {
             _ = ContinueVideoPartAsync(ContentId, nextPartFileId);
+            return;
+        }
+        if (PlaybackPartSequence.HasLaterPart(WatchDetail, ActiveMediaFileId))
+        {
+            SetPaused(true);
+            ShowNotice("Next part unavailable", "The next part of this title is not available in this library.", "warning");
             return;
         }
         if (IsShufflePlayback)
@@ -6601,7 +6619,7 @@ public partial class PlayerService : IDisposable
             UpdateDisplayWakeLock(!paused && !_closing && State != PlayerState.Idle);
             if (IsAudiobook)
                 _audiobookPausedAt = paused ? DateTimeOffset.UtcNow : null;
-            var mediaPosition = PlaybackRecoveryPosition;
+            var mediaPosition = ProgressSample(_playbackManager, PlaybackRecoveryPosition).Position;
             UpdatePlaybackManagerPosition(mediaPosition, paused);
             if (!_closing && !_switchingContent && State != PlayerState.Idle)
                 _ = ReportSeekProgressAsync(mediaPosition, paused);
@@ -6990,7 +7008,7 @@ public partial class PlayerService : IDisposable
             var inheritedGrant = acceptSelection != null ? PendingSubtitleGrant(null) : null;
             var wasPaused = inheritedGrant?.PauseIntent ?? CaptureUserPausedState();
             bool PauseIntent() { lock (_playbackBusyLock) return inheritedGrant?.PauseIntent ?? wasPaused; }
-            var currentPos = CurrentMediaPosition;
+            var currentPos = ProgressSample(manager, CurrentMediaPosition).Position;
             var previousSession = manager.CurrentSession;
             var multipartTimeline = manager.SupportsMultipartTimeline &&
                 (manager.UsesMultipartTimeline || PlaybackPartSequence.IsMultipart(WatchDetail, version.FileId));
@@ -7035,13 +7053,13 @@ public partial class PlayerService : IDisposable
                     ct: ct);
                 if (!CurrentSwitch() || !ResumePlaybackBusy(busyOwner)) return;
                 AnnouncePlaybackSession(session.SessionId);
+                var effectiveVersion = multipartTimeline && WatchDetail is { } acceptedDetail
+                    ? AdoptVideoSource(acceptedDetail, session)
+                    : version;
                 var streamUrl = manager.StreamUrl;
                 if (string.IsNullOrWhiteSpace(streamUrl))
                     throw new InvalidOperationException("No stream URL for selected version.");
 
-                var effectiveVersion = multipartTimeline && WatchDetail is { } acceptedDetail
-                    ? AdoptVideoSource(acceptedDetail, session)
-                    : version;
                 var prepared = await PreparePlaybackTransportAsync(
                     session,
                     effectiveVersion,
@@ -7089,14 +7107,16 @@ public partial class PlayerService : IDisposable
                     if (!CurrentSwitch()) return;
                     LogToFile("player_quality_switch_error.txt", ex.ToString());
                     ErrorMessage = $"Failed to switch quality: {ex.Message}";
-                    if (manager.CurrentSession == null || manager.SessionRetirementPending)
+                    var active = manager.CurrentSession;
+                    var adopted = replacementAccepted || !ReferenceEquals(active, survivingSession) ? active : null;
+                    if (active == null || manager.SessionRetirementPending)
                     {
                         // Retirement is the point of no return: the old transport may
                         // no longer run, even when the replacement was never accepted.
-                        EnterPlaybackTerminalState(ex, currentPos, "version-switch-failed", PauseIntent(), previousSession);
+                        EnterPlaybackTerminalState(ex, adopted?.Position ?? currentPos,
+                            "version-switch-failed", PauseIntent(), active ?? previousSession);
                     }
-                    else if ((replacementAccepted || !ReferenceEquals(manager.CurrentSession, survivingSession)) &&
-                        !_closing && ReferenceEquals(_playbackManager, manager))
+                    else if (adopted != null && !_closing && ReferenceEquals(_playbackManager, manager))
                     {
                         _prematureEofRecoveryActive = true;
                         SetSwitchingContent(true);
@@ -7105,7 +7125,7 @@ public partial class PlayerService : IDisposable
                             "Reconnecting playback",
                             "The version switch was interrupted. Restoring playback from your current position…",
                             "warning");
-                        _ = RecoverInterruptedStreamAsync(currentPos, "version-switch-failed");
+                        _ = RecoverInterruptedStreamAsync(adopted.Position, "version-switch-failed");
                     }
                     else
                     {
@@ -10277,13 +10297,7 @@ public partial class PlayerService : IDisposable
 
         string? closedContentId = ContentId;
         var closingManager = _playbackManager;
-        // Progress starts at adoption. Before this session's first native load, mpv may
-        // still point at the previous file; the accepted position is relative to the part.
-        double closedPosition = IsAudiobook && closingManager is { CurrentSessionEnded: true, CurrentSession: { } ended } &&
-            _nativeOutputOwner?.Session?.SessionId != ended.SessionId
-            ? _audiobookPartOffsetSeconds + ended.Position
-            : PlaybackRecoveryPosition;
-        double closedDuration = CurrentMediaDuration;
+        var (closedPosition, closedDuration) = ProgressSample(closingManager, PlaybackRecoveryPosition, CurrentMediaDuration);
         var audiobookProgressTask = IsAudiobook
             ? ReportAudiobookProgressAsync(closedPosition, force: true)
             : Task.CompletedTask;

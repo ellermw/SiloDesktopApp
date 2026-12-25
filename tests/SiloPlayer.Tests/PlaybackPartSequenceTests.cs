@@ -58,14 +58,47 @@ public sealed class PlaybackPartSequenceTests
         Assert.Equal(expectedPosition, result.Position);
     }
 
+    [Theory]
+    [InlineData(3500, 3550, 3499)]
+    [InlineData(3500, 3500, 3499)]
+    [InlineData(3500, 3499.5, 3499.5)]
+    [InlineData(0, 3550, 3550)]
+    [InlineData(double.NaN, 3550, 3550)]
+    public void SamePartCopySwitchStaysInsideKnownDuration(double duration, double position, double expected)
+    {
+        var detail = SplitAndSingle();
+        var shorter = new FileVersion { FileId = 4, Duration = duration };
+        detail.PlaybackVariants[0].Parts[1].Versions.Add(shorter);
+        Assert.Equal((shorter, expected), PlaybackPartSequence.ResolveVersionSwitch(detail, 2, shorter, position));
+    }
+
     [Fact]
     public void ScopedInventoryDoesNotMistakeItsOnlyVisiblePartForTheLastPart()
     {
         var detail = SplitAndSingle();
         detail.PlaybackVariants[0].Parts.RemoveAt(0);
         Assert.False(PlaybackPartSequence.IsLastPart(detail, 2));
+        Assert.Equal((0, 2), PlaybackPartSequence.PartOf(detail, 2));
+        Assert.True(PlaybackPartSequence.HasLaterPart(detail, 2));
+        Assert.Null(PlaybackPartSequence.NextFileId(detail, 2));
         Assert.False(PlaybackPartSequence.IsLastPart(detail, 999));
         detail.Versions[2].PresentationPartIndex = detail.Versions[2].PresentationPartTotal = 2;
+        Assert.True(PlaybackPartSequence.IsLastPart(detail, 3));
+        Assert.Equal((1, 2), PlaybackPartSequence.PartOf(detail, 3));
+    }
+
+    [Fact]
+    public void MissingMiddlePartBlocksBothNextUpAndSkippingToTheThirdPart()
+    {
+        var detail = SplitAndSingle();
+        var variant = detail.PlaybackVariants[0];
+        variant.PartCount = 3;
+        variant.Parts[0].PartIndex = 3;
+        var part = PlaybackPartSequence.PartOf(detail, 2)!.Value;
+        Assert.Equal((0, 3), part);
+        Assert.False(NextUpPromptTiming.IsDue(30, 3600, 3590, part.Index, part.Count));
+        Assert.True(PlaybackPartSequence.HasLaterPart(detail, 2));
+        Assert.Null(PlaybackPartSequence.NextFileId(detail, 2));
         Assert.True(PlaybackPartSequence.IsLastPart(detail, 3));
     }
 

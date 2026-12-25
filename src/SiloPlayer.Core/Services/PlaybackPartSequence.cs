@@ -12,55 +12,46 @@ public enum VideoStartIntent
 public static class PlaybackPartSequence
 {
     public static bool IsMultipart(WatchDetailResponse? detail, int fileId)
-    {
-        var variant = detail?.PlaybackVariants.FirstOrDefault(candidate => candidate.Parts.Any(
-            part => part.Versions.Any(version => version.FileId == fileId)));
-        return variant is { PartCount: > 1 } || variant?.Parts.Count > 1 ||
-            detail?.Versions.Any(version => version.FileId == fileId && version.PresentationPartTotal > 1) == true ||
-            variant?.Parts.Any(part => part.Versions.Any(version => version.PresentationPartTotal > 1)) == true;
-    }
+        => PartOf(detail, fileId) is { Count: > 1 };
 
     /// <summary>Zero-based index and count of the parts of the variant holding <paramref name="currentFileId"/>; null when unknown.</summary>
     public static (int Index, int Count)? PartOf(WatchDetailResponse? detail, int? currentFileId)
     {
         if (detail == null || !currentFileId.HasValue) return null;
+        var version = detail.Versions.FirstOrDefault(file => file.FileId == currentFileId);
+        var total = version?.PresentationPartTotal ?? 0;
         foreach (var variant in detail.PlaybackVariants)
         {
-            var parts = variant.Parts.OrderBy(part => part.PartIndex).ToList();
-            var index = parts.FindIndex(part => part.Versions.Any(version => version.FileId == currentFileId));
-            if (index >= 0) return (index, parts.Count);
+            var part = variant.Parts.FirstOrDefault(p => p.Versions.Any(file => file.FileId == currentFileId));
+            if (part == null) continue;
+            // Scoped inventories can omit earlier, intermediate or later parts. Never
+            // renumber the remaining entries; legacy lists can start at index zero.
+            total = Math.Max(total, variant.PartCount);
+            foreach (var candidate in variant.Parts)
+                foreach (var file in candidate.Versions)
+                    total = Math.Max(total, file.PresentationPartTotal ?? 0);
+            if (variant.Parts.Count == 1 && total <= 1) return (0, 1);
+            var first = variant.Parts.Any(p => p.PartIndex == 0) ? 0 : 1;
+            var last = variant.Parts.Max(p => p.PartIndex);
+            return (part.PartIndex - first, Math.Max(total, last - first + 1));
         }
-        return null;
+        return total > 1 ? (Math.Max(0, (version?.PresentationPartIndex ?? 1) - 1), total) : null;
     }
 
     public static bool IsLastPart(WatchDetailResponse? detail, int? currentFileId)
-    {
-        if (detail == null || !currentFileId.HasValue) return false;
-        var version = detail.Versions.FirstOrDefault(file => file.FileId == currentFileId);
-        foreach (var variant in detail.PlaybackVariants)
-        {
-            foreach (var part in variant.Parts)
-            {
-                var file = part.Versions.FirstOrDefault(file => file.FileId == currentFileId);
-                if (file == null) continue;
-                var declaredCount = Math.Max(variant.PartCount, file.PresentationPartTotal ?? version?.PresentationPartTotal ?? 0);
-                if (declaredCount > 1) return part.PartIndex == declaredCount;
-                return variant.Parts.Count > 1 && part.PartIndex == variant.Parts.Max(candidate => candidate.PartIndex);
-            }
-        }
-        return version is { PresentationPartTotal: > 1 } &&
-            version.PresentationPartIndex == version.PresentationPartTotal;
-    }
+        => PartOf(detail, currentFileId) is { Count: > 1 } part && part.Index == part.Count - 1;
+
+    public static bool HasLaterPart(WatchDetailResponse? detail, int? currentFileId)
+        => PartOf(detail, currentFileId) is { } part && part.Index < part.Count - 1;
 
     public static int? NextFileId(WatchDetailResponse? detail, int? currentFileId)
     {
         if (detail == null || !currentFileId.HasValue) return null;
         foreach (var variant in detail.PlaybackVariants)
         {
-            var parts = variant.Parts.OrderBy(part => part.PartIndex).ToList();
-            var index = parts.FindIndex(part => part.Versions.Any(version => version.FileId == currentFileId));
-            if (index < 0) continue;
-            var next = parts.ElementAtOrDefault(index + 1);
+            var current = variant.Parts.FirstOrDefault(p => p.Versions.Any(file => file.FileId == currentFileId));
+            if (current == null) continue;
+            var next = variant.Parts.FirstOrDefault(p => p.PartIndex == current.PartIndex + 1);
             return next?.DefaultFileId ?? next?.Versions.FirstOrDefault()?.FileId;
         }
         return null;
@@ -78,8 +69,17 @@ public static class PlaybackPartSequence
 
         var (sourceVariant, sourceParts, sourceIndex) = source.Value;
         var (targetVariant, targetParts, targetIndex) = target.Value;
+        static double? KnownDuration(FileVersion? file) => file is { Duration: > 0 } && double.IsFinite(file.Duration)
+            ? file.Duration : null;
+        double Duration(FileVersion file) => KnownDuration(detail.Versions.FirstOrDefault(v => v.FileId == file.FileId))
+            ?? KnownDuration(file) ?? (file.FileId == requested.FileId ? KnownDuration(requested) : null) ?? 0;
+        static double InsideCopy(double position, double duration) => duration > 0 && position >= duration
+            ? Math.Max(0, duration - 1) : Math.Max(0, position);
         if (sourceVariant != null && ReferenceEquals(sourceVariant, targetVariant))
-            return (requested, sourceIndex == targetIndex ? currentPosition : 0);
+        {
+            var copy = targetParts[targetIndex].Versions.First(file => file.FileId == requested.FileId);
+            return (requested, sourceIndex == targetIndex ? InsideCopy(currentPosition, Duration(copy)) : 0);
+        }
 
         if (!TryReadDurations(sourceVariant, sourceParts, out var sourceDurations) ||
             !TryReadDurations(targetVariant, targetParts, out var targetDurations))
@@ -94,9 +94,6 @@ public static class PlaybackPartSequence
         }
 
         var part = targetParts[index];
-        double Duration(FileVersion file) => detail.Versions.FirstOrDefault(
-            version => version.FileId == file.FileId && double.IsFinite(version.Duration) && version.Duration > 0)?.Duration
-            ?? (double.IsFinite(file.Duration) && file.Duration > 0 ? file.Duration : 0);
         var candidates = part.Versions.Where(file => Duration(file) <= 0 || Duration(file) > position).ToList();
         var targetFile = index == targetIndex && candidates.Any(file => file.FileId == requested.FileId)
             ? requested
@@ -105,9 +102,8 @@ public static class PlaybackPartSequence
                 ?? candidates.FirstOrDefault(file => file.FileId == part.DefaultFileId)
                 ?? candidates.FirstOrDefault()
                 ?? (index == targetIndex ? requested : part.Versions[0]);
-        var duration = Duration(targetFile);
-        if (duration <= 0) duration = targetDurations[index];
-        return (targetFile, position < duration ? position : Math.Max(0, duration - 1));
+        var duration = Duration(part.Versions.First(file => file.FileId == targetFile.FileId));
+        return (targetFile, InsideCopy(position, duration > 0 ? duration : targetDurations[index]));
     }
 
     private static (PlaybackVariant? Variant, PlaybackVariantPart[] Parts, int Index)? ResolveParts(

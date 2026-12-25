@@ -299,10 +299,12 @@ internal static partial class EpisodeQuickPlayNativeFixture
         internal bool MultipartTimeline, MultipartPlayed;
         internal bool ScopedMultipartInventory;
         internal bool MissingNextMultipartProgress;
+        internal bool HoldMultipartReplan, FailMultipartReplan, RefuseMultipartStart;
         internal double MultipartPosition = 1320;
         internal List<JsonElement> MultipartStops { get; } = [];
         internal List<JsonElement> MultipartReplans { get; } = [];
         internal bool MultipartGrid;
+        internal TaskCompletionSource<bool>? HeldGridProgress;
         internal List<Uri> MultipartGridReads { get; } = [];
         private readonly Dictionary<string, int> _multipartFiles = [];
         private int _multipartSessionCount;
@@ -341,6 +343,12 @@ internal static partial class EpisodeQuickPlayNativeFixture
             if (MultipartGrid && path == "/api/v2/catalog/items/grid-multipart")
             {
                 MultipartGridReads.Add(request.RequestUri);
+                if (HeldGridProgress is { } held)
+                {
+                    var played = await held.Task.WaitAsync(ct);
+                    return Json(JsonSerializer.Serialize(new { content_id = "grid-multipart",
+                        user_data = new { position_seconds = 210, duration_seconds = 600, played } }));
+                }
                 return Json("""
                     {"content_id":"grid-multipart","title":"Split movie","type":"movie",
                      "user_data":{"position_seconds":390,"duration_seconds":600,"is_in_progress":true,"played":true}}
@@ -464,6 +472,11 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 if (HoldStart) { BoundaryStarted.TrySetResult(); await ReleaseBoundary.Task.WaitAsync(ct); }
                 if (MultipartTimeline && AcceptStart)
                 {
+                    if (RefuseMultipartStart)
+                    {
+                        RefuseMultipartStart = false;
+                        return new(HttpStatusCode.NotFound);
+                    }
                     var start = json.RootElement;
                     var file = int.Parse(start.GetProperty("file_id").GetString()!, System.Globalization.CultureInfo.InvariantCulture);
                     var explicitPosition = start.TryGetProperty("start_position", out var positionElement);
@@ -483,6 +496,17 @@ internal static partial class EpisodeQuickPlayNativeFixture
             {
                 using var replan = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 MultipartReplans.Add(replan.RootElement.Clone());
+                if (HoldMultipartReplan)
+                {
+                    BoundaryStarted.TrySetResult();
+                    await ReleaseBoundary.Task.WaitAsync(ct);
+                }
+                if (FailMultipartReplan)
+                {
+                    FailMultipartReplan = false;
+                    RefuseMultipartStart = true;
+                    return Json("""{"protocol_version":3,"outcome":"adaptation_unavailable","terminal":{"reason":"replacement_required","retryable":true}}""");
+                }
                 return MultipartPlan(path.Split('/')[^2], replanFile, replan.RootElement.GetProperty("position_seconds").GetDouble());
             }
             if (request.Method == HttpMethod.Delete)
@@ -536,6 +560,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
         {
             var duration = file switch { 42 => 1200, 43 => 70, 45 => 2100, _ => 900 };
             var revision = ++_multipartPlanCount;
+            var subtitles = HoldMultipartReplan || FailMultipartReplan
+                ? JsonSerializer.Serialize(new[] { new { track_id = $"file:{file}:subtitle:0", combined_index = 0,
+                    source = "embedded", stream_index = 2, language = "eng", codec = "subrip", native_selectable = true } }) : "[]";
             return Json($$$$"""
                 {"protocol_version":3,"outcome":"playable","session_id":"{{{{session}}}}","playback_plan":{
                 "plan_id":"{{{{session}}}}-plan-{{{{revision}}}}","plan_attempt_key":"{{{{session}}}}-key-{{{{revision}}}}","session_id":"{{{{session}}}}",
@@ -543,7 +570,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 "stream":{"url":"https://quickplay.fixture.invalid/stream/direct/fixture","protocol":"http_progressive"},
                 "timeline":{"can_seek_anywhere":true,"source_start_seconds":{{{{position.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}}},
                 "source":{"bitrate_kbps":1536,"duration_seconds":{{{{duration}}}}},
-                "selected_tracks":{"audio":{"id":"file:{{{{file}}}}:audio:0","index":0}},"subtitle":{"mode":"off","inventory":[]}}}
+                "selected_tracks":{"audio":{"id":"file:{{{{file}}}}:audio:0","index":0}},"subtitle":{"mode":"off","inventory":{{{{subtitles}}}} }}}
                 """);
         }
         private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };

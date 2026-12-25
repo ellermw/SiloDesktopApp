@@ -66,6 +66,7 @@ public sealed partial class CatalogPage : Page,
     private int? _retainedSectionWindowSize;
     private bool _retainedMetadataRefresh;
     private long _cardMutationRevision;
+    private readonly CardProgressReads _progressReads = new();
     private PendingCatalogWrites _pendingProgressSaves = new();
     private ItemDetailPrefetchCache ProgressSaves => App.Services.GetRequiredService<ItemDetailPrefetchCache>();
 
@@ -326,6 +327,8 @@ public sealed partial class CatalogPage : Page,
             // Even an absent card can be present in an in-flight response.
             // Do not let that response undo a newer mutation or membership removal.
             _cardMutationRevision++;
+            if (message.Kind is MediaSurfaceChangeKind.WatchedMarked or MediaSurfaceChangeKind.WatchedCleared or MediaSurfaceChangeKind.PlaybackProgress)
+                _progressReads.Invalidate(message.ContentId);
             if (message.Kind == MediaSurfaceChangeKind.HomeDismissed)
             {
                 _pendingUndoDismissals.Remove(message.ContentId, out var applied);
@@ -691,11 +694,11 @@ public sealed partial class CatalogPage : Page,
         var visit = _navigationCts;
         var owner = message.Identity ?? _api.CaptureIdentityContext();
         if (!_api.IsCurrentIdentityContext(owner)) return;
-        DispatcherQueue.TryEnqueue(async () =>
+        DispatcherQueue.TryEnqueue(() => _ = _progressReads.RunAsync(message.ContentId, async ownsRead =>
         {
             if (visit == null) return;
             var libraryId = SelectedLibrary();
-            bool Current() => !visit.IsCancellationRequested && visit == _navigationCts &&
+            bool Current() => ownsRead() && !visit.IsCancellationRequested && visit == _navigationCts &&
                 SelectedLibrary() == libraryId && _api.IsCurrentIdentityContext(owner);
             if (!Current()) return;
             _cardMutationRevision++;
@@ -706,9 +709,10 @@ public sealed partial class CatalogPage : Page,
             if (message.RefreshServerProgress)
             {
                 var data = await message.ReadServerProgressAsync(_api, owner, libraryId, Current, visit.Token);
+                if (data == null || !Current()) return;
                 item = _items.FirstOrDefault(candidate =>
                     string.Equals(candidate.ContentId, message.ContentId, StringComparison.OrdinalIgnoreCase));
-                if (data != null && item != null && MediaItemStateUpdater.ApplyPlaybackProgress(item, data, message.UpdatedAt))
+                if (item != null && MediaItemStateUpdater.ApplyPlaybackProgress(item, data, message.UpdatedAt))
                 {
                     _cardMutationRevision++;
                     RefreshRealizedItemState(message.ContentId);
@@ -724,7 +728,7 @@ public sealed partial class CatalogPage : Page,
             {
                 RefreshRealizedItemState(message.ContentId);
             }
-        });
+        }));
     }
 
     private void RefreshRealizedItemState(string contentId)

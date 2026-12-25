@@ -33,6 +33,41 @@ public sealed class PlaybackProgressIdentityTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => api.StopPlaybackAsync(attempt.SessionId!));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedMultipartDetailReadLeavesTheCardAlone(bool truncated)
+    {
+        using var http = new HttpClient(new FailedDetailWire(truncated));
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://progress-identity.invalid");
+        client.SetProfile("first");
+        var card = new SiloPlayer.Core.Models.Home.MediaItem { ContentId = "movie", PositionSeconds = 350, DurationSeconds = 600 };
+        MediaItemStateUpdater.SetWatched(card, true);
+        var message = new PlaybackProgressUpdated(card.ContentId, 50, 300, false) { RefreshServerProgress = true };
+        var data = await message.ReadServerProgressAsync(new CatalogApi(client), client.CaptureIdentityContext(), null, () => true);
+        if (data != null) MediaItemStateUpdater.ApplyPlaybackProgress(card, data, message.UpdatedAt);
+        Assert.Null(data);
+        Assert.Equal(350, card.PositionSeconds);
+        Assert.Equal(600, card.DurationSeconds);
+        Assert.True(card.UserState!.Played);
+    }
+
+    private sealed class FailedDetailWire(bool truncated) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = truncated ? new StreamContent(new InterruptedBody()) : new StringContent("null"),
+            });
+    }
+
+    private sealed class InterruptedBody() : MemoryStream("{\"user_data\":"u8.ToArray())
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+            => Position < Length ? base.ReadAsync(buffer, ct) : throw new IOException("Response interrupted");
+    }
+
     private sealed class MultipartWire : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)

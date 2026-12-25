@@ -130,9 +130,10 @@ public sealed class PlaybackProgressUpdated
             catch (Exception) when (!ct.IsCancellationRequested) { /* Read the server's current row after an unsuccessful save too. */ }
             if (!isCurrent()) return null;
             var item = await catalog.GetItemDetailAsync(owner, ContentId, libraryId, ct);
-            return isCurrent() ? item.UserData : null;
+            return isCurrent() ? item?.UserData : null;
         }
-        catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or SiloPlayer.Core.Api.ApiException or System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or System.IO.IOException
+            or SiloPlayer.Core.Api.ApiException or System.Text.Json.JsonException)
         {
             return null;
         }
@@ -145,5 +146,26 @@ public sealed class PlaybackProgressUpdated
         DurationSeconds = duration;
         Completed = completed;
         UpdatedAt = DateTime.UtcNow;
+    }
+}
+
+/// <summary>Dispatcher-owned generations, retained only while a card update is in flight.</summary>
+internal sealed class CardProgressReads
+{
+    private readonly Dictionary<string, object> _pending = new(StringComparer.OrdinalIgnoreCase);
+
+    public void Invalidate(string contentId) => _pending.Remove(contentId);
+
+    public async Task RunAsync(string contentId, Func<Func<bool>, Task> update)
+    {
+        var generation = _pending[contentId] = new object();
+        bool Current() => _pending.GetValueOrDefault(contentId) == generation;
+        try { await update(Current); }
+        catch (Exception ex)
+        {
+            // A best-effort card refresh must not escape the dispatcher callback.
+            System.Diagnostics.Debug.WriteLine($"Playback card refresh failed: {ex.Message}");
+        }
+        finally { if (Current()) _pending.Remove(contentId); }
     }
 }
