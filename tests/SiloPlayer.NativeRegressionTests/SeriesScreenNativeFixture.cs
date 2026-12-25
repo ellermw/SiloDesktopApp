@@ -469,11 +469,14 @@ internal static class SeriesScreenNativeFixture
         typeof(ItemDetailPage).GetMethod("SelectEpisodePart", Private)!.Invoke(page, [1]);
         var tab = (Control)tabs.Children[1];
         Check(tab.Focus(FocusState.Keyboard), "Could not focus an episode part with the keyboard.");
+        var scroll = (ScrollViewer)page.FindName("ContentScroll");
+        scroll.ChangeView(null, 60, null, disableAnimation: true);
+        await Until(() => Math.Abs(scroll.VerticalOffset - 60) < 1, "page scrolled below the episode parts");
         await RefreshRailAsync("season-1");
-        await Until(() => tabs.Children.Count == 2 && !ReferenceEquals(tabs.Children[1], tab), "refreshed episode part tabs");
-        await Task.Delay(200);
+        await Task.Delay(300);
         if (!ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), tabs.Children[1]))
             failures.Add("A rail refresh took keyboard focus away from the selected episode part.");
+        if (Math.Abs(scroll.VerticalOffset - 60) >= 1) failures.Add("A rail refresh scrolled the page back to the episode parts.");
 
         Check(failures.Count == 0, string.Join(" | ", failures));
         Program.Log("PASS: Quick Play from another library, the playback retry and the focused episode part survive rail refreshes.");
