@@ -144,7 +144,7 @@ public sealed class ItemDetailCurrentParityTests
         Assert.Contains("TitleText.LineHeight = TitleText.FontSize * (isSeason ? 1.1d : 0.98d)", code);
         Assert.Contains("FontWeight=\"ExtraBold\"", xaml);
         Assert.Contains("new CarouselRail(SimilarScroller, webUiEdges: true)", code);
-        Assert.Contains("_ => contentWidth >= 1280 ? 8", customization);
+        Assert.Contains("_ => viewportWidth >= 1280 ? 8", customization);
         Assert.Contains("card.SetLayout(cardWidth)", code);
         Assert.DoesNotContain("showCaption", code);
         Assert.Contains("x:Name=\"SimilarPanel\" Orientation=\"Horizontal\" Spacing=\"20\"", xaml);

@@ -45,14 +45,31 @@ public class LibraryPosterBindingTests
     }
 
     [Theory]
-    [InlineData(180, 270, false, 225, 0)]   // a poster fills the frame across its width
-    [InlineData(180, 270, true, 0, 338)]    // a backdrop fills it top to bottom: decoded by height
-    [InlineData(180, 180, true, 0, 225)]    // square audiobook frame
-    [InlineData(100, 150, false, 200, 0)]   // the small-card floor is unchanged
+    [InlineData(180, 270, false, 256, 0)]   // a poster fills the frame across its width
+    [InlineData(180, 270, true, 0, 400)]    // a backdrop fills it top to bottom: decoded by height
+    [InlineData(180, 180, true, 0, 256)]    // square audiobook frame
+    [InlineData(196, 294, false, 256, 0)]   // cards a few pixels apart share a bucket
+    [InlineData(210, 315, false, 320, 0)]
+    [InlineData(100, 150, false, 128, 0)]   // small grid cards decode for their size, not a 200 floor
+    [InlineData(85, 127.5, false, 128, 0)]
+    [InlineData(73, 109.5, false, 96, 0)]
+    [InlineData(48, 72, false, 96, 0)]
+    [InlineData(128, 192, false, 160, 0)]
+    [InlineData(85, 127.5, true, 0, 160)]
     [InlineData(600, 900, false, 640, 0)]
     [InlineData(600, 900, true, 0, 960)]
     public void ArtworkDecodesToFillItsFrame(double width, double height, bool backdrop, int decodeWidth, int decodeHeight)
     {
         Assert.Equal((decodeWidth, decodeHeight), LibraryPosterBinding.DecodeSize(width, height, backdrop));
     }
+
+    [Theory]
+    [InlineData(128, 0, 100, 150, false)]  // still within what was decoded
+    [InlineData(128, 0, 128, 192, false)]
+    [InlineData(128, 0, 129, 194, true)]
+    [InlineData(200, 0, 85, 128, false)]   // a smaller card keeps the bitmap it has
+    [InlineData(0, 160, 128, 160, false)]
+    [InlineData(0, 160, 128, 161, true)]
+    public void ArtworkIsDecodedAgainOnlyWhenItsFrameOutgrowsIt(int decodedWidth, int decodedHeight, double width, double height, bool redecode)
+        => Assert.Equal(redecode, LibraryPosterBinding.NeedsRedecode((decodedWidth, decodedHeight), width, height));
 }

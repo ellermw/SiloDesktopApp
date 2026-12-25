@@ -67,6 +67,8 @@ internal static class ProfileMenuNavigationNativeFixture
             .AddTransient<CollectionEditorViewModel>();
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-history")
             serviceCollection.AddSingleton<PeopleApi>().AddSingleton(new AdminPageRegistration(AdminRoute.Users, typeof(Page)));
+        if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns")
+            serviceCollection.AddTransient<WatchlistViewModel>().AddTransient<FavoritesViewModel>().AddTransient<CollectionsViewModel>();
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_UPDATES") == "1")
             AppUpdateNativeFixture.Configure(serviceCollection);
         await using var provider = serviceCollection.BuildServiceProvider();
@@ -96,6 +98,11 @@ internal static class ProfileMenuNavigationNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-history")
             {
                 await HistoryAsync(window, auth, navigation, wire);
+                return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns")
+            {
+                await GridColumnsNativeFixture.RunAsync(window);
                 return;
             }
             if (Environment.GetEnvironmentVariable("SILO_PROFILE_MENU_CASE") == "header-picture")
@@ -647,6 +654,8 @@ internal static class ProfileMenuNavigationNativeFixture
             if (path.StartsWith("/api/v2/collections/held-create", StringComparison.Ordinal)) Interlocked.Increment(ref FollowUps);
             if (path.StartsWith("/fixture-pictures/held-", StringComparison.Ordinal)) return HoldPictureAsync(request);
             if (ProfilePictureProbe.Answer(request) is { } picture) return Task.FromResult(picture);
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns" && GridColumnsNativeFixture.RespondAsync(request) is { } grid)
+                return grid;
             if (path == "/api/v2/profiles" && FailProfiles)
             {
                 HouseholdFailed.TrySetResult();

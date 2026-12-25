@@ -12,7 +12,7 @@ public sealed class CollectionsPresentationSourceTests
         var wall = Read("src", "SiloPlayer", "Views", "CollectionsPage.Wall.cs");
         var posters = Read("src", "SiloPlayer", "Views", "CollectionsPage.Posters.cs");
         var page = Read("src", "SiloPlayer", "Views", "CollectionsPage.xaml.cs");
-        Assert.Contains("UICustomizationService.PosterColumnCount(PosterSize, ContentWidth)", wall);
+        Assert.Contains("UICustomizationService.PosterColumnCount(PosterSize, SiloPlayer.Helpers.WebUiViewport.Width(this, PageWidth))", wall);
         Assert.Contains("PosterSize == \"large\" ? 16 : 12", wall);
         Assert.Contains("ColumnSpacing = PosterGap", posters);
         Assert.Contains("Changed -= PosterSizeChanged", page);   // the wall re-flows when the viewer changes the setting

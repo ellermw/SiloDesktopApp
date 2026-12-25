@@ -34,8 +34,8 @@ public sealed class CurrentPeopleOnboardingParitySourceTests
         Assert.Contains("FontSize=\"30\"", xaml);
         Assert.Contains("x:Name=\"FilmographyGridLayout\"", xaml);
         Assert.Contains("FilmographyRepeater_ElementPrepared", page);
-        Assert.Contains("_uiCustomizationService.GetPosterColumnCount(innerWidth)", page);
-        Assert.Contains("_ => contentWidth >= 1280 ? 8", customization);
+        Assert.Contains("_uiCustomizationService.GetPosterColumnCount(SiloPlayer.Helpers.WebUiViewport.Width(this, width))", page);
+        Assert.Contains("_ => viewportWidth >= 1280 ? 8", customization);
         Assert.Contains("nav.Navigate<HomePage>();", page);
         Assert.Contains("public string BirthDateDisplay", viewModel);
         Assert.Contains("public string DeathDateDisplay", viewModel);

@@ -426,11 +426,11 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         PersonPhotoBorder.HorizontalAlignment = HorizontalAlignment.Left;
 
         var innerWidth = Math.Max(96, Math.Min(1400, width - outerGutter * 2) - (gutter * 2));
-        var columns = _uiCustomizationService.GetPosterColumnCount(innerWidth);
+        var columns = _uiCustomizationService.GetPosterColumnCount(SiloPlayer.Helpers.WebUiViewport.Width(this, width));
         var gap = _uiCustomizationService.CardPresentation.PosterSize == "large" ? 16d : 12d;
         FilmographyGridLayout.MinColumnSpacing = gap;
         FilmographyGridLayout.MinRowSpacing = gap;
-        _filmographyCardWidth = Math.Max(96, (innerWidth - ((columns - 1) * gap)) / columns);
+        _filmographyCardWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, (innerWidth - ((columns - 1) * gap)) / columns);
         FilmographySkeletonGrid.HorizontalSpacing = gap;
         FilmographySkeletonGrid.VerticalSpacing = gap;
         foreach (var placeholder in FilmographySkeletonGrid.Children.OfType<StackPanel>())

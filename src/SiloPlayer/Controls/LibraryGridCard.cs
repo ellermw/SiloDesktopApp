@@ -44,6 +44,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
     private int _posterLoadVersion;
     private double _posterHeight;
     private bool _quickActionPending;
+    private bool _offerWatched, _offerFavorite;
     private bool _isPointerOver;
     private CardOverlayGeometry _overlayGeometry;
 
@@ -391,10 +392,8 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         SetTop(_subtitleText, posterHeight +
             (_episodeTitleText.Visibility == Visibility.Visible || _authorText.Visibility == Visibility.Visible ? 56 : 34));
         UpdateBookLayout();
-        SetLeft(_moreButton, cardWidth - 42);
-        SetTop(_moreButton, posterHeight - 42);
-        SetTop(_quickWatchedButton, posterHeight - 42);
-        SetTop(_quickFavoriteButton, posterHeight - 42);
+        ApplyActionLayout();
+        GrowArtwork();
 
         var geometry = CardOverlayGeometry.ForPoster(cardWidth - 2, App.Services.GetRequiredService<CardOverlayService>().Preset);
         if (geometry != _overlayGeometry)
@@ -465,10 +464,33 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         RestartArtwork();
     }
 
+    private bool ArtworkOutgrown() => _decodedPoster is { } decoded
+        && LibraryPosterBinding.NeedsRedecode((decoded.DecodeWidth, decoded.DecodeHeight), Width, _posterHeight);
+
+    // The larger decode on its way, if one is: its size and the load that owns it.
+    private ((int Width, int Height) Size, int Version)? _growing;
+
+    // The card outgrew its artwork: decode again at the next size up. The picture and its key stay until the
+    // replacement is on screen, so a suspended or cancelled decode is simply asked for again.
+    private void GrowArtwork()
+    {
+        if (_artworkSuspended || _posterImage.Source == null || !ArtworkOutgrown() || MediaItem is not { } item) return;
+        if (_growing is { } coming && _posterLoadCts != null && coming.Version == _posterLoadVersion
+            && !LibraryPosterBinding.NeedsRedecode(coming.Size, Width, _posterHeight)) return;
+        var url = !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
+        if (string.IsNullOrWhiteSpace(url)) return;
+        CancelPosterLoad(clearImage: false);
+        _posterLoadCts = new CancellationTokenSource();
+        var version = ++_posterLoadVersion;
+        _growing = (LibraryPosterBinding.DecodeSize(Width, _posterHeight, string.IsNullOrWhiteSpace(item.PosterUrl)), version);
+        _ = LoadPosterAsync(item, url, version, _posterLoadCts.Token, replacing: true);
+    }
+
     private void RestartArtwork()
     {
         if (_artworkOwner?.IsCurrent == false) { CancelPosterLoad(clearImage: true); return; }
-        if (_artworkSuspended || MediaItem is not { } item || _posterImage.Source != null || _posterLoadCts != null) return;
+        if (_posterImage.Source != null) { GrowArtwork(); return; }
+        if (_artworkSuspended || MediaItem is not { } item || _posterLoadCts != null) return;
         var url = !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
         if (string.IsNullOrWhiteSpace(url)) { _ = _artworkFallback.ShowThumbhashAsync(); return; }
         // Unloading invalidates an unfinished blur; request it again for the current generation.
@@ -477,7 +499,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         _ = LoadPosterAsync(item, url, ++_posterLoadVersion, _posterLoadCts.Token);
     }
 
-    private async Task LoadPosterAsync(MediaItem item, string imageUrl, int version, CancellationToken ct)
+    private async Task LoadPosterAsync(MediaItem item, string imageUrl, int version, CancellationToken ct, bool replacing = false)
     {
         if (_artworkOwner?.IsCurrent == false) return;
         _posterLoadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -522,7 +544,9 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
                 return;
             await ArtworkViewport.WaitAsync(this, ct, ArtworkMotion);
             if (!DecodedArtworkCache.IsCurrent(identity)) return;
-            if (artwork is (null, null)) { await _artworkFallback.ShowThumbhashAsync(); return; }
+            if (artwork is (null, null)) { if (!replacing) await _artworkFallback.ShowThumbhashAsync(); return; }
+            // A replacement is decoded from its bytes: it is complete when assigned, so the old picture never blanks.
+            if (replacing && artwork.Path is { } cachedFile) artwork = (null, await File.ReadAllBytesAsync(cachedFile, ct));
 
             await ArtworkViewport.EnterDecodeAsync(this, s_bitmapCreateLock, ct, ArtworkMotion);
             try
@@ -544,13 +568,14 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
                     return;
 
                 // A file URI waits for ImageOpened; the stream-backed image is already decoded.
-                HidePoster();
+                if (!replacing) HidePoster();
                 _decodedPoster = identity is null ? null : identity with
                 {
                     DecodeWidth = decode.Width, DecodeHeight = decode.Height, Scale = XamlRoot?.RasterizationScale ?? 0
                 };
                 _posterImage.Source = bitmapImage;
-                if (artwork.Bytes != null) RevealPoster();
+                if (replacing && _posterImage.Opacity >= 1) DecodedArtworkCache.Remember(_decodedPoster, bitmapImage, this);
+                else if (artwork.Bytes != null) RevealPoster();
             }
             finally
             {
@@ -558,7 +583,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             }
         }
         catch (OperationCanceledException) { }
-        catch { if (IsCurrentPosterLoad(item, version, ct)) await _artworkFallback.ShowThumbhashAsync(); }
+        catch { if (!replacing && IsCurrentPosterLoad(item, version, ct)) await _artworkFallback.ShowThumbhashAsync(); }
         finally
         {
             if (version == _posterLoadVersion)
@@ -797,8 +822,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         var isWatched = item.UserState?.Played == true;
         var isFavorite = item.UserState?.IsFavorite == true;
 
-        _quickWatchedButton.Visibility = showWatched ? Visibility.Visible : Visibility.Collapsed;
-        _quickFavoriteButton.Visibility = showFavorite ? Visibility.Visible : Visibility.Collapsed;
+        (_offerWatched, _offerFavorite) = (showWatched, showFavorite);
         _quickWatchedIcon.Glyph = isWatched ? "\uE7B3" : "\uED1A";
         _quickWatchedIcon.Foreground = isWatched
             ? new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x4A, 0xDE, 0x80))
@@ -815,6 +839,39 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_quickFavoriteButton, favoriteLabel);
         ToolTipService.SetToolTip(_quickWatchedButton, watchedLabel);
         ToolTipService.SetToolTip(_quickFavoriteButton, favoriteLabel);
+        ApplyActionLayout();
+    }
+
+    // Sizes and places the artwork actions for the card's own width, so none lies over another.
+    private void ApplyActionLayout()
+    {
+        var quick = new List<Button>(2);
+        if (_offerWatched) quick.Add(_quickWatchedButton);
+        if (_offerFavorite) quick.Add(_quickFavoriteButton);
+        var (geometry, arrangement) = PosterActionGeometryFactory.Arrange(PosterActionGeometryFactory.Create(
+            MediaItem?.ItemSource, App.Services.GetRequiredService<UICustomizationService>().CardPresentation.PosterSize,
+            XamlRoot?.Size.Width ?? 1280), Width, quick.Count);
+        var size = geometry.TriggerSize;
+        foreach (var button in new[] { _quickWatchedButton, _quickFavoriteButton, _moreButton })
+        {
+            button.Width = button.Height = size;
+            if (button.Content is FontIcon icon) icon.FontSize = geometry.IconSize;
+        }
+        var bottom = _posterHeight - geometry.EdgeInset - size;
+        SetLeft(_moreButton, Width - geometry.EdgeInset - size);
+        SetTop(_moreButton, bottom);
+        // A card with no room beside More keeps both actions in its menu.
+        var offered = arrangement != PosterActionArrangement.MenuOnly;
+        _quickWatchedButton.Visibility = offered && _offerWatched ? Visibility.Visible : Visibility.Collapsed;
+        _quickFavoriteButton.Visibility = offered && _offerFavorite ? Visibility.Visible : Visibility.Collapsed;
+        for (var index = 0; index < quick.Count; index++)
+        {
+            var stacked = arrangement == PosterActionArrangement.Stacked;
+            SetLeft(quick[index], geometry.EdgeInset + (stacked ? 0 : index * (size + geometry.Gap)));
+            SetTop(quick[index], stacked ? bottom - (quick.Count - 1 - index) * (size + geometry.Gap) : bottom);
+        }
+        // Actions that just appeared on a card already hovered or focused are shown with its More button.
+        if (_isPointerOver || _moreButton.Opacity > 0) RevealQuickActions();
     }
 
     private void RevealQuickActions()
@@ -839,6 +896,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         _quickFavoriteButton.IsHitTestVisible = false;
         if (!preserveVisibility)
         {
+            _offerWatched = _offerFavorite = false;
             _quickWatchedButton.Visibility = Visibility.Collapsed;
             _quickFavoriteButton.Visibility = Visibility.Collapsed;
         }

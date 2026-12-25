@@ -266,6 +266,12 @@ public sealed partial class LibraryPage : Page,
 
         ViewModel.PropertyChanged += (_, args) =>
         {
+            // StartNewCatalogQuery clears the count even when the next results arrive before layout runs.
+            if (args.PropertyName == nameof(ViewModel.TotalCount) && ViewModel.TotalCount == 0)
+            {
+                _heldTopItem = null;
+                _laidOutGrid = null;
+            }
             if (args.PropertyName == nameof(ViewModel.TotalCount) ||
                 args.PropertyName == nameof(ViewModel.DisplayTotalCount) ||
                 args.PropertyName == nameof(ViewModel.IsExactCountLoading) ||
@@ -1953,6 +1959,7 @@ public sealed partial class LibraryPage : Page,
         _pendingLibraryLetterCommit = null;
         ClearLibraryLetterFrame();
         _chosenLibraryEndLetter = null;
+        _heldTopItem = null;
         // The seek may have cancelled the read for this very same row range.
         _lastRequestedStartIndex = _lastRequestedEndIndex = -1;
         if (_pendingLibraryScroll is { Owner: not null } pending)
@@ -2015,8 +2022,7 @@ public sealed partial class LibraryPage : Page,
     private void LibraryScroller_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (!_isNavigated) return;
-        UpdateVirtualGridMetrics();
-        ApplyPendingLibraryOffset();
+        UpdateVirtualGridMetrics(); // applies a pending offset itself
     }
 
     private void LibraryViewport_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -2055,7 +2061,11 @@ public sealed partial class LibraryPage : Page,
         if (!ReferenceEquals(_pendingLibraryScroll, request)) return;
         _pendingLibraryOffset = null;
         _pendingLibraryScroll = null;
-        if (request.Owner is not null) _chosenLibraryEndLetter = null;
+        if (request.Owner is not null)
+        {
+            _chosenLibraryEndLetter = null;
+            _heldTopItem = null;
+        }
         UpdateLibraryScrollPosition(LibraryScroller.VerticalOffset, force: true);
         WakeCatalogContentRefresh();
     }
@@ -2084,7 +2094,8 @@ public sealed partial class LibraryPage : Page,
         // Wait for the new extent to be arranged (initial load or density change).
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (!ReferenceEquals(request, _pendingLibraryScroll)) return;
+            // Already applied by an earlier turn: a second ChangeView would land the same jump twice.
+            if (!ReferenceEquals(request, _pendingLibraryScroll) || _pendingLibraryOffset is null) return;
             if (!_isNavigated || request.Visit != _libraryVisit || request.Owner?.Invoke() == false)
             {
                 ClearPendingLibraryOffset(request);
@@ -2183,8 +2194,38 @@ public sealed partial class LibraryPage : Page,
 
         VirtualGridCanvas.Width = layout.AvailableWidth;
         VirtualGridCanvas.Height = Math.Max(viewportHeight, contentHeight);
+        KeepTopItem(layout);
         _currentFirstRow = VirtualGridScrollGate.GetFirstVisibleRow(_libraryVerticalOffset, layout.RowHeight);
         ApplyPendingLibraryOffset();
+    }
+
+    // The grid the scroll offset was last read against, and the item a re-layout is holding at the top.
+    private (long Visit, GridLayoutInfo Layout)? _laidOutGrid;
+    private GridAnchor? _heldTopItem;
+
+    // A resize or a new poster width changes the columns and row height under the same pixel offset. The item at
+    // the top stays there (upstream ItemGrid), including a jump that has not been scrolled to yet.
+    private void KeepTopItem(GridLayoutInfo layout)
+    {
+        // A transient empty extent must not turn the old scroll position into a zero-offset anchor.
+        if (ViewModel.TotalCount == 0) return;
+        // A grid that is not showing has no size of its own; metrics taken then would anchor to a made-up row.
+        if (LibraryContentArea.Visibility != Visibility.Visible || LibraryViewportHost.ActualWidth <= 0) return;
+        var previous = _laidOutGrid;
+        _laidOutGrid = (_libraryVisit, layout);
+        if (previous is not { } laidOut || laidOut.Visit != _libraryVisit) { _heldTopItem = null; return; }
+        var old = laidOut.Layout;
+        if (old.Columns == layout.Columns && old.RowHeight == layout.RowHeight) return;
+        // ChangeView can still be landing after the queued offset is consumed. Ignore intermediate
+        // native offsets while the letter jump owns the scroll, even for a title in the first row.
+        var offset = _pendingLibraryScroll?.Owner != null && _heldTopItem is { } jump
+            ? jump.Offset : _pendingLibraryOffset ?? _libraryVerticalOffset;
+        if (offset <= 0 && _heldTopItem is not { Offset: 0, Item: > 0 }) return;
+        var anchor = VirtualGridScrollGate.Reanchor(_heldTopItem, offset, old.Columns, old.RowHeight,
+            layout.Columns, layout.RowHeight, ViewModel.TotalCount, GetLibraryViewportHeight());
+        _libraryVerticalOffset = anchor.Offset;
+        _heldTopItem = anchor;
+        QueueLibraryOffset(_libraryVerticalOffset, _pendingLibraryScroll?.Owner);
     }
 
     private void RenderVirtualGrid(bool force = false)
@@ -2732,7 +2773,7 @@ public sealed partial class LibraryPage : Page,
         var columns = UICustomizationService.PosterColumnCount(posterSize, WebUiViewport.Width(this, ActualWidth));
         if (_posterWidthOverride is { } posterWidth)
             columns = LibraryPosterSizing.GetColumnCount(contentWidth, posterWidth);
-        columns = Math.Max(1, Math.Min(columns, (int)Math.Floor((contentWidth + gap) / (100 + gap))));
+        columns = Math.Max(1, Math.Min(columns, (int)Math.Floor((contentWidth + gap) / (SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth + gap))));
         AudiobookGroupsHost.HorizontalSpacing = gap;
         // Official gap-y-6 between series rows.
         AudiobookGroupsHost.VerticalSpacing = 24;
@@ -3327,14 +3368,8 @@ public sealed partial class LibraryPage : Page,
 
     private void ApplyPosterWidth(double? width)
     {
-        var old = GetGridLayout();
-        var anchor = _currentFirstRow * old.Columns;
-        var fraction = _libraryVerticalOffset % old.RowHeight / old.RowHeight;
         _posterWidthOverride = width;
         ResizeAudiobookSeriesCards();
-        var layout = GetGridLayout();
-        _libraryVerticalOffset = (anchor / layout.Columns + fraction) * layout.RowHeight;
-        QueueLibraryOffset(_libraryVerticalOffset);
         UpdateVirtualGridMetrics();
         QueueRenderVirtualGrid(force: true);
         ScheduleVisibleRangeLoad(force: true);
@@ -3352,25 +3387,11 @@ public sealed partial class LibraryPage : Page,
             120,
             GetLibraryViewportWidth());
         var breakpointWidth = WebUiViewport.Width(this, ActualWidth);
-        var columns = _uiCustomizationService.CardPresentation.PosterSize switch
-        {
-            "compact" => breakpointWidth switch
-            {
-                >= 1280 => 10, >= 1024 => 8, >= 768 => 6, >= 640 => 5, _ => 3,
-            },
-            "large" => breakpointWidth switch
-            {
-                >= 1280 => 6, >= 1024 => 5, >= 768 => 4, >= 640 => 3, _ => 2,
-            },
-            _ => breakpointWidth switch
-            {
-                >= 1280 => 8, >= 1024 => 7, >= 768 => 5, >= 640 => 4, _ => 3,
-            },
-        };
+        var columns = _uiCustomizationService.GetPosterColumnCount(breakpointWidth);
         if (_posterWidthOverride is { } posterWidth)
             columns = LibraryPosterSizing.GetColumnCount(availableWidth, posterWidth);
-        columns = Math.Max(1, Math.Min(columns, (int)Math.Floor((availableWidth + columnGap) / (100 + columnGap))));
-        var itemWidth = Math.Max(100, (availableWidth - columnGap * (columns - 1)) / columns);
+        columns = Math.Max(1, Math.Min(columns, (int)Math.Floor((availableWidth + columnGap) / (SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth + columnGap))));
+        var itemWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, (availableWidth - columnGap * (columns - 1)) / columns);
         var isAudiobook = ViewModel.Library?.Type is "audiobook" or "audiobooks";
         var posterHeight = isAudiobook ? itemWidth : itemWidth * 1.5;
         var captionHeight = _uiCustomizationService.CardCaptionHeight;
@@ -4592,9 +4613,12 @@ public sealed partial class LibraryPage : Page,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardBackgroundBrush"]
         };
 
-        var posterPlaceholder = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Spacing = 12, Margin = new Thickness(12) };
-        if (collection.IsUserCollection) posterPlaceholder.Children.Add(new FontIcon { Glyph = "\uE77B", FontSize = 32 });
-        posterPlaceholder.Children.Add(new TextBlock { Text = collection.Title, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        // A card under 80 px (the narrowest grid columns) takes a smaller placeholder and pin.
+        var narrow = cardWidth < 80;
+        var posterPlaceholder = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Spacing = narrow ? 4 : 12, Margin = new Thickness(narrow ? 4 : 12) };
+        if (collection.IsUserCollection && cardWidth >= 64) posterPlaceholder.Children.Add(new FontIcon { Glyph = "\uE77B", FontSize = narrow ? 20 : 32 });
+        posterPlaceholder.Children.Add(new TextBlock { Text = collection.Title, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = cardWidth < 64 ? 1 : narrow ? 2 : 0,
+            TextAlignment = TextAlignment.Center, FontSize = narrow ? 11 : 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         posterBorder.Child = posterPlaceholder;
 
         if (!string.IsNullOrEmpty(collection.PosterUrl))
@@ -4666,15 +4690,17 @@ public sealed partial class LibraryPage : Page,
             realization.PinButton = pinButton = new Button
             {
                 IsEnabled = !_pendingCollectionPins.Contains(key),
-                Width = 30,
-                Height = 30,
+                Width = narrow ? 24 : 30,
+                Height = narrow ? 24 : 30,
+                MinWidth = 0,
+                MinHeight = 0,
                 Padding = new Thickness(0),
-                Margin = new Thickness(8),
+                Margin = new Thickness(narrow ? 4 : 8),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Top,
                 CornerRadius = new CornerRadius(8),
                 Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(170, 0, 0, 0)),
-                Content = new FontIcon { Glyph = pinned ? "\uE841" : "\uE840", FontSize = 14 },
+                Content = new FontIcon { Glyph = pinned ? "\uE841" : "\uE840", FontSize = narrow ? 12 : 14 },
                 Opacity = pinned ? 1 : 0,
             };
             MediaItemCardActions.BindText(pinButton, "ToolTip", element => ToolTipService.SetToolTip(element,
@@ -4736,7 +4762,7 @@ public sealed partial class LibraryPage : Page,
         // Raster rounding must leave room for all columns instead of wrapping
         // the last card when a fractional width rounds upward in WinUI.
         var scale = XamlRoot?.RasterizationScale ?? 1;
-        return Math.Floor(Math.Max(1, (contentWidth - (columns - 1) * gap) / columns) * scale) / scale;
+        return Math.Floor(Math.Max(UICustomizationService.MinimumGridCardWidth, (contentWidth - (columns - 1) * gap) / columns) * scale) / scale;
     }
 
     private void CollectionsPanel_SizeChanged(object sender, SizeChangedEventArgs e)

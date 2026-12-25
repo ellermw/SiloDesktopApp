@@ -25,9 +25,9 @@ public sealed partial class CollectionsPage
     private double ContentWidth => Math.Max(0, PageWidth - Gutter * 2);
     private string PosterSize => App.Services.GetService<UICustomizationService>()?.CardPresentation.PosterSize ?? "standard";
     /// <summary>The viewer's poster-size setting decides the columns, as it does for every other poster grid.</summary>
-    private int PosterColumnCount => UICustomizationService.PosterColumnCount(PosterSize, ContentWidth);
+    private int PosterColumnCount => UICustomizationService.PosterColumnCount(PosterSize, SiloPlayer.Helpers.WebUiViewport.Width(this, PageWidth));
     private double PosterGap => PosterSize == "large" ? 16 : 12;
-    private double PosterWidth => Math.Max(60, (ContentWidth - PosterGap * (PosterColumnCount - 1)) / PosterColumnCount);
+    private double PosterWidth => Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, (ContentWidth - PosterGap * (PosterColumnCount - 1)) / PosterColumnCount);
 
     private void BuildWall()
     {

@@ -42,11 +42,12 @@ public sealed class CurrentLibraryParitySourceTests
         var display = ReadRepoFile("src", "SiloPlayer.Core", "Services", "MediaItemDisplayText.cs");
         var customization = ReadRepoFile("src", "SiloPlayer", "Services", "UICustomizationService.cs");
 
-        Assert.Contains("_uiCustomizationService.CardPresentation.PosterSize switch", page);
+        // The library takes its columns from the shared breakpoint table rather than repeating it.
         Assert.Contains("var breakpointWidth = WebUiViewport.Width(this, ActualWidth)", page);
-        Assert.Contains("\"compact\" => breakpointWidth switch", page);
-        Assert.Contains("\"large\" => breakpointWidth switch", page);
-        Assert.Contains("_ => contentWidth >= 1280 ? 8", customization);
+        Assert.Contains("var columns = _uiCustomizationService.GetPosterColumnCount(breakpointWidth);", page);
+        Assert.Contains("\"compact\" => viewportWidth >= 1280 ? 10", customization);
+        Assert.Contains("\"large\" => viewportWidth >= 1280 ? 6", customization);
+        Assert.Contains("_ => viewportWidth >= 1280 ? 8", customization);
         Assert.Contains("itemWidth * 1.5", page);
         Assert.Contains("isAudiobook ? itemWidth", page);
         Assert.Contains("string.Equals(item.Type, \"audiobook\"", card);

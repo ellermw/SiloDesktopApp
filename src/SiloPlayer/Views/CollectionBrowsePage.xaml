@@ -243,7 +243,7 @@
             x:Name="LoadingSkeleton"
             Visibility="Collapsed"
             Padding="40,0,40,24">
-            <ItemsRepeater x:Name="LoadingPosterRepeater" MaxWidth="1400" HorizontalAlignment="Center">
+            <ItemsRepeater x:Name="LoadingPosterRepeater" MaxWidth="1400" ElementPrepared="LoadingPosterRepeater_ElementPrepared">
                 <ItemsRepeater.Layout>
                     <UniformGridLayout MinItemWidth="178" MinItemHeight="310"
                                        MinColumnSpacing="12" MinRowSpacing="16" ItemsStretch="None" />

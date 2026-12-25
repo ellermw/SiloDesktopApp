@@ -36,7 +36,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
 
     public void SetCatalogGridLayout(double width)
     {
-        var safeWidth = Math.Max(96, width);
+        var safeWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, width);
         var posterHeight = SquareArtwork ? safeWidth : safeWidth * 1.5;
         // Repeater rows and cards must reserve the same caption space;
         // a shorter row clips the year/type line even when the card is taller.
@@ -47,6 +47,8 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         RootGrid.Width = safeWidth;
         RootGrid.Height = totalHeight;
         PosterRow.Height = new GridLength(posterHeight);
+
+        GrowArtwork();
 
         var geometry = CardOverlayGeometry.ForPoster(safeWidth - 2, App.Services.GetRequiredService<CardOverlayService>().Preset);
         if (geometry != _overlayGeometry)
@@ -61,6 +63,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     // refit: false where the badges are about to be replaced, so the outgoing ones are not fitted first.
     private void ApplyOverlayGeometry(bool refit = true)
     {
+        SizeSelectionBadge();
         var overlays = App.Services.GetRequiredService<CardOverlayService>();
         WatchStatus.Update(MediaItem?.UserState, _overlayGeometry, showUnstarted: overlays.ShowUnstartedCountsFor(MediaItem));
         if (_badges == null) return;
@@ -89,11 +92,15 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
     private void ApplyActionGeometry(MediaItem? item = null)
     {
         var viewportWidth = XamlRoot?.Size.Width ?? 1280;
-        var geometry = PosterActionGeometryFactory.Create(
+        // The controls follow the card's own width once it is known: grid cards can be far narrower than the window suggests.
+        var quickActions = (QuickWatchedButton.Visibility == Visibility.Visible ? 1 : 0) + (QuickFavoriteButton.Visibility == Visibility.Visible ? 1 : 0);
+        var (geometry, arrangement) = PosterActionGeometryFactory.Arrange(PosterActionGeometryFactory.Create(
             (item ?? MediaItem)?.ItemSource,
             _uiCustomizationService.CardPresentation.PosterSize,
-            viewportWidth);
+            viewportWidth), double.IsFinite(Width) ? Width : ActualWidth, quickActions);
 
+        QuickActions.Orientation = arrangement == PosterActionArrangement.Stacked ? Orientation.Vertical : Orientation.Horizontal;
+        QuickActions.Visibility = arrangement == PosterActionArrangement.MenuOnly ? Visibility.Collapsed : Visibility.Visible;
         QuickActions.Spacing = geometry.Gap;
         QuickActions.Margin = new Thickness(geometry.EdgeInset);
         MoreButton.Margin = new Thickness(0, 0, geometry.EdgeInset, geometry.EdgeInset);
@@ -156,7 +163,10 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         if (d is PosterCard card)
         {
             if (card.SelectionMode && card.IsSelected)
+            {
                 ((Border)card.FindName(nameof(SelectionBadge))).Visibility = Visibility.Visible;
+                card.SizeSelectionBadge();
+            }
             else if (card.SelectionBadge != null)
                 card.SelectionBadge.Visibility = Visibility.Collapsed;
             if (card.MediaItem is { } item)
@@ -456,16 +466,13 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         SiloPlayer.Controls.MediaItemCardActions.BindText(SubtitleText, "Text", element => element.Text = ReferenceEquals(MediaItem, item) ? (item.UpcomingEvent is { } upcomingSchedule
             ? MediaItemCardActions.UpcomingSchedule(upcomingSchedule)
             : MediaItemCardActions.CardSubtitle(item, CurrentSortKey)) : SubtitleText.Text);
-        ApplyCardPresentation();
-        ApplyActionGeometry(item);
-        // This bind owns the artwork load below; action updates must not replace its token.
-        UpdateQuickActionState(item, refreshArtwork: false);
-
+        // Retire the old bitmap before ApplyCardPresentation can try to grow it using this bind's token.
         string? imageUrl = !string.IsNullOrEmpty(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
         if (!_preserveArtworkOnUpdate)
         {
             _reveal.Hide();
             ThumbhashImage.Source = null;
+            _decodedArtworkKey = null;
             PosterImage.Source = null;
             ArtworkFallback.Reset(item.Type, !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterThumbhash : item.BackdropThumbhash);
             if (SuppressImageLoading || string.IsNullOrEmpty(imageUrl)) ArtworkFallback.Visibility = Visibility.Visible;
@@ -473,6 +480,11 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             else if (!ArtworkFallback.ShowLoadingThumbhash()) ArtworkFallback.Visibility = Visibility.Collapsed;
             if (string.IsNullOrEmpty(imageUrl)) _ = ArtworkFallback.ShowThumbhashAsync();
         }
+
+        ApplyCardPresentation();
+        ApplyActionGeometry(item);
+        // This bind owns the artwork load below; action updates must not replace its token.
+        UpdateQuickActionState(item, refreshArtwork: false);
 
         if (DeferOverlayLoading)
         {
@@ -617,9 +629,32 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             _loadCts = new();
             _ = LoadPosterAsync(item, _loadCts.Token);
         }
+        else if (active) GrowArtwork(); // a larger decode may have been interrupted
     }
 
-    private async Task LoadPosterAsync(MediaItem item, CancellationToken ct)
+    // The larger decode on its way, if one is: its width and the load that owns it.
+    private (int Width, CancellationToken Load)? _growing;
+
+    // The card outgrew its artwork: decode again at the next size up. The picture and its key stay until the
+    // replacement is on screen, so an interrupted decode is simply asked for again.
+    private void GrowArtwork()
+    {
+        if (_artworkSuspended || _decodedArtworkKey is not { } decoded || PosterImage.Source == null || MediaItem is not { } item) return;
+        var width = ArtworkDecodeWidth(item);
+        if (width <= decoded.DecodeWidth || _growing is { } coming && coming.Width >= width && !coming.Load.IsCancellationRequested) return;
+        _loadCts?.Cancel(); _loadCts?.Dispose(); _loadCts = new();
+        _growing = (width, _loadCts.Token);
+        _ = LoadPosterAsync(item, _loadCts.Token, replacing: true);
+    }
+
+    // Posters on a small grid card decode for the card drawn; ordinary cards keep their 200. A backdrop standing
+    // in for a poster is wider than the frame, so it keeps 200 rather than being scaled up.
+    private int ArtworkDecodeWidth(MediaItem item)
+        => string.IsNullOrEmpty(item.PosterUrl) || !double.IsFinite(Width) || Width <= 0
+            ? 200
+            : Math.Min(200, LibraryPosterBinding.DecodeSize(Width, Width * 1.5, backdrop: false).Width);
+
+    private async Task LoadPosterAsync(MediaItem item, CancellationToken ct, bool replacing = false)
     {
         if (_artworkSuspended || _artworkOwner?.IsCurrent == false) return;
         var imageUrl = !string.IsNullOrEmpty(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
@@ -634,7 +669,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             if (item.Type == "episode" && _spoilerPreferences != null) await _spoilerPreferences.EnsureLoadedAsync(ct);
             if (identity is { } capturedIdentity && !imageClient!.IsCurrentIdentityContext(capturedIdentity)) return;
             var hidden = HideEpisodeArtwork(item);
-            var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, 200, hidden, scale: DecodedArtworkCache.CardScale(this));
+            var key = DecodedArtworkCache.Capture(imageService, imageClient, imageUrl, ArtworkDecodeWidth(item), hidden, scale: DecodedArtworkCache.CardScale(this));
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem)) return;
             if (DecodedArtworkCache.TryGet(key, out var cached))
             {
@@ -657,7 +692,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             {
                 if (!DecodedArtworkCache.IsCurrent(key)) return;
                 // Measure artwork work, not the grace period, viewport wait or fetch queue.
-                _reveal.Begin();
+                if (!replacing) _reveal.Begin();
                 artwork = await imageService.GetImageDiskPathOrBytesAsync(
                     item.ContentId, imageType, imageUrl, httpClient, ct);
             }
@@ -669,7 +704,9 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem)) return;
             await ArtworkViewport.WaitAsync(this, ct);
             if (!DecodedArtworkCache.IsCurrent(key)) return;
-            if (artwork is (null, null)) { await ArtworkFallback.ShowThumbhashAsync(); return; }
+            if (artwork is (null, null)) { if (!replacing) await ArtworkFallback.ShowThumbhashAsync(); return; }
+            // A replacement is decoded from its bytes: it is complete when assigned, so the old picture never blanks.
+            if (replacing && artwork.Path is { } path) artwork = (null, await File.ReadAllBytesAsync(path, ct));
 
             _spoilerPreferences ??= App.Services.GetService<EpisodeSpoilerPreferences>();
             if (item.Type == "episode" && _spoilerPreferences != null) await _spoilerPreferences.EnsureLoadedAsync(ct);
@@ -686,15 +723,23 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
                     // Stage checks unwind on motion; only the next attempt waits, after
                     // disposing native resources and releasing this outer decoder lease.
                     using var pipeline = await gate.EnterAsync(ct);
-                    bitmapImage = await EpisodeSpoilerArtwork.LoadAsync(artwork, 200, currentHidden, ct, stages);
+                    // Recycled cards can receive their new layout after the initial cache lookup.
+                    var decodeWidth = ArtworkDecodeWidth(item);
+                    if (replacing)
+                    {
+                        if (_decodedArtworkKey is { } shown && decodeWidth <= shown.DecodeWidth) return;
+                        _growing = (decodeWidth, ct);
+                    }
+                    bitmapImage = await EpisodeSpoilerArtwork.LoadAsync(artwork, decodeWidth, currentHidden, ct, stages);
                     using var presentation = await stages.EnterAsync(ct);
-                    _decodedArtworkKey = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, 200, currentHidden, scale: XamlRoot?.RasterizationScale ?? 0);
+                    _decodedArtworkKey = DecodedArtworkCache.Capture(imageService, imageClient, imageUrl, decodeWidth, currentHidden, scale: XamlRoot?.RasterizationScale ?? 0);
                     _spoilerArtworkHidden = currentHidden;
                     PosterImage.Source = bitmapImage;
                     DecodedArtworkCache.Remember(_decodedArtworkKey, bitmapImage, this);
                     // Stream-backed images finished SetSourceAsync before assignment; ImageOpened may not fire.
                     // Other artwork reveals at once when quick, or fades in when the card waited for it.
-                    _reveal.Reveal(decoded: currentHidden || artwork.Bytes != null);
+                    _reveal.Reveal(decoded: replacing || currentHidden || artwork.Bytes != null);
+                    GrowArtwork(); // The card may have widened during the decode itself.
                     return;
                 }
                 catch (ArtworkDecodeGate.MotionDeferredException)
@@ -705,7 +750,8 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             }
         }
         catch (OperationCanceledException) { }
-        catch { if (!ct.IsCancellationRequested && ReferenceEquals(item, MediaItem)) await ArtworkFallback.ShowThumbhashAsync(); }
+        catch { if (!replacing && !ct.IsCancellationRequested && ReferenceEquals(item, MediaItem)) await ArtworkFallback.ShowThumbhashAsync(); }
+        finally { if (_growing?.Load == ct) _growing = null; }
     }
 
     private void OnCardTapped(object sender, TappedRoutedEventArgs e)
@@ -906,6 +952,18 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         }
     }
 
+    // 34px with a 10px margin on an ordinary card; smaller on a narrow one, so it stays on the artwork.
+    private void SizeSelectionBadge()
+    {
+        if (SelectionBadge is not { } badge) return;
+        var artwork = _overlayGeometry.Scale * CardOverlayGeometry.PosterReferenceWidth;
+        var size = Math.Round(Math.Clamp(artwork * .3, 20, 34));
+        badge.Width = badge.Height = size;
+        badge.CornerRadius = new CornerRadius(size / 2);
+        badge.Margin = new Thickness(Math.Round(Math.Clamp(artwork * .08, 4, 10)));
+        if (badge.Child is FontIcon check) check.FontSize = Math.Round(size * 15 / 34);
+    }
+
     private void QuickAction_Tapped(object sender, TappedRoutedEventArgs e)
         => e.Handled = true;
 
@@ -938,6 +996,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(QuickFavoriteButton, favoriteLabel);
         ToolTipService.SetToolTip(QuickWatchedButton, watchedLabel);
         ToolTipService.SetToolTip(QuickFavoriteButton, favoriteLabel);
+        ApplyActionGeometry(item);
         QuickActions.Opacity = _hoverActive || _isKeyboardFocusWithin ? 1 : 0;
     }
 
