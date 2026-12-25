@@ -36,9 +36,8 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     private static readonly Windows.UI.Color Indigo = Windows.UI.Color.FromArgb(255, 0x81, 0x8C, 0xF8);
     private static readonly Windows.UI.Color IndigoLabel = Windows.UI.Color.FromArgb(255, 0xA5, 0xB4, 0xFC);
 
-    private AdminInsightsProblemsCursors? _kept;
     /// <summary>The pages of the three lists: a visit returned to through history takes up the ones it left.</summary>
-    internal AdminInsightsProblemsCursors Cursors => _kept ??= Page.TakeProblemsReturn() ?? new();
+    internal AdminInsightsProblemsCursors Cursors { get; } = page.TakeProblemsReturn() ?? new();
     private readonly StackPanel _body = new() { Spacing = 20 };
     private readonly Dictionary<string, (string Key, FrameworkElement? View)> _parts = new(StringComparer.Ordinal);
     private readonly AccessibilityService? _accessibility = App.Services.GetService<AccessibilityService>();
@@ -46,7 +45,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     /// <summary>The control a choice was made from: it gets the focus back if the result rebuilds it.</summary>
     private string? _focusId;
     /// <summary>A card or refused count was pressed: scroll to its list once the answer for that filter is here.</summary>
-    private AdminInsightsProblemsJump? _jump;
+    private (AdminRouteRequest Location, AdminInsightsProblemsJump Target)? _jump;
     /// <summary>A part was built since the last layout and text size pass.</summary>
     private bool _rebuilt;
     /// <summary>The result on screen is the paged one.</summary>
@@ -93,7 +92,18 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         };
     }
 
-    protected override void OnRefreshing() => Cursors.Clear();
+    protected override void OnRefreshing()
+    {
+        _jump = null;
+        Page.CancelProblemsScroll();
+        Cursors.Clear();
+    }
+
+    protected override void OnDisposed()
+    {
+        _jump = null;
+        Page.ClearProblemsReturn();
+    }
 
     protected override FrameworkElement BuildSkeleton()
     {
@@ -194,11 +204,11 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         }
         RestoreFocus();
         if (Updating) return;
-        Page.RestoreProblemsScroll();
-        var view = View;
-        if (_jump is not { } jump || (jump.Refused ? view.RefusalKind : view.ProblemKind) != jump.Kind) return;
+        Page.RestoreProblemsScroll(this);
+        if (_jump is not { } pending) return;
         _jump = null;
-        if (_paged) (jump.Refused ? _refusalsCard : _problemsCard)?.Reveal();
+        if (!_paged || !ReferenceEquals(pending.Location, Page.Location)) return;
+        (pending.Target.Refused ? _refusalsCard : _problemsCard)?.Reveal();
     }
 
     private void RestoreFocus()
@@ -301,14 +311,21 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     /// <summary>A card's jump or a refused count: set the list's kind filter, or return to its first page when it is already set.</summary>
     private void Show(AdminInsightsProblemsJump jump)
     {
-        _jump = jump;
+        Page.CancelProblemsScroll();
+        _focusId = null;
         var view = View;
         if ((jump.Refused ? view.RefusalKind : view.ProblemKind) == jump.Kind)
         {
+            _jump = (Page.Location, jump);
             Cursors.Go(jump.Refused ? L.Refusals : L.Problems, 0);
             Reload();
         }
-        else Page.ReplaceLocation(V.With(Page.Location, jump.Refused ? V.RefusalKindParameter : V.ProblemKindParameter, jump.Kind));
+        else
+        {
+            var target = V.With(Page.Location, jump.Refused ? V.RefusalKindParameter : V.ProblemKindParameter, jump.Kind);
+            _jump = (target, jump);
+            Page.ReplaceLocation(target);
+        }
     }
 
     /// <summary>A line that counts refused starts; with the paged lists it is a link to them.</summary>
@@ -556,6 +573,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
             var pager = AutoscanUi.Pagination(id, total.Value, page, size, target =>
                 {
                     if (Updating || !Cursors.Go(list, target, next)) return;
+                    Page.CancelProblemsScroll();
                     _focusId = id + (target == 0 ? "First" : target > page ? "Next" : "Previous");
                     Reload();
                 },

@@ -264,10 +264,72 @@ internal static partial class AdminMonitorShellNativeFixture
             await Press(() => Pager("Problems", "Previous"), "pages: Previous after returning");
             await Wait(() => Summary("Problems") == "Showing 11–20 of 23 items");
             Check(Summary("Problems") == "Showing 11–20 of 23 items", "pages: the returned-to list still knows the page before");
+
+            // Leave an offset beyond the normal report height so Back has to wait for layout.
+            await Wait(() => FocusedId(insights) == "AdminInsightsProblemsPage_Problems_Previous");
+            ((FrameworkElement)Field(insights, "_body")!).MinHeight = 10000;
+            returned.UpdateLayout();
+            returned.ChangeView(null, 8000, null, true);
+            await Wait(() => returned.VerticalOffset > 7000);
+            Check(returned.VerticalOffset > 7000, "pages: the departing visit has an offset beyond the normal report");
             await Open(Request(("tab", "problems")));
             await Loaded();
             Check(Summary("Problems") == "Showing 1–10 of 23 items" && Summary("Groups") == "Showing 1–10 of 14 items" &&
                 ((ScrollViewer)Field(insights, "_scroll")!).VerticalOffset == 0, "pages: a new visit starts on page 1 at the top");
+
+            // A second visit changes both the kind and the size, not the first visit's unfiltered page 2.
+            Find<ComboBox>("AdminInsightsProblemsPage_Problems_Size")!.SelectedIndex = 1;
+            await Wait(() => Summary("Problems") == "Showing 1–23 of 23 items");
+            await Press(() => (Button?)Part("Legend_Problems_failed_start"), "pages: another visit's kind");
+            await Wait(() => Summary("Problems") == "Showing 1–8 of 8 items");
+            Check(LastPage().Contains("problems_limit=25", StringComparison.Ordinal) && shell.CurrentRequest.Get("problem_kind") == "failed_start",
+                "pages: the second visit changed its preferences");
+            var secondVisit = insights;
+            inner.GoBack();
+            await Wait(() => inner.Content is AdminInsightsPage page && !ReferenceEquals(page, secondVisit));
+            insights = (AdminInsightsPage)inner.Content;
+            await Loaded();
+            Check(shell.CurrentRequest.Href == "/admin/insights?tab=problems" && Summary("Problems") == "Showing 11–20 of 23 items" &&
+                LastPage().Contains("problems_limit=10&problems_cursor=problems%3A10", StringComparison.Ordinal),
+                $"pages: Back keeps the clean entry's filters, size and cursor: {LastPage()}");
+            var switchedScroll = (ScrollViewer)Field(insights, "_scroll")!;
+            await Task.Delay(100);
+            await Press(() => Find<Button>("AdminInsightsTab_playback"), "pages: switch while waiting for layout");
+            await Wait(() => shell.CurrentRequest.Get("tab") == "playback");
+            ((FrameworkElement)Field(insights, "_body")!).MinHeight = 10000;
+            switchedScroll.UpdateLayout();
+            await Task.Delay(600);
+            Check(shell.CurrentRequest.Get("tab") == "playback" && switchedScroll.VerticalOffset == 0,
+                $"pages: a pending Problems restore cannot move Playback ({switchedScroll.VerticalOffset:0})");
+            await Open(Request(("tab", "problems")));
+            await Loaded();
+            Check(shell.CurrentRequest.Get("problem_kind") == "failed_start" && LastPage().Contains("problems_limit=25", StringComparison.Ordinal),
+                "pages: returning to history did not overwrite the newer defaults");
+            await Press(() => Find<Button>("AdminInsightsReset"), "pages: Reset the second visit's preferences");
+            await Wait(() => Summary("Problems") == "Showing 1–10 of 23 items");
+
+            // ── A card superseded by Reset ───────────────────
+            // Start in another range so the default read Reset requests is not cached.
+            await Open(Request(("tab", "problems"), ("range", "7d")));
+            await Loaded();
+            var superseded = data.HoldProblemKind = new TaskCompletionSource();
+            await Press(() => (Button?)Part("Jump_failed"), "pages: the card before Reset");
+            await Wait(() => LastPage().Contains("problems_limit=10", StringComparison.Ordinal) && LastPage().Contains("problem_kind=failed_start", StringComparison.Ordinal));
+            Check(Pager("Problems", "Next") is { } disabled && !PagerEnabled(disabled), "pages: the card request is pending");
+            reads = Reads("/problems/page?").Length;
+            await Press(() => Find<Button>("AdminInsightsReset"), "pages: Reset while the card read waits");
+            await Wait(() => shell.CurrentRequest.Get("problem_kind") == null && Pager("Problems", "Next") is { } ready && PagerEnabled(ready));
+            Check(Reads("/problems/page?").Length > reads && LastPage().Contains("range=30d", StringComparison.Ordinal) &&
+                !LastPage().Contains("problem_kind=", StringComparison.Ordinal), "pages: Reset replaced the held request with the unfiltered report");
+            superseded.SetResult();
+            data.HoldProblemKind = null;
+            await Press(() => (Button?)Part("Legend_Problems_failed_start"), "pages: manually select the superseded kind");
+            await Wait(() => Summary("Problems") == "Showing 1–8 of 8 items");
+            await Task.Delay(200);
+            Check(Summary("Problems") == "Showing 1–8 of 8 items" && FocusedId(insights) == "AdminInsightsProblemsLegend_Problems_failed_start",
+                $"pages: a superseded card leaves focus on the legend ({FocusedId(insights)})");
+            await Press(() => Find<Button>("AdminInsightsReset"), "pages: Reset after the legend");
+            await Wait(() => Summary("Problems") == "Showing 1–10 of 23 items");
 
             // ── A card whose rows are cached and stale ───────
             await Press(() => (Button?)Part("Jump_failed"), "pages: the Failed starts card once");

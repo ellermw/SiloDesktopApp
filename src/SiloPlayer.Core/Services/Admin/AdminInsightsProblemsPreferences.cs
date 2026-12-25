@@ -28,7 +28,8 @@ public sealed class AdminInsightsProblemsPreferences(string? directory = null)
         "play_method", "adaptation_reason", "problem_kind", "refusal_kind",
     ];
 
-    private const int MaxFileLength = 16 * 1024;
+    // Each of the three 1,024-character names can take nine bytes per UTF-16 unit after percent encoding.
+    private const int MaxFileLength = 32 * 1024;
     private readonly object _gate = new();
     private readonly Dictionary<string, AdminInsightsProblemsSaved> _session = new(StringComparer.Ordinal);
 
@@ -74,7 +75,7 @@ public sealed class AdminInsightsProblemsPreferences(string? directory = null)
                         saved = new(filters, Size("groups"), Size("problems"), Size("refusals"));
                     }
                 }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or UriFormatException) { }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or UriFormatException or InvalidOperationException) { }
             }
             return _session[name] = saved;
         }
@@ -94,12 +95,14 @@ public sealed class AdminInsightsProblemsPreferences(string? directory = null)
             {
                 var target = Path.Combine(directory, name);
                 if (saved.IsDefault) { File.Delete(target); return; }
-                Directory.CreateDirectory(directory);
-                temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                File.WriteAllText(temporary, new JsonObject
+                var json = new JsonObject
                 {
                     ["filters"] = saved.Filters, ["groups"] = saved.Groups, ["problems"] = saved.Problems, ["refusals"] = saved.Refusals,
-                }.ToJsonString());
+                }.ToJsonString();
+                if (Encoding.UTF8.GetByteCount(json) > MaxFileLength) return;
+                Directory.CreateDirectory(directory);
+                temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllText(temporary, json);
                 File.Move(temporary, target, overwrite: true);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }

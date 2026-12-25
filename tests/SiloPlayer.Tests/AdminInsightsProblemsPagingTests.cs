@@ -215,6 +215,27 @@ public sealed class AdminInsightsProblemsPagingTests
     }
 
     [Fact]
+    public void MaximumUnicodeNamesRoundTripAndAnOversizedWriteKeepsTheReadableFile()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "silo-insights-problems-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var name = new string('界', 1024);
+            var filters = AdminInsightsProblemsPreferences.FiltersOnly(new Dictionary<string, string>
+            {
+                [V.ClientParameter] = name, [V.PlatformParameter] = name, [V.DeviceParameter] = name,
+            });
+            var saved = new AdminInsightsProblemsSaved(filters, 25, 50, 100);
+            var store = new AdminInsightsProblemsPreferences(directory);
+            store.Write("https://one.invalid", "7", saved);
+            Assert.Equal(saved, new AdminInsightsProblemsPreferences(directory).Read("https://one.invalid", "7"));
+            store.Write("https://one.invalid", "7", new("client_name=" + new string('x', 65536)));
+            Assert.Equal(saved, new AdminInsightsProblemsPreferences(directory).Read("https://one.invalid", "7"));
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    [Fact]
     public void AnUnreadableOrUnknownStoreFallsBackToTheDefaults()
     {
         var directory = Path.Combine(Path.GetTempPath(), "silo-insights-problems-" + Guid.NewGuid().ToString("N"));
@@ -223,6 +244,8 @@ public sealed class AdminInsightsProblemsPagingTests
             new AdminInsightsProblemsPreferences(directory).Write("https://one.invalid", "7", new("range=7d"));
             var file = Assert.Single(Directory.GetFiles(directory));
             File.WriteAllText(file, "not json");
+            Assert.True(new AdminInsightsProblemsPreferences(directory).Read("https://one.invalid", "7").IsDefault);
+            File.WriteAllText(file, """{"filters":"\uD800","groups":25}""");
             Assert.True(new AdminInsightsProblemsPreferences(directory).Read("https://one.invalid", "7").IsDefault);
             // A size the menu does not offer and a parameter the tab does not own are dropped.
             File.WriteAllText(file, """{"filters":"range=7d&session=1","groups":7,"problems":"50","refusals":50}""");

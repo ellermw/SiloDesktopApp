@@ -336,6 +336,10 @@ internal static partial class AdminMonitorShellNativeFixture
             CloseRefreshWindow();
 
             // ── A recent problem ─────────────────────────────
+            var legacyScroll = (ScrollViewer)Field(insights, "_scroll")!;
+            legacyScroll.ChangeView(null, legacyScroll.ScrollableHeight, null, true);
+            await Wait(() => legacyScroll.VerticalOffset > 0);
+            Check(legacyScroll.VerticalOffset > 0, $"{width}: leaving the fixed lists scrolled down");
             await Click(() => Find<Button>(insights, "AdminInsightsProblemsSession_problem-1_heavy_buffering"));
             await Wait(() => shell.CurrentRequest.Route == AdminRoute.PlaybackHistory);
             Check(shell.CurrentRequest.Route == AdminRoute.PlaybackHistory && shell.CurrentRequest.Get("session") == "problem-1", $"{width}: a recent problem opens that session in Playback History");
@@ -353,6 +357,15 @@ internal static partial class AdminMonitorShellNativeFixture
             await Loaded();
             Check(shell.CurrentRequest.Get("tab") == "problems" && shell.CurrentRequest.Get("group_by") == "platform" && Selected("problems") && Has(Part("Groups"), "tvos"),
                 $"{width}: Back returns to Problems with its grouping");
+            legacyScroll = (ScrollViewer)Field(insights, "_scroll")!;
+            legacyScroll.ChangeView(null, 0, null, true);
+            await Wait(() => legacyScroll.VerticalOffset == 0);
+            problemReads = ReadsOf("/insights/problems?");
+            await Click(() => Find<Button>(insights, "AdminInsightsRefresh"));
+            await Wait(() => ReadsOf("/insights/problems?") > problemReads && Find<Button>(insights, "AdminInsightsRefresh") is { IsEnabled: true });
+            Check(ReadsOf("/insights/problems?") > problemReads && legacyScroll.VerticalOffset == 0,
+                $"{width}: Refresh after Back leaves the fixed lists at the top ({legacyScroll.VerticalOffset:0})");
+            CloseRefreshWindow();
 
             // ── Arrow keys with the tab ──────────────────────
             await Click(() => Tab("playback"));

@@ -22,10 +22,11 @@ public sealed partial class AdminInsightsPage
     /// Where the Problems lists stood when a visit was left: the pages and the scroll position, with the authority that read them.
     /// Held in memory against that history entry only, so Back returns to it and a new navigation starts at the top.
     /// </summary>
-    private sealed record ProblemsReturn(string AccountId, long Epoch, AdminInsightsProblemsCursors Cursors, double Offset);
+    private sealed record ProblemsReturn(string AccountId, long Epoch, AdminInsightsProblemsSaved Saved, AdminInsightsProblemsCursors Cursors, double Offset);
     private static readonly ConditionalWeakTable<AdminRouteRequest, ProblemsReturn> ProblemsReturns = new();
     private ProblemsReturn? _returning;
     private double? _returnOffset;
+    private int _scrollGeneration;
 
     /// <summary>Read before the frame swaps pages: afterwards the departing page is out of the tree and its scroller reads zero.</summary>
     protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
@@ -36,8 +37,8 @@ public sealed partial class AdminInsightsPage
 
     private void KeepProblemsReturn()
     {
-        if (_tab is AdminInsightsProblemsTab tab && _capabilitiesLease is { IsCurrent: true } lease)
-            ProblemsReturns.AddOrUpdate(Location, new(lease.AccountId, lease.Epoch, tab.Cursors, _scroll.VerticalOffset));
+        if (HasProblemPages && _tab is AdminInsightsProblemsTab tab && _capabilitiesLease is { IsCurrent: true } lease)
+            ProblemsReturns.AddOrUpdate(Location, new(lease.AccountId, lease.Epoch, ProblemsSaved, tab.Cursors, _scroll.VerticalOffset));
     }
 
     private void TakeProblemsEntry(NavigationEventArgs e)
@@ -47,38 +48,64 @@ public sealed partial class AdminInsightsPage
         ProblemsReturns.Remove(entry);
     }
 
-    /// <summary>The pages to take up again, only under the account, server and profile that read them.</summary>
+    /// <summary>Called once when mounting the tab, after RestoreProblems has checked the visit's authority.</summary>
     internal AdminInsightsProblemsCursors? TakeProblemsReturn()
     {
         if (_returning is not { } kept) return null;
-        _returning = null;
-        if (_capabilitiesLease is not { IsCurrent: true } lease || lease.AccountId != kept.AccountId || lease.Epoch != kept.Epoch) return null;
         _returnOffset = kept.Offset;
+        _scroll.ViewChanged += OnProblemsScroll;
         return kept.Cursors;
     }
 
-    /// <summary>Scrolls back once the returned-to lists are drawn; their height settles over a few layout passes.</summary>
-    internal async void RestoreProblemsScroll()
+    private void OnProblemsScroll(object? sender, ScrollViewerViewChangedEventArgs args)
     {
-        if (_returnOffset is not { } offset) return;
+        if (_scroll.VerticalOffset != 0) CancelProblemsScroll();
+    }
+
+    internal void CancelProblemsScroll()
+    {
+        if (_returning == null) return;
         _returnOffset = null;
-        for (var attempt = 0; attempt < 10 && _active; attempt++)
+        _scrollGeneration++;
+        _scroll.ViewChanged -= OnProblemsScroll;
+    }
+
+    internal void ClearProblemsReturn()
+    {
+        CancelProblemsScroll();
+        _returning = null;
+    }
+
+    /// <summary>Scrolls back once the returned-to lists are drawn; their height settles over a few layout passes.</summary>
+    internal async void RestoreProblemsScroll(AdminInsightsProblemsTab tab)
+    {
+        if (_returnOffset is not { } offset || !ReferenceEquals(_tab, tab)) return;
+        _returnOffset = null;
+        var generation = _scrollGeneration;
+        var location = Location;
+        bool Owns() => _active && RemembersProblems && generation == _scrollGeneration && ReferenceEquals(_tab, tab) &&
+            ReferenceEquals(Location, location) && _scroll.VerticalOffset == 0;
+        for (var attempt = 0; attempt < 10; attempt++)
         {
             await Task.Delay(50);
+            if (!Owns()) return;
             _scroll.UpdateLayout();
-            if (_scroll.ScrollableHeight + 0.5 < offset && attempt < 9) continue;
+            if (!Owns()) return;
+            if (_scroll.ScrollableHeight + 0.5 < offset) continue;
             _scroll.ChangeView(null, offset, null, true);
-            return;
+            break;
         }
+        CancelProblemsScroll();
     }
 
     private bool RemembersProblems => HasProblemPages && _capabilitiesLease is { IsCurrent: true };
 
     internal AdminInsightsProblemsSaved ProblemsSaved => RemembersProblems
-        ? _problemPreferences.Read(_serverAddress, _capabilitiesLease!.AccountId) : new AdminInsightsProblemsSaved();
+        ? _returning?.Saved ?? _problemPreferences.Read(_serverAddress, _capabilitiesLease!.AccountId) : new AdminInsightsProblemsSaved();
 
     private void SaveProblems(AdminInsightsProblemsSaved saved)
     {
+        ClearProblemsReturn();
         if (RemembersProblems) _problemPreferences.Write(_serverAddress, _capabilitiesLease!.AccountId, saved);
     }
 
@@ -108,7 +135,15 @@ public sealed partial class AdminInsightsPage
     /// <summary>The tab opened with nothing but its name takes the remembered filters, before anything is read.</summary>
     private void RestoreProblems()
     {
-        if (!RemembersProblems || !NamesProblems(Location) || Location.Query is not { Count: 1 }) return;
+        if (ChecksProblems) return;
+        // A history location is complete, even when it explicitly had no filters. Keep its sizes local to this visit.
+        if (_returning is { } kept)
+        {
+            if (HasProblemPages && NamesProblems(Location) && _capabilitiesLease is { IsCurrent: true } lease &&
+                lease.AccountId == kept.AccountId && lease.Epoch == kept.Epoch) return;
+            ClearProblemsReturn();
+        }
+        if (!RemembersProblems || !NamesProblems(Location) || _tab is AdminInsightsProblemsTab || Location.Query is not { Count: 1 }) return;
         var request = Location;
         foreach (var (name, value) in AdminInsightsProblemsPreferences.Parse(ProblemsSaved.Filters)) request = request.WithQuery(name, value);
         if (!request.Equals(Location) && AdminShellPage.TryReplace(this, request)) Location = request;
