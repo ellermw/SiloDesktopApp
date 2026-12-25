@@ -127,10 +127,10 @@ public partial class PlaybackApi
         Optional("start_position", multipartStart is { } start ? start.Position : request.StartPosition);
         Optional("progress_persistence", request.ProgressPersistence);
         Optional("audio_track_id", request.AudioTrackId);
-        if (multipartStart == null || multipartStart.Value.FileId == request.FileId)
-            Optional("audio_track_index", request.AudioTrackIndex);
+        var fileUnchanged = multipartStart == null || multipartStart.Value.FileId == request.FileId;
+        if (fileUnchanged) Optional("audio_track_index", request.AudioTrackIndex);
         Optional("subtitle_track_id", request.SubtitleTrackId);
-        Optional("subtitle_track_index", request.SubtitleTrackIndex);
+        if (fileUnchanged) Optional("subtitle_track_index", request.SubtitleTrackIndex);
         Optional("bandwidth_estimate_kbps", request.BandwidthEstimateKbps);
         Optional("bandwidth_estimate_source", request.BandwidthEstimateSource);
         Optional("observed_throughput_kbps", request.ObservedThroughputKbps);

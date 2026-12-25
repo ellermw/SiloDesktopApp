@@ -192,7 +192,7 @@ public partial class HomeViewModel : ObservableObject,
 
             BumpRenderRevision();
             var settlement = WaitForProgressWriteAsync(message.Persisted);
-            var rows = message.Completed || message.RefreshServerProgress ? RefreshRows.All : RefreshRows.Progress;
+            var rows = message.Completed || message.CanCompleteMultipartItem ? RefreshRows.All : RefreshRows.Progress;
             if (_pendingProgressSave is { } pending && pending.Owner == owner)
             {
                 if (!ReferenceEquals(_coveredProgressSave, pending)) rows |= pending.Rows;

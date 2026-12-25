@@ -86,6 +86,43 @@ public sealed class PlaybackApiV2Tests
     }
 
     [Fact]
+    public async Task MultipartFileRewriteDropsTheOriginalFilesTrackIndices()
+    {
+        var handler = new FixtureHandler { AdvertiseMultipart = true };
+        var api = CreateApi(handler);
+        var request = new PlaybackStartRequestV3
+        {
+            FileId = 42, StartPosition = 0, AudioTrackIndex = 3, SubtitleTrackIndex = 4,
+            ClientFeatures = [PlaybackStartRequestV3.MultipartTimelineFeature], MultipartStart = (41, 0),
+        };
+        await api.StartPlaybackV3Async(request);
+        var start = Assert.Single(handler.Requests.Where(entry => entry.Path.EndsWith("/start"))).Body;
+        Assert.Equal("41", start.GetProperty("file_id").GetString());
+        Assert.False(start.TryGetProperty("audio_track_index", out _));
+        Assert.False(start.TryGetProperty("subtitle_track_index", out _));
+    }
+
+    [Fact]
+    public async Task ClientPersistedAudiobookStartKeepsItsPositionAndOmitsMultipartFeature()
+    {
+        var handler = new FixtureHandler { AdvertiseMultipart = true };
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http); client.SetBaseUrl("https://example.test");
+        using var auth = new AuthService(client, new AuthApi(client));
+        using var manager = new PlaybackManager(new PlaybackApi(client), new CatalogApi(client), auth, client);
+        manager.UseWatchDetail(new() { Type = "audiobook", Versions =
+            [new() { FileId = 42, PresentationPartIndex = 2, PresentationPartTotal = 2 }] });
+        await manager.StartSessionAsync(42, 29, disableProgressPersistence: true, videoStartIntent: VideoStartIntent.Resume);
+        var start = Assert.Single(handler.Requests.Where(entry => entry.Path.EndsWith("/start"))).Body;
+        Assert.Equal("\"42\"", start.GetProperty("file_id").GetRawText());
+        Assert.Equal("29", start.GetProperty("start_position").GetRawText());
+        Assert.Equal("client", start.GetProperty("progress_persistence").GetString());
+        Assert.DoesNotContain(start.GetProperty("client_features").EnumerateArray(),
+            token => token.GetString() == PlaybackStartRequestV3.MultipartTimelineFeature);
+        await manager.StopSessionAsync();
+    }
+
+    [Fact]
     public async Task InterruptedStartRetriesTheIdenticalAttemptAndBody()
     {
         var handler = new FixtureHandler { InterruptFirstStart = true };

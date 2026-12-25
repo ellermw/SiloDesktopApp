@@ -106,6 +106,8 @@ public sealed class PlaybackProgressUpdated
     public string? SeriesId { get; init; }
     /// <summary>The server owns item progress because the final sample was on a part's timeline.</summary>
     public bool RefreshServerProgress { get; init; }
+    /// <summary>The final part may have changed watched status in the server row.</summary>
+    public bool CanCompleteMultipartItem { get; init; }
     public double PositionSeconds { get; }
     public double DurationSeconds { get; }
     public bool Completed { get; }

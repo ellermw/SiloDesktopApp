@@ -33,6 +33,25 @@ public static class PlaybackPartSequence
         return null;
     }
 
+    public static bool IsLastPart(WatchDetailResponse? detail, int? currentFileId)
+    {
+        if (detail == null || !currentFileId.HasValue) return false;
+        var version = detail.Versions.FirstOrDefault(file => file.FileId == currentFileId);
+        foreach (var variant in detail.PlaybackVariants)
+        {
+            foreach (var part in variant.Parts)
+            {
+                var file = part.Versions.FirstOrDefault(file => file.FileId == currentFileId);
+                if (file == null) continue;
+                var declaredCount = Math.Max(variant.PartCount, file.PresentationPartTotal ?? version?.PresentationPartTotal ?? 0);
+                if (declaredCount > 1) return part.PartIndex == declaredCount;
+                return variant.Parts.Count > 1 && part.PartIndex == variant.Parts.Max(candidate => candidate.PartIndex);
+            }
+        }
+        return version is { PresentationPartTotal: > 1 } &&
+            version.PresentationPartIndex == version.PresentationPartTotal;
+    }
+
     public static int? NextFileId(WatchDetailResponse? detail, int? currentFileId)
     {
         if (detail == null || !currentFileId.HasValue) return null;
@@ -51,6 +70,7 @@ public static class PlaybackPartSequence
     public static (FileVersion File, double Position) ResolveVersionSwitch(
         WatchDetailResponse detail, int currentFileId, FileVersion requested, double currentPosition)
     {
+        if (!double.IsFinite(currentPosition)) currentPosition = 0;
         var source = ResolveParts(detail, currentFileId);
         var target = ResolveParts(detail, requested.FileId);
         if (source == null || target == null)
@@ -74,8 +94,9 @@ public static class PlaybackPartSequence
         }
 
         var part = targetParts[index];
-        double Duration(FileVersion file) => detail.Versions.FirstOrDefault(version => version.FileId == file.FileId)?.Duration
-            ?? file.Duration;
+        double Duration(FileVersion file) => detail.Versions.FirstOrDefault(
+            version => version.FileId == file.FileId && double.IsFinite(version.Duration) && version.Duration > 0)?.Duration
+            ?? (double.IsFinite(file.Duration) && file.Duration > 0 ? file.Duration : 0);
         var candidates = part.Versions.Where(file => Duration(file) <= 0 || Duration(file) > position).ToList();
         var targetFile = index == targetIndex && candidates.Any(file => file.FileId == requested.FileId)
             ? requested
@@ -85,7 +106,8 @@ public static class PlaybackPartSequence
                 ?? candidates.FirstOrDefault()
                 ?? (index == targetIndex ? requested : part.Versions[0]);
         var duration = Duration(targetFile);
-        return (targetFile, Math.Min(position, Math.BitDecrement(duration > 0 ? duration : targetDurations[index])));
+        if (duration <= 0) duration = targetDurations[index];
+        return (targetFile, position < duration ? position : Math.Max(0, duration - 1));
     }
 
     private static (PlaybackVariant? Variant, PlaybackVariantPart[] Parts, int Index)? ResolveParts(

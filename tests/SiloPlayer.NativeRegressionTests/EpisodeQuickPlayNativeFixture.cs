@@ -297,11 +297,16 @@ internal static partial class EpisodeQuickPlayNativeFixture
         internal List<(string Path, string? Profile)> DeletedShuffles = [];
         internal bool AcceptStart, BoxSetsEnabled, HoldBoxSet;
         internal bool MultipartTimeline, MultipartPlayed;
+        internal bool ScopedMultipartInventory;
         internal bool MissingNextMultipartProgress;
         internal double MultipartPosition = 1320;
         internal List<JsonElement> MultipartStops { get; } = [];
+        internal List<JsonElement> MultipartReplans { get; } = [];
+        internal bool MultipartGrid;
+        internal List<Uri> MultipartGridReads { get; } = [];
         private readonly Dictionary<string, int> _multipartFiles = [];
         private int _multipartSessionCount;
+        private int _multipartPlanCount;
         internal int Stops, Suggestions, BoxSetReads, MembershipReads;
         internal bool HoldStop, BoxSetPlayed, HoldMembership;
         internal TaskCompletionSource StopStarted = new(TaskCreationOptions.RunContinuationsAsynchronously), ReleaseStop = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -326,6 +331,19 @@ internal static partial class EpisodeQuickPlayNativeFixture
             if (path == "/still") return new(HttpStatusCode.OK) { Content = new ByteArrayContent(File.ReadAllBytes(Path.Combine(Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_READER_FIXTURES")!, "audiobook-cover.png"))) };
             if (path == "/api/v2/catalog/search/capabilities") return Json("""{"box_sets":true}""");
             if (path == "/api/v2/user/libraries") return Json("""{"items":[{"id":73,"box_sets_enabled":true}]}""");
+            if (MultipartGrid && path == "/api/v2/catalog")
+                return Json("""
+                    {"items":[{"content_id":"grid-multipart","title":"Split movie","type":"movie",
+                     "position_seconds":120,"duration_seconds":600}],"total":1,"window_cursor":"fixture-window","page":{"has_more":false}}
+                    """);
+            if (MultipartGrid && path == "/api/v2/catalog/items/grid-multipart")
+            {
+                MultipartGridReads.Add(request.RequestUri);
+                return Json("""
+                    {"content_id":"grid-multipart","title":"Split movie","type":"movie",
+                     "user_data":{"position_seconds":390,"duration_seconds":600,"is_in_progress":true,"played":true}}
+                    """);
+            }
             if (path == "/api/v2/catalog/items/boxset-film")
                 return Json("""{"content_id":"boxset-film","type":"movie","title":"Fixture movie","user_state":{}}""");
             if (path is "/api/v2/catalog/box-sets/7" or "/api/v2/catalog/items/boxset-film/box-set")
@@ -407,6 +425,15 @@ internal static partial class EpisodeQuickPlayNativeFixture
                     --WatchFailuresRemaining;
                     return new(HttpStatusCode.BadRequest) { Content = new StringContent("{\"error\":\"session-retiring\"}", Encoding.UTF8, "application/json") };
                 }
+                if (path.EndsWith("/multipart-video") && ScopedMultipartInventory &&
+                    request.RequestUri.Query.Contains("library_id=73", StringComparison.Ordinal))
+                    return Json($$$$"""
+                        {"content_id":"multipart-video","type":"movie","title":"Scoped movie",
+                         "versions":[{"file_id":41,"duration":1200},{"file_id":46,"duration":900}],
+                         "user_data":{"position_seconds":{{{{MultipartPosition.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}}},
+                         "playback_variants":[{"part_count":2,"parts":[{"part_index":1,"versions":[{"file_id":41}]},
+                            {"part_index":2,"versions":[{"file_id":46}]}]}]}
+                        """);
                 if (path.EndsWith("/multipart-video") && MultipartTimeline) return Json($$$$"""
                     {"content_id":"multipart-video","type":"movie","title":"Fixture movie",
                      "versions":[{"file_id":42,"duration":1200,"codec_video":"h264"},{"file_id":43,"duration":70,"codec_video":"h264"},{"file_id":45,"duration":2100,"codec_video":"h264"}],
@@ -419,7 +446,10 @@ internal static partial class EpisodeQuickPlayNativeFixture
                      "versions":[{"file_id":42,"duration_seconds":1200,"codec_video":"h264"},{"file_id":43,"duration_seconds":1200,"codec_video":"h264"}],
                      "playback_variants":[{"part_count":2,"parts":[{"part_index":1,"versions":[{"file_id":42}]},{"part_index":2,"versions":[{"file_id":43}]}]}]}
                     """);
-                return Json("""{"content_id":"CONTENT","type":"episode","title":"Fixture episode","versions":[{"file_id":42,"duration":1200,"resolution":"1080p","container":"mkv","codec_video":"h264","codec_audio":"aac"}],"user_data":{"position_seconds":POSITION,"duration_seconds":1200,"is_in_progress":true}}""".Replace("\"type\":\"episode\"", path.EndsWith("/boxset-film") ? "\"type\":\"movie\"" : "\"type\":\"episode\"").Replace("CONTENT", path.Split('/')[^1]).Replace("POSITION", ResumePosition.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                var type = path.Split('/')[^1] switch { "boxset-film" => "movie", "fixture-extra" => "extra", _ => "episode" };
+                return Json("""{"content_id":"CONTENT","type":"TYPE","title":"Fixture episode","versions":[{"file_id":42,"duration":1200,"resolution":"1080p","container":"mkv","codec_video":"h264","codec_audio":"aac"}],"user_data":{"position_seconds":POSITION,"duration_seconds":1200,"is_in_progress":true}}"""
+                    .Replace("TYPE", type).Replace("CONTENT", path.Split('/')[^1])
+                    .Replace("POSITION", ResumePosition.ToString(System.Globalization.CultureInfo.InvariantCulture)));
             }
             if (path.EndsWith("/start"))
             {
@@ -433,23 +463,21 @@ internal static partial class EpisodeQuickPlayNativeFixture
                     var explicitPosition = start.TryGetProperty("start_position", out var positionElement);
                     var position = explicitPosition ? positionElement.GetDouble() : MultipartPosition;
                     if (!explicitPosition && position >= 1200) { file = 44; position -= 1200; }
+                    else if (!explicitPosition && ScopedMultipartInventory && file == 41) file = 42;
                     var session = "fixture-multipart-" + ++_multipartSessionCount;
                     _multipartFiles[session] = file;
-                    var duration = file switch { 42 => 1200, 43 => 70, 45 => 2100, _ => 900 };
-                    return Json($$$$"""
-                        {"protocol_version":3,"outcome":"playable","session_id":"{{{{session}}}}","playback_plan":{
-                        "plan_id":"{{{{session}}}}-plan","plan_attempt_key":"{{{{session}}}}-key","session_id":"{{{{session}}}}",
-                        "effective_media_file_id":{{{{file}}}},"delivery":"original_http","active_quality":"original",
-                        "stream":{"url":"https://quickplay.fixture.invalid/stream/direct/fixture","protocol":"http_progressive"},
-                        "timeline":{"can_seek_anywhere":true,"source_start_seconds":{{{{position.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}}},
-                        "source":{"bitrate_kbps":1536,"duration_seconds":{{{{duration}}}}},
-                        "selected_tracks":{"audio":{"id":"file:{{{{file}}}}:audio:0","index":0}},"subtitle":{"mode":"off","inventory":[]}}}
-                        """);
+                    return MultipartPlan(session, file, position);
                 }
                 if (AcceptStart) return Json("""{"protocol_version":3,"outcome":"playable","session_id":"fixture-session","playback_plan":{"plan_id":"fixture-plan","plan_attempt_key":"fixture-key","session_id":"fixture-session","effective_media_file_id":FILE_ID,"delivery":"original_http","active_quality":"original","stream":{"url":"https://quickplay.fixture.invalid/stream/direct/fixture","protocol":"http_progressive"},"timeline":{"can_seek_anywhere":true},"source":{"bitrate_kbps":1536,"duration_seconds":1200},"selected_tracks":{"audio":{"id":"file:FILE_ID:audio:0","index":0}},"subtitle":{"mode":"off","inventory":[]}}}"""
                     .Replace("FILE_ID", json.RootElement.GetProperty("file_id").GetString()));
                 // Record the real authorized request, then end before any media load.
                 return new(HttpStatusCode.Forbidden) { Content = new StringContent("{\"error\":\"fixture-denied\"}", Encoding.UTF8, "application/json") };
+            }
+            if (MultipartTimeline && path.EndsWith("/replan") && _multipartFiles.TryGetValue(path.Split('/')[^2], out var replanFile))
+            {
+                using var replan = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                MultipartReplans.Add(replan.RootElement.Clone());
+                return MultipartPlan(path.Split('/')[^2], replanFile, replan.RootElement.GetProperty("position_seconds").GetDouble());
             }
             if (request.Method == HttpMethod.Delete)
             {
@@ -497,6 +525,20 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 return Json("""{"allowed":true,"state":"available","installation_id":"fixture-install","protocol_versions":[3],"features":["fixed_media_file_v1"]}""");
             }
             return Json("""{"items":[],"settings":[],"sections":[],"profiles":[]}""");
+        }
+        private HttpResponseMessage MultipartPlan(string session, int file, double position)
+        {
+            var duration = file switch { 42 => 1200, 43 => 70, 45 => 2100, _ => 900 };
+            var revision = ++_multipartPlanCount;
+            return Json($$$$"""
+                {"protocol_version":3,"outcome":"playable","session_id":"{{{{session}}}}","playback_plan":{
+                "plan_id":"{{{{session}}}}-plan-{{{{revision}}}}","plan_attempt_key":"{{{{session}}}}-key-{{{{revision}}}}","session_id":"{{{{session}}}}",
+                "effective_media_file_id":{{{{file}}}},"delivery":"original_http","active_quality":"original",
+                "stream":{"url":"https://quickplay.fixture.invalid/stream/direct/fixture","protocol":"http_progressive"},
+                "timeline":{"can_seek_anywhere":true,"source_start_seconds":{{{{position.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}}},
+                "source":{"bitrate_kbps":1536,"duration_seconds":{{{{duration}}}}},
+                "selected_tracks":{"audio":{"id":"file:{{{{file}}}}:audio:0","index":0}},"subtitle":{"mode":"off","inventory":[]}}}
+                """);
         }
         private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
     }

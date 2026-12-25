@@ -1066,7 +1066,7 @@ public partial class PlaybackManager : IDisposable
             if (replacement != null)
             {
                 _playbackAttemptIdV3 = replacement.PlaybackAttemptId;
-                AcceptConnectionFeatures(replacement);
+                AcceptConnectionFeatures(replacement, retainMultipartSource: true);
                 SessionRetirementPending = false;
                 StartProgressReporting();
             }

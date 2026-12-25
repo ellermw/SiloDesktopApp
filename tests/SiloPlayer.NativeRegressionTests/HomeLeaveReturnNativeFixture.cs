@@ -45,7 +45,7 @@ internal static class HomeLeaveReturnNativeFixture
         await Case("2 leave in the middle of the row batch", 14, LeaveInMiddleOfBatchAsync);
         await Case("3 leave a loaded Home and return inside the cache window", 12, ReturnWithinCacheAsync);
         await Case("4 two quick round trips while rows are held", 14, QuickRoundTripsAsync);
-        await Case("5 multipart progress waits for the settled whole-item row", 1, MultipartProgressAsync);
+        await Case("5 multipart progress waits for the settled whole-item row", 2, MultipartProgressAsync);
 
         if (failures.Count > 0) throw new InvalidOperationException(string.Join("\n", failures));
     }
@@ -57,6 +57,9 @@ internal static class HomeLeaveReturnNativeFixture
         await rig.Arrive().WaitAsync(TimeSpan.FromSeconds(5));
         await Until(rig.AllLoaded, "the Continue Watching row to load", rig.Describe, 10000);
         var rowId = rig.RowIds[0];
+        var ratingsId = rig.RowIds[1];
+        int RatingsReads() => rig.Wire.Requests("items").Count(request => request.RowId == ratingsId);
+        var initialRatingsReads = RatingsReads();
         var card = rig.Row(rowId)!.Items[0];
         var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
@@ -72,7 +75,12 @@ internal static class HomeLeaveReturnNativeFixture
                 "the server's whole-item position to appear", rig.Describe, 10000);
             Require(rig.Row(rowId)!.Items[0].DurationSeconds == 200,
                 () => "The refreshed item card lost the whole-item duration.");
-            return "position 120/200 stayed visible through settlement and refreshed to 130/200";
+            Require(RatingsReads() == initialRatingsReads, () => "An earlier part refreshed the unrelated Ratings row.");
+            rig.Vm.Receive(new PlaybackProgressUpdated(card.ContentId, 100, 100, false)
+                { RefreshServerProgress = true, CanCompleteMultipartItem = true });
+            await Until(() => RatingsReads() == initialRatingsReads + 1,
+                "the Ratings row to refresh after a final part", rig.Describe);
+            return "the whole-item row refreshed after settlement and the Ratings row refreshed only after a possible completion";
         }
         finally { settled.TrySetResult(); }
     }
@@ -359,6 +367,9 @@ internal static class HomeLeaveReturnNativeFixture
 
         public Wire(IReadOnlyList<string> rowIds) => _rowIds = rowIds;
 
+        private string SectionType(string? id) => !MultipartRow ? "recently_added"
+            : id == _rowIds[0] ? "continue_watching" : "ratings";
+
         public Req[] Requests() { lock (_gate) return _log.ToArray(); }
         public Req[] Requests(string kind) => Requests().Where(r => r.Kind == kind).ToArray();
         public Req[] Since(int mark) => Requests().Skip(mark).ToArray();
@@ -413,13 +424,13 @@ internal static class HomeLeaveReturnNativeFixture
                     response = Json(JsonSerializer.Serialize(new
                     {
                         sections = _rowIds.Select(id => new { id, title = "Row " + id,
-                            section_type = MultipartRow ? "continue_watching" : "recently_added", item_limit = 10 }),
+                            section_type = SectionType(id), item_limit = 10 }),
                     }));
                 else if (kind == "items")
                     response = Json(JsonSerializer.Serialize(new
                     {
                         id = entry.RowId, title = "Row " + entry.RowId,
-                        section_type = MultipartRow ? "continue_watching" : "recently_added", item_limit = 10,
+                        section_type = SectionType(entry.RowId), item_limit = 10,
                         total_count = ItemsPerRow, has_more = false,
                         items = Enumerable.Range(1, ItemsPerRow).Select(i => new
                         {
