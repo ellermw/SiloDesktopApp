@@ -27,10 +27,17 @@ internal static class GridColumnsNativeFixture
 {
     private const int Total = 600;
     private static TaskCompletionSource? _holdCatalog;
+    private static byte[] _picture = [];
 
     internal static Task<HttpResponseMessage>? RespondAsync(HttpRequestMessage request)
     {
         var path = request.RequestUri!.AbsolutePath;
+        if (path.StartsWith("/grow/", StringComparison.Ordinal))
+        {
+            var picture = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(_picture) };
+            picture.Content.Headers.ContentType = new("image/jpeg");
+            return Task.FromResult(picture);
+        }
         object? body = path switch
         {
             "/api/v2/user/libraries" => new { items = new[] { new { id = 22, name = "Movies", type = "movie", enabled = true, box_sets_enabled = true } } },
@@ -45,6 +52,11 @@ internal static class GridColumnsNativeFixture
                 }),
             },
             "/api/v2/catalog/search/capabilities" => new { box_sets = true },
+            "/api/v2/requests/discover/browse/studio/fixture" => new
+            {
+                kind = "studio", slug = "fixture", display_name = "Fixture studio", media_type = "movie", sort = "popularity", page = 1, total_pages = 1,
+                results = Enumerable.Range(0, 24).Select(i => new { media_type = "movie", tmdb_id = 500 + i, title = "Studio title " + i, year = 2000 + i % 25, request = new { requestable = true } }),
+            },
             "/api/v2/catalog/box-sets/7" => new
             {
                 id = "7", library_id = "22", title = "Fixture set", movie_count = 12,
@@ -128,6 +140,7 @@ internal static class GridColumnsNativeFixture
         }
         Task Capture(string name) => MediaParityNativeFixture.CaptureAsync(root, name);
 
+        _picture = await ScrollOffscreenImages.EncodeAsync(7, 1000, 1500);
         await ResizeAsync(1280);
 
         // Columns, and the actions of real cards with user state, hovered and focused.
@@ -191,6 +204,8 @@ internal static class GridColumnsNativeFixture
             else Program.Log("PASS: " + line + ".");
         }
 
+        await ResizeEdgesAsync(library, scroller, ResizeAsync, window, root, Layout, failures);
+
         // Compact posters, and a window narrow enough for two-figure card widths.
         SetPosterSize("compact");
         Enter(typeof(CatalogPage), new CatalogNavigation("favorites", "Favorites"));
@@ -234,6 +249,31 @@ internal static class GridColumnsNativeFixture
             await Capture($"grid-boxset-{width}.png");
         }
 
+        // The poster size changes while the box set is open.
+        SetPosterSize("compact");
+        (typeof(UICustomizationService).GetField("Changed", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(customization) as EventHandler)?.Invoke(customization, EventArgs.Empty);
+        await ColumnsAsync<PosterCard>("box set after compact", 10);
+        await Capture("grid-boxset-compact-1280.png");
+        SetPosterSize("standard");
+
+        // Request browsing takes the same window-width grid.
+        foreach (var (width, upstream) in new[] { (1024, 7), (1280, 8) })
+        {
+            await ResizeAsync(width);
+            Enter(typeof(HomePage), null);
+            Enter(typeof(RequestBrowsePage), new RequestBrowseNavigation("studio", "fixture"));
+            var browse = (RequestBrowsePage)frame.Content;
+            var grid = (GridView)browse.FindName("ResultsGrid");
+            int Columns() => Enumerable.Range(0, 24).Select(i => grid.ContainerFromIndex(i) as FrameworkElement).Where(item => item is { ActualWidth: > 0 })
+                .GroupBy(item => Math.Round(item!.TransformToVisual(grid).TransformPoint(new()).Y)).OrderBy(group => group.Key).FirstOrDefault()?.Count() ?? 0;
+            await Until(() => Columns() == upstream, null);
+            await Task.Delay(300);
+            if (Columns() != upstream) Fail(failures, $"request browse at {width}px: {Columns()} columns (web {upstream})");
+            else Program.Log($"PASS: request browse at {width}px: {upstream} columns.");
+            await Capture($"grid-request-browse-{width}.png");
+        }
+        await ResizeAsync(1024);
+
         // Collection browse: the loading grid has the loaded grid's shape.
         await ResizeAsync(1024);
         Enter(typeof(HomePage), null);
@@ -266,6 +306,8 @@ internal static class GridColumnsNativeFixture
         await Capture("grid-collection-loaded-1024.png");
 
         await LinkedRequestBadgeAsync(window, frame, failures);
+        await NarrowCardsAsync(root, frame, library, failures);
+        await GrowAsync(frame, failures);
 
         if (failures.Count > 0) throw new InvalidOperationException("Grid columns: " + string.Join("; ", failures));
     }
@@ -359,6 +401,198 @@ internal static class GridColumnsNativeFixture
     {
         failures.Add(what);
         Program.Log("NOT MET: " + what);
+    }
+
+    // A row boundary (where every letter jump lands), a quarter pixel short of one, the end of the list, and a
+    // jump still on its way when the window changes.
+    private static async Task ResizeEdgesAsync(LibraryPage library, ScrollViewer scroller, Func<int, Task> resize, MainWindow window, FrameworkElement root,
+        Func<(int Columns, double RowHeight)> layout, List<string> failures)
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var set = typeof(LibraryPage).GetMethod("SetLibraryVerticalOffset", hidden)!;
+        async Task ScrollAsync(double offset) { set.Invoke(library, [offset, true, null]); await Task.Delay(500); }
+        (int First, int Last) Top()
+        {
+            var (columns, rowHeight) = layout();
+            var first = (int)Math.Floor((scroller.VerticalOffset + 1) / rowHeight) * columns;
+            return (first, first + columns - 1);
+        }
+
+        foreach (var shortfall in new[] { 0d, .25 })
+        {
+            await resize(1280);
+            typeof(LibraryPage).GetField("_heldTopItem", hidden)!.SetValue(library, null);
+            await ScrollAsync(38 * layout().RowHeight - shortfall);
+            var item = Top().First;
+            foreach (var width in new[] { 1024, 1280, 1600, 1280 })
+            {
+                await resize(width);
+                await Task.Delay(300);
+                var (first, last) = Top();
+                if (item < first || item > last || width == 1280 && first != item)
+                    Fail(failures, $"boundary -{shortfall}: title {item} is not on the top row at {width}px ({first}..{last}).");
+            }
+            Program.Log($"INFO: boundary -{shortfall}: title {item} followed through four resizes.");
+        }
+
+        await resize(1280);
+        await ScrollAsync(1e9);
+        var end = scroller.VerticalOffset;
+        foreach (var width in new[] { 1024, 1600, 1280 }) { await resize(width); await Task.Delay(300); }
+        if (Math.Abs(scroller.VerticalOffset - end) > 2) Fail(failures, $"end of the list: {end:0.#} became {scroller.VerticalOffset:0.#} after resizing and back.");
+        else Program.Log($"INFO: end of the list kept at {end:0}.");
+
+        await ScrollAsync(0);
+        var scale = root.XamlRoot.RasterizationScale;
+        const int Target = 400;
+        window.AppWindow.ResizeClient(new((int)Math.Round(1024 * scale), (int)Math.Round(900 * scale)));
+        set.Invoke(library, [Target / layout().Columns * layout().RowHeight, true, new Func<bool>(() => true)]);
+        await Task.Delay(1200);
+        var (top, bottom) = Top();
+        if (Target < top - layout().Columns || Target > bottom) Fail(failures, $"a jump during a resize landed on {top}..{bottom}, not title {Target}.");
+        else Program.Log($"INFO: a jump during a resize landed on {top}..{bottom} for title {Target}.");
+        await resize(1280);
+    }
+
+    // Every control on the narrowest cards: on the card, apart from each other and reachable by a pointer.
+    private static async Task NarrowCardsAsync(FrameworkElement root, Frame frame, LibraryPage library, List<string> failures)
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var panel = new StackPanel { Spacing = 24, Padding = new Thickness(24), Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] };
+        StackPanel Row() { var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24 }; panel.Children.Add(row); return row; }
+        var cards = new List<(string Name, double Width, double Poster, FrameworkElement Card, Func<FrameworkElement[]> Controls)>();
+        var posters = Row();
+        foreach (var width in new[] { 62d, 48 })
+        {
+            foreach (var selecting in new[] { false, true })
+            {
+                var card = new PosterCard { MediaItem = new() { ContentId = "narrow", Type = "movie", Title = "Narrow", UserState = new() { Played = true } }, SelectionMode = selecting, IsSelected = selecting };
+                card.SetCatalogGridLayout(width);
+                posters.Children.Add(card);
+                cards.Add(($"poster {(selecting ? "selected " : "")}{width}", width, width * 1.5, card, () =>
+                    new[] { "QuickWatchedButton", "QuickFavoriteButton", "MoreButton", "SelectionBadge" }.Select(name => card.FindName(name) as FrameworkElement)
+                        .Where(element => element is { Visibility: Visibility.Visible, ActualWidth: > 0 }
+                            && (element.Parent as FrameworkElement)?.Visibility == Visibility.Visible).ToArray()!));
+            }
+            var shelf = new LibraryGridCard();
+            shelf.SetLayout(width, width * 1.5, width * 1.5 + 64);
+            shelf.Bind(new() { ContentId = "narrow-shelf", Type = "movie", Title = "Narrow", UserState = new() }, null);
+            posters.Children.Add(shelf);
+            cards.Add(($"library {width}", width, width * 1.5, shelf, () => new[] { "_quickWatchedButton", "_quickFavoriteButton", "_moreButton" }
+                .Select(name => (FrameworkElement)typeof(LibraryGridCard).GetField(name, hidden)!.GetValue(shelf)!)
+                .Where(element => element.Visibility == Visibility.Visible && element.ActualWidth > 0).ToArray()));
+        }
+
+        var requests = Row();
+        var api = App.Services.GetRequiredService<SiloPlayer.Core.Api.RequestsApi>();
+        foreach (var width in new[] { 62d, 48, 100, 120 })
+        {
+            var title = new WatchlistTitle { MediaType = "series", TmdbId = 901, Title = "Linked", Year = 2026, LibraryContentId = "linked", Availability = "partial", Request = new() { Status = "pending", Requestable = true } };
+            var card = ExternalTitleCard.Build(title, width, request: () => Task.CompletedTask, watchlist: () => Task.CompletedTask, statusBadge: "Requested", discoveryOwner: api.CaptureDiscoveryOwner());
+            card.Width = width;
+            requests.Children.Add(card);
+            cards.Add(($"request {width}", width, width * 1.5, card, () => card.Children.OfType<FrameworkElement>()
+                .Where(child => child is Button { Style: null } or Button { Content: not null } || child is Border { VerticalAlignment: VerticalAlignment.Top, HorizontalAlignment: HorizontalAlignment.Right })
+                .Where(child => child.ActualWidth > 0 && !(child is Button button && button.ActualWidth >= width - 1)).ToArray()));
+        }
+
+        var shelves = Row();
+        var factory = typeof(LibraryPage).GetMethod("CreateCollectionCard", hidden)!;
+        var collections = new CollectionsPage();
+        var fit = typeof(CollectionsPage).GetMethod("FitCornerChips", hidden)!;
+        foreach (var width in new[] { 62d, 48 })
+        {
+            var shelf = (FrameworkElement)factory.Invoke(library, [new SiloPlayer.ViewModels.LibraryTabCollectionDisplay { Id = "narrow", Title = "A long collection title", ItemCount = 3 },
+                width, Activator.CreateInstance(factory.GetParameters()[2].ParameterType, nonPublic: true)])!;
+            shelves.Children.Add(shelf);
+            cards.Add(($"library collection {width}", width, width * 1.5, shelf, () => ((Grid)shelf).Children.OfType<Button>()
+                .Where(button => button.ActualWidth > 0 && button.ActualWidth < width - 1).Cast<FrameworkElement>().ToArray()));
+
+            var layer = new Grid();
+            var owned = new Border { Width = width, Height = width * 1.5, Background = (Brush)Application.Current.Resources["CardBackgroundBrush"], Child = layer };
+            var handle = new Button { Content = "=", MinWidth = 0, MinHeight = 0, Padding = new(0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+            var more = new Button { Content = "…", MinWidth = 0, MinHeight = 0, Padding = new(0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
+            AutomationProperties.SetName(handle, "Move"); AutomationProperties.SetName(more, "More");
+            layer.Children.Add(more); layer.Children.Add(handle);
+            fit.Invoke(collections, [owned, handle, more, null, null, null]);
+            shelves.Children.Add(owned);
+            cards.Add(($"own collection {width}", width, width * 1.5, owned, () => [handle, more]));
+        }
+
+        frame.Content = new Page { Content = panel };
+        await Task.Delay(700);
+        panel.UpdateLayout();
+        foreach (var (name, width, poster, card, controls) in cards)
+        {
+            var found = controls();
+            foreach (var element in found)
+            {
+                if (element is Button button) { button.Opacity = 1; button.IsHitTestVisible = true; }
+                if (element.Parent is FrameworkElement host) host.Opacity = 1;
+                if (element.Parent is UIElement parent && card is PosterCard) parent.IsHitTestVisible = true;
+            }
+            await Task.Delay(50);
+            Rect Bounds(FrameworkElement element, UIElement relative) => element.TransformToVisual(relative).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+            Program.Log($"INFO: {name}: " + string.Join(", ", found.Select(element => { var r = Bounds(element, card); return $"{r.X:0},{r.Y:0} {r.Width:0}x{r.Height:0}"; })));
+            if (found.Length == 0) Fail(failures, name + ": no controls found.");
+            for (var i = 0; i < found.Length; i++)
+            {
+                var a = Bounds(found[i], card);
+                var what = AutomationProperties.GetName(found[i]) is { Length: > 0 } named ? named : found[i].GetType().Name;
+                if (a.Left < -.5 || a.Top < -.5 || a.Right > width + .5 || a.Bottom > poster + .5)
+                    Fail(failures, $"{name}: {what} leaves the poster ({a.Left:0},{a.Top:0}..{a.Right:0},{a.Bottom:0} of {width}x{poster}).");
+                for (var j = i + 1; j < found.Length; j++)
+                {
+                    var b = Bounds(found[j], card);
+                    if (a.Left < b.Right - .5 && b.Left < a.Right - .5 && a.Top < b.Bottom - .5 && b.Top < a.Bottom - .5)
+                        Fail(failures, $"{name}: {what} overlaps {(AutomationProperties.GetName(found[j]) is { Length: > 0 } other ? other : found[j].GetType().Name)}.");
+                }
+                if (found[i] is not Button target) continue;
+                var onPage = Bounds(target, root);
+                var hit = VisualTreeHelper.FindElementsInHostCoordinates(new Point(onPage.X + onPage.Width / 2, onPage.Y + onPage.Height / 2), root).FirstOrDefault() as DependencyObject;
+                while (hit != null && hit is not Button) hit = VisualTreeHelper.GetParent(hit);
+                if (!ReferenceEquals(hit, target)) Fail(failures, $"{name}: a pointer on {what} reaches {(hit is Button reached ? AutomationProperties.GetName(reached) : "no button")}.");
+            }
+        }
+        await MediaParityNativeFixture.CaptureAsync(panel, "narrow-cards.png");
+    }
+
+    // A larger decode that is suspended or unloaded part way is asked for again, and the picture stays meanwhile.
+    private static async Task GrowAsync(Frame frame, List<string> failures)
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24, Padding = new Thickness(24) };
+        frame.Content = new Page { Content = panel };
+        MediaItem Item(string id) => new() { ContentId = "grow-" + id, Type = "movie", Title = id, PosterUrl = "https://profile-menu.fixture.invalid/grow/" + id + ".jpg" };
+        var poster = new PosterCard { MediaItem = Item("poster") };
+        poster.SetCatalogGridLayout(96);
+        var shelf = new LibraryGridCard();
+        shelf.SetLayout(60, 90, 160);
+        shelf.Bind(Item("shelf"), null);
+        panel.Children.Add(poster); panel.Children.Add(shelf);
+        var posterImage = (Image)poster.FindName("PosterImage");
+        var shelfImage = (Image)typeof(LibraryGridCard).GetField("_posterImage", hidden)!.GetValue(shelf)!;
+        int Pixels(Image image) => (image.Source as Microsoft.UI.Xaml.Media.Imaging.BitmapImage)?.PixelWidth ?? 0;
+        await Until(() => Pixels(posterImage) > 0 && Pixels(shelfImage) > 0, "the small artwork");
+        var active = typeof(PosterCard).GetMethod("SetArtworkActive", hidden)!;
+        var small = (Poster: Pixels(posterImage), Shelf: Pixels(shelfImage));
+
+        poster.SetCatalogGridLayout(240); active.Invoke(poster, [false]);
+        shelf.SetLayout(250, 375, 445); shelf.SuspendArtwork();
+        await Task.Delay(500);
+        if (posterImage.Source == null || shelfImage.Source == null) Fail(failures, "suspending a larger decode blanked a card.");
+        active.Invoke(poster, [true]); shelf.ResumeArtwork();
+        await Until(() => Pixels(posterImage) >= 200 && Pixels(shelfImage) >= 312, null);
+        if (Pixels(posterImage) < 200 || Pixels(shelfImage) < 312) Fail(failures, $"after suspend: poster {small.Poster} to {Pixels(posterImage)}px, library {small.Shelf} to {Pixels(shelfImage)}px.");
+        else Program.Log($"PASS: a suspended larger decode resumes: poster {small.Poster} to {Pixels(posterImage)}px, library {small.Shelf} to {Pixels(shelfImage)}px.");
+
+        var before = Pixels(shelfImage);
+        shelf.SetLayout(400, 600, 670); panel.Children.Remove(shelf);
+        await Task.Delay(500);
+        panel.Children.Add(shelf);
+        await Until(() => Pixels(shelfImage) >= 500, null);
+        if (Pixels(shelfImage) < 500) Fail(failures, $"after unload: library stayed at {Pixels(shelfImage)}px (was {before}).");
+        else Program.Log($"PASS: a larger decode cancelled by unload is asked for again: {before} to {Pixels(shelfImage)}px.");
     }
 
     // Waits for the state; with no description it only gives the state time and leaves the judging to the caller.
