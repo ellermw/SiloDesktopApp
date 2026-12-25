@@ -171,16 +171,18 @@ internal static partial class EpisodeQuickPlayNativeFixture
         // A page request older than this fixture's must have been retired by the page: its next step starts from that state.
         bool Arrived() => (int)request.GetValue(page)! is >= 0 and var pending ? pending > _railRequest && At((double?)target.GetValue(page))
             : _railCompleted > _railRequest || At(_railTarget);
-        for (var i = 0; i < 200 && !Arrived(); i++)
+        // One deadline covers both reaching the target and coming to rest there.
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var last = double.NaN;
+        while (!(Arrived() && Math.Abs(view.HorizontalOffset - last) <= .01))
         {
+            Check(watch.Elapsed < TimeSpan.FromSeconds(8), $"The rail did not come to rest at its newest scroll target: page {request.GetValue(page)} to {target.GetValue(page)}, " +
+                $"fixture {_railRequest} to {_railTarget}, completed {_railCompleted}, {view.State} at {view.HorizontalOffset}, {last} before.");
             // This fixture's own move ended elsewhere: with the display off it can run before the new extent is known. Ask again.
-            if ((int)request.GetValue(page)! < 0 && _railCompleted == _railRequest) RailChange(rail, _railTarget);
-            await Task.Delay(20);
+            if (!Arrived() && (int)request.GetValue(page)! < 0 && _railCompleted == _railRequest) RailChange(rail, _railTarget);
+            last = view.HorizontalOffset;
+            await Task.Delay(40);
         }
-        Check(Arrived(), $"The rail did not reach its newest scroll target: page {request.GetValue(page)} to {target.GetValue(page)}, " +
-            $"fixture {_railRequest} to {_railTarget}, completed {_railCompleted}, {view.State} at {view.HorizontalOffset}.");
-        double last;
-        do { last = view.HorizontalOffset; await Task.Delay(50); } while (Math.Abs(view.HorizontalOffset - last) > .01);
     }
 
     private static async Task VerifyQueuedRailNavigation(ItemDetailPage page, FrameworkElement rail, List<string> failures)
