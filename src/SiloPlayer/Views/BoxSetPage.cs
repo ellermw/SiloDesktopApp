@@ -55,12 +55,17 @@ public sealed partial class BoxSetPage : Page, IRecipient<MediaSurfaceChanged>, 
             WeakReferenceMessenger.Default.Register<MediaSurfaceChanged>(this);
             WeakReferenceMessenger.Default.Register<PlaybackProgressUpdated>(this);
             _catalog.LibraryCacheInvalidated += Refresh;
+            _customization = App.Services.GetService<UICustomizationService>();
+            if (_customization != null) { _customization.Changed -= CustomizationChanged; _customization.Changed += CustomizationChanged; }
+            CustomizationChanged(this, EventArgs.Empty); // the size may have changed while the page was away
             _client.LocalizedReads.Invalidated += LanguageChanged;
             // Navigation starts the initial read before Loaded subscribes to invalidations.
             if (!ViewModel.IsCurrent) Refresh();
         };
-        Unloaded += (_, _) => { _active = false; _visit++; _knownMembership = null; WeakReferenceMessenger.Default.UnregisterAll(this); _catalog.LibraryCacheInvalidated -= Refresh; _client.LocalizedReads.Invalidated -= LanguageChanged; ViewModel.Cancel(); };
+        Unloaded += (_, _) => { _active = false; _visit++; _knownMembership = null; WeakReferenceMessenger.Default.UnregisterAll(this); _catalog.LibraryCacheInvalidated -= Refresh; _client.LocalizedReads.Invalidated -= LanguageChanged; if (_customization != null) _customization.Changed -= CustomizationChanged; ViewModel.Cancel(); };
     }
+    private UICustomizationService? _customization;
+    private void CustomizationChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() => { if (_active && _movies is { } movies) LayoutMovies(movies); });
     private void Refresh()
     {
         if (!DispatcherQueue.HasThreadAccess) { DispatcherQueue.TryEnqueue(Refresh); return; }
@@ -209,9 +214,11 @@ public sealed partial class BoxSetPage : Page, IRecipient<MediaSurfaceChanged>, 
         var customization = App.Services.GetRequiredService<UICustomizationService>();
         var gap = customization.CardPresentation.PosterSize == "large" ? 16d : 12d;
         var columns = customization.GetPosterColumnCount(WebUiViewport.Width(this, ActualWidth));
-        // Each card trails one gap; the last column's hangs into this margin.
-        if (movies.Margin.Right != -gap) { movies.Margin = new Thickness(0, 0, -gap, 0); return; }
-        var width = Math.Max(UICustomizationService.MinimumGridCardWidth, Math.Floor(movies.ActualWidth / columns) - gap);
+        // Each card trails one gap; the last column's hangs into this margin. The room is worked out from the body's
+        // width, so a changed gap takes effect in this pass instead of waiting for another size change.
+        var room = movies.ActualWidth + movies.Margin.Right + gap;
+        if (movies.Margin.Right != -gap) movies.Margin = new Thickness(0, 0, -gap, 0);
+        var width = Math.Max(UICustomizationService.MinimumGridCardWidth, Math.Floor(room / columns) - gap);
         var height = 0d;
         foreach (var card in movies.Items.OfType<PosterCard>())
         {
