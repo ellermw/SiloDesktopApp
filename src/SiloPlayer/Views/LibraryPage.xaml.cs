@@ -1953,6 +1953,7 @@ public sealed partial class LibraryPage : Page,
         _pendingLibraryLetterCommit = null;
         ClearLibraryLetterFrame();
         _chosenLibraryEndLetter = null;
+        _heldTopItem = null;
         // The seek may have cancelled the read for this very same row range.
         _lastRequestedStartIndex = _lastRequestedEndIndex = -1;
         if (_pendingLibraryScroll is { Owner: not null } pending)
@@ -2054,7 +2055,11 @@ public sealed partial class LibraryPage : Page,
         if (!ReferenceEquals(_pendingLibraryScroll, request)) return;
         _pendingLibraryOffset = null;
         _pendingLibraryScroll = null;
-        if (request.Owner is not null) _chosenLibraryEndLetter = null;
+        if (request.Owner is not null)
+        {
+            _chosenLibraryEndLetter = null;
+            _heldTopItem = null;
+        }
         UpdateLibraryScrollPosition(LibraryScroller.VerticalOffset, force: true);
         WakeCatalogContentRefresh();
     }
@@ -2203,8 +2208,11 @@ public sealed partial class LibraryPage : Page,
         if (previous is not { } laidOut || laidOut.Visit != _libraryVisit) { _heldTopItem = null; return; }
         var old = laidOut.Layout;
         if (old.Columns == layout.Columns && old.RowHeight == layout.RowHeight) return;
-        var offset = _pendingLibraryOffset ?? _libraryVerticalOffset;
-        if (offset <= 0) return;
+        // ChangeView can still be landing after the queued offset is consumed. Ignore intermediate
+        // native offsets while the letter jump owns the scroll, even for a title in the first row.
+        var offset = _pendingLibraryScroll?.Owner != null && _heldTopItem is { } jump
+            ? jump.Offset : _pendingLibraryOffset ?? _libraryVerticalOffset;
+        if (offset <= 0 && _heldTopItem is not { Offset: 0, Item: > 0 }) return;
         var anchor = VirtualGridScrollGate.Reanchor(_heldTopItem, offset, old.Columns, old.RowHeight,
             layout.Columns, layout.RowHeight, ViewModel.TotalCount, GetLibraryViewportHeight());
         _libraryVerticalOffset = anchor.Offset;

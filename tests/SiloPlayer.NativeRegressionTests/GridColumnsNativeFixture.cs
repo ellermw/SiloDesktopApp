@@ -27,12 +27,14 @@ using Windows.Foundation;
 internal static class GridColumnsNativeFixture
 {
     private const int Total = 600;
+    private const int LetterTarget = 311; // Last in an eight-column row, one row past its start in seven columns.
     private static TaskCompletionSource? _holdCatalog;
     private static byte[] _picture = [];
 
     internal static Task<HttpResponseMessage>? RespondAsync(HttpRequestMessage request)
     {
         var path = request.RequestUri!.AbsolutePath;
+        if (path == "/grow/missing.jpg") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         if (path.StartsWith("/grow/", StringComparison.Ordinal))
         {
             var picture = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(_picture) };
@@ -43,6 +45,12 @@ internal static class GridColumnsNativeFixture
         {
             "/api/v2/user/libraries" => new { items = new[] { new { id = 22, name = "Movies", type = "movie", enabled = true, box_sets_enabled = true } } },
             "/api/v2/catalog" => Catalog(request.RequestUri),
+            "/api/v2/catalog/letters" => new
+            {
+                total = Total,
+                letters = new[] { new { letter = "G", count = LetterTarget, position = 0 }, new { letter = "M", count = Total - LetterTarget, position = LetterTarget } },
+                runs = new[] { new { letter = "G", position = 0 }, new { letter = "M", position = LetterTarget } },
+            },
             "/api/v2/requests/status" => new { requests_enabled = true, watchlist_titles_supported = true },
             "/api/v2/watchlist/titles" => new
             {
@@ -52,7 +60,7 @@ internal static class GridColumnsNativeFixture
                     status = i % 3 == 0 ? "needs_review" : "", request = new { requestable = i % 3 != 0 },
                 }),
             },
-            "/api/v2/catalog/search/capabilities" => new { box_sets = true },
+            "/api/v2/catalog/search/capabilities" => new { box_sets = true, letter_index = true },
             "/api/v2/requests/discover/browse/studio/fixture" => new
             {
                 kind = "studio", slug = "fixture", display_name = "Fixture studio", media_type = "movie", sort = "popularity", page = 1, total_pages = 1,
@@ -88,7 +96,7 @@ internal static class GridColumnsNativeFixture
         var count = Math.Clamp(Total - offset, 0, limit);
         return new
         {
-            items = Enumerable.Range(offset, count).Select(i => Movie("grid-" + i, "Grid title " + i, i)),
+            items = Enumerable.Range(offset, count).Select(i => Movie("grid-" + i, (i < LetterTarget ? "Grid title " : "Movie title ") + i, i)),
             total = Total, total_exact = true, window_cursor = "grid",
             page = new { has_more = offset + count < Total, next_cursor = offset + count < Total ? "c" + (offset + count) : null },
         };
@@ -449,14 +457,23 @@ internal static class GridColumnsNativeFixture
         else Program.Log($"INFO: end of the list kept at {end:0}.");
 
         await ScrollAsync(0);
+        // Hold the real letter command at the end-of-motion barrier, then resize in the same
+        // dispatcher turn as its commit, before the queued ChangeView can run.
+        var moving = typeof(LibraryPage).GetField("_libraryScrollIsIntermediate", hidden)!;
+        var pending = typeof(LibraryPage).GetField("_pendingLibraryLetterCommit", hidden)!;
+        moving.SetValue(library, true);
+        await library.ViewModel.JumpToLetterCommand.ExecuteAsync("M");
+        await Until(() => pending.GetValue(library) is Action, "the M jump to be ready to commit");
+        moving.SetValue(library, false);
+        if (layout().Columns != 8) Fail(failures, "the letter jump did not start in eight columns.");
+        ((Action)pending.GetValue(library)!)();
         var scale = root.XamlRoot.RasterizationScale;
-        const int Target = 400;
         window.AppWindow.ResizeClient(new((int)Math.Round(1024 * scale), (int)Math.Round(900 * scale)));
-        set.Invoke(library, [Target / layout().Columns * layout().RowHeight, true, new Func<bool>(() => true)]);
-        await Task.Delay(1200);
+        await Until(() => layout().Columns == 7 && scroller.VerticalOffset > 1000, "the jump to land in seven columns");
+        await Task.Delay(300);
         var (top, bottom) = Top();
-        if (Target < top - layout().Columns || Target > bottom) Fail(failures, $"a jump during a resize landed on {top}..{bottom}, not title {Target}.");
-        else Program.Log($"INFO: a jump during a resize landed on {top}..{bottom} for title {Target}.");
+        if (LetterTarget < top || LetterTarget > bottom) Fail(failures, $"a jump during a resize landed on {top}..{bottom}, not title {LetterTarget}.");
+        else Program.Log($"INFO: a jump during a resize landed on {top}..{bottom} for title {LetterTarget}.");
         await resize(1280);
     }
 
@@ -599,6 +616,28 @@ internal static class GridColumnsNativeFixture
         await Until(() => Pixels(posterImage) >= 200 && Pixels(shelfImage) >= 312, null);
         if (Pixels(posterImage) < 200 || Pixels(shelfImage) < 312) Fail(failures, $"after suspend: poster {small.Poster} to {Pixels(posterImage)}px, library {small.Shelf} to {Pixels(shelfImage)}px.");
         else Program.Log($"PASS: a suspended larger decode resumes: poster {small.Poster} to {Pixels(posterImage)}px, library {small.Shelf} to {Pixels(shelfImage)}px.");
+
+        // Reuse one loaded card, as when a repeater rebinds before ElementPrepared sizes it.
+        MediaItem Backdrop(string id) => new() { ContentId = "grow-" + id, Type = "movie", Title = id, BackdropUrl = "https://profile-menu.fixture.invalid/grow/" + id + ".jpg" };
+        poster.SetCatalogGridLayout(96);
+        poster.MediaItem = Backdrop("cached");
+        await Until(() => Pixels(posterImage) == 200 && posterImage.Opacity == 1, "the backdrop to populate the decoded cache");
+        var cached = posterImage.Source;
+        poster.MediaItem = Item("small");
+        await Until(() => Pixels(posterImage) == 128 && posterImage.Opacity == 1, "a small poster before the cached rebind");
+        poster.MediaItem = Backdrop("cached");
+        if (!ReferenceEquals(cached, posterImage.Source) || posterImage.Opacity != 1)
+            Fail(failures, "rebinding a small poster did not immediately reveal the cached backdrop.");
+
+        poster.MediaItem = Item("small");
+        await Until(() => Pixels(posterImage) == 128, "a small poster before the failed rebind");
+        poster.MediaItem = Backdrop("missing");
+        var fallback = (DefaultArtwork)poster.FindName("ArtworkFallback");
+        await Until(() => posterImage.Source == null && fallback.Visibility == Visibility.Visible, "fallback artwork after a missing backdrop");
+
+        poster.MediaItem = Item("recycled");
+        poster.SetCatalogGridLayout(187);
+        await Until(() => Pixels(posterImage) == 200, "a recycled poster decoded for the wider grid");
 
         var before = Pixels(shelfImage);
         if (before >= 500) Fail(failures, $"the library card was already decoding {before}px before the unload case.");

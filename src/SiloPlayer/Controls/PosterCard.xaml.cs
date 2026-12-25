@@ -466,16 +466,13 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         SiloPlayer.Controls.MediaItemCardActions.BindText(SubtitleText, "Text", element => element.Text = ReferenceEquals(MediaItem, item) ? (item.UpcomingEvent is { } upcomingSchedule
             ? MediaItemCardActions.UpcomingSchedule(upcomingSchedule)
             : MediaItemCardActions.CardSubtitle(item, CurrentSortKey)) : SubtitleText.Text);
-        ApplyCardPresentation();
-        ApplyActionGeometry(item);
-        // This bind owns the artwork load below; action updates must not replace its token.
-        UpdateQuickActionState(item, refreshArtwork: false);
-
+        // Retire the old bitmap before ApplyCardPresentation can try to grow it using this bind's token.
         string? imageUrl = !string.IsNullOrEmpty(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
         if (!_preserveArtworkOnUpdate)
         {
             _reveal.Hide();
             ThumbhashImage.Source = null;
+            _decodedArtworkKey = null;
             PosterImage.Source = null;
             ArtworkFallback.Reset(item.Type, !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterThumbhash : item.BackdropThumbhash);
             if (SuppressImageLoading || string.IsNullOrEmpty(imageUrl)) ArtworkFallback.Visibility = Visibility.Visible;
@@ -483,6 +480,11 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             else if (!ArtworkFallback.ShowLoadingThumbhash()) ArtworkFallback.Visibility = Visibility.Collapsed;
             if (string.IsNullOrEmpty(imageUrl)) _ = ArtworkFallback.ShowThumbhashAsync();
         }
+
+        ApplyCardPresentation();
+        ApplyActionGeometry(item);
+        // This bind owns the artwork load below; action updates must not replace its token.
+        UpdateQuickActionState(item, refreshArtwork: false);
 
         if (DeferOverlayLoading)
         {
@@ -667,8 +669,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             if (item.Type == "episode" && _spoilerPreferences != null) await _spoilerPreferences.EnsureLoadedAsync(ct);
             if (identity is { } capturedIdentity && !imageClient!.IsCurrentIdentityContext(capturedIdentity)) return;
             var hidden = HideEpisodeArtwork(item);
-            var decodeWidth = ArtworkDecodeWidth(item);
-            var key = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, decodeWidth, hidden, scale: DecodedArtworkCache.CardScale(this));
+            var key = DecodedArtworkCache.Capture(imageService, imageClient, imageUrl, ArtworkDecodeWidth(item), hidden, scale: DecodedArtworkCache.CardScale(this));
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem)) return;
             if (DecodedArtworkCache.TryGet(key, out var cached))
             {
@@ -722,15 +723,23 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
                     // Stage checks unwind on motion; only the next attempt waits, after
                     // disposing native resources and releasing this outer decoder lease.
                     using var pipeline = await gate.EnterAsync(ct);
+                    // Recycled cards can receive their new layout after the initial cache lookup.
+                    var decodeWidth = ArtworkDecodeWidth(item);
+                    if (replacing)
+                    {
+                        if (_decodedArtworkKey is { } shown && decodeWidth <= shown.DecodeWidth) return;
+                        _growing = (decodeWidth, ct);
+                    }
                     bitmapImage = await EpisodeSpoilerArtwork.LoadAsync(artwork, decodeWidth, currentHidden, ct, stages);
                     using var presentation = await stages.EnterAsync(ct);
-                    _decodedArtworkKey = DecodedArtworkCache.Capture(imageService, App.Services.GetService<SiloPlayer.Core.Api.SiloApiClient>(), imageUrl, decodeWidth, currentHidden, scale: XamlRoot?.RasterizationScale ?? 0);
+                    _decodedArtworkKey = DecodedArtworkCache.Capture(imageService, imageClient, imageUrl, decodeWidth, currentHidden, scale: XamlRoot?.RasterizationScale ?? 0);
                     _spoilerArtworkHidden = currentHidden;
                     PosterImage.Source = bitmapImage;
                     DecodedArtworkCache.Remember(_decodedArtworkKey, bitmapImage, this);
                     // Stream-backed images finished SetSourceAsync before assignment; ImageOpened may not fire.
                     // Other artwork reveals at once when quick, or fades in when the card waited for it.
                     _reveal.Reveal(decoded: replacing || currentHidden || artwork.Bytes != null);
+                    GrowArtwork(); // The card may have widened during the decode itself.
                     return;
                 }
                 catch (ArtworkDecodeGate.MotionDeferredException)
