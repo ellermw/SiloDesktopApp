@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Media;
 using SiloPlayer;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Models.Catalog;
+using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Models.Requests;
 using SiloPlayer.Helpers;
 using SiloPlayer.Services;
@@ -576,12 +577,14 @@ internal static class GridColumnsNativeFixture
         await Until(() => Pixels(posterImage) > 0 && Pixels(shelfImage) > 0, "the small artwork");
         var active = typeof(PosterCard).GetMethod("SetArtworkActive", hidden)!;
         var small = (Poster: Pixels(posterImage), Shelf: Pixels(shelfImage));
+        var suspend = typeof(LibraryGridCard).GetMethod("SuspendArtwork", hidden)!;
+        var resume = typeof(LibraryGridCard).GetMethod("ResumeArtwork", hidden)!;
 
         poster.SetCatalogGridLayout(240); active.Invoke(poster, [false]);
-        shelf.SetLayout(250, 375, 445); shelf.SuspendArtwork();
+        shelf.SetLayout(250, 375, 445); suspend.Invoke(shelf, null);
         await Task.Delay(500);
         if (posterImage.Source == null || shelfImage.Source == null) Fail(failures, "suspending a larger decode blanked a card.");
-        active.Invoke(poster, [true]); shelf.ResumeArtwork();
+        active.Invoke(poster, [true]); resume.Invoke(shelf, null);
         await Until(() => Pixels(posterImage) >= 200 && Pixels(shelfImage) >= 312, null);
         if (Pixels(posterImage) < 200 || Pixels(shelfImage) < 312) Fail(failures, $"after suspend: poster {small.Poster} to {Pixels(posterImage)}px, library {small.Shelf} to {Pixels(shelfImage)}px.");
         else Program.Log($"PASS: a suspended larger decode resumes: poster {small.Poster} to {Pixels(posterImage)}px, library {small.Shelf} to {Pixels(shelfImage)}px.");
