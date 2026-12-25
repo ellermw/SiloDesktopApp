@@ -442,6 +442,8 @@ public sealed partial class AdminShellPage : Page
     private void Depart()
     {
         _attached = false;
+        // Leaving Admin leaves its pages alone at once, whether or not the shell is kept.
+        _textSize?.Stop();
         // An outer Frame departure need not navigate or unload its nested Frame.
         switch (_frame.Content)
         {
@@ -634,12 +636,29 @@ public sealed partial class AdminShellPage : Page
         if (_frame.Content is AdminMaintenancePage maintenance) maintenance.AttachRestart(ConfirmRestartAsync, _restartPending);
         AttachRestartBanner();
         AttachLoggingHealth();
+        ApplyTextSize();
         _route = route;
         _topics.Arrive(AdminNavigation.TopicOf(route));
         ApplyRouteTitles();
         RefreshSidebars();
         RouteChanged?.Invoke(route);
         if (_lease != null) _ = LoadServerStatusAsync(_lease, force: false);
+    }
+
+    private TextSizeWatch? _textSize;
+    /// <summary>Whole pages walked for the app's text size, elements visited for it, and whether a page is watched (the fixtures).</summary>
+    internal int TextSizeWalks => _textSize?.Walks ?? 0;
+    internal long TextSizeVisits => _textSize?.Visits ?? 0;
+    internal bool TextSizeWatching => _textSize?.Watching == true;
+
+    /// <summary>
+    /// The app's text size for a page shown in the shell's frame. Only the outer frame's navigation walks a new page, so without this a
+    /// page reached from another admin page is drawn at the default size (<see cref="TextSizeWatch"/>).
+    /// </summary>
+    private void ApplyTextSize()
+    {
+        if (_frame.Content is not FrameworkElement page) { _textSize?.Stop(); return; }
+        (_textSize ??= new TextSizeWatch(DispatcherQueue)).Start(_accessibility, page);
     }
 
     private AdminRouteRequest? _shownParameter;

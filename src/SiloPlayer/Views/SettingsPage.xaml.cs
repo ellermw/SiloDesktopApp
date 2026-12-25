@@ -475,6 +475,7 @@ public sealed partial class SettingsPage : Page
             radio.Click += (_, _) => value.SelectedItem = item;
             host.Children.Add(radio);
         }
+        TextSizeWatch.Rebuilt(host);
     }
 
     private void PopulateProfileLanguageChoices()
@@ -656,6 +657,7 @@ _webhookPlexAuthCts?.Cancel();
         _webhookPlexAuthCts = null;
         _webhookRefreshTimer?.Stop();
         StopHouseholdSessionsPolling();
+        _textSize?.Stop();
         base.OnNavigatedFrom(e);
     }
 
@@ -1165,11 +1167,20 @@ _webhookPlexAuthCts?.Cancel();
                 SettingsOverviewGroups.Children.Add(section);
         }
         ReflowSettingsDirectory();
+        TextSizeWatch.Rebuilt(SettingsOverviewGroups);
+        TextSizeWatch.Rebuilt(SettingsCurrentProfileButton, profileContent);
     }
 
     private void ReflowSettingsDirectory()
     {
         if (SettingsOverviewGroups == null) return;
+        var accessibility = App.Services.GetService<AccessibilityService>();
+        if (accessibility?.NeedsApplySaved != true) accessibility = null;
+        void SizeLabel(TextBlock text, double size)
+        {
+            if (accessibility != null) accessibility.SetLayoutTextSize(text, size, 0);
+            else text.FontSize = size;
+        }
         var desktop = ActualWidth >= 1024;
         var columns = 1;
         SettingsOverviewGroups.Spacing = desktop ? 40 : 24;
@@ -1177,7 +1188,7 @@ _webhookPlexAuthCts?.Cancel();
         {
             if (section.Children.FirstOrDefault() is TextBlock heading)
             {
-                heading.FontSize = desktop ? 16 : 12;
+                SizeLabel(heading, desktop ? 16 : 12);
                 heading.CharacterSpacing = desktop ? -25 : 160;
                 if (heading.Tag is string label) heading.Text = desktop ? label : label.ToUpperInvariant();
             }
@@ -1202,7 +1213,7 @@ _webhookPlexAuthCts?.Cancel();
                     if (card.Content is Grid content && content.Children.OfType<StackPanel>().FirstOrDefault() is { } text)
                     {
                         if (content.Children.OfType<Border>().FirstOrDefault() is { } icon) icon.Width = icon.Height = desktop ? 40 : 36;
-                        if (text.Children.FirstOrDefault() is TextBlock label) label.FontSize = desktop ? 15 : 14;
+                        if (text.Children.FirstOrDefault() is TextBlock label) SizeLabel(label, desktop ? 15 : 14);
                         if (text.Children.LastOrDefault() is TextBlock description) description.MaxLines = desktop ? 3 : 0;
                     }
                 }
@@ -1289,6 +1300,7 @@ _webhookPlexAuthCts?.Cancel();
         SettingsAllSettingsButton.Visibility = Visibility.Collapsed;
         SettingsSearchBox_TextChanged(SettingsSearchBox, null!);
         ReflowSettingsShell();
+        WatchTextSize();
     }
 
     private void ShowSettingsDetail(Button button)
@@ -1542,6 +1554,22 @@ _webhookPlexAuthCts?.Cancel();
         {
             NotificationsSettingsHost.Content = new global::SiloPlayer.Controls.NotificationSettingsControl();
         }
+        WatchTextSize();
+    }
+
+    private TextSizeWatch? _textSize;
+
+    /// <summary>Rows a section builds after it is shown take the app's text size too (<see cref="TextSizeWatch"/>).</summary>
+    private void WatchTextSize()
+    {
+        var visit = _settingsVisit;
+        // After the section switch has finished laying out, and not for a visit that has ended by then.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (visit == _settingsVisit)
+                (_textSize ??= new TextSizeWatch(DispatcherQueue))
+                    .Start(App.Services.GetService<AccessibilityService>(), _showingSettingsOverview ? SettingsOverviewPanel : SettingsContentPanel, newOnly: true);
+        });
     }
 
     private async Task RefreshPlaybackSectionAsync(string section)
@@ -1825,6 +1853,7 @@ _webhookPlexAuthCts?.Cancel();
                 Child = row,
             });
         }
+        TextSizeWatch.Rebuilt(InterfacePrimaryMenuHost);
     }
 
     private Button CreateInterfaceMenuAction(string glyph, string name, int index, int direction, bool disabled)

@@ -9,6 +9,7 @@ using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Services;
 using static SiloPlayer.Views.Admin.AdminUserResourceUi;
 
 namespace SiloPlayer.Views.Admin;
@@ -96,6 +97,7 @@ public sealed partial class AdminDevicesPage
         var title = Text(D("detail." + kind + "Title"), 14); title.FontWeight = Microsoft.UI.Text.FontWeights.Medium; title.HorizontalAlignment = HorizontalAlignment.Center; var body = Text(D("detail." + kind + "Body"), 12, true); body.TextAlignment = TextAlignment.Center; body.MaxWidth = 320;
         panel.Children.Add(title); panel.Children.Add(body); if (kind == "loadError") panel.Children.Add(Button(T("common.retry"), "DeviceDetailRetry", () => _ = LoadDetailAsync()));
         _detail.Children.Add(new Grid { MinHeight = 320, Children = { panel } });
+        TextSizeWatch.Rebuilt(_detail);
     }
 
     private sealed record ProfileTab(string Id, string Name, IReadOnlyList<JsonElement> Overrides);
@@ -212,7 +214,7 @@ public sealed partial class AdminDevicesPage
             var noneBody = Text(D("detail.noProfilesBody"), 12, true); noneBody.TextAlignment = TextAlignment.Center; noneBody.MaxWidth = 384; noneBody.LineHeight = 19.5;
             none.Children.Add(noneTitle); none.Children.Add(noneBody);
             var box = new Border { Child = none, BorderThickness = new(1), BorderBrush = LogsNativeUi.Tint("BorderBrush", .6), CornerRadius = new(6), Margin = new(24, 20, 24, 20) };
-            _detail.Children.Add(box); RestoreRowsView(); return;
+            _detail.Children.Add(box); TextSizeWatch.Rebuilt(_detail); RestoreRowsView(); return;
         }
         if (!reuse)
         {
@@ -222,7 +224,9 @@ public sealed partial class AdminDevicesPage
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(_rowsScroll, "DeviceRowsScroll");
             _detail.Children.Add(_tabsHost); _detail.Children.Add(_rowsScroll);
         }
-        ApplyRowsBound(); RenderTabsAndRows(keepView: false); RestoreRowsView();
+        ApplyRowsBound(); RenderTabsAndRows(keepView: false);
+        TextSizeWatch.Rebuilt(_detail);
+        RestoreRowsView();
     }
     private static FrameworkElement Divider(double inset = 0, double opacity = .6) => new Border { Height = 1, Background = Brush("BorderBrush"), Opacity = opacity, Margin = new(inset, 0, inset, 0) };
 
@@ -410,6 +414,8 @@ public sealed partial class AdminDevicesPage
             if (index > 0) _rowsHost.Children.Add(Divider(16, .4));
             _rowsHost.Children.Add(rows[index]);
         }
+        TextSizeWatch.Rebuilt(_tabsHost);
+        TextSizeWatch.Rebuilt(_rowsHost);
         if (keepView) RestoreRowsView();
     }
     /// <summary>The official profile initial: a 20 px circle in the profile's colour.</summary>

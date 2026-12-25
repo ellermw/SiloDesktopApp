@@ -157,6 +157,40 @@ internal static class SharedAppearanceNativeFixture
             accessibility.Apply("x-large", "default", false, button);
             if (button.FontSize != 25 || Math.Abs(inherited.FontSize - originalChildSize * 1.25) > .01)
                 throw new InvalidOperationException("Text descendants inherit or compound their parent accessibility scale twice.");
+
+            // Content drawn inside something already sized: a style that sets the same number is its own size, an inherited or
+            // template-bound value is the ancestor's.
+            var rows = new StackPanel();
+            var section = new ContentControl { Content = rows, FontSize = 16 };
+            typography.Children.Add(section); await Task.Delay(30); typography.UpdateLayout();
+            accessibility.Apply("x-large", "strong", false, section);
+            var sameNumber = new Style(typeof(TextBlock));
+            sameNumber.Setters.Add(new Setter(TextBlock.FontSizeProperty, 20d));
+            sameNumber.Setters.Add(new Setter(TextBlock.FontWeightProperty, new Windows.UI.Text.FontWeight { Weight = 520 }));
+            var styled = new TextBlock { Text = "Styled", Style = sameNumber };
+            var plain = new TextBlock { Text = "Inherited" };
+            rows.Children.Add(styled); rows.Children.Add(plain); typography.UpdateLayout();
+            accessibility.Apply("x-large", "strong", false, section);
+            accessibility.Apply("x-large", "strong", false, section);
+            if (Math.Abs(styled.FontSize - 25) > .01 || styled.FontWeight.Weight != 600)
+                throw new InvalidOperationException($"A styled child equal to its sized parent lost its own size or weight ({styled.FontSize}, {styled.FontWeight.Weight}).");
+            if (Math.Abs(plain.FontSize - 20) > .01 || plain.FontWeight.Weight != 520)
+                throw new InvalidOperationException($"An inherited child of a sized parent was enlarged twice ({plain.FontSize}, {plain.FontWeight.Weight}).");
+
+            var templated = new Button { FontSize = 16, Content = "unused" };
+            typography.Children.Add(templated); await Task.Delay(30); typography.UpdateLayout();
+            accessibility.Apply("x-large", "strong", false, templated);
+            templated.Template = (ControlTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load(
+                "<ControlTemplate xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" TargetType=\"Button\">" +
+                "<TextBlock Text=\"Templated\" FontSize=\"{TemplateBinding FontSize}\" FontWeight=\"{TemplateBinding FontWeight}\"/></ControlTemplate>");
+            await Task.Delay(30); typography.UpdateLayout();
+            var bound = (TextBlock)VisualTreeHelper.GetChild(templated, 0);
+            accessibility.Apply("x-large", "strong", false, templated);
+            if (Math.Abs(templated.FontSize - 20) > .01 || Math.Abs(bound.FontSize - 20) > .01 || bound.FontWeight.Weight != templated.FontWeight.Weight)
+                throw new InvalidOperationException($"A re-templated part was enlarged again ({templated.FontSize}, {bound.FontSize}, {bound.FontWeight.Weight}).");
+            accessibility.Apply("default", "default", false, typography);
+            if (Math.Abs(styled.FontSize - 20) > .01 || styled.FontWeight.Weight != 520 || Math.Abs(plain.FontSize - 16) > .01 || Math.Abs(bound.FontSize - 16) > .01)
+                throw new InvalidOperationException($"Sized content did not return to its own typography ({styled.FontSize}, {plain.FontSize}, {bound.FontSize}).");
         }
         finally { parent.Children.Remove(typography); }
         accessibility.Apply("x-large", "strong", true, text);

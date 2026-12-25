@@ -294,7 +294,9 @@ internal static partial class AdminDashboardNativeFixture
         Failures.Clear();
         // `admin-dashboard-health-strip` runs only the Health Strip's width cases (WebUI #5702).
         var healthStripOnly = Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-dashboard-health-strip";
-        if (!healthStripOnly) await CaptureHeatmapPaletteAsync(window);
+        // `admin-text-size-cost` only measures what the app's text size costs on a populated Dashboard.
+        var textSizeCostOnly = Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-text-size-cost";
+        if (!healthStripOnly && !textSizeCostOnly) await CaptureHeatmapPaletteAsync(window);
         var server = new Server();
         using var http = new HttpClient(server);
         var client = new SiloApiClient(http);
@@ -328,6 +330,8 @@ internal static partial class AdminDashboardNativeFixture
                 await ConcurrentCorrectionAsync(window, server, authority);
             else if (healthStripOnly)
                 await HealthStripAsync(window, server, cache);
+            else if (textSizeCostOnly)
+                await TextSizeCostAsync(window);
             else
             {
                 await DashboardAsync(window, server, auth, realtime);
@@ -353,6 +357,42 @@ internal static partial class AdminDashboardNativeFixture
             field.SetValue(null, previous);
         }
         if (Failures.Count > 0) throw new InvalidOperationException($"Admin Dashboard fixture failed: {string.Join("; ", Failures)}");
+    }
+
+    /// <summary>
+    /// What the app's text size costs on a populated Dashboard: walks and elements visited for one navigation, while something beside
+    /// Admin keeps the window laying out.
+    /// </summary>
+    private static async Task TextSizeCostAsync(Window window)
+    {
+        var settings = SiloPlayer.App.Services.GetRequiredService<SettingsService>();
+        var prefs = settings.Load(); prefs.UiTextScale = "x-large"; settings.Save(prefs);
+        var busy = new Border { Width = 10, Height = 2, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
+        var ticker = busy.DispatcherQueue.CreateTimer();
+        ticker.Interval = TimeSpan.FromMilliseconds(50);
+        ticker.Tick += (_, _) => busy.Width = busy.Width > 30 ? 10 : busy.Width + 1;
+        try
+        {
+            var (frame, page) = OpenDashboard(window);
+            var shell = (AdminShellPage)frame.Content;
+            var host = new Grid();
+            window.Content = host;
+            host.Children.Add(frame);
+            host.Children.Add(busy);
+            ticker.Start();
+            await Until(() => page.Store?.HasDashboardData == true);
+            await Task.Delay(11000);
+            object Read(string name) => typeof(AdminShellPage).GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(shell)!;
+            var (walks, visits) = ((int)Read("TextSizeWalks"), (long)Read("TextSizeVisits"));
+            var elements = Descendants(page).Count();
+            Program.Log($"TRACE text size cost, dashboard: {walks} walk(s), {visits} element visits, page of {elements} elements");
+            Check(walks == 1, $"a populated Dashboard is walked once ({walks})");
+        }
+        finally
+        {
+            ticker.Stop();
+            prefs = settings.Load(); prefs.UiTextScale = "default"; settings.Save(prefs);
+        }
     }
 
     private static async Task DashboardRestartBannerAsync(Window window, Server server)
@@ -734,11 +774,19 @@ internal static partial class AdminDashboardNativeFixture
             const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
             var plot = (Canvas)chart.GetType().GetField("_plot", instance)!.GetValue(chart)!;
             var ticks = (Canvas)chart.GetType().GetField("_ticks", instance)!.GetValue(chart)!;
+            // A chart that has not been measured draws nothing, which says nothing about its text.
+            for (var waited = 0; waited < 3000 && (plot.ActualWidth <= 0 || plot.ActualHeight <= 0); waited += 50) await Task.Delay(50);
+            Check(plot.ActualWidth > 0 && plot.ActualHeight > 0, $"a line chart has a measured plot at the largest text size ({plot.ActualWidth:0.#}x{plot.ActualHeight:0.#})");
             chart.GetType().GetMethod("Draw", instance)!.Invoke(chart, [plot.ActualWidth, plot.ActualHeight]);
+            // A label's size reads zero from the moment it joins the canvas until the next layout.
+            ticks.UpdateLayout();
             var labels = ticks.Children.OfType<TextBlock>().ToArray();
-            Check(labels.Length > 0 && labels.All(label => Math.Abs(label.FontSize - 12.5) < .01 &&
-                Math.Abs(Canvas.GetLeft(label) + label.DesiredSize.Width - ticks.Width) < .01),
-                "a redrawn line chart measures and aligns its ticks at the largest text size");
+            Program.Log($"TRACE dashboard chart ticks: plot {plot.ActualWidth:0.#}x{plot.ActualHeight:0.#}, axis {ticks.Width:0.#}: " +
+                string.Join(", ", labels.Select(label => $"'{label.Text}' size {label.FontSize:0.##} left {Canvas.GetLeft(label):0.##} width {label.DesiredSize.Width:0.##}")));
+            Check(labels.Length > 0, "a redrawn line chart draws its tick labels");
+            Check(labels.All(label => Math.Abs(label.FontSize - 12.5) < .01), "a redrawn line chart's ticks take the largest text size");
+            Check(labels.All(label => Math.Abs(Canvas.GetLeft(label) + label.DesiredSize.Width - ticks.Width) < .01),
+                "a redrawn line chart's ticks end at the axis at the largest text size");
 
             var tiles = Descendants(page).OfType<FrameworkElement>().Where(element => element.GetType().Name.EndsWith("Tile", StringComparison.Ordinal)).ToArray();
             TextBlock[] Values(FrameworkElement tile) => Descendants(tile).OfType<TextBlock>().Where(text => text.FontSize >= 27).ToArray();

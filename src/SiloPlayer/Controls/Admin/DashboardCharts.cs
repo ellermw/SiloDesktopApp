@@ -41,7 +41,9 @@ internal static class DashboardChartChrome
     public static Border Tooltip(string title, IEnumerable<(Color? Swatch, string Label, string Value)> rows, (string Label, string Value)? total = null)
     {
         var stack = new StackPanel { Spacing = 0 };
-        stack.Children.Add(new TextBlock { Text = title, FontSize = 10, Foreground = B(MutedForeground), Margin = new Thickness(0, 0, 0, 4) });
+        var heading = new TextBlock { Text = title, FontSize = 10, Foreground = B(MutedForeground), Margin = new Thickness(0, 0, 0, 4) };
+        DashboardWidgetView.ApplyTextSize(heading);
+        stack.Children.Add(heading);
         foreach (var (swatch, label, value) in rows) stack.Children.Add(TooltipRow(swatch, label, value));
         if (total is { } t)
             stack.Children.Add(new Border
@@ -73,9 +75,11 @@ internal static class DashboardChartChrome
         if (swatch is { } color)
             grid.Children.Add(new Border { Width = 12, Height = 2, CornerRadius = new CornerRadius(1.5), Background = B(color), VerticalAlignment = VerticalAlignment.Center });
         var labelText = Text(label, 11, color: MutedForeground);
+        DashboardWidgetView.ApplyTextSize(labelText);
         Grid.SetColumn(labelText, 1);
         grid.Children.Add(labelText);
         var valueText = Text(value, 11, Semibold);
+        DashboardWidgetView.ApplyTextSize(valueText);
         valueText.HorizontalAlignment = HorizontalAlignment.Right;
         valueText.Margin = new Thickness(8, 0, 0, 0);
         Grid.SetColumn(valueText, 2);
@@ -277,10 +281,11 @@ internal sealed class DashboardLineChart : Grid
             _plot.Children.Add(new Line { X1 = 0, X2 = width, Y1 = y, Y2 = y, Stroke = B(BorderColor), StrokeThickness = 1, Opacity = tick == 0 ? 0.9 : 0.5 });
             var label = Text((FormatTick ?? FormatValue)(tick), 10, color: MutedForeground, lineHeight: 10);
             DashboardWidgetView.ApplyTextSize(label);
+            // Measured once it is on the axis: before that it has not taken the app's font, and ends a few pixels past the axis.
+            _ticks.Children.Add(label);
             label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             Canvas.SetLeft(label, 40 - label.DesiredSize.Width);
             Canvas.SetTop(label, y - label.DesiredSize.Height / 2);
-            _ticks.Children.Add(label);
         }
         List<(double, double?)> Project(IReadOnlyList<DashboardChartPoint> series)
             => series.Select((point, i) => (i < _ratios.Length ? _ratios[i] * width : 0, point.Value is { } v && double.IsFinite(v) ? Y(v, height) : (double?)null)).ToList();

@@ -163,7 +163,7 @@ internal sealed class LogsPageHeader : Panel
     {
         var width = double.IsFinite(available.Width) ? available.Width : 1560;
         var phone = (XamlRoot?.Size.Width ?? width) < 640;
-        _heading.FontSize = phone ? 28 : 32; _heading.LineHeight = _heading.FontSize * 1.15;
+        SiloPlayer.Controls.AdminSettingsUi.SizeHeading(_heading, phone ? 28 : 32);
         _titles.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
         _actions?.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
         _wrapped = _actions != null && _titles.DesiredSize.Width + 24 + _actions.DesiredSize.Width > width + SiloPlayer.Controls.LayoutTolerance.Fit;
@@ -536,7 +536,9 @@ internal sealed class LogsNativeTable : Grid
             _grids.RemoveAt(_grids.Count - 1);
             _grids.Insert(index, grid);
         }
-        _rows.Children.Insert(index, Rule(content));
+        var row = Rule(content);
+        _rows.Children.Insert(index, row);
+        SiloPlayer.Services.TextSizeWatch.Rebuilt(_rows, row);
         InvalidateMeasure();
         return grid;
     }
@@ -739,6 +741,12 @@ internal sealed class LogsDetailSheet : Grid
         _headingLead.Visibility = lead == null ? Visibility.Collapsed : Visibility.Visible;
         _headingSupplement.Content = supplement;
         _headingSupplement.Visibility = supplement == null ? Visibility.Collapsed : Visibility.Visible;
+        // The sheet moves into the shell overlay, but the page body still owns the visit.
+        if (body != null) SiloPlayer.Services.TextSizeWatch.Rebuilt(_pageBody, body);
+        if (footer != null) SiloPlayer.Services.TextSizeWatch.Rebuilt(_pageBody, footer);
+        if (lead != null) SiloPlayer.Services.TextSizeWatch.Rebuilt(_pageBody, lead);
+        if (supplement != null) SiloPlayer.Services.TextSizeWatch.Rebuilt(_pageBody, supplement);
+        if (bar != null) SiloPlayer.Services.TextSizeWatch.Rebuilt(_pageBody, bar);
     }
 
     /// <summary>A full-width row of actions under the heading, with a rule above and below (WebUI <c>border-b bg-muted/20 px-5 py-2.5</c>).</summary>

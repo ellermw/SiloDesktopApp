@@ -230,6 +230,7 @@ public sealed partial class AdminNodesPage : Page, IAdminGutterScrollPage, IAdmi
         _groups.Children.Add(Eyebrow(T("web.admin.nodes.groupFilter.heading")));
         AddGroup(null, T("web.admin.nodes.groupFilter.all"), nodes.Count, false, T("web.admin.nodes.groupFilter.allTitle"));
         foreach (var group in groups) AddGroup(group.Value, group.Label, group.Count, group.Degraded, group.Title);
+        TextSizeWatch.Rebuilt(_groups);
         void AddGroup(string? value, string label, int count, bool degraded, string title)
         {
             var active = _group == value;
@@ -304,6 +305,7 @@ public sealed partial class AdminNodesPage : Page, IAdminGutterScrollPage, IAdmi
         var shared = nodes.SelectMany(node => (node.PhysicalGpuKeys ?? []).Where(key => !string.IsNullOrEmpty(key)).Distinct()).GroupBy(key => key).Where(keys => keys.Count() > 1).Select(keys => keys.Key).ToHashSet(StringComparer.Ordinal);
         foreach (var type in new[] { "proxy", "transcode" }) _cards.Children.Add(Section(type, nodes, shared));
         if (_controller!.State.Window.HasMore) _cards.Children.Add(U.Alert("Showing the first 1600 nodes. This bounded view does not include the remaining nodes; routing availability may be incomplete."));
+        TextSizeWatch.Rebuilt(_cards);
     }
     private FrameworkElement Card(AdminPlaybackNode node, IReadOnlyList<AdminPlaybackNode> all, HashSet<string> sharedGpus)
     {
