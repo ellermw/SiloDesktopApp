@@ -588,7 +588,7 @@ internal static class SeriesScreenNativeFixture
         wire.WatchedCount = 55;
         Event("e3", "series-long", "watched");
         await Until(() => Watched(2) && Field<TextBlock>(page, "_seriesWatchedProgress").Text != progress
-            && repeater.TryGetElement(2) is FrameworkElement cell && Find<Border>(cell, "SeriesEpisodeWatchedCheck") is { Visibility: Visibility.Visible },
+            && repeater.TryGetElement(2) is FrameworkElement cell && Find<CardWatchStatusIndicator>(cell, "SeriesEpisodeWatchedCheck") is { Visibility: Visibility.Visible },
             "a sibling watched on another device is marked on the rail");
         await Task.Delay(1300);
         Check(Volatile.Read(ref wire.FirstSeasonEpisodeReads) == reads + 1, "One remote change should read the rail exactly once.");
