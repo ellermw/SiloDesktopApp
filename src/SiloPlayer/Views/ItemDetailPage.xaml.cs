@@ -3158,7 +3158,8 @@ public sealed partial class ItemDetailPage : Page
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var authority = client.CaptureContext();
         var owner = CaptureActionOwner();
-        var contentId = await ResolvePartyContentIdAsync();
+        var contentId = EmbeddedPlayback is { } panelPlayback ? panelPlayback.FirstUnwatched
+            : await ResolvePlayableContentIdForPlaybackAsync();
         if (contentId == null || !client.IsCurrentContext(authority) || ViewModel.Item != item || !OwnsAction(owner)) return;
         // The version shown with this title, even if the page moves on before it is sent.
         var fileId = _selectedVersion?.FileId;
@@ -3238,7 +3239,9 @@ public sealed partial class ItemDetailPage : Page
             var capabilities = await api.GetWatchTogetherCapabilitiesAsync();
             if (!Current()) return;
             if (!capabilities.Allowed || capabilities.State != "available" || !capabilities.StagedSelection) { App.Services.GetRequiredService<ToastService>().Error("Watch Together is unavailable on this server."); return; }
-            var target = await ResolvePartyContentIdAsync();
+            // From the season panel a party continues with the first unwatched episode, elsewhere with the Play target.
+            var target = EmbeddedPlayback is { } panelPlayback ? panelPlayback.FirstUnwatched
+                : await ResolvePlayableContentIdForPlaybackAsync();
             if (!Current()) return;
             // Resolving a season target may populate its canonical episode list.
             var seasonEpisodes = ViewModel.Episodes.ToArray();
@@ -5055,9 +5058,10 @@ public sealed partial class ItemDetailPage : Page
     private void ApplySeasonAction()
     {
         if (ViewModel.Item is not { Type: "season" } item) return;
-        _playableContentId = EmbeddedPlayback is { } playback ? playback.First
-            : item.HasAuthoritativePlayTarget ? item.PlayContentId
+        _playableContentId = item.HasAuthoritativePlayTarget ? item.PlayContentId
             : ViewModel.EpisodesSeasonContentId == item.ContentId ? ViewModel.Episodes.FirstOrDefault()?.ContentId : null;
+        // The panel inside a series screen promises the first episode, and its screen knows which one plays.
+        if (EmbeddedPlayback is { } playback) _playableContentId = playback.First;
         var playable = !string.IsNullOrWhiteSpace(_playableContentId);
         SiloPlayer.Controls.MediaItemCardActions.BindText(PlayButtonText, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.playFirstEpisode", fallback: "Play First Episode"));
         SplitPlayButton.Visibility = playable ? Visibility.Visible : Visibility.Collapsed;
@@ -5130,10 +5134,6 @@ public sealed partial class ItemDetailPage : Page
         UpdateSeriesPlayTargetLabel();
         return true;
     }
-
-    // A party opened from the season panel continues with the first unwatched episode; every other page uses its Play target.
-    private async Task<string?> ResolvePartyContentIdAsync()
-        => EmbeddedPlayback is { } playback ? playback.FirstUnwatched : await ResolvePlayableContentIdForPlaybackAsync();
 
     private async Task<string?> ResolvePlayableContentIdForPlaybackAsync()
     {
