@@ -573,10 +573,12 @@ internal static class GridColumnsNativeFixture
         panel.Children.Add(poster); panel.Children.Add(shelf);
         var posterImage = (Image)poster.FindName("PosterImage");
         var shelfImage = (Image)typeof(LibraryGridCard).GetField("_posterImage", hidden)!.GetValue(shelf)!;
-        int Pixels(Image image) => (image.Source as Microsoft.UI.Xaml.Media.Imaging.BitmapImage)?.PixelWidth ?? 0;
+        // The size asked of the decoder: PixelWidth may report the 1000 px source whatever was requested.
+        int Pixels(Image image) => (image.Source as Microsoft.UI.Xaml.Media.Imaging.BitmapImage)?.DecodePixelWidth ?? 0;
         await Until(() => Pixels(posterImage) > 0 && Pixels(shelfImage) > 0, "the small artwork");
         var active = typeof(PosterCard).GetMethod("SetArtworkActive", hidden)!;
         var small = (Poster: Pixels(posterImage), Shelf: Pixels(shelfImage));
+        if (small.Poster >= 200 || small.Shelf >= 312) Fail(failures, $"the narrow cards began at {small.Poster}px and {small.Shelf}px, so nothing can grow.");
         var suspend = typeof(LibraryGridCard).GetMethod("SuspendArtwork", hidden)!;
         var resume = typeof(LibraryGridCard).GetMethod("ResumeArtwork", hidden)!;
 
@@ -590,6 +592,7 @@ internal static class GridColumnsNativeFixture
         else Program.Log($"PASS: a suspended larger decode resumes: poster {small.Poster} to {Pixels(posterImage)}px, library {small.Shelf} to {Pixels(shelfImage)}px.");
 
         var before = Pixels(shelfImage);
+        if (before >= 500) Fail(failures, $"the library card was already decoding {before}px before the unload case.");
         shelf.SetLayout(400, 600, 670); panel.Children.Remove(shelf);
         await Task.Delay(500);
         panel.Children.Add(shelf);
