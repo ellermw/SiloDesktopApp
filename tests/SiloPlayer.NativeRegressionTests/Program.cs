@@ -43,6 +43,7 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log(e.ExceptionObject.ToString()!);
         try
         {
+            NativeDisplayState.Start();
             WinRT.ComWrappersSupport.InitializeComWrappers();
             Application.Start(_ =>
             {

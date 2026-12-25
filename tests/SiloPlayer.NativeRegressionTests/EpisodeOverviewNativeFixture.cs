@@ -858,8 +858,13 @@ internal static class EpisodeOverviewNativeFixture
             rail.Visibility = Visibility.Visible;
             page.UpdateLayout();
             await Until(() => rail.ScrollableWidth > 160);
-            rail.ScrollTo(160, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled, ScrollingSnapPointsMode.Ignore));
-            await Until(() => rail.HorizontalOffset > 0);
+            // With the display off, a scroll asked for before the new extent is known ends at zero: ask again until it lands.
+            await Until(() =>
+            {
+                if (rail.HorizontalOffset > 0) return true;
+                rail.ScrollTo(160, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled, ScrollingSnapPointsMode.Ignore));
+                return false;
+            });
             var offset = rail.HorizontalOffset;
             var cards = ((StackPanel)page.FindName("SiblingEpisodesPanel")).Children.ToArray();
             ((IInvokeProvider)new ButtonAutomationPeer((Button)overview.Children[1]).GetPattern(PatternInterface.Invoke)).Invoke();

@@ -369,6 +369,8 @@ internal static class RequestRemovalNativeFixture
                 wire.Writes.Any(write => write.Method != "DELETE" || write.Path != "/api/v2/requests/f1" || write.HadBody))
                 throw new InvalidOperationException("Shell refresh lost the removal visit or changed its mutation during " + phase + ".");
             var removed = phase == "missing-row" || status is HttpStatusCode.NoContent or HttpStatusCode.NotFound;
+            // The list shows the settled data one frame later.
+            await Until(() => ButtonNames(page).Contains("Remove request for Failed one") != removed && (removed || Remove(page, "Failed one").IsEnabled));
             if (vm.MyRequests.Any(row => row.Id == "f1") == removed ||
                 ButtonNames(page).Contains("Remove request for Failed one") == removed ||
                 (!removed && !Remove(page, "Failed one").IsEnabled))

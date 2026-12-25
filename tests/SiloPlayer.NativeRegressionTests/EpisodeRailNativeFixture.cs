@@ -170,8 +170,13 @@ internal static partial class EpisodeQuickPlayNativeFixture
         bool At(double? offset) => offset is { } value && Math.Abs(view.HorizontalOffset - value) < .5;
         // A page request older than this fixture's must have been retired by the page: its next step starts from that state.
         bool Arrived() => (int)request.GetValue(page)! is >= 0 and var pending ? pending > _railRequest && At((double?)target.GetValue(page))
-            : _railCompleted >= _railRequest || At(_railTarget);
-        for (var i = 0; i < 200 && !Arrived(); i++) await Task.Delay(20);
+            : _railCompleted > _railRequest || At(_railTarget);
+        for (var i = 0; i < 200 && !Arrived(); i++)
+        {
+            // This fixture's own move ended elsewhere: with the display off it can run before the new extent is known. Ask again.
+            if ((int)request.GetValue(page)! < 0 && _railCompleted == _railRequest) RailChange(rail, _railTarget);
+            await Task.Delay(20);
+        }
         Check(Arrived(), $"The rail did not reach its newest scroll target: page {request.GetValue(page)} to {target.GetValue(page)}, " +
             $"fixture {_railRequest} to {_railTarget}, completed {_railCompleted}, {view.State} at {view.HorizontalOffset}.");
         double last;
