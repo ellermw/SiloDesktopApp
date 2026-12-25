@@ -265,6 +265,7 @@ public sealed partial class LibraryPage
             var maxOffset = VirtualGridScrollGate.GetMaxVerticalOffset(
                 ViewModel.TotalCount, layout.Columns, layout.RowHeight, GetLibraryViewportHeight());
             _chosenLibraryEndLetter = offset >= maxOffset ? owner?.LetterAtIndex(index) : null;
+            _heldTopItem = null; // the viewer chose a new place
             SetLibraryVerticalOffset(offset, force: true, owner: IsCurrent);
             UpdateActiveLibraryLetter();
         }

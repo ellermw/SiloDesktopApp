@@ -2014,8 +2014,7 @@ public sealed partial class LibraryPage : Page,
     private void LibraryScroller_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (!_isNavigated) return;
-        UpdateVirtualGridMetrics();
-        ApplyPendingLibraryOffset();
+        UpdateVirtualGridMetrics(); // applies a pending offset itself
     }
 
     private void LibraryViewport_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -2083,7 +2082,8 @@ public sealed partial class LibraryPage : Page,
         // Wait for the new extent to be arranged (initial load or density change).
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (!ReferenceEquals(request, _pendingLibraryScroll)) return;
+            // Already applied by an earlier turn: a second ChangeView would land the same jump twice.
+            if (!ReferenceEquals(request, _pendingLibraryScroll) || _pendingLibraryOffset is null) return;
             if (!_isNavigated || request.Visit != _libraryVisit || request.Owner?.Invoke() == false)
             {
                 ClearPendingLibraryOffset(request);
@@ -2185,12 +2185,14 @@ public sealed partial class LibraryPage : Page,
 
     // The grid the scroll offset was last read against, and the item a re-layout is holding at the top.
     private (long Visit, GridLayoutInfo Layout)? _laidOutGrid;
-    private (int Item, double Offset)? _heldTopItem;
+    private GridAnchor? _heldTopItem;
 
     // A resize or a new poster width changes the columns and row height under the same pixel offset. The item at
     // the top stays there (upstream ItemGrid), including a jump that has not been scrolled to yet.
     private void KeepTopItem(GridLayoutInfo layout)
     {
+        // A grid that is not showing has no size of its own; metrics taken then would anchor to a made-up row.
+        if (LibraryContentArea.Visibility != Visibility.Visible || LibraryViewportHost.ActualWidth <= 0) return;
         var previous = _laidOutGrid;
         _laidOutGrid = (_libraryVisit, layout);
         if (previous is not { } laidOut || laidOut.Visit != _libraryVisit) { _heldTopItem = null; return; }
@@ -2198,14 +2200,10 @@ public sealed partial class LibraryPage : Page,
         if (old.Columns == layout.Columns && old.RowHeight == layout.RowHeight) return;
         var offset = _pendingLibraryOffset ?? _libraryVerticalOffset;
         if (offset <= 0) return;
-        // The same item is held through several changes until the viewer scrolls away, so widening and then
-        // narrowing again comes back to it instead of drifting to each new row's first title.
-        var item = _heldTopItem is { } held && Math.Abs(held.Offset - offset) < 1
-            ? held.Item
-            : VirtualGridScrollGate.GetFirstVisibleRow(offset, old.RowHeight) * old.Columns;
-        var fraction = offset % old.RowHeight / old.RowHeight;
-        _libraryVerticalOffset = (item / layout.Columns + fraction) * layout.RowHeight;
-        _heldTopItem = (item, _libraryVerticalOffset);
+        var anchor = VirtualGridScrollGate.Reanchor(_heldTopItem, offset, old.Columns, old.RowHeight,
+            layout.Columns, layout.RowHeight, ViewModel.TotalCount, GetLibraryViewportHeight());
+        _libraryVerticalOffset = anchor.Offset;
+        _heldTopItem = anchor;
         QueueLibraryOffset(_libraryVerticalOffset, _pendingLibraryScroll?.Owner);
     }
 
