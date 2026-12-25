@@ -88,6 +88,7 @@ internal static class AdminHeaderClearanceNativeFixture
                 if (path == "/api/v2/libraries") return Json("""{"items":[],"page":{"has_more":false}}""");
                 if (path == "/api/v2/admin/settings/effective") return Settings();
                 if (path == "/api/v2/admin/sections") return Rows(cancellationToken);
+                if (path == "/api/v2/admin/sections/order") return Order();
             }
             if (ServeCollections)
             {
@@ -108,6 +109,13 @@ internal static class AdminHeaderClearanceNativeFixture
         {
             var response = await Json("""{"defaults.ui.next_up_mode":"\"combined\"","defaults.ui.next_up_new_releases_first":"false"}""");
             response.Headers.ETag = new("\"settings-1\"");
+            return response;
+        }
+
+        private async Task<HttpResponseMessage> Order()
+        {
+            var response = await Json("{\"scope\":\"home\",\"library_id\":null,\"ordered_ids\":[" + string.Join(',', Enumerable.Range(1, Sections).Select(index => $"\"row{index}\"")) + "]}");
+            response.Headers.ETag = new("\"order-1\"");
             return response;
         }
 
