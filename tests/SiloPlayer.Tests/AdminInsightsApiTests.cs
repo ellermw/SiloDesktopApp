@@ -215,6 +215,7 @@ public sealed class AdminInsightsApiTests
             (AdminInsightsWire.BandwidthNulls, typeof(AdminInsightsBandwidth)),
             (AdminInsightsWire.Ai, typeof(AdminInsightsAI)),
             (AdminInsightsWire.AiNulls, typeof(AdminInsightsAI)),
+            (AdminInsightsWire.ProblemsPage, typeof(AdminInsightsProblemsPage)),
             (AdminInsightsWire.HistoryCapabilities, typeof(AdminPlaybackHistoryCapabilities)),
         })
         {
@@ -476,6 +477,31 @@ public sealed class AdminInsightsApiTests
         Assert.Equal(Base + "/ai", (await Assert.ThrowsAsync<AdminInsightsUnsupportedException>(() => api.GetAiAsync(lease, window))).Path);
         // A title read on an older server has no endpoint either (a 404 that is not the title's own not_found).
         await Assert.ThrowsAsync<AdminInsightsUnsupportedException>(() => api.GetTitleAsync(lease, "movie-1", window));
+    }
+
+    [Fact]
+    public async Task ThePagedProblemsReadIsUnsupportedOnlyWhereTheRouteIsMissing()
+    {
+        var (kit, authority, api) = Create();
+        using var _k = kit; using var _a = authority;
+        HttpResponseMessage response = new(HttpStatusCode.NotFound) { Content = new StringContent("not found") };
+        kit.Http.Respond = (_, _) => Task.FromResult(response);
+        using var lease = authority.Capture();
+        var pages = new AdminInsightsProblemsPageRequest(new(10), new(10), new(10));
+        Task Read() => api.GetProblemsPageAsync(lease, Window(), new AdminInsightsProblemsView(ProblemKind: "failed_start"), pages);
+        await Assert.ThrowsAsync<AdminInsightsUnsupportedException>(Read);
+        // The server advertises the route: its other answers are failures to show, never a reason to read unfiltered lists.
+        foreach (var (status, type) in new[]
+        {
+            (HttpStatusCode.MethodNotAllowed, "method_not_allowed"), (HttpStatusCode.UnprocessableEntity, "validation_failed"),
+            (HttpStatusCode.NotImplemented, "capability_unsupported"), (HttpStatusCode.NotImplemented, "not_implemented"),
+            ((HttpStatusCode)409, "capability_unsupported"),
+        })
+        {
+            response = Problem(status, type);
+            var error = await Assert.ThrowsAsync<ApiException>(Read);
+            Assert.Equal((int)status, error.StatusCode);
+        }
     }
 
     [Fact]

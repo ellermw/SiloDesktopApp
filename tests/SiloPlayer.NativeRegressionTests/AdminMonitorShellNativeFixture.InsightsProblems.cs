@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Reflection;
+using Microsoft.Extensions.DependencyInjection;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -109,6 +111,8 @@ internal static partial class AdminMonitorShellNativeFixture
             await CaptureAsync((FrameworkElement)Field(insights, "_body")!, $"insights-problems-{name}-{width}-full.png");
         }
         async Task Loaded() => await Wait(() => Card("problems") != null && Part("Groups") != null && Part("Recent") != null);
+        static void CloseRefreshWindow() => typeof(AdminInsightsRefreshGate).GetField("_untilTicks", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(SiloPlayer.App.Services.GetRequiredService<AdminInsightsRefreshGate>(), long.MinValue);
         async Task<bool> PressRight(Button tab)
         {
             tab.Focus(FocusState.Keyboard);
@@ -187,6 +191,8 @@ internal static partial class AdminMonitorShellNativeFixture
             await Loaded();
 
             // ── With data ────────────────────────────────────
+            // A Refresh marks reads for a few seconds, and this fixture's clock does not move; the first read checked below is a plain one.
+            CloseRefreshWindow();
             data.ProblemsTruncated = true;
             reads = ReadsOf("/insights/capabilities");
             await Open(Request(("tab", "problems")));
@@ -319,15 +325,30 @@ internal static partial class AdminMonitorShellNativeFixture
             await Wait(() => Has(Part("Groups"), "tvos"));
             Check(Has(Part("Groups"), "Platform") && Has(Part("Groups"), "tvos"), $"{width}: platform grouping");
 
+            // A server without the paged read: once the choice has settled, later draws leave the keyboard where the viewer put it.
+            var elsewhere = Find<Button>(insights, "AdminInsightsRefresh")!;
+            elsewhere.Focus(FocusState.Keyboard);
+            await Task.Delay(150);
+            await Click(() => Find<Button>(insights, "AdminInsightsRefresh"));
+            await Task.Delay(1200);
+            Check(!FocusedId(insights).StartsWith("AdminInsightsFilter_", StringComparison.Ordinal),
+                $"{width}: a later redraw does not pull the focus back to the menu ({FocusedId(insights)})");
+            CloseRefreshWindow();
+
             // ── A recent problem ─────────────────────────────
+            var legacyScroll = (ScrollViewer)Field(insights, "_scroll")!;
+            legacyScroll.ChangeView(null, legacyScroll.ScrollableHeight, null, true);
+            await Wait(() => legacyScroll.VerticalOffset > 0);
+            Check(legacyScroll.VerticalOffset > 0, $"{width}: leaving the fixed lists scrolled down");
             await Click(() => Find<Button>(insights, "AdminInsightsProblemsSession_problem-1_heavy_buffering"));
             await Wait(() => shell.CurrentRequest.Route == AdminRoute.PlaybackHistory);
             Check(shell.CurrentRequest.Route == AdminRoute.PlaybackHistory && shell.CurrentRequest.Get("session") == "problem-1", $"{width}: a recent problem opens that session in Playback History");
             var history = (AdminPlaybackHistoryPage)inner.Content;
-            await Click(() => Find<Button>(history, "AdminHistoryDetailNext"));
+            // The open session's sheet is moved to the shell's overlay, so its controls are not under the History page.
+            await Click(() => Find<Button>((Grid)Field(shell, "_root")!, "AdminHistoryDetailNext"));
             await Wait(() => shell.CurrentRequest.Get("session") == "problem-2");
             Check(shell.CurrentRequest.Get("session") == "problem-2", $"{width}: Next follows the Problems list outside the History page");
-            await Click(() => Find<Button>(history, "AdminHistoryDetailPrevious"));
+            await Click(() => Find<Button>((Grid)Field(shell, "_root")!, "AdminHistoryDetailPrevious"));
             await Wait(() => shell.CurrentRequest.Get("session") == "problem-1");
             Check(shell.CurrentRequest.Get("session") == "problem-1", $"{width}: Previous returns to the first problem");
             inner.GoBack();
@@ -336,6 +357,15 @@ internal static partial class AdminMonitorShellNativeFixture
             await Loaded();
             Check(shell.CurrentRequest.Get("tab") == "problems" && shell.CurrentRequest.Get("group_by") == "platform" && Selected("problems") && Has(Part("Groups"), "tvos"),
                 $"{width}: Back returns to Problems with its grouping");
+            legacyScroll = (ScrollViewer)Field(insights, "_scroll")!;
+            legacyScroll.ChangeView(null, 0, null, true);
+            await Wait(() => legacyScroll.VerticalOffset == 0);
+            problemReads = ReadsOf("/insights/problems?");
+            await Click(() => Find<Button>(insights, "AdminInsightsRefresh"));
+            await Wait(() => ReadsOf("/insights/problems?") > problemReads && Find<Button>(insights, "AdminInsightsRefresh") is { IsEnabled: true });
+            Check(ReadsOf("/insights/problems?") > problemReads && legacyScroll.VerticalOffset == 0,
+                $"{width}: Refresh after Back leaves the fixed lists at the top ({legacyScroll.VerticalOffset:0})");
+            CloseRefreshWindow();
 
             // ── Arrow keys with the tab ──────────────────────
             await Click(() => Tab("playback"));
