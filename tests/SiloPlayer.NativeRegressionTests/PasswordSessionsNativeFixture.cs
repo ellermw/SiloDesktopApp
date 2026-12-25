@@ -283,6 +283,7 @@ internal static class PasswordSessionsNativeFixture
                 Check(Rows().All(block => block.ReadLocalValue(Typography) != DependencyProperty.UnsetValue && Math.Abs(block.FontSize - SizeAtDefault(block) * 1.25) < .01),
                     "Session rows drawn after the section was shown take the largest text");
                 Program.Log("PASS: Settings rows that arrive late take the largest text (" + string.Join("/", Rows().Select(block => block.FontSize.ToString("0.##"))) + ").");
+                await CheckSettingsReplacementsAsync(page);
             }
             finally
             {
@@ -308,6 +309,40 @@ internal static class PasswordSessionsNativeFixture
             await Task.Delay(100);
             servicesField.SetValue(null, previous);
         }
+    }
+
+    private static async Task CheckSettingsReplacementsAsync(SettingsPage page)
+    {
+        // Mount the real menu in the watched section with a local draft, without another server read.
+        var draft = (List<SiloPlayer.Core.Models.Settings.PrimaryMenuItem>)typeof(SettingsPage)
+            .GetField("_interfaceMenuDraft", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+        draft.Clear();
+        draft.AddRange(UICustomizationService.DefaultDesktopMenu());
+        ((StackPanel)page.FindName("InterfacePanel")).Visibility = Visibility.Visible;
+        var menu = (StackPanel)page.FindName("InterfacePrimaryMenuHost");
+        Invoke(page, "BuildInterfacePrimaryMenu");
+        TextBlock[] Labels() => menu.Children.Cast<Border>().Select(border => (TextBlock)((Grid)border.Child).Children[1]).ToArray();
+        await Until(() => menu.ActualHeight > 0 && Labels().All(label => label.FontSize == 16.25));
+        var height = menu.ActualHeight;
+        var first = Labels()[0];
+        var down = All<Button>(menu).Single(button => button.Tag is ValueTuple<int, int> action && action == (0, 1));
+        Invoke(page, "InterfaceMenuAction_Click", down, new RoutedEventArgs());
+        await Until(() => Labels()[1].Text == first.Text && Labels().All(label => label.FontSize == 16.25));
+        Check(menu.ActualHeight == height && !ReferenceEquals(first, Labels()[1]), "Reordered menu labels stay enlarged without a resize");
+
+        page.Width = 900;
+        Invoke(page, "ShowSettingsOverview");
+        var groups = (StackPanel)page.FindName("SettingsOverviewGroups");
+        var profile = (Button)page.FindName("SettingsCurrentProfileButton");
+        await Until(() => page.ActualWidth < 1024 && All<TextBlock>(profile).Any(text => text.FontSize == 17.5));
+        var oldProfile = profile.Content;
+        Invoke(page, "BuildSettingsOverview"); // the final rebuild after the settings reads
+        var section = (StackPanel)groups.Children[0];
+        var card = (Button)((Grid)section.Children[1]).Children[0];
+        await Until(() => All<TextBlock>(card).Any(text => text.FontSize == 15) && All<TextBlock>(profile).Any(text => text.FontSize == 17.5));
+        Invoke(page, "ReflowSettingsDirectory");
+        Check(!ReferenceEquals(oldProfile, profile.Content) && ((TextBlock)section.Children[0]).FontSize == 15 &&
+            All<TextBlock>(card).Any(text => text.FontSize == 17.5), "Rebuilt narrow overview keeps enlarged headings, titles, descriptions and profile text");
     }
 
     /// <summary>The size an element had before the app's text size, from the baseline the service keeps on it.</summary>

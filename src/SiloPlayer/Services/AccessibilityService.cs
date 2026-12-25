@@ -171,10 +171,13 @@ public sealed class AccessibilityService(SettingsService settingsService, ThemeS
     public void SetLayoutTextSize(TextBlock text, double fontSize, double lineHeight)
     {
         var baseline = (Baseline?)text.GetValue(BaselineProperty);
-        var scale = TextScaleFactor;
+        var settings = settingsService.Load();
+        var scale = AccessibilityTypographyPolicy.ScaleFactor(settings.UiTextScale);
         text.SetValue(BaselineProperty, new Baseline(fontSize, baseline?.FontWeight ?? text.FontWeight, lineHeight));
         text.FontSize = fontSize * scale;
         text.LineHeight = lineHeight * scale;
+        // A first layout can precede the incremental walk, which skips elements with a baseline.
+        if (baseline == null && settings.UiTextWeight == "strong") text.FontWeight = StrongWeight(text.FontWeight);
     }
 
     private static string NormalizeScale(string? value) => value is "large" or "x-large" ? value : "default";

@@ -19,7 +19,8 @@ internal sealed class TextSizeWatch(DispatcherQueue queue)
     private readonly HashSet<DependencyObject> _changed = [];
     private AccessibilityService? _accessibility;
     private FrameworkElement? _page;
-    private object? _visit;
+    private WeakReference<TextSizeWatch>? _visit;
+    private bool _layoutPending;
     private bool _newOnly;
     private bool _queued;
 
@@ -53,6 +54,7 @@ internal sealed class TextSizeWatch(DispatcherQueue queue)
         if (_page != null) _page.Loaded -= OnLoaded;
         _page = null;
         _visit = null;
+        _layoutPending = false;
         _changed.Clear();
     }
 
@@ -78,7 +80,7 @@ internal sealed class TextSizeWatch(DispatcherQueue queue)
         if (enlarges) page.UpdateLayout();
         Walks++;
         // Back at the default, the walk puts kept text back, what is drawn from now on is already right and nothing is watched.
-        if (enlarges) _visit = new object();
+        if (enlarges) _visit = new(this);
         if (_newOnly) accessibility.ApplySavedToNew(page, Seen);
         else accessibility.ApplySaved(page, Seen);
     }
@@ -107,6 +109,16 @@ internal sealed class TextSizeWatch(DispatcherQueue queue)
     }
 
     private bool Watches(DependencyObject node) => _visit != null && ReferenceEquals(node.GetValue(SeenProperty), _visit);
+
+    /// <summary>A panel replaced its children without necessarily resizing, or a host mounted a new subtree inside its template.</summary>
+    internal static void Rebuilt(FrameworkElement host, DependencyObject? content = null)
+    {
+        if (host.GetValue(SeenProperty) is not WeakReference<TextSizeWatch> visit ||
+            !visit.TryGetTarget(out var watch) || visit != watch._visit) return;
+        // Unlike SizeChanged, a rebuild can be reported before the new controls have templates.
+        watch._layoutPending = true;
+        watch.Changed(content ?? host);
+    }
 
     // An element left from an earlier visit stops reporting the first time it does.
     private void OnSizeChanged(object sender, SizeChangedEventArgs args)
@@ -140,6 +152,11 @@ internal sealed class TextSizeWatch(DispatcherQueue queue)
 
     private void SizeNew()
     {
+        if (_layoutPending)
+        {
+            _layoutPending = false;
+            _page?.UpdateLayout();
+        }
         _queued = false;
         var changed = _changed.ToArray();
         _changed.Clear();

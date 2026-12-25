@@ -739,6 +739,12 @@ internal sealed class LogsDetailSheet : Grid
         _headingLead.Visibility = lead == null ? Visibility.Collapsed : Visibility.Visible;
         _headingSupplement.Content = supplement;
         _headingSupplement.Visibility = supplement == null ? Visibility.Collapsed : Visibility.Visible;
+        // The sheet moves into the shell overlay, but the page body still owns the visit.
+        if (body != null) SiloPlayer.Services.TextSizeWatch.Rebuilt(_pageBody, body);
+        if (footer != null) SiloPlayer.Services.TextSizeWatch.Rebuilt(_pageBody, footer);
+        if (lead != null) SiloPlayer.Services.TextSizeWatch.Rebuilt(_pageBody, lead);
+        if (supplement != null) SiloPlayer.Services.TextSizeWatch.Rebuilt(_pageBody, supplement);
+        if (bar != null) SiloPlayer.Services.TextSizeWatch.Rebuilt(_pageBody, bar);
     }
 
     /// <summary>A full-width row of actions under the heading, with a rule above and below (WebUI <c>border-b bg-muted/20 px-5 py-2.5</c>).</summary>

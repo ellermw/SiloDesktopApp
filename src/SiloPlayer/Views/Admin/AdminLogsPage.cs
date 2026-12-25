@@ -224,15 +224,15 @@ public sealed partial class AdminLogsPage : Page, IAdminGutterScrollPage
                 if (!mounted) _summaryLayout.Children.Add(metric);
             }
             var text = (TextBlock)metric.Children[1];
-            if (value != null && text.Text != value) text.Text = value;
+            if (value == null || text.Text == value) continue;
+            text.Text = value;
             if (key == "nodesSeen")
             {
                 var hasNodes = summary.Nodes.Length > 0;
-                if (text.FontSize != (hasNodes ? 12 : 14))
-                {
-                    text.FontSize = hasNodes ? 12 : 14; text.LineHeight = hasNodes ? 16 : 20;
-                    if (hasNodes) text.FontFamily = new("Consolas"); else text.ClearValue(TextBlock.FontFamilyProperty);
-                }
+                var accessibility = App.Services.GetService<SiloPlayer.Services.AccessibilityService>();
+                if (accessibility is { NeedsApplySaved: true }) accessibility.SetLayoutTextSize(text, hasNodes ? 12 : 14, hasNodes ? 16 : 20);
+                else { text.FontSize = hasNodes ? 12 : 14; text.LineHeight = hasNodes ? 16 : 20; }
+                if (hasNodes) text.FontFamily = new("Consolas"); else text.ClearValue(TextBlock.FontFamilyProperty);
             }
         }
     }

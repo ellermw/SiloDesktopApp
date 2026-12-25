@@ -41,7 +41,9 @@ internal static class DashboardChartChrome
     public static Border Tooltip(string title, IEnumerable<(Color? Swatch, string Label, string Value)> rows, (string Label, string Value)? total = null)
     {
         var stack = new StackPanel { Spacing = 0 };
-        stack.Children.Add(new TextBlock { Text = title, FontSize = 10, Foreground = B(MutedForeground), Margin = new Thickness(0, 0, 0, 4) });
+        var heading = new TextBlock { Text = title, FontSize = 10, Foreground = B(MutedForeground), Margin = new Thickness(0, 0, 0, 4) };
+        DashboardWidgetView.ApplyTextSize(heading);
+        stack.Children.Add(heading);
         foreach (var (swatch, label, value) in rows) stack.Children.Add(TooltipRow(swatch, label, value));
         if (total is { } t)
             stack.Children.Add(new Border
@@ -73,9 +75,11 @@ internal static class DashboardChartChrome
         if (swatch is { } color)
             grid.Children.Add(new Border { Width = 12, Height = 2, CornerRadius = new CornerRadius(1.5), Background = B(color), VerticalAlignment = VerticalAlignment.Center });
         var labelText = Text(label, 11, color: MutedForeground);
+        DashboardWidgetView.ApplyTextSize(labelText);
         Grid.SetColumn(labelText, 1);
         grid.Children.Add(labelText);
         var valueText = Text(value, 11, Semibold);
+        DashboardWidgetView.ApplyTextSize(valueText);
         valueText.HorizontalAlignment = HorizontalAlignment.Right;
         valueText.Margin = new Thickness(8, 0, 0, 0);
         Grid.SetColumn(valueText, 2);

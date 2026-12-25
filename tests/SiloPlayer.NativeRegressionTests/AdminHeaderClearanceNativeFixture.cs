@@ -75,6 +75,7 @@ internal static class AdminHeaderClearanceNativeFixture
     private sealed class Server : HttpMessageHandler
     {
         public bool ServeCollections { get; set; }
+        public bool ServeNodes { get; set; }
         /// <summary>Home Sections answers with this many rows when above zero; `HoldSections` keeps that answer back.</summary>
         public int Sections { get; set; }
         public TaskCompletionSource? HoldSections { get; set; }
@@ -82,6 +83,12 @@ internal static class AdminHeaderClearanceNativeFixture
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (ServeNodes && path == "/api/v2/admin/nodes") return Json("""
+                {"items":[
+                    {"id":"1","type":"proxy","name":"East","group":"east","url":"https://east.invalid","enabled":true,"healthy":true},
+                    {"id":"2","type":"proxy","name":"West","group":"west","url":"https://west.invalid","enabled":true,"healthy":true}
+                ],"page":{"has_more":false}}
+                """);
             if (Sections > 0)
             {
                 if (path == "/api/v2/admin/sections/capabilities") return Json("""{"available":true,"preview":true,"reset_profiles":true,"web_only":true}""");
@@ -590,9 +597,71 @@ internal static class AdminHeaderClearanceNativeFixture
             Check(Math.Abs(restoredTitle.FontSize - design[AdminRoute.GeneralSettings].TitleSize) < .01 && Math.Abs(restoredBody.FontSize - design[AdminRoute.GeneralSettings].BodySize) < .01,
                 "back at the default, a page reached from another has its own sizes again");
 
+            Scale("x-large");
+            await Visit(AdminRoute.ServerLog);
+            await CheckLogReplacementsAsync((AdminLogsPage)inner.Content, accessibility);
+            server.ServeNodes = true;
+            await Visit(AdminRoute.Nodes);
+            await CheckGroupReplacementAsync((AdminNodesPage)inner.Content, strongOnly: false);
+            Scale("default");
+            var prefs = settings.Load();
+            var weight = prefs.UiTextWeight;
+            try
+            {
+                prefs.UiTextWeight = "strong"; settings.Save(prefs);
+                await Visit(AdminRoute.Maintenance);
+                await Visit(AdminRoute.Nodes);
+                await CheckGroupReplacementAsync((AdminNodesPage)inner.Content, strongOnly: true);
+            }
+            finally { prefs = settings.Load(); prefs.UiTextWeight = weight; settings.Save(prefs); server.ServeNodes = false; }
+
             await LateRowsAsync(window, server, outer, inner, open, Walks, Visits, Watching, Scale);
         }
         finally { Scale("default"); }
+    }
+
+    private static async Task CheckGroupReplacementAsync(AdminNodesPage page, bool strongOnly)
+    {
+        var panel = (Panel)typeof(AdminNodesPage).GetField("_groups", Private)!.GetValue(page)!;
+        Button[] Buttons() => panel.Children.OfType<Button>().ToArray();
+        bool Sized() => Buttons().Length == 3 && Buttons().All(button =>
+            ((StackPanel)button.Content).Children.OfType<TextBlock>().ToArray() is [var label, var count] &&
+            (strongOnly ? label.FontWeight.Weight > 500 && label.FontSize == 12 : label.FontSize == 15 && count.FontSize == 12.5));
+        await Until(() => panel.ActualHeight > 0 && Sized(), "initial Nodes filter typography");
+        var height = panel.ActualHeight;
+        var group = Buttons()[1];
+        ((IInvokeProvider)new ButtonAutomationPeer(group).GetPattern(PatternInterface.Invoke)).Invoke();
+        await Until(() => !panel.Children.Contains(group) && Sized(), $"rebuilt Nodes filter typography (Bolder only: {strongOnly})");
+        Check(panel.ActualHeight == height, "the stretched Nodes filter replaced its buttons without resizing");
+    }
+
+    private static async Task CheckLogReplacementsAsync(AdminLogsPage page, AccessibilityService accessibility)
+    {
+        var sheet = typeof(AdminLogsPage).GetField("_sheet", Private)!.GetValue(page)!;
+        var loading = new TextBlock { Text = "Loading", FontSize = 12 };
+        sheet.GetType().GetMethod("Show", Private)!.Invoke(sheet, ["Report", "Details", loading, null, null, null, null, null]);
+        await Until(() => loading.IsLoaded && loading.FontSize == 15, "loading sheet takes the largest text");
+        var detail = new TextBlock { Text = "Loaded", FontSize = 12 };
+        sheet.GetType().GetMethod("Update", Private)!.Invoke(sheet, ["Report", "Details", detail, null, null, null, null, null, false]);
+        await Until(() => detail.IsLoaded && detail.FontSize == 15, "replacement sheet body takes the largest text");
+        sheet.GetType().GetMethod("Close", Private)!.Invoke(sheet, [false]);
+
+        var render = typeof(AdminLogsPage).GetMethod("RenderSummary", Private)!;
+        void Refresh(string? node)
+        {
+            var state = new LogsPageSnapshot { AppRows = [new() { PlaybackSessionId = "test", NodeId = node, Timestamp = DateTimeOffset.UtcNow }] };
+            render.Invoke(page, [state, "test"]);
+        }
+        Refresh("east");
+        var metrics = (Dictionary<string, StackPanel>)typeof(AdminLogsPage).GetField("_summaryMetrics", Private)!.GetValue(page)!;
+        var value = (TextBlock)metrics["nodesSeen"].Children[1];
+        accessibility.ApplySaved(value);
+        foreach (var node in new string?[] { "east", "west", null, null, "east" })
+        {
+            Refresh(node);
+            Check(value.FontSize == (node == null ? 17.5 : 15) && value.LineHeight == (node == null ? 25 : 20),
+                $"Nodes seen keeps its scaled size and line height on refresh ({node ?? "none"})");
+        }
     }
 
     /// <summary>

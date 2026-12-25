@@ -1166,11 +1166,20 @@ _webhookPlexAuthCts?.Cancel();
                 SettingsOverviewGroups.Children.Add(section);
         }
         ReflowSettingsDirectory();
+        TextSizeWatch.Rebuilt(SettingsOverviewGroups);
+        TextSizeWatch.Rebuilt(SettingsCurrentProfileButton, profileContent);
     }
 
     private void ReflowSettingsDirectory()
     {
         if (SettingsOverviewGroups == null) return;
+        var accessibility = App.Services.GetService<AccessibilityService>();
+        if (accessibility?.NeedsApplySaved != true) accessibility = null;
+        void SizeLabel(TextBlock text, double size)
+        {
+            if (accessibility != null) accessibility.SetLayoutTextSize(text, size, 0);
+            else text.FontSize = size;
+        }
         var desktop = ActualWidth >= 1024;
         var columns = 1;
         SettingsOverviewGroups.Spacing = desktop ? 40 : 24;
@@ -1178,7 +1187,7 @@ _webhookPlexAuthCts?.Cancel();
         {
             if (section.Children.FirstOrDefault() is TextBlock heading)
             {
-                heading.FontSize = desktop ? 16 : 12;
+                SizeLabel(heading, desktop ? 16 : 12);
                 heading.CharacterSpacing = desktop ? -25 : 160;
                 if (heading.Tag is string label) heading.Text = desktop ? label : label.ToUpperInvariant();
             }
@@ -1203,7 +1212,7 @@ _webhookPlexAuthCts?.Cancel();
                     if (card.Content is Grid content && content.Children.OfType<StackPanel>().FirstOrDefault() is { } text)
                     {
                         if (content.Children.OfType<Border>().FirstOrDefault() is { } icon) icon.Width = icon.Height = desktop ? 40 : 36;
-                        if (text.Children.FirstOrDefault() is TextBlock label) label.FontSize = desktop ? 15 : 14;
+                        if (text.Children.FirstOrDefault() is TextBlock label) SizeLabel(label, desktop ? 15 : 14);
                         if (text.Children.LastOrDefault() is TextBlock description) description.MaxLines = desktop ? 3 : 0;
                     }
                 }
@@ -1290,6 +1299,7 @@ _webhookPlexAuthCts?.Cancel();
         SettingsAllSettingsButton.Visibility = Visibility.Collapsed;
         SettingsSearchBox_TextChanged(SettingsSearchBox, null!);
         ReflowSettingsShell();
+        WatchTextSize();
     }
 
     private void ShowSettingsDetail(Button button)
@@ -1557,7 +1567,7 @@ _webhookPlexAuthCts?.Cancel();
         {
             if (visit == _settingsVisit)
                 (_textSize ??= new TextSizeWatch(DispatcherQueue))
-                    .Start(App.Services.GetService<AccessibilityService>(), SettingsContentPanel, newOnly: true);
+                    .Start(App.Services.GetService<AccessibilityService>(), _showingSettingsOverview ? SettingsOverviewPanel : SettingsContentPanel, newOnly: true);
         });
     }
 
@@ -1842,6 +1852,7 @@ _webhookPlexAuthCts?.Cancel();
                 Child = row,
             });
         }
+        TextSizeWatch.Rebuilt(InterfacePrimaryMenuHost);
     }
 
     private Button CreateInterfaceMenuAction(string glyph, string name, int index, int direction, bool disabled)

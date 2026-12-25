@@ -251,6 +251,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         if (available.Length > 1) AddFacetGroup(D("filters.platform"), _platforms, available.Select(kind => (kind, AdminDevicePresentation.PlatformKindLabel(kind))).ToArray(), facets.Platforms, "Platform");
         AddFacetGroup(D("filters.overrideCount"), _ranges, [("none", D("filters.overrideNone")), ("1-2", "1-2"), ("3-5", "3-5"), ("6+", "6+")], facets.Ranges, "Overrides");
         AddFacetGroup(D("filters.lastSeen"), _recency, [("<24h", D("filters.recency24h")), ("<7d", D("filters.recency7d")), ("<30d", D("filters.recency30d")), (">30d", D("filters.recencyOlder"))], facets.Recency, "LastSeen");
+        SiloPlayer.Services.TextSizeWatch.Rebuilt(_rail);
     }
     private void AddFacetGroup(string title, HashSet<string> chosen, (string Value, string Label)[] options, IReadOnlyDictionary<string, int> counts, string id)
     {
