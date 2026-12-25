@@ -5920,7 +5920,8 @@ public partial class PlayerService : IDisposable
     // Until then both mpv's clock and its duration belong to the outgoing file.
     private (double Position, double Duration) ProgressSample(PlaybackManager? manager, double position, double duration = 0)
     {
-        if (manager?.CurrentSession is not { } session || _nativeOutputOwner?.Session?.SessionId == session.SessionId)
+        // Without mpv the sample comes from player state, not an outgoing native clock.
+        if (_mpv == null || manager?.CurrentSession is not { } session || _nativeOutputOwner?.Session?.SessionId == session.SessionId)
             return (position, duration);
         return IsAudiobook
             ? (_audiobookPartOffsetSeconds + session.Position, duration)
