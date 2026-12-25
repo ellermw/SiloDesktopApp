@@ -208,14 +208,19 @@ public sealed partial class RequestBrowsePage : Page
         var compact = width < 700; Grid.SetRow(FilterPanel, compact ? 1 : 0); Grid.SetColumn(FilterPanel, compact ? 0 : 1); Grid.SetColumnSpan(FilterPanel, compact ? 2 : 1);
         var size = _presentation?.CardPresentation.PosterSize;
         _gap = size == "large" ? 16 : 12;
-        var columns = size switch
-        {
-            "compact" => width < 640 ? 3 : width < 768 ? 5 : width < 1024 ? 6 : width < 1280 ? 8 : 10,
-            "large" => width < 640 ? 2 : width < 768 ? 3 : width < 1024 ? 4 : width < 1280 ? 5 : 6,
-            _ => width < 640 ? 3 : width < 768 ? 4 : width < 1024 ? 5 : width < 1280 ? 7 : 8,
-        };
-        _browseCardWidth = Math.Max(64, Math.Floor((width - gutter * 2 - (columns - 1) * _gap) / columns));
+        // The web's request grid is the poster grid (cardGridClasses): columns by window width, whatever the sidebar takes.
+        var columns = UICustomizationService.PosterColumnCount(size, SiloPlayer.Helpers.WebUiViewport.Width(this, width));
+        _browseCardWidth = Math.Max(UICustomizationService.MinimumGridCardWidth, Math.Floor((width - gutter * 2 - (columns - 1) * _gap) / columns));
         if (ResultsGrid.ItemsPanelRoot is ItemsWrapGrid panel) { panel.ItemWidth = _browseCardWidth + _gap; panel.ItemHeight = _browseCardWidth * 1.5 + 72 + _gap; }
+        // The loading rows are the loaded grid's columns, so nothing shifts when the titles arrive.
+        foreach (var row in BrowseSkeleton.Children.OfType<StackPanel>())
+        {
+            row.Spacing = _gap;
+            while (row.Children.Count < columns) row.Children.Add(new SiloPlayer.Controls.SkeletonPoster());
+            while (row.Children.Count > columns) row.Children.RemoveAt(row.Children.Count - 1);
+            foreach (var placeholder in row.Children.OfType<SiloPlayer.Controls.SkeletonPoster>())
+                (placeholder.Width, placeholder.Height) = (_browseCardWidth, _browseCardWidth * 1.5);
+        }
         RebuildRealizedCards();
     }
     private void Back_Click(object sender, RoutedEventArgs e) => App.Services.GetRequiredService<NavigationService>().GoBack();
