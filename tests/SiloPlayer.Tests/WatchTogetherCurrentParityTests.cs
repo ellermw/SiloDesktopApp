@@ -105,9 +105,12 @@ public sealed class WatchTogetherCurrentParityTests
         Assert.Contains("IsCurrentDetail(item.ContentId)", captured);
         Assert.Contains("foreach (var season in seasons)", setup);
         Assert.DoesNotContain("foreach (var season in ViewModel.Seasons)", setup);
-        Assert.Contains("GetEpisodesAsync(item.ContentId, season.SeasonNumber, libraryId)", setup);
-
-        var episodeRead = setup.IndexOf("var episodes = await ", StringComparison.Ordinal);
+        // Reuse the current rail when it owns the season, and retain the guard on the fallback read.
+        Assert.Contains("screen.Selected?.ContentId == season.ContentId", setup);
+        Assert.Contains("? screen.Episodes", setup);
+        var episodeRead = setup.IndexOf(
+            "await App.Services.GetRequiredService<CatalogApi>().GetEpisodesAsync(item.ContentId, season.SeasonNumber, libraryId)",
+            StringComparison.Ordinal);
         Assert.True(episodeRead >= 0);
         var staleCheck = setup.IndexOf("if (!Current()) return;", episodeRead, StringComparison.Ordinal);
         // Population now goes through the shared chooser helper; its call must still follow the stale-read guard.

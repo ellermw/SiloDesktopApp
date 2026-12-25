@@ -130,7 +130,7 @@ internal sealed partial class EpisodeOrderDialog
                 Text(name, 14, bold: true), Text(meta, 12, muted: true));
             var choice = new RadioButton
             {
-                GroupName = "episode-order-preview-seasons", Content = contents, IsChecked = season.Number == selected.Number,
+                GroupName = "episode-order-preview-seasons" + _radioScope, Content = contents, IsChecked = season.Number == selected.Number,
                 MinWidth = 0, Padding = new Thickness(6, 4, 7, 4), HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
                 IsEnabled = !_saving,

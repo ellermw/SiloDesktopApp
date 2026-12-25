@@ -72,19 +72,31 @@ internal static partial class EpisodeOrderDialogNativeFixture
         }
 
         var delivered = false;
+        var released = false;
+        // Windows queues the typed character when the press is read. A release posted together with the
+        // press would overtake it, and a command that moves focus on release would type into the new field.
+        // Posting it while the press is handled keeps a keyboard's order and lets nothing run in between.
         void Arrived(object sender, KeyRoutedEventArgs args)
         {
-            if (args.Key == key) delivered = true;
+            if (args.Key != key) return;
+            delivered = true;
+            Release();
+        }
+        void Release()
+        {
+            if (released) return;
+            released = true;
+            Post(key, systemKey, down: false);
         }
         control.PreviewKeyDown += Arrived;
         try
         {
             if (modified) Post(modifier, systemKey, down: true);
             Post(key, systemKey, down: true);
-            Post(key, systemKey, down: false);
             await Until(() => handled?.Invoke() == true || delivered && (!modified || handled == null),
                 $"native {modifier}+{key} on {ControlName(control)}", () =>
                 $"key down delivered={delivered}, focused={ControlName(FocusManager.GetFocusedElement(root))}");
+            Release(); // An accelerator can act without the focused control seeing the press.
             await DrainInputAsync(dispatcher);
         }
         finally

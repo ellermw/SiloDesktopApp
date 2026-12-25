@@ -7,10 +7,10 @@ namespace SiloPlayer.Controls;
 
 public sealed partial class EpisodeCardCaption
 {
-    private static EpisodeCaptionPresentation Present(Episode episode, string? formattedAirDate,
+    private EpisodeCaptionPresentation Present(Episode episode, string? formattedAirDate,
         bool hideOverview, string? episodeLabels)
         => EpisodeCardPresentation.Caption(episode, formattedAirDate, hideOverview, episodeLabels,
-            DateTimeDisplay.EpisodeAirDate(episodeLabels, episode.AirDate));
+            DateTimeDisplay.EpisodeAirDate(episodeLabels, episode.AirDate), _playbackEpisode);
 
     private void RefreshDisplay(Episode episode, string? formattedAirDate, bool hideOverview, string? episodeLabels)
     {

@@ -17,6 +17,9 @@
         <converters:BoolToVisibilityConverter x:Key="BoolToVis" />
         <converters:BoolToVisibilityConverter x:Key="InverseBoolToVis" Invert="True" />
         <converters:NullToVisibilityConverter x:Key="NullToVis" />
+        <DataTemplate x:Key="SeriesEpisodeCardTemplate">
+            <controls:SlicedContent />
+        </DataTemplate>
         <!-- The primary/progress paint belongs to SplitPlayButton. Stock WinUI
              Button draws an inset Fluent hover fill over only its 39px content.
              Keep this hit target transparent and full-height in every state;
