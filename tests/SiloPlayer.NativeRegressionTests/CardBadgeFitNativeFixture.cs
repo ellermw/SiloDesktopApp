@@ -112,7 +112,9 @@ internal static class CardBadgeFitNativeFixture
             await LiveTextSizeAsync(page, accessibility, overlays, local, failures);
             await OlderManifestAsync(page, accessibility, overlays, local, failures);
             await FitsPerBindAsync(page, overlays);
-            await LatePictureAsync(page, field, previous, accessibility, failures);
+            TextSize(local, "x-large"); // an 85 px card splits its combined format beside a four-digit count at this size
+            try { await LatePictureAsync(page, field, previous, accessibility, failures); }
+            finally { TextSize(local, "default"); }
             if (failures.Count > 0) throw new InvalidOperationException("Card badge fit: " + string.Join(Environment.NewLine, failures.Take(40)));
             Program.Log("PASS: top badges give way to the watch mark, stills carry the check and bottom badges clear progress at every size.");
         }
