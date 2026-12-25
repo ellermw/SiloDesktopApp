@@ -156,6 +156,24 @@ public sealed class IssueTextTests
         Assert.False(IssueText.IsNotification(null));
     }
 
+    [Theory]
+    [InlineData(3, null, "Season 3")]
+    [InlineData(0, null, "Specials")]
+    [InlineData(1, true, "Specials")]
+    public void ASeasonWithoutASeriesTitleIsNamedByItsNumber(int number, bool? specials, string expected)
+    {
+        using var english = English();
+        var target = IssueText.TargetOfItem(new MediaItemDetail { ContentId = "s", Title = "The Final Act", SeasonNumber = number, IsSpecials = specials }, "season");
+        Assert.Equal(expected, target.Title);
+        Assert.Equal(expected, IssueText.TargetName(target));
+
+        using var japanese = AppStrings.UseForCurrentFlow(LocaleService.Shared.Create(AppLocaleResolution.Resolve("ja", ["en-US"], "en-US")));
+        var translated = SeasonLabels.DisplayName(specials == true ? 0 : number);
+        Assert.NotEqual(expected, translated);
+        Assert.Equal(translated, target.Title);
+        Assert.Equal(translated, IssueText.TargetName(target));
+    }
+
     [Fact]
     public void TheTargetOfACatalogItemNamesTheSeriesForASeasonOrEpisode()
     {

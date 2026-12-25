@@ -182,6 +182,7 @@ public sealed partial class WatchTogetherRoomPage
     {
         PickerSeasons.Children.Clear();
         ForgetLocalized("seasons");
+        _specialSeasons = seasons.Where(season => season.IsSpecials).Select(season => season.SeasonNumber).ToHashSet();
         foreach (var season in seasons)
         {
             var number = season.SeasonNumber;

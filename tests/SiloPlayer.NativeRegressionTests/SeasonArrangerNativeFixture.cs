@@ -350,6 +350,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         await CaptureDialogAsync(dialog, "arranger-extra-large-wide");
         await CheckEpisodeActionAsync("extra-large-wide");
         await CheckWideSelectionAsync("extra-large-wide");
+        var closingGroups = RadioGroups();
         await PressFooterAsync("CloseButton");
         await Wait(() => PopupDialog(root) == null, "Extra Large wide arranger closes without edits");
 
@@ -363,6 +364,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
             const string onlySeason = "Season 1 · Only season";
             await Wait(() => EditorVisible(saveLabel, "custom", enabled: false) && LiveSeason(onlySeason) != null
                 && ArrangerScroll() is { ViewportHeight: > 0, ScrollableHeight: > 0 }, $"{label} arranger rows and scroll range are ready");
+            Check(closingGroups.Count > 0 && !closingGroups.Overlaps(RadioGroups()),
+                "A new Episode Order dialog shares radio groups with the closing one, which can clear its selection.");
             var scroll = ArrangerScroll()!;
             await ScrollForCaptureAsync(scroll, () => LiveSeason(onlySeason), "season navigation");
             await CaptureDialogAsync(dialog, "arranger-seasons-" + label);
@@ -531,6 +534,8 @@ internal static partial class EpisodeOrderDialogNativeFixture
         Border? ToastReady(string title) => ((Panel)toasts.FindName("ToastStack")).Children.OfType<Border>()
             .FirstOrDefault(border => border is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 }
                 && Desc<TextBlock>(border).Any(text => text.IsLoaded && text.Text == title));
+
+        HashSet<string> RadioGroups() => Desc<RadioButton>(dialog).Select(radio => radio.GroupName).ToHashSet(StringComparer.Ordinal);
 
         ScrollViewer? ArrangerScroll() => VisiblePart<ScrollViewer>(dialog, "episode-order-body-scroll");
 

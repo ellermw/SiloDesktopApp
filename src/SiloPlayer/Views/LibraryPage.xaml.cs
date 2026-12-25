@@ -279,6 +279,7 @@ public sealed partial class LibraryPage : Page,
                 {
                     // The count waits (progress ring) while the first window is read.
                     UpdateCountDisplay();
+                    UpdateLibraryFailure();
                     var showSkeletons = _isNavigated && _currentTab == "Library" &&
                         ViewModel.IsLoading && ViewModel.TotalCount == 0 && _currentAudiobookAxis == "books";
                     if (showSkeletons) BuildLibrarySkeletons();
@@ -2131,6 +2132,10 @@ public sealed partial class LibraryPage : Page,
             if (!_isNavigated)
                 return;
 
+            // A filter or viewport recovery can publish the first result instead of LoadCommand.
+            if (!_libraryCatalogLoaded)
+                UpdateLibraryCatalogLoaded();
+            RestoreRetryLetters();
             UpdateVirtualGridMetrics();
             // An empty recovery seek can be followed by a smaller exact count.
             // Clamp and load the new viewport even if native scrolling hasn't caught up.
@@ -3581,6 +3586,81 @@ public sealed partial class LibraryPage : Page,
         }
     }
 
+    private void UpdateLibraryFailure()
+    {
+        var failed = !string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
+        var nothingLoaded = !ViewModel.HasRenderableContent;
+        LibraryLoadFailed.Visibility = failed && nothingLoaded ? Visibility.Visible : Visibility.Collapsed;
+        // Hide placeholders without collapsing the scroll extent retained for recovery.
+        VirtualGridCanvas.Opacity = failed && nothingLoaded ? 0 : 1;
+        LibraryPartialFailure.Visibility = failed && !nothingLoaded ? Visibility.Visible : Visibility.Collapsed;
+        if (!failed) return;
+        SiloPlayer.Controls.MediaItemCardActions.BindText(LibraryPartialFailureText, "Text", element => element.Text = ViewModel.ErrorFromRefresh
+            ? SiloPlayer.Core.Localization.AppStrings.Get("web.library.browse.refreshFailed", fallback: "Couldn't refresh this library.")
+            : SiloPlayer.Core.Localization.AppStrings.Get("web.library.browse.someItemsFailed", fallback: "Some items couldn't be loaded."));
+    }
+
+    private bool _libraryRetrying;
+    private Func<bool>? _retryLetterOwner;
+
+    private void RestoreRetryLetters()
+    {
+        if (_retryLetterOwner is not { } current) return;
+        if (!current() || !string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
+        {
+            _retryLetterOwner = null;
+            return;
+        }
+        if (!ViewModel.HasCatalogResult) return;
+        _retryLetterOwner = null;
+        _ = ViewModel.EnsureLetterIndexAsync();
+    }
+
+    private async void LibraryRetry_Click(object sender, RoutedEventArgs e)
+    {
+        // One press, one read.
+        if (_libraryRetrying || !_isNavigated || ViewModel.Library is not { } library || _currentTab != "Library" ||
+            string.IsNullOrWhiteSpace(ViewModel.ErrorMessage)) return;
+        var visit = _libraryVisit;
+        var context = _stateSettings.CaptureContext();
+        bool Current() => _isNavigated && visit == _libraryVisit && _stateSettings.IsCurrentContext(context) &&
+            ViewModel.Library?.Id == library.Id && _currentTab == "Library" && _currentAudiobookAxis == "books";
+        _libraryRetrying = true;
+        try
+        {
+            if (ViewModel.TotalCount <= 0)
+            {
+                _libraryCatalogLoaded = false;
+                var initialLoad = EnsureLibraryCatalogLoadedAsync();
+                var initialQuery = ViewModel.QueryVersion;
+                await initialLoad;
+                if (Current() && initialQuery == ViewModel.QueryVersion && _libraryCatalogLoaded && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
+                    await FillViewportAsync();
+                return;
+            }
+
+            var query = ViewModel.QueryVersion;
+            ViewModel.DismissError();
+            // Scrolling can replace this read after a failed catch-up retired the index.
+            // Let the first successful window for this retry restore it, whichever read wins.
+            _retryLetterOwner = () => Current() && query == ViewModel.QueryVersion;
+            await EnsureVisibleRangeLoadedAsync(force: true);
+            if (!Current() || query != ViewModel.QueryVersion) return;
+            // Read-ahead can satisfy this range without raising WindowLoaded.
+            QueueRenderVirtualGrid(force: true);
+            RestoreRetryLetters();
+        }
+        finally { _libraryRetrying = false; }
+    }
+
+    private void UpdateLibraryCatalogLoaded()
+    {
+        if (ViewModel.HasCatalogResult)
+            _libraryCatalogLoaded = _isNavigated && ViewModel.Library is not null && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
+        else
+            _libraryCatalogLoaded = false;
+    }
+
     private async Task EnsureLibraryCatalogLoadedAsync()
     {
         using var timing = LibraryPerformanceTrace.Measure("library-open");
@@ -3604,9 +3684,13 @@ public sealed partial class LibraryPage : Page,
         var overlayWarmup = App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>().EnsureLoadedAsync();
         try
         {
-            await ViewModel.LoadCommand.ExecuteAsync(null);
+            var visit = _libraryVisit;
+            var load = ViewModel.LoadCommand.ExecuteAsync(null);
+            var query = ViewModel.QueryVersion;
+            await load;
             try { await overlayWarmup; } catch { }
-            _libraryCatalogLoaded = _isNavigated && ViewModel.Library is not null && string.IsNullOrWhiteSpace(ViewModel.ErrorMessage);
+            if (_isNavigated && visit == _libraryVisit && query == ViewModel.QueryVersion)
+                UpdateLibraryCatalogLoaded();
         }
         finally
         {

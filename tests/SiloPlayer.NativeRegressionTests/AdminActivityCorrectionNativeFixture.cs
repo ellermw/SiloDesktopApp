@@ -100,6 +100,33 @@ internal static partial class AdminMonitorShellNativeFixture
         await CaptureAsync(frame, "activity-route-same-node-1800.png");
         server.SameTranscodeNode = false;
         await store.RefreshSessionsAsync();
+
+        // Official #6691 and #6856: a client that names itself shows its build, and a Silo Direct stream is marked and can be filtered.
+        server.DirectSession = true;
+        await store.RefreshSessionsAsync();
+        foreach (var width in new[] { 1800, 800 })
+        {
+            window.AppWindow.ResizeClient(new(width, 1000));
+            await Task.Delay(300);
+            var live = (StackPanel)Field(page, "_tableHost")!;
+            await Until(() => Descendants(live).OfType<TextBlock>().Any(t => t.Text == "Silo for Android TV 1.3.0 (31)" && t.ActualWidth > 0));
+            Check(Descendants(live).OfType<TextBlock>().Count(t => t.Text == "Silo Direct" && t.ActualWidth > 0) == 1, $"{width}: the one direct stream is marked Silo Direct");
+            live.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false }); await Task.Delay(150);
+            await CaptureAsync(frame, $"activity-silo-direct-{width}.png");
+        }
+        var filters = (StackPanel)Field(page, "_filterHost")!;
+        Button SiloSegment() => Descendants(filters).OfType<Button>().Single(b => Descendants(b).OfType<TextBlock>().Any(t => t.Text == "Silo Direct"));
+        Check(AutomationProperties.GetName(SiloSegment()) == "Silo Direct 1", "the Silo Direct segment's name carries its count: " + AutomationProperties.GetName(SiloSegment()));
+        Invoke(SiloSegment());
+        await Until(() => page.RenderedSessionIds.Count == 1);
+        Check(page.RenderedSessionIds.SequenceEqual(["synthetic-1"]), "the Silo Direct segment keeps only the direct stream");
+        await CaptureAsync(frame, "activity-silo-direct-filtered-800.png");
+        Invoke(SiloSegment());
+        await Until(() => page.RenderedSessionIds.Count == 3);
+        server.DirectSession = false;
+        await store.RefreshSessionsAsync();
+        await Task.Delay(200);
+        Check(!Descendants(filters).OfType<TextBlock>().Any(t => t.Text == "Silo Direct"), "with no direct stream the segment goes away");
         window.AppWindow.ResizeClient(new(800, 1000));
         await Task.Delay(120);
         var toolbar = (StackPanel)Field(page, "_filterHost")!;

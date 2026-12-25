@@ -105,7 +105,11 @@ internal static partial class EpisodeOrderDialogNativeFixture
             auth.SetCurrentUser(new() { Id = "viewer", Role = "user" });
             var beforeViewer = wire.OrderReads;
             page = await Navigate("series-viewer");
-            Check(Entry(page) == null && !SummaryVisible(page) && wire.OrderReads == beforeViewer, "A viewer sees or requests Episode Order.");
+            var viewerMenu = Entry(page) != null;
+            var viewerSummary = SummaryVisible(page);
+            Check(!viewerMenu && !viewerSummary && wire.OrderReads == beforeViewer,
+                $"A viewer sees or requests Episode Order. Menu={viewerMenu}, summary={viewerSummary}, " +
+                $"reads={beforeViewer}->{wire.OrderReads}, last item={wire.LastOrderItem}.");
             await CaptureHiddenSummaryAsync(page, "episode-order-viewer");
             auth.SetCurrentUser(new() { Id = "curator", Role = "user", Permissions = ["metadata_curation"] });
             wire.Curator = true;
@@ -318,9 +322,9 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
         async Task<ItemDetailPage> Navigate(string id)
         {
-            frame.Navigate(typeof(ItemDetailPage), id);
+            frame.Navigate(typeof(ItemDetailPage), id, PageTransitionHelper.ForPageChange());
             var page = (ItemDetailPage)frame.Content;
-            await Until(() => page.ViewModel.Item?.ContentId == id && page.ViewModel.Seasons.Count > 0, "detail " + id);
+            await Until(() => page.IsLoaded && page.ViewModel.Item?.ContentId == id && page.ViewModel.Seasons.Count > 0, "detail " + id);
             return page;
         }
 
@@ -508,9 +512,10 @@ internal static partial class EpisodeOrderDialogNativeFixture
     {
         var summary = Summary(page);
         var scroll = (ScrollViewer)page.FindName("ContentScroll");
-        var section = SeriesSection(page);
-        await Until(() => section.Visibility == Visibility.Visible && summary.ActualHeight > 0 && scroll.ViewportHeight > 0, "summary layout");
-        Check(section.Children.Contains(summary), "The episode order summary is outside the active seasons or episodes section.");
+        await Until(() => SeriesSection(page) is { Visibility: Visibility.Visible } && summary.ActualHeight > 0 && scroll.ViewportHeight > 0,
+            "summary layout");
+        var section = SeriesSection(page)!;
+        Check(section.Children.Contains(summary), "The episode order summary is outside the active series episode navigation.");
         double Top() => summary.TransformToVisual(scroll).TransformPoint(new Windows.Foundation.Point()).Y;
         var offset = Math.Clamp(scroll.VerticalOffset + Top() - scroll.ViewportHeight * .70, 0, scroll.ScrollableHeight);
         scroll.ChangeView(null, offset, null, disableAnimation: true);
@@ -520,15 +525,15 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
     private static async Task CaptureHiddenSummaryAsync(ItemDetailPage page, string name)
     {
-        var section = SeriesSection(page);
-        var episodes = (Grid)page.FindName("EpisodesPanel");
-        await Until(() => section.Visibility == Visibility.Visible && episodes.Children.Count > 0, "visible episodes on a series without the summary");
+        await Until(() => SeriesSection(page) is { Visibility: Visibility.Visible } section && Desc<EpisodeCardCaption>(section).Any(),
+            "visible episodes on a series without the summary");
         Check(!SummaryVisible(page) && Entry(page) == null, "Episode order appeared after the episode cards loaded.");
-        await MediaParityNativeFixture.CaptureAsync(section, name + ".png");
+        await MediaParityNativeFixture.CaptureAsync(SeriesSection(page)!, name + ".png");
     }
 
-    private static StackPanel SeriesSection(ItemDetailPage page)
-        => (StackPanel)page.FindName(page.ViewModel.Seasons.Count == 1 ? "EpisodesSection" : "SeasonsSection");
+    private static StackPanel? SeriesSection(ItemDetailPage page)
+        => ((StackPanel)page.FindName("DetailContentPanel")).Children.OfType<StackPanel>()
+            .SingleOrDefault(panel => panel.Name == "SeriesEpisodeNavigation");
 
     private static bool VisibleText(ContentDialog dialog, string value) =>
         Desc<TextBlock>(dialog).Any(text => text.Text == value && text.ActualHeight > 0 && VisibleIn(text, dialog));
@@ -591,7 +596,9 @@ internal static partial class EpisodeOrderDialogNativeFixture
 
     private static ContentDialog? PopupDialog(FrameworkElement root) => VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)
         .SelectMany(popup => Desc<ContentDialog>(popup.Child)).FirstOrDefault(dialog => dialog.GetType().Name == "EpisodeOrderDialog");
-    private static ContentControl Summary(ItemDetailPage page) => (ContentControl)page.FindName("EpisodeOrderSummaryHost");
+    private static ContentControl Summary(ItemDetailPage page)
+        => SeriesSection(page)?.Children.OfType<ContentControl>().SingleOrDefault(control => control.Name == "SeriesEpisodeOrderSummary")
+            ?? (ContentControl)page.FindName("EpisodeOrderSummaryHost");
     private static bool SummaryVisible(ItemDetailPage page) => Summary(page).Visibility == Visibility.Visible;
     private static MenuFlyout More(ItemDetailPage page) => (MenuFlyout)page.FindName("MoreFlyout");
     private static MenuFlyoutSubItem Manage(ItemDetailPage page) => More(page).Items.OfType<MenuFlyoutSubItem>().Single(item => item.Text == "Manage");
@@ -634,6 +641,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
         private EpisodeOrderChoice _choice = new();
         private int _revision = 1;
         internal int CapabilityReads, OrderReads, MissingRouteReads, DetailReads, SeasonReads, EpisodeReads, Refreshes, Writes;
+        internal string? LastOrderItem;
         internal bool CapabilitySupported, Curator, OrderLoadFails, PreviewFails, JobFails;
         internal string NextWrite = "", LastIfMatch = "", ProviderMode = "";
         internal TaskCompletionSource? JobGate, ConflictReadGate, PreviewGate;
@@ -648,8 +656,10 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 if (Curator) return Problem(403);
                 return CapabilitySupported ? Json(new { episode_ordering = true }) : Json(new { });
             }
-            if (path.EndsWith("/episode-order"))
+            if (path.StartsWith("/api/v2/admin/items/", StringComparison.Ordinal)
+                && path.EndsWith("/episode-order", StringComparison.Ordinal))
             {
+                LastOrderItem = path.Split('/')[^2];
                 OrderReads++;
                 if (path.Contains("series-no-route")) { MissingRouteReads++; return Problem(404); }
                 if (request.Method == HttpMethod.Put)
@@ -712,6 +722,9 @@ internal static partial class EpisodeOrderDialogNativeFixture
                 EpisodeReads++;
                 return Json(new { items = new[] { new { content_id = "episode-order", title = "First episode", season_number = 1, episode_number = 1 } } });
             }
+            if (path == "/api/v2/catalog/items/episode-order")
+                return Json(new MediaItemDetail { ContentId = "episode-order", Type = "episode", Title = "First episode",
+                    SeasonNumber = 1, EpisodeNumber = 1 });
             if (path.StartsWith("/api/v2/catalog/items/") && path.Count(c => c == '/') == 5)
             {
                 DetailReads++;

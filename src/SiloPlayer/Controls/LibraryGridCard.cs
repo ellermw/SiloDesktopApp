@@ -150,6 +150,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         posterHost.Children.Add(_overlayLeftEdge);
         posterHost.Children.Add(_overlayRightEdge);
         posterHost.Children.Add(_watchStatus);
+        _watchStatus.Resized += () => ApplyOverlayHostGeometry();
 
         _posterBackground = new Border
         {
@@ -398,7 +399,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         if (geometry != _overlayGeometry)
         {
             _overlayGeometry = geometry;
-            ApplyOverlayHostGeometry();
+            ApplyOverlayHostGeometry(refit: MediaItem is null);
             if (MediaItem is { } item)
                 UpdateOverlays(item);
         }
@@ -920,7 +921,8 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         IsHitTestVisible = false,
     };
 
-    private void ApplyOverlayHostGeometry()
+    // refit: false where the badges are about to be replaced, so the outgoing ones are not fitted first.
+    private void ApplyOverlayHostGeometry(bool refit = true)
     {
         foreach (var host in new[] { _overlayTopLeft, _overlayTopRight, _overlayBottomLeft, _overlayBottomRight, _overlayLeftEdge, _overlayRightEdge })
         {
@@ -931,19 +933,20 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         var edge = _overlayGeometry.EdgeInset;
         _overlayTopLeft.Margin = new Thickness(edge);
         _overlayTopRight.Margin = new Thickness(edge);
-        var bottom = ListeningRatio(MediaItem) != null ? Math.Max(edge, 16) : edge;
+        var bottom = _overlayGeometry.BadgeBottomInset(ListeningRatio(MediaItem) != null,
+            App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1);
         _overlayBottomLeft.Margin = new Thickness(edge, edge, edge, bottom);
         _overlayBottomRight.Margin = new Thickness(edge, edge, edge, bottom);
         _overlayLeftEdge.Margin = _overlayRightEdge.Margin = new Thickness(edge);
-        // Shown rail badges keep the inset their hosts chose; quick actions reset geometry after the bind.
-        _badges?.UpdateRailInset();
         var overlays = App.Services.GetRequiredService<CardOverlayService>();
         _watchStatus.Update(MediaItem?.Type == "manga" ? null : MediaItem?.UserState, _overlayGeometry, borderInset: 0,
             showUnstarted: overlays.ShowUnstartedCountsFor(MediaItem));
         if (_watchStatus.Visibility == Visibility.Visible)
-            _overlayTopLeft.MaxWidth = Math.Max(0, Width - 2 - 2 * edge - _watchStatus.ReservedWidth - _overlayGeometry.StackGap);
+            _overlayTopLeft.MaxWidth = Math.Max(0, Width - 2 - 2 * edge - _watchStatus.ReservedWidth - _overlayGeometry.WatchGap);
         if (overlays.ManifestRevision < 25 && _watchStatus.Visibility == Visibility.Visible)
-            _overlayTopRight.Margin = new Thickness(edge, edge + _overlayGeometry.WatchStatusSize + _overlayGeometry.StackGap, edge, edge);
+            _overlayTopRight.Margin = new Thickness(edge, Math.Max(edge, _watchStatus.BottomEdge + _overlayGeometry.StackGap), edge, edge);
+        // Shown badges refit beside the mark; quick actions reset geometry after the bind.
+        if (refit) _badges?.UpdateGeometry();
     }
 
     private CardBadgeHosts? _badges;
@@ -961,7 +964,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
     {
         var service = App.Services.GetRequiredService<CardOverlayService>();
         _overlayGeometry = CardOverlayGeometry.ForPoster(Width - 2, service.Preset);
-        ApplyOverlayHostGeometry();
+        ApplyOverlayHostGeometry(refit: false);
         if (!service.IsLoaded)
             _ = EnsureOverlaysLoadedAsync(item, service);
         Badges.Show(CardBadgeHosts.For(item, service, _overlayGeometry.Scale, statusAndManga: true, upcoming: false));

@@ -155,7 +155,9 @@ public sealed class EbookDetailParityTests
         Assert.Contains("OverviewText.CollapsedLines = 4;", ebook);
         Assert.Contains("item.Type.Equals(\"ebook\", StringComparison.OrdinalIgnoreCase)) return;",
             Read("src", "SiloPlayer", "Views", "ItemDetailPage.Overview.cs"));
-        Assert.Contains("ShowBookSkeleton(route?.LibraryId);", page);
+        Assert.Contains("var libraryId = _seriesRestore != null ? _seriesRestore.DetailLibraryId : route?.LibraryId;", page);
+        Assert.Contains("await LoadDetailRouteAsync(contentId, libraryId);", page);
+        Assert.Contains("if (preparedItem == null) ShowBookSkeleton(libraryId);", page);
         Assert.Contains("if (_currentContentId == contentId) HideBookSkeleton();", page);
         // Like the audiobook page, the ebook page has no hero, so it takes no hero minimum height.
         Assert.Contains("|| string.Equals(ViewModel.Item?.Type, \"ebook\", StringComparison.OrdinalIgnoreCase))", page);

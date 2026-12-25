@@ -16,10 +16,11 @@ public sealed record AdminPlaybackHistoryState
     public bool CapabilitiesKnown { get; init; }
     public bool SupportsRichFilters { get; init; }
     public bool SupportsSeriesFilter { get; init; }
+    public bool SupportsMediaTransport { get; init; }
     public bool SupportsSessionDetail { get; init; }
     /// <summary>Filters that can be presented as supported without changing the requested URL scope.</summary>
     public AdminPlaybackHistoryFilter SupportedFilter => Filter.HasRichFilters
-        ? Filter.SupportedBy(SupportsRichFilters, SupportsSeriesFilter) : Filter;
+        ? Filter.SupportedBy(SupportsRichFilters, SupportsSeriesFilter, SupportsMediaTransport) : Filter;
     public AdminPlaybackHistoryWindow? Window { get; init; }
     /// <summary>The first read for this filter is in flight (skeleton).</summary>
     public bool Loading { get; init; }
@@ -466,6 +467,7 @@ public sealed class AdminPlaybackHistoryController : IDisposable
                     CapabilitiesKnown = true,
                     SupportsRichFilters = capabilities?.RichFilters == true,
                     SupportsSeriesFilter = capabilities?.SeriesFilter == true,
+                    SupportsMediaTransport = capabilities?.MediaTransport == true,
                     SupportsSessionDetail = capabilities?.SessionDetail == true,
                 };
                 if (_state.SupportsRichFilters && _librariesApi != null) _ = ReadLibrariesAsync(lease);

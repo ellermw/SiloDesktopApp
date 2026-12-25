@@ -119,7 +119,7 @@ public sealed class ShellNavigationReentrancySourceTests
         foreach (var (method, navigation, border, revision) in new[]
         {
             ("private async Task LoadSeasonPosterAsync(", "navigation", "posterBorder", "revision"),
-            ("private async Task LoadEpisodeStillAsync(", "navigationOwner", "stillBorder", "stillRevision")
+            ("private async Task LoadEpisodeCardStillAsync(", "navigationOwner", "stillBorder", "stillRevision")
         })
         {
             var load = MethodBody(page, method);
@@ -151,7 +151,9 @@ public sealed class ShellNavigationReentrancySourceTests
         Assert.Contains("var restoreControls = ControlsCurrent()", translate);
         Assert.Contains("if (!api.IsCurrentContext(context) || api.LocalizedReadGeneration != language) _overviewTranslationInterrupted = true", translate);
         Assert.Contains("_overviewTranslationInterrupted = true", translate);
-        var departed = MethodBody(page, "protected override void OnNavigatedFrom(");
+        var onDeparted = MethodBody(page, "protected override void OnNavigatedFrom(");
+        Assert.Contains("DetachDetailVisit();", onDeparted);
+        var departed = MethodBody(page, "private void DetachDetailVisit()");
         Assert.Contains("_translationCts?.Cancel();", departed);
         Assert.Contains("_translationCts = null;", departed);
         Assert.Contains("_overviewTranslationInterrupted = false", departed);

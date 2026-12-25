@@ -30,7 +30,8 @@ public sealed partial class ItemDetailPage
     private void BuildAlsoInRow()
     {
         var answer = ViewModel.AlsoIn;
-        if (answer == null || answer.Mode == ItemCollectionsRowMode.None || ViewModel.Item is not { Type: "movie" or "series" })
+        if (answer == null || answer.Mode == ItemCollectionsRowMode.None
+            || ViewModel.Item is not { Type: "movie" or "series" } && !(_seriesScreen != null && ViewModel.Item?.Type == "episode"))
         { ClearAlsoInRow(); return; }
         if (ReferenceEquals(answer, _alsoInShown)) return;
         // A newer answer repaints the row in place: the old cards stay until the new ones replace them.

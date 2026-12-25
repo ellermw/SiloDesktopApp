@@ -41,6 +41,7 @@ internal static partial class MediaLocalizationNativeFixture
             parent.Children.Remove(row);
             await VerifyOwnedPagesAsync(parent, raw, model);
             await VerifyDismissalMenusAsync(parent);
+            await VerifyUpcomingCaptionAsync(parent);
             await VerifyQuickActionLabelsAsync(parent);
             await VerifyCatalogHeadingAsync(raw);
         }
@@ -49,6 +50,30 @@ internal static partial class MediaLocalizationNativeFixture
             parent.Children.Remove(row);
             LocaleService.Shared.Apply(LocaleService.Shared.Create(before.Resolution));
         }
+    }
+
+    private static async Task VerifyUpcomingCaptionAsync(StackPanel parent)
+    {
+        Apply("en");
+        var poster = new PosterCard { SuppressImageLoading = true, DeferOverlayLoading = true,
+            MediaItem = new MediaItem { ContentId = "premiere", Type = "series", Title = "Raw series",
+                UpcomingEvent = new() { Type = "season_premiere", SeasonNumber = 2 } } };
+        parent.Children.Add(poster);
+        try
+        {
+            var caption = (TextBlock)poster.FindName("EpisodeTitleText");
+            await Task.Delay(150);
+            Require(poster.IsLoaded && caption.Text == "Season 2", "Upcoming poster did not show the season");
+            Apply("ja"); await Task.Delay(150);
+            Require(caption.Visibility == Visibility.Visible && caption.Text == AppStrings.Get("web.detail.seasons.numbered",
+                new Dictionary<string, object?> { ["season"] = "2" }), "Retained upcoming poster did not translate the season");
+
+            poster.MediaItem = new MediaItem { ContentId = "ordinary", Type = "episode", SeriesTitle = "Raw series",
+                Title = "Raw episode", SeasonNumber = 1, EpisodeNumber = 3 };
+            Apply("en"); await Task.Delay(150);
+            Require(caption.Visibility == Visibility.Visible && caption.Text == "Raw episode", "Recycled poster lost its episode title");
+        }
+        finally { parent.Children.Remove(poster); }
     }
 
     private static async Task VerifyQuickActionLabelsAsync(StackPanel parent)

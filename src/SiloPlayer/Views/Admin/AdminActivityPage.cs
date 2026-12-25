@@ -603,6 +603,19 @@ public sealed partial class AdminActivityPage : UserControl
             typeSegments.Add((SegmentLabel(text, selected), text, selected, null, () => { _list.ToggleType(captured); RefreshListViews(); }));
         }
         _filterRow.Children.Add(SegmentedGroup(typeSegments));
+        // Stays while it is on, so the last Silo Direct stream ending does not leave a filter with no button.
+        var direct = AdminActivityListState.SiloDirectCount(_snapshot.Sessions);
+        if (direct > 0 || _list.SiloDirectOnly)
+        {
+            var name = AdminText.T("web.player.routeBadge.siloDirect"); var selected = _list.SiloDirectOnly;
+            var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            content.Children.Add(SegmentLabel(name, selected)); content.Children.Add(A.Text(AdminText.FormatNumber(direct), 12, A.Muted));
+            // Named with its count, as the method filters are.
+            var spoken = AdminText.T("web.admin.activity.summary.methodFilter", new { method = name, count = direct });
+            var group = SegmentedGroup([(content, spoken, selected, AdminText.T("web.player.routeBadge.siloDirectTitle"), () => { _list.ToggleSiloDirect(); RefreshListViews(); })]);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(group, "AdminActivitySiloDirect");
+            _filterRow.Children.Add(group);
+        }
         var nodes = AdminActivityListState.RouteNodeCounts(_snapshot.Sessions);
         if (nodes.Count > 1) _filterRow.Children.Add(NodeFilterMenu(nodes));
         if (_list.ActiveFilterCount > 0)

@@ -131,7 +131,7 @@ public sealed class CodeRabbitPr5RegressionTests
     public void EpisodeActionLayerHitTestingTracksItsVisibleState()
     {
         var source = Normalize(Read("src", "SiloPlayer", "Views", "ItemDetailPage.xaml.cs"));
-        var method = SliceMethod(source, "private FrameworkElement CreateEpisodeCard", "private void AddEpisodeCardOverlays");
+        var method = SliceMethod(source, "private FrameworkElement CreateEpisodeCard", "private Action<bool> AddEpisodeCardOverlays");
 
         var layer = Normalize(Read("src", "SiloPlayer", "Controls", "EpisodeCardActionLayer.cs"));
         Assert.Contains("new EpisodeCardActionLayer(root)", method);

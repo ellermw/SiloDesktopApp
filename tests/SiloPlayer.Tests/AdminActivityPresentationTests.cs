@@ -154,6 +154,19 @@ public sealed class AdminActivityPresentationTests
         Assert.Equal(("legacy:local", "Local server"), (node.Key, node.Name));
     }
 
+    // Official #6691: a client that names itself is shown by name, version and build; the server's label covers the rest.
+    [Fact]
+    public void AClientThatNamesItselfShowsItsBuild()
+    {
+        Assert.Equal("Silo for iOS 1.3.0 (31)", P.GetSessionClientLabel(Session(x => { x.ClientName = "Silo for iOS"; x.ClientVersion = "1.3.0"; x.ClientBuild = "31"; x.ClientLabel = "Silo for iOS 1.3.0"; })));
+        Assert.Equal("Silo for Android TV (31)", P.GetSessionClientLabel(Session(x => { x.ClientName = "Silo for Android TV"; x.ClientBuild = "31"; })));
+        Assert.Equal("Infuse 8", P.GetSessionClientLabel(Session(x => x.ClientLabel = "Infuse 8")));
+        Assert.Equal("Silo 1.3.0 (31)", DashboardPresentation.ClientLabel(new() { ClientName = "Silo", ClientVersion = "1.3.0", ClientBuild = "31", ClientLabel = "Silo 1.3.0" }));
+        Assert.True(P.IsSiloDirect("direct"));
+        Assert.False(P.IsSiloDirect("regular"));
+        Assert.False(P.IsSiloDirect(null));
+    }
+
     [Fact]
     public void ClientLabelsFallBackFromFullToCompactToNameVersion()
     {

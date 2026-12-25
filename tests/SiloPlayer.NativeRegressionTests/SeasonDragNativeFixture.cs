@@ -52,6 +52,7 @@ internal static partial class EpisodeOrderDialogNativeFixture
             }
             var prologue = KeyFor(Season("Season 1 · Prologue")!);
             var bridge = KeyFor(Season("Season 2 · Bridge")!);
+            await ReseatContentAsync(dialog, SeasonRow(prologue));
             await VerifySeasonInputModesAsync(prologue, "wide");
             var seasonGrip = Grip("season", prologue);
             Check(AutomationProperties.GetName(seasonGrip) == "Drag Season 1 · Prologue", "Season handle lacks its accessible name.");
@@ -158,6 +159,11 @@ internal static partial class EpisodeOrderDialogNativeFixture
             await Wait(() => root.XamlRoot.Size.Width < 500 && VisiblePart<ScrollViewer>(dialog, "episode-order-body-scroll") != null,
                 "narrow arranger uses its single scroll column");
             var outer = VisiblePart<ScrollViewer>(dialog, "episode-order-body-scroll")!;
+            // The redraw returns focus to the active season in a later callback and scrolls to it, which
+            // would move the row under test away from the pointer.
+            await Wait(() => Season("Season 3 · Archive") is { } active
+                && ReferenceEquals(FocusManager.GetFocusedElement(dialog.XamlRoot), active), "narrow redraw returns focus to the active season");
+            await DrainInputAsync(dialog.DispatcherQueue);
             await RevealAsync(Grip("season", bridge), outer);
             await VerifySeasonInputModesAsync(bridge, "narrow");
             await TapHeaderAsync(dialog);
@@ -380,6 +386,25 @@ internal static partial class EpisodeOrderDialogNativeFixture
         }
 
         bool CursorOwned() => DragGetCursorPos(out var location) && DragOwnsWindow(DragWindowFromPoint(location));
+
+        // Seats the content again as the dialog does after its first layout. A slow page behind it can
+        // deliver the arrangement before that, so the rows must keep working when it happens to them.
+        async Task ReseatContentAsync(ContentDialog dialog, FrameworkElement row)
+        {
+            var unloaded = false;
+            void OnUnloaded(object sender, RoutedEventArgs args) => unloaded = true;
+            row.Unloaded += OnUnloaded;
+            try
+            {
+                var surface = Desc<Border>(dialog).Single(border => border.Name == "BackgroundElement");
+                var content = surface.Child;
+                surface.Child = null;
+                surface.Child = content;
+                await Until(() => unloaded && row is { IsLoaded: true, ActualHeight: > 0 }, "season rows return after the dialog re-seats its content",
+                    () => $"unloaded={unloaded}, loaded={row.IsLoaded}, height={row.ActualHeight}");
+            }
+            finally { row.Unloaded -= OnUnloaded; }
+        }
 
         async Task BeginAsync(Button grip)
         {

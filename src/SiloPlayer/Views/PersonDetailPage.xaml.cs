@@ -81,6 +81,7 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         // scrolls within 600px of the bottom. Matches webui IntersectionObserver
         // pattern, adapted for WinUI's ScrollViewer.
         ContentScroll.ViewChanged += ContentScroll_ViewChanged;
+        PersonContentShell.SizeChanged += (_, _) => PlaceFilmographyNotice();
 
         // Sync the "Loading more…" indicator to IsLoadingMoreFilmography.
         ViewModel.PropertyChanged += (_, args) =>
@@ -103,7 +104,9 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
 
     private void ContentScroll_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
-        if (!_isActive || e.IsIntermediate) return;
+        if (!_isActive) return;
+        PlaceFilmographyNotice();
+        if (e.IsIntermediate) return;
         if (!ViewModel.FilmographyHasMore || ViewModel.IsLoadingMoreFilmography) return;
 
         var distanceFromBottom =
@@ -188,13 +191,19 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
         var load = ViewModel.LoadCommand.ExecuteAsync(personId);
         await load;
         if (!CurrentVisit(visit, context) || !ReferenceEquals(load, ViewModel.LoadCommand.ExecutionTask)) return;
+        KeepIfComplete(personId, context, revision);
+        UpdateUI();
+    }
+
+    // Back may show this instance again only for a completely read entry.
+    private void KeepIfComplete(string personId, ApiRequestContext context, long revision)
+    {
         if (_entry is { } entry && ViewModel.Failure == DetailFailureKind.None
             && ViewModel.Person?.Id == personId && ViewModel.FilmographyWindowLoaded)
         {
             _keptMutationRevision = revision;
             _kept.Keep(entry, context, DateTime.UtcNow);
         }
-        UpdateUI();
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
@@ -214,6 +223,7 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
     private void UpdateUI()
     {
         if (!_isActive) return;
+        UpdateFilmographyFailure();
         var person = ViewModel.Person;
         ContentScroll.Visibility = !ViewModel.IsLoading && person != null ? Visibility.Visible : Visibility.Collapsed;
         PersonUnavailableState.Visibility = !ViewModel.IsLoading && person == null && ViewModel.ErrorMessage != null ? Visibility.Visible : Visibility.Collapsed;
@@ -300,6 +310,44 @@ public sealed partial class PersonDetailPage : Page, IKeptForBack
     private async void RetryPerson_Click(object sender, RoutedEventArgs e)
     {
         await LoadCurrentPersonAsync();
+    }
+
+    private async void RetryFilmography_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.ErrorMessage == null) return;
+        if (!ViewModel.FilmographyFailed) { await LoadCurrentPersonAsync(); return; }
+        if (!_isActive || _requestedPersonId is not { } personId) return;
+        var visit = _visit;
+        var context = _apiClient.CaptureContext();
+        var revision = await ViewModel.RetryFilmographyWindowAsync(_changes.Revision);
+        if (revision.HasValue && CurrentVisit(visit, context))
+        {
+            _resumePaging = false;
+            KeepIfComplete(personId, context, revision.Value);
+        }
+    }
+
+    // A failed read says so under the grid's place; a failed later page keeps the titles and pins its notice to the
+    // top edge once the page is scrolled past it (official CatalogPageNotice), so Try again stays in reach.
+    private void UpdateFilmographyFailure()
+    {
+        var failed = ViewModel.ErrorMessage != null;
+        var partly = failed && ViewModel.FilmographyFailed && ViewModel.Person != null && ViewModel.Filmography.Count > 0;
+        FilmographyErrorPanel.Visibility = failed && !partly ? Visibility.Visible : Visibility.Collapsed;
+        FilmographyPartialNotice.Visibility = FilmographyNoticeSpace.Visibility = partly ? Visibility.Visible : Visibility.Collapsed;
+        if (!partly) return;
+        FilmographyPartialText.Text = ViewModel.ErrorMessage;
+        UpdateLayout();
+        PlaceFilmographyNotice();
+    }
+
+    private void PlaceFilmographyNotice()
+    {
+        if (FilmographyPartialNotice.Visibility != Visibility.Visible) return;
+        var space = FilmographyNoticeSpace.TransformToVisual(PersonRoot).TransformPoint(default);
+        FilmographyPartialNotice.Width = FilmographyNoticeSpace.ActualWidth;
+        FilmographyNoticeOffset.X = space.X;
+        FilmographyNoticeOffset.Y = Math.Max(8, space.Y);
     }
 
     private async void RefreshPerson_Click(object sender, RoutedEventArgs e)

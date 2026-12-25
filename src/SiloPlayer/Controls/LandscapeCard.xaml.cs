@@ -149,7 +149,48 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             : new Thickness(0, 0, 12, 12);
 
         if (MediaItem is { } item)
+        {
             UpdateProgressState(item);
+            UpdateWatchStatus(item);
+        }
+    }
+
+    private CardWatchStatusIndicator? _watchStatus;
+    private CardOverlayGeometry _statusGeometry = CardOverlayGeometry.ForWideCard();
+
+    // refit: false where the badges are about to be shown anyway, so the outgoing ones are not fitted first.
+    private void UpdateWatchStatus(MediaItem item, bool refit = true)
+    {
+        if (_watchStatus is null && item.UserState?.Played != true) return;
+        if (_watchStatus is null)
+        {
+            _watchStatus = (CardWatchStatusIndicator)FindName("WatchStatus");
+            _watchStatus.Resized += () => PlaceBadgesBesideStatus();
+        }
+        var height = RootGrid.RowDefinitions[0].Height.Value;
+        var service = App.Services.GetRequiredService<Services.CardOverlayService>();
+        var geometry = UsePosterAspect
+            ? CardOverlayGeometry.ForPoster(_cardWidth, service.Preset)
+            : CardOverlayGeometry.ForWideCard(_cardWidth, height > 0 ? height : _cardWidth * 9d / 16d, service.Preset);
+        _statusGeometry = geometry;
+        _watchStatus.Update(item.UserState, geometry, borderInset: 0);
+        PlaceBadgesBesideStatus(refit);
+    }
+
+    // The top badges share the artwork's top edge with the check: the left ones get the room it leaves, and
+    // older overlay manifests' right-hand badges go under it.
+    private void PlaceBadgesBesideStatus(bool refit = true)
+    {
+        if (_badges is null || _watchStatus is null) return;
+        var shown = _watchStatus.Visibility == Visibility.Visible;
+        var service = App.Services.GetRequiredService<Services.CardOverlayService>();
+        var left = (FrameworkElement)FindName("OverlayTopLeft");
+        left.MaxWidth = shown
+            ? Math.Max(0, _cardWidth - 2 * 8 - _watchStatus.ReservedWidth - _statusGeometry.WatchGap)
+            : double.PositiveInfinity;
+        var below = shown && service.ManifestRevision < 25 ? Math.Max(8, _watchStatus.BottomEdge + 4) : 8;
+        ((FrameworkElement)FindName("OverlayTopRight")).Margin = new Thickness(8, below, 8, 8);
+        if (refit) _badges.UpdateGeometry();
     }
 
     private static void OnMediaItemChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -237,9 +278,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             CurrentItemBorder.Visibility = CurrentItemBadge.Visibility;
-            EpisodeWatchedInline.Visibility = isEpisodeCarousel && item.UserState?.Played == true
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+            UpdateWatchStatus(item, refit: false);
 
             // B31: Match the webui ContinueWatchingCard hierarchy. For episodes,
             // the series title is the primary heading and the episode context
@@ -379,9 +418,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             showCollectionActions: item.ItemSource != "episode_carousel",
             stateChanged: () => RefreshMenuState(item), owner: this);
         UpdateQuickWatchedState(item);
-        EpisodeWatchedInline.Visibility = item.ItemSource == "episode_carousel" && item.UserState?.Played == true
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        UpdateWatchStatus(item);
         UpdateProgressState(item);
     }
 
@@ -461,6 +498,7 @@ public sealed partial class LandscapeCard : UserControl, IMediaItemOwner
             _badges = CardBadgeHosts.Load(this);
         }
         _badges.Show(badges);
+        PlaceBadgesBesideStatus();
     }
 
     private bool HideEpisodeArtwork(MediaItem item)

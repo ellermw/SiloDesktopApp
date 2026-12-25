@@ -84,13 +84,12 @@ public static class RequestSeasonsDialog
         foreach (var season in state.Seasons)
         {
             var check = new ToggleSwitch { Tag = season.SeasonNumber, IsEnabled = state.IsChoosable(season), IsOn = state.IsChoosable(season) ? state.Selected.Contains(season.SeasonNumber) : season.Requested, OnContent = "", OffContent = "" };
-            var title = $"Season {season.SeasonNumber}";
-            if (!string.IsNullOrWhiteSpace(season.Name) && season.Name != title) title += ": " + season.Name;
+            var title = MediaItemCardActions.SeasonName(season);
             var copy = new StackPanel { Spacing = 3 };
             copy.Children.Add(new TextBlock { Text = title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis });
             copy.Children.Add(new TextBlock { Text = MediaItemCardActions.SeasonMeta(season), FontSize = 12, Foreground = Brush("SecondaryTextBrush") });
             var status = MediaItemCardActions.SeasonStatus(season, today);
-            AutomationProperties.SetName(check, $"Season {season.SeasonNumber}"); AutomationProperties.SetHelpText(check, $"{RequestSeasonPickerState.Meta(season)} {status}");
+            AutomationProperties.SetName(check, title); AutomationProperties.SetHelpText(check, $"{RequestSeasonPickerState.Meta(season)} {status}");
             var row = new Grid { ColumnSpacing = 12, Padding = new Thickness(12, 10, 12, 10) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.Children.Add(check); Grid.SetColumn(copy, 1); row.Children.Add(copy);
@@ -98,9 +97,7 @@ public static class RequestSeasonsDialog
             rows.Children.Add(new Border { Child = row, BorderBrush = Brush("BorderBrush"), BorderThickness = new Thickness(0, 0, 0, 1) });
             MediaItemCardActions.BindText(copy, "Season", _ =>
             {
-                var heading = MediaItemCardActions.SeasonName(season);
-                if (!string.IsNullOrWhiteSpace(season.Name)) heading = season.Name;
-                ((TextBlock)copy.Children[0]).Text = heading;
+                ((TextBlock)copy.Children[0]).Text = MediaItemCardActions.SeasonName(season);
                 ((TextBlock)copy.Children[1]).Text = MediaItemCardActions.SeasonMeta(season);
                 AutomationProperties.SetName(check, MediaItemCardActions.SeasonName(season));
                 AutomationProperties.SetHelpText(check, MediaItemCardActions.SeasonMeta(season) + " " + MediaItemCardActions.SeasonStatus(season, today));

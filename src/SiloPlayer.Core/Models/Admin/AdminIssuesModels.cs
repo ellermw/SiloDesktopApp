@@ -111,6 +111,7 @@ public sealed record AdminIssuePlayback
     public string? PlayMethod { get; init; }
     public string? ClientName { get; init; }
     public string? ClientVersion { get; init; }
+    public string? ClientBuild { get; init; }
     public string? DevicePlatform { get; init; }
     public string? VideoDecision { get; init; }
     public string? AudioDecision { get; init; }
