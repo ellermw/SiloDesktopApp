@@ -146,26 +146,36 @@ internal static partial class EpisodeQuickPlayNativeFixture
     private static void RailChange(FrameworkElement rail, double offset)
     {
         if (rail is ScrollViewer old) old.ChangeView(offset, null, null, true);
-        else _railRequest = ((ScrollView)rail).ScrollTo(offset, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled, ScrollingSnapPointsMode.Ignore));
+        else
+        {
+            _railTarget = Math.Clamp(offset, 0, RailMaximum(rail));
+            _railRequest = ((ScrollView)rail).ScrollTo(offset, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled, ScrollingSnapPointsMode.Ignore));
+        }
     }
 
     private static int _railRequest = -1, _railCompleted = -1;
+    private static double _railTarget;
 
     /// <summary>
-    /// Waits until the rail's newest scroll request has ended, the page's or this fixture's own. ScrollView.State does not
-    /// answer that: for this off-screen window on an unlocked desktop it still read Idle 100 ms after a request was accepted,
-    /// and stayed at Animation for 20 seconds after the last one had completed.
+    /// Waits until the rail has arrived where its newest scroll request, the page's or this fixture's own, sends it.
+    /// ScrollView.State and ScrollCompleted cannot answer that on a PC whose display has switched off: Windows then composes
+    /// nothing, State stays at Animation, and an animated request completes only when a newer one interrupts it.
     /// </summary>
     private static async Task RailSettle(ItemDetailPage page, FrameworkElement rail)
     {
         await Task.Delay(100); // A posted key reaches the rail, and asks for its scroll, only after this call.
         if (rail is not ScrollView view) { await Task.Delay(700); return; }
         var request = typeof(ItemDetailPage).GetField("_siblingEpisodesScrollRequest", Private)!;
-        bool Ended() => (int)request.GetValue(page)! < 0 && _railCompleted >= _railRequest;
-        for (var i = 0; i < 200 && !Ended(); i++) await Task.Delay(20);
-        Check(Ended(), $"The rail's scroll request did not complete: page {request.GetValue(page)}, fixture {_railRequest}, completed {_railCompleted}, {view.State} at {view.HorizontalOffset}.");
-        double offset;
-        do { offset = view.HorizontalOffset; await Task.Delay(50); } while (Math.Abs(view.HorizontalOffset - offset) > .01);
+        var target = typeof(ItemDetailPage).GetField("_siblingEpisodesScrollTarget", Private)!;
+        bool At(double? offset) => offset is { } value && Math.Abs(view.HorizontalOffset - value) < .5;
+        // A page request older than this fixture's must have been retired by the page: its next step starts from that state.
+        bool Arrived() => (int)request.GetValue(page)! is >= 0 and var pending ? pending > _railRequest && At((double?)target.GetValue(page))
+            : _railCompleted >= _railRequest || At(_railTarget);
+        for (var i = 0; i < 200 && !Arrived(); i++) await Task.Delay(20);
+        Check(Arrived(), $"The rail did not reach its newest scroll target: page {request.GetValue(page)} to {target.GetValue(page)}, " +
+            $"fixture {_railRequest} to {_railTarget}, completed {_railCompleted}, {view.State} at {view.HorizontalOffset}.");
+        double last;
+        do { last = view.HorizontalOffset; await Task.Delay(50); } while (Math.Abs(view.HorizontalOffset - last) > .01);
     }
 
     private static async Task VerifyQueuedRailNavigation(ItemDetailPage page, FrameworkElement rail, List<string> failures)
