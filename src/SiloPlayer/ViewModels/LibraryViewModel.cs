@@ -488,6 +488,7 @@ public partial class LibraryViewModel : ObservableObject
 
     /// <summary>Changes with every new query, so read-ahead queued for an earlier one can be skipped.</summary>
     internal int QueryVersion => _queryVersion;
+    internal SiloPlayer.Messaging.CardProgressReads ProgressReads { get; } = new();
 
     // A bounded neighborhood: one screen behind and three ahead in the direction of travel, worked
     // nearest-first, then behind. Never one request per wheel tick or a fan-out across the library.
@@ -539,12 +540,7 @@ public partial class LibraryViewModel : ObservableObject
         // mutation can change filtered membership even when no held DTO changed.
         _cardMutationRevision++;
 
-        var matches = _windowItems
-            .Concat(_recentWindows.SelectMany(window => window.Response.Items))
-            .Concat(_pageResponses.Values.SelectMany(response => response.Items))
-            .Concat(_confirmedRefreshViewportVersion == _queryVersion && _confirmedRefreshViewport is { } viewport
-                ? viewport.Response.Items : Enumerable.Empty<MediaItem>())
-            .Where(item => string.Equals(item.ContentId, contentId, StringComparison.OrdinalIgnoreCase))
+        var matches = CachedItems(contentId)
             .Distinct<MediaItem>(ReferenceEqualityComparer.Instance)
             .ToList();
 
@@ -555,6 +551,15 @@ public partial class LibraryViewModel : ObservableObject
         }
         return changed;
     }
+
+    internal bool HasCachedItem(string contentId) => CachedItems(contentId).Any();
+
+    private IEnumerable<MediaItem> CachedItems(string contentId) => _windowItems
+        .Concat(_recentWindows.SelectMany(window => window.Response.Items))
+        .Concat(_pageResponses.Values.SelectMany(response => response.Items))
+        .Concat(_confirmedRefreshViewportVersion == _queryVersion && _confirmedRefreshViewport is { } viewport
+            ? viewport.Response.Items : Enumerable.Empty<MediaItem>())
+        .Where(item => string.Equals(item.ContentId, contentId, StringComparison.OrdinalIgnoreCase));
 
     private static string LibraryCatalogScope(Library? library) => library is null ? "none"
         : $"{library.Id}:{library.Type}:{library.Enabled}";

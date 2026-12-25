@@ -2,6 +2,7 @@ using System.Net;
 using System.Reflection;
 using CommunityToolkit.Mvvm.Messaging;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Messaging;
 using SiloPlayer.Services;
@@ -10,6 +11,81 @@ namespace SiloPlayer.Tests;
 
 public sealed class PlaybackProgressIdentityTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MultipartFinalStopCannotUseTheSuccessorProfile(bool returnToOriginalProfile)
+    {
+        using var http = new HttpClient(new MultipartWire());
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://progress-identity.invalid");
+        client.SetProfile("first");
+        var api = new PlaybackApi(client);
+        var attempt = await api.StartPlaybackV3Async(new()
+        {
+            FileId = 42, ProfileId = "first",
+            ClientFeatures = ["playback_plan_v3", PlaybackStartRequestV3.MultipartTimelineFeature],
+        });
+        await api.ReportProgressAsync(attempt.SessionId!, 23, false);
+
+        client.SetProfile("second");
+        if (returnToOriginalProfile) client.SetProfile("first");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => api.StopPlaybackAsync(attempt.SessionId!));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedMultipartDetailReadLeavesTheCardAlone(bool truncated)
+    {
+        using var http = new HttpClient(new FailedDetailWire(truncated));
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://progress-identity.invalid");
+        client.SetProfile("first");
+        var card = new SiloPlayer.Core.Models.Home.MediaItem { ContentId = "movie", PositionSeconds = 350, DurationSeconds = 600 };
+        MediaItemStateUpdater.SetWatched(card, true);
+        var message = new PlaybackProgressUpdated(card.ContentId, 50, 300, false) { RefreshServerProgress = true };
+        var data = await message.ReadServerProgressAsync(new CatalogApi(client), client.CaptureIdentityContext(), null, () => true);
+        if (data != null) MediaItemStateUpdater.ApplyPlaybackProgress(card, data, message.UpdatedAt);
+        Assert.Null(data);
+        Assert.Equal(350, card.PositionSeconds);
+        Assert.Equal(600, card.DurationSeconds);
+        Assert.True(card.UserState!.Played);
+    }
+
+    private sealed class FailedDetailWire(bool truncated) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = truncated ? new StreamContent(new InterruptedBody()) : new StringContent("null"),
+            });
+    }
+
+    private sealed class InterruptedBody() : MemoryStream("{\"user_data\":"u8.ToArray())
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+            => Position < Length ? base.ReadAsync(buffer, ct) : throw new IOException("Response interrupted");
+    }
+
+    private sealed class MultipartWire : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var json = path switch
+            {
+                "/api/v2/playback/capabilities" => """
+                    {"installation_id":"fixture","allowed":true,"state":"available","protocol_versions":[3],"features":["multipart_item_timeline_v1"]}
+                    """,
+                "/api/v2/playback/start" => """{"outcome":"playable","session_id":"multipart"}""",
+                "/api/v2/playback/multipart/progress" => """{"outcome":"applied"}""",
+                _ => throw new InvalidOperationException("A retired playback identity sent another request."),
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+        }
+    }
+
     [Theory] [InlineData(false)] [InlineData(true)]
     public async Task WatchBarrierRejectsRetiredIdentityIncludingAba(bool aba)
     {

@@ -943,12 +943,13 @@ public partial class ItemDetailViewModel : ObservableObject,
                 progressItem = item;
             }
         }
-        // The Idle callback may have run while Item was null. Every mounted
-        // container save therefore owns a bounded refresh that waits for the
-        // save barriers, rather than relying on that one page callback.
-        if (progressItem is { Type: "series" or "season" })
+        // The Idle callback may have run while Item was null. Container saves
+        // and multipart leaf saves own a refresh after the save barriers.
+        if (progressItem != null && (message.RefreshServerProgress || progressItem.Type is "series" or "season"))
             _localProgressRefresh.Invalidate(new(_catalogApi.CaptureContext(),
-                new HashSet<string>([progressItem.ContentId]), new HashSet<string>()));
+                new HashSet<string>([progressItem.ContentId]), new HashSet<string>(),
+                CatchUp: message.RefreshServerProgress && progressItem.Type is not ("series" or "season")));
+        if (message.RefreshServerProgress) return;
         var episodeStateChanged = false;
         foreach (var episode in Episodes.Where(episode => episode.ContentId == message.ContentId))
         {

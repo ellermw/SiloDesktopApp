@@ -36,4 +36,19 @@ public sealed class MediaItemStateUpdaterTests
         Assert.True(item.UserState.Played);
         Assert.Equal(1, item.SortMetrics.ProgressRatio);
     }
+
+    [Fact]
+    public void AuthoritativeProgressPreservesRewatchAndRejectsAnOlderRead()
+    {
+        var item = new MediaItem { SortMetrics = new BrowseItemSortMetrics() };
+        var updated = new DateTime(2026, 12, 24, 12, 0, 0, DateTimeKind.Utc);
+        Assert.True(MediaItemStateUpdater.ApplyPlaybackProgress(item,
+            new() { PositionSeconds = 4200, DurationSeconds = 5400, Played = true, IsInProgress = true }, updated));
+        Assert.False(MediaItemStateUpdater.ApplyPlaybackProgress(item,
+            new() { PositionSeconds = 600, DurationSeconds = 1800 }, updated.AddSeconds(-1)));
+        Assert.Equal(4200, item.PositionSeconds);
+        Assert.Equal(5400, item.DurationSeconds);
+        Assert.True(item.UserState!.Played);
+        Assert.True(item.UserState.IsInProgress);
+    }
 }

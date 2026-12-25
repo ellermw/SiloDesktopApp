@@ -10,7 +10,9 @@ public sealed class HomeLeaveStopsRowsSourceTests
         var page = Normalized("src", "SiloPlayer", "Views", "HomePage.xaml.cs");
 
         var leaving = MethodBody(page, "protected override void OnNavigatedFrom(NavigationEventArgs e)");
-        Assert.Contains("ViewModel.SetActive(false);", leaving);
+        Assert.Contains("Deactivate();", leaving);
+        var deactivate = MethodBody(page, "internal void Deactivate()");
+        Assert.Contains("ViewModel.SetActive(false);", deactivate);
     }
 
     [Fact]

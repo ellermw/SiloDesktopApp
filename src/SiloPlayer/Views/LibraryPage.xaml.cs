@@ -1018,6 +1018,8 @@ public sealed partial class LibraryPage : Page,
             if (!_isNavigated || visit != _libraryVisit || context != _stateSettings.CaptureContext()) return;
             if (message.Kind == MediaSurfaceChangeKind.ItemMetadataRefreshed)
                 QueueCatalogContentRefresh(context, libraryId: null);
+            if (message.Kind is MediaSurfaceChangeKind.WatchedMarked or MediaSurfaceChangeKind.WatchedCleared or MediaSurfaceChangeKind.PlaybackProgress)
+                ViewModel.ProgressReads.Invalidate(message.ContentId);
             var changed = ViewModel.UpdateCachedItems(message.ContentId, item => message.Kind switch
             {
                 MediaSurfaceChangeKind.FavoriteAdded => MediaItemStateUpdater.SetFavorite(item, true),
@@ -1039,10 +1041,25 @@ public sealed partial class LibraryPage : Page,
         var owner = message.Identity ?? catalog.CaptureIdentityContext();
         var visit = _libraryVisit;
         if (!catalog.IsCurrentIdentityContext(owner)) return;
-        DispatcherQueue.TryEnqueue(() =>
+        DispatcherQueue.TryEnqueue(() => _ = ViewModel.ProgressReads.RunAsync(message.ContentId, async ownsRead =>
         {
-            if (!_isNavigated || visit != _libraryVisit || !catalog.IsCurrentIdentityContext(owner)) return;
+            var query = ViewModel.QueryVersion;
+            bool Current() => _isNavigated && visit == _libraryVisit && query == ViewModel.QueryVersion &&
+                catalog.IsCurrentIdentityContext(owner);
+            if (!Current()) return;
             ViewModel.TrackPendingProgressSave(message.Persisted);
+            if (message.RefreshServerProgress)
+            {
+                if (ViewModel.HasCachedItem(message.ContentId))
+                {
+                    var data = await message.ReadServerProgressAsync(catalog, owner, ViewModel.Library?.Id, () => ownsRead() && Current());
+                    if (data != null && ownsRead() && Current() && ViewModel.UpdateCachedItems(message.ContentId,
+                        item => MediaItemStateUpdater.ApplyPlaybackProgress(item, data, message.UpdatedAt)) > 0)
+                        RefreshVisibleItemState(message.ContentId);
+                }
+                if (Current()) QueueRecommendedRefresh();
+                return;
+            }
             var changed = ViewModel.UpdateCachedItems(message.ContentId, item =>
                 MediaItemStateUpdater.SetPlaybackProgress(
                     item,
@@ -1052,7 +1069,7 @@ public sealed partial class LibraryPage : Page,
                     message.UpdatedAt));
             if (changed > 0) RefreshVisibleItemState(message.ContentId);
             QueueRecommendedRefresh();
-        });
+        }));
     }
 
     private void RefreshVisibleItemState(string contentId)

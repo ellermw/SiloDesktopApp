@@ -1,3 +1,4 @@
+using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Home;
 
 namespace SiloPlayer.Core.Services;
@@ -67,6 +68,16 @@ public static class MediaItemStateUpdater
             item.SortMetrics.ProgressRatio = Math.Clamp(normalizedPosition / normalizedDuration, 0, 1);
 
         return changed;
+    }
+
+    public static bool ApplyPlaybackProgress(MediaItem item, ItemDetailUserData data, DateTime updatedAt)
+    {
+        if (DateTimeOffset.TryParse(item.ProgressUpdatedAt, out var previous) && previous > updatedAt)
+            return false;
+        var state = EnsureUserState(item);
+        var changed = state.IsInProgress != data.IsInProgress;
+        state.IsInProgress = data.IsInProgress;
+        return SetPlaybackProgress(item, data.PositionSeconds, data.DurationSeconds, data.Played, updatedAt) || changed;
     }
 
     private static UserState EnsureUserState(MediaItem item)

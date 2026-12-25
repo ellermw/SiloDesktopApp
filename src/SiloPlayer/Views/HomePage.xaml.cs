@@ -530,7 +530,11 @@ public sealed partial class HomePage : Page
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
+        Deactivate();
+    }
 
+    internal void Deactivate()
+    {
         _pageActive = false;
         ++_activationGeneration;
         _isRefreshingLayout = false;

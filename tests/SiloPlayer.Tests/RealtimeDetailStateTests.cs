@@ -1010,6 +1010,41 @@ public sealed class RealtimeDetailStateTests
         Assert.Equal(31, scope.Vm.Episodes[0].UserData!.PositionSeconds);
     }
 
+    [Theory]
+    [InlineData("movie")]
+    [InlineData("episode")]
+    public async Task MultipartLocalProgressRefreshesTheMountedLeafAfterTheSave(string type)
+    {
+        var clock = new RealtimeMediaStateRefreshTests.ManualClock();
+        using var scope = new Scope(type, clock);
+        var item = scope.Vm.Item!;
+        item.UserData!.PositionSeconds = 120;
+        scope.OverrideDetail = () => Task.FromResult(new MediaItemDetail
+        {
+            ContentId = item.ContentId, Type = type,
+            UserData = new() { PositionSeconds = 510, DurationSeconds = 900 },
+        });
+        var save = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        scope.Vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(scope.Vm.Item) && item.UserData?.PositionSeconds == 510)
+                applied.TrySetResult();
+        };
+        scope.Vm.Receive(new PlaybackProgressUpdated(item.ContentId, 40, 300, false)
+        {
+            Persisted = save.Task, RefreshServerProgress = true, Identity = scope.Client.CaptureIdentityContext(),
+        });
+
+        clock.Advance(1000);
+        Assert.Equal(120, item.UserData.PositionSeconds);
+        Assert.Equal(0, scope.DetailReads);
+        save.SetResult();
+        await applied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, scope.DetailReads);
+        Assert.Equal(900, item.UserData.DurationSeconds);
+    }
+
     [Fact]
     public async Task BackgroundSendDuringOwnedReadIsIncludedInTheAwaitedTrailingRefresh()
     {
@@ -1676,7 +1711,8 @@ public sealed class RealtimeDetailStateTests
                         in_watchlist = detail.UserState.InWatchlist, not_interested = detail.UserState.NotInterested },
                     ["user_rating"] = detail.UserRating,
                     ["user_data"] = detail.UserData == null ? null : new { watched_count = detail.UserData.WatchedCount, unplayed_count = detail.UserData.UnplayedCount,
-                        in_progress_count = detail.UserData.InProgressCount, played = detail.UserData.Played }
+                        in_progress_count = detail.UserData.InProgressCount, played = detail.UserData.Played,
+                        position_seconds = detail.UserData.PositionSeconds, duration_seconds = detail.UserData.DurationSeconds }
                 };
                 if (detail.HasAuthoritativeSeriesId) body["series_id"] = detail.SeriesId;
                 if (detail.SeriesTitle != null) body["series_title"] = detail.SeriesTitle;

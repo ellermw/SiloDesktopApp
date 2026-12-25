@@ -26,6 +26,8 @@ public sealed class PlaybackCapabilityV3
 public sealed class PlaybackStartRequestV3
 {
     internal (SiloPlayer.Core.Api.ApiIdentityContext Owner, PlaybackCapabilityV3 Capability)? CapabilitySnapshot { get; set; }
+    internal (int FileId, double? Position)? MultipartStart { get; set; }
+    public const string MultipartTimelineFeature = "multipart_item_timeline_v1";
     public string InstallationId { get; set; } = "";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? AllowAlternateVersions { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WatchPartyPreparation? WatchPartyPreparation { get; set; }

@@ -347,7 +347,9 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("public async Task<WatchDetailResponse> GetOrFetchWatchDetailAsync", service, StringComparison.Ordinal);
         Assert.Contains("await GetOrFetchWatchDetailCoreAsync(", service, StringComparison.Ordinal);
         Assert.Contains("consumePrefetch: true", service, StringComparison.Ordinal);
-        Assert.Contains("PrefetchWatchDetailCore(contentId, _activeAuthority, libraryId, fileId);", service, StringComparison.Ordinal);
+        Assert.Contains("PrefetchWatchDetailCore(contentId, _activeAuthority, watchLibraryId, fileId);", service, StringComparison.Ordinal);
+        Assert.Contains("prefetchedWatchDetail.PreparedLibraryId == watchLibraryId", service, StringComparison.Ordinal);
+        Assert.Contains("libraryId: watchLibraryId,", service, StringComparison.Ordinal);
         Assert.Contains("_playbackManager.UseWatchDetail(watchDetail);", service, StringComparison.Ordinal);
         Assert.Contains("public WatchDetailResponse UseWatchDetail", manager, StringComparison.Ordinal);
         Assert.Contains("QueuePlaybackPrefetch();", card, StringComparison.Ordinal);
@@ -781,7 +783,7 @@ public sealed class PlayerServiceSourceTests
         Assert.True(methodEnd > methodStart);
 
         var method = source[methodStart..methodEnd];
-        Assert.Contains("RecoverInterruptedStreamAsync(CurrentMediaPosition, \"progress-reporting-failed\")", method);
+        Assert.Contains("RecoverInterruptedStreamAsync(ProgressSample(_playbackManager, CurrentMediaPosition).Position, \"progress-reporting-failed\")", method);
         Assert.Contains("Reconnecting playback", method);
         Assert.DoesNotContain("CloseAsync", method);
         Assert.DoesNotContain("ShowPlaybackError", method);
@@ -873,7 +875,7 @@ public sealed class PlayerServiceSourceTests
             "PlayerService.cs"));
 
         Assert.Contains("var replacementAccepted = false;", source, StringComparison.Ordinal);
-        Assert.Contains("RecoverInterruptedStreamAsync(currentPos, \"version-switch-failed\")", source, StringComparison.Ordinal);
+        Assert.Contains("RecoverInterruptedStreamAsync(adopted.Position, \"version-switch-failed\")", source, StringComparison.Ordinal);
         Assert.Contains("var transportMutationAttempted = false;", source, StringComparison.Ordinal);
         Assert.Contains("RunStreamRecoveryAsync(CurrentMediaPosition, \"subtitle-switch-failed\", manager, PauseIntent(), ct)", source, StringComparison.Ordinal);
     }
@@ -1702,13 +1704,18 @@ public sealed class PlayerServiceSourceTests
         var method = source[start..end];
         Assert.Contains("var previousSession = manager.CurrentSession;", method);
         Assert.Contains("var survivingSession = manager.CurrentSession;", method);
-        var retired = method.IndexOf("manager.CurrentSession == null || manager.SessionRetirementPending", StringComparison.Ordinal);
-        Assert.True(retired >= 0);
-        var terminal = method.IndexOf("EnterPlaybackTerminalState(ex, currentPos, \"version-switch-failed\", PauseIntent(), previousSession)", retired, StringComparison.Ordinal);
+        var active = method.IndexOf("var active = manager.CurrentSession;", StringComparison.Ordinal);
+        Assert.True(active >= 0);
+        var adopted = method.IndexOf("var adopted = replacementAccepted || !ReferenceEquals(active, survivingSession) ? active : null;", active, StringComparison.Ordinal);
+        Assert.True(adopted > active);
+        var retired = method.IndexOf("if (active == null || manager.SessionRetirementPending)", adopted, StringComparison.Ordinal);
+        Assert.True(retired > adopted);
+        var terminal = method.IndexOf("EnterPlaybackTerminalState(ex, adopted?.Position ?? currentPos,", retired, StringComparison.Ordinal);
         Assert.True(terminal > retired);
-        var accepted = method.IndexOf("else if ((replacementAccepted || !ReferenceEquals(manager.CurrentSession, survivingSession)) &&", terminal, StringComparison.Ordinal);
+        var accepted = method.IndexOf("else if (adopted != null && !_closing && ReferenceEquals(_playbackManager, manager))", terminal, StringComparison.Ordinal);
         Assert.True(accepted > terminal);
-        var recovery = method.IndexOf("RecoverInterruptedStreamAsync(currentPos, \"version-switch-failed\")", accepted, StringComparison.Ordinal);
+        Assert.Contains("\"version-switch-failed\", PauseIntent(), active ?? previousSession)", method[terminal..accepted]);
+        var recovery = method.IndexOf("RecoverInterruptedStreamAsync(adopted.Position, \"version-switch-failed\")", accepted, StringComparison.Ordinal);
         Assert.True(recovery > accepted);
         var notice = method.IndexOf("ShowNotice(title, detail, \"error\")", recovery, StringComparison.Ordinal);
         Assert.True(notice > recovery);

@@ -164,7 +164,10 @@ public partial class HomeViewModel : ObservableObject,
             if (!_homeApi.IsCurrentIdentityContext(owner) || _loadedIdentityContext != owner) return;
             // Apply the position/removal optimistically, then fetch the server's
             // authoritative rows so Next Up can advance to the following episode.
-            foreach (var section in FeaturedSections.Concat(Sections).Concat(_rawSections.Values))
+            var progressSections = message.RefreshServerProgress
+                ? Enumerable.Empty<HomeSectionWithItems>()
+                : FeaturedSections.Concat(Sections).Concat(_rawSections.Values);
+            foreach (var section in progressSections)
             {
                 if (section.SectionType is not ("continue_watching" or "next_up")) continue;
                 for (int i = 0; i < section.Items.Count; i++)
@@ -189,7 +192,7 @@ public partial class HomeViewModel : ObservableObject,
 
             BumpRenderRevision();
             var settlement = WaitForProgressWriteAsync(message.Persisted);
-            var rows = message.Completed ? RefreshRows.All : RefreshRows.Progress;
+            var rows = message.Completed || message.CanCompleteMultipartItem ? RefreshRows.All : RefreshRows.Progress;
             if (_pendingProgressSave is { } pending && pending.Owner == owner)
             {
                 if (!ReferenceEquals(_coveredProgressSave, pending)) rows |= pending.Rows;

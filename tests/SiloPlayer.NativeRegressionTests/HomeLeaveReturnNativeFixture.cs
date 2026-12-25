@@ -1,11 +1,13 @@
 using System.Diagnostics;
 using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using CommunityToolkit.Mvvm.Messaging;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Messaging;
 using SiloPlayer.ViewModels;
 
 /// <summary>
@@ -44,8 +46,47 @@ internal static class HomeLeaveReturnNativeFixture
         await Case("2 leave in the middle of the row batch", 14, LeaveInMiddleOfBatchAsync);
         await Case("3 leave a loaded Home and return inside the cache window", 12, ReturnWithinCacheAsync);
         await Case("4 two quick round trips while rows are held", 14, QuickRoundTripsAsync);
+        await Case("5 multipart progress waits for the settled whole-item row", 2, MultipartProgressAsync);
 
         if (failures.Count > 0) throw new InvalidOperationException(string.Join("\n", failures));
+    }
+
+    private static async Task<string> MultipartProgressAsync(Rig rig)
+    {
+        rig.Wire.MultipartRow = true;
+        rig.Wire.Position = 120;
+        await rig.Arrive().WaitAsync(TimeSpan.FromSeconds(5));
+        await Until(rig.AllLoaded, "the Continue Watching row to load", rig.Describe, 10000);
+        var rowId = rig.RowIds[0];
+        var layoutBatch = typeof(HomeViewModel).GetField("_layoutSectionBatch", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        if (layoutBatch.GetValue(rig.Vm) is ValueTuple<int, Task> batch)
+            await batch.Item2.WaitAsync(TimeSpan.FromSeconds(5));
+        var cacheTimestamp = typeof(HomeViewModel).GetField("_lastLoadedAt", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var refreshInProgress = typeof(HomeViewModel).GetField("_realtimeRefreshInProgress", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        DateTime CacheAgeFrom() => (DateTime)cacheTimestamp.GetValue(rig.Vm)!;
+        var initialCacheTimestamp = CacheAgeFrom();
+        var card = rig.Row(rowId)!.Items[0];
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            rig.Vm.Receive(new PlaybackProgressUpdated(card.ContentId, 30, 100, false)
+                { RefreshServerProgress = true, Persisted = settled.Task });
+            await Task.Delay(100);
+            Require(card.PositionSeconds == 120 && card.DurationSeconds == 200,
+                () => "The pending multipart save patched the item card with a file position.");
+            rig.Wire.Position = 130;
+            settled.SetResult();
+            await Until(() => rig.Row(rowId)?.Items[0].PositionSeconds == 130 && !(bool)refreshInProgress.GetValue(rig.Vm)!,
+                "the server's whole-item position to appear", rig.Describe, 10000);
+            Require(rig.Row(rowId)!.Items[0].DurationSeconds == 200,
+                () => "The refreshed item card lost the whole-item duration.");
+            Require(CacheAgeFrom() == DateTime.MinValue, () => "An earlier part renewed the full Home cache.");
+            rig.Vm.Receive(new PlaybackProgressUpdated(card.ContentId, 100, 100, false)
+                { RefreshServerProgress = true, CanCompleteMultipartItem = true });
+            await Until(() => CacheAgeFrom() > initialCacheTimestamp, "a final part to renew the full Home cache", rig.Describe);
+            return "the whole-item row refreshed after settlement and the Home cache renewed only after a possible completion";
+        }
+        finally { settled.TrySetResult(); }
     }
 
     // Case 1: the layout response is held, Home is left, the response is released.
@@ -325,8 +366,13 @@ internal static class HomeLeaveReturnNativeFixture
         private readonly List<Req> _log = [];
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         public volatile bool HoldLayout, HoldItems;
+        public bool MultipartRow;
+        public volatile int Position;
 
         public Wire(IReadOnlyList<string> rowIds) => _rowIds = rowIds;
+
+        private string SectionType(string? id) => !MultipartRow ? "recently_added"
+            : id == _rowIds[0] ? "continue_watching" : "ratings";
 
         public Req[] Requests() { lock (_gate) return _log.ToArray(); }
         public Req[] Requests(string kind) => Requests().Where(r => r.Kind == kind).ToArray();
@@ -381,14 +427,20 @@ internal static class HomeLeaveReturnNativeFixture
                 if (kind == "layout")
                     response = Json(JsonSerializer.Serialize(new
                     {
-                        sections = _rowIds.Select(id => new { id, title = "Row " + id, section_type = "recently_added", item_limit = 10 }),
+                        sections = _rowIds.Select(id => new { id, title = "Row " + id,
+                            section_type = SectionType(id), item_limit = 10 }),
                     }));
                 else if (kind == "items")
                     response = Json(JsonSerializer.Serialize(new
                     {
-                        id = entry.RowId, title = "Row " + entry.RowId, section_type = "recently_added", item_limit = 10,
+                        id = entry.RowId, title = "Row " + entry.RowId,
+                        section_type = SectionType(entry.RowId), item_limit = 10,
                         total_count = ItemsPerRow, has_more = false,
-                        items = Enumerable.Range(1, ItemsPerRow).Select(i => new { content_id = $"{entry.RowId}-{i}", title = $"{entry.RowId} card {i}", type = "movie" }),
+                        items = Enumerable.Range(1, ItemsPerRow).Select(i => new
+                        {
+                            content_id = $"{entry.RowId}-{i}", title = $"{entry.RowId} card {i}", type = "movie",
+                            position_seconds = MultipartRow ? Position : 0, duration_seconds = MultipartRow ? 200 : 0,
+                        }),
                     }));
                 else response = new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
                 entry.Answered = true;

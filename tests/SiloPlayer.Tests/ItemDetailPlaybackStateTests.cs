@@ -86,6 +86,34 @@ public class ItemDetailPlaybackStateTests : IDisposable
         Assert.Equal(20, vm.Item.UserData.PositionSeconds);
     }
 
+    [Fact]
+    public async Task MultipartStopKeepsTheWholeItemRowUntilTheServerRefreshSettles()
+    {
+        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vm = _scope.CreateWithCatalog((id, _) => Task.FromResult(new MediaItemDetail
+        {
+            ContentId = id, Type = "episode",
+            UserData = new() { PositionSeconds = 130, DurationSeconds = 200, IsInProgress = true },
+        }));
+        vm.Item = new()
+        {
+            ContentId = "current", Type = "episode",
+            UserData = new() { PositionSeconds = 120, DurationSeconds = 200, IsInProgress = true },
+        };
+
+        vm.Receive(new PlaybackProgressUpdated("current", 30, 100, false)
+            { RefreshServerProgress = true, Persisted = saved.Task });
+        var refresh = vm.RefreshWatchedStateAsync(saved.Task, CancellationToken.None);
+        Assert.False(refresh.IsCompleted);
+        Assert.Equal(120, vm.Item.UserData.PositionSeconds);
+        Assert.Equal(200, vm.Item.UserData.DurationSeconds);
+        saved.SetResult();
+        await refresh;
+        Assert.Equal(130, vm.Item.UserData.PositionSeconds);
+        Assert.Equal(200, vm.Item.UserData.DurationSeconds);
+        Assert.False(vm.IsWatched);
+    }
+
     [Theory]
     [InlineData("series", false)]
     [InlineData("series", true)]

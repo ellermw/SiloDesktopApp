@@ -104,6 +104,10 @@ public sealed class PlaybackProgressUpdated
     public string ContentId { get; }
     /// <summary>The episode's series, even when its season is not loaded by a mounted detail.</summary>
     public string? SeriesId { get; init; }
+    /// <summary>The server owns item progress because the final sample was on a part's timeline.</summary>
+    public bool RefreshServerProgress { get; init; }
+    /// <summary>The final part may have changed watched status in the server row.</summary>
+    public bool CanCompleteMultipartItem { get; init; }
     public double PositionSeconds { get; }
     public double DurationSeconds { get; }
     public bool Completed { get; }
@@ -116,6 +120,25 @@ public sealed class PlaybackProgressUpdated
     /// </summary>
     public Task Persisted { get; init; } = Task.CompletedTask;
 
+    internal async Task<SiloPlayer.Core.Models.Catalog.ItemDetailUserData?> ReadServerProgressAsync(
+        SiloPlayer.Core.Api.CatalogApi catalog, SiloPlayer.Core.Api.ApiIdentityContext owner, int? libraryId,
+        Func<bool> isCurrent, CancellationToken ct = default)
+    {
+        try
+        {
+            try { await Persisted.WaitAsync(ct); }
+            catch (Exception) when (!ct.IsCancellationRequested) { /* Read the server's current row after an unsuccessful save too. */ }
+            if (!isCurrent()) return null;
+            var item = await catalog.GetItemDetailAsync(owner, ContentId, libraryId, ct);
+            return isCurrent() ? item?.UserData : null;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or System.IO.IOException
+            or SiloPlayer.Core.Api.ApiException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
     public PlaybackProgressUpdated(string contentId, double position, double duration, bool completed)
     {
         ContentId = contentId;
@@ -123,5 +146,26 @@ public sealed class PlaybackProgressUpdated
         DurationSeconds = duration;
         Completed = completed;
         UpdatedAt = DateTime.UtcNow;
+    }
+}
+
+/// <summary>Dispatcher-owned generations, retained only while a card update is in flight.</summary>
+internal sealed class CardProgressReads
+{
+    private readonly Dictionary<string, object> _pending = new(StringComparer.OrdinalIgnoreCase);
+
+    public void Invalidate(string contentId) => _pending.Remove(contentId);
+
+    public async Task RunAsync(string contentId, Func<Func<bool>, Task> update)
+    {
+        var generation = _pending[contentId] = new object();
+        bool Current() => _pending.GetValueOrDefault(contentId) == generation;
+        try { await update(Current); }
+        catch (Exception ex)
+        {
+            // A best-effort card refresh must not escape the dispatcher callback.
+            System.Diagnostics.Debug.WriteLine($"Playback card refresh failed: {ex.Message}");
+        }
+        finally { if (Current()) _pending.Remove(contentId); }
     }
 }

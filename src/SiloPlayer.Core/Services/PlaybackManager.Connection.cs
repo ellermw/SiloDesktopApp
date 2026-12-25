@@ -9,6 +9,7 @@ public partial class PlaybackManager
     private readonly AsyncLocal<PlaybackBufferingReplan?> _bufferingReplanIntent = new();
     private readonly AsyncLocal<PlaybackStartResponse?> _bufferingReplanSession = new();
     private IReadOnlyList<string> _connectionFeatures = [];
+    private bool _multipartSourceRequested;
     public string BufferingQualityMode { get; set; } = "never";
     public bool SourceVersionPinned { get; set; } = true;
     public bool IgnoreConnectionMeasurements { get; set; }
@@ -16,11 +17,19 @@ public partial class PlaybackManager
     public PlaybackPlanV3? ConnectionPlan => _currentPlanV3;
     public bool SupportsBufferingQuality => _connectionFeatures.Contains("buffering_quality_v1") && !IgnoreConnectionMeasurements;
     public bool SupportsPlanSummary => _connectionFeatures.Contains("playback_plan_summary_v1");
+    public bool SupportsMultipartTimeline => _connectionFeatures.Contains(PlaybackStartRequestV3.MultipartTimelineFeature);
+    public bool UsesMultipartTimeline => SupportsMultipartTimeline && CurrentSession is { } session &&
+        (_multipartSourceRequested || PlaybackPartSequence.IsMultipart(WatchDetail, session.MediaFileId));
+    public bool IsFinalMultipartPart => UsesMultipartTimeline &&
+        PlaybackPartSequence.IsLastPart(WatchDetail, CurrentSession?.MediaFileId);
     public bool SupportsConnectionRecovery { get; private set; }
     public Action<PlaybackStartResponse>? FlushPlanSummaryBeforeStart { get; set; }
-    private void AcceptConnectionFeatures(PlaybackStartRequestV3 request)
+    private void AcceptConnectionFeatures(PlaybackStartRequestV3 request, bool retainMultipartSource = false)
     {
         _connectionFeatures = request.ClientFeatures.ToArray();
+        _multipartSourceRequested = SupportsMultipartTimeline &&
+            ((retainMultipartSource && _multipartSourceRequested) || request.MultipartStart.HasValue ||
+                PlaybackPartSequence.IsMultipart(WatchDetail, request.FileId));
         SupportsConnectionRecovery = request.CapabilitySnapshot?.Capability.Features.Contains("connection_recovery_v1") == true;
     }
     private async Task ConfigureConnectionStartAsync(PlaybackStartRequestV3 request, PlaybackQualityPreferences preferences, CancellationToken ct,

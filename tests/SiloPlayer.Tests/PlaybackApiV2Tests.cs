@@ -9,6 +9,136 @@ namespace SiloPlayer.Tests;
 
 public sealed class PlaybackApiV2Tests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MultipartStartReplanAndReplacementUseTheNegotiatedTimeline(bool advertised)
+    {
+        var handler = new FixtureHandler { AdvertiseMultipart = advertised, ReplaceOnReplan = true };
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http); client.SetBaseUrl("https://example.test");
+        using var auth = new AuthService(client, new AuthApi(client));
+        using var manager = new PlaybackManager(new PlaybackApi(client), new CatalogApi(client), auth, client);
+        var first = new FileVersion { FileId = 41, Duration = 300 };
+        var second = new FileVersion { FileId = 42, Duration = 180 };
+        manager.UseWatchDetail(new()
+        {
+            Type = "movie", Versions = [first, second], UserData = new() { PositionSeconds = 312.5, Played = true },
+            PlaybackVariants = [new() { Parts =
+                [new() { PartIndex = 2, Versions = [second] }, new() { PartIndex = 1, Versions = [first] }] }],
+        });
+
+        var start = await manager.StartSessionAsync(first.FileId, 312.5, videoStartIntent: VideoStartIntent.Resume);
+        Assert.Equal(second.FileId, start.MediaFileId);
+        Assert.Equal(12.5, start.Position);
+        Assert.Equal(advertised, manager.UsesMultipartTimeline);
+        await manager.ReplanSeekAsync(21);
+        var replacement = await manager.StartReplacementSessionAsync(second.FileId, 25);
+        Assert.Equal(second.FileId, replacement.MediaFileId);
+        await manager.StopSessionAsync(28, true);
+
+        var features = advertised
+            ? """["playback_plan_v3","plan_invalidated_v1","subrip_sidecar_v1","multipart_item_timeline_v1"]"""
+            : """["playback_plan_v3","plan_invalidated_v1","subrip_sidecar_v1"]""";
+        var starts = handler.Requests.Where(request => request.Path.EndsWith("/start")).Select(request => request.Body).ToArray();
+        Assert.Equal(3, starts.Length);
+        Assert.All(starts, startBody => Assert.Equal(features, startBody.GetProperty("client_features").GetRawText()));
+        Assert.Equal("\"41\"", starts[0].GetProperty("file_id").GetRawText());
+        if (advertised) Assert.False(starts[0].TryGetProperty("start_position", out _));
+        else Assert.Equal("312.5", starts[0].GetProperty("start_position").GetRawText());
+        Assert.Equal("21", starts[1].GetProperty("start_position").GetRawText());
+        Assert.Equal("25", starts[2].GetProperty("start_position").GetRawText());
+        Assert.All(starts.Skip(1), startBody => Assert.Equal("\"42\"", startBody.GetProperty("file_id").GetRawText()));
+        var replan = Assert.Single(handler.Requests.Where(request => request.Path.EndsWith("/replan"))).Body;
+        Assert.Equal(advertised ? """["playback_plan_v3","multipart_item_timeline_v1"]""" : """["playback_plan_v3"]""",
+            replan.GetProperty("client_features").GetRawText());
+        Assert.Equal("21", replan.GetProperty("position_seconds").GetRawText());
+        var final = Assert.Single(handler.Requests.Where(request => request.Method == HttpMethod.Delete &&
+            request.Path.EndsWith("/" + replacement.SessionId))).Body;
+        Assert.Equal("28", final.GetProperty("position").GetRawText());
+        Assert.True(final.GetProperty("is_paused").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(false, VideoStartIntent.FromStart, "42", 0)]
+    [InlineData(true, VideoStartIntent.FromStart, "41", 0)]
+    [InlineData(false, VideoStartIntent.FilePosition, "42", 17)]
+    [InlineData(true, VideoStartIntent.FilePosition, "42", 17)]
+    public async Task MultipartExplicitStartUsesTheRequestedFileClock(bool advertised, VideoStartIntent intent, string file, double position)
+    {
+        var handler = new FixtureHandler { AdvertiseMultipart = advertised };
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http); client.SetBaseUrl("https://example.test");
+        using var auth = new AuthService(client, new AuthApi(client));
+        using var manager = new PlaybackManager(new PlaybackApi(client), new CatalogApi(client), auth, client);
+        var first = new FileVersion { FileId = 41 };
+        var second = new FileVersion { FileId = 42 };
+        manager.UseWatchDetail(new()
+        {
+            Versions = [first, second], PlaybackVariants = [new() { Parts =
+                [new() { PartIndex = 2, Versions = [second] }, new() { PartIndex = 1, Versions = [first] }] }],
+        });
+        await manager.StartSessionAsync(second.FileId, position, forceStartPosition: true, videoStartIntent: intent);
+        var start = Assert.Single(handler.Requests.Where(request => request.Path.EndsWith("/start"))).Body;
+        Assert.Equal(file, start.GetProperty("file_id").GetString());
+        Assert.Equal(position, start.GetProperty("start_position").GetDouble());
+        await manager.StopSessionAsync();
+    }
+
+    [Fact]
+    public async Task MultipartFileRewriteDropsTheOriginalFilesTrackIndices()
+    {
+        var handler = new FixtureHandler { AdvertiseMultipart = true };
+        var api = CreateApi(handler);
+        var request = new PlaybackStartRequestV3
+        {
+            FileId = 42, StartPosition = 0, AudioTrackIndex = 3, SubtitleTrackIndex = 4,
+            ClientFeatures = [PlaybackStartRequestV3.MultipartTimelineFeature], MultipartStart = (41, 0),
+        };
+        await api.StartPlaybackV3Async(request);
+        var start = Assert.Single(handler.Requests.Where(entry => entry.Path.EndsWith("/start"))).Body;
+        Assert.Equal("41", start.GetProperty("file_id").GetString());
+        Assert.False(start.TryGetProperty("audio_track_index", out _));
+        Assert.False(start.TryGetProperty("subtitle_track_index", out _));
+    }
+
+    [Fact]
+    public async Task ClientPersistedAudiobookStartKeepsItsPositionAndOmitsMultipartFeature()
+    {
+        var handler = new FixtureHandler { AdvertiseMultipart = true };
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http); client.SetBaseUrl("https://example.test");
+        using var auth = new AuthService(client, new AuthApi(client));
+        using var manager = new PlaybackManager(new PlaybackApi(client), new CatalogApi(client), auth, client);
+        manager.UseWatchDetail(new() { Type = "audiobook", Versions =
+            [new() { FileId = 42, PresentationPartIndex = 2, PresentationPartTotal = 2 }] });
+        await manager.StartSessionAsync(42, 29, disableProgressPersistence: true, videoStartIntent: VideoStartIntent.Resume);
+        var start = Assert.Single(handler.Requests.Where(entry => entry.Path.EndsWith("/start"))).Body;
+        Assert.Equal("\"42\"", start.GetProperty("file_id").GetRawText());
+        Assert.Equal("29", start.GetProperty("start_position").GetRawText());
+        Assert.Equal("client", start.GetProperty("progress_persistence").GetString());
+        Assert.DoesNotContain(start.GetProperty("client_features").EnumerateArray(),
+            token => token.GetString() == PlaybackStartRequestV3.MultipartTimelineFeature);
+        await manager.StopSessionAsync();
+    }
+
+    [Fact]
+    public async Task NegotiatedStartKeepsMultipartProgressWhileTheEffectiveFileIsOutsideTheScopedInventory()
+    {
+        var handler = new FixtureHandler { AdvertiseMultipart = true };
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http); client.SetBaseUrl("https://example.test");
+        using var auth = new AuthService(client, new AuthApi(client));
+        using var manager = new PlaybackManager(new PlaybackApi(client), new CatalogApi(client), auth, client);
+        manager.UseWatchDetail(new() { Type = "movie", PreparedLibraryId = 73, Versions =
+            [new() { FileId = 41, PresentationPartIndex = 1, PresentationPartTotal = 2 }] });
+        var start = await manager.StartSessionAsync(41, 312.5, videoStartIntent: VideoStartIntent.Resume);
+        Assert.Equal(42, start.MediaFileId);
+        Assert.True(manager.UsesMultipartTimeline);
+        Assert.False(manager.IsFinalMultipartPart);
+        await manager.StopSessionAsync();
+    }
+
     [Fact]
     public async Task InterruptedStartRetriesTheIdenticalAttemptAndBody()
     {
@@ -264,6 +394,8 @@ public sealed class PlaybackApiV2Tests
         public bool InterruptFirstStart { get; init; }
         public bool ChangeInstallationOnFirstStart { get; init; }
         public bool FixedSource { get; init; }
+        public bool AdvertiseMultipart { get; init; }
+        public bool ReplaceOnReplan { get; init; }
         public Action? CapabilityReturned { get; set; }
         public Action? FirstStartSent { get; set; }
         public List<string?> StartProfiles { get; } = [];
@@ -288,6 +420,12 @@ public sealed class PlaybackApiV2Tests
                     Content = new StringContent("""{"type":"https://siloserver.org/docs/api/v2/problems/installation_changed","status":409,"detail":"Installation changed"}""", Encoding.UTF8, "application/problem+json")
                 };
             }
+            if (ReplaceOnReplan && path.EndsWith("/replan"))
+                return new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"outcome":"adaptation_unavailable","terminal":{"reason":"replacement_required","retryable":true}}""",
+                        Encoding.UTF8, "application/json")
+                };
             var fixture = path switch
             {
                 "/api/v2/playback/capabilities" => Unconfigured ? "playback_capability_unconfigured" : "playback_capability_available",
@@ -306,7 +444,13 @@ public sealed class PlaybackApiV2Tests
             if (path.EndsWith("/capabilities"))
             {
                 if (FixedSource) json = json.Replace("\"sequenced_progress_v1\"", "\"sequenced_progress_v1\",\"fixed_media_file_v1\"");
+                if (AdvertiseMultipart) json = json.Replace("\"sequenced_progress_v1\"", "\"sequenced_progress_v1\",\"multipart_item_timeline_v1\"");
                 CapabilityReturned?.Invoke();
+            }
+            if (ReplaceOnReplan && path.EndsWith("/start"))
+            {
+                var startCount = StartProfiles.Count;
+                json = json.Replace(Installation, $"11111111-1111-4111-8111-{startCount:D12}");
             }
             return new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
         }

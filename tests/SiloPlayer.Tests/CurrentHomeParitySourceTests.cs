@@ -272,7 +272,8 @@ public sealed class CurrentHomeParitySourceTests
         Assert.Contains("ApplyRefreshedSection(completed, whole, deferProjection)", viewModel);
         Assert.Contains("persisted.WaitAsync(TimeSpan.FromSeconds(5))", viewModel);
         Assert.Contains("\"watched\" => RefreshRows.All", viewModel);
-        Assert.Contains("message.Completed ? RefreshRows.All : RefreshRows.Progress", viewModel);
+        Assert.Contains("message.Completed || message.CanCompleteMultipartItem ? RefreshRows.All : RefreshRows.Progress", viewModel);
+        Assert.Contains("var progressSections = message.RefreshServerProgress", viewModel);
         Assert.Contains("QueueRealtimeRefresh(save.Rows == RefreshRows.All ? \"playback_completed\" : \"playback_progress\", context, save.Rows)", viewModel);
     }
 
