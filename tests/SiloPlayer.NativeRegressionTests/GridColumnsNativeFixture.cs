@@ -510,6 +510,7 @@ internal static class GridColumnsNativeFixture
         {
             var shelf = (FrameworkElement)factory.Invoke(library, [new SiloPlayer.ViewModels.LibraryTabCollectionDisplay { Id = "narrow", Title = "A long collection title", ItemCount = 3 },
                 width, Activator.CreateInstance(factory.GetParameters()[2].ParameterType, nonPublic: true)])!;
+            shelf.VerticalAlignment = VerticalAlignment.Top; // its own height, not the taller neighbour's
             shelves.Children.Add(shelf);
             // The pin, the placeholder title and the item count share the small poster.
             cards.Add(($"library collection {width}", width, width * 1.5, shelf, () => ((Grid)shelf).Children.OfType<Button>()
