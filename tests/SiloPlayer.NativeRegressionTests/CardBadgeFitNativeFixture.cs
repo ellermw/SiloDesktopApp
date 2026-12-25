@@ -341,13 +341,15 @@ internal static class CardBadgeFitNativeFixture
         var first = await RatingLines("initial");
         var pill = Corner(rating, "TopLeft")!.Children.Single();
         ((Action)Field(overlays, nameof(CardOverlayService.Changed)))();
-        if (!first.SequenceEqual(await RatingLines("refresh")) || ReferenceEquals(pill, Corner(rating, "TopLeft")!.Children.Single()))
+        var refreshed = await RatingLines("refresh");
+        if (!first.SequenceEqual(refreshed) || ReferenceEquals(pill, Corner(rating, "TopLeft")!.Children.Single()))
             failures.Add("wide rating: overlay refresh did not rebuild the stack with the same fitted sizes and widths.");
         page.Children.Remove(rating);
         await Task.Delay(120);
         if (rating.IsLoaded) failures.Add("wide rating: card did not unload between visits.");
         page.Children.Add(rating);
-        if (!first.SequenceEqual(await RatingLines("reload")))
+        var reloaded = await RatingLines("reload");
+        if (!first.SequenceEqual(reloaded))
             failures.Add("wide rating: fitted sizes or widths changed after reloading the card.");
     }
 
