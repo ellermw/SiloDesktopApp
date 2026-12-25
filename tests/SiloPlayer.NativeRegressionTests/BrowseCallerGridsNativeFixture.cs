@@ -31,7 +31,7 @@ internal static class BrowseCallerGridsNativeFixture
         serviceField.SetValue(null,new Services(previous,new()
         {
             [typeof(SiloApiClient)]=()=>client,[typeof(AuthService)]=()=>auth,[typeof(CatalogApi)]=()=>catalog,[typeof(SettingsApi)]=()=>settings,
-            [typeof(CollectionsApi)]=()=>new CollectionsApi(client),[typeof(NavigationService)]=()=>navigation,[typeof(SettingsService)]=()=>new SettingsService(Path.Combine(Program.ResultDirectory,"grid-settings")),
+            [typeof(CollectionsApi)]=()=>new CollectionsApi(client),[typeof(HomeApi)]=()=>new HomeApi(client),[typeof(ItemDetailPrefetchCache)]=()=>new ItemDetailPrefetchCache(catalog, auth),[typeof(ToastService)]=()=>new ToastService(),[typeof(NavigationService)]=()=>navigation,[typeof(SettingsService)]=()=>new SettingsService(Path.Combine(Program.ResultDirectory,"grid-settings")),
             [typeof(UICustomizationService)]=()=>presentation,[typeof(CardOverlayService)]=()=>overlays,[typeof(EventChannelClient)]=()=>events,
             [typeof(ImageService)]=()=>images,[typeof(HttpClient)]=()=>http,[typeof(LibraryViewModel)]=()=>new LibraryViewModel(catalog),
             [typeof(SearchViewModel)]=()=>new SearchViewModel(catalog,new PeopleApi(client),new RequestsApi(client),settings),
@@ -132,7 +132,7 @@ internal static class BrowseCallerGridsNativeFixture
                 if(kind=="Library"&&size=="standard")
                 {
                     var factory=typeof(LibraryPage).GetMethod("CreateCollectionCard",BindingFlags.Instance|BindingFlags.NonPublic)!;
-                    var fallback=(FrameworkElement)factory.Invoke(page,[new LibraryTabCollectionDisplay{Id="missing-art",Title="A long user collection title that should wrap across the missing artwork",IsUserCollection=true,ItemCount=3},160d])!;
+                    var fallback=(FrameworkElement)factory.Invoke(page,[new LibraryTabCollectionDisplay{Id="missing-art",Title="A long user collection title that should wrap across the missing artwork",IsUserCollection=true,ItemCount=3},160d,Activator.CreateInstance(factory.GetParameters()[2].ParameterType,nonPublic:true)])!;
                     var overlay=new Grid{HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Top};overlay.Children.Add(fallback);owner.Children.Add(overlay);page.UpdateLayout();await Task.Delay(100);
                     var label=Descendants<TextBlock>(fallback).Single(text=>text.Text.StartsWith("A long user collection")&&text.TextWrapping==TextWrapping.Wrap);
                     var caption=Descendants<TextBlock>(fallback).Single(text=>text.Text=="User collection");
@@ -172,8 +172,9 @@ internal static class BrowseCallerGridsNativeFixture
     {
         var content=(StackPanel)section.FindName("PageContent");
         var width=section.ActualWidth-content.Padding.Left-content.Padding.Right;
-        var columns=presentation.GetPosterColumnCount(Math.Max(280,width));
-        var cardWidth=Math.Max(96,Math.Floor((width-(columns-1)*gap)/columns));
+        // The columns follow the window (here the page is the window); the grid's own width only sizes the cards.
+        var columns=presentation.GetPosterColumnCount(section.ActualWidth);
+        var cardWidth=Math.Max(UICustomizationService.MinimumGridCardWidth,Math.Floor((width-(columns-1)*gap)/columns));
         var layout=(UniformGridLayout)section.FindName("ItemsLayout");
         var loading=(UniformGridLayout)section.FindName("LoadingLayout");
         await Until(()=>

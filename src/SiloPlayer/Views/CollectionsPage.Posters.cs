@@ -239,6 +239,10 @@ public sealed partial class CollectionsPage
             var scale = card.XamlRoot?.RasterizationScale ?? 1;
             var chip = width < (narrowLayout ? 88 : 80) ? Math.Max(24, Math.Floor((width / 2 - 8) * scale) / scale) : narrowLayout ? 36 : 32;
             foreach (var corner in new[] { handle, more }) { corner.Width = chip; corner.Height = chip; corner.Margin = new Thickness(inset); }
+            // Under 64 px two chips cannot sit side by side: the handle goes under More, still there for keyboard reorder.
+            var stacked = width < 64;
+            handle.HorizontalAlignment = stacked ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+            if (stacked) handle.Margin = new Thickness(inset, inset + chip + 4, inset, inset);
             if (placeholder == null || icon == null || title == null) return;
             placeholder.Margin = new Thickness(12, inset, 12, 12);
             top.Height = chip;

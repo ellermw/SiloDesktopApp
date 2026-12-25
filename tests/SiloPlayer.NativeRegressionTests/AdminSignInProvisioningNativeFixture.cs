@@ -742,7 +742,7 @@ internal static class AdminSignInProvisioningNativeFixture
     }
     private static async Task<ContentDialog> Dialog(FrameworkElement page)
     {
-        ContentDialog? dialog = null; await Until(() => (dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).SelectMany(p => Descendants(p.Child)).OfType<ContentDialog>().FirstOrDefault()) != null); return dialog!;
+        ContentDialog? dialog = null; await Until(() => NativeDialogs.IsRealized(dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).SelectMany(p => Descendants(p.Child)).OfType<ContentDialog>().FirstOrDefault())); return dialog!;
     }
     /// <summary>Presses once and waits for the dialog: a click that lands while the page is still closing a dialog is dropped, so a press is repeated only if no dialog opened.</summary>
     private static async Task<ContentDialog> ClickForDialog(FrameworkElement page, string id)

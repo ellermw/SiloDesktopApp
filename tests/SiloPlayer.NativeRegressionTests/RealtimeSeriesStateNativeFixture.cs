@@ -1340,8 +1340,8 @@ internal static partial class RealtimeSeriesStateNativeFixture
     {
         var row = Descendants<Button>((Panel)page.FindName("EpisodesPanel"))
             .SingleOrDefault(button => button.Tag as string == contentId);
-        return row != null && Descendants<Grid>(row).Any(grid =>
-            AutomationProperties.GetName(grid) == "Watched" && grid.Visibility == Visibility.Visible);
+        // The shared still overlay owns the check since #632; the caption no longer draws one.
+        return row != null && Descendants<SiloPlayer.Controls.CardWatchStatusIndicator>(row).Any(mark => mark.Visibility == Visibility.Visible);
     }
 
     private static async Task UntilAsync(Func<bool> condition)

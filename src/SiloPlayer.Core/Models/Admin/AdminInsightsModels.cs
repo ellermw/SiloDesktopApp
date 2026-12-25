@@ -26,11 +26,15 @@ public sealed class AdminInsightsCapabilities
     [JsonRequired, JsonPropertyName("available")] public bool Available { get; set; }
     /// <summary>Activity per-bucket accounts/profiles and end_reasons; Titles least_finished; Devices client_versions, protocol_buckets, subtitles, audio; People top_profiles.</summary>
     [JsonRequired, JsonPropertyName("breakdowns")] public bool Breakdowns { get; set; }
+    /// <summary>Devices' client versions and the Problems reads' sessions and refusals carry <c>client_build</c> (official #6691).</summary>
+    [JsonPropertyName("client_build")] public bool ClientBuild { get; set; }
     /// <summary>The Library read is served.</summary>
     [JsonRequired, JsonPropertyName("library")] public bool Library { get; set; }
     [JsonRequired, JsonPropertyName("node_egress_daily")] public bool NodeEgressDaily { get; set; }
     /// <summary>The Problems read is served (official e0fef3293, #6210). Absent on an older server, which reads as false; not required.</summary>
     [JsonPropertyName("problems")] public bool Problems { get; set; }
+    /// <summary>The paged Problems read is served, with daily counts, per-list pages and kind filters (official #6431). False on a server without it.</summary>
+    [JsonPropertyName("problems_page")] public bool ProblemsPage { get; set; }
     /// <summary>Activity, Devices, Titles and title detail accept profile_id together with user_id.</summary>
     [JsonRequired, JsonPropertyName("profile_filter")] public bool ProfileFilter { get; set; }
     [JsonRequired, JsonPropertyName("revision")] public string Revision { get; set; } = "";
@@ -515,6 +519,8 @@ public sealed class AdminInsightsResolutionChange
 
 public sealed class AdminInsightsClientVersionRow
 {
+    /// <summary>Build of that version the client reported; each build is its own row. Empty when unknown or from an older server.</summary>
+    [JsonPropertyName("client_build")] public string ClientBuild { get; set; } = "";
     [JsonRequired, JsonPropertyName("client_name")] public string ClientName { get; set; } = "";
     [JsonRequired, JsonPropertyName("client_version")] public string ClientVersion { get; set; } = "";
     [JsonRequired, JsonPropertyName("device_platform")] public string DevicePlatform { get; set; } = "";
@@ -698,10 +704,10 @@ public sealed class AdminInsightsAIPoint
 // ── problems ─────────────────────────────────────────────────
 
 /// <summary>
-/// GET /admin/insights/problems (official e0fef3293, #6210): playback sessions that failed to start, buffered heavily or ended
+/// What both Problems reads report (official e0fef3293, #6210): playback sessions that failed to start, buffered heavily or ended
 /// before a picture, and refused playback starts, over the window.
 /// </summary>
-public sealed class AdminInsightsProblems
+public abstract class AdminInsightsProblemsReport
 {
     [JsonRequired, JsonPropertyName("from")] public string From { get; set; } = "";
     [JsonRequired, JsonPropertyName("to")] public string To { get; set; } = "";
@@ -714,13 +720,54 @@ public sealed class AdminInsightsProblems
     [JsonRequired, JsonPropertyName("group_by")] public string GroupBy { get; set; } = "";
     /// <summary>Most sessions first, at most 200.</summary>
     [JsonRequired, JsonPropertyName("groups")] public List<AdminInsightsProblemsGroup> Groups { get; set; } = [];
-    [JsonRequired, JsonPropertyName("groups_truncated")] public bool GroupsTruncated { get; set; }
-    /// <summary>The newest 100 problem sessions.</summary>
     [JsonRequired, JsonPropertyName("problems")] public List<AdminInsightsProblemSession> Problems { get; set; } = [];
-    [JsonRequired, JsonPropertyName("problems_truncated")] public bool ProblemsTruncated { get; set; }
-    /// <summary>The newest 100 refusal groups of every kind.</summary>
     [JsonRequired, JsonPropertyName("refusals")] public List<AdminInsightsProblemRefusal> Refusals { get; set; } = [];
+}
+
+/// <summary>GET /admin/insights/problems: fixed lists (200 groups, the newest 100 of the others), each saying whether it was cut.</summary>
+public sealed class AdminInsightsProblems : AdminInsightsProblemsReport
+{
+    [JsonRequired, JsonPropertyName("groups_truncated")] public bool GroupsTruncated { get; set; }
+    [JsonRequired, JsonPropertyName("problems_truncated")] public bool ProblemsTruncated { get; set; }
     [JsonRequired, JsonPropertyName("refusals_truncated")] public bool RefusalsTruncated { get; set; }
+}
+
+/// <summary>
+/// GET /admin/insights/problems/page (official #6431): one page of each list, with cursors for the next, and daily counts over the
+/// whole window. The totals and positions are present because the read asks for them (<c>include_total</c>).
+/// </summary>
+public sealed class AdminInsightsProblemsPage : AdminInsightsProblemsReport
+{
+    /// <summary>The report cutoff every continuation cursor carries.</summary>
+    [JsonRequired, JsonPropertyName("as_of")] public string AsOf { get; set; } = "";
+    /// <summary>Sessions and refused attempts per local day over the whole window, oldest first; empty days are left out.</summary>
+    [JsonRequired, JsonPropertyName("timeline")] public List<AdminInsightsProblemsDay> Timeline { get; set; } = [];
+    [JsonRequired, JsonPropertyName("groups_page")] public AdminInsightsPageInfo GroupsPage { get; set; } = new();
+    [JsonPropertyName("groups_total")] public long? GroupsTotal { get; set; }
+    [JsonPropertyName("groups_before")] public long? GroupsBefore { get; set; }
+    [JsonRequired, JsonPropertyName("problems_page")] public AdminInsightsPageInfo ProblemsPage { get; set; } = new();
+    [JsonPropertyName("problems_total")] public long? ProblemsTotal { get; set; }
+    [JsonPropertyName("problems_before")] public long? ProblemsBefore { get; set; }
+    [JsonRequired, JsonPropertyName("refusals_page")] public AdminInsightsPageInfo RefusalsPage { get; set; } = new();
+    [JsonPropertyName("refusals_total")] public long? RefusalsTotal { get; set; }
+    [JsonPropertyName("refusals_before")] public long? RefusalsBefore { get; set; }
+}
+
+public sealed class AdminInsightsPageInfo
+{
+    [JsonRequired, JsonPropertyName("has_more")] public bool HasMore { get; set; }
+    [JsonPropertyName("next_cursor")] public string? NextCursor { get; set; }
+}
+
+public sealed class AdminInsightsProblemsDay
+{
+    [JsonRequired, JsonPropertyName("date")] public string Date { get; set; } = "";
+    [JsonRequired, JsonPropertyName("failed_starts")] public long FailedStarts { get; set; }
+    [JsonRequired, JsonPropertyName("heavy_buffering")] public long HeavyBuffering { get; set; }
+    [JsonRequired, JsonPropertyName("ended_before_picture")] public long EndedBeforePicture { get; set; }
+    [JsonRequired, JsonPropertyName("fault")] public long Fault { get; set; }
+    [JsonRequired, JsonPropertyName("not_supported")] public long NotSupported { get; set; }
+    [JsonRequired, JsonPropertyName("policy")] public long Policy { get; set; }
 }
 
 public sealed class AdminInsightsProblemsCoverage
@@ -790,6 +837,9 @@ public sealed class AdminInsightsProblemSession
     [JsonRequired, JsonPropertyName("profile_id")] public string ProfileId { get; set; } = "";
     [JsonRequired, JsonPropertyName("profile_name")] public string ProfileName { get; set; } = "";
     [JsonRequired, JsonPropertyName("client_name")] public string ClientName { get; set; } = "";
+    /// <summary>The app version and build the client reported; empty when unknown or from an older server.</summary>
+    [JsonPropertyName("client_version")] public string ClientVersion { get; set; } = "";
+    [JsonPropertyName("client_build")] public string ClientBuild { get; set; } = "";
     [JsonRequired, JsonPropertyName("device_platform")] public string DevicePlatform { get; set; } = "";
     [JsonRequired, JsonPropertyName("device_model")] public string DeviceModel { get; set; } = "";
     [JsonRequired, JsonPropertyName("play_method")] public string PlayMethod { get; set; } = "";
@@ -817,6 +867,8 @@ public sealed class AdminInsightsProblemRefusal
     [JsonRequired, JsonPropertyName("profile_id")] public string ProfileId { get; set; } = "";
     [JsonRequired, JsonPropertyName("profile_name")] public string ProfileName { get; set; } = "";
     [JsonRequired, JsonPropertyName("client_name")] public string ClientName { get; set; } = "";
+    [JsonPropertyName("client_version")] public string ClientVersion { get; set; } = "";
+    [JsonPropertyName("client_build")] public string ClientBuild { get; set; } = "";
     [JsonRequired, JsonPropertyName("device_platform")] public string DevicePlatform { get; set; } = "";
     [JsonRequired, JsonPropertyName("device_model")] public string DeviceModel { get; set; } = "";
 }

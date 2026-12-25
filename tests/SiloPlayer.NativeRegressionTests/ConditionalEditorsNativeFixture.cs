@@ -546,7 +546,7 @@ internal static partial class ConditionalEditorsNativeFixture
             action = menu.Items.OfType<MenuFlyoutItem>().Single(row => row.Text == "Match Item");
             ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(action).GetPattern(PatternInterface.Invoke)).Invoke();
             menu.Hide();
-            await UntilAsync(() => (active = OpenDialogs(owner.XamlRoot).OfType<MatchItemDialog>().SingleOrDefault()) != null);
+            await UntilAsync(() => NativeDialogs.IsRealized(active = OpenDialogs(owner.XamlRoot).OfType<MatchItemDialog>().SingleOrDefault()));
             var dialog = active ?? throw new InvalidOperationException("Audiobook card Match did not open its dialog.");
             await UntilAsync(() => ((Button)dialog.FindName("SearchButton")).IsEnabled);
             Check(wire.MatchHintsUri?.Query.TrimStart('?').Split('&').Contains("library_id=7") == true, "audiobook card hints lost the launching library scope");

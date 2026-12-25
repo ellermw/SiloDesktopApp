@@ -470,7 +470,7 @@ internal static class AdminSignInGroupMappingNativeFixture
     }
     private static async Task<ContentDialog> Dialog(FrameworkElement page)
     {
-        ContentDialog? dialog = null; await Until(() => (dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).SelectMany(p => Descendants(p.Child)).OfType<ContentDialog>().FirstOrDefault()) != null); return dialog!;
+        ContentDialog? dialog = null; await Until(() => NativeDialogs.IsRealized(dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).SelectMany(p => Descendants(p.Child)).OfType<ContentDialog>().FirstOrDefault())); return dialog!;
     }
     private static async Task<ContentDialog> ClickForDialog(FrameworkElement page, string id)
     {

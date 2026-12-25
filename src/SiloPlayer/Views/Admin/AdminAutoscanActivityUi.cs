@@ -63,8 +63,8 @@ internal static class AutoscanUi
         {
             "chevron-left" => "m15 18-6-6 6-6",
             "chevron-right" => "m9 18 6-6-6-6",
-            "chevrons-left" => "m11 17-5-5 5-5 m18 17-5-5 5-5",
-            "chevrons-right" => "m6 17 5-5-5-5 m13 17 5-5-5-5",
+            "chevrons-left" => "m11 17-5-5 5-5 M18 17l-5-5 5-5",
+            "chevrons-right" => "m6 17 5-5-5-5 M13 17l5-5-5-5",
             "square" => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
             "scan-line" => "M3 7V5a2 2 0 0 1 2-2h2 M17 3h2a2 2 0 0 1 2 2v2 M21 17v2a2 2 0 0 1-2 2h-2 M7 21H5a2 2 0 0 1-2-2v-2 M7 12h10",
             "clock" => "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 6v6l4 2",
@@ -203,18 +203,27 @@ internal static class AutoscanUi
         return button;
     }
 
-    /// <summary>The official <c>TablePagination</c>: summary, optional rows selector and first/previous/numbered/next/last buttons (hidden at one page).</summary>
+    /// <summary>
+    /// The official <c>TablePagination</c>: summary, optional rows selector and first/previous/numbered/next/last buttons (hidden at one page).
+    /// With <paramref name="cursor"/> the list is read by cursor (official <c>cursorPage</c>, #6431): it moves back through the pages it has
+    /// visited or on to the next one only, so it shows "Page n" and no numbers or last page.
+    /// </summary>
     internal static FrameworkElement Pagination(string id, long total, int page, int pageSize, Action<int> goTo, Action<int>? setSize, IReadOnlyList<int> sizes,
-        string? summaryKey, bool fetching = false, bool phone = false, int maxPages = int.MaxValue)
+        string? summaryKey, bool fetching = false, bool phone = false, int maxPages = int.MaxValue, (long Before, int Rows, bool HasMore)? cursor = null)
     {
+        var sequential = cursor.HasValue;
         var pageCount = (int)Math.Min(maxPages, Math.Max(1, (total + pageSize - 1) / pageSize));
-        var safe = Math.Min(Math.Max(page, 0), pageCount - 1);
-        var from = (long)safe * pageSize + 1; var to = Math.Min((long)(safe + 1) * pageSize, total);
+        var safe = sequential ? page : Math.Min(Math.Max(page, 0), pageCount - 1);
+        // Earlier rows can expire while a cursor still points at the same boundary, so a cursor list says how many precede the page.
+        var before = cursor?.Before ?? (long)safe * pageSize;
+        var from = before + 1; var to = Math.Min(before + (cursor?.Rows ?? pageSize), total);
         var grid = new Grid { ColumnSpacing = 16, RowSpacing = 8 };
         grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var left = new WrapPanel { HorizontalSpacing = 16, VerticalSpacing = 8 };
         var summary = Text(A.T(summaryKey ?? "web.ui.pagination.summary", new { from, to, total, count = total }), 12, true);
         summary.Opacity = fetching ? 0.6 : 1; AutomationProperties.SetAutomationId(summary, id + "Summary"); left.Children.Add(summary);
+        // The row is as tall as the rows menu; a panel that does not centre its children would leave the sentence above that line.
+        if (sequential && setSize != null) summary.Margin = new(0, 8, 0, 0);
         if (setSize != null)
         {
             var rows = Inline(8); rows.Children.Add(Text(A.T("web.ui.pagination.rows"), 12, true));
@@ -226,12 +235,18 @@ internal static class AutoscanUi
             rows.Children.Add(select); left.Children.Add(rows);
         }
         grid.Children.Add(left);
-        if (pageCount > 1)
+        if (sequential ? safe > 0 || cursor!.Value.HasMore : pageCount > 1)
         {
+            var more = sequential ? cursor!.Value.HasMore : safe < pageCount - 1;
             var nav = Inline(4); AutomationProperties.SetName(nav, A.T("web.ui.pagination.label"));
             nav.Children.Add(IconButton("chevrons-left", A.T("web.ui.pagination.first"), id + "First", () => goTo(0), safe > 0, size: 32));
             nav.Children.Add(IconButton("chevron-left", A.T("web.ui.pagination.previous"), id + "Previous", () => goTo(safe - 1), safe > 0, size: 32));
-            if (phone) nav.Children.Add(Text(A.T("web.ui.pagination.compact", new { page = safe + 1, pages = pageCount }), 12, true));
+            if (sequential)
+            {
+                var current = Text(A.T("web.ui.pagination.page", new { page = safe + 1 }), 12, true); current.VerticalAlignment = VerticalAlignment.Center; current.Margin = new(8, 0, 8, 0);
+                AutomationProperties.SetItemStatus(current, "current"); nav.Children.Add(current);
+            }
+            else if (phone) nav.Children.Add(Text(A.T("web.ui.pagination.compact", new { page = safe + 1, pages = pageCount }), 12, true));
             else
                 foreach (var entry in D.PageWindow(safe, pageCount))
                 {
@@ -243,13 +258,42 @@ internal static class AutoscanUi
                     button.Click += (_, _) => goTo(index);
                     nav.Children.Add(button);
                 }
-            nav.Children.Add(IconButton("chevron-right", A.T("web.ui.pagination.next"), id + "Next", () => goTo(safe + 1), safe < pageCount - 1, size: 32));
-            nav.Children.Add(IconButton("chevrons-right", A.T("web.ui.pagination.last"), id + "Last", () => goTo(pageCount - 1), safe < pageCount - 1, size: 32));
+            nav.Children.Add(IconButton("chevron-right", A.T("web.ui.pagination.next"), id + "Next", () => goTo(safe + 1), more, size: 32));
+            if (!sequential) nav.Children.Add(IconButton("chevrons-right", A.T("web.ui.pagination.last"), id + "Last", () => goTo(pageCount - 1), more, size: 32));
             if (phone) { Grid.SetRow(nav, 1); grid.RowDefinitions.Add(new() { Height = GridLength.Auto }); grid.RowDefinitions.Add(new() { Height = GridLength.Auto }); Grid.SetColumnSpan(left, 2); Grid.SetColumnSpan(nav, 2); }
             else Grid.SetColumn(nav, 1);
             grid.Children.Add(nav);
         }
+        if (sequential) FitCursorPager(grid);
         return grid;
+    }
+
+    /// <summary>The width under which the official pager stacks (its <c>sm</c> breakpoint, less the page and card padding).</summary>
+    private const double StackedPagerWidth = 560;
+
+    /// <summary>
+    /// A cursor pager follows its own width (official <c>flex-col sm:flex-row</c>): narrow, the buttons sit under the summary from the
+    /// start edge and the "Rows" label is hidden; the rows menu keeps that name for assistive technology.
+    /// </summary>
+    private static void FitCursorPager(Grid grid)
+    {
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        var left = (WrapPanel)grid.Children[0];
+        var label = left.Children.Count > 1 ? ((Panel)left.Children[1]).Children[0] : null;
+        var nav = grid.Children.Count > 1 ? (FrameworkElement)grid.Children[1] : null;
+        grid.SizeChanged += (_, args) =>
+        {
+            var narrow = args.NewSize.Width < StackedPagerWidth;
+            if (label != null) label.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+            Grid.SetColumnSpan(left, narrow ? 2 : 1);
+            grid.RowSpacing = narrow ? 12 : 8;
+            if (nav == null) return;
+            Grid.SetRow(nav, narrow ? 1 : 0);
+            Grid.SetColumn(nav, narrow ? 0 : 1);
+            Grid.SetColumnSpan(nav, narrow ? 2 : 1);
+            nav.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        };
     }
 
     /// <summary>The summary text of a pager built by <see cref="Pagination"/>, so a fetch can dim it without rebuilding the pager.</summary>

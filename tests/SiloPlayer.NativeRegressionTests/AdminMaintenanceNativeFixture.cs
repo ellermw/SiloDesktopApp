@@ -480,7 +480,7 @@ internal static class AdminMaintenanceNativeFixture
             Invoke(source);
             ContentDialog? found = null;
             Button? Named(string name) => found == null ? null : Descendants(found).OfType<Button>().FirstOrDefault(button => button.Name == name);
-            await Until(() => (found = OpenDialog(page)) != null && Named("PrimaryButton") is { IsLoaded: true } && Named("CloseButton") is { IsLoaded: true }, "restart confirmation");
+            await Until(() => NativeDialogs.IsRealized(found = OpenDialog(page)) && Named("PrimaryButton") is { IsLoaded: true } && Named("CloseButton") is { IsLoaded: true }, "restart confirmation");
             await Task.Delay(300);
             return (found!, Named("PrimaryButton")!, Named("CloseButton")!);
         }
@@ -565,7 +565,7 @@ internal static class AdminMaintenanceNativeFixture
         await Until(() => button.IsLoaded && button.IsEnabled, "Import Catalog ready");
         Invoke(button);
         ContentDialog? dialog = null;
-        await Until(() => (dialog = OpenDialog(page)) != null && Find<Button>(dialog, "MaintenanceImportSubmit") is { IsLoaded: true }, "import dialog shown");
+        await Until(() => NativeDialogs.IsRealized(dialog = OpenDialog(page)) && Find<Button>(dialog, "MaintenanceImportSubmit") is { IsLoaded: true }, "import dialog shown");
         await Until(() => page.Controller?.State.DialogOpen == true, "dialog state open");
         return dialog!;
     }

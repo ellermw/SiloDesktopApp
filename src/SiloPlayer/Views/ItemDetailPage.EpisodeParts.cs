@@ -78,36 +78,46 @@ public sealed partial class ItemDetailPage
 
         var selectedId = _selectedEpisodePart?.ContentId;
         _selectedEpisodePart = null;
-        EpisodePartsTabs.Children.Clear();
-        EpisodePartsHeader.Visibility = Visibility.Collapsed;
-        if (_episodeRangeRow is not { SpannedEpisodes: { } parts } first || !EpisodeRange.PartsDiffer(first))
+        if (_episodeRangeRow is not { SpannedEpisodes: { } spanned } first || !EpisodeRange.PartsDiffer(first))
         {
+            EpisodePartsTabs.Children.Clear();
+            EpisodePartsHeader.Visibility = Visibility.Collapsed;
             _episodePartsContentId = null;
             UpdateEpisodePartTitles();
             if (item?.Type == "episode") RenderOverview();
             return;
         }
 
-        if (selectedId == null || selectedId != first.ContentId && !parts.Any(part => part.ContentId == selectedId))
-            selectedId = item?.ContentId;
-        var selectedIndex = 0;
-        AddEpisodePartTab(first.SeasonNumber, new SpannedEpisode
+        SpannedEpisode[] parts =
+        [
+            new()
+            {
+                ContentId = first.ContentId,
+                EpisodeNumber = first.EpisodeNumber,
+                Title = first.Title,
+                Overview = first.Overview,
+                MachineTranslatedFields = first.MachineTranslatedFields,
+            },
+            .. spanned,
+        ];
+        var selectedIndex = Array.FindIndex(parts, part => part.ContentId == selectedId);
+        if (selectedIndex < 0) selectedIndex = Array.FindIndex(parts, part => part.ContentId == item?.ContentId);
+        // A refresh of the same parts keeps their tabs, and with them the viewer's focus and scroll position.
+        var tabs = EpisodePartsTabs.Children.OfType<ToggleButton>().ToArray();
+        if (_episodePartsContentId == first.ContentId && tabs.Length == parts.Length && tabs.Zip(parts).All(pair =>
+            pair.First.Tag is SpannedEpisode shown && shown.ContentId == pair.Second.ContentId
+            && shown.EpisodeNumber == pair.Second.EpisodeNumber && shown.Title == pair.Second.Title))
         {
-            ContentId = first.ContentId,
-            EpisodeNumber = first.EpisodeNumber,
-            Title = first.Title,
-            Overview = first.Overview,
-            MachineTranslatedFields = first.MachineTranslatedFields,
-        });
-        foreach (var part in parts)
+            for (var index = 0; index < tabs.Length; index++) tabs[index].Tag = parts[index];
+        }
+        else
         {
-            if (selectedId == part.ContentId)
-                selectedIndex = EpisodePartsTabs.Children.Count;
-            AddEpisodePartTab(first.SeasonNumber, part);
+            EpisodePartsTabs.Children.Clear();
+            foreach (var part in parts) AddEpisodePartTab(first.SeasonNumber, part);
         }
         _episodePartsContentId = first.ContentId;
         EpisodePartsHeader.Visibility = Visibility.Visible;
-        SelectEpisodePart(selectedIndex);
+        SelectEpisodePart(Math.Max(0, selectedIndex));
     }
 
     private void ClearEpisodeRangePresentation()

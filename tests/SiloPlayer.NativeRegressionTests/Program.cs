@@ -43,6 +43,7 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log(e.ExceptionObject.ToString()!);
         try
         {
+            NativeDisplayState.Start();
             WinRT.ComWrappersSupport.InitializeComWrappers();
             Application.Start(_ =>
             {
@@ -833,7 +834,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await ProfileMenuNavigationNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "profile-menu-navigation" or "profile-history")
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "profile-menu-navigation" or "profile-history" or "grid-columns")
             {
                 await ProfileMenuNavigationNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;

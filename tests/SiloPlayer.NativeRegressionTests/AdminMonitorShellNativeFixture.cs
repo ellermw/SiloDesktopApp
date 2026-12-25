@@ -235,7 +235,8 @@ internal static partial class AdminMonitorShellNativeFixture
             .AddSingleton(new AdminInsightsApi(client)).AddSingleton<AdminInsightsRefreshGate>().AddSingleton(new AdminPlaybackHistoryApi(client))
             .AddSingleton(new AdminPageRegistration(AdminRoute.PlaybackHistory, typeof(AdminPlaybackHistoryPage)))
             .AddSingleton<IDashboardLayoutCache, DashboardMemoryLayoutCache>().AddAdminInsights()
-            .AddSingleton<ThemeService>().AddSingleton<AccessibilityService>();
+            .AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
+            .AddSingleton(new AdminInsightsProblemsPreferences(Path.Combine(Program.ResultDirectory, "insights-problems-view")));
         if (mode == "sidebar-navigation")
             foreach (var leaf in AdminRouteCatalog.Sections.Where(section => section.Id != "monitor")
                 .SelectMany(section => section.Entries.OfType<AdminNavTopic>()).SelectMany(topic => topic.Leaves)
@@ -255,7 +256,11 @@ internal static partial class AdminMonitorShellNativeFixture
             if (mode is "" or "insights-tabs") await InsightsTabsAsync(window, server, auth, navigation, services.GetRequiredService<ToastService>()).WaitAsync(TimeSpan.FromMinutes(6));
             if (mode is "" or "insights-people") await InsightsPeopleAsync(window, server, auth, navigation).WaitAsync(TimeSpan.FromMinutes(8));
             if (mode is "" or "insights-ai") await InsightsAiAsync(window, server, auth, navigation).WaitAsync(TimeSpan.FromMinutes(8));
-            if (mode is "" or "insights-problems") await InsightsProblemsAsync(window, server, auth, navigation).WaitAsync(TimeSpan.FromMinutes(8));
+            if (mode is "" or "insights-problems")
+            {
+                await InsightsProblemsAsync(window, server, auth, navigation).WaitAsync(TimeSpan.FromMinutes(8));
+                await InsightsProblemsPagesAsync(window, server, navigation).WaitAsync(TimeSpan.FromMinutes(8));
+            }
             if (mode is "" or "subtitle-jobs") await RunShellCaseAsync(() => SubtitleJobsAsync(window, server, auth, store, navigation,
                 services.GetRequiredService<ToastService>()).WaitAsync(TimeSpan.FromMinutes(3)));
             if (mode is "" or "activity") await RunShellCaseAsync(() => ActivityAsync(window, server, store));
@@ -795,7 +800,7 @@ internal static partial class AdminMonitorShellNativeFixture
         await Task.Delay(300);
         var messageRowState = rowStates[firstSession.SessionId]!;
         var pendingDialog = (Task)typeof(AdminActivityPage).GetMethod("ShowMessageDialogAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page, new[] { (object)firstSession, messageRowState })!;
-        await Until(() => Field(page, "_messageDialog") != null);
+        await Until(() => NativeDialogs.IsRealized(Field(page, "_messageDialog") as ContentDialog));
         var messageDialog = (ContentDialog)Field(page, "_messageDialog")!;
         ((TextBox)Field(page, "_messageDraft")!).Text = "Synthetic pending message";
         await Until(() => Descendants(messageDialog).OfType<Button>().Any(button => button.Name == "PrimaryButton"));
@@ -931,7 +936,7 @@ internal static partial class AdminMonitorShellNativeFixture
         var first = old.Sessions.First();
         var messageTask = (Task)typeof(AdminActivityPage).GetMethod("ShowMessageDialogAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(page, new[] { (object)first, states[first.SessionId]! })!;
-        await Until(() => Field(page, "_messageDialog") != null);
+        await Until(() => NativeDialogs.IsRealized(Field(page, "_messageDialog") as ContentDialog));
         var draft = (TextBox)Field(page, "_messageDraft")!;
         draft.Text = "retired synthetic private draft";
         auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "user" });

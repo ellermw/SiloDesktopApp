@@ -251,14 +251,14 @@ internal static class Oct24UiControlsNativeFixture
     {
         var page = new SettingsPage { Width = 1000, Height = 800 }; parent.Children.Add(page); attached.Add(page); await Task.Delay(60);
         Call(page, "HomeImport_Click", new Button(), new RoutedEventArgs());
-        await Until(() => Read(page, "_layoutTransferPreview") is ContentDialog);
+        await Until(() => NativeDialogs.IsRealized(Read(page, "_layoutTransferPreview") as ContentDialog));
         var input = (ContentDialog)Read(page, "_layoutTransferPreview")!;
         try
         {
             await Until(() => All<Button>(input).Any(b => b.Name == "PrimaryButton"));
             All<TextBox>(input).Single(t => t.AcceptsReturn).Text = HomeLayoutTransfer.Serialize(new HomeLayoutFile { ServerId = "same", Pages = [new()] });
             Click(All<Button>(input).Single(b => b.Name == "PrimaryButton"));
-            await Until(() => Read(page, "_layoutTransferPreview") is ContentDialog next && !ReferenceEquals(next, input));
+            await Until(() => Read(page, "_layoutTransferPreview") is ContentDialog next && !ReferenceEquals(next, input) && NativeDialogs.IsRealized(next));
             var preview = (ContentDialog)Read(page, "_layoutTransferPreview")!;
             await Until(() => All<Button>(preview).Any(b => b.Name == "CloseButton"));
             await MediaParityNativeFixture.CaptureAsync((FrameworkElement)preview.Content, "oct24-home-reset-preview.png");

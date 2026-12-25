@@ -22,7 +22,7 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
     private Task _currentRead = Task.CompletedTask;
     private int _navigation;
     private AdminInsightsFilterState? _filters;
-    private (object?, bool, bool, object?, object?, AdminInsightsFilterState?, object?) _rendered;
+    private (object?, bool, bool, object?, object?, AdminInsightsFilterState?, object?, bool) _rendered;
     private bool _renderQueued;
     private bool _disposed;
 
@@ -43,6 +43,12 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
     /// <summary>The result is a placeholder for another window, not the requested data.</summary>
     protected bool IsPlaceholder { get; private set; }
 
+    /// <summary>A read is on its way, a re-read of the result on screen included. Drawn again for it only where <see cref="ShowsFetching"/>.</summary>
+    protected bool IsFetching { get; private set; }
+
+    /// <summary>The body changes while a read is on its way (the Problems pagers take no press).</summary>
+    protected virtual bool ShowsFetching => false;
+
     /// <summary>Everything this read depends on except the authority: the same key is the same result.</summary>
     protected abstract string KeyFor(AdminInsightsFilterState filters);
     protected abstract Task<T> LoadAsync(MonitorAuthorityLease lease, AdminInsightsFilterState filters, bool refresh, CancellationToken ct);
@@ -51,6 +57,9 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
 
     /// <summary>What the body shows of the location beyond the page's filters (the Problems grouping and filters); a change draws it again.</summary>
     protected virtual object? OwnState => null;
+
+    /// <summary>A read ended in failure, with or without an earlier result to keep on screen.</summary>
+    protected virtual void OnReadFailed() { }
 
     /// <summary>
     /// The load error of a first read that failed. A tab whose controls must stay on screen to recover (People keeps its search box) draws
@@ -71,6 +80,7 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
 
     public Task RefreshAsync()
     {
+        if (!_disposed) OnRefreshing();
         if (!_disposed) _reader?.Invalidate();
         return Request(force: true);
     }
@@ -85,7 +95,7 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
         try
         {
             key = KeyFor(filters);
-            load = ct => LoadAsync(_lease, filters, refresh, ct);
+            load = CreateLoad(_lease, filters, refresh);
         }
         catch (ArgumentException error)
         {
@@ -116,6 +126,16 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
         Render();
     }
 
+    /// <summary>
+    /// The read for the key just made. It may start later, behind another one, so a tab whose key holds more than the filters takes
+    /// what it needs here.
+    /// </summary>
+    protected virtual Func<CancellationToken, Task<T>> CreateLoad(MonitorAuthorityLease lease, AdminInsightsFilterState filters, bool refresh)
+        => ct => LoadAsync(lease, filters, refresh, ct);
+
+    /// <summary>Refresh was pressed, before the read it starts.</summary>
+    protected virtual void OnRefreshing() { }
+
     /// <summary>Re-draws from the current state.</summary>
     protected void Redraw()
     {
@@ -139,10 +159,12 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
         if (_disposed || _filters == null) return;
         var filters = _filters;
         var view = _reader?.View ?? AdminInsightsReadView<T>.Idle;
-        var signature = ((object?)view.Data, view.IsPlaceholder, view.IsLoading, (object?)view.Error, (object?)view.RefreshError, (AdminInsightsFilterState?)filters, OwnState);
+        var signature = ((object?)view.Data, view.IsPlaceholder, view.IsLoading, (object?)view.Error, (object?)view.RefreshError, (AdminInsightsFilterState?)filters, OwnState, ShowsFetching && view.IsFetching);
         if (_rendered.Equals(signature)) return;
         _rendered = signature;
         IsPlaceholder = view.IsPlaceholder;
+        IsFetching = view.IsFetching;
+        if (!view.IsFetching && (view.Error ?? view.RefreshError) != null) OnReadFailed();
         _refreshNotice.Child = view.RefreshError is { } refreshError
             ? AdminInsightsUi.Notice(AdminInsightsText.T("web.admin.insights.loadError") + " " + refreshError.Message)
             : null;

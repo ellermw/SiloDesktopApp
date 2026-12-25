@@ -429,7 +429,8 @@ internal static class CardBadgeFitNativeFixture
         var top = (Panel)settings.FindName("OverlayPreviewTopLeft");
         var mark = (CardWatchStatusIndicator)settings.FindName("OverlayPreviewWatch");
         var update = typeof(SettingsPage).GetMethod("UpdateCardOverlayPreview", Hidden)!;
-        ((Panel)preview.Parent).Children.Remove(preview);
+        // An unloaded page reports no Parent for its named elements: find the preview's panel from the page's content.
+        if (!Detach((DependencyObject)settings.Content, preview)) throw new InvalidOperationException("The profile overlay preview is not in the Settings page.");
         page.Children.Add(preview);
         var layer = (Grid)preview.Child;
         foreach (var variant in new[] { "movie", "show" })
@@ -593,6 +594,17 @@ internal static class CardBadgeFitNativeFixture
             if (child is StackPanel column)
                 foreach (var part in column.Children.OfType<FrameworkElement>().Where(part => part.Visibility == Visibility.Visible)) yield return part;
             else yield return child;
+    }
+
+    private static bool Detach(DependencyObject root, FrameworkElement target)
+    {
+        if (root is Panel panel)
+        {
+            if (panel.Children.Contains(target)) { panel.Children.Remove(target); return true; }
+            return panel.Children.OfType<DependencyObject>().Any(child => Detach(child, target));
+        }
+        var content = root switch { Border border => border.Child, ScrollViewer scroll => scroll.Content, ContentControl control => control.Content, _ => null };
+        return content is DependencyObject childRoot && Detach(childRoot, target);
     }
 
     private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : DependencyObject

@@ -366,7 +366,7 @@ internal static class HomeRowsCollectionsNativeFixture
         ] } };
         var gallery = RecipeGalleryDialog.ShowAsync(parent.XamlRoot, catalog, "Home");
         ContentDialog? dialog = null;
-        await Until(() => (dialog = Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).FirstOrDefault()) != null);
+        await Until(() => NativeDialogs.IsRealized(dialog = Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).FirstOrDefault()));
         try
         {
             await Task.Delay(500); dialog!.UpdateLayout();
@@ -624,7 +624,7 @@ internal static class HomeRowsCollectionsNativeFixture
                 { Type = "collection", Category = "hand_picked", Presets = [new() { Key = "collection_pick_" + index, DisplayName = $"Fixture row {index}", Icon = "📁", DescriptionShort = "Show one collection, with a description long enough to wrap onto a second line." }] }).ToList() } };
             var gallery = RecipeGalleryDialog.ShowAsync(parent.XamlRoot, catalog, "Home");
             ContentDialog? dialog = null;
-            await Until(() => (dialog = Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).FirstOrDefault()) != null);
+            await Until(() => NativeDialogs.IsRealized(dialog = Popups(parent.XamlRoot).SelectMany(popup => All<ContentDialog>(popup)).FirstOrDefault()));
             await Task.Delay(400); dialog!.UpdateLayout();
             var open = dialog;
             ScrollViewer Cards() => All<ScrollViewer>(open).First(viewer => viewer.MaxHeight == 500);

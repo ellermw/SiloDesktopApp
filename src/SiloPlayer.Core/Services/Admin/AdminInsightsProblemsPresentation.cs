@@ -14,7 +14,9 @@ public sealed record AdminInsightsProblemsView(
     string? DevicePlatform = null,
     string? DeviceModel = null,
     string? PlayMethod = null,
-    string? AdaptationReason = null)
+    string? AdaptationReason = null,
+    string? ProblemKind = null,
+    string? RefusalKind = null)
 {
     public const string GroupByParameter = "group_by";
     public const string ClientParameter = "client_name";
@@ -22,7 +24,14 @@ public sealed record AdminInsightsProblemsView(
     public const string DeviceParameter = "device_model";
     public const string PlayMethodParameter = "play_method";
     public const string ReasonParameter = "adaptation_reason";
+    public const string ProblemKindParameter = "problem_kind";
+    public const string RefusalKindParameter = "refusal_kind";
     public const string DefaultGroupBy = "client";
+    /// <summary>Failed starts and heavy buffering together, the Problems card's filter.</summary>
+    public const string BothProblemKinds = "problems";
+    /// <summary>The session problem kinds in the order the chart stacks and lists them.</summary>
+    public static IReadOnlyList<string> ProblemKinds { get; } = ["failed_start", "heavy_buffering", "ended_before_picture"];
+    public static IReadOnlyList<string> RefusalKinds { get; } = ["fault", "not_supported", "policy"];
     private const int MaxNameLength = 1024;
 
     /// <summary>The five groupings, in the order the selector lists them.</summary>
@@ -48,10 +57,11 @@ public sealed record AdminInsightsProblemsView(
         string? OneOf(string key, IReadOnlyList<string> values) => values.FirstOrDefault(value => string.Equals(value, Get(key), StringComparison.Ordinal));
         return new AdminInsightsProblemsView(OneOf(GroupByParameter, GroupByValues) ?? DefaultGroupBy,
             Name(ClientParameter), Name(PlatformParameter), Name(DeviceParameter),
-            OneOf(PlayMethodParameter, PlayMethods), OneOf(ReasonParameter, ReasonCodes));
+            OneOf(PlayMethodParameter, PlayMethods), OneOf(ReasonParameter, ReasonCodes),
+            OneOf(ProblemKindParameter, ProblemKinds.Append(BothProblemKinds).ToArray()), OneOf(RefusalKindParameter, RefusalKinds));
     }
 
-    /// <summary>What a read sends after the window: the grouping always, each filter only when set.</summary>
+    /// <summary>What both reads send after the window: the grouping always, each filter only when set. The kind filters belong to the paged read alone.</summary>
     public IEnumerable<(string Name, string Value)> Query()
     {
         yield return (GroupByParameter, GroupBy);
@@ -170,7 +180,7 @@ public static class AdminInsightsProblemsPresentation
 
     // ── Cards ────────────────────────────────────────────────
 
-    public static IReadOnlyList<string> ProblemsCardLines(AdminInsightsProblems data) =>
+    public static IReadOnlyList<string> ProblemsCardLines(AdminInsightsProblemsReport data) =>
     [
         T("card.inSessions", ("amount", AdminBackupText.ExactAmount(data.Coverage.Sessions)),
             ("count", Number(data.Totals.FailedStarts + data.Totals.HeavyBuffering)), ("sessions", Number(data.Coverage.Sessions))),
@@ -179,9 +189,9 @@ public static class AdminInsightsProblemsPresentation
     ];
 
     /// <summary>Failed starts counts sessions that failed and starts the server itself failed to serve.</summary>
-    public static long FailedStartsValue(AdminInsightsProblems data) => data.Totals.FailedStarts + data.Totals.RefusedStarts.Fault;
+    public static long FailedStartsValue(AdminInsightsProblemsReport data) => data.Totals.FailedStarts + data.Totals.RefusedStarts.Fault;
 
-    public static IReadOnlyList<string> FailedStartsCardLines(AdminInsightsProblems data) =>
+    public static IReadOnlyList<string> FailedStartsCardLines(AdminInsightsProblemsReport data) =>
     [
         T("card.inSessionsOnly", ("count", Number(data.Totals.FailedStarts))),
         T("card.refusedByServer", ("count", Number(data.Totals.RefusedStarts.Fault))),
@@ -194,7 +204,7 @@ public static class AdminInsightsProblemsPresentation
         : null;
 
     /// <summary>The muted lines under the cards: report coverage, refusals by policy and how long refusals are kept.</summary>
-    public static IReadOnlyList<string> Notes(AdminInsightsProblems data, CultureInfo? culture = null)
+    public static IReadOnlyList<string> Notes(AdminInsightsProblemsReport data, CultureInfo? culture = null)
     {
         var coverage = data.Coverage;
         var notes = new List<string>(3);

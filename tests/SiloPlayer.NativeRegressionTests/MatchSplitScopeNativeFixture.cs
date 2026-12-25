@@ -128,7 +128,7 @@ internal static class MatchSplitScopeNativeFixture
                 [item, new CatalogApi(client), SiloPlayer.App.Services.GetService(typeof(ToastService)), null, root.XamlRoot, card])!;
             try
             {
-                await Until(() => PopupMatch(root) != null);
+                await Until(() => NativeDialogs.IsRealized(PopupMatch(root)));
                 var dialog = PopupMatch(root)!;
                 if (library == null)
                 {
@@ -182,7 +182,7 @@ internal static class MatchSplitScopeNativeFixture
             await Until(() => wire.DetailReads > reads);
             if (apply)
             {
-                await Until(() => PopupMatch(root) != null); active = PopupMatch(root)!; await Until(() => Search(active).IsEnabled); await SearchAndChooseAsync(active);
+                await Until(() => NativeDialogs.IsRealized(PopupMatch(root))); active = PopupMatch(root)!; await Until(() => Search(active).IsEnabled); await SearchAndChooseAsync(active);
                 wire.ApplyGate = new(TaskCreationOptions.RunContinuationsAsynchronously); var writes = wire.Count("apply"); Invoke(All<Button>(active).Single(button => button.Name == "ApplyMatchButton")); await Until(() => wire.Count("apply") > writes);
             }
             Bind(new MediaItem { ContentId = "replacement", Type = "movie", Title = "Replacement" }, 42); Bind(item, 0);
@@ -352,7 +352,7 @@ internal static class MatchSplitScopeNativeFixture
             await Until(() => wire.DetailReads > reads);
             if (apply)
             {
-                await Until(() => PopupMatch(root) != null); var dialog = active = PopupMatch(root)!; await Until(() => SearchReady(dialog)); await SearchAndChooseAsync(dialog);
+                await Until(() => NativeDialogs.IsRealized(PopupMatch(root))); var dialog = active = PopupMatch(root)!; await Until(() => SearchReady(dialog)); await SearchAndChooseAsync(dialog);
                 wire.ApplyGate = new(TaskCreationOptions.RunContinuationsAsynchronously); var writes = wire.Count("apply"); Invoke(All<Button>(dialog).Single(button => button.Name == "ApplyMatchButton")); await Until(() => wire.Count("apply") > writes);
             }
             root.Children.Remove(surface); await Task.Delay(80); root.Children.Add(surface); await Task.Delay(80);

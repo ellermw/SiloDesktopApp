@@ -246,7 +246,7 @@ public sealed class AdminInsightsDevicesTests
     {
         var rows = D.Versions(Devices());
         var row = Assert.Single(rows);
-        Assert.Equal(["client name sample", "device platform sample", "client version sample", "12 sessions"], [row.Client, row.Platform, row.Version, row.Sessions]);
+        Assert.Equal(["client name sample", "device platform sample", "client version sample (31)", "12 sessions"], [row.Client, row.Platform, row.Version, row.Sessions]);
         Assert.True(row.IsJellyfin);
         Assert.Equal(AdminInsightsRules.FormatShortCalendarDate("2026-11-20T10:30:00.000Z"), row.LastSeen);
         var data = Devices();

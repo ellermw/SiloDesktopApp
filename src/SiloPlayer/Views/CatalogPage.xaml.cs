@@ -1572,11 +1572,11 @@ public sealed partial class CatalogPage : Page,
     private void ApplyCatalogCardLayout(double width, double gutter)
     {
         var contentWidth = Math.Max(280, width - gutter * 2);
-        var columns = _uiCustomizationService.GetPosterColumnCount(width);
+        var columns = _uiCustomizationService.GetPosterColumnCount(SiloPlayer.Helpers.WebUiViewport.Width(this, width));
         var gap = _uiCustomizationService.CardPresentation.PosterSize == "large" ? 16 : 12;
         CatalogGridLayout.MinColumnSpacing = CatalogGridLayout.MinRowSpacing = gap;
         CatalogLoadingGridLayout.MinColumnSpacing = CatalogLoadingGridLayout.MinRowSpacing = gap;
-        _catalogCardWidth = Math.Max(96, Math.Floor((contentWidth - (columns - 1) * gap) / columns));
+        _catalogCardWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, Math.Floor((contentWidth - (columns - 1) * gap) / columns));
         CatalogGridLayout.MaximumRowsOrColumns = columns;
         CatalogLoadingGridLayout.MaximumRowsOrColumns = columns;
         CatalogGridLayout.MinItemWidth = _catalogCardWidth;

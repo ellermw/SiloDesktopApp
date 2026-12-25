@@ -293,14 +293,19 @@ public sealed class UICustomizationService(SettingsApi settingsApi)
         PrimaryMenuItem.Builtin("calendar"),
     ];
 
-    public int GetPosterColumnCount(double contentWidth) => PosterColumnCount(CardPresentation.PosterSize, contentWidth);
+    /// <summary>The narrowest a grid card is drawn; the window-chosen columns decide the width above it.</summary>
+    public const double MinimumGridCardWidth = 48;
 
-    /// <summary>Column count of a poster grid for a poster size ("compact", "standard", "large") and width.</summary>
-    public static int PosterColumnCount(string? posterSize, double contentWidth) => posterSize switch
+    public int GetPosterColumnCount(double viewportWidth) => PosterColumnCount(CardPresentation.PosterSize, viewportWidth);
+
+    /// <summary>Column count of a poster grid for a poster size ("compact", "standard", "large"). As the web's
+    /// <c>cardGridClasses</c>, it follows the window's width (<see cref="Helpers.WebUiViewport"/>), not the
+    /// grid's: an open sidebar narrows the cards, never the column count.</summary>
+    public static int PosterColumnCount(string? posterSize, double viewportWidth) => posterSize switch
     {
-        "compact" => contentWidth >= 1280 ? 10 : contentWidth >= 1024 ? 8 : contentWidth >= 768 ? 6 : contentWidth >= 640 ? 5 : 3,
-        "large" => contentWidth >= 1280 ? 6 : contentWidth >= 1024 ? 5 : contentWidth >= 768 ? 4 : contentWidth >= 640 ? 3 : 2,
-        _ => contentWidth >= 1280 ? 8 : contentWidth >= 1024 ? 7 : contentWidth >= 768 ? 5 : contentWidth >= 640 ? 4 : 3,
+        "compact" => viewportWidth >= 1280 ? 10 : viewportWidth >= 1024 ? 8 : viewportWidth >= 768 ? 6 : viewportWidth >= 640 ? 5 : 3,
+        "large" => viewportWidth >= 1280 ? 6 : viewportWidth >= 1024 ? 5 : viewportWidth >= 768 ? 4 : viewportWidth >= 640 ? 3 : 2,
+        _ => viewportWidth >= 1280 ? 8 : viewportWidth >= 1024 ? 7 : viewportWidth >= 768 ? 5 : viewportWidth >= 640 ? 4 : 3,
     };
 
     // Always reserve the complete series/title/episode metadata caption.

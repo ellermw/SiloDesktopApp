@@ -33,6 +33,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
         section.Visibility = Visibility.Visible;
         var rail = RailElement<FrameworkElement>(page, "SiblingEpisodesScrollViewer");
         rail.Visibility = Visibility.Visible;
+        _railRequest = _railCompleted = -1;
+        if (rail is ScrollView tracked) tracked.ScrollCompleted += (_, args) => _railCompleted = Math.Max(_railCompleted, args.CorrelationId);
         var outer = RailElement<ScrollViewer>(page, "ContentScroll");
         var flow = new StackPanel();
         flow.Children.Add(new Border { Height = 80 }); flow.Children.Add(section); flow.Children.Add(new Border { Height = 3000 });
@@ -45,7 +47,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             void Require(bool condition, string message) { if (!condition) failures.Add(message); }
             async Task Reset(double horizontal = 137)
             {
-                outer.ChangeView(null, 0, null, true); RailChange(rail, horizontal); await Task.Delay(150); page.UpdateLayout();
+                outer.ChangeView(null, 0, null, true); RailChange(rail, horizontal); await RailSettle(page, rail); page.UpdateLayout();
             }
             // Assert the native policy on the realized presenter, not XAML text
             // or just the page's routed handler. Posted WM mouse messages do
@@ -68,16 +70,16 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 await Reset();
                 var stride = ((FrameworkElement)cards.Children[0]).ActualWidth + cards.Spacing;
                 var next = RailElement<Button>(page, "SiblingEpisodesNextButton");
-                Invoke(next); await RailSettle(rail);
+                Invoke(next); await RailSettle(page, rail);
                 var after = RailOffset(rail);
                 Require(Math.Abs(after - expectedPage) < 1, $"Arrow at width {width} stopped at {after}; expected whole-card page {expectedPage}.");
-                RailChange(rail, RailMaximum(rail) - 15); await Task.Delay(100); Invoke(next); await RailSettle(rail);
+                RailChange(rail, RailMaximum(rail) - 15); await RailSettle(page, rail); Invoke(next); await RailSettle(page, rail);
                 Require(Math.Abs(RailOffset(rail) - RailMaximum(rail)) < 1 && !next.IsEnabled,
                     $"Next arrow failed final clamp/disabled state at width {width}.");
                 var previous = RailElement<Button>(page, "SiblingEpisodesPrevButton");
-                Invoke(previous); await RailSettle(rail);
+                Invoke(previous); await RailSettle(page, rail);
                 Require(IsBoundary(RailOffset(rail), stride, RailMaximum(rail)), $"Previous arrow left partial card at width {width}.");
-                RailChange(rail, 15); await Task.Delay(100); Invoke(previous); await RailSettle(rail);
+                RailChange(rail, 15); await RailSettle(page, rail); Invoke(previous); await RailSettle(page, rail);
                 Require(RailOffset(rail) < 1 && !previous.IsEnabled, $"Previous arrow failed first clamp/disabled state at width {width}.");
                 Program.Log($"paging/{width}: stride={stride}; afterPartial={after}; maximum={RailMaximum(rail)}");
             }
@@ -87,11 +89,11 @@ internal static partial class EpisodeQuickPlayNativeFixture
             rail.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, args) =>
             { keys.Add(args.Key); Program.Log($"Rail native KeyDown: {args.Key}; handled={args.Handled}"); }), true);
             ((Control)rail).Focus(FocusState.Keyboard); await Task.Delay(80);
-            RailKey(0x27); await RailSettle(rail);
+            RailKey(0x27); await RailSettle(page, rail);
             Program.Log($"Rail after Right: {RailOffset(rail)}");
             Require(Math.Abs(RailOffset(rail) - 1008) < 1,
                 "Owned Right key did not advance the actual rail to whole cards.");
-            RailKey(0x25); await RailSettle(rail);
+            RailKey(0x25); await RailSettle(page, rail);
             Program.Log($"Rail after Left: {RailOffset(rail)}");
             Require(RailOffset(rail) < 1, "Owned Left key did not return to the first page.");
             Require(keys.SequenceEqual(new[] { Windows.System.VirtualKey.Right, Windows.System.VirtualKey.Left }),
@@ -99,7 +101,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             Program.Log($"Rail native keys: {string.Join(",", keys)}");
             await VerifyQueuedRailNavigation(page, rail, failures);
             typeof(ItemDetailPage).GetMethod("AlignSiblingEpisodeToStart", Private)!.Invoke(page, [index]);
-            await Task.Delay(150);
+            await RailSettle(page, rail);
             Require(index == 4 && Math.Abs(RailOffset(rail) - 1008) < 1, "Current episode alignment was lost.");
             var current = (FrameworkElement)cards.Children[index];
             var play = Descendants<Button>(current).Single(button => AutomationProperties.GetName(button).StartsWith("Play "));
@@ -109,7 +111,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
             foreach (var key in new[] { Windows.System.VirtualKey.Right, Windows.System.VirtualKey.Left })
             {
                 var keyCount = keys.Count;
-                RailKey((nuint)key); await RailSettle(rail);
+                RailKey((nuint)key); await RailSettle(page, rail);
                 Require(keys.Count == keyCount + 1 && keys[^1] == key,
                     $"Focused action's {key} key did not reach the actual rail's native KeyDown boundary.");
                 Require(Math.Abs(RailOffset(rail) - focusedOffset) < 1,
@@ -122,7 +124,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
                     bounds.Top >= -1 && bounds.Bottom <= rail.ActualHeight + 1,
                     $"Focused action's {key} key left the Play action outside the visible rail.");
             }
-            typeof(ItemDetailPage).GetMethod("ScrollSiblingEpisodes", Private)!.Invoke(page, [1]); await RailSettle(rail);
+            typeof(ItemDetailPage).GetMethod("ScrollSiblingEpisodes", Private)!.Invoke(page, [1]); await RailSettle(page, rail);
             Require(ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), play), "Arrow paging changed the focused episode action.");
             Require(cards.Children[index] == current && fixture.Wire.Watches.Count == 0, "Navigation replaced current card or started quick play.");
             episodes.RemoveRange(2, episodes.Count - 2);
@@ -144,14 +146,43 @@ internal static partial class EpisodeQuickPlayNativeFixture
     private static void RailChange(FrameworkElement rail, double offset)
     {
         if (rail is ScrollViewer old) old.ChangeView(offset, null, null, true);
-        else ((ScrollView)rail).ScrollTo(offset, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled, ScrollingSnapPointsMode.Ignore));
+        else
+        {
+            _railTarget = Math.Clamp(offset, 0, RailMaximum(rail));
+            _railRequest = ((ScrollView)rail).ScrollTo(offset, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled, ScrollingSnapPointsMode.Ignore));
+        }
     }
 
-    private static async Task RailSettle(FrameworkElement rail)
+    private static int _railRequest = -1, _railCompleted = -1;
+    private static double _railTarget;
+
+    /// <summary>
+    /// Waits until the rail has arrived where its newest scroll request, the page's or this fixture's own, sends it.
+    /// ScrollView.State and ScrollCompleted cannot answer that on a PC whose display has switched off: Windows then composes
+    /// nothing, State stays at Animation, and an animated request completes only when a newer one interrupts it.
+    /// </summary>
+    private static async Task RailSettle(ItemDetailPage page, FrameworkElement rail)
     {
-        await Task.Delay(100); // The native request is queued before State changes.
-        if (rail is ScrollView view) await Until(() => view.State == ScrollingInteractionState.Idle);
-        else await Task.Delay(700);
+        await Task.Delay(100); // A posted key reaches the rail, and asks for its scroll, only after this call.
+        if (rail is not ScrollView view) { await Task.Delay(700); return; }
+        var request = typeof(ItemDetailPage).GetField("_siblingEpisodesScrollRequest", Private)!;
+        var target = typeof(ItemDetailPage).GetField("_siblingEpisodesScrollTarget", Private)!;
+        bool At(double? offset) => offset is { } value && Math.Abs(view.HorizontalOffset - value) < .5;
+        // A page request older than this fixture's must have been retired by the page: its next step starts from that state.
+        bool Arrived() => (int)request.GetValue(page)! is >= 0 and var pending ? pending > _railRequest && At((double?)target.GetValue(page))
+            : _railCompleted > _railRequest || At(_railTarget);
+        // One deadline covers both reaching the target and coming to rest there.
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var last = double.NaN;
+        while (!(Arrived() && Math.Abs(view.HorizontalOffset - last) <= .01))
+        {
+            Check(watch.Elapsed < TimeSpan.FromSeconds(8), $"The rail did not come to rest at its newest scroll target: page {request.GetValue(page)} to {target.GetValue(page)}, " +
+                $"fixture {_railRequest} to {_railTarget}, completed {_railCompleted}, {view.State} at {view.HorizontalOffset}, {last} before.");
+            // This fixture's own move ended elsewhere: with the display off it can run before the new extent is known. Ask again.
+            if (!Arrived() && (int)request.GetValue(page)! < 0 && _railCompleted == _railRequest) RailChange(rail, _railTarget);
+            last = view.HorizontalOffset;
+            await Task.Delay(40);
+        }
     }
 
     private static async Task VerifyQueuedRailNavigation(ItemDetailPage page, FrameworkElement rail, List<string> failures)
@@ -162,7 +193,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         var maximum = RailMaximum(rail);
         async Task Reset(double offset)
         {
-            RailChange(rail, offset); await RailSettle(rail);
+            RailChange(rail, offset); await RailSettle(page, rail);
         }
         void RequireOffset(string name, double expected)
         {
@@ -184,31 +215,31 @@ internal static partial class EpisodeQuickPlayNativeFixture
         {
             await Reset(start);
             foreach (var delta in deltas) apply.Invoke(page, [delta]);
-            await RailSettle(rail); RequireOffset(name, expected);
+            await RailSettle(page, rail); RequireOffset(name, expected);
         }
-        await Reset(137); Invoke(next); Invoke(next); await RailSettle(rail);
+        await Reset(137); Invoke(next); Invoke(next); await RailSettle(page, rail);
         RequireOffset("two next arrows", 2016);
-        await Reset(2016); Invoke(previous); Invoke(previous); await RailSettle(rail);
+        await Reset(2016); Invoke(previous); Invoke(previous); await RailSettle(page, rail);
         RequireOffset("two previous arrows", 0);
-        await Reset(137); Invoke(next); Invoke(next); await Task.Delay(60); Invoke(next); await RailSettle(rail);
+        await Reset(137); Invoke(next); Invoke(next); await Task.Delay(60); Invoke(next); await RailSettle(page, rail);
         RequireOffset("later Next survives older completion", 3024);
         await Reset(0); ((Control)rail).Focus(FocusState.Keyboard); await Task.Delay(50);
-        RailKey(0x27); RailKey(0x27); await RailSettle(rail);
+        RailKey(0x27); RailKey(0x27); await RailSettle(page, rail);
         RequireOffset("two Right keys", 2016);
-        RailKey(0x25); RailKey(0x25); await RailSettle(rail);
+        RailKey(0x25); RailKey(0x25); await RailSettle(page, rail);
         RequireOffset("two Left keys", 0);
-        RailKey(0x27); RailKey(0x27); await Task.Delay(60); RailKey(0x27); await RailSettle(rail);
+        RailKey(0x27); RailKey(0x27); await Task.Delay(60); RailKey(0x27); await RailSettle(page, rail);
         RequireOffset("later Right survives older completion", 3024);
 
         var absolute = typeof(ItemDetailPage).GetMethod("ScrollSiblingEpisodesTo", Private)!;
-        await Reset(137); apply.Invoke(page, [84d]); absolute.Invoke(page, [500d, false]); await RailSettle(rail);
+        await Reset(137); apply.Invoke(page, [84d]); absolute.Invoke(page, [500d, false]); await RailSettle(page, rail);
         RequireOffset("absolute drag/alignment replaces queued delta", 500);
-        await Reset(137); absolute.Invoke(page, [500d, false]); apply.Invoke(page, [84d]); await RailSettle(rail);
+        await Reset(137); absolute.Invoke(page, [500d, false]); apply.Invoke(page, [84d]); await RailSettle(page, rail);
         RequireOffset("delta follows absolute drag/alignment", 584);
-        await Reset(584); apply.Invoke(page, [84d]); await RailSettle(rail);
+        await Reset(584); apply.Invoke(page, [84d]); await RailSettle(page, rail);
         RequireOffset("completed owner retires before next delta", 668);
         await Reset(137); apply.Invoke(page, [84d]); absolute.Invoke(page, [2016d, true]); await Task.Delay(60);
-        apply.Invoke(page, [84d]); await RailSettle(rail);
+        apply.Invoke(page, [84d]); await RailSettle(page, rail);
         RequireOffset("new absolute owner survives older completion", 2100);
 
         foreach (var width in new[] { 420d, 1200d })
@@ -221,7 +252,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 var activated = atEnd ? next : previous;
                 var opposite = atEnd ? previous : next;
                 Check(activated.Focus(FocusState.Keyboard), "Could not focus the active endpoint arrow.");
-                Invoke(activated); await RailSettle(rail);
+                Invoke(activated); await RailSettle(page, rail);
                 var focused = FocusManager.GetFocusedElement(page.XamlRoot);
                 Program.Log($"Rail endpoint/{width}/{repeat} {(atEnd ? "last" : "first")}: focused={(focused as FrameworkElement)?.Name}; type={focused?.GetType().Name}; state={(focused as Control)?.FocusState}; offset={RailOffset(rail)}");
                 if ((!ReferenceEquals(focused, rail) && !ReferenceEquals(focused, opposite)) ||

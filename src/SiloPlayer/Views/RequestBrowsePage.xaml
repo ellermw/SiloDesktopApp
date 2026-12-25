@@ -41,6 +41,15 @@
         <Button x:Name="BackButton" Grid.Row="0" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8,24,0,0" Width="34" Height="34" MinWidth="0" MinHeight="0" Padding="6" CornerRadius="17" Style="{StaticResource GhostButtonStyle}" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" AutomationProperties.Name="Go back" Click="Back_Click" loc:Localized.Name="web.shell.pageBack.goBack"><Viewbox Width="20" Height="20"><Canvas Width="24" Height="24"><Path Data="M15 18 L9 12 L15 6" Stroke="{StaticResource PrimaryTextBrush}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" /></Canvas></Viewbox></Button>
         <GridView x:Name="ResultsGrid" Grid.Row="1" Padding="40,8,40,20" SelectionMode="None" IsItemClickEnabled="False" Loaded="ResultsGrid_Loaded" ContainerContentChanging="ResultsGrid_ContainerContentChanging">
             <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" ItemWidth="196" ItemHeight="344" /></ItemsPanelTemplate></GridView.ItemsPanel>
+            <!-- The slot is the card plus its gap; the default container's own margin would cut the card's right edge. -->
+            <GridView.ItemContainerStyle>
+                <Style TargetType="GridViewItem" BasedOn="{StaticResource DefaultGridViewItemStyle}">
+                    <Setter Property="Margin" Value="0" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="MinWidth" Value="0" />
+                    <Setter Property="MinHeight" Value="0" />
+                </Style>
+            </GridView.ItemContainerStyle>
             <GridView.ItemTemplate><DataTemplate x:DataType="requests:RequestMediaResult"><ContentControl HorizontalContentAlignment="Stretch" /></DataTemplate></GridView.ItemTemplate>
         </GridView>
         <StackPanel x:Name="EmptyState" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Visibility="Collapsed" MaxWidth="420">

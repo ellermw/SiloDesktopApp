@@ -25,11 +25,11 @@ internal static partial class AccountAdvancedNativeFixture
         {
             await Until(() => !(bool)Read(page, "_layoutTransferBusy")!);
             Invoke(page, "HomeImport_Click", launch, new RoutedEventArgs());
-            await Until(() => Read(page, "_layoutTransferPreview") is ContentDialog);
+            await Until(() => NativeDialogs.IsRealized(Read(page, "_layoutTransferPreview") as ContentDialog));
             var input = (ContentDialog)Read(page, "_layoutTransferPreview")!;
             await Until(() => All<Button>(input).Any(button => button.Name == "PrimaryButton"));
             All<TextBox>(input).Single(box => box.AcceptsReturn).Text = json; Click(All<Button>(input).Single(button => button.Name == "PrimaryButton"));
-            await Until(() => Read(page, "_layoutTransferPreview") is ContentDialog next && !ReferenceEquals(next, input));
+            await Until(() => Read(page, "_layoutTransferPreview") is ContentDialog next && !ReferenceEquals(next, input) && NativeDialogs.IsRealized(next));
             var preview = (ContentDialog)Read(page, "_layoutTransferPreview")!;
             await Until(() => All<Button>(preview).Any(button => button.Name == "PrimaryButton"));
             await Until(() => All<TextBlock>(preview).Any(text => text.Text.Length > 0));

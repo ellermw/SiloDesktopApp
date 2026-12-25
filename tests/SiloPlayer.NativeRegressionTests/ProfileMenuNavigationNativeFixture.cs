@@ -67,6 +67,8 @@ internal static class ProfileMenuNavigationNativeFixture
             .AddTransient<CollectionEditorViewModel>();
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-history")
             serviceCollection.AddSingleton<PeopleApi>().AddSingleton(new AdminPageRegistration(AdminRoute.Users, typeof(Page)));
+        if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns")
+            serviceCollection.AddTransient<WatchlistViewModel>().AddTransient<FavoritesViewModel>().AddTransient<CollectionsViewModel>();
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_UPDATES") == "1")
             AppUpdateNativeFixture.Configure(serviceCollection);
         await using var provider = serviceCollection.BuildServiceProvider();
@@ -96,6 +98,11 @@ internal static class ProfileMenuNavigationNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "profile-history")
             {
                 await HistoryAsync(window, auth, navigation, wire);
+                return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns")
+            {
+                await GridColumnsNativeFixture.RunAsync(window);
                 return;
             }
             if (Environment.GetEnvironmentVariable("SILO_PROFILE_MENU_CASE") == "header-picture")
@@ -508,7 +515,7 @@ internal static class ProfileMenuNavigationNativeFixture
         await Visit<SettingsPage>();
         var editor = await DirtyEditor();
         navigation.GoBack();
-        await Until(() => OpenDialog() != null);
+        await Until(() => NativeDialogs.IsRealized(OpenDialog()));
         var dialog = OpenDialog()!;
         auth.ClearSelectedProfile();
         await Task.Delay(400);
@@ -526,7 +533,7 @@ internal static class ProfileMenuNavigationNativeFixture
         await Enter();
         editor = await DirtyEditor();
         OpenPrivateCollection();
-        await Until(() => OpenDialog() != null);
+        await Until(() => NativeDialogs.IsRealized(OpenDialog()));
         dialog = OpenDialog()!;
         auth.ClearSelectedProfile();
         await Until(() => editor.Visibility == Visibility.Collapsed && Descendants<Button>(dialog).Any(b => b.Name == "PrimaryButton"));
@@ -589,7 +596,7 @@ internal static class ProfileMenuNavigationNativeFixture
             else if (scenario == "delete")
             {
                 typeof(CollectionEditorPage).GetMethod("DeleteCollection_Click", Instance)!.Invoke(editor, [editor, null]);
-                await Until(() => OpenDialog() != null);
+                await Until(() => NativeDialogs.IsRealized(OpenDialog()));
             }
             else if (scenario is "cancel" or "new")
             {
@@ -647,6 +654,8 @@ internal static class ProfileMenuNavigationNativeFixture
             if (path.StartsWith("/api/v2/collections/held-create", StringComparison.Ordinal)) Interlocked.Increment(ref FollowUps);
             if (path.StartsWith("/fixture-pictures/held-", StringComparison.Ordinal)) return HoldPictureAsync(request);
             if (ProfilePictureProbe.Answer(request) is { } picture) return Task.FromResult(picture);
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns" && GridColumnsNativeFixture.RespondAsync(request) is { } grid)
+                return grid;
             if (path == "/api/v2/profiles" && FailProfiles)
             {
                 HouseholdFailed.TrySetResult();

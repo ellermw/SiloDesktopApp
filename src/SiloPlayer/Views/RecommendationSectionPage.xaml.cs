@@ -130,12 +130,12 @@ public sealed partial class RecommendationSectionPage : Page
         var gutter = width < 640 ? 16d : width < 1024 ? 24d : width < 1280 ? 40d : 48d;
         PageContent.Padding = new Thickness(gutter, width < 640 ? 24 : 32, gutter, 48);
         var contentWidth = Math.Max(280, width - gutter * 2);
-        var columns = _uiCustomizationService.GetPosterColumnCount(contentWidth);
+        var columns = _uiCustomizationService.GetPosterColumnCount(SiloPlayer.Helpers.WebUiViewport.Width(this, width));
         var gap = _uiCustomizationService.CardPresentation.PosterSize == "large" ? 16d : 12d;
         ItemsLayout.MinColumnSpacing = ItemsLayout.MinRowSpacing = gap;
         LoadingLayout.MinColumnSpacing = LoadingLayout.MinRowSpacing = gap;
         PageTitleText.FontSize = width < 640 ? 24 : 30;
-        _cardWidth = Math.Max(96, Math.Floor((width - gutter * 2 - (columns - 1) * gap) / columns));
+        _cardWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, Math.Floor((width - gutter * 2 - (columns - 1) * gap) / columns));
         ItemsLayout.MaximumRowsOrColumns = columns;
         ItemsLayout.MinItemWidth = _cardWidth;
         LoadingLayout.MaximumRowsOrColumns = columns;

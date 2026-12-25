@@ -960,12 +960,12 @@ public sealed partial class SearchPage : Page
     private void UpdateCatalogGridLayout(double viewportWidth, double gutter)
     {
         var contentWidth = Math.Max(320, viewportWidth - (gutter * 2));
-        var columns = _uiCustomizationService.GetPosterColumnCount(contentWidth);
+        var columns = _uiCustomizationService.GetPosterColumnCount(SiloPlayer.Helpers.WebUiViewport.Width(this, viewportWidth));
         _gridColumns = columns;
         var gap = _uiCustomizationService.CardPresentation.PosterSize == "large" ? 16d : 12d;
         foreach (var layout in new[] { ResultsGridLayout, BestGridLayout, MoreGridLayout, BoxSetSearchGridLayout, SearchLoadingGridLayout, RequestGridLayout })
             layout.MinColumnSpacing = layout.MinRowSpacing = gap;
-        _catalogCardWidth = Math.Max(96, (contentWidth - (gap * (columns - 1))) / columns);
+        _catalogCardWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, (contentWidth - (gap * (columns - 1))) / columns);
         _railCardWidth = viewportWidth >= 1024 ? 178 : viewportWidth >= 640 ? 150 : 130;
         var cardHeight = (_catalogCardWidth * 1.5) + _uiCustomizationService.CardCaptionHeight;
         foreach (var layout in new[] { ResultsGridLayout, BestGridLayout, MoreGridLayout, BoxSetSearchGridLayout, SearchLoadingGridLayout })
