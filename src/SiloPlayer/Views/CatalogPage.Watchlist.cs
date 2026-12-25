@@ -160,9 +160,9 @@ public sealed partial class CatalogPage
         // The external watchlist uses cardGridClasses("large") independently of the library's configurable
         // poster density, and those are window breakpoints: the open sidebar does not take columns away.
         var windowWidth = SiloPlayer.Helpers.WebUiViewport.Width(this, pageWidth);
-        var columns = windowWidth >= 1280 ? 6 : windowWidth >= 1024 ? 5 : windowWidth >= 768 ? 4 : windowWidth >= 640 ? 3 : 2;
+        var columns = SiloPlayer.Services.UICustomizationService.PosterColumnCount("large", windowWidth);
         const int gap = 16;
-        _externalTitleWidth = Math.Floor((width - (columns - 1) * gap) / columns);
+        _externalTitleWidth = Math.Max(SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth, Math.Floor((width - (columns - 1) * gap) / columns));
         ExternalTitlesLayout.MinColumnSpacing = ExternalTitlesLayout.MinRowSpacing = gap;
         // UniformGridLayout's fit calculation includes the trailing spacing.
         // Leave that spacing budget in the minimum; the card still fills the

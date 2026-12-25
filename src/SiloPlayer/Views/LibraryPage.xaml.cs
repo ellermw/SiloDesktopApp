@@ -3366,21 +3366,7 @@ public sealed partial class LibraryPage : Page,
             120,
             GetLibraryViewportWidth());
         var breakpointWidth = WebUiViewport.Width(this, ActualWidth);
-        var columns = _uiCustomizationService.CardPresentation.PosterSize switch
-        {
-            "compact" => breakpointWidth switch
-            {
-                >= 1280 => 10, >= 1024 => 8, >= 768 => 6, >= 640 => 5, _ => 3,
-            },
-            "large" => breakpointWidth switch
-            {
-                >= 1280 => 6, >= 1024 => 5, >= 768 => 4, >= 640 => 3, _ => 2,
-            },
-            _ => breakpointWidth switch
-            {
-                >= 1280 => 8, >= 1024 => 7, >= 768 => 5, >= 640 => 4, _ => 3,
-            },
-        };
+        var columns = _uiCustomizationService.GetPosterColumnCount(breakpointWidth);
         if (_posterWidthOverride is { } posterWidth)
             columns = LibraryPosterSizing.GetColumnCount(availableWidth, posterWidth);
         columns = Math.Max(1, Math.Min(columns, (int)Math.Floor((availableWidth + columnGap) / (SiloPlayer.Services.UICustomizationService.MinimumGridCardWidth + columnGap))));
@@ -4527,9 +4513,12 @@ public sealed partial class LibraryPage : Page,
             Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardBackgroundBrush"]
         };
 
-        var posterPlaceholder = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Spacing = 12, Margin = new Thickness(12) };
-        if (collection.IsUserCollection) posterPlaceholder.Children.Add(new FontIcon { Glyph = "\uE77B", FontSize = 32 });
-        posterPlaceholder.Children.Add(new TextBlock { Text = collection.Title, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        // A card under 80 px (the narrowest grid columns) takes a smaller placeholder and pin.
+        var narrow = cardWidth < 80;
+        var posterPlaceholder = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Spacing = narrow ? 4 : 12, Margin = new Thickness(narrow ? 4 : 12) };
+        if (collection.IsUserCollection && cardWidth >= 64) posterPlaceholder.Children.Add(new FontIcon { Glyph = "\uE77B", FontSize = narrow ? 20 : 32 });
+        posterPlaceholder.Children.Add(new TextBlock { Text = collection.Title, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = narrow ? 2 : 0,
+            TextAlignment = TextAlignment.Center, FontSize = narrow ? 11 : 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         posterBorder.Child = posterPlaceholder;
 
         if (!string.IsNullOrEmpty(collection.PosterUrl))
@@ -4601,15 +4590,17 @@ public sealed partial class LibraryPage : Page,
             realization.PinButton = pinButton = new Button
             {
                 IsEnabled = !_pendingCollectionPins.Contains(key),
-                Width = 30,
-                Height = 30,
+                Width = narrow ? 24 : 30,
+                Height = narrow ? 24 : 30,
+                MinWidth = 0,
+                MinHeight = 0,
                 Padding = new Thickness(0),
-                Margin = new Thickness(8),
+                Margin = new Thickness(narrow ? 4 : 8),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Top,
                 CornerRadius = new CornerRadius(8),
                 Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(170, 0, 0, 0)),
-                Content = new FontIcon { Glyph = pinned ? "\uE841" : "\uE840", FontSize = 14 },
+                Content = new FontIcon { Glyph = pinned ? "\uE841" : "\uE840", FontSize = narrow ? 12 : 14 },
                 Opacity = pinned ? 1 : 0,
             };
             MediaItemCardActions.BindText(pinButton, "ToolTip", element => ToolTipService.SetToolTip(element,
@@ -4671,7 +4662,7 @@ public sealed partial class LibraryPage : Page,
         // Raster rounding must leave room for all columns instead of wrapping
         // the last card when a fractional width rounds upward in WinUI.
         var scale = XamlRoot?.RasterizationScale ?? 1;
-        return Math.Floor(Math.Max(1, (contentWidth - (columns - 1) * gap) / columns) * scale) / scale;
+        return Math.Floor(Math.Max(UICustomizationService.MinimumGridCardWidth, (contentWidth - (columns - 1) * gap) / columns) * scale) / scale;
     }
 
     private void CollectionsPanel_SizeChanged(object sender, SizeChangedEventArgs e)
