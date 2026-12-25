@@ -60,18 +60,6 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         }
     }
 
-    // 34px with a 10px margin on an ordinary card; smaller on a narrow one, so it stays on the artwork.
-    private void SizeSelectionBadge()
-    {
-        if (SelectionBadge is not { } badge) return;
-        var artwork = _overlayGeometry.Scale * CardOverlayGeometry.PosterReferenceWidth;
-        var size = Math.Round(Math.Clamp(artwork * .3, 20, 34));
-        badge.Width = badge.Height = size;
-        badge.CornerRadius = new CornerRadius(size / 2);
-        badge.Margin = new Thickness(Math.Round(Math.Clamp(artwork * .08, 4, 10)));
-        if (badge.Child is FontIcon check) check.FontSize = Math.Round(size * 15 / 34);
-    }
-
     private void ApplyOverlayGeometry()
     {
         SizeSelectionBadge();
@@ -943,6 +931,18 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             _quickActionPending = false;
             SetQuickActionsEnabled(true);
         }
+    }
+
+    // 34px with a 10px margin on an ordinary card; smaller on a narrow one, so it stays on the artwork.
+    private void SizeSelectionBadge()
+    {
+        if (SelectionBadge is not { } badge) return;
+        var artwork = _overlayGeometry.Scale * CardOverlayGeometry.PosterReferenceWidth;
+        var size = Math.Round(Math.Clamp(artwork * .3, 20, 34));
+        badge.Width = badge.Height = size;
+        badge.CornerRadius = new CornerRadius(size / 2);
+        badge.Margin = new Thickness(Math.Round(Math.Clamp(artwork * .08, 4, 10)));
+        if (badge.Child is FontIcon check) check.FontSize = Math.Round(size * 15 / 34);
     }
 
     private void QuickAction_Tapped(object sender, TappedRoutedEventArgs e)
