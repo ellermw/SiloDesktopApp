@@ -8,6 +8,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Services;
 using static SiloPlayer.Views.Admin.LogsNativeUi;
 
 namespace SiloPlayer.Views.Admin;
@@ -181,6 +182,8 @@ public sealed partial class AdminLogsPage : Page, IAdminGutterScrollPage
             _results.Children.Add(_table);
         }
         AddHistory(state);
+        TextSizeWatch.Rebuilt(_results);
+        TextSizeWatch.Rebuilt(_history);
     }
     private void UpdateConnection(LogsPageSnapshot state)
     {
@@ -209,6 +212,7 @@ public sealed partial class AdminLogsPage : Page, IAdminGutterScrollPage
                 if (value != null) layout.Children.Add(metric);
             }
             _summary.Children.Add(Panel(layout, 8, 16, true)); _summary.Visibility = Visibility.Visible; _summaryLayout = layout;
+            TextSizeWatch.Rebuilt(_summary);
         }
         foreach (var (key, value) in values)
         {
@@ -221,7 +225,11 @@ public sealed partial class AdminLogsPage : Page, IAdminGutterScrollPage
                     if (mounted) _summaryLayout.Children.Remove(metric);
                     continue;
                 }
-                if (!mounted) _summaryLayout.Children.Add(metric);
+                if (!mounted)
+                {
+                    _summaryLayout.Children.Add(metric);
+                    TextSizeWatch.Rebuilt(_summaryLayout);
+                }
             }
             var text = (TextBlock)metric.Children[1];
             if (value == null || text.Text == value) continue;
@@ -240,6 +248,7 @@ public sealed partial class AdminLogsPage : Page, IAdminGutterScrollPage
     private static void SetFFmpegButton(Button button, bool selected, string alternate)
     {
         var label = T("web.admin.logs.ffmpeg." + (selected ? "showingOnly" : alternate)); var caption = Text(label, 12); caption.FontWeight = Microsoft.UI.Text.FontWeights.Medium; button.Content = caption; button.Padding = new(12, 8, 12, 8); button.MinHeight = alternate == "open" ? 34 : 36; AutomationProperties.SetName(button, label);
+        TextSizeWatch.Rebuilt(button, caption);
         button.Foreground = Brush(selected ? "AccentBrush" : "SecondaryTextBrush"); button.BorderBrush = Brush(selected ? "AccentMarkBrush" : "BorderBrush"); button.Background = selected ? new Microsoft.UI.Xaml.Media.SolidColorBrush(((Microsoft.UI.Xaml.Media.SolidColorBrush)Brush("AccentBrush")).Color) { Opacity = 0.1 } : Brush("AppBackgroundBrush");
     }
     private static LogsNativeTable CreateTable(string stream)

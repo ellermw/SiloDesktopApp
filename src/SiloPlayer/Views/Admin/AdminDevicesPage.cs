@@ -11,6 +11,7 @@ using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Helpers;
+using SiloPlayer.Services;
 using static SiloPlayer.Views.Admin.AdminUserResourceUi;
 
 namespace SiloPlayer.Views.Admin;
@@ -69,7 +70,12 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         ClearAccounts();
     }
 
-    private void SetContent(params UIElement[] elements) { _host.Content.Children.Clear(); foreach (var element in elements) _host.Content.Children.Add(element); }
+    private void SetContent(params UIElement[] elements)
+    {
+        _host.Content.Children.Clear();
+        foreach (var element in elements) _host.Content.Children.Add(element);
+        TextSizeWatch.Rebuilt(_host.Content);
+    }
     private void ShowFailure(string text) { SetContent(Text(text), Button(T("common.retry"), "DeviceRetry", () => _ = _host.ReloadAsync())); _host.RaiseChanged(); }
 
     private async Task LoadAsync()
@@ -149,6 +155,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         _detail.Children.Clear(); _rowsScroll = null; var empty = Stack(8); empty.HorizontalAlignment = HorizontalAlignment.Center; empty.VerticalAlignment = VerticalAlignment.Center; empty.Margin = new(24, 64, 24, 64);
         var title = Text(D("detail.emptyTitle"), 16); title.FontWeight = Microsoft.UI.Text.FontWeights.Medium; title.HorizontalAlignment = HorizontalAlignment.Center; var body = Text(D("detail.emptyBody"), 13, true); body.TextAlignment = TextAlignment.Center; body.MaxWidth = 384; body.LineHeight = 21;
         empty.Children.Add(title); empty.Children.Add(body); _detail.Children.Add(new Grid { MinHeight = 420, Children = { empty } });
+        TextSizeWatch.Rebuilt(_detail);
     }
 
     // ---------- scaffold ----------
@@ -212,12 +219,14 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
             _pulse.Children.Add(Text(D("groupBy.label"), 10, true));
             _pulse.Children.Add(Segmented(D("groupBy.label"), [("user", D("groupBy.user")), ("platform", D("groupBy.platform")), ("activity", D("groupBy.activity"))], _groupBy, value => { _groupBy = value; _groupState.Clear(); RenderList(); }, "DeviceGroupBy"));
         }
+        TextSizeWatch.Rebuilt(_pulse);
         if (_scopeHost != null)
         {
             _scopeHost.Children.Clear();
             if (stats.Devices > 0)
                 _scopeHost.Children.Add(Segmented(D("scope.allDevices"), [("all", D("scope.allDevices") + "  " + stats.Devices), ("overrides", D("scope.withOverrides") + "  " + stats.WithOverrides)],
                     _overridesOnly ? "overrides" : "all", value => { _overridesOnly = value == "overrides"; _visibleDevices = 100; RenderFilters(); RenderList(); if (_device.ValueKind == JsonValueKind.Object) RenderDetailBody(); }, "DeviceScope"));
+            TextSizeWatch.Rebuilt(_scopeHost);
         }
     }
     private static FrameworkElement Histogram(IReadOnlyList<int> counts)
@@ -251,7 +260,7 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
         if (available.Length > 1) AddFacetGroup(D("filters.platform"), _platforms, available.Select(kind => (kind, AdminDevicePresentation.PlatformKindLabel(kind))).ToArray(), facets.Platforms, "Platform");
         AddFacetGroup(D("filters.overrideCount"), _ranges, [("none", D("filters.overrideNone")), ("1-2", "1-2"), ("3-5", "3-5"), ("6+", "6+")], facets.Ranges, "Overrides");
         AddFacetGroup(D("filters.lastSeen"), _recency, [("<24h", D("filters.recency24h")), ("<7d", D("filters.recency7d")), ("<30d", D("filters.recency30d")), (">30d", D("filters.recencyOlder"))], facets.Recency, "LastSeen");
-        SiloPlayer.Services.TextSizeWatch.Rebuilt(_rail);
+        TextSizeWatch.Rebuilt(_rail);
     }
     private void AddFacetGroup(string title, HashSet<string> chosen, (string Value, string Label)[] options, IReadOnlyDictionary<string, int> counts, string id)
     {
@@ -350,6 +359,12 @@ public sealed partial class AdminDevicesPage : Page, IAdminPageSuspension
     private void RenderList()
     {
         _list.Children.Clear();
+        PopulateList();
+        TextSizeWatch.Rebuilt(_list);
+    }
+
+    private void PopulateList()
+    {
         if (_accountsStale)
             _list.Children.Add(Problem(T("admin.native.userResources.accountsStale"), "DeviceAccountsRefreshRetry", () => _ = RefreshFleetAsync(Session.Owner, CancellationToken.None)));
         // The account list and the filtered list are different views: neither keeps the other's open groups.

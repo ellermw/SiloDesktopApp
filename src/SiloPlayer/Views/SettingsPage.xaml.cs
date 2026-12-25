@@ -475,6 +475,7 @@ public sealed partial class SettingsPage : Page
             radio.Click += (_, _) => value.SelectedItem = item;
             host.Children.Add(radio);
         }
+        TextSizeWatch.Rebuilt(host);
     }
 
     private void PopulateProfileLanguageChoices()

@@ -76,6 +76,7 @@ internal static class AdminHeaderClearanceNativeFixture
     {
         public bool ServeCollections { get; set; }
         public bool ServeNodes { get; set; }
+        public bool ServeTextReplacements { get; set; }
         /// <summary>Home Sections answers with this many rows when above zero; `HoldSections` keeps that answer back.</summary>
         public int Sections { get; set; }
         public TaskCompletionSource? HoldSections { get; set; }
@@ -83,6 +84,18 @@ internal static class AdminHeaderClearanceNativeFixture
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (ServeTextReplacements)
+            {
+                if (path == "/api/v2/admin/logs/app") return Json("""{"items":[],"page":{"has_more":false}}""");
+                if (path == "/api/v2/admin/devices/capabilities") return Json("""{"available":true,"accounts":true,"client_version":true}""");
+                // The accounts read is refused like other reads below, so Devices falls back to the grouped fleet.
+                if (path == "/api/v2/admin/devices") return Json("""
+                    {"items":[
+                        {"user_id":"1","username":"Owner","device_id":"a","device_name":"Desk A","device_platform":"Windows","profiles":[],"override_count":0},
+                        {"user_id":"1","username":"Owner","device_id":"b","device_name":"Desk B","device_platform":"Windows","profiles":[],"override_count":0}
+                    ],"page":{"has_more":false}}
+                    """);
+            }
             if (ServeNodes && path == "/api/v2/admin/nodes") return Json("""
                 {"items":[
                     {"id":"1","type":"proxy","name":"East","group":"east","url":"https://east.invalid","enabled":true,"healthy":true},
@@ -603,6 +616,10 @@ internal static class AdminHeaderClearanceNativeFixture
             server.ServeNodes = true;
             await Visit(AdminRoute.Nodes);
             await CheckGroupReplacementAsync((AdminNodesPage)inner.Content, strongOnly: false);
+            server.ServeTextReplacements = true;
+            Scale("large");
+            await Visit(AdminRoute.ServerLog);
+            await CheckHistoryReplacementAsync((AdminLogsPage)inner.Content);
             Scale("default");
             var prefs = settings.Load();
             var weight = prefs.UiTextWeight;
@@ -612,12 +629,45 @@ internal static class AdminHeaderClearanceNativeFixture
                 await Visit(AdminRoute.Maintenance);
                 await Visit(AdminRoute.Nodes);
                 await CheckGroupReplacementAsync((AdminNodesPage)inner.Content, strongOnly: true);
+                await Visit(AdminRoute.Devices);
+                await CheckDeviceReplacementAsync((AdminDevicesPage)inner.Content);
             }
-            finally { prefs = settings.Load(); prefs.UiTextWeight = weight; settings.Save(prefs); server.ServeNodes = false; }
+            finally { prefs = settings.Load(); prefs.UiTextWeight = weight; settings.Save(prefs); server.ServeNodes = server.ServeTextReplacements = false; }
 
             await LateRowsAsync(window, server, outer, inner, open, Walks, Visits, Watching, Scale);
         }
         finally { Scale("default"); }
+    }
+
+    private static async Task CheckDeviceReplacementAsync(AdminDevicesPage page)
+    {
+        var list = (StackPanel)typeof(AdminDevicesPage).GetField("_list", Private)!.GetValue(page)!;
+        bool Bolder()
+        {
+            var names = Descendants(list).OfType<TextBlock>().Where(text => text.Text is "Desk A" or "Desk B").ToArray();
+            return names.Length == 2 && names.All(text => text.FontSize == 13 && text.FontWeight.Weight == 520);
+        }
+        await Until(() => list.ActualHeight > 0 && Bolder(), "initial Bolder device names");
+        var height = list.ActualHeight;
+        for (var index = 0; index < 2; index++)
+        {
+            var device = list.Children.OfType<Button>().ElementAt(index);
+            ((IInvokeProvider)new ButtonAutomationPeer(device).GetPattern(PatternInterface.Invoke)).Invoke();
+            await Until(() => !list.Children.Contains(device) && Bolder(), $"Bolder device names after opening device {index + 1}");
+            Check(list.ActualHeight == height, "switching devices in the same group preserves the list height");
+        }
+    }
+
+    private static async Task CheckHistoryReplacementAsync(AdminLogsPage page)
+    {
+        var history = (Panel)typeof(AdminLogsPage).GetField("_history", Private)!.GetValue(page)!;
+        Button[] Buttons() => history.Children.OfType<Button>().ToArray();
+        await Until(() => history.ActualHeight > 0 && Buttons() is [{ FontSize: 15.75 }], "Large browse-history button");
+        var height = history.ActualHeight;
+        ((IInvokeProvider)new ButtonAutomationPeer(Buttons().Single()).GetPattern(PatternInterface.Invoke)).Invoke();
+        await Until(() => page.Controller?.State is { History: true, Loading: false, Error: null } &&
+            Buttons().Length == 3 && Buttons().All(button => button.FontSize == 15.75), "Large return, newer and older buttons");
+        Check(history.ActualHeight == height, "browsing Server Log history replaces the controls without resizing");
     }
 
     private static async Task CheckGroupReplacementAsync(AdminNodesPage page, bool strongOnly)

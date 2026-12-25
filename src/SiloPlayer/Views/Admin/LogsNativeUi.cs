@@ -536,7 +536,9 @@ internal sealed class LogsNativeTable : Grid
             _grids.RemoveAt(_grids.Count - 1);
             _grids.Insert(index, grid);
         }
-        _rows.Children.Insert(index, Rule(content));
+        var row = Rule(content);
+        _rows.Children.Insert(index, row);
+        SiloPlayer.Services.TextSizeWatch.Rebuilt(_rows, row);
         InvalidateMeasure();
         return grid;
     }
