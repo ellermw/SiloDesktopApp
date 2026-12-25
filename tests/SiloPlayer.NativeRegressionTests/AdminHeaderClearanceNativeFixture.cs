@@ -75,10 +75,20 @@ internal static class AdminHeaderClearanceNativeFixture
     private sealed class Server : HttpMessageHandler
     {
         public bool ServeCollections { get; set; }
+        /// <summary>Home Sections answers with this many rows when above zero; `HoldSections` keeps that answer back.</summary>
+        public int Sections { get; set; }
+        public TaskCompletionSource? HoldSections { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (Sections > 0)
+            {
+                if (path == "/api/v2/admin/sections/capabilities") return Json("""{"available":true,"preview":true,"reset_profiles":true,"web_only":true}""");
+                if (path == "/api/v2/libraries") return Json("""{"items":[],"page":{"has_more":false}}""");
+                if (path == "/api/v2/admin/settings/effective") return Settings();
+                if (path == "/api/v2/admin/sections") return Rows(cancellationToken);
+            }
             if (ServeCollections)
             {
                 if (path == "/api/v2/admin/collections/capabilities") return Json("""{"groups":true,"imports":false,"import_sources":[],"template_summaries":true}""");
@@ -92,6 +102,21 @@ internal static class AdminHeaderClearanceNativeFixture
                     + "],\"page\":{\"has_more\":false}}");
             if (path == "/api/v2/admin/server/status") return Json("""{"restart_required":false,"restart_mark_count":0,"restart_requested":false}""");
             return Json("""{"type":"https://fixture.invalid/problems/unavailable","title":"Unavailable","status":503}""", HttpStatusCode.ServiceUnavailable);
+        }
+
+        private static async Task<HttpResponseMessage> Settings()
+        {
+            var response = await Json("""{"defaults.ui.next_up_mode":"combined","defaults.ui.next_up_new_releases_first":"false"}""");
+            response.Headers.ETag = new("\"settings-1\"");
+            return response;
+        }
+
+        private async Task<HttpResponseMessage> Rows(CancellationToken ct)
+        {
+            if (HoldSections is { } hold) await hold.Task.WaitAsync(ct);
+            return await Json("{\"items\":[" + string.Join(',', Enumerable.Range(1, Sections).Select(index =>
+                $"{{\"id\":\"row{index}\",\"scope\":\"home\",\"library_id\":null,\"position\":{index - 1},\"section_type\":\"recently_added\",\"title\":\"Synthetic row {index:000}\",\"enabled\":true,\"featured\":false,\"item_limit\":20,\"web_only\":false,\"config\":{{}}}}"))
+                + "]}");
         }
 
         private static Task<HttpResponseMessage> Json(string body, HttpStatusCode status = HttpStatusCode.OK) =>
@@ -149,7 +174,8 @@ internal static class AdminHeaderClearanceNativeFixture
         try
         {
             field.SetValue(null, services);
-            window.Content = outer;
+            // The text size walk adds its own moving things beside Admin, so it is mounted in a host of its own.
+            window.Content = textSizeNavigation ? new Grid { Children = { outer } } : outer;
             navigation.Frame = outer;
             Check(outer.Navigate(typeof(AdminShellPage), new AdminRouteRequest(AdminRoute.Maintenance)), "the Admin shell opens");
             var shell = (AdminShellPage)outer.Content;
@@ -183,7 +209,7 @@ internal static class AdminHeaderClearanceNativeFixture
 
             if (textSizeNavigation)
             {
-                await TextSizeNavigationAsync(window, services, outer, shell, inner, Open, Headers);
+                await TextSizeNavigationAsync(window, services, server, outer, shell, inner, Open, Headers);
                 if (Failures.Count > 0) throw new InvalidOperationException("Admin text size navigation fixture failed: " + string.Join("; ", Failures));
                 return;
             }
@@ -459,8 +485,8 @@ internal static class AdminHeaderClearanceNativeFixture
     /// Pages reached from one another inside Admin at the app's largest text size: each page's title and body text take it, exactly once,
     /// whether the page is new or visited again, and nothing is walked while the text is at its default.
     /// </summary>
-    private static async Task TextSizeNavigationAsync(Window window, IServiceProvider services, Frame outer, AdminShellPage shell, Frame inner,
-        Func<AdminRoute, Task> open, Func<List<FrameworkElement>> headers)
+    private static async Task TextSizeNavigationAsync(Window window, IServiceProvider services, Server server, Frame outer, AdminShellPage shell,
+        Frame inner, Func<AdminRoute, Task> open, Func<List<FrameworkElement>> headers)
     {
         var settings = services.GetRequiredService<SettingsService>();
         var accessibility = services.GetRequiredService<AccessibilityService>();
@@ -471,6 +497,7 @@ internal static class AdminHeaderClearanceNativeFixture
             AdminRoute.PlaybackSettings, AdminRoute.GeneralSettings, AdminRoute.Maintenance, AdminRoute.Insights,
         ];
         int Walks() => (int)typeof(AdminShellPage).GetProperty("TextSizeWalks", Private)!.GetValue(shell)!;
+        bool Watching() => typeof(AdminShellPage).GetProperty("TextSizeWatching", Private)?.GetValue(shell) is true;
         void Scale(string value) { var preferences = settings.Load(); preferences.UiTextScale = value; settings.Save(preferences); }
         TextBlock[] Shown(DependencyObject root) => Descendants(root).OfType<TextBlock>().Where(text => IsShown(text) && text.Text.Length > 0).ToArray();
         (TextBlock Title, TextBlock Body) Measured()
@@ -542,7 +569,8 @@ internal static class AdminHeaderClearanceNativeFixture
             var chosen = resized.FontSize + 7;
             var before = Walks();
             resized.FontSize = chosen;
-            await Task.Delay(700);
+            // The looks grow further apart on a page that stays as it is.
+            await Task.Delay(2500);
             Check(Walks() > before && Math.Abs(resized.FontSize - chosen) < .01,
                 $"a size the page changes afterwards is not put back ({resized.FontSize:0.##} of {chosen:0.##}, {Walks() - before} looks)");
 
@@ -554,15 +582,115 @@ internal static class AdminHeaderClearanceNativeFixture
             // Any layout in the window asks for a look, so a passing change elsewhere can cost one; walking on every tick would cost twenty.
             Check(walks > 0 && Walks() - walks <= 3, $"a still page is not walked over and over ({walks} then {Walks()} after two seconds)");
             await Task.Delay(8000);
-            Check(typeof(AdminShellPage).GetField("_textSizePage", Private)!.GetValue(shell) == null, "the watch ends with the settle window");
+            Check(!Watching(), "the watch ends with the settle window");
 
             Scale("default");
             await Visit(AdminRoute.GeneralSettings);
             var (restoredTitle, restoredBody) = Measured();
             Check(Math.Abs(restoredTitle.FontSize - design[AdminRoute.GeneralSettings].TitleSize) < .01 && Math.Abs(restoredBody.FontSize - design[AdminRoute.GeneralSettings].BodySize) < .01,
                 "back at the default, a page reached from another has its own sizes again");
+
+            await LateRowsAsync(window, server, outer, inner, open, Walks, Watching, Scale);
         }
         finally { Scale("default"); }
+    }
+
+    /// <summary>
+    /// Rows that answer after the page was walked, in a list long enough to scroll, while a loading indicator and a bar beside Admin keep
+    /// the window busy; what the walks cost there; and leaving Admin while the page is still being looked at.
+    /// </summary>
+    private static async Task LateRowsAsync(Window window, Server server, Frame outer, Frame inner, Func<AdminRoute, Task> open,
+        Func<int> walks, Func<bool> watching, Action<string> scale)
+    {
+        const int count = 150;
+        var busy = new Border { Width = 10, Height = 2, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
+        var spinner = new ProgressRing { IsActive = true, Width = 20, Height = 20, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
+        var host = (Grid)window.Content;
+        host.Children.Add(busy);
+        host.Children.Add(spinner);
+        var ticker = busy.DispatcherQueue.CreateTimer();
+        ticker.Interval = TimeSpan.FromMilliseconds(50);
+        ticker.Tick += (_, _) => busy.Width = busy.Width > 30 ? 10 : busy.Width + 1;
+        ticker.Start();
+        TextBlock[] RowTitles() => inner.Content is DependencyObject page
+            ? Descendants(page).OfType<TextBlock>().Where(text => text.Text.StartsWith("Synthetic row ", StringComparison.Ordinal)).ToArray() : [];
+        async Task<bool> Settles(Func<bool> condition, int milliseconds)
+        {
+            for (var waited = 0; waited < milliseconds && !condition(); waited += 50) await Task.Delay(50);
+            return condition();
+        }
+        try
+        {
+            server.Sections = count;
+            scale("default");
+            await open(AdminRoute.Maintenance);
+            await open(AdminRoute.HomeSections);
+            var drawn = await Settles(() => RowTitles().Length > 0, 8000);
+            Check(drawn, "the synthetic home rows are drawn");
+            if (!drawn) return;
+            var design = RowTitles()[0].FontSize;
+            bool AllSized() => RowTitles().Length > 0 && RowTitles().All(text => Math.Abs(text.FontSize - design * 1.25) < .01);
+            string Sizes() => $"{RowTitles().Length} rows at " + string.Join("/", RowTitles().Select(text => text.FontSize.ToString("0.##")).Distinct()) + $" of {design:0.##}";
+
+            // What walking costs on a long list under layout changes that have nothing to do with it.
+            await open(AdminRoute.Maintenance);
+            scale("x-large");
+            var before = walks();
+            await open(AdminRoute.HomeSections);
+            await Task.Delay(11000);
+            var elements = Descendants((DependencyObject)inner.Content).Count();
+            Program.Log($"TRACE text size cost, home rows: {walks() - before} walks of {elements} elements, {(walks() - before) * elements} element visits");
+            Check(walks() - before <= 12, $"one page is walked a bounded number of times ({walks() - before})");
+
+            // The answer arrives after the page was walked.
+            await open(AdminRoute.Maintenance);
+            var held = server.HoldSections = new TaskCompletionSource();
+            await open(AdminRoute.HomeSections);
+            await Task.Delay(2000);
+            Check(RowTitles().Length == 0, "the rows are still on their way after the page was walked");
+            held.SetResult();
+            server.HoldSections = null;
+            var arrived = System.Diagnostics.Stopwatch.StartNew();
+            var sized = await Settles(AllSized, 6000);
+            Program.Log($"TRACE text size late rows: sized after {arrived.ElapsedMilliseconds} ms, {Sizes()}");
+            Check(sized && arrived.ElapsedMilliseconds < 3500, $"rows that answer late take the largest text ({Sizes()}, after {arrived.ElapsedMilliseconds} ms)");
+            await CaptureAsync(outer, "admin-text-size-x-large-HomeSections-late-rows.png");
+
+            // Rows the list realizes as it scrolls, after the watch has ended, take it as the list prepares them.
+            await Task.Delay(10000);
+            Check(!watching(), "the watch has ended before the list is scrolled");
+            var list = Descendants((DependencyObject)inner.Content).OfType<ListView>().Single();
+            var realized = list.ItemsPanelRoot?.Children.Count ?? 0;
+            var containers = list.ItemsPanelRoot?.Children.ToArray() ?? [];
+            list.ScrollIntoView(list.Items[count - 1]);
+            var bottom = await Settles(() => RowTitles().Any(text => text.Text == $"Synthetic row {count:000}" && text.ActualHeight > 0), 4000);
+            await Task.Delay(600);
+            var reused = list.ItemsPanelRoot?.Children.Count(containers.Contains) ?? 0;
+            Program.Log($"TRACE text size virtualized rows: {realized} containers at first, {reused} of them still there at the end of {count} rows");
+            Check(bottom && AllSized(), $"rows realized by scrolling take the largest text ({Sizes()})");
+            list.ScrollIntoView(list.Items[0]);
+            await Task.Delay(800);
+            Check(AllSized(), $"and so do the rows scrolled back to ({Sizes()})");
+
+            // Leaving Admin while a page is still being looked at.
+            await open(AdminRoute.Maintenance);
+            await open(AdminRoute.HomeSections);
+            Check(watching(), "the page is being looked at before Admin is left");
+            outer.Navigate(typeof(Page));
+            var left = walks();
+            Check(!watching(), "leaving Admin ends the watch at once");
+            await Task.Delay(1500);
+            Check(walks() == left, $"and nothing is walked afterwards ({walks() - left} walks)");
+        }
+        finally
+        {
+            ticker.Stop();
+            host.Children.Remove(busy);
+            host.Children.Remove(spinner);
+            server.HoldSections?.TrySetResult();
+            server.HoldSections = null;
+            server.Sections = 0;
+        }
     }
 
     private static async Task CaptureAsync(FrameworkElement element, string name)

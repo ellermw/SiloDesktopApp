@@ -35,6 +35,7 @@ internal static class PasswordSessionsNativeFixture
         var api = new SettingsApi(client);
         var theme = new ThemeService(settings, api);
         using var services = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(authApi).AddSingleton<PlaybackApi>()
+            .AddSingleton(new AccessibilityService(settings, theme))
             .AddSingleton(new SiloPlayer.Core.Localization.AppLanguagePreference(api))
             .AddSingleton(sp => new SiloPlayer.Core.Localization.AppLocaleCoordinator(
                 sp.GetRequiredService<SiloPlayer.Core.Localization.AppLanguagePreference>(),
@@ -264,6 +265,32 @@ internal static class PasswordSessionsNativeFixture
             await Until(() => All<Button>(codeHost).Any(button => AutomationProperties.GetAutomationId(button) == "IssueSiloAppCode"));
             handler.AppKeys = null;
             await OpenAccount();
+
+            // A section's rows that arrive after it is shown take the app's text size.
+            var preferences = settings.Load(); preferences.UiTextScale = "x-large"; settings.Save(preferences);
+            try
+            {
+                var held = handler.SessionsHold = new TaskCompletionSource();
+                sessions.Children.Clear();
+                Invoke(page, "ShowSettingsDetail", page.FindName("SessionsTab"));
+                await Task.Delay(500);
+                TextBlock[] Rows() => All<TextBlock>(sessions).Where(block => block.Text.Contains("Fixture connected app")).ToArray();
+                Check(Rows().Length == 0, "The sessions are still on their way");
+                held.SetResult();
+                handler.SessionsHold = null;
+                await Until(() => Rows().Length > 0);
+                for (var waited = 0; waited < 4000 && Rows().Any(block => block.ReadLocalValue(Typography) == DependencyProperty.UnsetValue); waited += 50) await Task.Delay(50);
+                Check(Rows().All(block => block.ReadLocalValue(Typography) != DependencyProperty.UnsetValue && Math.Abs(block.FontSize - SizeAtDefault(block) * 1.25) < .01),
+                    "Session rows drawn after the section was shown take the largest text");
+                Program.Log("PASS: Settings rows that arrive late take the largest text (" + string.Join("/", Rows().Select(block => block.FontSize.ToString("0.##"))) + ").");
+            }
+            finally
+            {
+                handler.SessionsHold?.TrySetResult();
+                handler.SessionsHold = null;
+                preferences = settings.Load(); preferences.UiTextScale = "default"; settings.Save(preferences);
+            }
+            await OpenAccount();
             option.IsChecked = true;
             parent.Children.Remove(page);
             await Task.Delay(100);
@@ -282,6 +309,15 @@ internal static class PasswordSessionsNativeFixture
             servicesField.SetValue(null, previous);
         }
     }
+
+    /// <summary>The size an element had before the app's text size, from the baseline the service keeps on it.</summary>
+    private static double SizeAtDefault(TextBlock block)
+    {
+        var baseline = block.GetValue(Typography)!;
+        return (double)baseline.GetType().GetProperty("FontSize")!.GetValue(baseline)!;
+    }
+    private static DependencyProperty Typography => (DependencyProperty)typeof(AccessibilityService)
+        .GetField("BaselineProperty", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
 
     private static void Check(bool value, string message)
     {
@@ -310,6 +346,7 @@ internal static class PasswordSessionsNativeFixture
         internal bool Allowed = true;
         internal string? AppKeys;
         internal string? FailedRead;
+        internal TaskCompletionSource? SessionsHold;
         internal JsonElement Body;
         internal TaskCompletionSource<HttpResponseMessage>? Pending;
         internal TaskCompletionSource<HttpResponseMessage>? IdentityPending;
@@ -331,6 +368,7 @@ internal static class PasswordSessionsNativeFixture
                 return new(HttpStatusCode.OK) { Content = new StringContent("""{"items":[{"id":"5b1d7f0e-6a57-4d4e-8c59-0f3f3a0f4a10","device_name":"Fixture approved TV","expires_at":"2099-01-01T00:00:00Z"}]}""") };
             if (path == "/api/v2/auth/sessions/capabilities")
                 return new(HttpStatusCode.OK) { Content = new StringContent("""{"available":true,"revoke_other_sessions":true}""") };
+            if (path == "/api/v2/auth/sessions" && SessionsHold is { } hold) await hold.Task.WaitAsync(ct);
             if (path == "/api/v2/auth/sessions")
                 return new(HttpStatusCode.OK) { Content = new StringContent("""{"items":[{"id":"app-session","device_name":"Fixture connected app","device_key_id":"0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11"}],"page":{"has_more":false}}""") };
             if (request.RequestUri!.AbsolutePath == "/api/v2/auth/password-policy")

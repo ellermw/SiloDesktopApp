@@ -141,7 +141,6 @@ public sealed partial class AdminShellPage : Page
         {
             void Release()
             {
-                if (!IsLoaded) StopTextSize();
                 if (IsLoaded || !_attached) return;
                 _detachedByUnload = _navigated;
                 Depart();
@@ -443,6 +442,8 @@ public sealed partial class AdminShellPage : Page
     private void Depart()
     {
         _attached = false;
+        // Leaving Admin leaves its pages alone at once, whether or not the shell is kept.
+        _textSize?.Stop();
         // An outer Frame departure need not navigate or unload its nested Frame.
         switch (_frame.Content)
         {
@@ -644,68 +645,19 @@ public sealed partial class AdminShellPage : Page
         if (_lease != null) _ = LoadServerStatusAsync(_lease, force: false);
     }
 
-    // How long after a navigation a page is still drawing what its first reads bring, and how often it is looked at meanwhile.
-    private static readonly TimeSpan TextSizeSettle = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan TextSizeInterval = TimeSpan.FromMilliseconds(100);
-    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _textSizeTimer;
-    private FrameworkElement? _textSizePage;
-    private bool _textSizeStale;
-    private bool _textSizeWalked;
-    private DateTimeOffset _textSizeUntil;
-    /// <summary>How many times a page in the frame has been walked for the app's text size (the fixtures).</summary>
-    internal int TextSizeWalks { get; private set; }
+    private TextSizeWatch? _textSize;
+    /// <summary>How many times a page in the frame has been walked for the app's text size, and whether one is still looked at (the fixtures).</summary>
+    internal int TextSizeWalks => _textSize?.Walks ?? 0;
+    internal bool TextSizeWatching => _textSize?.Looking == true;
 
     /// <summary>
     /// The app's text size for a page shown in the shell's frame. Only the outer frame's navigation walks a new page, so without this a
-    /// page reached from another admin page is drawn at the default size. The page is walked once it has loaded. While its first content
-    /// is still arriving, a layout change brings another look that sizes only what is new. Nothing is walked or watched while the text
-    /// is at its default and was never changed.
+    /// page reached from another admin page is drawn at the default size (<see cref="TextSizeWatch"/>).
     /// </summary>
     private void ApplyTextSize()
     {
-        StopTextSize();
-        if (_frame.Content is not FrameworkElement page || _accessibility is not { NeedsApplySaved: true }) return;
-        _textSizePage = page;
-        _textSizeStale = true;
-        _textSizeWalked = false;
-        _textSizeUntil = DateTimeOffset.UtcNow + TextSizeSettle;
-        page.LayoutUpdated += OnTextSizeLayout;
-        if (_textSizeTimer == null)
-        {
-            _textSizeTimer = DispatcherQueue.CreateTimer();
-            _textSizeTimer.Interval = TextSizeInterval;
-            _textSizeTimer.Tick += (_, _) => WalkTextSize();
-        }
-        _textSizeTimer.Start();
-        if (page.IsLoaded) WalkTextSize();
-    }
-
-    private void OnTextSizeLayout(object? sender, object args) => _textSizeStale = true;
-
-    private void WalkTextSize()
-    {
-        if (_textSizePage is not { } page || !ReferenceEquals(_frame.Content, page)) { StopTextSize(); return; }
-        if (page.IsLoaded && _textSizeStale)
-        {
-            // Templates are applied first, so a control's text is sized from its own value and not from an already scaled parent.
-            page.UpdateLayout();
-            TextSizeWalks++;
-            // The first walk puts a revisited page at today's size; later ones leave the sizes the page already has.
-            if (_textSizeWalked) _accessibility?.ApplySavedToNew(page);
-            else _accessibility?.ApplySaved(page);
-            _textSizeWalked = true;
-            // The layout this walk itself changed is settled here, so only what the page draws next asks for another.
-            page.UpdateLayout();
-            _textSizeStale = false;
-        }
-        if (DateTimeOffset.UtcNow >= _textSizeUntil) StopTextSize();
-    }
-
-    private void StopTextSize()
-    {
-        _textSizeTimer?.Stop();
-        if (_textSizePage != null) _textSizePage.LayoutUpdated -= OnTextSizeLayout;
-        _textSizePage = null;
+        if (_frame.Content is not FrameworkElement page) { _textSize?.Stop(); return; }
+        (_textSize ??= new TextSizeWatch(DispatcherQueue)).Start(_accessibility, page);
     }
 
     private AdminRouteRequest? _shownParameter;

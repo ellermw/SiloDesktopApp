@@ -654,6 +654,7 @@ _webhookPlexAuthCts?.Cancel();
         _webhookPlexAuthCts = null;
         _webhookRefreshTimer?.Stop();
         StopHouseholdSessionsPolling();
+        _textSize?.Stop();
         base.OnNavigatedFrom(e);
     }
 
@@ -1540,6 +1541,22 @@ _webhookPlexAuthCts?.Cancel();
         {
             NotificationsSettingsHost.Content = new global::SiloPlayer.Controls.NotificationSettingsControl();
         }
+        WatchTextSize();
+    }
+
+    private TextSizeWatch? _textSize;
+
+    /// <summary>Rows a section builds after it is shown take the app's text size too (<see cref="TextSizeWatch"/>).</summary>
+    private void WatchTextSize()
+    {
+        var visit = _settingsVisit;
+        // After the section switch has finished laying out, and not for a visit that has ended by then.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (visit == _settingsVisit)
+                (_textSize ??= new TextSizeWatch(DispatcherQueue))
+                    .Start(App.Services.GetService<AccessibilityService>(), SettingsContentPanel, newOnly: true);
+        });
     }
 
     private async Task RefreshPlaybackSectionAsync(string section)
