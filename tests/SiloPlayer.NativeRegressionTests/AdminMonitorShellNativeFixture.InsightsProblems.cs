@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Reflection;
+using Microsoft.Extensions.DependencyInjection;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -109,6 +111,8 @@ internal static partial class AdminMonitorShellNativeFixture
             await CaptureAsync((FrameworkElement)Field(insights, "_body")!, $"insights-problems-{name}-{width}-full.png");
         }
         async Task Loaded() => await Wait(() => Card("problems") != null && Part("Groups") != null && Part("Recent") != null);
+        static void CloseRefreshWindow() => typeof(AdminInsightsRefreshGate).GetField("_untilTicks", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(SiloPlayer.App.Services.GetRequiredService<AdminInsightsRefreshGate>(), long.MinValue);
         async Task<bool> PressRight(Button tab)
         {
             tab.Focus(FocusState.Keyboard);
@@ -187,8 +191,8 @@ internal static partial class AdminMonitorShellNativeFixture
             await Loaded();
 
             // ── With data ────────────────────────────────────
-            // The Refresh above marks reads for a few seconds; the first read checked below is a plain one.
-            await Task.Delay(AdminInsightsIntervals.RefreshWindow);
+            // A Refresh marks reads for a few seconds, and this fixture's clock does not move; the first read checked below is a plain one.
+            CloseRefreshWindow();
             data.ProblemsTruncated = true;
             reads = ReadsOf("/insights/capabilities");
             await Open(Request(("tab", "problems")));
@@ -329,8 +333,7 @@ internal static partial class AdminMonitorShellNativeFixture
             await Task.Delay(1200);
             Check(!FocusedId(insights).StartsWith("AdminInsightsFilter_", StringComparison.Ordinal),
                 $"{width}: a later redraw does not pull the focus back to the menu ({FocusedId(insights)})");
-            // Reads carry refresh=true for a few seconds after Refresh; the checks below are not about that.
-            await Task.Delay(AdminInsightsIntervals.RefreshWindow);
+            CloseRefreshWindow();
 
             // ── A recent problem ─────────────────────────────
             await Click(() => Find<Button>(insights, "AdminInsightsProblemsSession_problem-1_heavy_buffering"));
