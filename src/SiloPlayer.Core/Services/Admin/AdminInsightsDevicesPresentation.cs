@@ -203,7 +203,7 @@ public static class AdminInsightsDevicesPresentation
     public sealed record VersionRow(string Client, string Platform, bool IsJellyfin, string Version, string Sessions, string LastSeen);
 
     public static IReadOnlyList<VersionRow> Versions(AdminInsightsDevices data)
-        => data.ClientVersions.Select(row => new VersionRow(ClientLabel(row.ClientName), row.DevicePlatform, row.IsJellyfinClient, row.ClientVersion,
+        => data.ClientVersions.Select(row => new VersionRow(ClientLabel(row.ClientName), row.DevicePlatform, row.IsJellyfinClient, AdminAppVersion.Format(row.ClientVersion, row.ClientBuild),
             Sessions(row.Sessions), AdminInsightsRules.FormatShortCalendarDate(row.LastSeenAt))).ToArray();
 
     private static readonly AdminInsightsSubtitleUsage NoSubtitles = new();

@@ -41,6 +41,10 @@ internal static partial class AdminMonitorShellNativeFixture
         /// <summary><c>full</c>, <c>no-sessions</c>, <c>no-reports</c> or <c>no-problems</c>.</summary>
         public string ProblemsShape = "full";
         public TaskCompletionSource? HoldProblems, HoldCapabilities;
+        /// <summary>Problems with the paged read (official #6431), a node that lacks its route, pages swept after their cursor, and a held next page.</summary>
+        public bool HasProblemPages, ProblemPageMissing, SweptProblemPages;
+        public TaskCompletionSource? HoldProblemCursor, HoldProblemKind;
+        public DateTimeOffset? ProblemCutoff;
         /// <summary>Every Insights read and layout call in order, "GET /path?query" or "PUT /path".</summary>
         public readonly List<string> Calls = [];
         public int Saves;
@@ -117,7 +121,14 @@ internal static partial class AdminMonitorShellNativeFixture
                 if (state.FailCapabilities) return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
                 if (!state.HasProblems && !state.ServeCapabilities) return Problem(HttpStatusCode.NotFound, "not_found");
                 return Json("{\"allowed\":true,\"available\":true,\"ai_usage\":true,\"breakdowns\":true,\"library\":true,\"node_egress_daily\":true,\"profile_filter\":true," +
-                    (state.HasProblems ? "\"problems\":true," : "") + "\"revision\":\"fixture\",\"state\":\"available\",\"titles\":true}");
+                    (state.HasProblems ? "\"problems\":true," : "") + (state.HasProblemPages ? "\"problems_page\":true,\"client_build\":true," : "") + "\"revision\":\"fixture\",\"state\":\"available\",\"titles\":true}");
+            }
+            if (path.EndsWith("/problems/page", StringComparison.Ordinal))
+            {
+                if (state.ProblemPageMissing || !state.HasProblemPages) return Problem(HttpStatusCode.NotFound, "not_found");
+                if (state.HoldProblemCursor is { } holdCursor && query.Contains("_cursor=", StringComparison.Ordinal)) await holdCursor.Task.WaitAsync(ct);
+                if (state.HoldProblemKind is { } holdKind && query.Contains("&problem_kind=", StringComparison.Ordinal)) await holdKind.Task.WaitAsync(ct);
+                return Json(InsightsProblemPagesData.Page(now, query, state));
             }
             if (path.EndsWith("/problems", StringComparison.Ordinal))
             {
