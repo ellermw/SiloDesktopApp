@@ -424,7 +424,7 @@ internal static partial class AdminMonitorShellNativeFixture
             var groups = Enumerable.Range(1, 14).Select(index => Copy(groupSample, ("key", $"Client {index:00}"), ("sessions", 200 - index))).ToList();
             string[] kinds = ["failed_start", "heavy_buffering", "ended_before_picture"];
             var problems = Enumerable.Range(1, 23).Select(index => Copy(problemSample, ("kind", kinds[(index - 1) % 3]), ("session_id", "page-" + index),
-                ("title", $"Synthetic session {index}"), ("series_title", ""), ("started_at", Iso(now.AddHours(-1 - (index - 1) * 29))), ("client_version", "1.3.0"), ("client_build", "31"))).ToList();
+                ("title", $"Synthetic session {index}"), ("series_title", ""), ("started_at", Iso(now.AddHours(-1 - (index - 1) * 29))), ("ended_at", Iso(now.AddHours(-1 - (index - 1) * 29).AddSeconds(kinds[(index - 1) % 3] == "ended_before_picture" ? 9 : 460))), ("client_version", "1.3.0"), ("client_build", "31"))).ToList();
             string[] refusalKinds = ["fault", "not_supported", "policy"];
             var refusals = Enumerable.Range(1, 12).Select(index => Copy(refusalSample, ("kind", refusalKinds[(index - 1) % 3]), ("title", $"Synthetic refusal {index}"),
                 ("count", 1), ("last_at", Iso(now.AddHours(-1 - (index - 1) * 53))), ("client_version", "2.0"))).ToList();
