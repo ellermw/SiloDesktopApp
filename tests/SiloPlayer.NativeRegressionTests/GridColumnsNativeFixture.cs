@@ -48,8 +48,8 @@ internal static class GridColumnsNativeFixture
             "/api/v2/catalog/letters" => new
             {
                 total = Total,
-                letters = new[] { new { letter = "G", count = LetterTarget, position = 0 }, new { letter = "M", count = Total - LetterTarget, position = LetterTarget } },
-                runs = new[] { new { letter = "G", position = 0 }, new { letter = "M", position = LetterTarget } },
+                letters = new[] { new { letter = "A", count = 7, position = 0 }, new { letter = "G", count = LetterTarget - 7, position = 7 }, new { letter = "M", count = Total - LetterTarget, position = LetterTarget } },
+                runs = new[] { new { letter = "A", position = 0 }, new { letter = "G", position = 7 }, new { letter = "M", position = LetterTarget } },
             },
             "/api/v2/requests/status" => new { requests_enabled = true, watchlist_titles_supported = true },
             "/api/v2/watchlist/titles" => new
@@ -96,7 +96,7 @@ internal static class GridColumnsNativeFixture
         var count = Math.Clamp(Total - offset, 0, limit);
         return new
         {
-            items = Enumerable.Range(offset, count).Select(i => Movie("grid-" + i, (i < LetterTarget ? "Grid title " : "Movie title ") + i, i)),
+            items = Enumerable.Range(offset, count).Select(i => Movie("grid-" + i, (i < 7 ? "Archive title " : i < LetterTarget ? "Grid title " : "Movie title ") + i, i)),
             total = Total, total_exact = true, window_cursor = "grid",
             page = new { has_more = offset + count < Total, next_cursor = offset + count < Total ? "c" + (offset + count) : null },
         };
@@ -475,6 +475,37 @@ internal static class GridColumnsNativeFixture
         if (LetterTarget < top || LetterTarget > bottom) Fail(failures, $"a jump during a resize landed on {top}..{bottom}, not title {LetterTarget}.");
         else Program.Log($"INFO: a jump during a resize landed on {top}..{bottom} for title {LetterTarget}.");
         await resize(1280);
+
+        // G starts at index 7: still in row zero here, but in row one after narrowing.
+        var vm = library.ViewModel;
+        await vm.JumpToLetterCommand.ExecuteAsync("G");
+        var scroll = typeof(LibraryPage).GetField("_pendingLibraryScroll", hidden)!;
+        await Until(() => layout().Columns == 8 && scroller.VerticalOffset == 0 && scroll.GetValue(library) is null, "the first-row G jump to settle");
+        var order = (ComboBox)library.FindName("OrderComboBox");
+        var previousOrder = vm.SelectedOrder;
+        order.SelectedIndex = order.SelectedIndex == 0 ? 1 : 0;
+        await Until(() => vm.SelectedOrder != previousOrder && vm.GetWindowItem(0) != null && !vm.IsLoading, "the reordered titles");
+        await resize(1024);
+        if (scroller.VerticalOffset != 0) Fail(failures, $"the first-row jump moved the reordered grid to {scroller.VerticalOffset:0.#}.");
+
+        // Leave the grid empty during a sort change so the old deep offset has to clamp before results arrive.
+        await resize(1280);
+        await ScrollAsync(38 * layout().RowHeight);
+        await Until(() => scroller.VerticalOffset > 1000, "the deep scroll before changing sort");
+        _holdCatalog = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var sort = (ComboBox)library.FindName("SortComboBox");
+            sort.SelectedIndex = sort.SelectedIndex == 0 ? 1 : 0;
+            await Until(() => vm.SelectedSort != "title" && vm.TotalCount == 0 && scroller.VerticalOffset == 0, "the empty grid after changing sort");
+        }
+        finally
+        {
+            var hold = _holdCatalog; _holdCatalog = null; hold?.TrySetResult();
+        }
+        await Until(() => vm.GetWindowItem(0) != null && scroller.ScrollableHeight > 1000, "the new sort's first page");
+        await resize(1024);
+        if (scroller.VerticalOffset != 0) Fail(failures, $"the deep scroll moved the newly sorted grid to {scroller.VerticalOffset:0.#}.");
     }
 
     // Every control on the narrowest cards: on the card, apart from each other and reachable by a pointer.

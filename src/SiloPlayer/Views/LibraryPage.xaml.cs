@@ -266,6 +266,12 @@ public sealed partial class LibraryPage : Page,
 
         ViewModel.PropertyChanged += (_, args) =>
         {
+            // StartNewCatalogQuery clears the count even when the next results arrive before layout runs.
+            if (args.PropertyName == nameof(ViewModel.TotalCount) && ViewModel.TotalCount == 0)
+            {
+                _heldTopItem = null;
+                _laidOutGrid = null;
+            }
             if (args.PropertyName == nameof(ViewModel.TotalCount) ||
                 args.PropertyName == nameof(ViewModel.DisplayTotalCount) ||
                 args.PropertyName == nameof(ViewModel.IsExactCountLoading) ||
@@ -2201,6 +2207,8 @@ public sealed partial class LibraryPage : Page,
     // the top stays there (upstream ItemGrid), including a jump that has not been scrolled to yet.
     private void KeepTopItem(GridLayoutInfo layout)
     {
+        // A transient empty extent must not turn the old scroll position into a zero-offset anchor.
+        if (ViewModel.TotalCount == 0) return;
         // A grid that is not showing has no size of its own; metrics taken then would anchor to a made-up row.
         if (LibraryContentArea.Visibility != Visibility.Visible || LibraryViewportHost.ActualWidth <= 0) return;
         var previous = _laidOutGrid;
