@@ -123,6 +123,23 @@ public sealed class PlaybackApiV2Tests
     }
 
     [Fact]
+    public async Task NegotiatedStartKeepsMultipartProgressWhileTheEffectiveFileIsOutsideTheScopedInventory()
+    {
+        var handler = new FixtureHandler { AdvertiseMultipart = true };
+        using var http = new HttpClient(handler);
+        var client = new SiloApiClient(http); client.SetBaseUrl("https://example.test");
+        using var auth = new AuthService(client, new AuthApi(client));
+        using var manager = new PlaybackManager(new PlaybackApi(client), new CatalogApi(client), auth, client);
+        manager.UseWatchDetail(new() { Type = "movie", PreparedLibraryId = 73, Versions =
+            [new() { FileId = 41, PresentationPartIndex = 1, PresentationPartTotal = 2 }] });
+        var start = await manager.StartSessionAsync(41, 312.5, videoStartIntent: VideoStartIntent.Resume);
+        Assert.Equal(42, start.MediaFileId);
+        Assert.True(manager.UsesMultipartTimeline);
+        Assert.False(manager.IsFinalMultipartPart);
+        await manager.StopSessionAsync();
+    }
+
+    [Fact]
     public async Task InterruptedStartRetriesTheIdenticalAttemptAndBody()
     {
         var handler = new FixtureHandler { InterruptFirstStart = true };

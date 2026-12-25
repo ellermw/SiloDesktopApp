@@ -3692,8 +3692,14 @@ public partial class PlayerService : IDisposable
                 // library when alternate versions are allowed.
                 try
                 {
-                    watchDetail = await PrepareReadAsync(context => authority.PlaybackApi.GetWatchDetailAsync(contentId,
-                        libraryId: null, ct: requestToken, expectedContext: context, backdropWidth: WatchBackdropWidth));
+                    watchDetail = await PrepareReadAsync(context =>
+                    {
+                        var readOwner = context ?? authority.ApiClient.CaptureContext();
+                        if (!authority.ApiClient.IsCurrentIdentityContext(progressIdentity))
+                            throw new OperationCanceledException("Playback owner changed.", requestToken);
+                        return authority.PlaybackApi.GetWatchDetailAsync(contentId, libraryId: null, ct: requestToken,
+                            expectedContext: readOwner, backdropWidth: WatchBackdropWidth);
+                    });
                     if (!authority.ApiClient.IsCurrentIdentityContext(progressIdentity))
                         throw new OperationCanceledException("Playback owner changed.", requestToken);
                     _playbackManager.UseWatchDetail(watchDetail);

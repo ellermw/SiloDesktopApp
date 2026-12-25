@@ -330,7 +330,9 @@ internal static partial class EpisodeQuickPlayNativeFixture
             lock (Requests) Requests.Add((path, profileId));
             if (path == "/still") return new(HttpStatusCode.OK) { Content = new ByteArrayContent(File.ReadAllBytes(Path.Combine(Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_READER_FIXTURES")!, "audiobook-cover.png"))) };
             if (path == "/api/v2/catalog/search/capabilities") return Json("""{"box_sets":true}""");
-            if (path == "/api/v2/user/libraries") return Json("""{"items":[{"id":73,"box_sets_enabled":true}]}""");
+            if (path == "/api/v2/user/libraries") return MultipartGrid
+                ? Json("""{"items":[{"id":73,"name":"Movies","type":"movie","enabled":true}]}""")
+                : Json("""{"items":[{"id":73,"box_sets_enabled":true}]}""");
             if (MultipartGrid && path == "/api/v2/catalog")
                 return Json("""
                     {"items":[{"content_id":"grid-multipart","title":"Split movie","type":"movie",

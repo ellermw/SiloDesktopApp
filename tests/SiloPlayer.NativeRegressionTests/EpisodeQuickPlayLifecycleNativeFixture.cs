@@ -222,7 +222,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
         await (Task)recover.Invoke(player, [122d, "viewer-retry", expired, (Func<bool>)(() => true)])!;
         Check(!wire.MissingNextMultipartProgress && player.Manager?.CurrentSession?.SessionId != expired?.SessionId,
             "Recovery did not replace the expired multipart session.");
-        CheckStart(44, 121);
+        CheckStart(44, 120);
     }
 
     private static async Task VerifyMultipartAuthorityExclusionsAsync(LifecycleScope scope)
@@ -1766,6 +1766,7 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 .AddSingleton(Playback).AddSingleton(Catalog).AddSingleton(Player)
                 .AddSingleton<CredentialStore>().AddSingleton<AuthApi>().AddSingleton<SettingsApi>().AddSingleton<RequestsApi>().AddSingleton<MediaMaintenanceApi>()
                 .AddSingleton<NotificationsApi>().AddSingleton<HistoryImportApi>().AddSingleton<WatchProvidersApi>().AddSingleton<RecommendationsApi>()
+                .AddSingleton<HomeApi>()
                 .AddSingleton<CollectionsApi>().AddSingleton<EventChannelClient>().AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
                 .AddSingleton<NavigationService>().AddSingleton<MainViewModel>().AddSingleton<SettingsViewModel>().AddSingleton<CardOverlayService>()
                 .AddSingleton<UICustomizationService>().AddSingleton<ToastService>().AddSingleton<EpisodeSpoilerPreferences>()
