@@ -85,14 +85,15 @@ public sealed partial class AdminInsightsPage
         var location = Location;
         bool Owns() => _active && RemembersProblems && generation == _scrollGeneration && ReferenceEquals(_tab, tab) &&
             ReferenceEquals(Location, location) && _scroll.VerticalOffset == 0;
-        for (var attempt = 0; attempt < 10; attempt++)
+        const int attempts = 10;
+        for (var attempt = 1; attempt <= attempts; attempt++)
         {
             await Task.Delay(50);
             if (!Owns()) return;
             _scroll.UpdateLayout();
             if (!Owns()) return;
-            if (_scroll.ScrollableHeight + 0.5 < offset) continue;
-            _scroll.ChangeView(null, offset, null, true);
+            if (attempt < attempts && _scroll.ScrollableHeight + 0.5 < offset) continue;
+            _scroll.ChangeView(null, Math.Min(offset, _scroll.ScrollableHeight), null, true);
             break;
         }
         CancelProblemsScroll();
@@ -103,17 +104,21 @@ public sealed partial class AdminInsightsPage
     internal AdminInsightsProblemsSaved ProblemsSaved => RemembersProblems
         ? _returning?.Saved ?? _problemPreferences.Read(_serverAddress, _capabilitiesLease!.AccountId) : new AdminInsightsProblemsSaved();
 
-    private void SaveProblems(AdminInsightsProblemsSaved saved)
+    private void SaveProblems(Func<AdminInsightsProblemsSaved, AdminInsightsProblemsSaved> change)
     {
-        ClearProblemsReturn();
-        if (RemembersProblems) _problemPreferences.Write(_serverAddress, _capabilitiesLease!.AccountId, saved);
+        CancelProblemsScroll();
+        if (!RemembersProblems) return;
+        // Apply only this choice to each view: Back can show different sizes from the latest defaults.
+        var account = _capabilitiesLease!.AccountId;
+        var current = _problemPreferences.Read(_serverAddress, account);
+        _problemPreferences.Write(_serverAddress, account, change(current));
+        if (_returning is { } kept) _returning = kept with { Saved = change(kept.Saved) };
     }
 
     internal void SetProblemsPageSize(AdminInsightsProblemsList list, int size)
     {
         if (!_active) return;
-        var saved = ProblemsSaved;
-        SaveProblems(list switch
+        SaveProblems(saved => list switch
         {
             AdminInsightsProblemsList.Groups => saved with { Groups = size },
             AdminInsightsProblemsList.Problems => saved with { Problems = size },
@@ -129,7 +134,8 @@ public sealed partial class AdminInsightsPage
     private void RememberProblems(AdminRouteRequest next)
     {
         if (!NamesProblems(Location) || !NamesProblems(next)) return;
-        SaveProblems(ProblemsSaved with { Filters = AdminInsightsProblemsPreferences.FiltersOnly(next.Query) });
+        var filters = AdminInsightsProblemsPreferences.FiltersOnly(next.Query);
+        SaveProblems(saved => saved with { Filters = filters });
     }
 
     /// <summary>The tab opened with nothing but its name takes the remembered filters, before anything is read.</summary>
@@ -156,7 +162,7 @@ public sealed partial class AdminInsightsPage
     /// <summary>Reset keeps the location's own tab, shown or not (official <c>handleReset</c>); on Problems it also forgets the saved view.</summary>
     private void ResetFilters()
     {
-        if (NamesProblems(Location)) SaveProblems(new AdminInsightsProblemsSaved());
+        if (NamesProblems(Location)) SaveProblems(_ => new AdminInsightsProblemsSaved());
         var next = AdminInsightsFilters.Reset(Location, UrlTab);
         // Only remembered page sizes differed: the location stays, the tab is read again with the defaults.
         if (next.Equals(Location)) RenderLocation();

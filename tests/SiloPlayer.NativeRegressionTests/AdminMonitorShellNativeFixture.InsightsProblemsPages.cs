@@ -69,6 +69,14 @@ internal static partial class AdminMonitorShellNativeFixture
             if (button != null) Invoke(button);
         }
         async Task Loaded() => await Wait(() => Part("Card_problems") != null && Summary("Problems").Length > 0);
+        async Task BackToProblems()
+        {
+            var previous = insights;
+            inner.GoBack();
+            await Wait(() => inner.Content is AdminInsightsPage page && !ReferenceEquals(page, previous));
+            insights = (AdminInsightsPage)inner.Content;
+            await Loaded();
+        }
         async Task Choose(string automation, string text)
         {
             await Wait(() => Find<Button>(automation) is { IsLoaded: true });
@@ -284,11 +292,7 @@ internal static partial class AdminMonitorShellNativeFixture
             await Wait(() => Summary("Problems") == "Showing 1–8 of 8 items");
             Check(LastPage().Contains("problems_limit=25", StringComparison.Ordinal) && shell.CurrentRequest.Get("problem_kind") == "failed_start",
                 "pages: the second visit changed its preferences");
-            var secondVisit = insights;
-            inner.GoBack();
-            await Wait(() => inner.Content is AdminInsightsPage page && !ReferenceEquals(page, secondVisit));
-            insights = (AdminInsightsPage)inner.Content;
-            await Loaded();
+            await BackToProblems();
             Check(shell.CurrentRequest.Href == "/admin/insights?tab=problems" && Summary("Problems") == "Showing 11–20 of 23 items" &&
                 LastPage().Contains("problems_limit=10&problems_cursor=problems%3A10", StringComparison.Ordinal),
                 $"pages: Back keeps the clean entry's filters, size and cursor: {LastPage()}");
@@ -306,6 +310,47 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(shell.CurrentRequest.Get("problem_kind") == "failed_start" && LastPage().Contains("problems_limit=25", StringComparison.Ordinal),
                 "pages: returning to history did not overwrite the newer defaults");
             await Press(() => Find<Button>("AdminInsightsReset"), "pages: Reset the second visit's preferences");
+            await Wait(() => Summary("Problems") == "Showing 1–10 of 23 items");
+
+            // Leave the bottom of a report slightly taller than the one Back will draw.
+            var tallScroll = (ScrollViewer)Field(insights, "_scroll")!;
+            var tallBody = (FrameworkElement)Field(insights, "_body")!;
+            tallScroll.UpdateLayout();
+            tallBody.MinHeight = tallBody.ActualHeight + 160;
+            tallScroll.UpdateLayout();
+            tallScroll.ChangeView(null, tallScroll.ScrollableHeight, null, true);
+            await Wait(() => Math.Abs(tallScroll.VerticalOffset - tallScroll.ScrollableHeight) <= 2);
+            var bottom = tallScroll.VerticalOffset;
+            await Open(Request(("tab", "problems")));
+            await Loaded();
+            Find<ComboBox>("AdminInsightsProblemsPage_Problems_Size")!.SelectedIndex = 1;
+            await Wait(() => Summary("Problems") == "Showing 1–23 of 23 items");
+            await Press(() => (Button?)Part("Legend_Problems_failed_start"), "pages: save a newer kind");
+            await Wait(() => Summary("Problems") == "Showing 1–8 of 8 items");
+            await BackToProblems();
+            var shorter = (ScrollViewer)Field(insights, "_scroll")!;
+            await Wait(() => shorter.VerticalOffset > 0 && Math.Abs(shorter.VerticalOffset - shorter.ScrollableHeight) <= 2);
+            Check(bottom > shorter.ScrollableHeight && shorter.VerticalOffset > 0 && Math.Abs(shorter.VerticalOffset - shorter.ScrollableHeight) <= 2,
+                $"pages: Back clamps to the shorter report's bottom ({shorter.VerticalOffset:0} of {shorter.ScrollableHeight:0}, left at {bottom:0})");
+
+            // Editing the old visit changes just that preference, not the other lists on screen or in storage.
+            Find<ComboBox>("AdminInsightsProblemsPage_Groups_Size")!.SelectedIndex = 2;
+            await Wait(() => Summary("Groups") == "Showing 1–14 of 14 items");
+            Check(Summary("Problems") == "Showing 1–10 of 23 items" && LastPage().Contains("groups_limit=50&problems_limit=10", StringComparison.Ordinal),
+                $"pages: changing Groups after Back keeps the displayed Problems size: {LastPage()}");
+            await Open(Request(("tab", "problems")));
+            await Loaded();
+            Check(shell.CurrentRequest.Get("problem_kind") == "failed_start" && LastPage().Contains("groups_limit=50&problems_limit=25", StringComparison.Ordinal),
+                $"pages: changing Groups after Back preserves the newer kind and Problems size: {LastPage()}");
+            await BackToProblems();
+            await Press(() => (Button?)Part("Legend_Refusals_policy"), "pages: change a kind after Back");
+            await Wait(() => Summary("Refusals") == "Showing 1–4 of 4 items");
+            Check(Summary("Problems") == "Showing 1–10 of 23 items", "pages: a filter edit keeps the returned visit's sizes");
+            await Open(Request(("tab", "problems")));
+            await Loaded();
+            Check(shell.CurrentRequest.Get("refusal_kind") == "policy" && LastPage().Contains("groups_limit=50&problems_limit=25", StringComparison.Ordinal),
+                $"pages: a filter edit after Back preserves the newer sizes: {LastPage()}");
+            await Press(() => Find<Button>("AdminInsightsReset"), "pages: Reset after editing history");
             await Wait(() => Summary("Problems") == "Showing 1–10 of 23 items");
 
             // ── A card superseded by Reset ───────────────────
