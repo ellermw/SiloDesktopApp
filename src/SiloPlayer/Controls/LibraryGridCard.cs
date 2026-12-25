@@ -869,6 +869,8 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             SetLeft(quick[index], geometry.EdgeInset + (stacked ? 0 : index * (size + geometry.Gap)));
             SetTop(quick[index], stacked ? bottom - (quick.Count - 1 - index) * (size + geometry.Gap) : bottom);
         }
+        // Actions that just appeared on a card already hovered or focused are shown with its More button.
+        if (_isPointerOver || _moreButton.Opacity > 0) RevealQuickActions();
     }
 
     private void RevealQuickActions()
