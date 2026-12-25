@@ -576,9 +576,12 @@ internal static class SeriesScreenNativeFixture
             JsonSerializer.SerializeToElement(new { profile_id = Services.ProfileId, content_id = id, series_id = series, change }));
 
         var reads = Volatile.Read(ref wire.FirstSeasonEpisodeReads);
-        Event("elsewhere", "another-series", "watched");
-        Event("e3", "series-long", "favorite");
-        await Task.Delay(2500);
+        // Sent apart: one batch names its items and series, not which belongs to which.
+        foreach (var (id, series, change) in new[] { ("elsewhere", "another-series", "watched"), ("e3", "series-long", "favorite") })
+        {
+            Event(id, series, change);
+            await Task.Delay(2500);
+        }
         Check(Volatile.Read(ref wire.FirstSeasonEpisodeReads) == reads, "Changes that cannot alter the rail made it read again.");
 
         var progress = Field<TextBlock>(page, "_seriesWatchedProgress").Text;

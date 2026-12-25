@@ -1243,6 +1243,7 @@ public sealed partial class ItemDetailPage
         }
         if (_seriesScreen is not { } screen || !App.Services.GetRequiredService<CatalogApi>().IsCurrentContext(change.Context)) return;
         var played = change.PlaybackStateContentIds ?? change.ContentIds;
+        // A batch does not say which item belongs to which series, so a mixed one may refresh once too often, never too rarely.
         var related = played.Count > 0 && (change.SeriesIds.Contains(screen.Id) || played.Contains(screen.Id)
             || screen.Selected != null && played.Contains(screen.Selected.ContentId) || played.Any(screen.Rail.ContainsEpisode));
         // Events can be lost while the connection was down. Rows read since it came back already include them.
