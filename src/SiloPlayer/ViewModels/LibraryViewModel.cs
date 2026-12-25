@@ -539,7 +539,6 @@ public partial class LibraryViewModel : ObservableObject
         // An absent item can be present in a pending refresh response, and a
         // mutation can change filtered membership even when no held DTO changed.
         _cardMutationRevision++;
-        ProgressReads.Invalidate(contentId);
 
         var matches = CachedItems(contentId)
             .Distinct<MediaItem>(ReferenceEqualityComparer.Instance)

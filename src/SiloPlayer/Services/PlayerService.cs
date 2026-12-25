@@ -6907,6 +6907,12 @@ public partial class PlayerService : IDisposable
         if (_closing || State == PlayerState.Idle || _playbackTerminalState != null)
             return;
 
+        // A switch can adopt its replacement while mpv still reads the retired input.
+        // Let the switch load the new session rather than retrying the old input's failure.
+        if (_switchingContent && _nativeOutputOwner?.Session is { } loaded &&
+            _playbackManager?.CurrentSession is { } current && loaded.SessionId != current.SessionId)
+            return;
+
         var mediaPosition = PlaybackRecoveryPosition;
         var mediaDuration = CurrentMediaDuration;
         var transportPosition = !_transportHasFirstOutput && _transportStartPosition is { } start ? start : mediaPosition;

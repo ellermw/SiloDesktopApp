@@ -1012,6 +1012,8 @@ public sealed partial class LibraryPage : Page,
             if (!_isNavigated || visit != _libraryVisit || context != _stateSettings.CaptureContext()) return;
             if (message.Kind == MediaSurfaceChangeKind.ItemMetadataRefreshed)
                 QueueCatalogContentRefresh(context, libraryId: null);
+            if (message.Kind is MediaSurfaceChangeKind.WatchedMarked or MediaSurfaceChangeKind.WatchedCleared or MediaSurfaceChangeKind.PlaybackProgress)
+                ViewModel.ProgressReads.Invalidate(message.ContentId);
             var changed = ViewModel.UpdateCachedItems(message.ContentId, item => message.Kind switch
             {
                 MediaSurfaceChangeKind.FavoriteAdded => MediaItemStateUpdater.SetFavorite(item, true),

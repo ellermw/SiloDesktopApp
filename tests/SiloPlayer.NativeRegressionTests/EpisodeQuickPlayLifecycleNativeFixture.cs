@@ -43,6 +43,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
             ("close during multipart subtitle reconciliation", () => VerifyInterruptedEditionSwitchAsync(scope, splitSource: false, close: true)),
             ("failed single-to-split switch", () => VerifyInterruptedEditionSwitchAsync(scope, splitSource: false)),
             ("failed split-to-single switch", () => VerifyInterruptedEditionSwitchAsync(scope, splitSource: true)),
+            ("outgoing stream failure during single-to-split switch", () => VerifyInterruptedEditionSwitchAsync(scope, splitSource: false, outgoingError: true)),
+            ("outgoing stream failure during split-to-single switch", () => VerifyInterruptedEditionSwitchAsync(scope, splitSource: true, outgoingError: true)),
             ("missing multipart successor holds Next Up", () => VerifyMissingVideoPartAsync(scope)),
             ("multipart feature stays out of room and temporary starts", () => VerifyMultipartAuthorityExclusionsAsync(scope)),
             ("catalog and library grids reload the settled multipart row", () => VerifyMultipartGridProgressAsync(scope)),
@@ -229,7 +231,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
         CheckStart(44, 120);
     }
 
-    private static async Task VerifyInterruptedEditionSwitchAsync(LifecycleScope scope, bool splitSource, bool close = false)
+    private static async Task VerifyInterruptedEditionSwitchAsync(LifecycleScope scope, bool splitSource, bool close = false,
+        bool outgoingError = false)
     {
         var wire = scope.Wire;
         var player = scope.Player;
@@ -244,23 +247,39 @@ internal static partial class EpisodeQuickPlayNativeFixture
         SetField(player, "_timelineOffsetSeconds", position);
         player.Manager!.RecordExecutedSubtitleSelection(new() { Source = "embedded", Language = "eng", Codec = "subrip" }, source);
         var initialLoad = GetField(player, "_playbackFileGeneration");
-        wire.HoldMultipartReplan = close;
-        wire.FailMultipartReplan = !close;
+        wire.HoldMultipartReplan = close || outgoingError;
+        wire.FailMultipartReplan = !wire.HoldMultipartReplan;
         var switching = player.SwitchVersionAsync(player.Versions.Single(file => file.FileId == (splitSource ? 45 : 42)));
-        if (close)
+        if (wire.HoldMultipartReplan)
         {
             try
             {
                 await wire.BoundaryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Check(player.Manager?.CurrentSession?.Position == mapped && player.ActiveMediaFileId == target,
                     "Subtitle reconciliation did not hold the adopted part.");
-                await player.CloseAsync().WaitAsync(TimeSpan.FromSeconds(5));
-                await Until(() => wire.MultipartStops.Count == 2);
-                Check(wire.MultipartStops.Any(stop => stop.GetProperty("position").GetDouble() == mapped) && !wire.MultipartPlayed,
-                    "Close reported the outgoing clock to the newly adopted part.");
+                if (outgoingError)
+                {
+                    // The fixture's mpv is unwired; deliver DirectStreamError to its player handler.
+                    var attempts = GetField(player, "_consecutiveFileLoadTimeouts");
+                    typeof(PlayerService).GetMethod("HandleMpvFailure", Private)!.Invoke(player, ["outgoing input failed", true]);
+                    Check(Equals(attempts, GetField(player, "_consecutiveFileLoadTimeouts")) &&
+                        Equals(initialLoad, GetField(player, "_playbackFileGeneration")),
+                        "The outgoing input consumed the replacement's load retry.");
+                }
+                else
+                {
+                    await player.CloseAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                    await Until(() => wire.MultipartStops.Count == 2);
+                    Check(wire.MultipartStops.Any(stop => stop.GetProperty("position").GetDouble() == mapped) && !wire.MultipartPlayed,
+                        "Close reported the outgoing clock to the newly adopted part.");
+                }
             }
             finally { wire.ReleaseBoundary.TrySetResult(); }
             await switching;
+            if (outgoingError)
+                Check(!Equals(initialLoad, GetField(player, "_playbackFileGeneration")) && player.ActiveVersion?.FileId == target &&
+                    Equals(GetField(player, "_transportStartPosition"), mapped),
+                    "The replacement did not load at its mapped position after the outgoing input failed.");
             return;
         }
 
@@ -400,6 +419,27 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 await Task.Delay(100);
                 Check(item.UserState?.Played == watched && item.PositionSeconds == 390,
                     "A delayed multipart row undid the newer watched-state action.");
+            }
+
+            if (library)
+            {
+                var held = wire.HeldGridProgress = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                var before = wire.MultipartGridReads.Count;
+                try
+                {
+                    receive(new(item.ContentId, 10, 200, false) { RefreshServerProgress = true });
+                    await Until(() => wire.MultipartGridReads.Count > before);
+                    mutate(new(MediaSurfaceChangeKind.FavoriteAdded, item.ContentId));
+                    await Until(() => item.UserState?.IsFavorite == true);
+                }
+                finally
+                {
+                    held.TrySetResult(false);
+                    wire.HeldGridProgress = null;
+                }
+                await Until(() => item.PositionSeconds == 210);
+                Check(item.UserState is { IsFavorite: true, Played: false } && item.DurationSeconds == 600,
+                    "Library did not keep both the favorite and the settled multipart progress.");
             }
         }
 
