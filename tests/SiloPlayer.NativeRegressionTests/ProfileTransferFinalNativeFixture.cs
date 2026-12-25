@@ -72,7 +72,7 @@ internal static class ProfileTransferFinalNativeFixture
                     {
                         var importing = scenario == "pin-import";
                         wire.RequirePin = true; Invoke(Button(importing ? "Choose file" : "Export profile data"));
-                        await Until(() => Dialog(page) != null); var dialog = Dialog(page)!; await Task.Delay(180);
+                        await Until(() => NativeDialogs.IsRealized(Dialog(page))); var dialog = Dialog(page)!; await Task.Delay(180);
                         Descendants<PasswordBox>(dialog).Single().Password = "0000"; ClickDialog(dialog, "Verify");
                         await Until(() => wire.Verifications == 1 && dialog.IsPrimaryButtonEnabled);
                         Require(Dialog(page) == dialog && (importing ? wire.Imports : wire.Exports) == 1 && client.ProfileToken == null, "Wrong PIN adopted or closed dialog");
@@ -140,7 +140,7 @@ internal static class ProfileTransferFinalNativeFixture
                     }
                     else if (scenario == "authority-dialog")
                     {
-                        wire.RequirePin = true; Invoke(Button("Export profile data")); await Until(() => Dialog(page) != null);
+                        wire.RequirePin = true; Invoke(Button("Export profile data")); await Until(() => NativeDialogs.IsRealized(Dialog(page)));
                         var dialog = Dialog(page)!; await Task.Delay(180);
                         Require(Dialog(page) != null, "Dialog disappeared before authority change");
                         client.InvalidateAccessContext(); await Task.Delay(180);
@@ -153,7 +153,7 @@ internal static class ProfileTransferFinalNativeFixture
                     else if (scenario == "authority-verification")
                     {
                         wire.RequirePin = true; wire.PinGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                        Invoke(Button("Export profile data")); await Until(() => Dialog(page) != null); var dialog = Dialog(page)!; await Task.Delay(180);
+                        Invoke(Button("Export profile data")); await Until(() => NativeDialogs.IsRealized(Dialog(page))); var dialog = Dialog(page)!; await Task.Delay(180);
                         Descendants<PasswordBox>(dialog).Single().Password = "1234"; ClickDialog(dialog, "Verify"); await Until(() => wire.Verifications == 1);
                         client.InvalidateAccessContext(); wire.PinGate.SetResult(); await Task.Delay(180);
                         Require(client.ProfileToken == null && wire.Exports == 1 && picker.Saves == 0, "Stale PIN verification adopted authority or retried"); dialog.Hide();

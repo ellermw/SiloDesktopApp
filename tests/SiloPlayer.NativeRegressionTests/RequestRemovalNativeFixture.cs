@@ -659,7 +659,7 @@ internal static class RequestRemovalNativeFixture
             await Until(() => ((FrameworkElement)Requests.FindName("MyRequestsSection")).Visibility == Visibility.Visible);
         }
         internal ContentDialog? Dialog() => VisualTreeHelper.GetOpenPopupsForXamlRoot(_parent.XamlRoot).SelectMany(popup => new[] { popup.Child }.Concat(Descendants(popup.Child))).OfType<ContentDialog>().FirstOrDefault();
-        internal async Task<ContentDialog> DialogAsync() { ContentDialog? dialog = null; await Until(() => (dialog = Dialog()) != null); return dialog!; }
+        internal async Task<ContentDialog> DialogAsync() { ContentDialog? dialog = null; await Until(() => NativeDialogs.IsRealized(dialog = Dialog())); return dialog!; }
         internal IEnumerable<string> ToastTexts() => Descendants(_toast).OfType<TextBlock>().Select(text => text.Text);
         internal async Task NoToastAsync(string text) => await Until(() => !ToastTexts().Any(value => value.Contains(text)));
         internal async Task ToastAsync(string? text)

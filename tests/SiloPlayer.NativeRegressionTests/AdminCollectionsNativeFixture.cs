@@ -340,7 +340,7 @@ internal static class AdminCollectionsNativeFixture
                 await Click(Find<Button>(page, "CollectionsSelect")); await Until(() => Find<CheckBox>(page, "CollectionSelect_c2") != null, "select mode");
                 Toggle(Find<CheckBox>(page, "CollectionSelect_c2")!);
                 await Until(() => Texts(page).Contains("1 selected"), "selection count");
-                await Click(Find<Button>(page, "CollectionsBulkShow")); await Until(() => Dialog(page) != null, "bulk confirm");
+                await Click(Find<Button>(page, "CollectionsBulkShow")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "bulk confirm");
                 var confirm = Dialog(page)!; Check(Texts(confirm).Any(t => t.Contains("1 selected")), "bulk confirmation names the selection");
                 await Click(Tree(confirm).OfType<Button>().First(b => b.Content?.ToString() == "Show on tabs"));
                 await Until(() => Dialog(page) == null && server.Collections["c2"]["visibility"]!.ToString() == "visible", "bulk show applied");
@@ -376,11 +376,11 @@ internal static class AdminCollectionsNativeFixture
             // ── Dialogs: new picker, templates, starter packs ───────────────────
             await Step("new collection picker and templates", async () =>
             {
-                await Click(Find<Button>(page, "CollectionsNew")); await Until(() => Dialog(page) != null, "new picker");
+                await Click(Find<Button>(page, "CollectionsNew")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "new picker");
                 var picker = Dialog(page)!;
                 Check(Find<Button>(picker, "CollectionsNew_manual") != null && Find<Button>(picker, "CollectionsNew_smart") != null && Find<Button>(picker, "CollectionsNew_synced") != null, "picker offers Manual, Smart and Synced list");
                 await Click(Find<Button>(picker, "CollectionsTemplates"));
-                await Until(() => Dialog(page) != null && Find<Button>(Dialog(page)!, "CollectionTemplate_t1") != null, "template catalog dialog", 12000);
+                await Until(() => NativeDialogs.IsRealized(Dialog(page)) && Find<Button>(Dialog(page)!, "CollectionTemplate_t1") != null, "template catalog dialog", 12000);
                 var templates = Dialog(page)!;
                 await CaptureAsync(templates, "admin-collections-templates-dialog.png");
                 var templateSearch = Tree(templates).OfType<TextBox>().Single(box => box.PlaceholderText == "Search templates");
@@ -404,7 +404,7 @@ internal static class AdminCollectionsNativeFixture
             });
             await Step("starter pack dialog, queued job and bounded observation", async () =>
             {
-                await Click(Find<Button>(page, "CollectionsStarterPacks")); await Until(() => Dialog(page) != null, "starter pack dialog");
+                await Click(Find<Button>(page, "CollectionsStarterPacks")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "starter pack dialog");
                 var dialog = Dialog(page)!;
                 Check(!dialog.IsPrimaryButtonEnabled, "Add starter pack waits for a reviewed preview");
                 await Until(() => Find<CheckBox>(dialog, "CollectionPackLibrary_1") is { IsLoaded: true }, "pack library loaded"); { var pack = Find<CheckBox>(dialog, "CollectionPackLibrary_1")!; if (pack.IsChecked != true) Toggle(pack); }
@@ -437,30 +437,30 @@ internal static class AdminCollectionsNativeFixture
                 Check(Find<Button>(page, "CollectionBoardEdit_c3") == null && Find<Button>(page, "CollectionBoardEdit_c2") != null, "viewer preview omits hidden collections");
                 await Click(Find<Button>(page, "CollectionsViewerPreview"));
                 server.Collections["c3"]["visibility"] = "visible";
-                await Click(Find<Button>(page, "CollectionMove_c1")); await Until(() => Dialog(page) != null, "move dialog");
+                await Click(Find<Button>(page, "CollectionMove_c1")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "move dialog");
                 var moving = Dialog(page)!; var destination = Find<ComboBox>(moving, "CollectionMoveShelf")!;
                 destination.SelectedItem = destination.Items.OfType<ComboBoxItem>().First(i => (string)i.Tag == "g1"); moving.Hide();
                 await Until(() => Dialog(page) == null, "move canceled");
                 Check(server.Collections["c1"]["group_id"] == null, "canceled Move sends no change");
-                await Click(Find<Button>(page, "CollectionMove_c1")); await Until(() => Dialog(page) != null, "move dialog again");
+                await Click(Find<Button>(page, "CollectionMove_c1")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "move dialog again");
                 moving = Dialog(page)!; destination = Find<ComboBox>(moving, "CollectionMoveShelf")!;
                 destination.SelectedItem = destination.Items.OfType<ComboBoxItem>().First(i => (string)i.Tag == "g1");
                 await Click(Tree(moving).OfType<Button>().First(b => b.Content?.ToString() == "Move"));
                 await Until(() => Dialog(page) == null && server.Collections["c1"]["group_id"]?.ToString() == "g1", "move applied with the complete destination order");
                 Check(server.Sent("PUT", "/api/v2/admin/collection-groups/g1/collections/order").Any(l => l.IfMatch?.StartsWith("\"r") == true && l.Body.Contains("c2")), "Move sends the complete guarded destination order");
                 await Click(Find<Button>(page, "CollectionPin_c1")); await Until(() => server.Collections["c1"]["featured"]!.GetValue<bool>(), "pin applied");
-                await Click(Find<Button>(page, "CollectionsAddShelf")); await Until(() => Dialog(page) != null, "add shelf dialog");
+                await Click(Find<Button>(page, "CollectionsAddShelf")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "add shelf dialog");
                 var shelf = Dialog(page)!; await SetText(Find<TextBox>(shelf, "CollectionShelfName")!, "Second shelf");
                 await Until(() => shelf.IsPrimaryButtonEnabled, "shelf name enables Add");
                 await Click(Tree(shelf).OfType<Button>().First(b => b.Content?.ToString() == "Add shelf"));
                 await Until(() => Dialog(page) == null && server.Groups.Count == 2, "shelf created");
                 await CaptureAsync(Current(), "admin-collections-arrange-1440.png");
-                await Click(Find<Button>(page, "CollectionShelfRename_g2")); await Until(() => Dialog(page) != null, "rename shelf dialog");
+                await Click(Find<Button>(page, "CollectionShelfRename_g2")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "rename shelf dialog");
                 var rename = Dialog(page)!; await SetText(Find<TextBox>(rename, "CollectionShelfName")!, "Renamed shelf");
                 await Until(() => rename.IsPrimaryButtonEnabled, "rename enabled");
                 await Click(Tree(rename).OfType<Button>().First(b => b.Content?.ToString() == "Save"));
                 await Until(() => Dialog(page) == null && server.Groups[1]["name"]!.ToString() == "Renamed shelf", "shelf renamed with its validator");
-                await Click(Find<Button>(page, "CollectionShelfDelete_g2")); await Until(() => Dialog(page) != null, "delete shelf dialog");
+                await Click(Find<Button>(page, "CollectionShelfDelete_g2")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "delete shelf dialog");
                 var shelfDialog = Dialog(page)!;
                 Check(Equals(shelfDialog.Title, "Delete the Renamed shelf shelf?") && Texts(shelfDialog).Any(t => t.StartsWith("It has no collections. Only Fixture movies changes;")), "delete shelf uses the official title and says what happens to its collections");
                 await AssertDestructiveAsync(shelfDialog, "delete shelf");
@@ -468,7 +468,7 @@ internal static class AdminCollectionsNativeFixture
                 await Until(() => Dialog(page) == null && server.Groups.Count == 1, "shelf deleted");
                 // A failed move is reported and leaves the board untouched.
                 server.Intercept = (method, target) => Task.FromResult<HttpResponseMessage?>(method == "PUT" && target.Contains("/collections/order") ? Server.Plain(new() { ["status"] = 500 }, HttpStatusCode.InternalServerError) : null);
-                await Click(Find<Button>(page, "CollectionMove_c3")); await Until(() => Dialog(page) != null, "failing move dialog");
+                await Click(Find<Button>(page, "CollectionMove_c3")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "failing move dialog");
                 var failing = Dialog(page)!; var target = Find<ComboBox>(failing, "CollectionMoveShelf")!; target.SelectedItem = target.Items.OfType<ComboBoxItem>().First(i => (string)i.Tag == "g1");
                 await Click(Tree(failing).OfType<Button>().First(b => b.Content?.ToString() == "Move"));
                 await Until(() => Dialog(page) == null && Texts(Current()).Any(t => t.Contains("could not complete") || t.Contains("outcome is unknown")), "failed move message");
@@ -482,12 +482,12 @@ internal static class AdminCollectionsNativeFixture
             // ── Delete dialog with a shared row, then rows dialogs ──────────────
             await Step("delete with shared row, cancel and confirm", async () =>
             {
-                await Click(Find<Button>(page, "CollectionDelete_c1")); await Until(() => Dialog(page) != null, "delete dialog");
+                await Click(Find<Button>(page, "CollectionDelete_c1")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "delete dialog");
                 var deletion = Dialog(page)!; Check(!deletion.IsPrimaryButtonEnabled, "used collection requires explicit row-removal consent");
                 Check(Texts(deletion).Any(t => t.Contains("Shared fixture row")), "delete shows actual rows before confirmation");
                 await CaptureAsync(deletion, "admin-collections-delete-dialog.png"); deletion.Hide(); await Until(() => Dialog(page) == null, "delete canceled");
                 Check(server.Collections.ContainsKey("c1"), "cancel delete preserves the collection");
-                await Click(Find<Button>(page, "CollectionDelete_c1")); await Until(() => Dialog(page) != null, "delete dialog again");
+                await Click(Find<Button>(page, "CollectionDelete_c1")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "delete dialog again");
                 deletion = Dialog(page)!; Toggle(Find<CheckBox>(deletion, "CollectionDeleteRows")!);
                 await Until(() => deletion.IsPrimaryButtonEnabled, "consent enables delete");
                 Check(deletion.PrimaryButtonText == "Delete it and change 1 row" && Equals(deletion.Title, "Delete Fixture manual?"), "a row that lists other collections stays: the button says it changes the row");
@@ -531,7 +531,7 @@ internal static class AdminCollectionsNativeFixture
                 server.Collections["c7"] = JsonNode.Parse("""{"id":"c7","title":"x","collection_type":"manual","library_id":"1","library_ids":["1"],"visibility":"visible","item_count":0,"group_id":null,"sort_order":7,"featured":false,"description":"","query_definition":{},"sort_config":{},"source_config":{}}""")!.AsObject();
                 server.Collections["c7"]["title"] = "Plain" + C(0x202E) + "\nname" + C(0x200B) + C(0x2028) + "here"; server.NoRows.Add("c7");
                 await Click(Find<Button>(page, "CollectionsRefresh")); await Until(() => Find<Button>(page, "CollectionDelete_c7") != null, "plain name row");
-                await Click(Find<Button>(page, "CollectionDelete_c7")); await Until(() => Dialog(page) != null, "plain delete dialog");
+                await Click(Find<Button>(page, "CollectionDelete_c7")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "plain delete dialog");
                 var plain = Dialog(page)!;
                 Check(Equals(plain.Title, "Delete Plain name here?"), "the delete title is one plain line: control characters, line separators, direction characters and invisible fillers are neutralized");
                 Check(Texts(plain).Contains("It's removed from Fixture movies for everyone. This can't be undone."), "delete says which libraries it leaves, in the official sentence");
@@ -550,7 +550,7 @@ internal static class AdminCollectionsNativeFixture
                 await Click(Find<Button>(page, "CollectionsRefresh")); await Until(() => Find<Button>(page, "CollectionEdit_c6") != null, "bulk rows");
                 // c6 is shown by a row (row_count 1): hiding it asks first, in the official sentences, and not in the destructive style.
                 Find<ToggleSwitch>(page, "CollectionVisible_c6")!.IsOn = false;
-                await Until(() => Dialog(page) != null, "hide confirmation");
+                await Until(() => NativeDialogs.IsRealized(Dialog(page)), "hide confirmation");
                 var hide = Dialog(page)!;
                 Check(Equals(hide.Title, "Hide Kept by rows from Collections tabs?"), "hide confirmation title names the collection");
                 Check(Texts(hide).Any(t => t == "It leaves Fixture movies › Collections. 1 row still shows it, but its See all won't open while it's hidden."), "hide confirmation uses the official sentence for the library and the row");
@@ -562,7 +562,7 @@ internal static class AdminCollectionsNativeFixture
                 await Click(Find<Button>(page, "CollectionsSelect")); await Until(() => Find<CheckBox>(page, "CollectionSelect_c4") != null, "select mode");
                 foreach (var id in new[] { "c4", "c5", "c6" }) Toggle(Find<CheckBox>(page, "CollectionSelect_" + id)!);
                 await Until(() => Texts(page).Contains("3 selected"), "three selected");
-                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => Dialog(page) != null, "bulk delete dialog");
+                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "bulk delete dialog");
                 var bulk = Dialog(page)!;
                 Check(Equals(bulk.Title, "Delete 2 collections?"), "the bulk title counts only what will be deleted, with no type for a mix");
                 Check(Texts(bulk).Contains("They're removed for everyone. Their titles stay in your libraries."), "bulk delete uses the official description");
@@ -571,7 +571,7 @@ internal static class AdminCollectionsNativeFixture
                 await AssertDestructiveAsync(bulk, "bulk delete");
                 bulk.Hide(); await Until(() => Dialog(page) == null, "bulk delete canceled");
                 Check(!server.Sent("DELETE", "/api/v2/admin/collections/c").Any(l => l.Path.Contains("/c4") || l.Path.Contains("/c5") || l.Path.Contains("/c6")), "a canceled bulk delete sends nothing");
-                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => Dialog(page) != null, "bulk delete dialog again");
+                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "bulk delete dialog again");
                 await Click(Tree(Dialog(page)!).OfType<Button>().First(b => b.Content?.ToString() == "Delete 2"));
                 await Until(() => Dialog(page) == null && !server.Collections.ContainsKey("c4") && !server.Collections.ContainsKey("c5"), "bulk delete applied");
                 Check(server.Collections.ContainsKey("c6"), "the collection a row shows is kept");
@@ -620,7 +620,7 @@ internal static class AdminCollectionsNativeFixture
                 await RefreshAsync("CollectionEdit_u4");
                 // A single delete whose reply is lost: an unknown outcome. The admin cancels.
                 server.Intercept = (method, target) => method == "DELETE" && target.EndsWith("/u1", StringComparison.Ordinal) ? throw new HttpRequestException("Synthetic lost reply") : Task.FromResult<HttpResponseMessage?>(null);
-                await Click(Find<Button>(page, "CollectionDelete_u1")); await Until(() => Dialog(page) != null, "single delete dialog");
+                await Click(Find<Button>(page, "CollectionDelete_u1")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "single delete dialog");
                 await PressAsync("Delete");
                 await Until(() => page.Controller.OutcomeUnknown, "the lost reply is an unknown outcome");
                 server.Intercept = null;
@@ -630,7 +630,7 @@ internal static class AdminCollectionsNativeFixture
                 var deletes = CountOf("DELETE"); var patches = CountOf("PATCH");
                 // Delete 2: confirmed, never sent; the reason is shown, not a result.
                 ClearNotice();
-                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => Dialog(page) != null, "bulk delete confirm");
+                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "bulk delete confirm");
                 Check(Equals(Dialog(page)!.Title, "Delete 2 manual collections?"), "the confirmation names the two collections it would delete");
                 await PressAsync("Delete 2");
                 await Until(() => Dialog(page) == null && Texts(Current()).Contains(unknown), "delete: the notice says why nothing happened");
@@ -638,7 +638,7 @@ internal static class AdminCollectionsNativeFixture
                 Check(!Texts(Current()).Any(t => t.StartsWith("Deleted ") || t.StartsWith("Kept ") || t.StartsWith("Failed")), "delete: no result sentence is written over the reason");
                 // Hide 2.
                 ClearNotice();
-                await Click(Find<Button>(page, "CollectionsBulkHide")); await Until(() => Dialog(page) != null, "hide confirm");
+                await Click(Find<Button>(page, "CollectionsBulkHide")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "hide confirm");
                 await PressAsync("Hide from tabs");
                 await Until(() => Dialog(page) == null && Texts(Current()).Contains(unknown), "hide: the notice says why nothing happened");
                 Check(CountOf("PATCH") == patches && server.Collections["u2"]["visibility"]!.ToString() == "visible" && server.Collections["u3"]["visibility"]!.ToString() == "visible", "hide: no request was sent");
@@ -646,7 +646,7 @@ internal static class AdminCollectionsNativeFixture
                 // Show: u4 is the only hidden collection.
                 await PickAsync("u2", "u3", "u4"); await Until(() => Texts(page).Contains("1 selected"), "only u4 is selected");
                 ClearNotice();
-                await Click(Find<Button>(page, "CollectionsBulkShow")); await Until(() => Dialog(page) != null, "show confirm");
+                await Click(Find<Button>(page, "CollectionsBulkShow")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "show confirm");
                 await PressAsync("Show on tabs");
                 await Until(() => Dialog(page) == null && Texts(Current()).Contains(unknown), "show: the notice says why nothing happened");
                 Check(CountOf("PATCH") == patches && server.Collections["u4"]["visibility"]!.ToString() == "hidden", "show: no request was sent");
@@ -664,7 +664,7 @@ internal static class AdminCollectionsNativeFixture
                 await RefreshAsync("CollectionEdit_h4");
                 await EnterSelectAsync(); await PickAsync("h1", "h2", "h3"); await Until(() => Texts(page).Contains("3 selected"), "three selected");
                 ClearNotice();
-                await Click(Find<Button>(page, "CollectionsBulkHide")); await Until(() => Dialog(page) != null, "hide confirm");
+                await Click(Find<Button>(page, "CollectionsBulkHide")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "hide confirm");
                 var confirm = Dialog(page)!;
                 Check(Equals(confirm.Title, "Hide 2 collections from Collections tabs?"), "the title counts the two that change, not the three selected");
                 Check(Texts(confirm).Contains("2 of 3 selected will change; 1 already hidden."), "the confirmation says one is already hidden");
@@ -686,7 +686,7 @@ internal static class AdminCollectionsNativeFixture
                 // Mixed show: one hidden, one shown.
                 await PickAsync("h3"); await Until(() => Texts(page).Contains("2 selected"), "h3 and h4 selected");
                 ClearNotice();
-                await Click(Find<Button>(page, "CollectionsBulkShow")); await Until(() => Dialog(page) != null, "show confirm");
+                await Click(Find<Button>(page, "CollectionsBulkShow")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "show confirm");
                 Check(Equals(Dialog(page)!.Title, "Show 1 collection on Collections tabs?") && Texts(Dialog(page)!).Contains("1 of 2 selected will change; 1 already shows."), "the show confirmation counts the one that changes");
                 await PressAsync("Show on tabs");
                 await Until(() => Dialog(page) == null && server.Collections["h3"]["visibility"]!.ToString() == "visible", "h3 is shown");
@@ -711,7 +711,7 @@ internal static class AdminCollectionsNativeFixture
                     if (target.EndsWith("/k3", StringComparison.Ordinal)) return Task.FromResult<HttpResponseMessage?>(Server.Plain(new() { ["type"] = "conflict", ["status"] = 412 }, HttpStatusCode.PreconditionFailed));
                     return Task.FromResult<HttpResponseMessage?>(null);
                 };
-                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => Dialog(page) != null, "bulk delete confirm");
+                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "bulk delete confirm");
                 Check(Equals(Dialog(page)!.Title, "Delete 4 manual collections?") && Texts(Dialog(page)!).Contains("• 1 is kept because rows use it: Kept row."), "the confirmation counts the four it deletes and names the one a row uses");
                 ClearNotice();
                 await PressAsync("Delete 4");
@@ -729,7 +729,7 @@ internal static class AdminCollectionsNativeFixture
                 await RefreshAsync("CollectionEdit_l1");
                 await EnterSelectAsync(); await PickAsync("l1", "l2"); await Until(() => Texts(page).Contains("2 selected"), "l1 and l2 selected");
                 server.Intercept = (method, target) => method == "DELETE" && target.EndsWith("/l1", StringComparison.Ordinal) ? throw new HttpRequestException("Synthetic lost reply") : Task.FromResult<HttpResponseMessage?>(null);
-                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => Dialog(page) != null, "lost reply confirm");
+                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "lost reply confirm");
                 await PressAsync("Delete 2");
                 await Until(() => Dialog(page) == null && Texts(Current()).Any(t => t.StartsWith("Deleted 1 of 2 collections. Lost one: The outcome is unknown.")), "lost reply result");
                 Check(CountOfPath("DELETE", "/api/v2/admin/collections/l1") == 1 && !server.Collections.ContainsKey("l2"), "the lost reply is not replayed and the other collection is deleted");
@@ -743,9 +743,9 @@ internal static class AdminCollectionsNativeFixture
                 {
                     var before = CountOfPath("DELETE", "/api/v2/admin/collections/e1");
                     server.Intercept = (method, target) => Task.FromResult<HttpResponseMessage?>(method == "DELETE" && target.EndsWith("/e1", StringComparison.Ordinal) ? Server.Plain(new() { ["type"] = "conflict", ["status"] = (int)status }, status) : null);
-                    await Click(Find<Button>(page, "CollectionDelete_e1")); await Until(() => Dialog(page) != null, "single delete dialog");
+                    await Click(Find<Button>(page, "CollectionDelete_e1")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "single delete dialog");
                     await PressAsync("Delete");
-                    await Until(() => Dialog(page) != null && Texts(Dialog(page)!).Any(t => t.Contains(text)), "the refusal's reason is shown (" + (int)status + ")");
+                    await Until(() => NativeDialogs.IsRealized(Dialog(page)) && Texts(Dialog(page)!).Any(t => t.Contains(text)), "the refusal's reason is shown (" + (int)status + ")");
                     Check(!page.Controller.OutcomeUnknown && CountOfPath("DELETE", "/api/v2/admin/collections/e1") == before + 1 && server.Collections.ContainsKey("e1"), "a refused single delete (" + (int)status + ") is sent once, keeps the collection and is not an unknown outcome");
                     Dialog(page)!.Hide(); await Until(() => Dialog(page) == null, "dialog closed");
                 }
@@ -759,7 +759,7 @@ internal static class AdminCollectionsNativeFixture
                 Add("v1", "Validator one"); Add("v2", "Validator two"); Add("v3", "Validator three");
                 await RefreshAsync("CollectionEdit_v3");
                 await EnterSelectAsync(); await PickAsync("v1", "v2", "v3"); await Until(() => Texts(page).Contains("3 selected"), "three selected");
-                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => Dialog(page) != null, "bulk delete confirm");
+                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "bulk delete confirm");
                 server.Bump("v2"); // another administrator changed it after the confirmation was drawn
                 ClearNotice();
                 await PressAsync("Delete 3");
@@ -780,7 +780,7 @@ internal static class AdminCollectionsNativeFixture
                 var reason = AdminCollectionCopy.StarterPackBlocksDelete;
                 TextBlock? Alert(ContentDialog d) => Find<TextBlock>(d, "CollectionsConfirmBlocked");
                 // Bulk confirm: open and off while a pack is being added, on again when it finishes, and asked again at the press.
-                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => Dialog(page) != null, "bulk delete confirm");
+                await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "bulk delete confirm");
                 var dialog = Dialog(page)!;
                 Check(dialog.IsPrimaryButtonEnabled && Alert(dialog)?.Visibility == Visibility.Collapsed, "the confirm is on while no starter pack is being added");
                 page.Controller.BeginStarterJob("job-x");
@@ -795,7 +795,7 @@ internal static class AdminCollectionsNativeFixture
                 page.Controller.EndStarterJob();
                 dialog.Hide(); await Until(() => Dialog(page) == null, "bulk confirm closed");
                 // Single delete: the same.
-                await Click(Find<Button>(page, "CollectionDelete_b1")); await Until(() => Dialog(page) != null, "single delete dialog");
+                await Click(Find<Button>(page, "CollectionDelete_b1")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "single delete dialog");
                 dialog = Dialog(page)!;
                 page.Controller.BeginStarterJob("job-x");
                 await Until(() => !dialog.IsPrimaryButtonEnabled && Texts(dialog).Contains(reason), "single delete: off with the official reason while a pack is being added");
@@ -811,7 +811,7 @@ internal static class AdminCollectionsNativeFixture
                 AdminCollectionsDestructiveStyle.Source = fake;
                 try
                 {
-                    await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => Dialog(page) != null, "bulk delete confirm for contrast");
+                    await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "bulk delete confirm for contrast");
                     dialog = Dialog(page)!;
                     Check(ReferenceEquals(dialog.PrimaryButtonStyle, AdminCollectionsDestructiveStyle.PrimaryStyle) && fake.Subscribers == 1, "without a contrast theme the confirm is destructive red and follows the theme");
                     fake.IsHighContrast = true; await Task.Run(fake.Raise);
@@ -823,7 +823,7 @@ internal static class AdminCollectionsNativeFixture
                     Check(ReferenceEquals(dialog.PrimaryButtonStyle, AdminCollectionsDestructiveStyle.PrimaryStyle), "a switch back restores the red (" + State() + ")");
                     dialog.Hide(); await Until(() => Dialog(page) == null && fake.Subscribers == 0, "closing the dialog leaves nothing subscribed");
                     fake.IsHighContrast = true;
-                    await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => Dialog(page) != null, "bulk delete confirm in contrast");
+                    await Click(Find<Button>(page, "CollectionsBulkDelete")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "bulk delete confirm in contrast");
                     dialog = Dialog(page)!;
                     Check(dialog.ReadLocalValue(ContentDialog.PrimaryButtonStyleProperty) == DependencyProperty.UnsetValue, "a dialog opened in a contrast theme keeps system colors");
                     dialog.Hide(); await Until(() => Dialog(page) == null && fake.Subscribers == 0, "contrast dialog closed");
@@ -854,11 +854,11 @@ internal static class AdminCollectionsNativeFixture
                 Check((empty.Content as TextBlock)?.Text == "Untitled collection" && AutomationProperties.GetName(empty) == "Untitled collection", "a name that shows nothing reads as Untitled collection, drawn and announced");
                 var longButton = Find<Button>(page, "CollectionEdit_n4")!;
                 Check((longButton.Content as TextBlock)?.Text == AdminCollectionNames.Plain(longRaw, 2000) && AutomationProperties.GetName(longButton) == AdminCollectionNames.Plain(longRaw) && AutomationProperties.GetName(longButton).Length <= 81, "a long name with a line break is one line in the block and a bounded plain announcement");
-                await Click(Find<Button>(page, "CollectionDelete_n2")); await Until(() => Dialog(page) != null, "delete dialog for an empty name");
+                await Click(Find<Button>(page, "CollectionDelete_n2")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "delete dialog for an empty name");
                 Check(Equals(Dialog(page)!.Title, "Delete collection?"), "the delete title for an empty name is the official fallback");
                 Dialog(page)!.Hide(); await Until(() => Dialog(page) == null, "closed");
                 Find<ToggleSwitch>(page, "CollectionVisible_n3")!.IsOn = false;
-                await Until(() => Dialog(page) != null, "hide confirmation for an empty name");
+                await Until(() => NativeDialogs.IsRealized(Dialog(page)), "hide confirmation for an empty name");
                 Check(Equals(Dialog(page)!.Title, "Hide Untitled collection from Collections tabs?"), "the hide title for an empty name is the official sentence with the placeholder");
                 Dialog(page)!.Hide(); await Until(() => Dialog(page) == null && Find<ToggleSwitch>(page, "CollectionVisible_n3")!.IsOn, "hide canceled");
                 // Select mode: names announced as plain bounded text; the bar is not part of the scrolling list.
@@ -933,7 +933,7 @@ internal static class AdminCollectionsNativeFixture
                 await SetText(Find<TextBox>(page, "CollectionName")!, "My local title");
                 var writes = server.Sent("PATCH", "/api/v2/admin/collections/c2").Count();
                 await Click(Find<Button>(page, "CollectionEditorSave"));
-                await Until(() => Dialog(page) != null, "conflict review dialog");
+                await Until(() => NativeDialogs.IsRealized(Dialog(page)), "conflict review dialog");
                 Check(server.Sent("PATCH", "/api/v2/admin/collections/c2").Count() == writes + 1, "the stale save was sent once and rejected");
                 var review = Dialog(page)!; await Until(() => Find<CheckBox>(review, "CollectionConflict_title") != null, "conflict dialog content");
                 Check(true, "conflict review lists the changed field by name");
@@ -988,7 +988,7 @@ internal static class AdminCollectionsNativeFixture
                 await Until(() => Texts(Current()).Any(t => t.Contains("it will not be created again")), "confirmed-create read-failure message");
                 var created = page.Controller.CreatedId!; var posts = server.Requests.Count(r => r == "POST /api/v2/admin/collections");
                 server.Intercept = null;
-                await Click(Find<Button>(page, "CollectionEditorReload")); await Until(() => Dialog(page) != null, "reload asks before discarding the draft");
+                await Click(Find<Button>(page, "CollectionEditorReload")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "reload asks before discarding the draft");
                 await Click(Tree(Dialog(page)!).OfType<Button>().First(b => b.Content?.ToString() == "Discard"));
                 await Until(() => page.Controller.Editor?.Value["id"]?.ToString() == created, "Reload loads the confirmed collection by identity");
                 Check(shell.CurrentRequest.Segment(0) == created, "reloading a confirmed create replaces /new with its identity");
@@ -1187,11 +1187,11 @@ internal static class AdminCollectionsNativeFixture
                 Check(AdminShellPage.Open(AdminRouteRequest.CollectionEditor("c3").WithQuery("libraryId", "1")), "synced editor opens");
                 await Until(() => inner.Content is AdminCollectionsPage p && p != page && Find<Button>(p, "CollectionRows") != null, "editor with rows button");
                 page = Current();
-                await Click(Find<Button>(page, "CollectionRows")); await Until(() => Dialog(page) != null, "rows dialog");
+                await Click(Find<Button>(page, "CollectionRows")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "rows dialog");
                 Check(Texts(Dialog(page)!).Any(t => t.Contains("Shared fixture row")), "rows dialog lists the row that shows the collection");
                 Check(Texts(Dialog(page)!).Contains("Shared fixture row · On") && !Texts(Dialog(page)!).Any(t => t.Contains('\n') || t.Contains('\u2028')), "the rows dialog names each row as one plain line");
                 Dialog(page)!.Hide(); await Until(() => Dialog(page) == null, "rows dialog closed");
-                await Click(Find<Button>(page, "CollectionAddAsRow")); await Until(() => Dialog(page) != null, "add as row dialog");
+                await Click(Find<Button>(page, "CollectionAddAsRow")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "add as row dialog");
                 Check(Find<Button>(Dialog(page)!, "CollectionAddRow_home") != null, "Add as a row offers Home and each library page");
                 Check(Find<Button>(Dialog(page)!, "CollectionAddRow_1")?.Content?.ToString() == "Fixture movies page", "a library page button is labelled with the plain library name");
                 server.RowTitle = "Shared fixture row"; server.LibraryName = "Fixture movies";
@@ -1222,7 +1222,7 @@ internal static class AdminCollectionsNativeFixture
             await Step("starter job: a failed read and the bounded cap end observation, Refresh rediscovers it", async () =>
             {
                 server.JobTerminal = false; server.JobPolls = 0; server.ServeActiveJob = false;
-                await Click(Find<Button>(page, "CollectionsStarterPacks")); await Until(() => Dialog(page) != null, "starter pack dialog");
+                await Click(Find<Button>(page, "CollectionsStarterPacks")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "starter pack dialog");
                 var dialog = Dialog(page)!; await Until(() => Find<CheckBox>(dialog, "CollectionPackLibrary_1") is { IsLoaded: true }, "pack library loaded"); { var pack = Find<CheckBox>(dialog, "CollectionPackLibrary_1")!; if (pack.IsChecked != true) Toggle(pack); }
                 await Click(Find<Button>(dialog, "CollectionPackPreview")); await Until(() => dialog.IsPrimaryButtonEnabled, "preview ready");
                 // The next poll's read fails.
@@ -1255,9 +1255,9 @@ internal static class AdminCollectionsNativeFixture
             });
             await Step("template poster travels with the import", async () =>
             {
-                await Click(Find<Button>(page, "CollectionsNew")); await Until(() => Dialog(page) != null, "new picker");
+                await Click(Find<Button>(page, "CollectionsNew")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "new picker");
                 await Click(Find<Button>(Dialog(page)!, "CollectionsTemplates"));
-                await Until(() => Dialog(page) != null && Find<Button>(Dialog(page)!, "CollectionTemplate_t1") != null, "template catalog dialog", 12000);
+                await Until(() => NativeDialogs.IsRealized(Dialog(page)) && Find<Button>(Dialog(page)!, "CollectionTemplate_t1") != null, "template catalog dialog", 12000);
                 await Click(Find<Button>(Dialog(page)!, "CollectionTemplate_t1"));
                 await Until(() => Dialog(page) == null && Find<TextBox>(page, "CollectionName") != null, "template seeds a real editor");
                 Check(page.Controller.Draft!["poster_url"]?.ToString() == "/images/collection-templates/fixture.jpg", "the template's poster is carried into the draft");
@@ -1276,7 +1276,7 @@ internal static class AdminCollectionsNativeFixture
                 await Click(Find<Button>(page, "CollectionEditorSave"));
                 await Until(() => page.Controller.Editor?.Value["id"]?.ToString().StartsWith("new") == true && Find<Button>(page, "CollectionAddTitles") != null, "manual collection created");
                 var id = page.Controller.Editor!.Value["id"]!.ToString();
-                await Click(Find<Button>(page, "CollectionAddTitles")); await Until(() => Dialog(page) != null, "title picker");
+                await Click(Find<Button>(page, "CollectionAddTitles")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "title picker");
                 var picker = Dialog(page)!; await SetText(Find<TextBox>(picker, "CollectionTitleSearch")!, "Fixture");
                 await Click(Find<Button>(picker, "CollectionTitlesSearchButton")); await Until(() => Find<CheckBox>(picker, "CollectionTitlePick_m1") != null, "title result");
                 Toggle(Find<CheckBox>(picker, "CollectionTitlePick_m1")!);
@@ -1459,7 +1459,7 @@ internal static class AdminCollectionsNativeFixture
             {
                 await OpenAsync(AdminRouteRequest.CollectionNew().WithQuery("libraryId", "1").WithQuery("type", "manual").WithQuery("view", "list"), "CollectionName");
                 await SetText(Find<TextBox>(page, "CollectionName")!, "Staged fixture");
-                await Click(Find<Button>(page, "CollectionAddTitles")); await Until(() => Dialog(page) != null, "title picker");
+                await Click(Find<Button>(page, "CollectionAddTitles")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "title picker");
                 var picker = Dialog(page)!; await SetText(Find<TextBox>(picker, "CollectionTitleSearch")!, "Fixture");
                 await Click(Find<Button>(picker, "CollectionTitlesSearchButton")); await Until(() => Find<CheckBox>(picker, "CollectionTitlePick_m1") != null, "title result");
                 Toggle(Find<CheckBox>(picker, "CollectionTitlePick_m1")!);
@@ -1489,7 +1489,7 @@ internal static class AdminCollectionsNativeFixture
             await Step("authority retirement with a running starter-pack job", async () =>
             {
                 server.JobTerminal = false; server.JobPolls = 0;
-                await Click(Find<Button>(page, "CollectionsStarterPacks")); await Until(() => Dialog(page) != null, "starter pack dialog again");
+                await Click(Find<Button>(page, "CollectionsStarterPacks")); await Until(() => NativeDialogs.IsRealized(Dialog(page)), "starter pack dialog again");
                 var dialog = Dialog(page)!; await Until(() => Find<CheckBox>(dialog, "CollectionPackLibrary_1") is { IsLoaded: true }, "pack library loaded"); { var pack = Find<CheckBox>(dialog, "CollectionPackLibrary_1")!; if (pack.IsChecked != true) Toggle(pack); }
                 await Click(Find<Button>(dialog, "CollectionPackPreview")); await Until(() => dialog.IsPrimaryButtonEnabled, "preview ready");
                 await Click(Tree(dialog).OfType<Button>().First(b => b.Content?.ToString() == "Add starter pack"));

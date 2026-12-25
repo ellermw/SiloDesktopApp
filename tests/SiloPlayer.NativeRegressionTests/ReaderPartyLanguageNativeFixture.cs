@@ -333,8 +333,8 @@ internal static class ReaderPartyLanguageNativeFixture
             Invoke(room, "UpdateRoomUi"); await Settle(room);
             Click((Button)room.FindName("EndButton"));
             ContentDialog? dialog = null;
-            await Until(() => (dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(room.XamlRoot).Select(popup => popup.Child).OfType<ContentDialog>().FirstOrDefault()
-                ?? VisualTreeHelper.GetOpenPopupsForXamlRoot(room.XamlRoot).SelectMany(popup => Descendants<ContentDialog>(popup.Child)).FirstOrDefault()) != null, "End dialog did not open");
+            await Until(() => NativeDialogs.IsRealized(dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(room.XamlRoot).Select(popup => popup.Child).OfType<ContentDialog>().FirstOrDefault()
+                ?? VisualTreeHelper.GetOpenPopupsForXamlRoot(room.XamlRoot).SelectMany(popup => Descendants<ContentDialog>(popup.Child)).FirstOrDefault()), "End dialog did not open");
             try
             {
                 Require(Equals(dialog!.Title, Translated("web.watchTogether.endDialog.title")) && dialog.PrimaryButtonText == Translated("watchParty.end.confirm"), "End dialog not keyed");

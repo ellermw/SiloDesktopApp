@@ -184,7 +184,7 @@ internal static partial class ReportIssueDialogNativeFixture
         var fileId = picked.ToString(System.Globalization.CultureInfo.InvariantCulture);
         ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(Entry()!).GetPattern(PatternInterface.Invoke)).Invoke();
         ReportIssueDialog? dialog = null;
-        await Until(() => (dialog = FindDialog(frame)) != null && dialog.Model.StatusState == ReportIssueStatusState.Ready);
+        await Until(() => NativeDialogs.IsRealized(dialog = FindDialog(frame)) && dialog.Model.StatusState == ReportIssueStatusState.Ready);
         Require(dialog!.Model.Kind == "movie" && dialog.Model.ContentId == "m-1917" && dialog.Model.SubjectText == "1917", "the dialog reports this movie");
         var labels = Descendants(dialog).OfType<ComboBox>().Single().Items.Cast<string>().ToArray();
         Require(dialog.Model.ShowVersionPicker && dialog.Model.FileId == fileId && dialog.Model.Versions.Count == 2 &&
@@ -201,7 +201,7 @@ internal static partial class ReportIssueDialogNativeFixture
         Require(requested[0].Page == typeof(IssueDetailPage) && Equals(requested[0].Parameter, "rep-new"), "View issue opens the report");
 
         ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(Entry()!).GetPattern(PatternInterface.Invoke)).Invoke();
-        await Until(() => (dialog = FindDialog(frame)) != null && dialog.Model.StatusState == ReportIssueStatusState.Ready);
+        await Until(() => NativeDialogs.IsRealized(dialog = FindDialog(frame)) && dialog.Model.StatusState == ReportIssueStatusState.Ready);
         Press(dialog!, "Video");
         if (width >= 640) visit.Cancel();
         else auth.SelectProfile("other", profile: new() { Id = "other", Name = "Other" });

@@ -155,7 +155,7 @@ internal static class BatchDownloadsNativeFixture
     private static void Check(bool value,string message) { if(!value) throw new InvalidOperationException(message); }
     private static IEnumerable<T> Elements<T>(DependencyObject root) where T:DependencyObject { if(root is T t) yield return t; for(var i=0;i<VisualTreeHelper.GetChildrenCount(root);i++) foreach(var child in Elements<T>(VisualTreeHelper.GetChild(root,i))) yield return child; }
     private static async Task Until(Func<bool> condition) { var end=DateTime.UtcNow.AddSeconds(12); while(!condition()) { if(DateTime.UtcNow>end) throw new TimeoutException("Batch native condition timed out."); await Task.Delay(20); } }
-    private static async Task<ContentDialog> Dialog(StackPanel parent) { ContentDialog? dialog=null; await Until(()=> (dialog=VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot).Select(p=>p.Child).OfType<ContentDialog>().FirstOrDefault()) != null); await Task.Delay(60); return dialog!; }
+    private static async Task<ContentDialog> Dialog(StackPanel parent) { ContentDialog? dialog=null; await Until(()=> NativeDialogs.IsRealized(dialog=VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot).Select(p=>p.Child).OfType<ContentDialog>().FirstOrDefault())); await Task.Delay(60); return dialog!; }
     private static void Invoke(Button button) { var peer=FrameworkElementAutomationPeer.CreatePeerForElement(button) as ButtonAutomationPeer; ((IInvokeProvider)peer!.GetPattern(PatternInterface.Invoke)).Invoke(); }
     private sealed class Services(IServiceProvider own,IServiceProvider previous):IServiceProvider { public object? GetService(Type t)=>own.GetService(t)??previous.GetService(t); }
     private sealed class Wire:HttpMessageHandler

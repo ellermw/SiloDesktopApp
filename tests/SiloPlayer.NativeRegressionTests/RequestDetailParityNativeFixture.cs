@@ -162,7 +162,7 @@ internal static class RequestDetailParityNativeFixture
             handler.FailCreate = true;
             Invoke(detail, "Request_Click", request, new RoutedEventArgs());
             ContentDialog? dialog = null;
-            try { await UntilAsync(() => (dialog = OpenDialog(parent)) != null); }
+            try { await UntilAsync(() => NativeDialogs.IsRealized(dialog = OpenDialog(parent))); }
             catch { Program.Log("Request entry diagnostic: enabled=" + request.IsEnabled + "; creates=" + handler.Creates + "; toast=" + string.Join(" | ", Descendants(toast).OfType<TextBlock>().Select(text => text.Text))); throw; }
             if (!dialog!.IsPrimaryButtonEnabled || dialog.PrimaryButtonText != "Request series") throw new InvalidOperationException("Upcoming-only external series cannot request whole series without choosing a season.");
             await MediaParityNativeFixture.CaptureAsync(dialog, "requests-seasons-upcoming-whole-series.png");
@@ -260,7 +260,7 @@ internal static class RequestDetailParityNativeFixture
         ContentDialog? dialog = null;
         try
         {
-            await UntilAsync(() => (dialog = OpenDialog(parent)) != null);
+            await UntilAsync(() => NativeDialogs.IsRealized(dialog = OpenDialog(parent)));
             var checks = Descendants(dialog!).OfType<ToggleSwitch>().Where(toggle => toggle.Tag is int).ToArray();
             var second = checks.Single(toggle => (int)toggle.Tag == 2);
             ((IToggleProvider)new ToggleSwitchAutomationPeer(second).GetPattern(PatternInterface.Toggle)).Toggle();
@@ -301,7 +301,7 @@ internal static class RequestDetailParityNativeFixture
             ContentDialog? dialog = null;
             try
             {
-                await UntilAsync(() => (dialog = OpenDialog(parent)) != null); await Task.Delay(300); dialog!.UpdateLayout();
+                await UntilAsync(() => NativeDialogs.IsRealized(dialog = OpenDialog(parent))); await Task.Delay(300); dialog!.UpdateLayout();
                 var open = dialog!;
                 ScrollViewer Seasons() => Descendants(open).OfType<ScrollViewer>().First(viewer => viewer.MaxHeight > 0 && viewer.MaxHeight <= 448 && Descendants(viewer).OfType<ToggleSwitch>().Any());
                 if (count == 3) ScrollbarGutterSurfaces.Fits(Seasons(), 0, "Request seasons, three seasons");

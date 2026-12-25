@@ -191,7 +191,7 @@ internal static class IssueDetailNativeFixture
                 requested.Clear();
                 Invoke((Button)page.FindName("WithdrawButton"));
                 ContentDialog? dialog = null;
-                await Until(() => (dialog = FindDialog(window)) != null);
+                await Until(() => NativeDialogs.IsRealized(dialog = FindDialog(window)));
                 Require((string)dialog!.Title == "Withdraw this issue?" && (string)dialog.Content == "Your issue and comments will be deleted." &&
                     dialog.PrimaryButtonText == "Withdraw issue" && dialog.CloseButtonText == "Cancel", "withdraw confirmation");
                 await Task.Delay(300);

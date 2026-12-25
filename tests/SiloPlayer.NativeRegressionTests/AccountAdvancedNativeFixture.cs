@@ -112,7 +112,7 @@ internal static partial class AccountAdvancedNativeFixture
         frame.Width = 900; await Layout(frame); Show(page, "HomeScreen");
         await Until(() => vm.CanEditHomeSections && !vm.IsLoadingHomeSections);
         var launch = (Button)page.FindName("HomeImportButton"); Invoke(page, "HomeImport_Click", launch, new RoutedEventArgs());
-        await Until(() => Read(page, "_layoutTransferPreview") is ContentDialog);
+        await Until(() => NativeDialogs.IsRealized(Read(page, "_layoutTransferPreview") as ContentDialog));
         var input = (ContentDialog)Read(page, "_layoutTransferPreview")!;
         await Until(() => All<Button>(input).Any(button => button.Name == "PrimaryButton"));
         var source = All<TextBox>(input).Single(box => box.AcceptsReturn);
@@ -122,7 +122,7 @@ internal static partial class AccountAdvancedNativeFixture
             "Invalid pasted layout closed the dialog, lost text or wrote a section");
         var pasted = HomeLayoutTransfer.Serialize(new HomeLayoutFile { ServerId = "fixture-server", Pages = [new HomeLayoutPage { Overrides = [new SectionOverride { IsUserAdded = true, UserSectionType = "recently_added", UserTitle = "Imported fixture", UserConfig = new() { ["source"] = "trakt" } }] }] });
         source.Text = pasted; Click(All<Button>(input).Single(button => button.Name == "PrimaryButton"));
-        await Until(() => Read(page, "_layoutTransferPreview") is ContentDialog dialog && !ReferenceEquals(dialog, input));
+        await Until(() => Read(page, "_layoutTransferPreview") is ContentDialog dialog && !ReferenceEquals(dialog, input) && NativeDialogs.IsRealized(dialog));
         var preview = (ContentDialog)Read(page, "_layoutTransferPreview")!;
         await Until(() => All<Button>(preview).Any(button => button.Name == "PrimaryButton"));
         Check(All<TextBlock>(preview).Any(text => text.Text.Contains("Replaces this profile's layout on: Home.")), "Import preview did not name the page it replaces");
@@ -144,7 +144,7 @@ internal static partial class AccountAdvancedNativeFixture
         await Until(() => wire.HomeWrites == 2 && !((bool)Read(page, "_layoutTransferBusy")!));
         Check(wire.HomePayload!.Value.GetProperty("overrides").EnumerateArray().Any(row => row.GetProperty("user_title").GetString() == "Imported fixture"), "Import retry lost its typed mapped section");
         Check(wire.HomePayload.Value.GetProperty("overrides").GetArrayLength() == 1, "Same-server import kept a removed legacy override");
-        Click(launch); await Until(() => Read(page, "_layoutTransferPreview") is ContentDialog);
+        Click(launch); await Until(() => NativeDialogs.IsRealized(Read(page, "_layoutTransferPreview") as ContentDialog));
         var reopened = (ContentDialog)Read(page, "_layoutTransferPreview")!;
         await Until(() => All<Button>(reopened).Any(button => button.Name == "CloseButton"));
         Check(All<TextBox>(reopened).Single(box => box.AcceptsReturn).Text.Length == 0, "Completed Home import leaked its pasted layout into a new import");

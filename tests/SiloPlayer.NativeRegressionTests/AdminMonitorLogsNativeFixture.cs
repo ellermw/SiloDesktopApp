@@ -211,22 +211,22 @@ internal static partial class AdminMonitorLogsNativeFixture
 
             shell.TryOpenSearch();
             FrameworkElement? SearchDialog() => (typeof(AdminShellPage).GetField("_searchOverlay", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(shell) ?? typeof(AdminShellPage).GetField("_searchDialog", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(shell)) as FrameworkElement;
-            await Until(() => SearchDialog() != null && All(SearchDialog()!).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Insights"));
+            await Until(() => NativeDialogs.IsRealized(SearchDialog()) && All(SearchDialog()!).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Insights"));
             Invoke(All(SearchDialog()!).OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Insights"));
             ContentDialog? CurrentDialog() => (ContentDialog?)typeof(AdminLoggingSettingsPage).GetField("_dialog", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(settingsPage);
-            await Until(() => CurrentDialog() != null);
+            await Until(() => NativeDialogs.IsRealized(CurrentDialog()));
             Check(CurrentDialog() != null, "search closes before Logging opens its leave confirmation");
             CurrentDialog()?.Hide();
             await Task.Delay(150);
             Check(shell.RequiresLeaveConfirmation, "cancelling a search departure preserves Logging edits");
             shell.Navigate(new AdminRouteRequest(AdminRoute.ServerLog));
-            await Until(() => CurrentDialog() != null);
+            await Until(() => NativeDialogs.IsRealized(CurrentDialog()));
             Check(All(shell).OfType<AdminLoggingSettingsPage>().Any(), "inner navigation waits for dirty Logging confirmation");
             CurrentDialog()!.Hide();
             await Task.Delay(150);
             Check(shell.RequiresLeaveConfirmation, "cancelled navigation preserves Logging draft");
             shell.Navigate(new AdminRouteRequest(AdminRoute.ServerLog));
-            await Until(() => CurrentDialog() != null);
+            await Until(() => NativeDialogs.IsRealized(CurrentDialog()));
             var dialog = CurrentDialog()!;
             await Until(() => All(dialog).OfType<Button>().Any(b => b.Name == "PrimaryButton"));
             Invoke(All(dialog).OfType<Button>().Single(b => b.Name == "PrimaryButton"));

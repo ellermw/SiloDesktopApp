@@ -184,7 +184,7 @@ internal static partial class AdminUserResourcesNativeFixture
 
             await OpenDialogAsync(c, () => Find<Button>(c.Groups, "GroupAddMembers"), "add users dialog opened");
             Find<CheckBox>(Dialog(c.Frame)!, "GroupAddUser_7").IsChecked = true; Click(Primary(Dialog(c.Frame)!));
-            await Until(() => Dialog(c.Frame) != null && HasText(Dialog(c.Frame)!, "Libraries"), "adding opens the same confirmation"); Click(Primary(Dialog(c.Frame)!));
+            await Until(() => NativeDialogs.IsRealized(Dialog(c.Frame)) && HasText(Dialog(c.Frame)!, "Libraries"), "adding opens the same confirmation"); Click(Primary(Dialog(c.Frame)!));
             await Until(() => Dialog(c.Frame) == null && Has(c.Groups, "GroupMember_7"), "the added account is now a member");
 
             // two selected members; the first answer is lost, so the second is not attempted

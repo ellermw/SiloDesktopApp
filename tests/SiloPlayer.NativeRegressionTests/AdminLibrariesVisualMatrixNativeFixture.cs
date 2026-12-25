@@ -142,7 +142,7 @@ internal static partial class AdminLibrariesNativeFixture
                     await CapturePopupContentAsync(menuHost as FrameworkElement, $"libraries-matrix-{tag}-card-menu-content.png");
                     await InvokeAsync(FindInPopups<Button>(window, "LibrariesMenuDelete_1"));
                 }
-                await Until(() => OpenDialog(window) != null);
+                await Until(() => NativeDialogs.IsRealized(OpenDialog(window)));
                 CheckDestructiveStates(DialogControl<Button>(window, "LibrariesDeleteConfirm"), $"[{tag}] the delete confirmation's destructive button");
                 await CaptureAsync(outer, $"libraries-matrix-{tag}-delete-confirm.png");
                 await CapturePopupAsync(window, $"libraries-matrix-{tag}-delete-confirm-popup.png");

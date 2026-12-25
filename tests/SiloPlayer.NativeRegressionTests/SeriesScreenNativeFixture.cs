@@ -58,9 +58,9 @@ internal static class SeriesScreenNativeFixture
 
             Invoke(Field<Button>(page, "_seriesSearch"));
             ContentDialog? picker = null;
-            await Until(() => (picker = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
+            await Until(() => NativeDialogs.IsRealized(picker = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
                 .Select(popup => popup.Child).OfType<DependencyObject>().SelectMany(Descendants<ContentDialog>)
-                .FirstOrDefault(dialog => Find<TextBox>(dialog, "SeriesEpisodeSearch") != null)) != null, "episode range and search dialog");
+                .FirstOrDefault(dialog => Find<TextBox>(dialog, "SeriesEpisodeSearch") != null)), "episode range and search dialog");
             var search = Find<TextBox>(picker!, "SeriesEpisodeSearch")!;
             search.Text = "S01E53";
             await Until(() => Descendants<Button>(picker!).Any(button => button.Content is string text && text.Contains("Episode 53")),
