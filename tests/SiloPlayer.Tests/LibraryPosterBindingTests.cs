@@ -45,9 +45,11 @@ public class LibraryPosterBindingTests
     }
 
     [Theory]
-    [InlineData(180, 270, false, 225, 0)]   // a poster fills the frame across its width
-    [InlineData(180, 270, true, 0, 338)]    // a backdrop fills it top to bottom: decoded by height
-    [InlineData(180, 180, true, 0, 225)]    // square audiobook frame
+    [InlineData(180, 270, false, 256, 0)]   // a poster fills the frame across its width
+    [InlineData(180, 270, true, 0, 400)]    // a backdrop fills it top to bottom: decoded by height
+    [InlineData(180, 180, true, 0, 256)]    // square audiobook frame
+    [InlineData(196, 294, false, 256, 0)]   // cards a few pixels apart share a bucket
+    [InlineData(210, 315, false, 320, 0)]
     [InlineData(100, 150, false, 128, 0)]   // small grid cards decode for their size, not a 200 floor
     [InlineData(85, 127.5, false, 128, 0)]
     [InlineData(73, 109.5, false, 96, 0)]
