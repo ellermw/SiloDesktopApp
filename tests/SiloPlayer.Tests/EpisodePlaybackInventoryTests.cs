@@ -71,9 +71,21 @@ public class EpisodePlaybackInventoryTests
     public void AnUnplayableSeasonHasNoTarget()
         => Assert.Equal(new(null, null, false), EpisodePlaybackInventory.Targets([Row("e1", false, (1, true)), Row("e2", false, (2, true))], null, pending: false));
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AnOlderServerWithoutFileInformationDecidesItself(bool pending)
-        => Assert.Null(EpisodePlaybackInventory.Targets([Row("e1"), Row("e2")], Inventory(Row("e1")), pending));
+    [Fact]
+    public void ASeasonEntirelyOutsideTheLibraryWaitsForInventory()
+    {
+        Episode[] rows = [Row("e1", true), Row("e2")];
+        Assert.Equal(new(null, null, true), EpisodePlaybackInventory.Targets(rows, null, pending: true));
+        Assert.Equal(new(null, null, false), EpisodePlaybackInventory.Targets([Row("e1")], null, pending: true));
+        Assert.Equal(new("e1", "e2", true), EpisodePlaybackInventory.Targets(rows,
+            Inventory(Row("e1", true, (1, false)), Row("e2", false, (2, false))), pending: false));
+    }
+
+    [Fact]
+    public void AnOlderServerWithoutFileInformationDecidesItself()
+    {
+        Episode[] rows = [Row("e1"), Row("e2")];
+        Assert.Null(EpisodePlaybackInventory.Targets(rows, null, pending: false));
+        Assert.Null(EpisodePlaybackInventory.Targets(rows, Inventory(Row("e1")), pending: false));
+    }
 }

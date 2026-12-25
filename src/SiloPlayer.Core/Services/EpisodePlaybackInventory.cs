@@ -47,16 +47,15 @@ public static class EpisodePlaybackInventory
     /// <summary>
     /// The season panel's targets (WebUI <c>SeasonDetails</c>). While the inventory is <paramref name="pending"/>, which
     /// includes a failed read, the library list cannot name the first playable episode, so there is no target; Shuffle
-    /// then goes by the number of episodes. Null when nothing carries file information: an older server decides itself.
+    /// then goes by the number of episodes. Once settled, null leaves an older server without file information to decide.
     /// </summary>
     public static SeasonPlaybackTargets? Targets(IReadOnlyList<Episode> rows, IReadOnlyDictionary<string, Episode>? inventory, bool pending)
     {
+        if (pending) return new(null, null, rows.Count > 1);
         if (!rows.Any(row => row.Files is { Count: > 0 } || RowFor(row, inventory).Files is { Count: > 0 })) return null;
         var playable = rows.Where(row => IsPlayable(RowFor(row, inventory))).ToArray();
-        return pending
-            ? new(null, null, playable.Length > 1 || rows.Count > 1)
-            : new(playable.FirstOrDefault()?.ContentId,
-                (playable.FirstOrDefault(row => row.UserData?.Played != true) ?? playable.FirstOrDefault())?.ContentId,
-                playable.Length > 1);
+        return new(playable.FirstOrDefault()?.ContentId,
+            (playable.FirstOrDefault(row => row.UserData?.Played != true) ?? playable.FirstOrDefault())?.ContentId,
+            playable.Length > 1);
     }
 }

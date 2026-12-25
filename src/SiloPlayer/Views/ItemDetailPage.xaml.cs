@@ -3311,7 +3311,7 @@ public sealed partial class ItemDetailPage : Page
                 defaultChoice = index >= 0 ? choices[index] : null;
                 // The season panel may not know yet what plays. Then the viewer chooses, or nothing is staged.
                 targetChoice.SelectedItem = defaultChoice ?? (target == null && EmbeddedPlayback != null ? null : choices.FirstOrDefault());
-                if (targetChoice.SelectedItem == null)
+                if (_isEmbeddedSeason || targetChoice.SelectedItem == null)
                     MediaItemCardActions.BindText(targetChoice, "Placeholder", element =>
                         element.PlaceholderText = AppStrings.Get("web.watchTogether.startSheet.chooseEpisode"));
                 panel.Children.Add(targetChoice);
@@ -3358,6 +3358,22 @@ public sealed partial class ItemDetailPage : Page
                 pause.Header = AppStrings.Get("web.watchTogether.startSheet.allowPause");
                 Localized.RefreshItems(mode);
             });
+            var episodePicked = false;
+            void OnEpisodeSelectionChanged(object sender, SelectionChangedEventArgs args)
+            {
+                // Assigning the current default is not a pick. Once the host picks, keep that choice.
+                if (targetChoice.SelectedItem is ComboBoxItem choice && !ReferenceEquals(choice, defaultChoice)) episodePicked = true;
+            }
+            void AdoptPartyTarget()
+            {
+                // Once the room is being created, what was confirmed stands.
+                if (!targetChoice.IsEnabled || episodePicked || EmbeddedPlayback is not { } playback) return;
+                if (defaultTarget == playback.FirstUnwatched) return;
+                var index = EpisodeRange.IndexOfRow(seasonEpisodes, playback.FirstUnwatched);
+                defaultTarget = index >= 0 ? playback.FirstUnwatched : null;
+                defaultChoice = index >= 0 ? (ComboBoxItem)targetChoice.Items[index] : null;
+                targetChoice.SelectedItem = defaultChoice;
+            }
             dialog.PrimaryButtonClick += async (_, args) =>
             {
                 args.Cancel = true; var deferral = args.GetDeferral(); dialog.IsPrimaryButtonEnabled = false;
@@ -3439,20 +3455,26 @@ public sealed partial class ItemDetailPage : Page
                     DispatcherQueue.TryEnqueue(() => App.Services.GetRequiredService<NavigationService>().Navigate<WatchTogetherRoomPage>(new WatchTogetherRoomNavigationArgs { RoomId = response.Room.RoomId, RoomAccessToken = response.RoomAccessToken }));
                 }
                 catch (Exception ex) { SiloPlayer.Controls.MediaItemCardActions.BindText(error, "Text", element => element.Text = SiloPlayer.Controls.MediaItemCardActions.Problem(ex)); error.Visibility = Visibility.Visible; }
-                finally { dialog.IsPrimaryButtonEnabled = true; controls.IsEnabled = pause.IsEnabled = mode.IsEnabled = targetChoice.IsEnabled = true; deferral.Complete(); }
+                finally
+                {
+                    dialog.IsPrimaryButtonEnabled = true;
+                    controls.IsEnabled = pause.IsEnabled = mode.IsEnabled = targetChoice.IsEnabled = true;
+                    if (args.Cancel) AdoptPartyTarget();
+                    deferral.Complete();
+                }
             };
-            void AdoptPartyTarget()
-            {
-                // Once the room is being created, what was confirmed stands.
-                if (!targetChoice.IsEnabled || targetChoice.SelectedItem != null || EmbeddedPlayback?.FirstUnwatched is not { } known) return;
-                defaultChoice = targetChoice.Items.Cast<ComboBoxItem>().FirstOrDefault(choice => ((Episode)choice.Tag).ContentId == known);
-                if (defaultChoice == null) return;
-                defaultTarget = known;
-                targetChoice.SelectedItem = defaultChoice;
-            }
+            targetChoice.SelectionChanged += OnEpisodeSelectionChanged;
             _embeddedPlaybackChanged += AdoptPartyTarget;
-            try { await dialog.ShowAsync(); }
-            finally { _embeddedPlaybackChanged -= AdoptPartyTarget; }
+            try
+            {
+                AdoptPartyTarget(); // The inventory may have arrived during the guest policy read.
+                await dialog.ShowAsync();
+            }
+            finally
+            {
+                _embeddedPlaybackChanged -= AdoptPartyTarget;
+                targetChoice.SelectionChanged -= OnEpisodeSelectionChanged;
+            }
         }
         catch (Exception ex) { App.Services.GetRequiredService<ToastService>().Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex)); }
     }
