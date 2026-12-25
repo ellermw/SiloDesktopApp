@@ -52,24 +52,6 @@ public sealed partial class ItemDetailPage
         return result;
     }
 
-    private static Border SeriesWatchedDisc()
-    {
-        var tick = new FontIcon
-        {
-            Glyph = "\uE73E", FontSize = 13, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-        };
-        var badge = new Border
-        {
-            Name = "SeriesEpisodeWatchedCheck", Width = 18, Height = 18, CornerRadius = new CornerRadius(9),
-            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 5, 150, 105)),
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(6), IsHitTestVisible = false, Child = tick,
-        };
-        Localized.SetName(badge, "web.item.card.watched");
-        return badge;
-    }
-
     private FrameworkElement BuildUnavailableSeriesCard(SeriesScreen screen, SeriesEpisodeCard card)
     {
         var episode = card.Episode;

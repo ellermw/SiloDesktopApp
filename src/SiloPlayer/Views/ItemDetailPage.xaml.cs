@@ -8119,7 +8119,12 @@ public sealed partial class ItemDetailPage : Page
             if (badges.Count > 0)
             {
                 var hosts = CardBadgeHosts.Create(posterHost, geometry, CardOverlayGeometry.ProgressClearance(progressVisible));
-                if (indicator != null) hosts.ReserveWatchStatus(cardWidth, geometry, indicator.ReservedWidth);
+                if (indicator != null)
+                {
+                    void Reserve() => hosts.ReserveWatchStatus(cardWidth, geometry, indicator);
+                    indicator.Resized += Reserve;
+                    Reserve();
+                }
                 hosts.Show(badges);
             }
         }
@@ -8559,29 +8564,14 @@ public sealed partial class ItemDetailPage : Page
         // the old image-only extent until a later scroll/layout invalidation.
         var stillWrapper = new Grid();
         stillWrapper.Children.Add(stillBorder);
-        AddEpisodeCardOverlays(stillWrapper, episode);
+        var updateWatchStatus = AddEpisodeCardOverlays(stillWrapper, episode);
         if (seriesRail && isCurrent)
             stillWrapper.Children.Add(new Border
             {
                 Name = "SelectedSeriesEpisodeOutline", IsHitTestVisible = false,
                 CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(2), BorderBrush = SeriesBrush("AccentBrush"),
             });
-        Border? watchedDisc = null;
-        if (seriesRail)
-        {
-            stillBorder.CornerRadius = new CornerRadius(12);
-            watchedDisc = SeriesWatchedDisc();
-            var disc = watchedDisc;
-            stillWrapper.Children.Add(disc);
-            stillWrapper.SizeChanged += (_, args) =>
-            {
-                var size = Math.Clamp(args.NewSize.Height * .125, 18, 24);
-                disc.Height = disc.Width = size;
-                disc.CornerRadius = new CornerRadius(size / 2);
-                disc.Margin = new Thickness(Math.Clamp(Math.Min(args.NewSize.Height, args.NewSize.Width) * .045, 5, 9));
-                ((FontIcon)disc.Child).FontSize = size * .7;
-            };
-        }
+        if (seriesRail) stillBorder.CornerRadius = new CornerRadius(12);
         var stillAspect = new EpisodeStillAspectPanel();
         stillAspect.Children.Add(stillWrapper);
 
@@ -8613,8 +8603,9 @@ public sealed partial class ItemDetailPage : Page
         var hideOverview = _episodeSpoilerPreferences?.HideOverviews == true &&
             EpisodeSpoilerPolicy.IsUnwatched(episode.UserData?.Played, episode.UserData?.IsInProgress, episode.UserData?.PositionSeconds);
         var playbackEpisode = seriesRail ? _seriesScreen?.PlaybackEpisodes?.GetValueOrDefault(episode.ContentId) ?? episode : episode;
+        // The shared still overlay owns the check on both grids and rails, not the caption.
         var caption = new EpisodeCardCaption(episode, FormatDetailDate(episode.AirDate), hideOverview,
-            _tvViewport != null && ActualWidth < 1024, isCurrent, ViewModel.Item?.EpisodeLabels, seriesRail, playbackEpisode);
+            _tvViewport != null && ActualWidth < 1024, isCurrent, watched: false, ViewModel.Item?.EpisodeLabels, seriesRail, playbackEpisode);
         var content = new StackPanel { Spacing = 0, Children = { stillAspect, caption } };
         var defaultBg = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         var mediaItem = new MediaItem
@@ -8707,9 +8698,8 @@ public sealed partial class ItemDetailPage : Page
             var hidden = _episodeSpoilerPreferences?.HideOverviews == true && EpisodeSpoilerPolicy.IsUnwatched(
                 mediaItem.UserState?.Played, mediaItem.UserState?.IsInProgress, mediaItem.PositionSeconds);
             caption.UpdateState(episode, FormatDetailDate(episode.AirDate), hidden,
-                _tvViewport != null && ActualWidth < 1024, current.ShowWatchedIndicator, mediaItem.EpisodeLabels);
-            if (watchedDisc != null)
-                watchedDisc.Visibility = current.ShowWatchedIndicator ? Visibility.Visible : Visibility.Collapsed;
+                _tvViewport != null && ActualWidth < 1024, watched: false, mediaItem.EpisodeLabels);
+            updateWatchStatus(current.ShowWatchedIndicator);
         }
 
         button.ContextFlyout = MediaItemMenu.Build(
@@ -8931,14 +8921,28 @@ public sealed partial class ItemDetailPage : Page
         return root;
     }
 
-    private void AddEpisodeCardOverlays(Grid host, Episode episode)
+    private Action<bool> AddEpisodeCardOverlays(Grid host, Episode episode)
     {
         // 56 = the hover "More actions" button (12 margin + 36) plus an 8 gap.
         var hosts = CardBadgeHosts.Create(host, CardOverlayGeometry.ForWideCard(), episode.UserData is { Played: false, PositionSeconds: > 0, DurationSeconds: > 0 } ? 8 : 0,
             bottomRightClearance: 56);
+        var service = App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>();
+        var state = new UserState { Played = episode.UserData?.Played == true };
+        var indicator = new CardWatchStatusIndicator { Name = "SeriesEpisodeWatchedCheck" };
+        host.Children.Add(indicator);
+        void Arrange()
+        {
+            var geometry = host.ActualWidth > 0 && host.ActualHeight > 0
+                ? CardOverlayGeometry.ForWideCard(host.ActualWidth, host.ActualHeight, service.Preset)
+                : CardOverlayGeometry.ForWideCard(preset: service.Preset);
+            indicator.Update(state, geometry, borderInset: 0);
+            hosts.ReserveWatchStatus(geometry.WideWidth, geometry, indicator);
+        }
+        host.SizeChanged += (_, _) => Arrange();
+        indicator.Resized += Arrange;
         void Render()
         {
-            var service = App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>();
+            Arrange();
             var prefs = service.GetPrefs();
             if (prefs == null) { hosts.Clear(); return; }
             var summary = episode.OverlaySummary;
@@ -8961,8 +8965,14 @@ public sealed partial class ItemDetailPage : Page
         }
 
         Render();
-        if (!App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>().IsLoaded)
+        if (!service.IsLoaded)
             _ = EnsureEpisodeCardOverlaysLoadedAsync(Render);
+        return watched =>
+        {
+            if (state.Played == watched) return;
+            state.Played = watched;
+            Arrange();
+        };
     }
 
     private async Task EnsureEpisodeCardOverlaysLoadedAsync(Action render)
