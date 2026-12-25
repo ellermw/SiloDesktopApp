@@ -778,6 +778,8 @@ internal static partial class AdminDashboardNativeFixture
             for (var waited = 0; waited < 3000 && (plot.ActualWidth <= 0 || plot.ActualHeight <= 0); waited += 50) await Task.Delay(50);
             Check(plot.ActualWidth > 0 && plot.ActualHeight > 0, $"a line chart has a measured plot at the largest text size ({plot.ActualWidth:0.#}x{plot.ActualHeight:0.#})");
             chart.GetType().GetMethod("Draw", instance)!.Invoke(chart, [plot.ActualWidth, plot.ActualHeight]);
+            // A label's size reads zero from the moment it joins the canvas until the next layout.
+            ticks.UpdateLayout();
             var labels = ticks.Children.OfType<TextBlock>().ToArray();
             Program.Log($"TRACE dashboard chart ticks: plot {plot.ActualWidth:0.#}x{plot.ActualHeight:0.#}, axis {ticks.Width:0.#}: " +
                 string.Join(", ", labels.Select(label => $"'{label.Text}' size {label.FontSize:0.##} left {Canvas.GetLeft(label):0.##} width {label.DesiredSize.Width:0.##}")));

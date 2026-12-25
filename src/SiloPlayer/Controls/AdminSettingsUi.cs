@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -127,10 +128,19 @@ internal static class AdminSettingsUi
             var next = width < 640;
             if (narrow == next) return;
             narrow = next;
-            text.FontSize = next ? 28 : 32;
-            text.LineHeight = text.FontSize * 1.15;
+            SizeHeading(text, next ? 28 : 32);
         }
         return text;
+    }
+
+    /// <summary>A heading's size for the window it is in, at the app's text size: a plain assignment would undo that size.</summary>
+    internal static void SizeHeading(TextBlock text, double size)
+    {
+        SiloPlayer.Services.AccessibilityService? accessibility = null;
+        try { accessibility = App.Services.GetService<SiloPlayer.Services.AccessibilityService>(); }
+        catch (InvalidOperationException) { }
+        if (accessibility is { NeedsApplySaved: true }) accessibility.SetLayoutTextSize(text, size, size * 1.15);
+        else { text.FontSize = size; text.LineHeight = size * 1.15; }
     }
 
     /// <summary>A heading inside a page, with the title's look. It is not a page header, so it takes no room for the activity button.</summary>

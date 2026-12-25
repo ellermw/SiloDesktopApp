@@ -43,7 +43,7 @@ internal sealed class TextSizeWatch(DispatcherQueue queue)
         _accessibility = accessibility;
         _page = page;
         _newOnly = newOnly;
-        if (page.IsLoaded) Walk();
+        if (page.IsLoaded) WalkWhenSettled();
         else page.Loaded += OnLoaded;
     }
 
@@ -60,7 +60,14 @@ internal sealed class TextSizeWatch(DispatcherQueue queue)
     {
         if (_page == null || !ReferenceEquals(sender, _page)) return;
         _page.Loaded -= OnLoaded;
-        Walk();
+        WalkWhenSettled();
+    }
+
+    /// <summary>After the page's own first layout, so a size its layout code assigns on arrival is the one that is enlarged.</summary>
+    private void WalkWhenSettled()
+    {
+        var page = _page;
+        if (!queue.TryEnqueue(DispatcherQueuePriority.Low, () => { if (ReferenceEquals(page, _page) && _visit == null) Walk(); })) Walk();
     }
 
     private void Walk()

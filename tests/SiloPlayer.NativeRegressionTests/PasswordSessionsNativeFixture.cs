@@ -274,7 +274,7 @@ internal static class PasswordSessionsNativeFixture
                 sessions.Children.Clear();
                 Invoke(page, "ShowSettingsDetail", page.FindName("SessionsTab"));
                 await Task.Delay(500);
-                TextBlock[] Rows() => All<TextBlock>(sessions).Where(block => block.Text.Contains("Fixture connected app")).ToArray();
+                TextBlock[] Rows() => All<TextBlock>(sessions).Where(block => block.Text.Contains("Fixture late session")).ToArray();
                 Check(Rows().Length == 0, "The sessions are still on their way");
                 held.SetResult();
                 handler.SessionsHold = null;
@@ -368,7 +368,11 @@ internal static class PasswordSessionsNativeFixture
                 return new(HttpStatusCode.OK) { Content = new StringContent("""{"items":[{"id":"5b1d7f0e-6a57-4d4e-8c59-0f3f3a0f4a10","device_name":"Fixture approved TV","expires_at":"2099-01-01T00:00:00Z"}]}""") };
             if (path == "/api/v2/auth/sessions/capabilities")
                 return new(HttpStatusCode.OK) { Content = new StringContent("""{"available":true,"revoke_other_sessions":true}""") };
-            if (path == "/api/v2/auth/sessions" && SessionsHold is { } hold) await hold.Task.WaitAsync(ct);
+            if (path == "/api/v2/auth/sessions" && SessionsHold is { } hold)
+            {
+                await hold.Task.WaitAsync(ct);
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"items":[{"id":"late-session","device_name":"Fixture late session"}],"page":{"has_more":false}}""") };
+            }
             if (path == "/api/v2/auth/sessions")
                 return new(HttpStatusCode.OK) { Content = new StringContent("""{"items":[{"id":"app-session","device_name":"Fixture connected app","device_key_id":"0c5f1a52-7e0c-4f0e-9f43-2f1f6f0c7d11"}],"page":{"has_more":false}}""") };
             if (request.RequestUri!.AbsolutePath == "/api/v2/auth/password-policy")

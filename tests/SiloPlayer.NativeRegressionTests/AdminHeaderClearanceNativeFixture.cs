@@ -106,7 +106,7 @@ internal static class AdminHeaderClearanceNativeFixture
 
         private static async Task<HttpResponseMessage> Settings()
         {
-            var response = await Json("""{"defaults.ui.next_up_mode":"combined","defaults.ui.next_up_new_releases_first":"false"}""");
+            var response = await Json("""{"defaults.ui.next_up_mode":"\"combined\"","defaults.ui.next_up_new_releases_first":"false"}""");
             response.Headers.ETag = new("\"settings-1\"");
             return response;
         }
@@ -114,9 +114,11 @@ internal static class AdminHeaderClearanceNativeFixture
         private async Task<HttpResponseMessage> Rows(CancellationToken ct)
         {
             if (HoldSections is { } hold) await hold.Task.WaitAsync(ct);
-            return await Json("{\"items\":[" + string.Join(',', Enumerable.Range(1, Sections).Select(index =>
+            var response = await Json("{\"items\":[" + string.Join(',', Enumerable.Range(1, Sections).Select(index =>
                 $"{{\"id\":\"row{index}\",\"scope\":\"home\",\"library_id\":null,\"position\":{index - 1},\"section_type\":\"recently_added\",\"title\":\"Synthetic row {index:000}\",\"enabled\":true,\"featured\":false,\"item_limit\":20,\"web_only\":false,\"config\":{{}}}}"))
                 + "]}");
+            response.Headers.ETag = new("\"order-1\"");
+            return response;
         }
 
         private static Task<HttpResponseMessage> Json(string body, HttpStatusCode status = HttpStatusCode.OK) =>

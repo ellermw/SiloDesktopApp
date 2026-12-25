@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
 using System.Text.Json;
 using Microsoft.UI;
 using Microsoft.UI.Text;
@@ -160,20 +159,11 @@ internal sealed class LogsPageHeader : Panel
         if (actions != null) Children.Add(actions);
         SiloPlayer.Controls.AdminSettingsUi.ClearActivityButton(this);
     }
-    /// <summary>The header's own size for this width, at the app's text size: a plain assignment here would undo it on every layout.</summary>
-    private void SizeHeading(double size)
-    {
-        SiloPlayer.Services.AccessibilityService? accessibility = null;
-        try { accessibility = App.Services.GetService<SiloPlayer.Services.AccessibilityService>(); }
-        catch (InvalidOperationException) { }
-        if (accessibility is { NeedsApplySaved: true }) accessibility.SetLayoutTextSize(_heading, size, size * 1.15);
-        else { _heading.FontSize = size; _heading.LineHeight = size * 1.15; }
-    }
     protected override Size MeasureOverride(Size available)
     {
         var width = double.IsFinite(available.Width) ? available.Width : 1560;
         var phone = (XamlRoot?.Size.Width ?? width) < 640;
-        SizeHeading(phone ? 28 : 32);
+        SiloPlayer.Controls.AdminSettingsUi.SizeHeading(_heading, phone ? 28 : 32);
         _titles.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
         _actions?.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
         _wrapped = _actions != null && _titles.DesiredSize.Width + 24 + _actions.DesiredSize.Width > width + SiloPlayer.Controls.LayoutTolerance.Fit;
