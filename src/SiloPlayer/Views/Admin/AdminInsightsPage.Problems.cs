@@ -27,6 +27,13 @@ public sealed partial class AdminInsightsPage
     private ProblemsReturn? _returning;
     private double? _returnOffset;
 
+    /// <summary>Read before the frame swaps pages: afterwards the departing page is out of the tree and its scroller reads zero.</summary>
+    protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
+    {
+        base.OnNavigatingFrom(e);
+        KeepProblemsReturn();
+    }
+
     private void KeepProblemsReturn()
     {
         if (_tab is AdminInsightsProblemsTab tab && _capabilitiesLease is { IsCurrent: true } lease)

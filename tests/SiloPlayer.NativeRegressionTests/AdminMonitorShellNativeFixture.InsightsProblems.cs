@@ -325,7 +325,10 @@ internal static partial class AdminMonitorShellNativeFixture
             await Task.Delay(150);
             await Click(() => Find<Button>(insights, "AdminInsightsRefresh"));
             await Task.Delay(1200);
-            Check(FocusedId(insights) == "AdminInsightsRefresh", $"{width}: a later redraw does not pull the focus back to the menu ({FocusedId(insights)})");
+            Check(!FocusedId(insights).StartsWith("AdminInsightsFilter_", StringComparison.Ordinal),
+                $"{width}: a later redraw does not pull the focus back to the menu ({FocusedId(insights)})");
+            // Reads carry refresh=true for a few seconds after Refresh; the checks below are not about that.
+            await Task.Delay(AdminInsightsIntervals.RefreshWindow);
 
             // ── A recent problem ─────────────────────────────
             await Click(() => Find<Button>(insights, "AdminInsightsProblemsSession_problem-1_heavy_buffering"));

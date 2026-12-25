@@ -133,7 +133,6 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
-        KeepProblemsReturn();
         SuspendMonitor();
         base.OnNavigatedFrom(e);
     }

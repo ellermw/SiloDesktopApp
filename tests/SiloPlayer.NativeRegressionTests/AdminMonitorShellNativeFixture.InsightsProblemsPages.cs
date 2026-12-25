@@ -251,6 +251,7 @@ internal static partial class AdminMonitorShellNativeFixture
             await Loaded();
             var returned = (ScrollViewer)Field(insights, "_scroll")!;
             await Wait(() => Math.Abs(returned.VerticalOffset - leftOffset) <= 2, 4000);
+            Program.Log($"TRACE problems return: offset {returned.VerticalOffset:0} of {leftOffset:0}, scrollable {returned.ScrollableHeight:0}");
             Check(leftOffset > 0 && Summary("Problems") == "Showing 21–23 of 23 items" && Summary("Groups") == "Showing 11–14 of 14 items" &&
                 Summary("Refusals") == "Showing 1–10 of 12 items", $"pages: Back from a session returns to each list's page: {Summary("Groups")} | {Summary("Problems")} | {Summary("Refusals")}");
             Check(Math.Abs(returned.VerticalOffset - leftOffset) <= 2, $"pages: and to the scroll position ({returned.VerticalOffset:0} of {leftOffset:0})");
@@ -273,6 +274,9 @@ internal static partial class AdminMonitorShellNativeFixture
             jumpScroll.ChangeView(null, 0, null, true);
             await Task.Delay(300);
             var reread = data.HoldProblemKind = new TaskCompletionSource();
+            // A press focuses the card first; an invoked one would leave the focus on the menu below, which scrolls when rebuilt.
+            ((Button)Part("Jump_failed")!).Focus(FocusState.Pointer);
+            await Task.Delay(150);
             await Press(() => (Button?)Part("Jump_failed"), "pages: the card over stale rows");
             await Wait(() => shell.CurrentRequest.Get("problem_kind") == "failed_start" && Summary("Problems") == "Showing 1–8 of 8 items");
             await Task.Delay(800);
