@@ -48,13 +48,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
         RootGrid.Height = totalHeight;
         PosterRow.Height = new GridLength(posterHeight);
 
-        // The card outgrew its artwork: decode again at the next size up, keeping the picture until then.
-        if (_decodedArtworkKey is { } decoded && PosterImage.Source != null && MediaItem is { } shown && ArtworkDecodeWidth(shown) > decoded.DecodeWidth)
-        {
-            _decodedArtworkKey = null;
-            _loadCts?.Cancel(); _loadCts?.Dispose(); _loadCts = new();
-            _ = LoadPosterAsync(shown, _loadCts.Token);
-        }
+        GrowArtwork();
 
         var geometry = CardOverlayGeometry.ForPoster(safeWidth - 2, App.Services.GetRequiredService<CardOverlayService>().Preset);
         if (geometry != _overlayGeometry)
@@ -619,6 +613,22 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             _loadCts = new();
             _ = LoadPosterAsync(item, _loadCts.Token);
         }
+        else if (active) GrowArtwork(); // a larger decode may have been interrupted
+    }
+
+    // The larger decode on its way, if one is: its width and the load that owns it.
+    private (int Width, CancellationToken Load)? _growing;
+
+    // The card outgrew its artwork: decode again at the next size up. The picture and its key stay until the
+    // replacement is on screen, so an interrupted decode is simply asked for again.
+    private void GrowArtwork()
+    {
+        if (_artworkSuspended || _decodedArtworkKey is not { } decoded || PosterImage.Source == null || MediaItem is not { } item) return;
+        var width = ArtworkDecodeWidth(item);
+        if (width <= decoded.DecodeWidth || _growing is { } coming && coming.Width >= width && !coming.Load.IsCancellationRequested) return;
+        _loadCts?.Cancel(); _loadCts?.Dispose(); _loadCts = new();
+        _growing = (width, _loadCts.Token);
+        _ = LoadPosterAsync(item, _loadCts.Token, replacing: true);
     }
 
     // Posters on a small grid card decode for the card drawn; ordinary cards keep their 200. A backdrop standing
@@ -628,7 +638,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             ? 200
             : Math.Min(200, LibraryPosterBinding.DecodeSize(Width, Width * 1.5, backdrop: false).Width);
 
-    private async Task LoadPosterAsync(MediaItem item, CancellationToken ct)
+    private async Task LoadPosterAsync(MediaItem item, CancellationToken ct, bool replacing = false)
     {
         if (_artworkSuspended || _artworkOwner?.IsCurrent == false) return;
         var imageUrl = !string.IsNullOrEmpty(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
@@ -667,7 +677,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             {
                 if (!DecodedArtworkCache.IsCurrent(key)) return;
                 // Measure artwork work, not the grace period, viewport wait or fetch queue.
-                _reveal.Begin();
+                if (!replacing) _reveal.Begin();
                 artwork = await imageService.GetImageDiskPathOrBytesAsync(
                     item.ContentId, imageType, imageUrl, httpClient, ct);
             }
@@ -679,7 +689,9 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             if (ct.IsCancellationRequested || !ReferenceEquals(item, MediaItem)) return;
             await ArtworkViewport.WaitAsync(this, ct);
             if (!DecodedArtworkCache.IsCurrent(key)) return;
-            if (artwork is (null, null)) { await ArtworkFallback.ShowThumbhashAsync(); return; }
+            if (artwork is (null, null)) { if (!replacing) await ArtworkFallback.ShowThumbhashAsync(); return; }
+            // A replacement is decoded from its bytes: it is complete when assigned, so the old picture never blanks.
+            if (replacing && artwork.Path is { } path) artwork = (null, await File.ReadAllBytesAsync(path, ct));
 
             _spoilerPreferences ??= App.Services.GetService<EpisodeSpoilerPreferences>();
             if (item.Type == "episode" && _spoilerPreferences != null) await _spoilerPreferences.EnsureLoadedAsync(ct);
@@ -704,7 +716,7 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
                     DecodedArtworkCache.Remember(_decodedArtworkKey, bitmapImage, this);
                     // Stream-backed images finished SetSourceAsync before assignment; ImageOpened may not fire.
                     // Other artwork reveals at once when quick, or fades in when the card waited for it.
-                    _reveal.Reveal(decoded: currentHidden || artwork.Bytes != null);
+                    _reveal.Reveal(decoded: replacing || currentHidden || artwork.Bytes != null);
                     return;
                 }
                 catch (ArtworkDecodeGate.MotionDeferredException)
@@ -715,7 +727,8 @@ public sealed partial class PosterCard : UserControl, IMediaItemOwner
             }
         }
         catch (OperationCanceledException) { }
-        catch { if (!ct.IsCancellationRequested && ReferenceEquals(item, MediaItem)) await ArtworkFallback.ShowThumbhashAsync(); }
+        catch { if (!replacing && !ct.IsCancellationRequested && ReferenceEquals(item, MediaItem)) await ArtworkFallback.ShowThumbhashAsync(); }
+        finally { if (_growing?.Load == ct) _growing = null; }
     }
 
     private void OnCardTapped(object sender, TappedRoutedEventArgs e)

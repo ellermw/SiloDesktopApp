@@ -299,7 +299,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
     public void Bind(MediaItem item, string? sortKey)
     {
         _artworkOwner = ArtworkBindingOwner.Capture();
-        var preservePoster = !LibraryPosterBinding.RequiresReload(MediaItem, item) && !ArtworkOutgrown() &&
+        var preservePoster = !LibraryPosterBinding.RequiresReload(MediaItem, item) &&
             (_posterImage.Source != null || (_posterLoadCts != null &&
                 MediaItem?.PosterUrl == item.PosterUrl && MediaItem?.BackdropUrl == item.BackdropUrl));
         if (!preservePoster) CancelPosterLoad(clearImage: true);
@@ -392,15 +392,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             (_episodeTitleText.Visibility == Visibility.Visible || _authorText.Visibility == Visibility.Visible ? 56 : 34));
         UpdateBookLayout();
         ApplyActionLayout();
-        // Decode again at the next size up, keeping the picture on screen until the new one is ready.
-        if (ArtworkOutgrown() && !_artworkSuspended && MediaItem is { } shown &&
-            (!string.IsNullOrWhiteSpace(shown.PosterUrl) ? shown.PosterUrl : shown.BackdropUrl) is { Length: > 0 } url)
-        {
-            CancelPosterLoad(clearImage: false);
-            _decodedPoster = null;
-            _posterLoadCts = new CancellationTokenSource();
-            _ = LoadPosterAsync(shown, url, ++_posterLoadVersion, _posterLoadCts.Token);
-        }
+        GrowArtwork();
 
         var geometry = CardOverlayGeometry.ForPoster(cardWidth - 2, App.Services.GetRequiredService<CardOverlayService>().Preset);
         if (geometry != _overlayGeometry)
@@ -474,10 +466,30 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
     private bool ArtworkOutgrown() => _decodedPoster is { } decoded
         && LibraryPosterBinding.NeedsRedecode((decoded.DecodeWidth, decoded.DecodeHeight), Width, _posterHeight);
 
+    // The larger decode on its way, if one is: its size and the load that owns it.
+    private ((int Width, int Height) Size, int Version)? _growing;
+
+    // The card outgrew its artwork: decode again at the next size up. The picture and its key stay until the
+    // replacement is on screen, so a suspended or cancelled decode is simply asked for again.
+    private void GrowArtwork()
+    {
+        if (_artworkSuspended || _posterImage.Source == null || !ArtworkOutgrown() || MediaItem is not { } item) return;
+        if (_growing is { } coming && _posterLoadCts != null && coming.Version == _posterLoadVersion
+            && !LibraryPosterBinding.NeedsRedecode(coming.Size, Width, _posterHeight)) return;
+        var url = !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
+        if (string.IsNullOrWhiteSpace(url)) return;
+        CancelPosterLoad(clearImage: false);
+        _posterLoadCts = new CancellationTokenSource();
+        var version = ++_posterLoadVersion;
+        _growing = (LibraryPosterBinding.DecodeSize(Width, _posterHeight, string.IsNullOrWhiteSpace(item.PosterUrl)), version);
+        _ = LoadPosterAsync(item, url, version, _posterLoadCts.Token, replacing: true);
+    }
+
     private void RestartArtwork()
     {
         if (_artworkOwner?.IsCurrent == false) { CancelPosterLoad(clearImage: true); return; }
-        if (_artworkSuspended || MediaItem is not { } item || _posterImage.Source != null || _posterLoadCts != null) return;
+        if (_posterImage.Source != null) { GrowArtwork(); return; }
+        if (_artworkSuspended || MediaItem is not { } item || _posterLoadCts != null) return;
         var url = !string.IsNullOrWhiteSpace(item.PosterUrl) ? item.PosterUrl : item.BackdropUrl;
         if (string.IsNullOrWhiteSpace(url)) { _ = _artworkFallback.ShowThumbhashAsync(); return; }
         // Unloading invalidates an unfinished blur; request it again for the current generation.
@@ -486,7 +498,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         _ = LoadPosterAsync(item, url, ++_posterLoadVersion, _posterLoadCts.Token);
     }
 
-    private async Task LoadPosterAsync(MediaItem item, string imageUrl, int version, CancellationToken ct)
+    private async Task LoadPosterAsync(MediaItem item, string imageUrl, int version, CancellationToken ct, bool replacing = false)
     {
         if (_artworkOwner?.IsCurrent == false) return;
         _posterLoadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -531,7 +543,9 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
                 return;
             await ArtworkViewport.WaitAsync(this, ct, ArtworkMotion);
             if (!DecodedArtworkCache.IsCurrent(identity)) return;
-            if (artwork is (null, null)) { await _artworkFallback.ShowThumbhashAsync(); return; }
+            if (artwork is (null, null)) { if (!replacing) await _artworkFallback.ShowThumbhashAsync(); return; }
+            // A replacement is decoded from its bytes: it is complete when assigned, so the old picture never blanks.
+            if (replacing && artwork.Path is { } cachedFile) artwork = (null, await File.ReadAllBytesAsync(cachedFile, ct));
 
             await ArtworkViewport.EnterDecodeAsync(this, s_bitmapCreateLock, ct, ArtworkMotion);
             try
@@ -553,13 +567,14 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
                     return;
 
                 // A file URI waits for ImageOpened; the stream-backed image is already decoded.
-                HidePoster();
+                if (!replacing) HidePoster();
                 _decodedPoster = identity is null ? null : identity with
                 {
                     DecodeWidth = decode.Width, DecodeHeight = decode.Height, Scale = XamlRoot?.RasterizationScale ?? 0
                 };
                 _posterImage.Source = bitmapImage;
-                if (artwork.Bytes != null) RevealPoster();
+                if (replacing && _posterImage.Opacity >= 1) DecodedArtworkCache.Remember(_decodedPoster, bitmapImage, this);
+                else if (artwork.Bytes != null) RevealPoster();
             }
             finally
             {
@@ -567,7 +582,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             }
         }
         catch (OperationCanceledException) { }
-        catch { if (IsCurrentPosterLoad(item, version, ct)) await _artworkFallback.ShowThumbhashAsync(); }
+        catch { if (!replacing && IsCurrentPosterLoad(item, version, ct)) await _artworkFallback.ShowThumbhashAsync(); }
         finally
         {
             if (version == _posterLoadVersion)
