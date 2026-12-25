@@ -56,6 +56,9 @@ public sealed class AdminPlaybackHistoryWireEntry
     public string? DevicePlatform { get; set; }
     public string? ClientName { get; set; }
     public string? ClientVersion { get; set; }
+    public string? ClientBuild { get; set; }
+    /// <summary><c>direct</c> for a Silo Direct play (official #6861); absent on older servers.</summary>
+    public string? MediaTransport { get; set; }
     public string? VideoDecision { get; set; }
     public string? AudioDecision { get; set; }
     public string? EndReason { get; set; }
@@ -153,6 +156,8 @@ public sealed record AdminPlaybackHistoryRow(
     public string? DevicePlatform { get; init; }
     public string? ClientName { get; init; }
     public string? ClientVersion { get; init; }
+    public string? ClientBuild { get; init; }
+    public string? MediaTransport { get; init; }
     public string? VideoDecision { get; init; }
     public string? AudioDecision { get; init; }
     public string? EndReason { get; init; }
@@ -228,7 +233,8 @@ public sealed record AdminPlaybackHistoryFilter(
     string? AdaptationReason = null,
     string? StartedAfter = null,
     string? StartedBefore = null,
-    string? SessionId = null)
+    string? SessionId = null,
+    string? MediaTransport = null)
 {
     public bool HasUser => RequestUserId != null;
 
@@ -268,6 +274,9 @@ public sealed record AdminPlaybackHistoryFilter(
     /// <summary><c>local</c> or <c>remote</c>; anything else (including <c>all</c>) is no filter.</summary>
     public string? RequestStreamLocation => StreamLocation?.Trim() is "local" or "remote" ? StreamLocation.Trim() : null;
 
+    /// <summary>Only <c>direct</c> (Silo Direct plays); anything else (including <c>all</c>) is no filter.</summary>
+    public string? RequestMediaTransport => MediaTransport?.Trim() == "direct" ? "direct" : null;
+
     public string? RequestClientName => Trimmed(ClientName);
     public string? RequestDevicePlatform => Trimmed(DevicePlatform);
     public string? RequestSourceVideoCodec => Trimmed(SourceVideoCodec);
@@ -278,11 +287,13 @@ public sealed record AdminPlaybackHistoryFilter(
     /// <summary>True when any of the filters added with the Insights rework (series, library, search, method, network, burn-in, client, platform, codec, reason, dates) is set.</summary>
     public bool HasRichFilters => RequestSeriesId != null || RequestLibraryId != null || RequestSearch != null || RequestPlayMethod != null
         || RequestStreamLocation != null || SubtitleBurnIn || RequestClientName != null || RequestDevicePlatform != null
-        || RequestSourceVideoCodec != null || RequestAdaptationReason != null || RequestStartedAfter != null || RequestStartedBefore != null;
+        || RequestSourceVideoCodec != null || RequestAdaptationReason != null || RequestStartedAfter != null || RequestStartedBefore != null
+        || RequestMediaTransport != null;
 
-    internal AdminPlaybackHistoryFilter SupportedBy(bool richFilters, bool seriesFilter)
+    internal AdminPlaybackHistoryFilter SupportedBy(bool richFilters, bool seriesFilter, bool mediaTransport)
     {
         var filter = seriesFilter ? this : this with { SeriesId = null };
+        if (!mediaTransport) filter = filter with { MediaTransport = null };
         return richFilters ? filter : filter with
         {
             LibraryId = null, Search = null, PlayMethod = null, StreamLocation = null, SubtitleBurnIn = false,
@@ -309,6 +320,7 @@ public sealed record AdminPlaybackHistoryFilter(
         StartedAfter = RequestStartedAfter,
         StartedBefore = RequestStartedBefore,
         SessionId = Trimmed(SessionId),
+        MediaTransport = RequestMediaTransport,
     };
 
     /// <summary>Reads the WebUI URL search parameters.</summary>
@@ -329,7 +341,7 @@ public sealed record AdminPlaybackHistoryFilter(
             SubtitleBurnIn: get("subtitle_burn_in") == "true",
             ClientName: get("client_name"), DevicePlatform: get("device_platform"), SourceVideoCodec: get("source_video_codec"),
             AdaptationReason: get("adaptation_reason"), StartedAfter: get("started_after"), StartedBefore: get("started_before"),
-            SessionId: get("session")).Normalized();
+            SessionId: get("session"), MediaTransport: get("media_transport")).Normalized();
     }
 
     /// <summary>The WebUI URL search parameters for this filter (absent values omitted).</summary>
@@ -345,6 +357,7 @@ public sealed record AdminPlaybackHistoryFilter(
         if (RequestPlayMethod is { } method) query["play_method"] = method;
         if (RequestStreamLocation is { } location) query["stream_location"] = location;
         if (SubtitleBurnIn) query["subtitle_burn_in"] = "true";
+        if (RequestMediaTransport is { } transport) query["media_transport"] = transport;
         if (RequestClientName is { } client) query["client_name"] = client;
         if (RequestDevicePlatform is { } platform) query["device_platform"] = platform;
         if (RequestSourceVideoCodec is { } codec) query["source_video_codec"] = codec;
@@ -379,6 +392,8 @@ public sealed class AdminPlaybackHistoryCapabilities
     [JsonRequired, JsonPropertyName("allowed")] public bool Allowed { get; set; }
     [JsonRequired, JsonPropertyName("available")] public bool Available { get; set; }
     [JsonRequired, JsonPropertyName("client_identity")] public bool ClientIdentity { get; set; }
+    /// <summary>Entries carry client_build (official #6691). The build is shown whenever an entry has one.</summary>
+    [JsonPropertyName("client_build")] public bool ClientBuild { get; set; }
     [JsonRequired, JsonPropertyName("client_ip")] public bool ClientIp { get; set; }
     [JsonRequired, JsonPropertyName("device_identity")] public bool DeviceIdentity { get; set; }
     [JsonRequired, JsonPropertyName("end_reason")] public bool EndReason { get; set; }
@@ -392,6 +407,8 @@ public sealed class AdminPlaybackHistoryCapabilities
     [JsonPropertyName("route_facts")] public bool RouteFacts { get; set; }
     /// <summary>The list accepts series_id.</summary>
     [JsonPropertyName("series_filter")] public bool SeriesFilter { get; set; }
+    /// <summary>The list accepts media_transport and entries carry it (official #6861).</summary>
+    [JsonPropertyName("media_transport")] public bool MediaTransport { get; set; }
     /// <summary>GET /admin/playback-history/{session_id} is served.</summary>
     [JsonPropertyName("session_detail")] public bool SessionDetail { get; set; }
     [JsonRequired, JsonPropertyName("state")] public string State { get; set; } = "";

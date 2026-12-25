@@ -299,9 +299,12 @@ internal static class ReaderPartyLanguageNativeFixture
             Require(Descendants<Button>((FrameworkElement)room.FindName("ShelfChipsPanel")).Any(chip => Equals(chip.Content, Translated("web.watchTogether.browse.chipAll"))), "browse chips not translated");
             var shelves = ((StackPanel)room.FindName("BrowseShelfRows")).Children.OfType<StackPanel>().Select(shelf => ((TextBlock)shelf.Children[0]).Text).ToList();
             Require(shelves.Contains(Translated("web.watchTogether.browse.togetherTitle")) && shelves.Contains("Raw Discovery Row"), "picker shelf titles not keyed or raw row changed: " + string.Join(",", shelves));
-            Invoke(room, "BuildPickerSeasons", new List<Season> { new() { SeasonNumber = 0 }, new() { SeasonNumber = 1, UserData = new SeasonUserData { WatchedCount = 0, UnplayedCount = 3 } } });
+            Invoke(room, "BuildPickerSeasons", new List<Season> { new() { SeasonNumber = 0 }, new() { SeasonNumber = 1, UserData = new SeasonUserData { WatchedCount = 0, UnplayedCount = 3 } },
+                // Marked as specials by the server although it is numbered.
+                new() { SeasonNumber = 4, IsSpecials = true } });
             var seasons = ((StackPanel)room.FindName("PickerSeasons")).Children.OfType<Button>().Select(AutomationProperties.GetName).ToList();
-            Require(seasons.Contains(Translated("web.watchTogether.common.specials")) && seasons.Contains(Translated("web.watchTogether.common.season", new() { ["number"] = "1" })), "picker season labels not keyed: " + string.Join(",", seasons));
+            // Official: the shared season label (not the watch party's own strings), and the specials mark first.
+            Require(seasons.Count(name => name == Translated("web.detail.seasons.specials")) == 2 && seasons.Contains(Translated("web.detail.seasons.numbered", new() { ["season"] = "1" })), "picker season labels not keyed: " + string.Join(",", seasons));
             var activity = Texts((FrameworkElement)room.FindName("ActivityList"));
             Require(activity.Any(text => text.Contains(AppStrings.Get("web.watchTogether.activity.joined", new Dictionary<string, object?> { ["who"] = "Zoë Guest" }))), "activity not keyed: " + string.Join(",", activity));
             await MediaParityNativeFixture.CaptureAsync(room, "reader-party-language-room-ja.png");
@@ -309,7 +312,7 @@ internal static class ReaderPartyLanguageNativeFixture
             Apply("ar"); await Settle(room);
             Require(((TextBlock)room.FindName("PhaseText")).Text == AppStrings.Get("web.watchTogether.strip.live", new Dictionary<string, object?> { ["count"] = 2, ["count_text"] = 2.ToString("N0", AppStrings.FormatCulture) }), "retained room strip did not refresh to Arabic");
             Require(((StackPanel)room.FindName("BrowseShelfRows")).Children.OfType<StackPanel>().Select(shelf => ((TextBlock)shelf.Children[0]).Text).Contains(Translated("web.watchTogether.browse.togetherTitle")), "retained shelf title did not refresh to Arabic: " + string.Join(",", ((StackPanel)room.FindName("BrowseShelfRows")).Children.OfType<StackPanel>().Select(shelf => ((TextBlock)shelf.Children[0]).Text)));
-            Require(((StackPanel)room.FindName("PickerSeasons")).Children.OfType<Button>().Select(AutomationProperties.GetName).Contains(Translated("web.watchTogether.common.specials")), "retained picker seasons did not refresh to Arabic");
+            Require(((StackPanel)room.FindName("PickerSeasons")).Children.OfType<Button>().Select(AutomationProperties.GetName).Contains(Translated("web.detail.seasons.specials")), "retained picker seasons did not refresh to Arabic");
             Require(Texts((FrameworkElement)room.FindName("ActivityList")).Any(text => text.Contains(AppStrings.Get("web.watchTogether.activity.joined", new Dictionary<string, object?> { ["who"] = "Zoë Guest" }))), "retained activity did not refresh to Arabic");
             Require(room.FlowDirection == FlowDirection.RightToLeft, "room did not follow Arabic direction");
 
@@ -339,6 +342,15 @@ internal static class ReaderPartyLanguageNativeFixture
                 Require(Equals(dialog.Title, Translated("web.watchTogether.endDialog.title")) && dialog.FlowDirection == FlowDirection.RightToLeft, "open End dialog did not refresh to Arabic");
             }
             finally { dialog?.Hide(); await Task.Delay(150); }
+
+            Apply("en"); await Settle(room);
+            await (Task)Invoke(room, "SelectBrowseItemAsync", new MediaItem { ContentId = "together-series", Type = "series", Title = "Raw Together Series" }, 2)!;
+            var heading = (TextBlock)room.FindName("DrillDownTitle");
+            Require(heading.Text == "Season 2" && ((TextBlock)room.FindName("DrillDownEmptyText")).Visibility == Visibility.Visible,
+                "Failed episode request did not leave the season heading above the empty state");
+            Apply("ja"); await Settle(room);
+            Require(heading.Text == Translated("web.detail.seasons.numbered", new() { ["season"] = "2" }),
+                "Retained season heading did not refresh after episode loading failed");
         }
         finally
         {
@@ -431,6 +443,9 @@ internal static class ReaderPartyLanguageNativeFixture
             if (path.EndsWith("/member-state")) return Task.FromResult(Reply(new WatchTogetherMemberStateResponse()));
             if (path.EndsWith("/home/layout")) return Task.FromResult(Reply(new HomeLayoutResponse { Sections = [new HomeSection { Id = "discovery", SectionType = "popular", Title = "Raw Discovery Row" }] }));
             if (path.Contains("/home/sections/")) return Task.FromResult(Reply(new { title = "Raw Discovery Row", items = new[] { new MediaItem { ContentId = "discovery-movie", Type = "movie", Title = "Raw Discovery Movie" } } }));
+            if (path.EndsWith("/together-series/seasons")) return Task.FromResult(Reply(new { items = new[] { new Season { ContentId = "season-two", SeasonNumber = 2, Title = "The Final Act" } } }));
+            if (path.EndsWith("/together-series/seasons/2/episodes")) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            if (path.EndsWith("/items/together-series")) return Task.FromResult(Reply(new { content_id = "together-series", type = "series", title = "Raw Together Series" }));
             if (path.StartsWith("/api/v2/catalog/items/")) return Task.FromResult(Reply(new { content_id = "fixture-movie", type = "movie", title = "Raw Movie Title" }));
             if (path == "/api/v2/catalog") return Task.FromResult(Reply(new { items = Array.Empty<MediaItem>() }));
             throw new InvalidOperationException("Unexpected party language route " + path);

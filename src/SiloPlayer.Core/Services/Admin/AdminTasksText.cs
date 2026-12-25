@@ -441,7 +441,7 @@ public static partial class AdminTasksText
                 ? Message("web.admin.tasks.detail.sampleSeriesEpisode", new { series, code, title = entry.Title })
                 : Message("web.admin.tasks.detail.sampleEpisode", new { code, title = entry.Title });
         }
-        var name = entry.EpisodeNumber is { } number ? EpisodeCode(season, number) : SeasonName(season, entry.Title);
+        var name = entry.EpisodeNumber is { } number ? EpisodeCode(season, number) : SeasonLabels.DisplayName(season);
         return series.Length > 0 ? Message("web.admin.tasks.detail.sampleTitle", new { series, name }) : name;
     }
 
@@ -451,16 +451,6 @@ public static partial class AdminTasksText
         season = season.ToString("D2", CultureInfo.InvariantCulture),
         episode = episode.ToString("D2", CultureInfo.InvariantCulture),
     });
-
-    /// <summary>Official <c>seasonDisplayName</c>: the season's own title unless it is the stored English default.</summary>
-    private static string SeasonName(int season, string title)
-    {
-        var storedDefault = season == 0 ? "Specials" : "Season " + season.ToString(CultureInfo.InvariantCulture);
-        if (title.Length > 0 && title != storedDefault) return title;
-        return season == 0
-            ? Message("web.detail.seasons.specials")
-            : Message("web.detail.seasons.numbered", new { season = season.ToString(AppStrings.FormatCulture) });
-    }
 
     /// <summary>Official <c>refreshReasonLabel</c>: an unpublished reason is shown as sent.</summary>
     public static string Reason(string reason) => ReasonKeys.TryGetValue(reason, out var key) ? Message(key) : reason;

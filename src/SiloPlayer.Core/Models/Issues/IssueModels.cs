@@ -86,8 +86,14 @@ public sealed class IssueTarget
     public string? SeriesId { get; set; }
     public long? SeasonNumber { get; set; }
     public long? EpisodeNumber { get; set; }
-    /// <summary>The movie or series title.</summary>
-    public string? Title { get; set; }
+    // For a local report without a series title, the season is the title, not an additional detail.
+    internal long? SeasonTitleNumber { get; init; }
+    /// <summary>The movie or series title, or the season label in the current interface language.</summary>
+    public string? Title
+    {
+        get => field ?? (SeasonTitleNumber is { } number ? Services.SeasonLabels.DisplayName(number) : null);
+        set;
+    }
     public string? EpisodeTitle { get; set; }
     public long? Year { get; set; }
 }

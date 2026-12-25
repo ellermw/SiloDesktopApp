@@ -218,15 +218,18 @@ public static class AdminActivityPresentation
         return Math.Round((double)kbps.Value).ToString(CultureInfo.CurrentCulture) + " kbps";
     }
 
-    public static string GetSessionClientLabel(AdminActivitySession s)
-    {
-        var explicitLabel = s.ClientLabel?.Trim();
-        if (!string.IsNullOrEmpty(explicitLabel)) return explicitLabel;
-        var name = s.ClientName?.Trim();
-        var version = s.ClientVersion?.Trim();
-        if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(version)) return $"{name} {version}";
-        return name ?? "";
-    }
+    /// <summary>The client's name with its version and build: "Silo for iOS 1.3.0 (31)" (official <c>formatClientVersion</c>).</summary>
+    public static string ClientVersionLabel(string? name, string? version, string? build) =>
+        string.Join(" ", new[] { name?.Trim() ?? "", AdminAppVersion.Format(version, build) }.Where(part => part.Length > 0));
+
+    /// <summary>A client that names itself gets its build too. The server's label covers the rest, which it names from the user agent.</summary>
+    public static string SessionClientLabel(string? name, string? version, string? build, string? serverLabel) =>
+        !string.IsNullOrWhiteSpace(name) ? ClientVersionLabel(name, version, build) : serverLabel?.Trim() ?? "";
+
+    public static string GetSessionClientLabel(AdminActivitySession s) => SessionClientLabel(s.ClientName, s.ClientVersion, s.ClientBuild, s.ClientLabel);
+
+    /// <summary>Official <c>isSiloDirectSession</c>: the media travels over a direct connection between the device and the server.</summary>
+    public static bool IsSiloDirect(string? mediaTransport) => mediaTransport == "direct";
 
     public static string GetSessionClientLabelFull(AdminActivitySession s)
     {

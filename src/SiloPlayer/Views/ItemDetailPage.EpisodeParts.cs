@@ -35,10 +35,16 @@ public sealed partial class ItemDetailPage
     private void UpdateEpisodeRangePresentation()
     {
         var item = ViewModel.Item;
-        var index = item?.Type == "episode" ? EpisodeRange.IndexOfRow(_siblingEpisodes, item.ContentId) : -1;
-        var row = index >= 0 ? _siblingEpisodes[index] : null;
-        _episodeRangeRow = row is not null && row.ContentId == item?.ContentId && EpisodeRange.Count(row) > 1
+        Episode? row = null;
+        if (item?.Type == "episode")
+        {
+            if (_seriesScreen is { } screen) row = screen.Rail.EpisodeById(item.ContentId);
+            else if (EpisodeRange.IndexOfRow(_siblingEpisodes, item.ContentId) is var index && index >= 0)
+                row = _siblingEpisodes[index];
+        }
+        _episodeRangeRow = row is not null && (_seriesScreen != null || row.ContentId == item?.ContentId) && EpisodeRange.Count(row) > 1
             ? row : null;
+        if (item != null) UpdateSeriesEpisodeTitle(item);
         if (item?.EpisodeNumber is { } episode && _episodeBreadcrumb is { } breadcrumb)
             breadcrumb.Text = EpisodeBreadcrumbLabel(item, episode);
 
@@ -82,16 +88,20 @@ public sealed partial class ItemDetailPage
             return;
         }
 
+        if (selectedId == null || selectedId != first.ContentId && !parts.Any(part => part.ContentId == selectedId))
+            selectedId = item?.ContentId;
         var selectedIndex = 0;
         AddEpisodePartTab(first.SeasonNumber, new SpannedEpisode
         {
             ContentId = first.ContentId,
             EpisodeNumber = first.EpisodeNumber,
             Title = first.Title,
+            Overview = first.Overview,
+            MachineTranslatedFields = first.MachineTranslatedFields,
         });
         foreach (var part in parts)
         {
-            if (_episodePartsContentId == first.ContentId && selectedId == part.ContentId)
+            if (selectedId == part.ContentId)
                 selectedIndex = EpisodePartsTabs.Children.Count;
             AddEpisodePartTab(first.SeasonNumber, part);
         }
@@ -100,11 +110,34 @@ public sealed partial class ItemDetailPage
         SelectEpisodePart(selectedIndex);
     }
 
+    private void ClearEpisodeRangePresentation()
+    {
+        _episodeRangeRow = null;
+        _selectedEpisodePart = null;
+        _episodePartsContentId = null;
+        if (_episodeHeroRangeBadge is not null) HeroMetadataRow.Children.Remove(_episodeHeroRangeBadge);
+        _episodeHeroRangeBadge = null;
+        EpisodePartOfLink.Visibility = Visibility.Collapsed;
+        EpisodePartOfLink.Tag = null;
+        EpisodePartOfLink.Content = null;
+        AutomationProperties.SetLabeledBy(EpisodePartOfLink, null);
+        EpisodePartsTabs.Children.Clear();
+        EpisodePartsHeader.Visibility = Visibility.Collapsed;
+        UpdateEpisodePartTitles();
+    }
+
     private void EpisodePartOfLink_Click(object sender, RoutedEventArgs e)
     {
         if (EpisodePartOfLink.Tag is string id)
+        {
+            if (_seriesScreen != null && _episodeRangeRow is { } row && row.ContentId == id)
+            {
+                OpenSeriesEpisode(row);
+                return;
+            }
             App.Services.GetRequiredService<NavigationService>()
                 .Navigate<ItemDetailPage>(MediaNavigationContext.Detail(id, ViewModel.LibraryId));
+        }
     }
 
     private static string EpisodePartName(SpannedEpisode part) => !string.IsNullOrWhiteSpace(part.Title)
@@ -180,7 +213,8 @@ public sealed partial class ItemDetailPage
     private void SelectEpisodePart(int index)
     {
         var selected = (ToggleButton)EpisodePartsTabs.Children[index];
-        _selectedEpisodePart = index == 0 ? null : (SpannedEpisode)selected.Tag;
+        var part = (SpannedEpisode)selected.Tag;
+        _selectedEpisodePart = part.ContentId == ViewModel.Item?.ContentId ? null : part;
         var resources = Application.Current.Resources;
         var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         foreach (var tab in EpisodePartsTabs.Children.OfType<ToggleButton>())

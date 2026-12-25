@@ -145,9 +145,8 @@ internal static class DetailLeaveReturnNativeFixture
             && ((UIElement)back.FindName("SimilarSection")).Visibility == Visibility.Visible, 10,
             $"Back did not show the similar row (items {back.ViewModel.SimilarItems.Count}).");
         await Until(() => back.ViewModel.Seasons.Count == 1 && !back.ViewModel.SeasonsLoadFailed, 10, $"Back did not load the seasons (count {back.ViewModel.Seasons.Count}).");
-        await Until(() => back.ViewModel.Episodes.Count == 1 && ((Panel)back.FindName("EpisodesPanel")).Children.Count >= 1, 10,
-            $"Back did not show the episodes (view model {back.ViewModel.Episodes.Count}).");
-        return $"after leaving, rating #{rating.Number}, similar #{similar.Number} and seasons #{seasons.Number} were all aborted by the client, nothing was marked failed, {errors}, and no request for the title started in the next 1500 ms ({startedBefore} requests before leaving, {afterLeave} after); Back showed rating 3.5 stars, {back.ViewModel.SimilarItems.Count} similar, {back.ViewModel.Seasons.Count} season and {back.ViewModel.Episodes.Count} episode.";
+        await Until(() => SingleSeriesEpisodeShown(back), 10, "Back did not realize the episode in the shared series rail.");
+        return $"after leaving, rating #{rating.Number}, similar #{similar.Number} and seasons #{seasons.Number} were all aborted by the client, nothing was marked failed, {errors}, and no request for the title started in the next 1500 ms ({startedBefore} requests before leaving, {afterLeave} after); Back showed rating 3.5 stars, {back.ViewModel.SimilarItems.Count} similar, {back.ViewModel.Seasons.Count} season and one episode.";
     }
 
     private static async Task<string> LeaveDuringEpisodesAsync(StackPanel parent, IServiceProvider original)
@@ -161,11 +160,13 @@ internal static class DetailLeaveReturnNativeFixture
         await Until(() => seasons.Answered, 10, "The seasons read was not answered.");
         var episodes = await scope.Wire.WaitFor(r => IsEpisodes(r.Path), "The first season's episodes read never started after the seasons answer.");
         Check(episodes.Held, "The episodes read was not held open as arranged.");
+        await Until(() => page.IsLoaded && ((UIElement)page.FindName("DetailErrorPanel")).Visibility == Visibility.Collapsed,
+            10, "The held episode read did not leave the attached series page in a clean loading state.");
         Leave(scope.Frame);
         var afterLeave = scope.Wire.Count(_ => true);
         await Until(() => episodes.Aborted, 5, "Leaving did not abort the held episodes read. " + episodes);
         await Task.Delay(1500);
-        var late = scope.Wire.Where(r => r.Number > afterLeave && r.Path.Contains(id, StringComparison.Ordinal)).ToArray();
+        var late = scope.Wire.Where(r => r.Number > afterLeave && (IsEpisodes(r.Path) || r.Path.Contains(id, StringComparison.Ordinal))).ToArray();
         Check(late.Length == 0, "A new request for the title started after leaving: " + string.Join("; ", late.Select(r => r.ToString())));
         Check(!page.ViewModel.EpisodesLoadFailed && !page.ViewModel.SeasonsLoadFailed, $"Leaving marked a read as failed: EpisodesLoadFailed={page.ViewModel.EpisodesLoadFailed}, SeasonsLoadFailed={page.ViewModel.SeasonsLoadFailed}.");
         Check(((UIElement)page.FindName("EpisodesLoadError")).Visibility == Visibility.Collapsed, "EpisodesLoadError is visible on the page that was left.");
@@ -173,10 +174,16 @@ internal static class DetailLeaveReturnNativeFixture
 
         scope.Wire.Release("episodes");
         var back = await BackAsync(scope.Frame);
-        await Until(() => back.ViewModel.Seasons.Count == 1 && back.ViewModel.Episodes.Count == 1 && ((Panel)back.FindName("EpisodesPanel")).Children.Count >= 1, 10,
-            $"Back did not load the episodes (seasons {back.ViewModel.Seasons.Count}, episodes {back.ViewModel.Episodes.Count}).");
-        return $"with the seasons answered, the first season's episodes read #{episodes.Number} was aborted by the client on leaving, nothing was marked failed, {errors}, no new request for the title in 1500 ms; Back loaded {back.ViewModel.Episodes.Count} episode.";
+        await Until(() => back.ViewModel.Seasons.Count == 1 && SingleSeriesEpisodeShown(back), 10,
+            $"Back did not load the shared episode rail (seasons {back.ViewModel.Seasons.Count}).");
+        return $"with the seasons answered, the first season's episodes read #{episodes.Number} was aborted by the client on leaving, nothing was marked failed, {errors}, no new request for the title or its episodes in 1500 ms; Back loaded one episode.";
     }
+
+    private static bool SingleSeriesEpisodeShown(ItemDetailPage page)
+        => typeof(ItemDetailPage).GetField("_seriesRepeater", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(page) is ItemsRepeater
+            { ItemsSource: Array { Length: 1 }, Visibility: Visibility.Visible } rail
+            && rail.TryGetElement(0) is SlicedContent cell
+            && cell.Children.OfType<Grid>().Any(card => card.IsLoaded);
 
     // ----- Case 3 -----------------------------------------------------------------------------------------------------
 

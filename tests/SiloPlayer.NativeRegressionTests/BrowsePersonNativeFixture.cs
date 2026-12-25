@@ -1,6 +1,7 @@
 using System.Net;
 using System.Reflection;
 using System.Text.Json;
+using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -11,6 +12,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Helpers;
+using SiloPlayer.Messaging;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 using SiloPlayer.Views;
@@ -165,11 +167,77 @@ internal static class BrowsePersonNativeFixture
             Check(((ScrollViewer)retry.FindName("ContentScroll")).Visibility == Visibility.Visible, "Actual person Retry did not restore visible metadata.");
             wire.FilmographyStatus = HttpStatusCode.NotFound;
             var film = await Open("film-retry");
-            Check(film.ViewModel.Person?.Name == wire.Name && film.ViewModel.ErrorMessage?.Contains("filmography") == true && ((ScrollViewer)film.FindName("ContentScroll")).Visibility == Visibility.Visible,
+            Check(film.ViewModel.Person?.Name == wire.Name && film.ViewModel.ErrorMessage == "Could not load catalog results." && ((ScrollViewer)film.FindName("ContentScroll")).Visibility == Visibility.Visible,
                 "Filmography-only404 hid the successfully read person.");
-            var filmRetry = Descendants<Button>((ScrollViewer)film.FindName("ContentScroll")).Single(button => button.Content?.ToString() == "Retry");
+            var filmRetry = Descendants<Button>((ScrollViewer)film.FindName("ContentScroll")).Single(button => button.Content?.ToString() == "Try again");
+            var personReads = wire.PersonReads;
+            // A second not-found on Try again still leaves the person on screen (official PersonDetail).
+            var retryReads = wire.FilmographyReads;
+            Invoke(filmRetry);
+            await Until(() => wire.FilmographyReads == retryReads + 1 && !film.ViewModel.IsLoadingFilmography && film.ViewModel.ErrorMessage != null);
+            await Task.Delay(80);
+            Check(film.ViewModel.Person?.Name == wire.Name && ((ScrollViewer)film.FindName("ContentScroll")).Visibility == Visibility.Visible,
+                "A second filmography 404 must not replace the person with the unavailable state.");
+            await MediaParityNativeFixture.CaptureAsync(film, "person-filmography-failed.png");
             wire.FilmographyStatus = HttpStatusCode.OK; Invoke(filmRetry);
             await Until(() => film.ViewModel.ErrorMessage == null && film.ViewModel.Filmography.Count == 1 && !film.ViewModel.IsLoading && ((ScrollViewer)film.FindName("ContentScroll")).Visibility == Visibility.Visible);
+            Check(wire.PersonReads == personReads, "Try again under the filmography must reread only the filmography.");
+            var entry = typeof(PersonDetailPage).GetField("_entry", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(film);
+            Check(film.HoldsEntry(entry), "A recovered person page must be kept for Back.");
+
+            // A later page fails: the notice stays at the top edge of the scrolled page.
+            wire.PagedFilmography = wire.FailLaterPage = true;
+            var paged = await Open("film-paged");
+            var scroller = (ScrollViewer)paged.FindName("ContentScroll");
+            var notice = (FrameworkElement)paged.FindName("FilmographyPartialNotice");
+            for (var attempt = 0; attempt < 40 && notice.Visibility != Visibility.Visible; attempt++)
+            {
+                scroller.ChangeView(null, scroller.ScrollableHeight - attempt % 2, null, true);
+                await Task.Delay(100);
+            }
+            await Until(() => notice.Visibility == Visibility.Visible);
+            await Task.Delay(150);
+            double NoticeTop() => notice.TransformToVisual((UIElement)paged.Content).TransformPoint(default).Y;
+            Check(paged.ViewModel.Filmography.Count == 60 && ((TextBlock)paged.FindName("FilmographyPartialText")).Text == "Some items couldn't be loaded."
+                && ((FrameworkElement)paged.FindName("FilmographyErrorPanel")).Visibility == Visibility.Collapsed,
+                "A failed later page must keep the loaded titles under the pinned notice.");
+            Check(Math.Abs(NoticeTop() - 8) < 1, $"The later-page notice must stay at the top edge once scrolled past, not at {NoticeTop():0}.");
+            await MediaParityNativeFixture.CaptureAsync(paged, "person-later-page-failed.png");
+            wire.FailLaterPage = false;
+            Invoke((Button)paged.FindName("FilmographyPartialRetry"));
+            await Until(() => paged.ViewModel.Filmography.Count == 90 && notice.Visibility == Visibility.Collapsed);
+
+            // Neither a failed Back refresh nor a failed retry may acknowledge the mutation.
+            wire.FailLaterPage = true;
+            await paged.ViewModel.FilterCommand.ExecuteAsync("movie");
+            await paged.ViewModel.LoadMoreFilmographyCommand.ExecuteAsync(null);
+            await Until(() => notice.Visibility == Visibility.Visible && !paged.ViewModel.IsLoadingMoreFilmography);
+            var keptRefresh = typeof(PersonDetailViewModel).GetField("_keptRefresh", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            wire.FilmographyStatus = HttpStatusCode.ServiceUnavailable;
+            navigation.Navigate<Page>();
+            WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.WatchedMarked, "film-0", context: client.CaptureContext()));
+            retryReads = wire.FilmographyReads;
+            navigation.GoBack();
+            await Until(() => ReferenceEquals(frame.Content, paged) && wire.FilmographyReads > retryReads && keptRefresh.GetValue(paged.ViewModel) == null);
+            retryReads = wire.FilmographyReads;
+            Invoke((Button)paged.FindName("FilmographyPartialRetry"));
+            await Until(() => wire.FilmographyReads > retryReads && keptRefresh.GetValue(paged.ViewModel) == null);
+            Check(paged.ViewModel.FilmographyFailed && paged.ViewModel.ErrorMessage != null && notice.Visibility == Visibility.Visible,
+                "A failed reconciliation must keep the continuation notice retryable.");
+            navigation.Navigate<Page>();
+            retryReads = wire.FilmographyReads;
+            navigation.GoBack();
+            await Until(() => ReferenceEquals(frame.Content, paged) && wire.FilmographyReads > retryReads && keptRefresh.GetValue(paged.ViewModel) == null);
+            wire.FilmographyStatus = HttpStatusCode.OK;
+            wire.FailLaterPage = false;
+            Invoke((Button)paged.FindName("FilmographyPartialRetry"));
+            await Until(() => paged.ViewModel.Filmography.Count == 90 && notice.Visibility == Visibility.Collapsed);
+            Check(paged.ViewModel.SelectedTypeFilter == "movie", "Retained retry must preserve the selected filter.");
+            wire.PagedFilmography = false;
+            navigation.Navigate<PersonDetailPage>("film-retry");
+            await Until(() => frame.Content is PersonDetailPage { ViewModel.Person.Id: "film-retry", ViewModel.IsLoading: false });
+            film = Page();
+            Program.Log("PASS: a repeated filmography 404 keeps the person, a recovered page is kept, and a failed later page pins its notice.");
             Program.Log("PASS: actual person404 unavailable/person503 Retry/filmography-only404 Retry retaining visible metadata.");
 
             wire.RefreshGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -186,6 +254,8 @@ internal static class BrowsePersonNativeFixture
             var dialog = Dialogs(owner.XamlRoot).OfType<EditPersonDialog>().Single(); active = dialog;
             var inputs = (Dictionary<string, TextBox>)typeof(EditPersonDialog).GetField("_inputs", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(dialog)!;
             inputs["name"].Text = "Saved through the actual person page";
+            // The dialog's command row is built a little after its popup opens.
+            await Until(() => Descendants<Button>(dialog).Any(button => button.Name == "PrimaryButton"));
             Invoke(Descendants<Button>(dialog).Single(button => button.Name == "PrimaryButton"));
             await Until(() => dialog.HasSaved && film.ViewModel.Person?.Name == wire.Name && ((TextBlock)film.FindName("PersonName")).Text == wire.Name);
             active = null;
@@ -225,7 +295,7 @@ internal static class BrowsePersonNativeFixture
         internal TaskCompletionSource<HttpResponseMessage>? RefreshGate;
         internal TaskCompletionSource<bool>? PersonGate, FilmographyGate;
         internal int FilmographyReads;
-        internal bool EmptyFilmography;
+        internal bool EmptyFilmography, PagedFilmography, FailLaterPage;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.RequestUri?.Host != "browse-person.invalid") throw new InvalidOperationException("Actual Person fixture attempted external networking.");
@@ -236,7 +306,13 @@ internal static class BrowsePersonNativeFixture
             if (path.StartsWith("/api/v2/admin/people/") && request.Method == HttpMethod.Patch)
             { Writes++; using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)); Name = json.RootElement.GetProperty("name").GetString()!; body = Person(path.Split('/').Last()); }
             if (path == "/api/v2/catalog" && request.RequestUri.Query.Contains("source=person"))
-            { FilmographyReads++; if (FilmographyGate != null) await FilmographyGate.Task.WaitAsync(ct); status = FilmographyStatus; body = new { items = EmptyFilmography ? [] : new[] { new { content_id = "film-one", type = "movie", title = "Recovered Film" } }, total = EmptyFilmography ? 0 : 1, page = new { has_more = false } }; }
+            { FilmographyReads++; if (FilmographyGate != null) await FilmographyGate.Task.WaitAsync(ct); status = FilmographyStatus; if (PagedFilmography)
+                {
+                    var later = !request.RequestUri.Query.Contains("seek=0");
+                    if (later && FailLaterPage) status = HttpStatusCode.ServiceUnavailable;
+                    body = new { items = Enumerable.Range(later ? 60 : 0, later ? 30 : 60).Select(i => new { content_id = "film-" + i, type = "movie", title = "Film " + i }), total = 90, page = new { has_more = !later } };
+                }
+                else body = new { items = EmptyFilmography ? [] : new[] { new { content_id = "film-one", type = "movie", title = "Recovered Film" } }, total = EmptyFilmography ? 0 : 1, page = new { has_more = false } }; }
             if (status != HttpStatusCode.OK) body = new { message = "isolated unavailable response" };
             return new(status) { Content = new StringContent(JsonSerializer.Serialize(body)) };
         }

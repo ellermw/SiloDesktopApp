@@ -36,6 +36,7 @@ internal static class MediaInteractionsNativeFixture
             {
                 await CheckStartPartyLabelsAsync(parent);
                 await CheckStartPartyRangeAsync();
+                await CheckStartPartyVersionAsync(parent, handler, client);
                 return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_MEDIA_INTERACTION_CASE") is "recent-unknown")
@@ -238,6 +239,52 @@ internal static class MediaInteractionsNativeFixture
         finally { window.Close(); }
     }
 
+    private static async Task CheckStartPartyVersionAsync(StackPanel parent, Handler handler, SiloApiClient client)
+    {
+        var page = new ItemDetailPage { Width = 900, Height = 720 };
+        parent.Children.Add(page);
+        using var navigation = new CancellationTokenSource();
+        ContentDialog? dialog = null;
+        Task? opening = null;
+        // The fake account retires with the staging request, so nothing is remembered or opened afterwards.
+        handler.RevokeAfterStage = true;
+        handler.Stages = 0;
+        handler.HoldRoom = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.RoomEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            page.ViewModel.Item = new MediaItemDetail { ContentId = "fixture-episode-1", Type = "episode", Title = "The Fixture Episode" };
+            Set(page, "_navigationCts", navigation);
+            Set(page, "_currentContentId", "fixture-episode-1");
+            Set(page, "_playableContentId", "fixture-episode-1");
+            Set(page, "_selectedVersion", new FileVersion { FileId = 11 });
+            await LayoutAsync(page);
+            opening = (Task)Invoke(page, "ShowStartPartyAsync")!;
+            await UntilAsync(() => (dialog = OpenDialog(parent)) != null);
+            ClickPrimary(dialog!);
+            await handler.RoomEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Set(page, "_selectedVersion", new FileVersion { FileId = 22 });
+            handler.HoldRoom.TrySetResult();
+            await UntilAsync(() => handler.Stages == 1);
+            using var stage = JsonDocument.Parse(handler.StageBody!);
+            if (stage.RootElement.GetProperty("content_id").GetString() != "fixture-episode-1"
+                || stage.RootElement.GetProperty("file_id").ToString() != "11")
+                throw new InvalidOperationException("Start Party staged a version other than the one confirmed with the title: " + handler.StageBody);
+            Program.Log("PASS: Start Party stages the version that was selected when it was confirmed.");
+        }
+        finally
+        {
+            handler.HoldRoom.TrySetResult();
+            dialog?.Hide();
+            if (opening is not null && dialog is not null) await opening;
+            handler.HoldRoom = null;
+            handler.RevokeAfterStage = false;
+            client.SetProfile("host");
+            Set(page, "_navigationCts", null);
+            parent.Children.Remove(page);
+        }
+    }
+
     private static async Task RecentAndPasteAsync(StackPanel parent, Handler handler, SiloApiClient client, AuthService auth)
     {
         var store = typeof(ThemeMusicService).Assembly.GetType("SiloPlayer.Services.RecentPartyStore")!;
@@ -428,7 +475,7 @@ internal static class MediaInteractionsNativeFixture
         internal string RoomPolicy = "host_only";
         internal bool FailPolicy;
         internal int PolicyCalls;
-        internal TaskCompletionSource? HoldSettings, SettingsEntered;
+        internal TaskCompletionSource? HoldSettings, SettingsEntered, HoldRoom, RoomEntered;
         internal SiloApiClient Client = null!; internal bool RevokeAfterStage, FailStage, FailSuggestion; internal int Stages, StartCalls, SuggestionCalls; internal string? StageBody, Policy, JoinCode, JoinToken; internal TaskCompletionSource? DelayMemberState;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -451,7 +498,7 @@ internal static class MediaInteractionsNativeFixture
             if (path.EndsWith("/picker")) return Response(new WatchTogetherPickerResponse());
             if (path.Contains("/home/layout")) return Response(new { sections = Array.Empty<object>() });
             if (path == "/api/v2/catalog") return Response(new { items = Array.Empty<object>() });
-            if (path == "/api/v2/watch-together/rooms") { var room = Snapshot(); room.GuestControlPolicy = RoomPolicy; return Response(new WatchTogetherRoomResponse { Room = room, RoomAccessToken = "fixture-proof" }); }
+            if (path == "/api/v2/watch-together/rooms") { RoomEntered?.TrySetResult(); if (HoldRoom != null) await HoldRoom.Task.WaitAsync(ct); var room = Snapshot(); room.GuestControlPolicy = RoomPolicy; return Response(new WatchTogetherRoomResponse { Room = room, RoomAccessToken = "fixture-proof" }); }
             if (path.Contains("/catalog/items/")) return Response(new MediaItemDetail { ContentId = "fixture-episode-1", Title = "The Fixture Episode", Type = "episode" });
             if (path.Contains("/rooms/")) { var id = path.Split('/').Last(); if (id == "forbidden") return Failure(HttpStatusCode.Forbidden); if (id == "unavailable") return Failure(HttpStatusCode.BadGateway); var room = Snapshot(); if (id == "ended") room.Phase = "ended"; return Response(new WatchTogetherRoomResponse { Room = room }); }
             throw new InvalidOperationException("Unexpected isolated media route " + path);

@@ -47,7 +47,7 @@
         </Style>
     </Page.Resources>
 
-    <Grid>
+    <Grid x:Name="PersonRoot">
         <!-- Person query loading is independent from the catalog query. -->
         <ScrollViewer
             Visibility="{x:Bind ViewModel.IsLoading, Mode=OneWay, Converter={StaticResource BoolToVis}}"
@@ -245,6 +245,9 @@
 
                     </Grid>
 
+                    <!-- The pinned later-page notice rests here (its Border is over the scroller, below). -->
+                    <Border x:Name="FilmographyNoticeSpace" Height="56" Visibility="Collapsed" />
+
                     <!-- Filmography grid -->
                     <controls:WrapPanel x:Name="FilmographySkeletonGrid" HorizontalSpacing="12" VerticalSpacing="12" Visibility="Collapsed" />
                     <ItemsRepeater x:Name="FilmographyRepeater" ElementPrepared="FilmographyRepeater_ElementPrepared">
@@ -274,9 +277,9 @@
                         Margin="0,48,0,48"
                         Visibility="Collapsed"  loc:Localized.Text="web.catalog.grid.noItems"/>
 
-                    <StackPanel Spacing="8" Visibility="{x:Bind ViewModel.ErrorMessage, Mode=OneWay, Converter={StaticResource NullToVis}}">
+                    <StackPanel x:Name="FilmographyErrorPanel" Spacing="8" Visibility="Collapsed">
                         <TextBlock Text="{x:Bind ViewModel.ErrorMessage, Mode=OneWay}" Foreground="{StaticResource ErrorBrush}" TextWrapping="Wrap" />
-                        <Button Content="Retry" HorizontalAlignment="Left" Click="RetryPerson_Click"  loc:Localized.Content="common.retry"/>
+                        <Button x:Name="FilmographyRetryButton" Content="Try again" HorizontalAlignment="Left" Click="RetryFilmography_Click"  loc:Localized.Content="common.tryAgain"/>
                     </StackPanel>
 
                     <!-- Loading-more spinner shown while the next filmography page is fetched -->
@@ -303,5 +306,23 @@
             </Grid>
             </Grid>
         </ScrollViewer>
+
+        <Border x:Name="FilmographyPartialNotice" Visibility="Collapsed" Height="56" HorizontalAlignment="Left" VerticalAlignment="Top"
+                Padding="20,0,12,0" CornerRadius="22" Background="{StaticResource SurfaceRaisedBrush}">
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="FilmographyNoticeOffset" />
+            </Border.RenderTransform>
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="FilmographyPartialText" VerticalAlignment="Center" TextWrapping="Wrap" MaxLines="2" FontSize="14"
+                           Foreground="{StaticResource SecondaryTextBrush}" AutomationProperties.LiveSetting="Assertive" />
+                <Button x:Name="FilmographyPartialRetry" Grid.Column="1" Content="Try again" Style="{StaticResource OutlineButtonStyle}"
+                        VerticalAlignment="Center" Height="32" MinHeight="0" Padding="12,0" Click="RetryFilmography_Click"
+                        loc:Localized.Content="common.tryAgain" />
+            </Grid>
+        </Border>
     </Grid>
 </Page>

@@ -293,6 +293,19 @@ public class RequestsApi(SiloApiClient client, SiloPlayer.Core.Services.AuthServ
     public Task<MediaRequest> CreateAsync(CreateMediaRequestInput request, CancellationToken ct = default)
         => MutateAsync(() => client.PostAsync<MediaRequest>("/api/v2/requests", System.Text.Json.JsonSerializer.SerializeToElement(request, V2Json.Options), ct), submission: true);
 
+    public Task<MediaRequest> CreateCatalogSeasonRequestAsync(System.Text.Json.JsonElement offer, ApiIdentityContext owner, CancellationToken ct)
+        => InvalidateAfterAsync(() => client.SendIdentityBoundRequestAsync<MediaRequest>(owner, HttpMethod.Post,
+            "/api/v2/requests", offer, ct), settled: true, owner: owner);
+
+    public Task SetCatalogSeasonFollowAsync(string seasonId, int tmdbId, bool follow, ApiIdentityContext owner, CancellationToken ct)
+    {
+        var path = $"/api/v2/requests/follows/series/{tmdbId}?catalog_season_id={Uri.EscapeDataString(seasonId)}";
+        return follow
+            ? InvalidateAfterAsync(() => client.SendIdentityBoundRequestAsync<object>(owner, HttpMethod.Put,
+                path, new Dictionary<string, object?>(), ct), settled: true, owner: owner)
+            : InvalidateAfterAsync(() => client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Delete, path, null, ct), owner);
+    }
+
     public async Task<MediaRequestsListResponse> GetMineAsync(
         string? status = null,
         string? outcome = null,

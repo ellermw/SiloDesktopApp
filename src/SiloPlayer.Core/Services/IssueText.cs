@@ -78,7 +78,7 @@ public static class IssueText
     public static string? TargetDetail(IssueTarget target)
     {
         if (target.Kind == "season" && target.SeasonNumber is { } season)
-            return T("web.issues.target.season", new() { ["season"] = season });
+            return SeasonLabels.DisplayName(season);
         if (target.Kind == "episode")
         {
             var code = EpisodeCode(target.SeasonNumber, target.EpisodeNumber);
@@ -166,7 +166,7 @@ public static class IssueText
         if (EpisodeCode(seasonNumber, episodeNumber) is { } code)
             return T("web.issues.notice.subjectEpisode", new() { ["title"] = title, ["code"] = code });
         if (seasonNumber is { } season)
-            return T("web.issues.notice.subjectSeason", new() { ["title"] = title, ["season"] = season });
+            return T("web.issues.target.titleWithDetail", new() { ["title"] = title, ["detail"] = SeasonLabels.DisplayName(season) });
         return title;
     }
 
@@ -196,6 +196,9 @@ public static class IssueText
     /// </summary>
     public static IssueTarget TargetOfItem(MediaItemDetail item, string kind)
     {
+        // A season with no series title is named by its number, not by its stored title.
+        if (kind == "season" && string.IsNullOrEmpty(item.SeriesTitle) && item.SeasonNumber is { } number)
+            return new IssueTarget { Kind = kind, ContentId = item.ContentId, SeasonTitleNumber = item.IsSpecials == true ? 0 : number };
         var target = new IssueTarget { Kind = kind, ContentId = item.ContentId, Title = item.Title };
         if (kind is not ("season" or "episode") || string.IsNullOrEmpty(item.SeriesTitle)) return target;
         target.Title = item.SeriesTitle;

@@ -242,6 +242,19 @@ public sealed class AdminPlaybackAuditTests
         Assert.Equal("/api/v2/admin/markers/history?limit=1", AdminMarkerHistoryApi.HistoryPath(0));
     }
 
+    // Official #6861: only "direct" is a filter, and it survives the address.
+    [Fact]
+    public void TheSiloDirectFilterRoundTripsThroughTheAddressAndTheRequest()
+    {
+        var filter = AdminPlaybackHistoryFilter.FromQuery(key => key == "media_transport" ? "direct" : null);
+        Assert.Equal("direct", filter.MediaTransport);
+        Assert.True(filter.HasRichFilters);
+        Assert.Equal("direct", filter.ToQuery()["media_transport"]);
+        Assert.Equal("/api/v2/admin/playback-history?limit=100&media_transport=direct", AdminPlaybackHistoryApi.HistoryPath(filter));
+        foreach (var other in new[] { "all", "regular", "" })
+            Assert.Null(AdminPlaybackHistoryFilter.FromQuery(key => key == "media_transport" ? other : null).MediaTransport);
+    }
+
     [Theory]
     [InlineData("abc", null)]
     [InlineData("0", null)]
@@ -331,6 +344,54 @@ public sealed class AdminPlaybackAuditTests
         Assert.Equal(1800, Row(Entry(1).Replace("\"watched_seconds\":3000", "\"end_position_seconds\":1800,\"watched_seconds\":3000")).WatchedSeconds);
         using var _ = AppStrings.UseForCurrentFlow(English);
         Assert.Throws<InvalidDataException>(() => Row(Entry(1).Replace("\"watched_seconds\":3000,", "")));
+    }
+
+    // Transport is its own capability: a server without the rich filters still takes it.
+    [Fact]
+    public async Task SiloDirectDoesNotWaitForRichFilters()
+    {
+        using var h = new Harness();
+        const string history = "/api/v2/admin/playback-history";
+        h.Server.Respond = path => path.StartsWith(history + "/capabilities")
+            ? AdminMonitorKit.Json(AdminInsightsWire.HistoryCapabilities.Replace("\"rich_filters\":true", "\"rich_filters\":false"))
+            : path.StartsWith(history + "?") ? AdminMonitorKit.Json(HistoryPage(1)) : null;
+        h.History.Open(new AdminPlaybackHistoryFilter(MediaTransport: "direct"));
+        await Until(() => h.History.State is { CapabilitiesKnown: true, Fetching: false, Window: not null });
+        Assert.False(h.History.State.SupportsRichFilters);
+        Assert.Equal("direct", h.History.State.SupportedFilter.MediaTransport);
+        Assert.Equal(1, h.Server.Count(history + "?limit=25&media_transport=direct"));
+    }
+
+    // Official #6861: an older server answers 422 to an unknown query parameter, so it is never asked.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SiloDirectIsAskedOnlyOfAServerThatTakesMediaTransport(bool supported)
+    {
+        using var h = new Harness();
+        const string history = "/api/v2/admin/playback-history";
+        h.Server.Respond = path => path.StartsWith(history + "/capabilities")
+            ? AdminMonitorKit.Json(supported ? AdminInsightsWire.HistoryCapabilities : AdminInsightsWire.HistoryCapabilities.Replace("\"media_transport\":true,", ""))
+            : path.StartsWith(history + "?") ? AdminMonitorKit.Json(HistoryPage(1)) : null;
+        h.History.Open(new AdminPlaybackHistoryFilter(MediaTransport: "direct"));
+        await Until(() => h.History.State is { CapabilitiesKnown: true, Fetching: false } state && (state.Window != null || state.Error != null));
+        Assert.Equal(supported, h.History.State.SupportsMediaTransport);
+        if (supported) Assert.Equal(1, h.Server.Count(history + "?limit=25&media_transport=direct"));
+        else
+        {
+            Assert.Equal(0, h.Server.Count(history + "?"));
+            Assert.NotNull(h.History.State.Error);
+            Assert.Null(h.History.State.SupportedFilter.MediaTransport);
+        }
+    }
+
+    [Fact]
+    public void AHistoryRowKeepsTheAppBuildAndTheTransport()
+    {
+        var entry = Entry(1).Replace("\"watched_seconds\":3000", "\"watched_seconds\":3000,\"client_build\":\"7\",\"media_transport\":\"direct\"");
+        var page = JsonSerializer.Deserialize<AdminPlaybackHistoryWirePage>("{\"items\":[" + entry + "],\"page\":{\"has_more\":false}}", SnakeCase);
+        var row = Assert.Single(AdminPlaybackHistoryApi.ValidateWindow(page, 100).Rows);
+        Assert.Equal(("7", "direct"), (row.ClientBuild, row.MediaTransport));
     }
 
     [Fact]

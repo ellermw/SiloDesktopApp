@@ -20,6 +20,7 @@ public sealed partial class AdminDevicesPage
     private int? _contractRevision;
     private bool Supports(string key) => _contractRevision is { } revision && AdminDevicePresentation.Supported(key, revision);
     private JsonElement _device;
+    private AdminDeviceAnomaly? _renderedAnomaly;
     private string _profile = "";
     private bool _showAll = true;
     private long _detailRevision;
@@ -120,7 +121,21 @@ public sealed partial class AdminDevicesPage
         return names.Select(x => new ProfileTab(x.Id, x.Name, rows[x.Id])).ToArray();
     }
 
-    private AdminDeviceAnomaly? DeviceAnomaly => _anomalies.TryGetValue(AdminDevicePresentation.DeviceKey(_device), out var anomaly) ? anomaly : null;
+    /// <summary>The open device's flag: from its own account's devices until every device is loaded.</summary>
+    private AdminDeviceAnomaly? DeviceAnomaly
+    {
+        get
+        {
+            var key = AdminDevicePresentation.DeviceKey(_device);
+            if (_fleetLoaded && !ByAccount) return _anomalies.GetValueOrDefault(key);
+            if (!UsesAccounts) return _anomalies.GetValueOrDefault(key);
+            var user = _device.Text("user_id");
+            if (_accountDevices.GetValueOrDefault(user)?.Rows is { } own)
+                return AdminDevicePresentation.Anomalies(own, DateTimeOffset.UtcNow, AdminDevicePresentation.Medians(_summary)).GetValueOrDefault(key);
+            if (!_accountDevices.ContainsKey(user)) DispatcherQueue.TryEnqueue(() => _ = LoadAccountDevicesAsync(user));
+            return null;
+        }
+    }
 
     private void RenderDetailBody()
     {
@@ -131,6 +146,7 @@ public sealed partial class AdminDevicesPage
         var slot = 0; void Put(UIElement element) => _detail.Children.Insert(slot++, element);
         if (_device.ValueKind != JsonValueKind.Object) return;
         var tabs = Tabs(); var overrides = SupportedOverrides; var kind = AdminDevicePresentation.Platform(_device.Text("device_platform")); var anomaly = DeviceAnomaly;
+        _renderedAnomaly = anomaly;
         // Official: the header wraps, so the actions move under the device when both do not fit on one line.
         var header = new Grid { ColumnSpacing = 16, RowSpacing = 0, Margin = new(24, 16, 24, 16) }; header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); header.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); header.RowDefinitions.Add(new() { Height = GridLength.Auto }); header.RowDefinitions.Add(new() { Height = GridLength.Auto });
         var identity = Stack(4); var titleRow = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4 };
@@ -147,6 +163,10 @@ public sealed partial class AdminDevicesPage
         identity.Children.Add(titleRow);
         FrameworkElement Separator() { var dot = Text(D("separator"), 12, true); dot.Opacity = .6; return dot; }
         var facts = new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4 }; var deviceId = Mono(_device.Text("device_id"), 12, false); deviceId.Opacity = .8; facts.Children.Add(deviceId); facts.Children.Add(Separator()); facts.Children.Add(Text(AdminDevicePresentation.PlatformLabel(_device.Text("device_platform")), 12, true));
+        if (AdminAppVersion.Format(_device.Text("client_version"), _device.Text("client_build")) is { Length: > 0 } version)
+        {
+            facts.Children.Add(Separator()); facts.Children.Add(Text(AdminNameText.SingleLine(version), 12, true));
+        }
         facts.Children.Add(Separator());
         var userId = _device.Text("user_id");
         if (AdminShellPage.CanOpen(AdminRouteRequest.UserDetail(userId)))
@@ -640,9 +660,8 @@ public sealed partial class AdminDevicesPage
         if (!Session.IsCurrent(owner) || revision != _detailRevision) return;
         if (detail.ValueKind != JsonValueKind.Object || values == null) { RenderTabsAndRowsIfShown(); rendered?.Invoke(); return; }
         _device = detail; _values = values.Items; _contractRevision = values.Revision; RenderDetailBody(); rendered?.Invoke();
-        var fleet = await Session.ReadAsync("fleet", lease => _api.ListAllDevicesAsync(lease));
-        if (!Session.IsCurrent(owner) || fleet == null) return;
-        _fleet = fleet; _anomalies = AdminDevicePresentation.Anomalies(fleet, DateTimeOffset.UtcNow); RenderPulse(); RenderFilters(); RenderList();
+        await RefreshListAsync(owner, CancellationToken.None);
+        if (!Session.IsCurrent(owner)) return;
         // The fleet read leaves the detail interactive. Do not replace a live drag or consume the focus saved by a newer write.
         if (revision == _detailRevision && !Session.Busy && _device.ValueKind == JsonValueKind.Object &&
             _device.Text("user_id") == user && _device.Text("device_id") == device && !HasSliderGesture(_rowsHost))

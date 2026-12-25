@@ -23,6 +23,9 @@ internal sealed partial class EpisodeOrderDialog
     private ScrollViewer _orderScroll = null!, _fileScroll = null!;
     private bool _orderFlyoutOpen, _fileFlyoutOpen;
     private ControlTemplate? _plainRadio;
+    // A closing dialog stays mounted for a moment and still follows a window resize. With shared group
+    // names, the radios it rebuilds then would clear the selection of the dialog opened after it.
+    private readonly string _radioScope = "-" + Guid.NewGuid().ToString("N");
 
     private ControlTemplate PlainRadio => _plainRadio ??= (ControlTemplate)XamlReader.Load("""
         <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -276,7 +279,7 @@ internal sealed partial class EpisodeOrderDialog
             : Tinted("PrimaryTextBrush", 0);
         var radio = new RadioButton
         {
-            GroupName = group, Content = body, IsChecked = selected, IsEnabled = option.Enabled && !_saving,
+            GroupName = group + _radioScope, Content = body, IsChecked = selected, IsEnabled = option.Enabled && !_saving,
             Opacity = option.Enabled ? 1 : .55,
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = segment ? new Thickness(8, 4, 8, 4) : new Thickness(12, 8, 12, 8),

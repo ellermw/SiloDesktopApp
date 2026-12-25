@@ -284,7 +284,7 @@ public sealed partial class AdminPlaybackHistoryPage
         var account = AdminShellPage.CanOpen(userRequest)
             ? (FrameworkElement)U.Link(user, name, "AdminHistoryDetailAccount", () => AdminShellPage.Open(userRequest))
             : user;
-        var client = string.Join(" ", new[] { row.ClientName, row.ClientVersion }.Where(value => !string.IsNullOrEmpty(value)));
+        var client = AdminActivityPresentation.ClientVersionLabel(row.ClientName, row.ClientVersion, row.ClientBuild);
         var network = row.StreamLocation switch
         {
             "remote" => U.T("web.admin.history.filter.locationRemote"),
@@ -295,7 +295,7 @@ public sealed partial class AdminPlaybackHistoryPage
             ("account", account), ("profile", U.Strong(P.ProfileLabel(row), 12)),
             ("library", U.Strong(row.LibraryName ?? Dash, 12)), ("client", U.Strong(client.Length > 0 ? client : Dash, 12)),
             ("platform", U.Strong(row.DevicePlatform ?? Dash, 12)), ("network", U.Strong(network, 12)),
-            ("clientIp", Address(Text(row.ClientIp ?? Dash, 11, mono: true))), ("route", RouteBadges(P.RouteNodes(row, session), session)),
+            ("clientIp", Address(Text(row.ClientIp ?? Dash, 11, mono: true))), ("route", RouteBadges(P.RouteNodes(row, session), session, AdminActivityPresentation.IsSiloDirect(row.MediaTransport))),
             ("sessionId", Text(row.SessionId, 11, mono: true)));
     }
 
@@ -319,10 +319,22 @@ public sealed partial class AdminPlaybackHistoryPage
         return DetailCard(grid, new(12));
     }
 
-    private static FrameworkElement RouteBadges(IReadOnlyList<ActivityRouteNode> nodes, AdminActivitySession session)
+    /// <summary>Official <c>SiloDirectBadge</c> at the history table's size.</summary>
+    private static FrameworkElement HistorySiloDirectBadge(string id)
+    {
+        var badge = A.Badge(AdminText.T("web.player.routeBadge.siloDirect"), A.Primary, fontSize: 11, backgroundAlpha: 0.10, borderAlpha: 0.20);
+        badge.HorizontalAlignment = HorizontalAlignment.Left;
+        ToolTipService.SetToolTip(badge, AdminText.T("web.player.routeBadge.siloDirectTitle"));
+        AutomationProperties.SetAutomationId(badge, id);
+        AutomationProperties.SetName(badge, AdminText.T("web.player.routeBadge.siloDirect"));
+        return badge;
+    }
+
+    private static FrameworkElement RouteBadges(IReadOnlyList<ActivityRouteNode> nodes, AdminActivitySession session, bool silo)
     {
         if (nodes.Count == 0) return U.Strong(Dash, 12);
         var badges = new LogsWrapPanel { Spacing = 4 };
+        if (silo) badges.Children.Add(HistorySiloDirectBadge("AdminHistorySiloDirectDetail"));
         foreach (var node in nodes)
         {
             var (label, tone, foreground, background, border) = node.Kind switch

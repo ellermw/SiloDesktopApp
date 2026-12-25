@@ -146,9 +146,12 @@ public sealed partial class WatchTogetherRoomPage
             $"{NameList(risk.Names)} {(risk.Names.Count == 1 ? "hasn't" : "haven't")} seen E{risk.EpisodeNumber}. Heads up.",
             new Dictionary<string, object?> { ["count"] = risk.Names.Count, ["names"] = NameList(risk.Names), ["episode"] = risk.EpisodeNumber });
 
-    private static string SeasonLabel(int seasonNumber)
-        => seasonNumber == 0 ? T("web.watchTogether.common.specials", "Specials")
-            : T("web.watchTogether.common.season", $"Season {seasonNumber}", new Dictionary<string, object?> { ["number"] = seasonNumber });
+    // The shown series' seasons the server marks as specials; a specials season can have any number.
+    private HashSet<int> _specialSeasons = [];
+
+    // Official getSeasonDisplayTitle: the shared season label, with the specials mark deciding first.
+    private string SeasonLabel(int seasonNumber)
+        => SiloPlayer.Core.Services.SeasonLabels.DisplayName(_specialSeasons.Contains(seasonNumber) ? 0 : seasonNumber);
 
     private static string EpisodeCountText(int count)
         => T("web.detail.seasons.episodeCount", count == 1 ? "1 episode" : $"{count} episodes", CountArguments(count));
