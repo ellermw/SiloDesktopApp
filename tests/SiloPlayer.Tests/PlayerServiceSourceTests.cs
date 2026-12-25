@@ -347,7 +347,9 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("public async Task<WatchDetailResponse> GetOrFetchWatchDetailAsync", service, StringComparison.Ordinal);
         Assert.Contains("await GetOrFetchWatchDetailCoreAsync(", service, StringComparison.Ordinal);
         Assert.Contains("consumePrefetch: true", service, StringComparison.Ordinal);
-        Assert.Contains("PrefetchWatchDetailCore(contentId, _activeAuthority, libraryId, fileId);", service, StringComparison.Ordinal);
+        Assert.Contains("PrefetchWatchDetailCore(contentId, _activeAuthority, watchLibraryId, fileId);", service, StringComparison.Ordinal);
+        Assert.Contains("prefetchedWatchDetail.PreparedLibraryId == watchLibraryId", service, StringComparison.Ordinal);
+        Assert.Contains("libraryId: watchLibraryId,", service, StringComparison.Ordinal);
         Assert.Contains("_playbackManager.UseWatchDetail(watchDetail);", service, StringComparison.Ordinal);
         Assert.Contains("public WatchDetailResponse UseWatchDetail", manager, StringComparison.Ordinal);
         Assert.Contains("QueuePlaybackPrefetch();", card, StringComparison.Ordinal);

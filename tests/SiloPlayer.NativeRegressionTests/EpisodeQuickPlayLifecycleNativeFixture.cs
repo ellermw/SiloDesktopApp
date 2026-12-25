@@ -319,7 +319,8 @@ internal static partial class EpisodeQuickPlayNativeFixture
         await Until(() => items.Count == 1);
         await VerifyAsync(items[0], catalog.Receive, false);
 
-        scope.Frame.Navigate(typeof(LibraryPage), new Library { Id = 73, Name = "Movies", Type = "movie" });
+        scope.Frame.Navigate(typeof(LibraryPage), new LibraryPage.NavigationArgs(
+            new Library { Id = 73, Name = "Movies", Type = "movie" }, InitialTab: "Library"));
         var library = (LibraryPage)scope.Frame.Content;
         await Until(() => library.ViewModel.GetWindowItem(0) != null && !library.ViewModel.IsLoading);
         await VerifyAsync(library.ViewModel.GetWindowItem(0)!, library.Receive, true);

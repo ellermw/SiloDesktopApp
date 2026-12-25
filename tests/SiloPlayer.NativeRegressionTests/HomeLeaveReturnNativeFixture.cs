@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using CommunityToolkit.Mvvm.Messaging;
@@ -57,9 +58,10 @@ internal static class HomeLeaveReturnNativeFixture
         await rig.Arrive().WaitAsync(TimeSpan.FromSeconds(5));
         await Until(rig.AllLoaded, "the Continue Watching row to load", rig.Describe, 10000);
         var rowId = rig.RowIds[0];
-        var ratingsId = rig.RowIds[1];
-        int RatingsReads() => rig.Wire.Requests("items").Count(request => request.RowId == ratingsId);
-        var initialRatingsReads = RatingsReads();
+        var cacheTimestamp = typeof(HomeViewModel).GetField("_lastLoadedAt", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var refreshInProgress = typeof(HomeViewModel).GetField("_realtimeRefreshInProgress", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        DateTime CacheAgeFrom() => (DateTime)cacheTimestamp.GetValue(rig.Vm)!;
+        var initialCacheTimestamp = CacheAgeFrom();
         var card = rig.Row(rowId)!.Items[0];
         var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
@@ -71,16 +73,15 @@ internal static class HomeLeaveReturnNativeFixture
                 () => "The pending multipart save patched the item card with a file position.");
             rig.Wire.Position = 130;
             settled.SetResult();
-            await Until(() => rig.Row(rowId)?.Items[0].PositionSeconds == 130,
+            await Until(() => rig.Row(rowId)?.Items[0].PositionSeconds == 130 && !(bool)refreshInProgress.GetValue(rig.Vm)!,
                 "the server's whole-item position to appear", rig.Describe, 10000);
             Require(rig.Row(rowId)!.Items[0].DurationSeconds == 200,
                 () => "The refreshed item card lost the whole-item duration.");
-            Require(RatingsReads() == initialRatingsReads, () => "An earlier part refreshed the unrelated Ratings row.");
+            Require(CacheAgeFrom() == initialCacheTimestamp, () => "An earlier part renewed the full Home cache.");
             rig.Vm.Receive(new PlaybackProgressUpdated(card.ContentId, 100, 100, false)
                 { RefreshServerProgress = true, CanCompleteMultipartItem = true });
-            await Until(() => RatingsReads() == initialRatingsReads + 1,
-                "the Ratings row to refresh after a final part", rig.Describe);
-            return "the whole-item row refreshed after settlement and the Ratings row refreshed only after a possible completion";
+            await Until(() => CacheAgeFrom() > initialCacheTimestamp, "a final part to renew the full Home cache", rig.Describe);
+            return "the whole-item row refreshed after settlement and the Home cache renewed only after a possible completion";
         }
         finally { settled.TrySetResult(); }
     }
