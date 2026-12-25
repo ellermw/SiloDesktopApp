@@ -1,36 +1,36 @@
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 
 namespace SiloPlayer.Services;
 
 /// <summary>
-/// The app's text size for what a page draws after it was shown. The page is walked once it has loaded. Sections that arrive later are
-/// reached by a few further looks that size only new text: after a layout change, at growing pauses, a bounded number of times within a
-/// short window. Rows a list realizes afterwards are sized as the list prepares them, for as long as the page is watched. Nothing is walked,
-/// laid out or watched while the text is at its default.
+/// The app's text size for what a page draws after it was shown. The page is walked once. From then on each container in it reports its own
+/// changes: when one changes size only its direct children are looked at, and only one that is new is walked, so a section, row or list
+/// item is sized where it is built and the page is never walked again. A list also reports each row it prepares. Nothing is walked or
+/// watched while the text is at its default.
 /// </summary>
 internal sealed class TextSizeWatch(DispatcherQueue queue)
 {
-    internal static readonly TimeSpan Settle = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan FirstPause = TimeSpan.FromMilliseconds(100);
-    private static readonly TimeSpan LongestPause = TimeSpan.FromMilliseconds(1600);
-    /// <summary>The first walk and every later look, at most, for one page.</summary>
-    internal const int MostLooks = 12;
+    /// <summary>On an element this watch has walked: the visit it was walked for.</summary>
+    private static readonly DependencyProperty SeenProperty = DependencyProperty.RegisterAttached(
+        "TextSizeSeen", typeof(object), typeof(TextSizeWatch), new PropertyMetadata(null));
 
-    private readonly Dictionary<FrameworkElement, Action> _lists = [];
+    private readonly HashSet<DependencyObject> _changed = [];
     private AccessibilityService? _accessibility;
     private FrameworkElement? _page;
-    private DispatcherQueueTimer? _timer;
-    private DateTimeOffset _until, _next;
-    private TimeSpan _pause;
-    private int _left;
-    private bool _stale;
+    private object? _visit;
     private bool _newOnly;
+    private bool _queued;
 
-    /// <summary>Walks of a page since this watch was made.</summary>
+    /// <summary>Whole pages walked since this watch was made.</summary>
     internal int Walks { get; private set; }
 
-    /// <summary>A page is still being looked at again after its layout changes.</summary>
-    internal bool Looking => _timer?.IsRunning == true;
+    /// <summary>Elements visited since this watch was made, the first walks and everything after them.</summary>
+    internal long Visits { get; private set; }
+
+    /// <summary>A page is being watched for what it draws.</summary>
+    internal bool Watching => _visit != null;
 
     /// <summary>
     /// Sizes <paramref name="page"/>, replacing whatever was watched before. With <paramref name="newOnly"/> the page has been walked by
@@ -43,104 +43,119 @@ internal sealed class TextSizeWatch(DispatcherQueue queue)
         _accessibility = accessibility;
         _page = page;
         _newOnly = newOnly;
-        if (page.IsLoaded) FirstLook();
+        if (page.IsLoaded) Walk();
         else page.Loaded += OnLoaded;
     }
 
-    /// <summary>Forgets the page: nothing of it is walked again.</summary>
+    /// <summary>Forgets the page: what it reports from now on is ignored.</summary>
     internal void Stop()
     {
-        StopLooking();
-        foreach (var unhook in _lists.Values) unhook();
-        _lists.Clear();
         if (_page != null) _page.Loaded -= OnLoaded;
         _page = null;
+        _visit = null;
+        _changed.Clear();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs args)
     {
         if (_page == null || !ReferenceEquals(sender, _page)) return;
         _page.Loaded -= OnLoaded;
-        FirstLook();
+        Walk();
     }
 
-    private void FirstLook()
+    private void Walk()
     {
         if (_page is not { } page || _accessibility is not { } accessibility) return;
         var enlarges = accessibility.ChangesText;
         // Templates are applied first, so a control's text is sized from its own value and not from an already scaled parent.
         if (enlarges) page.UpdateLayout();
         Walks++;
-        if (_newOnly) accessibility.ApplySavedToNew(page, HookList);
-        else accessibility.ApplySaved(page, enlarges ? HookList : null);
-        // Back at the default, the walk has put kept text back and what is drawn from now on is already right.
-        if (!enlarges) return;
-        var now = DateTimeOffset.UtcNow;
-        _until = now + Settle;
-        _pause = FirstPause;
-        _next = now + _pause;
-        _left = MostLooks - 1;
-        _stale = false;
-        page.LayoutUpdated += OnLayout;
-        if (_timer == null)
-        {
-            _timer = queue.CreateTimer();
-            _timer.Interval = FirstPause;
-            _timer.Tick += (_, _) => Look();
-        }
-        _timer.Start();
+        // Back at the default, the walk puts kept text back, what is drawn from now on is already right and nothing is watched.
+        if (enlarges) _visit = new object();
+        if (_newOnly) accessibility.ApplySavedToNew(page, Seen);
+        else accessibility.ApplySaved(page, Seen);
     }
 
-    private void OnLayout(object? sender, object args) => _stale = true;
-
-    private void Look()
+    /// <summary>Marks a walked element and, where it can be given new content, listens to it.</summary>
+    private void Seen(DependencyObject node)
     {
-        if (_page is not { } page || _accessibility is not { } accessibility) { StopLooking(); return; }
-        var now = DateTimeOffset.UtcNow;
-        if (_stale && now >= _next && page.IsLoaded)
+        Visits++;
+        if (_visit == null || node is not FrameworkElement element) return;
+        element.SetValue(SeenProperty, _visit);
+        if (element is Panel or Border or ContentPresenter or UserControl)
         {
-            _stale = false;
-            Walks++;
-            _left--;
-            // A page that keeps changing without drawing anything new is looked at less and less often.
-            var sized = accessibility.ApplySavedToNew(page, HookList);
-            _pause = sized > 0 ? FirstPause : TimeSpan.FromTicks(Math.Min(_pause.Ticks * 2, LongestPause.Ticks));
-            _next = now + _pause;
+            element.SizeChanged -= OnSizeChanged;
+            element.SizeChanged += OnSizeChanged;
         }
-        if (now >= _until || _left <= 0) StopLooking();
-    }
-
-    private void StopLooking()
-    {
-        _timer?.Stop();
-        if (_page != null) _page.LayoutUpdated -= OnLayout;
-    }
-
-    /// <summary>A virtualized list realizes rows as it scrolls, long after any look: each is sized when the list has prepared it.</summary>
-    private void HookList(DependencyObject node)
-    {
-        if (node is ListViewBase list)
+        if (element is ListViewBase list)
         {
-            if (_lists.ContainsKey(list)) return;
-            void Prepared(ListViewBase sender, ContainerContentChangingEventArgs args) => Row(args.ItemContainer);
-            list.ContainerContentChanging += Prepared;
-            _lists.Add(list, () => list.ContainerContentChanging -= Prepared);
+            list.ContainerContentChanging -= OnRow;
+            list.ContainerContentChanging += OnRow;
         }
-        else if (node is ItemsRepeater repeater)
+        else if (element is ItemsRepeater repeater)
         {
-            if (_lists.ContainsKey(repeater)) return;
-            void Prepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args) => Row(args.Element);
-            repeater.ElementPrepared += Prepared;
-            _lists.Add(repeater, () => repeater.ElementPrepared -= Prepared);
+            repeater.ElementPrepared -= OnElement;
+            repeater.ElementPrepared += OnElement;
         }
     }
 
-    private void Row(DependencyObject row)
+    private bool Watches(DependencyObject node) => _visit != null && ReferenceEquals(node.GetValue(SeenProperty), _visit);
+
+    // An element left from an earlier visit stops reporting the first time it does.
+    private void OnSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        // The row's own content is filled in after the list raises the event.
-        queue.TryEnqueue(() =>
+        var element = (FrameworkElement)sender;
+        if (Watches(element)) Changed(element);
+        else element.SizeChanged -= OnSizeChanged;
+    }
+
+    private void OnRow(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (!Watches(sender)) { sender.ContainerContentChanging -= OnRow; return; }
+        // A recycled row can be handed new content without changing size.
+        Changed(args.ItemContainer);
+    }
+
+    private void OnElement(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+    {
+        if (!Watches(sender)) { sender.ElementPrepared -= OnElement; return; }
+        Changed(args.Element);
+    }
+
+    /// <summary>Collects what changed and looks at it once, after the layout or list pass that reported it.</summary>
+    private void Changed(DependencyObject node)
+    {
+        _changed.Add(node);
+        if (_queued) return;
+        _queued = true;
+        if (!queue.TryEnqueue(SizeNew)) _queued = false;
+    }
+
+    private void SizeNew()
+    {
+        _queued = false;
+        var changed = _changed.ToArray();
+        _changed.Clear();
+        if (_visit == null || _accessibility is not { } accessibility) return;
+        foreach (var node in changed)
         {
-            if (_page != null) _accessibility?.ApplySavedToNew(row, HookList);
-        });
+            // A list row not walked yet is new as a whole; otherwise only a child not walked yet is.
+            if (!Watches(node)) { accessibility.ApplySavedToNew(node, Seen); continue; }
+            SizeNewBelow(accessibility, node, node is SelectorItem ? int.MaxValue : 1);
+        }
+    }
+
+    /// <summary>Walks each child that is new, looking below a walked one only as far as <paramref name="depth"/> allows.</summary>
+    private void SizeNewBelow(AccessibilityService accessibility, DependencyObject node, int depth)
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(node); index++)
+        {
+            var child = VisualTreeHelper.GetChild(node, index);
+            Visits++;
+            // A control walked while it was collapsed had no template yet: what its template built since is new.
+            if (!Watches(child) || child is Control && VisualTreeHelper.GetChildrenCount(child) > 0 && !Watches(VisualTreeHelper.GetChild(child, 0)))
+                accessibility.ApplySavedToNew(child, Seen);
+            else if (depth > 1) SizeNewBelow(accessibility, child, depth - 1);
+        }
     }
 }

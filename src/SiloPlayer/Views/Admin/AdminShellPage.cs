@@ -646,9 +646,10 @@ public sealed partial class AdminShellPage : Page
     }
 
     private TextSizeWatch? _textSize;
-    /// <summary>How many times a page in the frame has been walked for the app's text size, and whether one is still looked at (the fixtures).</summary>
+    /// <summary>Whole pages walked for the app's text size, elements visited for it, and whether a page is watched (the fixtures).</summary>
     internal int TextSizeWalks => _textSize?.Walks ?? 0;
-    internal bool TextSizeWatching => _textSize?.Looking == true;
+    internal long TextSizeVisits => _textSize?.Visits ?? 0;
+    internal bool TextSizeWatching => _textSize?.Watching == true;
 
     /// <summary>
     /// The app's text size for a page shown in the shell's frame. Only the outer frame's navigation walks a new page, so without this a

@@ -382,10 +382,11 @@ internal static partial class AdminDashboardNativeFixture
             ticker.Start();
             await Until(() => page.Store?.HasDashboardData == true);
             await Task.Delay(11000);
-            var walks = (int)typeof(AdminShellPage).GetProperty("TextSizeWalks", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(shell)!;
+            object Read(string name) => typeof(AdminShellPage).GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(shell)!;
+            var (walks, visits) = ((int)Read("TextSizeWalks"), (long)Read("TextSizeVisits"));
             var elements = Descendants(page).Count();
-            Program.Log($"TRACE text size cost, dashboard: {walks} walks of {elements} elements, {walks * elements} element visits");
-            Check(walks > 0 && walks <= 12, $"a populated Dashboard is walked a bounded number of times ({walks})");
+            Program.Log($"TRACE text size cost, dashboard: {walks} walk(s), {visits} element visits, page of {elements} elements");
+            Check(walks == 1, $"a populated Dashboard is walked once ({walks})");
         }
         finally
         {

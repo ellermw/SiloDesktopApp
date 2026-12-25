@@ -497,7 +497,8 @@ internal static class AdminHeaderClearanceNativeFixture
             AdminRoute.PlaybackSettings, AdminRoute.GeneralSettings, AdminRoute.Maintenance, AdminRoute.Insights,
         ];
         int Walks() => (int)typeof(AdminShellPage).GetProperty("TextSizeWalks", Private)!.GetValue(shell)!;
-        bool Watching() => typeof(AdminShellPage).GetProperty("TextSizeWatching", Private)?.GetValue(shell) is true;
+        long Visits() => (long)typeof(AdminShellPage).GetProperty("TextSizeVisits", Private)!.GetValue(shell)!;
+        bool Watching() => typeof(AdminShellPage).GetProperty("TextSizeWatching", Private)!.GetValue(shell) is true;
         void Scale(string value) { var preferences = settings.Load(); preferences.UiTextScale = value; settings.Save(preferences); }
         TextBlock[] Shown(DependencyObject root) => Descendants(root).OfType<TextBlock>().Where(text => IsShown(text) && text.Text.Length > 0).ToArray();
         (TextBlock Title, TextBlock Body) Measured()
@@ -563,26 +564,15 @@ internal static class AdminHeaderClearanceNativeFixture
             Program.Log("TRACE text drawn after the page was walked: " + (late.Count == 0 ? "none" : string.Join("; ", late)));
             Check(late.Count == 0, "every text of every visited page takes the largest size, what its first reads bring included");
 
-            // A size the page changes after it was walked stays, although the watch looks again after that layout.
+            // A size the page changes after it was walked stays: only what is new on a page is ever sized again.
             await Visit(AdminRoute.GeneralSettings);
             var resized = Measured().Body;
             var chosen = resized.FontSize + 7;
             var before = Walks();
             resized.FontSize = chosen;
-            // The looks grow further apart on a page that stays as it is.
-            await Task.Delay(2500);
-            Check(Walks() > before && Math.Abs(resized.FontSize - chosen) < .01,
-                $"a size the page changes afterwards is not put back ({resized.FontSize:0.##} of {chosen:0.##}, {Walks() - before} looks)");
-
-            // A page that has stopped changing is left alone, and after the settle window nothing watches it.
-            await Visit(AdminRoute.GeneralSettings);
-            await Task.Delay(1500);
-            var walks = Walks();
-            await Task.Delay(2000);
-            // Any layout in the window asks for a look, so a passing change elsewhere can cost one; walking on every tick would cost twenty.
-            Check(walks > 0 && Walks() - walks <= 3, $"a still page is not walked over and over ({walks} then {Walks()} after two seconds)");
-            await Task.Delay(8000);
-            Check(!Watching(), "the watch ends with the settle window");
+            await Task.Delay(700);
+            Check(Math.Abs(resized.FontSize - chosen) < .01, $"a size the page changes afterwards is not put back ({resized.FontSize:0.##} of {chosen:0.##})");
+            Check(before > 0 && Walks() == before, $"and no page is walked again for it ({before} then {Walks()})");
 
             Scale("default");
             await Visit(AdminRoute.GeneralSettings);
@@ -590,7 +580,7 @@ internal static class AdminHeaderClearanceNativeFixture
             Check(Math.Abs(restoredTitle.FontSize - design[AdminRoute.GeneralSettings].TitleSize) < .01 && Math.Abs(restoredBody.FontSize - design[AdminRoute.GeneralSettings].BodySize) < .01,
                 "back at the default, a page reached from another has its own sizes again");
 
-            await LateRowsAsync(window, server, outer, inner, open, Walks, Watching, Scale);
+            await LateRowsAsync(window, server, outer, inner, open, Walks, Visits, Watching, Scale);
         }
         finally { Scale("default"); }
     }
@@ -600,7 +590,7 @@ internal static class AdminHeaderClearanceNativeFixture
     /// the window busy; what the walks cost there; and leaving Admin while the page is still being looked at.
     /// </summary>
     private static async Task LateRowsAsync(Window window, Server server, Frame outer, Frame inner, Func<AdminRoute, Task> open,
-        Func<int> walks, Func<bool> watching, Action<string> scale)
+        Func<int> walks, Func<long> visits, Func<bool> watching, Action<string> scale)
     {
         const int count = 150;
         var busy = new Border { Width = 10, Height = 2, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
@@ -636,11 +626,13 @@ internal static class AdminHeaderClearanceNativeFixture
             await open(AdminRoute.Maintenance);
             scale("x-large");
             var before = walks();
+            var visited = visits();
             await open(AdminRoute.HomeSections);
             await Task.Delay(11000);
             var elements = Descendants((DependencyObject)inner.Content).Count();
-            Program.Log($"TRACE text size cost, home rows: {walks() - before} walks of {elements} elements, {(walks() - before) * elements} element visits");
-            Check(walks() - before <= 12, $"one page is walked a bounded number of times ({walks() - before})");
+            Program.Log($"TRACE text size cost, home rows: {walks() - before} walk(s), {visits() - visited} element visits, page of {elements} elements");
+            Check(walks() - before == 1 && visits() - visited < elements * 4,
+                $"a long list under unrelated layout changes is walked once ({walks() - before} walks, {visits() - visited} visits for {elements} elements)");
 
             // The answer arrives after the page was walked.
             await open(AdminRoute.Maintenance);
@@ -656,9 +648,23 @@ internal static class AdminHeaderClearanceNativeFixture
             Check(sized && arrived.ElapsedMilliseconds < 3500, $"rows that answer late take the largest text ({Sizes()}, after {arrived.ElapsedMilliseconds} ms)");
             await CaptureAsync(outer, "admin-text-size-x-large-HomeSections-late-rows.png");
 
-            // Rows the list realizes as it scrolls, after the watch has ended, take it as the list prepares them.
+            // Content built into the page long afterwards, by paging or a filter, is sized where it lands, a control shown later included.
             await Task.Delay(10000);
-            Check(!watching(), "the watch has ended before the list is scrolled");
+            var column = Descendants((DependencyObject)inner.Content).OfType<StackPanel>().First(panel => panel.ActualHeight > 0 && panel.ActualWidth > 200);
+            var added = new TextBlock { Text = "Synthetic addition", FontSize = 12 };
+            var later = new Button { Content = "Synthetic later control", FontSize = 12, Visibility = Visibility.Collapsed };
+            column.Children.Add(added);
+            column.Children.Add(later);
+            await Task.Delay(500);
+            later.Visibility = Visibility.Visible;
+            await Task.Delay(500);
+            var laterText = Descendants(later).OfType<TextBlock>().SingleOrDefault();
+            Check(Math.Abs(added.FontSize - 15) < .01 && Math.Abs(later.FontSize - 15) < .01 && laterText is { } inside && Math.Abs(inside.FontSize - 15) < .01,
+                $"text built into a page afterwards takes the largest size once ({added.FontSize:0.##}, {later.FontSize:0.##}, {laterText?.FontSize:0.##} of 12)");
+            column.Children.Remove(added);
+            column.Children.Remove(later);
+
+            // Rows the list realizes as it scrolls take it as the list prepares them.
             var list = Descendants((DependencyObject)inner.Content).OfType<ListView>().Single();
             var realized = list.ItemsPanelRoot?.Children.Count ?? 0;
             var containers = list.ItemsPanelRoot?.Children.ToArray() ?? [];
@@ -675,7 +681,7 @@ internal static class AdminHeaderClearanceNativeFixture
             // Leaving Admin while a page is still being looked at.
             await open(AdminRoute.Maintenance);
             await open(AdminRoute.HomeSections);
-            Check(watching(), "the page is being looked at before Admin is left");
+            Check(watching(), "the page is watched before Admin is left");
             outer.Navigate(typeof(Page));
             var left = walks();
             Check(!watching(), "leaving Admin ends the watch at once");
