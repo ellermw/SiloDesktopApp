@@ -176,6 +176,19 @@ public static class OverlayRegistry
         new("availability",       "Availability",     OverlayPosition.TopLeft,     false, d => FormatAvailability(d)),
     ];
 
+    /// <summary>The lines a combined format badge may split into when it must share its edge (official
+    /// <c>formatOverlayLines</c>): the video format over the audio, or resolution over dynamic range.</summary>
+    public static IReadOnlyList<string> FormatLines(string id, OverlayData data)
+    {
+        if (id is not ("resolution_hdr" or "resolution_hdr_audio")) return [];
+        var resolution = FormatResolution(data.Resolution);
+        if (id == "resolution_hdr" && resolution is null) return [];
+        var video = new[] { resolution, FormatHdr(data.Hdr) }.OfType<string>().ToArray();
+        if (id != "resolution_hdr_audio" || string.IsNullOrWhiteSpace(data.Audio)) return video;
+        var line = string.Join(" ", video);
+        return line.Length > 0 ? [line, data.Audio] : [data.Audio];
+    }
+
     public static string? ValueKey(string id, OverlayData data) => id switch
     {
         "resolution" => data.Resolution, "hdr" => data.Hdr, "audio" => data.Audio, "audio_channels" => data.AudioChannels,

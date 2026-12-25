@@ -137,7 +137,9 @@ public sealed class CurrentItemCardParityTests
         Assert.Contains("private void DismissButton_Tapped", code);
         Assert.Contains("x:Name=\"QuickWatchedButton\"", xaml);
         Assert.Contains("QuickWatchedButton_Click", code);
-        Assert.Contains("x:Name=\"EpisodeWatchedInline\"", xaml);
+        // Official #6456: a watched still carries the check in its corner, not a tick beside the title.
+        Assert.Contains("controls:CardWatchStatusIndicator x:Name=\"WatchStatus\"", xaml);
+        Assert.DoesNotContain("EpisodeWatchedInline", xaml);
         Assert.DoesNotContain("x:Name=\"EpisodeWatchedBadge\"", xaml);
         Assert.Contains("MediaCardProgressGeometry.Calculate", code);
     }
