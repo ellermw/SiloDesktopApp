@@ -58,6 +58,9 @@ internal static class HomeLeaveReturnNativeFixture
         await rig.Arrive().WaitAsync(TimeSpan.FromSeconds(5));
         await Until(rig.AllLoaded, "the Continue Watching row to load", rig.Describe, 10000);
         var rowId = rig.RowIds[0];
+        var layoutBatch = typeof(HomeViewModel).GetField("_layoutSectionBatch", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        if (layoutBatch.GetValue(rig.Vm) is ValueTuple<int, Task> batch)
+            await batch.Item2.WaitAsync(TimeSpan.FromSeconds(5));
         var cacheTimestamp = typeof(HomeViewModel).GetField("_lastLoadedAt", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var refreshInProgress = typeof(HomeViewModel).GetField("_realtimeRefreshInProgress", BindingFlags.Instance | BindingFlags.NonPublic)!;
         DateTime CacheAgeFrom() => (DateTime)cacheTimestamp.GetValue(rig.Vm)!;
@@ -77,7 +80,7 @@ internal static class HomeLeaveReturnNativeFixture
                 "the server's whole-item position to appear", rig.Describe, 10000);
             Require(rig.Row(rowId)!.Items[0].DurationSeconds == 200,
                 () => "The refreshed item card lost the whole-item duration.");
-            Require(CacheAgeFrom() == initialCacheTimestamp, () => "An earlier part renewed the full Home cache.");
+            Require(CacheAgeFrom() == DateTime.MinValue, () => "An earlier part renewed the full Home cache.");
             rig.Vm.Receive(new PlaybackProgressUpdated(card.ContentId, 100, 100, false)
                 { RefreshServerProgress = true, CanCompleteMultipartItem = true });
             await Until(() => CacheAgeFrom() > initialCacheTimestamp, "a final part to renew the full Home cache", rig.Describe);

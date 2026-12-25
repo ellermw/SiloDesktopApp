@@ -370,6 +370,10 @@ internal static partial class EpisodeQuickPlayNativeFixture
                 : """{"api_version":1,"manifest_revision":28,"supports_batched_effective":true}""");
             if (path == "/api/v2/settings/values/effective")
             {
+                if (MultipartGrid && request.RequestUri.Query.Contains("ui.disabled_library_ids", StringComparison.Ordinal))
+                    return Json("""{"items":[{"key":"ui.disabled_library_ids","value":[]}]}""");
+                if (MultipartGrid && request.RequestUri.Query.Contains("ui.library_page_state", StringComparison.Ordinal))
+                    return Json("""{"items":[{"key":"ui.remember_library_page_state","value":false},{"key":"ui.library_page_state","value":{"version":1,"libraries":{}}}]}""");
                 if (AppLanguage != null && request.RequestUri.Query.Contains("ui.app_language"))
                 {
                     var tag = AppLanguage;
