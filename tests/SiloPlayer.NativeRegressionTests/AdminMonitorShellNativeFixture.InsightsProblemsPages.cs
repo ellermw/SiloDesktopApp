@@ -236,11 +236,11 @@ internal static partial class AdminMonitorShellNativeFixture
             await Wait(() => Summary("Problems") == "Showing 11–20 of 23 items");
             await Press(() => Pager("Problems", "Next"), "pages: the third page before a session");
             await Wait(() => Summary("Problems") == "Showing 21–23 of 23 items");
-            var left = (ScrollViewer)Field(insights, "_scroll")!;
+            var leftScroll = (ScrollViewer)Field(insights, "_scroll")!;
             var session = Find<Button>("AdminInsightsProblemsSession_page-21_ended_before_picture")!;
             session.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.5 });
             await Task.Delay(400);
-            var offset = left.VerticalOffset;
+            var leftOffset = leftScroll.VerticalOffset;
             var leaving = insights;
             Invoke(session);
             await Wait(() => shell.CurrentRequest.Route == AdminRoute.PlaybackHistory);
@@ -250,10 +250,10 @@ internal static partial class AdminMonitorShellNativeFixture
             insights = (AdminInsightsPage)inner.Content;
             await Loaded();
             var returned = (ScrollViewer)Field(insights, "_scroll")!;
-            await Wait(() => Math.Abs(returned.VerticalOffset - offset) <= 2, 4000);
-            Check(offset > 0 && Summary("Problems") == "Showing 21–23 of 23 items" && Summary("Groups") == "Showing 11–14 of 14 items" &&
+            await Wait(() => Math.Abs(returned.VerticalOffset - leftOffset) <= 2, 4000);
+            Check(leftOffset > 0 && Summary("Problems") == "Showing 21–23 of 23 items" && Summary("Groups") == "Showing 11–14 of 14 items" &&
                 Summary("Refusals") == "Showing 1–10 of 12 items", $"pages: Back from a session returns to each list's page: {Summary("Groups")} | {Summary("Problems")} | {Summary("Refusals")}");
-            Check(Math.Abs(returned.VerticalOffset - offset) <= 2, $"pages: and to the scroll position ({returned.VerticalOffset:0} of {offset:0})");
+            Check(Math.Abs(returned.VerticalOffset - leftOffset) <= 2, $"pages: and to the scroll position ({returned.VerticalOffset:0} of {leftOffset:0})");
             await CaptureAsync(frame, "insights-problems-pages-returned-page3-1440.png");
             await Press(() => Pager("Problems", "Previous"), "pages: Previous after returning");
             await Wait(() => Summary("Problems") == "Showing 11–20 of 23 items");
