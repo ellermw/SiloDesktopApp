@@ -212,6 +212,7 @@ internal sealed partial class AdminAppearanceOverlayEditor : StackPanel
             Host(HorizontalAlignment.Left, VerticalAlignment.Center), Host(HorizontalAlignment.Right, VerticalAlignment.Center));
         _poster.Children.Add(_download);
         _poster.Children.Add(_watchStatus);
+        _watchStatus.Resized += UpdatePreview;
         AutomationProperties.SetAutomationId(_poster, "AppearanceOverlayPreview");
         contents.Children.Add(new Border
         {
@@ -226,24 +227,12 @@ internal sealed partial class AdminAppearanceOverlayEditor : StackPanel
         _placeholder.Text = T.T("web.common.overlays.previewPlaceholder." + _variant).ToUpperInvariant();
         _placeholder.Opacity = .3;
         var geometry = CardOverlayGeometry.ForPoster(_poster.Width, _prefs.Preset);
-        _watchStatus.Update(_variant switch
-        {
-            "movie" => new UserState { Played = true },
-            "show" => new UserState { Played = false, WatchedCount = 5, UnplayedCount = 3 },
-            _ => null,
-        }, geometry);
+        _watchStatus.Update(PreviewWatchState(_variant), geometry, borderInset: 0);
         // requestDownloadBarPercent: the bar belongs to an enabled request_status badge.
         var download = _variant == "requested" && _prefs.Items["request_status"].Enabled;
         _download.Visibility = download ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var panel in _previewPanels)
-        {
-            panel.Spacing = geometry.StackGap;
-            panel.Margin = new(geometry.EdgeInset, geometry.EdgeInset, geometry.EdgeInset,
-                geometry.EdgeInset + (panel.VerticalAlignment == VerticalAlignment.Bottom && download ? CardOverlayGeometry.ProgressBarClearance : 0));
-            panel.MaxWidth = _poster.Width - 2 * geometry.EdgeInset;
-        }
-        if (_watchStatus.Visibility == Visibility.Visible)
-            _previewPanels[0].MaxWidth = Math.Max(0, _poster.Width - 2 * geometry.EdgeInset - _watchStatus.ReservedWidth - geometry.StackGap);
+        foreach (var panel in _previewPanels) panel.Spacing = geometry.StackGap;
+        CardBadgeHosts.ArrangePreview([.. _previewPanels], _watchStatus, geometry, _poster.Width, download, _service.ManifestRevision < 25);
         var listed = _images.Select(image => image.Ref).ToHashSet(StringComparer.Ordinal);
         // Cards drop image refs the library no longer lists (withoutUnlistedImages).
         var previewItems = _prefs.Items.ToDictionary(pair => pair.Key, pair => pair.Value with
@@ -254,6 +243,14 @@ internal sealed partial class AdminAppearanceOverlayEditor : StackPanel
         }, StringComparer.Ordinal);
         _preview.Show(CardBadgeHosts.ForData(Sample(_variant), _service, geometry.Scale, _prefs with { Items = previewItems }));
     }
+
+    /// <summary>The official OVERLAY_PREVIEW_WATCH_STATES: a watched movie, a show with episodes left, a title nobody has started.</summary>
+    internal static UserState? PreviewWatchState(string variant) => variant switch
+    {
+        "movie" => new() { Played = true },
+        "show" => new() { Played = false, WatchedCount = 5, UnplayedCount = 3 },
+        _ => null,
+    };
 
     /// <summary>The official OVERLAY_PREVIEW_SAMPLES (lib/overlays/sample-data.ts).</summary>
     internal static OverlayData Sample(string variant)

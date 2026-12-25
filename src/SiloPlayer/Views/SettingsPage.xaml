@@ -496,6 +496,8 @@
                                     <StackPanel x:Name="OverlayPreviewRightEdge" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="4" />
                                     <StackPanel x:Name="OverlayPreviewBottomLeft" HorizontalAlignment="Left" VerticalAlignment="Bottom" Spacing="4" />
                                     <StackPanel x:Name="OverlayPreviewBottomRight" HorizontalAlignment="Right" VerticalAlignment="Bottom" Spacing="4" />
+                                    <ProgressBar x:Name="OverlayPreviewDownload" Minimum="0" Maximum="100" Value="43" Height="4" VerticalAlignment="Bottom" IsHitTestVisible="False" Visibility="Collapsed" />
+                                    <controls:CardWatchStatusIndicator x:Name="OverlayPreviewWatch" />
                                 </Grid>
                             </Border>
                             <TextBlock x:Name="NavigationPreviewCaption" Text="The Midnight Signal" HorizontalAlignment="Center" FontWeight="SemiBold" />

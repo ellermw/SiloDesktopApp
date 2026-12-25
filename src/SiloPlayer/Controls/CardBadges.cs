@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -10,7 +11,9 @@ using Windows.Foundation;
 namespace SiloPlayer.Controls;
 
 internal readonly record struct CardBadge(OverlayPosition Corner, string Text, string OverlayId, OverlayItemConfig Config, string Preset, double Scale,
-    OverlayStyle? Style = null, string? ValueKey = null, CardOverlayService? Images = null, Func<string>? DisplayText = null);
+    OverlayStyle? Style = null, string? ValueKey = null, CardOverlayService? Images = null, Func<string>? DisplayText = null,
+    // A combined format badge's lines, newline separated, when it may split beside the watch-status mark.
+    string? Lines = null);
 
 internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottomLeft, Panel bottomRight, Panel leftEdge, Panel rightEdge)
 {
@@ -21,6 +24,9 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
         (Panel)card.FindName("OverlayLeftEdge"), (Panel)card.FindName("OverlayRightEdge"));
 
     private CardBadge[] _shown = [];
+    // The top-left badges as they may give way to the watch-status mark (none in the band layout).
+    private readonly List<TopBadgeFitter> _fitters = [];
+    private bool _arranging, _clearing;
     private double _topLeftMaxWidth = double.NaN;
     private OverlayBottomRows? _bottomRows;
     private Border? _bottomBand;
@@ -38,6 +44,8 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
     internal static CardBadgeHosts Create(Grid parent, CardOverlayGeometry geometry, double progressClearance = 0, double bottomRightClearance = 0)
     {
         KeepLeftToRight(parent);
+        // Over a progress bar the bottom badges clear it by the card's own inset (official #6456).
+        if (progressClearance > 0) progressClearance = geometry.BadgeBottomInset(true, TextFactor) - geometry.EdgeInset;
         StackPanel Host(HorizontalAlignment horizontal, VerticalAlignment vertical)
         {
             var stack = new StackPanel { Spacing = geometry.StackGap, HorizontalAlignment = horizontal, VerticalAlignment = vertical,
@@ -51,11 +59,34 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             { _bottomRightClearance = bottomRightClearance };
     }
 
-    internal void ReserveWatchStatus(double width, CardOverlayGeometry geometry, double reservedWidth)
+    private static double TextFactor => App.Services?.GetService<AccessibilityService>()?.TextScaleFactor ?? 1;
+
+    /// <summary>
+    /// Lays a settings preview out as a card lays out: the same corner inset, progress-bar floor and room beside the
+    /// watch mark. <paramref name="corners"/>: top left and right, bottom left and right, left and right edge.
+    /// </summary>
+    internal static void ArrangePreview(Panel[] corners, CardWatchStatusIndicator mark, CardOverlayGeometry geometry, double width, bool progress, bool legacyTopRight)
     {
         var edge = geometry.EdgeInset;
-        topLeft.MaxWidth = Math.Max(0, width - 2 * edge - reservedWidth - geometry.StackGap);
-        topRight.Margin = new Thickness(edge, edge + geometry.WatchStatusSize + geometry.StackGap, edge, edge);
+        var bottom = geometry.BadgeBottomInset(progress, TextFactor);
+        foreach (var corner in corners)
+        {
+            corner.Margin = new Thickness(edge, edge, edge, corner.VerticalAlignment == VerticalAlignment.Bottom ? bottom : edge);
+            corner.MaxWidth = Math.Max(0, width - 2 * edge);
+        }
+        if (mark.Visibility != Visibility.Visible) return;
+        corners[0].MaxWidth = Math.Max(0, width - 2 * edge - mark.ReservedWidth - geometry.WatchGap);
+        if (legacyTopRight) corners[1].Margin = new Thickness(edge, Math.Max(edge, mark.BottomEdge + geometry.StackGap), edge, edge);
+    }
+
+    internal void ReserveWatchStatus(double width, CardOverlayGeometry geometry, CardWatchStatusIndicator mark)
+    {
+        var edge = geometry.EdgeInset;
+        var shown = mark.Visibility == Visibility.Visible;
+        topLeft.MaxWidth = Math.Max(0, width - 2 * edge - (shown ? mark.ReservedWidth + geometry.WatchGap : 0));
+        // Only legacy positions use the top-right host. Clear the actual check or count.
+        topRight.Margin = new Thickness(edge, shown ? Math.Max(edge, mark.BottomEdge + geometry.StackGap) : edge, edge, edge);
+        Layout();
     }
 
     // Badge corners are positions on the artwork, which never mirrors: top-left is the left
@@ -81,6 +112,7 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
                 bottomLeft.DispatcherQueue.TryEnqueue(() =>
                 {
                     if (bottomLeft.IsLoaded && _shown.Length > 0 && _bottomRows is null) Show(_shown);
+                    else if (bottomLeft.IsLoaded) Layout(); // a fit waits for the fonts a loaded badge has
                 });
             };
             // WinUI can deliver a queued Unloaded after the card is back in the tree.
@@ -124,12 +156,17 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
         var scale = badges.Count > 0 ? badges[0].Scale : 1;
         if (_bottomRows is not null) { _bottomRows.Gap = 8 * scale; _bottomRows.StackGap = look.StackGap * scale; }
         foreach (var host in new[] { topLeft, topRight, leftEdge, rightEdge }.OfType<StackPanel>()) host.Spacing = look.StackGap * scale;
-        FrameworkElement Build(CardBadge badge) => OverlayBadgeRenderer.Build(badge.Text, badge.OverlayId, badge.Config with { Position = badge.Corner }, badge.Preset, badge.Scale, badge.Style, badge.ValueKey, badge.Images, badge.DisplayText, _lifetime);
+        FrameworkElement Build(CardBadge badge, Action? changed = null) => OverlayBadgeRenderer.Build(badge.Text, badge.OverlayId, badge.Config with { Position = badge.Corner }, badge.Preset, badge.Scale, badge.Style, badge.ValueKey, badge.Images, badge.DisplayText, _lifetime, changed);
         foreach (var badge in badges.Where(badge => badge.Corner is not OverlayPosition.BottomLeft and not OverlayPosition.BottomRight && !(_band && badge.Corner == OverlayPosition.TopLeft)))
         {
-            var element = Build(badge); var host = Host(badge.Corner);
+            TopBadgeFitter? fitter = null;
+            var host = Host(badge.Corner);
+            // A late picture or a new caption changes a top-left badge's size after it was fitted.
+            var element = Build(badge, ReferenceEquals(host, topLeft) ? () => ContentChanged(fitter, part: false) : null);
             element.HorizontalAlignment = badge.Corner is OverlayPosition.TopRight or OverlayPosition.RightEdge ? HorizontalAlignment.Right : HorizontalAlignment.Left;
             host.Children.Add(element);
+            if (ReferenceEquals(host, topLeft) && element is Border built)
+                _fitters.Add(fitter = new(badge, built, () => ContentChanged(fitter, part: true)));
         }
         var left = badges.Where(badge => badge.Corner == OverlayPosition.BottomLeft).ToArray();
         var right = badges.Where(badge => badge.Corner == OverlayPosition.BottomRight).ToArray();
@@ -180,6 +217,13 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
         GradientStops = { new() { Color = Microsoft.UI.ColorHelper.FromArgb(217, 0, 0, 0), Offset = 0 }, new() { Color = Microsoft.UI.ColorHelper.FromArgb(153, 0, 0, 0), Offset = .55 }, new() { Color = Microsoft.UI.ColorHelper.FromArgb(0, 0, 0, 0), Offset = 1 } },
     };
 
+    private void ContentChanged(TopBadgeFitter? fitter, bool part)
+    {
+        if (fitter is null || _clearing) return;
+        fitter.Invalidate(part);
+        if (!_arranging && _lifetime.Attached) Layout();
+    }
+
     private void Layout()
     {
         var width = (bottomLeft.Parent as FrameworkElement)?.ActualWidth ?? 0;
@@ -195,6 +239,20 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             var rail = host == leftEdge || host == rightEdge;
             var maximum = Math.Min(host.MaxWidth, width > 0 ? width * (rail ? .6 : 1) - (rail ? 0 : host.Margin.Left + host.Margin.Right) : host.MaxWidth);
             if (!double.IsFinite(maximum)) continue;
+            if (host == topLeft && _fitters.Count > 0 && _fitters.Count == host.Children.Count)
+            {
+                // Beside a watch-status mark the badges give way to its real width (official TopFittedBadge).
+                var beside = (bottomLeft.Parent as Panel)?.Children.OfType<CardWatchStatusIndicator>()
+                    .Any(mark => mark.Visibility == Visibility.Visible) == true;
+                // Text measures with the app's font only once it is in the window, so a fit waits for that.
+                var arranging = _arranging;
+                _arranging = true;
+                for (var index = 0; index < _fitters.Count; index++)
+                    if (beside && topLeft.IsLoaded) _fitters[index].Fit(host, index, maximum, _lifetime);
+                    else _fitters[index].Restore(host, index, maximum);
+                _arranging = arranging;
+                continue;
+            }
             foreach (var child in host.Children.OfType<FrameworkElement>()) OverlayBadgeMeasure.Limit(child, maximum);
         }
         UpdateRailInset();
@@ -213,7 +271,10 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
     public void UpdateGeometry() => Layout();
     public void Clear()
     {
+        _clearing = true; // retiring badges reset themselves; nothing should fit what is being dropped
         _lifetime.Clear();
+        _clearing = false;
+        _fitters.Clear();
         foreach (var host in new[] { topLeft, topRight, bottomLeft, bottomRight, leftEdge, rightEdge }) host.Children.Clear();
         _bottomRows?.Children.Clear();
         if (_bottomBand is not null) _bottomBand.Child = null;
@@ -234,6 +295,10 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
         OverlayPosition.LeftEdge => leftEdge, OverlayPosition.RightEdge => rightEdge, _ => topLeft,
     };
 
+    // The two pills a combined format badge breaks onto where one will not fit beside the watch mark.
+    private static string? SplitLines(string id, OverlayData data)
+        => OverlayRegistry.FormatLines(id, data) is { Count: > 1 } lines ? string.Join('\n', lines) : null;
+
     internal static List<CardBadge> ForData(OverlayData data, CardOverlayService service, double scale, CardOverlayPrefs? document = null, Func<string>? requestStatus = null)
     {
         var prefs = document?.Items ?? service.GetPrefs();
@@ -249,7 +314,8 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             var position = service.DisplayPosition(config.Position);
             var limit = position is OverlayPosition.LeftEdge or OverlayPosition.RightEdge ? 4 : 3;
             if (counts.GetValueOrDefault(position) >= limit) continue;
-            result.Add(new(position, value, definition.Id, config, document?.Preset ?? service.Preset, scale, document is null ? service.Style : document.Style, OverlayRegistry.ValueKey(definition.Id, data), service, definition.Id == "request_status" ? requestStatus : null));
+            result.Add(new(position, value, definition.Id, config, document?.Preset ?? service.Preset, scale, document is null ? service.Style : document.Style, OverlayRegistry.ValueKey(definition.Id, data), service, definition.Id == "request_status" ? requestStatus : null,
+                SplitLines(definition.Id, data)));
             counts[position] = counts.GetValueOrDefault(position) + 1;
         }
         return result;
@@ -317,7 +383,7 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
             var position = service.DisplayPosition(config.Position);
             var limit = position is OverlayPosition.LeftEdge or OverlayPosition.RightEdge ? 4 : 3;
             if (cornerCounts.GetValueOrDefault(position) >= limit) continue;
-            badges.Add(new(position, value, definition.Id, config, service.Preset, scale, service.Style, OverlayRegistry.ValueKey(definition.Id, data), service));
+            badges.Add(new(position, value, definition.Id, config, service.Preset, scale, service.Style, OverlayRegistry.ValueKey(definition.Id, data), service, Lines: SplitLines(definition.Id, data)));
             cornerCounts[position] = cornerCounts.GetValueOrDefault(position) + 1;
         }
         return badges;
