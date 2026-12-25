@@ -92,6 +92,9 @@ internal static class OverlayBadgeRenderer
                 TextTrimming = score ? TextTrimming.None : TextTrimming.CharacterEllipsis,
                 Foreground = foreground, VerticalAlignment = VerticalAlignment.Center,
             };
+            // A stacked rating's original can be rebuilt off-tree, before its implicit style applies.
+            // The fitter measures this label and copies its font to both stacked lines.
+            if (Application.Current.Resources.TryGetValue("ThemeFontFamily", out var font) && font is FontFamily family) label.FontFamily = family;
             if (accessibility is { TextScaleFactor: > 1 }) accessibility.SetLayoutTextSize(label, look.FontSize * scale, look.FontSize * scale);
             return label;
         }

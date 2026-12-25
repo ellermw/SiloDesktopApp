@@ -320,6 +320,35 @@ internal static class CardBadgeFitNativeFixture
             await CheckForm(true);
             if (Registrations() != initial) failures.Add("wide: split pill registrations grew on reload.");
         }
+
+        // While the stack is shown, a refresh rebuilds the original label outside the visual tree.
+        page.Children.Clear();
+        Set(overlays, "_document", Prefs(("rating_imdb", OverlayPosition.TopLeft)));
+        var rating = new LandscapeCard { MediaItem = Item("watched", States[0].State) };
+        rating.SetCardWidth(62, 62); // leave 20px inside the pill so the stacked lines shrink together
+        page.Children.Add(rating);
+        var font = (FontFamily)Application.Current.Resources["ThemeFontFamily"];
+        async Task<(double Size, double Width)[]> RatingLines(string phase)
+        {
+            await Task.Delay(150); page.UpdateLayout();
+            var host = Corner(rating, "TopLeft")!;
+            var lines = Descendants<TextBlock>(host).ToArray();
+            if (host.Children.SingleOrDefault() is not Border { Child: StackPanel { Orientation: Orientation.Vertical } }
+                || lines.Length != 2 || lines.Any(line => line.FontFamily.Source != font.Source || line.ActualWidth <= 0))
+                failures.Add($"wide rating {phase}: expected two visible stacked lines in the app font.");
+            return lines.Select(line => (line.FontSize, line.ActualWidth)).ToArray();
+        }
+        var first = await RatingLines("initial");
+        var pill = Corner(rating, "TopLeft")!.Children.Single();
+        ((Action)Field(overlays, nameof(CardOverlayService.Changed)))();
+        if (!first.SequenceEqual(await RatingLines("refresh")) || ReferenceEquals(pill, Corner(rating, "TopLeft")!.Children.Single()))
+            failures.Add("wide rating: overlay refresh did not rebuild the stack with the same fitted sizes and widths.");
+        page.Children.Remove(rating);
+        await Task.Delay(120);
+        if (rating.IsLoaded) failures.Add("wide rating: card did not unload between visits.");
+        page.Children.Add(rating);
+        if (!first.SequenceEqual(await RatingLines("reload")))
+            failures.Add("wide rating: fitted sizes or widths changed after reloading the card.");
     }
 
     private static async Task DetailCardsAsync(StackPanel page, AccessibilityService accessibility, CardOverlayService overlays, List<string> failures)
