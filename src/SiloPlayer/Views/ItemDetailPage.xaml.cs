@@ -3440,7 +3440,8 @@ public sealed partial class ItemDetailPage : Page
             };
             void AdoptPartyTarget()
             {
-                if (targetChoice.SelectedItem != null || EmbeddedPlayback?.FirstUnwatched is not { } known) return;
+                // Once the room is being created, what was confirmed stands.
+                if (!targetChoice.IsEnabled || targetChoice.SelectedItem != null || EmbeddedPlayback?.FirstUnwatched is not { } known) return;
                 defaultChoice = targetChoice.Items.Cast<ComboBoxItem>().FirstOrDefault(choice => ((Episode)choice.Tag).ContentId == known);
                 if (defaultChoice == null) return;
                 defaultTarget = known;
