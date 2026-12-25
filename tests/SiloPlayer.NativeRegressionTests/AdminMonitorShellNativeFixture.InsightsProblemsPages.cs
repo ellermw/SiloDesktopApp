@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
@@ -245,6 +246,10 @@ internal static partial class AdminMonitorShellNativeFixture
             Invoke(session);
             await Wait(() => shell.CurrentRequest.Route == AdminRoute.PlaybackHistory);
             await Task.Delay(400);
+            var kept = typeof(AdminInsightsPage).GetField("ProblemsReturns", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            object?[] found = [leaving.Location, null];
+            var stored = (bool)kept.GetType().GetMethod("TryGetValue")!.Invoke(kept, found)!;
+            Program.Log($"TRACE problems kept: {stored}, offset {(stored ? found[1]!.GetType().GetProperty("Offset")!.GetValue(found[1]) : null)}");
             inner.GoBack();
             await Wait(() => inner.Content is AdminInsightsPage page && !ReferenceEquals(page, leaving));
             insights = (AdminInsightsPage)inner.Content;

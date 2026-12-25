@@ -187,6 +187,8 @@ internal static partial class AdminMonitorShellNativeFixture
             await Loaded();
 
             // ── With data ────────────────────────────────────
+            // The Refresh above marks reads for a few seconds; the first read checked below is a plain one.
+            await Task.Delay(AdminInsightsIntervals.RefreshWindow);
             data.ProblemsTruncated = true;
             reads = ReadsOf("/insights/capabilities");
             await Open(Request(("tab", "problems")));

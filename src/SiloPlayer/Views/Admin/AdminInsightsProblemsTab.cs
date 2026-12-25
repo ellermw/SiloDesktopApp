@@ -49,6 +49,9 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     private AdminInsightsProblemsJump? _jump;
     /// <summary>A part was built since the last layout and text size pass.</summary>
     private bool _rebuilt;
+    /// <summary>The result on screen is the paged one.</summary>
+    private bool _paged;
+    private bool _awaitingLoad;
 
     private V View => V.Parse(Page.Location.Query);
     private AdminInsightsProblemsSaved Saved => Page.ProblemsSaved;
@@ -162,7 +165,14 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         AutoscanUi.SetChildren(_body, sections);
         foreach (var card in new[] { _groupsCard, _problemsCard, _refusalsCard }) card?.SetUpdating(Updating);
         if (page != null && !Updating) LeaveEmptyPages(page);
-        _body.DispatcherQueue.TryEnqueue(() => AfterRender(page != null));
+        _paged = page != null;
+        _body.DispatcherQueue.TryEnqueue(AfterRender);
+        // The first body of a visit can be built before it is in the tree: what waits for it runs when it gets there.
+        if (!_body.IsLoaded && !_awaitingLoad)
+        {
+            _awaitingLoad = true;
+            _body.Loaded += (_, _) => _body.DispatcherQueue.TryEnqueue(AfterRender);
+        }
         return _body;
     }
 
@@ -173,7 +183,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     /// What waits for the new controls to be in the tree: the app's text size, the focus, a jump to a list, and the scroll position
     /// of a visit returned to. A jump and the scroll wait for the read on its way, a re-read of cached rows included.
     /// </summary>
-    private void AfterRender(bool paged)
+    private void AfterRender()
     {
         if (!_body.IsLoaded) return;
         if (_rebuilt)
@@ -188,7 +198,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         var view = View;
         if (_jump is not { } jump || (jump.Refused ? view.RefusalKind : view.ProblemKind) != jump.Kind) return;
         _jump = null;
-        if (paged) (jump.Refused ? _refusalsCard : _problemsCard)?.Reveal();
+        if (_paged) (jump.Refused ? _refusalsCard : _problemsCard)?.Reveal();
     }
 
     private void RestoreFocus()
