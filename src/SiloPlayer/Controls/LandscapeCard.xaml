@@ -56,9 +56,6 @@
                 </Image>
             </Grid>
 
-            <!-- A watched still's emerald check (official #6456); built only for watched cards. -->
-            <controls:CardWatchStatusIndicator x:Name="WatchStatus" x:DeferLoadStrategy="Lazy" />
-
             <!-- Progress bar at bottom -->
             <Grid
                 x:Name="ProgressContainer"
@@ -124,6 +121,9 @@
             <StackPanel x:Name="OverlayBottomRight" Orientation="Vertical" Spacing="4" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="8" IsHitTestVisible="False" />
             <StackPanel x:Name="OverlayLeftEdge" x:DeferLoadStrategy="Lazy" Spacing="4" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8" IsHitTestVisible="False" />
             <StackPanel x:Name="OverlayRightEdge" x:DeferLoadStrategy="Lazy" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8" IsHitTestVisible="False" />
+
+            <!-- Above the band's full-width scrim, below the hover layers. -->
+            <controls:CardWatchStatusIndicator x:Name="WatchStatus" x:DeferLoadStrategy="Lazy" />
 
             <Border
                 x:Name="HoverDim"

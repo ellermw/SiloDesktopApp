@@ -5,9 +5,11 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Home;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
+using SiloPlayer.Views;
 
 /// <summary>
 /// Official #6456: top-left badges share their edge with the watch-status mark and give way to its real width; a
@@ -110,6 +112,9 @@ internal static class CardBadgeFitNativeFixture
             if (stacked.Count == 0) failures.Add("no card showed a rating's source over its score.");
             else Program.Log($"INFO: badge fit stacked ratings: {stacked.Count}, first {stacked[0]}.");
             await LiveTextSizeAsync(page, accessibility, overlays, local, failures);
+            await WideAlternativesAsync(page, accessibility, overlays, failures);
+            await DetailCardsAsync(page, accessibility, overlays, failures);
+            await ProfilePreviewAsync(page, overlays, failures);
             await OlderManifestAsync(page, accessibility, overlays, local, failures);
             await FitsPerBindAsync(page, overlays);
             TextSize(local, "x-large"); // an 85 px card splits its combined format beside a four-digit count at this size
@@ -180,7 +185,14 @@ internal static class CardBadgeFitNativeFixture
         foreach (var badge in leaves)
         {
             var bounds = Within(card, badge);
-            if (badge is Border { Child: StackPanel { Orientation: Orientation.Vertical } }) stacked.Add(label);
+            if (badge is Border { Child: StackPanel { Orientation: Orientation.Vertical } } rating)
+            {
+                stacked.Add(label);
+                // IsTextTrimmed misses clipping by the pill's parent. Include both lines and the chrome.
+                rating.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+                if (rating.DesiredSize.Width > Math.Min(rating.ActualWidth, top.MaxWidth) + .5)
+                    failures.Add($"{label}: stacked rating needs {rating.DesiredSize.Width} in {rating.ActualWidth}.");
+            }
             if (badge.ActualWidth <= 0) continue;
             if (bounds.Left < -.5 || bounds.Right > width + .5) failures.Add($"{label}: a badge leaves the card ({bounds.Left:0.#}..{bounds.Right:0.#}).");
             if (shown)
@@ -243,6 +255,172 @@ internal static class CardBadgeFitNativeFixture
         accessibility.Apply("default", "default", false, page);
         await Task.Delay(300);
         Program.Log("INFO: badge fit live text size checked on the same cards.");
+    }
+
+    private static async Task WideAlternativesAsync(StackPanel page, AccessibilityService accessibility, CardOverlayService overlays, List<string> failures)
+    {
+        page.Children.Clear();
+        var prefs = Prefs(("resolution_hdr_audio", OverlayPosition.TopLeft));
+        Set(overlays, "_document", prefs with { Preset = "band" });
+        var band = new LandscapeCard { MediaItem = Item("watched", States[0].State) };
+        page.Children.Add(band);
+        await Task.Delay(150); page.UpdateLayout();
+        var mark = Mark(band)!;
+        var art = (Panel)mark.Parent;
+        var scrim = art.Children.IndexOf(Corner(band, "TopLeft")!) - 1;
+        if (scrim < 0 || art.Children[scrim] is not Border { Background: LinearGradientBrush, ActualHeight: > 0 }
+            || mark.ActualWidth <= 0 || art.Children.IndexOf(mark) <= scrim)
+            failures.Add("band: the watched still's check must paint above its top scrim.");
+
+        page.Children.Clear();
+        Set(overlays, "_document", prefs);
+        var card = new LandscapeCard { MediaItem = Item("watched", States[0].State) };
+        card.SetCardWidth(315);
+        page.Children.Add(card);
+        await Task.Delay(150); page.UpdateLayout();
+        var top = Corner(card, "TopLeft")!;
+        // At small wide sizes the corner, check, gap and compact chrome take 42px. Leave
+        // room for 90% of the default text: condensable at default, split at Extra Large.
+        var threshold = 42 + Math.Ceiling(Descendants<TextBlock>(top).Single().ActualWidth * .9);
+        async Task CheckForm(bool split)
+        {
+            await Task.Delay(150); page.UpdateLayout();
+            var texts = Descendants<TextBlock>(top).ToArray();
+            var size = OverlayAppearance.Resolve("classic", null, null).FontSize * accessibility.TextScaleFactor;
+            if ((top.Children.Single() is StackPanel) != split || texts.Length != (split ? 2 : 1)
+                || texts.Any(t => Math.Abs(t.FontSize - size) > .01))
+                failures.Add($"wide: expected {(split ? "two pills" : "one pill")} at {size}px.");
+        }
+        card.SetCardWidth(70, 70);
+        await CheckForm(true);
+        card.SetCardWidth(threshold, 70);
+        await CheckForm(false);
+        accessibility.Apply("x-large", "default", false, page);
+        await CheckForm(true);
+        accessibility.Apply("default", "default", false, page);
+        await CheckForm(false);
+        card.SetCardWidth(70, 70);
+        await CheckForm(true);
+
+        static object Field(object owner, string name) => owner.GetType().GetField(name, Hidden)!.GetValue(owner)!;
+        int Registrations()
+        {
+            var hosts = Field(card, "_badges");
+            var fitter = ((System.Collections.IList)Field(hosts, "_fitters"))[0]!;
+            int Count(object lifetime) => ((System.Collections.ICollection)Field(lifetime, "_badges")).Count;
+            return Count(Field(hosts, "_lifetime")) + Count(Field(fitter, "_splitLifetime"));
+        }
+        var initial = Registrations();
+        for (var visit = 0; visit < 3; visit++)
+        {
+            page.Children.Remove(card);
+            await Task.Delay(120);
+            if (card.IsLoaded) failures.Add("wide: card did not unload between visits.");
+            page.Children.Add(card);
+            await CheckForm(true);
+            if (Registrations() != initial) failures.Add("wide: split pill registrations grew on reload.");
+        }
+    }
+
+    private static async Task DetailCardsAsync(StackPanel page, AccessibilityService accessibility, CardOverlayService overlays, List<string> failures)
+    {
+        page.Children.Clear();
+        var detail = new ItemDetailPage();
+        var create = typeof(ItemDetailPage).GetMethod("CreateDetailEpisodeCard", Hidden)!;
+        Set(overlays, "_document", Prefs(("edition", OverlayPosition.TopLeft)));
+        foreach (var rail in new[] { true, false })
+        {
+            var episode = new Episode { ContentId = "fit-episode", Title = "Episode", UserData = new(),
+                OverlaySummary = new() { Edition = "Extended collector's edition with director's commentary" } };
+            var card = (FrameworkElement)create.Invoke(detail, [episode, false, rail])!;
+            card.Width = 160;
+            page.Children.Add(card);
+            await Task.Delay(150); page.UpdateLayout();
+            var mark = Descendants<CardWatchStatusIndicator>(card).Single();
+            var art = (Grid)mark.Parent;
+            var top = art.Children.OfType<StackPanel>().Single(p => p.VerticalAlignment == VerticalAlignment.Top && p.HorizontalAlignment == HorizontalAlignment.Left);
+            var full = top.MaxWidth;
+            var refresh = (Action)card.Tag.GetType().GetProperty("Refresh")!.GetValue(card.Tag)!;
+            foreach (var (played, width) in new[] { (true, 160), (true, 210), (false, 160) })
+            {
+                card.Width = width;
+                episode.UserData = new() { Played = played };
+                refresh();
+                await Task.Delay(120); page.UpdateLayout();
+                var badge = top.Children.OfType<Border>().Single();
+                if ((mark.Visibility == Visibility.Visible) != played || badge.ActualWidth <= 0
+                    || (played && (mark.ActualWidth <= 0 || Within(art, badge).Right > Within(art, mark).Left - 2.5
+                        || Math.Abs(top.MaxWidth - (art.ActualWidth - 16 - mark.ReservedWidth - 3)) > .01))
+                    || (!played && Math.Abs(top.MaxWidth - full) > .01))
+                    failures.Add($"detail episode: incorrect reservation (rail={rail}, watched={played}, width={width}).");
+            }
+            page.Children.Remove(card);
+        }
+
+        // Failed manifest discovery retains stored top-right availability. A season has only
+        // one availability badge, so exercise both corners on separate retained cards.
+        Set(detail, "_seasonCardWidth", 185d);
+        Set(overlays, "_manifestUnavailable", true);
+        try
+        {
+            var season = new Season { ContentId = "fit-season", SeasonNumber = 1, EpisodeCount = 12345,
+                Availability = new() { Have = 12344, Total = 12345 }, UserData = new() { WatchedCount = 1, UnplayedCount = 12344 } };
+            Grid SeasonArt(OverlayPosition position)
+            {
+                Set(overlays, "_document", Prefs(("availability", position)) with { Style = new() { Size = 2 } });
+                var card = (Button)typeof(ItemDetailPage).GetMethod("CreateSeasonCard", Hidden)!.Invoke(detail, [season])!;
+                page.Children.Add(card);
+                return (Grid)((StackPanel)card.Content).Children[0];
+            }
+            var left = SeasonArt(OverlayPosition.TopLeft);
+            var right = SeasonArt(OverlayPosition.TopRight);
+            await Task.Delay(150); page.UpdateLayout();
+            static StackPanel Host(Grid art) => art.Children.OfType<StackPanel>().Single(p => p.Children.Count > 0);
+            var before = Host(left).MaxWidth;
+            accessibility.Apply("x-large", "default", false, page);
+            await Task.Delay(200); page.UpdateLayout();
+            if (Host(left).MaxWidth >= before || Within(left, Host(left)).Right > Within(left, left.Children.OfType<CardWatchStatusIndicator>().Single()).Left - 2.5
+                || Within(right, Host(right)).Top < Within(right, right.Children.OfType<CardWatchStatusIndicator>().Single()).Bottom + 3.5)
+                failures.Add("season: retained availability did not clear the enlarged count.");
+        }
+        finally
+        {
+            Set(overlays, "_manifestUnavailable", false);
+            accessibility.Apply("default", "default", false, page);
+        }
+    }
+
+    private static async Task ProfilePreviewAsync(StackPanel page, CardOverlayService overlays, List<string> failures)
+    {
+        page.Children.Clear();
+        var settings = new SettingsPage();
+        var preview = (Border)settings.FindName("NavigationPreviewPoster");
+        var top = (Panel)settings.FindName("OverlayPreviewTopLeft");
+        var mark = (CardWatchStatusIndicator)settings.FindName("OverlayPreviewWatch");
+        var update = typeof(SettingsPage).GetMethod("UpdateCardOverlayPreview", Hidden)!;
+        ((Panel)preview.Parent).Children.Remove(preview);
+        page.Children.Add(preview);
+        var layer = (Grid)preview.Child;
+        foreach (var variant in new[] { "movie", "show" })
+        foreach (var preset in new[] { "classic", "band" })
+        {
+            var prefs = Prefs(("resolution", OverlayPosition.TopLeft)) with { Preset = preset };
+            Set(overlays, "_document", prefs);
+            Set(settings, "_cardOverlayDraft", prefs);
+            Set(settings, "_cardOverlayPreviewVariant", variant);
+            update.Invoke(settings, null);
+            preview.Width = variant == "movie" ? 178 : 164;
+            await Task.Delay(120); page.UpdateLayout();
+            var item = variant == "movie" ? Item("watched", States[0].State) : Item("count", new() { WatchedCount = 5, UnplayedCount = 3 });
+            var poster = new PosterCard { SuppressImageLoading = true, MediaItem = item };
+            poster.SetCatalogGridLayout(layer.ActualWidth + 2);
+            page.Children.Add(poster);
+            await Task.Delay(150); page.UpdateLayout();
+            if (mark.ActualWidth <= 0 || top.ActualWidth <= 0 || Math.Abs(top.MaxWidth - Corner(poster, "TopLeft")!.MaxWidth) > .01
+                || Math.Abs(Within(layer, mark).Left + 1 - Within(poster, Mark(poster)!).Left) > 1)
+                failures.Add($"profile preview: {variant} {preset} differs from the poster at {layer.ActualWidth}px.");
+            page.Children.Remove(poster);
+        }
     }
 
     // Manifest 24 keeps a top-right badge under the mark; it must start below the text-sized mark.
@@ -400,7 +578,9 @@ internal static class CardBadgeFitNativeFixture
 
     private sealed class Services(IServiceProvider fallback, CardOverlayService overlays, AccessibilityService accessibility) : IServiceProvider
     {
+        private readonly SiloPlayer.Helpers.NavigationService navigation = new();
         public object? GetService(Type type) => type == typeof(CardOverlayService) ? overlays :
+            type == typeof(SiloPlayer.Helpers.NavigationService) ? navigation :
             type == typeof(AccessibilityService) ? accessibility : fallback.GetService(type);
     }
 }

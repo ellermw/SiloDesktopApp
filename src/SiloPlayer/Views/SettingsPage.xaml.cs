@@ -158,6 +158,8 @@ public sealed partial class SettingsPage : Page
         _cardOverlayService = App.Services.GetRequiredService<CardOverlayService>();
         _uiCustomizationService = App.Services.GetRequiredService<UICustomizationService>();
         this.InitializeComponent();
+        OverlayPreviewWatch.Resized += UpdateCardOverlayPreview;
+        ((Grid)NavigationPreviewPoster.Child).SizeChanged += (_, _) => UpdateCardOverlayPreview();
         InitializeWebhookOwnership();
         InitializeSettingsPresentation();
         InitializeAppLanguageSettings();
@@ -2525,13 +2527,17 @@ _webhookPlexAuthCts?.Cancel();
         };
         // The download sample, with its bar, as both of the web's previews show it.
         if (_cardOverlayPreviewVariant == "requested") data = global::SiloPlayer.Controls.AdminAppearanceOverlayEditor.Sample("requested");
-        var geometry = SiloPlayer.Core.Services.CardOverlayGeometry.ForPoster(NavigationPreviewPoster.Width - 2);
+        var layer = (Grid)NavigationPreviewPoster.Child;
+        var border = NavigationPreviewPoster.BorderThickness;
+        var width = layer.ActualWidth > 0 ? layer.ActualWidth
+            : NavigationPreviewPoster.Width - border.Left - border.Right - layer.Margin.Left - layer.Margin.Right;
+        var geometry = CardOverlayGeometry.ForPoster(width, _cardOverlayDraft.Preset);
         OverlayPreviewWatch.Update(global::SiloPlayer.Controls.AdminAppearanceOverlayEditor.PreviewWatchState(_cardOverlayPreviewVariant), geometry, borderInset: 0);
         var downloading = _cardOverlayPreviewVariant == "requested" && _cardOverlayDraft.Items.TryGetValue("request_status", out var status) && status.Enabled;
         OverlayPreviewDownload.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
         global::SiloPlayer.Controls.CardBadgeHosts.ArrangePreview(
             [OverlayPreviewTopLeft, OverlayPreviewTopRight, OverlayPreviewBottomLeft, OverlayPreviewBottomRight, OverlayPreviewLeftEdge, OverlayPreviewRightEdge],
-            OverlayPreviewWatch, geometry, NavigationPreviewPoster.Width - 2, downloading, _cardOverlayService.ManifestRevision < 25);
+            OverlayPreviewWatch, geometry, width, downloading, _cardOverlayService.ManifestRevision < 25);
         var scale = geometry.Scale;
         _cardPreviewHosts.Show(global::SiloPlayer.Controls.CardBadgeHosts.ForData(data, _cardOverlayService, scale, _cardOverlayDraft)
             .Where(badge => OverlayOffered(badge.OverlayId)).ToArray());

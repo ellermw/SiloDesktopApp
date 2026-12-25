@@ -20,6 +20,7 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original, Action pa
     internal static int Fits;
 
     private StackPanel? _split;
+    private BadgeLifetime? _splitLifetime;
     private StackedRating? _stacked;
     private int _content;
     private (double Available, int Content, double TextFactor, bool Beside, string? Words)? _fitted;
@@ -31,7 +32,10 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original, Action pa
     internal void Invalidate(bool part)
     {
         _content++;
-        if (!part) { _split = null; _stacked = null; }
+        if (part) return;
+        _split = null;
+        _splitLifetime?.Clear();
+        _stacked = null;
     }
 
     // The same room, content and typography give the same result, so the badge is left as it is.
@@ -136,8 +140,13 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original, Action pa
         var scale = Scale(badge);
         border.Padding = new Thickness(look.PaddingInline * scale, look.PaddingBlock * scale, look.PaddingInline * scale, look.PaddingBlock * scale);
         content.Spacing = look.IconGap * scale;
+        // A cached alternative can miss the accessibility tree walk while another form is shown.
+        var accessibility = App.Services?.GetService<AccessibilityService>();
+        var size = look.FontSize * scale;
+        var scaled = size * (accessibility?.TextScaleFactor ?? 1);
         foreach (var text in Texts(content))
         {
+            if (Math.Abs(text.FontSize - scaled) > .001) accessibility?.SetLayoutTextSize(text, size, size);
             text.Margin = default;
             text.RenderTransform = null;
             text.MaxWidth = double.PositiveInfinity;
@@ -221,13 +230,20 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original, Action pa
 
     private StackPanel BuildSplit(string[] lines, BadgeLifetime lifetime)
     {
+        // Register once per fitter. Retiring a split can happen inside the parent's detach loop.
+        if (_splitLifetime is null)
+        {
+            var parts = _splitLifetime = new BadgeLifetime();
+            lifetime.Add(() => parts.SetAttached(true), () => parts.SetAttached(false));
+        }
         var panel = new StackPanel { Spacing = Look(badge).StackGap * Scale(badge), HorizontalAlignment = HorizontalAlignment.Left };
+        void Changed() { if (ReferenceEquals(panel, _split)) partChanged(); }
         for (var index = 0; index < lines.Length; index++)
         {
             var text = lines[index];
             var config = badge.Config with { Position = OverlayPosition.TopLeft, ShowIcon = index == 0 ? badge.Config.ShowIcon : false, Image = index == 0 ? badge.Config.Image : null };
             var part = OverlayBadgeRenderer.Build(text, badge.OverlayId, config, badge.Preset, badge.Scale, badge.Style, null,
-                index == 0 ? badge.Images : null, () => text, lifetime, partChanged);
+                index == 0 ? badge.Images : null, () => text, _splitLifetime, Changed);
             panel.Children.Add(part);
         }
         return panel;
@@ -243,11 +259,10 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original, Action pa
         var chrome = 2 * inline + original.BorderThickness.Left + original.BorderThickness.Right;
         var parts = _stacked ??= BuildStack(rating, content, look, inline, scale);
         var accessibility = App.Services?.GetService<AccessibilityService>();
-        var textFactor = accessibility?.TextScaleFactor ?? 1;
         void Size(TextBlock line, double ratio)
         {
             var size = look.FontSize * scale * ratio;
-            if (accessibility is null || textFactor == 1) line.FontSize = line.LineHeight = size;
+            if (accessibility is null) line.FontSize = line.LineHeight = size;
             else accessibility.SetLayoutTextSize(line, size, size);
         }
 
@@ -277,7 +292,7 @@ internal sealed class TopBadgeFitter(CardBadge badge, Border original, Action pa
         var source = content.Children.OfType<Image>().FirstOrDefault();
         TextBlock Line(string value) => new()
         {
-            Text = look.Uppercase ? value.ToUpperInvariant() : value, FontWeight = label.FontWeight, CharacterSpacing = label.CharacterSpacing,
+            Text = look.Uppercase ? value.ToUpperInvariant() : value, FontFamily = label.FontFamily, FontWeight = label.FontWeight, CharacterSpacing = label.CharacterSpacing,
             Foreground = label.Foreground, HorizontalAlignment = HorizontalAlignment.Center, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
         };
 

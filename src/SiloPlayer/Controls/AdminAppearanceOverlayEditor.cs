@@ -212,6 +212,7 @@ internal sealed partial class AdminAppearanceOverlayEditor : StackPanel
             Host(HorizontalAlignment.Left, VerticalAlignment.Center), Host(HorizontalAlignment.Right, VerticalAlignment.Center));
         _poster.Children.Add(_download);
         _poster.Children.Add(_watchStatus);
+        _watchStatus.Resized += UpdatePreview;
         AutomationProperties.SetAutomationId(_poster, "AppearanceOverlayPreview");
         contents.Children.Add(new Border
         {
@@ -226,7 +227,7 @@ internal sealed partial class AdminAppearanceOverlayEditor : StackPanel
         _placeholder.Text = T.T("web.common.overlays.previewPlaceholder." + _variant).ToUpperInvariant();
         _placeholder.Opacity = .3;
         var geometry = CardOverlayGeometry.ForPoster(_poster.Width, _prefs.Preset);
-        _watchStatus.Update(PreviewWatchState(_variant), geometry);
+        _watchStatus.Update(PreviewWatchState(_variant), geometry, borderInset: 0);
         // requestDownloadBarPercent: the bar belongs to an enabled request_status badge.
         var download = _variant == "requested" && _prefs.Items["request_status"].Enabled;
         _download.Visibility = download ? Visibility.Visible : Visibility.Collapsed;

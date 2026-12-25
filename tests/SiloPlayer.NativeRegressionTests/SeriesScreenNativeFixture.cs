@@ -40,9 +40,9 @@ internal static class SeriesScreenNativeFixture
             await Until(() => RailItems(page) == 50 && Pills(page).Children.Count == 2, "first 50 episodes and two season pills");
             var rail = Field<ScrollViewer>(page, "_seriesRail");
             var repeater = (ItemsRepeater)rail.Content;
-            await Until(() => Find<Border>(repeater, "SeriesEpisodeWatchedCheck") != null, "visible virtualized episode cards");
+            await Until(() => Find<CardWatchStatusIndicator>(repeater, "SeriesEpisodeWatchedCheck") is { ActualWidth: > 0 }, "visible virtualized episode cards");
             Check(repeater.TryGetElement(25) == null, "Distant episode card realized outside the visible viewport.");
-            Check(Find<Border>(repeater, "SeriesEpisodeWatchedCheck")?.Visibility == Visibility.Visible,
+            Check(Find<CardWatchStatusIndicator>(repeater, "SeriesEpisodeWatchedCheck")?.Visibility == Visibility.Visible,
                 "The first played episode is missing the still check.");
             Check(((FrameworkElement)page.FindName("HeroPosterContainer")).Visibility == Visibility.Collapsed,
                 "The series hero contains a portrait.");
@@ -74,7 +74,7 @@ internal static class SeriesScreenNativeFixture
             await Until(() => RailItems(page) == 5, "second page of the 55-episode season");
             await MediaParityNativeFixture.CaptureAsync(Field<StackPanel>(page, "_seriesNavigationPanel"), "series-second-range-wide.png");
             Invoke(Field<Button>(page, "_seriesPreviousRange"));
-            await Until(() => RailItems(page) == 50 && Find<Border>(repeater, "SeriesEpisodeWatchedCheck") != null,
+            await Until(() => RailItems(page) == 50 && Find<CardWatchStatusIndicator>(repeater, "SeriesEpisodeWatchedCheck") != null,
                 "returned first episode card");
             await Until(() => repeater.TryGetElement(0) is FrameworkElement cell && Descendants<Button>(cell)
                 .Any(button => button.Content is FontIcon { Glyph: "\uE768" }), "unscoped file enables Quick Play on the scoped card");

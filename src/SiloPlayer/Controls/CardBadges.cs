@@ -79,13 +79,14 @@ internal sealed class CardBadgeHosts(Panel topLeft, Panel topRight, Panel bottom
         if (legacyTopRight) corners[1].Margin = new Thickness(edge, Math.Max(edge, mark.BottomEdge + geometry.StackGap), edge, edge);
     }
 
-    internal void ReserveWatchStatus(double width, CardOverlayGeometry geometry, double reservedWidth)
+    internal void ReserveWatchStatus(double width, CardOverlayGeometry geometry, CardWatchStatusIndicator mark)
     {
         var edge = geometry.EdgeInset;
-        topLeft.MaxWidth = Math.Max(0, width - 2 * edge - reservedWidth - geometry.WatchGap);
-        // Older manifests' right-hand badges go under the mark as drawn: it grows with the text size.
-        var mark = geometry.WatchStatus(TextFactor);
-        topRight.Margin = new Thickness(edge, Math.Max(edge, 1 + mark.Inset + mark.CountHeight) + geometry.StackGap, edge, edge);
+        var shown = mark.Visibility == Visibility.Visible;
+        topLeft.MaxWidth = Math.Max(0, width - 2 * edge - (shown ? mark.ReservedWidth + geometry.WatchGap : 0));
+        // Only legacy positions use the top-right host. Clear the actual check or count.
+        topRight.Margin = new Thickness(edge, shown ? Math.Max(edge, mark.BottomEdge + geometry.StackGap) : edge, edge, edge);
+        Layout();
     }
 
     // Badge corners are positions on the artwork, which never mirrors: top-left is the left
