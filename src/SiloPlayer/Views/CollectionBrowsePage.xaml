@@ -82,7 +82,12 @@
                     CharacterSpacing="220"
                     Foreground="{StaticResource SecondaryTextBrush}"
                     Margin="0,0,0,14" />
-                <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <!-- A grid, not a horizontal stack: the title needs a real width to wrap in (the web wraps it). -->
+                <Grid HorizontalAlignment="Left" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
                     <Grid>
                     <Border x:Name="CollectionTitleShadow" IsHitTestVisible="False" />
                     <TextBlock
@@ -98,6 +103,8 @@
                     <!-- Pin / Unpin to sidebar (webui parity with sidebar_pins user setting) -->
                     <Button
                         x:Name="PinButton"
+                        Grid.Column="1"
+                        Margin="12,0,0,0"
                         Style="{StaticResource SecondaryButtonStyle}"
                         CornerRadius="16"
                         Padding="12,6"
@@ -113,7 +120,7 @@
                                        VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
-                </StackPanel>
+                </Grid>
 
                 <!-- "by Name · Read-only" under someone else's shared collection. -->
                 <TextBlock x:Name="CollectionByline" Visibility="Collapsed" FontSize="14" Margin="0,12,0,0"
