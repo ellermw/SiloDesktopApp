@@ -141,7 +141,7 @@ internal static partial class AdminUserResourcesNativeFixture
             {
                 var id = round % 2 == 0 ? "DeviceResetProfile" : "DeviceReset_player.audio_sync_ms";
                 Click(Find<Button>(c.Devices, id)); presses++;
-                await Until(() => Dialog(c.Frame) != null, "round " + round + ": the confirmation opened on the first click", 4000);
+                await Until(() => NativeDialogs.IsRealized(Dialog(c.Frame)), "round " + round + ": the confirmation opened on the first click", 4000);
                 // A second request while a dialog is showing is refused at once, never opened beside it.
                 var refused = (Task<bool>)confirm.Invoke(host, ["Second", "Never shown", "OK", false, null])!;
                 Check(await refused.WaitAsync(TimeSpan.FromSeconds(3)) == false && VisualTreeHelper.GetOpenPopupsForXamlRoot(c.Frame.XamlRoot).SelectMany(p => All(p.Child)).OfType<ContentDialog>().Count() == 1,
@@ -153,7 +153,7 @@ internal static partial class AdminUserResourcesNativeFixture
                 var before = SlotNow(host);                                  // the slot's state immediately before the press
                 if (before.Occupied && !before.Showing) windowHits++;
                 Click(next); presses++;
-                try { await Until(() => Dialog(c.Frame) != null, "round " + round + ": a button pressed as the previous dialog closed still opens its dialog", 4000); }
+                try { await Until(() => NativeDialogs.IsRealized(Dialog(c.Frame)), "round " + round + ": a button pressed as the previous dialog closed still opens its dialog", 4000); }
                 catch { Program.Log("DIAG: slot after the dropped press: " + SlotState(host)); throw; }
                 Check(s.Count("DELETE", ValuesPath) == 0, "round " + round + ": cancelling sent nothing");
                 Dialog(c.Frame)!.Hide(); await GoneAsync(c, "round " + round + ": closed");
@@ -172,7 +172,7 @@ internal static partial class AdminUserResourcesNativeFixture
             for (; attempts < 40 && (attempts < 3 || hits == 0); attempts++)
             {
                 Click(Find<Button>(c.Devices, "DeviceReset_player.audio_sync_ms"));
-                await Until(() => Dialog(c.Frame) != null, "attempt " + attempts + ": a confirmation is open", 4000);
+                await Until(() => NativeDialogs.IsRealized(Dialog(c.Frame)), "attempt " + attempts + ": a confirmation is open", 4000);
                 await Task.Delay(250); Dialog(c.Frame)!.Hide();
                 for (var spins = 0; Dialog(c.Frame) != null && spins < 20000; spins++) await Task.Yield();
                 var before = SlotNow(host);

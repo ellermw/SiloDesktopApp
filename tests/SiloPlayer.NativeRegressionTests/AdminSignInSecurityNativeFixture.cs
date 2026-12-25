@@ -575,7 +575,7 @@ internal static class AdminSignInSecurityNativeFixture
     }
     private static async Task<ContentDialog> Dialog(FrameworkElement page)
     {
-        ContentDialog? dialog = null; await Until(() => (dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).SelectMany(p => Descendants(p.Child)).OfType<ContentDialog>().FirstOrDefault()) != null); return dialog!;
+        ContentDialog? dialog = null; await Until(() => NativeDialogs.IsRealized(dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).SelectMany(p => Descendants(p.Child)).OfType<ContentDialog>().FirstOrDefault())); return dialog!;
     }
     /// <summary>Clicks until a dialog other than <paramref name="previous"/> is open: a click that lands while the page is still closing the previous dialog is dropped by the page's own guard.</summary>
     private static async Task<ContentDialog> ClickForDialog(FrameworkElement page, string id, ContentDialog? previous = null)

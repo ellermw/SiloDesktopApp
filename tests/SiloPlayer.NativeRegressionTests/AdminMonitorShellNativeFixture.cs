@@ -800,7 +800,7 @@ internal static partial class AdminMonitorShellNativeFixture
         await Task.Delay(300);
         var messageRowState = rowStates[firstSession.SessionId]!;
         var pendingDialog = (Task)typeof(AdminActivityPage).GetMethod("ShowMessageDialogAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page, new[] { (object)firstSession, messageRowState })!;
-        await Until(() => Field(page, "_messageDialog") != null);
+        await Until(() => NativeDialogs.IsRealized(Field(page, "_messageDialog") as ContentDialog));
         var messageDialog = (ContentDialog)Field(page, "_messageDialog")!;
         ((TextBox)Field(page, "_messageDraft")!).Text = "Synthetic pending message";
         await Until(() => Descendants(messageDialog).OfType<Button>().Any(button => button.Name == "PrimaryButton"));
@@ -936,7 +936,7 @@ internal static partial class AdminMonitorShellNativeFixture
         var first = old.Sessions.First();
         var messageTask = (Task)typeof(AdminActivityPage).GetMethod("ShowMessageDialogAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(page, new[] { (object)first, states[first.SessionId]! })!;
-        await Until(() => Field(page, "_messageDialog") != null);
+        await Until(() => NativeDialogs.IsRealized(Field(page, "_messageDialog") as ContentDialog));
         var draft = (TextBox)Field(page, "_messageDraft")!;
         draft.Text = "retired synthetic private draft";
         auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "user" });

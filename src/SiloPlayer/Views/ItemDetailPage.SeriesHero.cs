@@ -370,9 +370,26 @@ public sealed partial class ItemDetailPage
     {
         if (_seriesScreen is not { Selected: { } selected } screen) return;
         screen.ShowSeason = !screen.ShowSeason;
-        _seriesSeasonPanel!.Visibility = screen.ShowSeason ? Visibility.Visible : Visibility.Collapsed;
+        RenderSeriesNavigation();
         if (screen.ShowSeason) _ = LoadEmbeddedSeasonAsync(screen, selected);
         else RetireEmbeddedSeason();
+    }
+
+    // The season panel plays what its series screen knows to be playable, which can still change after it opened
+    // (WebUI SeasonDetails). Null leaves the choice to the season itself.
+    private Func<SeasonPlaybackTargets?>? _embeddedPlaybackSource;
+    private SeasonPlaybackTargets? _shownEmbeddedPlayback;
+    private Action? _embeddedPlaybackChanged;
+    private SeasonPlaybackTargets? EmbeddedPlayback => _embeddedPlaybackSource?.Invoke();
+
+    private void RefreshEmbeddedPlayback()
+    {
+        var playback = EmbeddedPlayback;
+        if (playback == _shownEmbeddedPlayback) return;
+        _shownEmbeddedPlayback = playback;
+        ApplySeasonAction();
+        BuildMoreFlyout();
+        _embeddedPlaybackChanged?.Invoke();
     }
 
     private async Task LoadEmbeddedSeasonAsync(SeriesScreen screen, Season season)
@@ -383,6 +400,11 @@ public sealed partial class ItemDetailPage
         var panel = new ItemDetailPage
         {
             _isEmbeddedSeason = true,
+            _embeddedPlaybackSource = () => ReferenceEquals(screen, _seriesScreen) && screen.Loaded
+                && screen.Selected?.ContentId == season.ContentId
+                ? EpisodePlaybackInventory.Targets(screen.Episodes, screen.PlaybackEpisodes,
+                    pending: screen.PlaybackEpisodes == null && NeedsSeriesPlayback(screen))
+                : null,
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
         };
         _embeddedSeasonPage = panel;

@@ -123,9 +123,9 @@ internal static class RequestInteractionNativeFixture
                         ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)actionPeer.GetPattern(
                             Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
                         ContentDialog? dialog = null;
-                        await UntilAsync(() => (dialog = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot)
+                        await UntilAsync(() => NativeDialogs.IsRealized(dialog = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot)
                             .SelectMany(popup => new[] { popup.Child }.Concat(Descendants(popup.Child)))
-                            .OfType<ContentDialog>().FirstOrDefault()) != null,
+                            .OfType<ContentDialog>().FirstOrDefault()),
                             "season-picker-open", () => SeasonSetupState(detail, more, handler));
                         var pickerClosed = false;
                         dialog!.Closed += (_, _) => pickerClosed = true;

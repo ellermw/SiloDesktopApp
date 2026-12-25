@@ -128,7 +128,7 @@ internal static partial class AdminAutoscanSourcesNativeFixture
             await Invoke(Need<Button>(shell, "AutoscanEditorSave")); await Until(() => Find<Grid>(shell, "AutoscanEditor") == null);
             var webhook = server.Sources.Single(s => s.Label == "Webhook fixture");
             await Invoke(Need<Button>(shell, "AutoscanEdit_" + webhook.Id));
-            var rotations = server.Rotations; await Invoke(Need<Button>(shell, "AutoscanWebhookRotate")); await Until(() => Dialog(window) != null);
+            var rotations = server.Rotations; await Invoke(Need<Button>(shell, "AutoscanWebhookRotate")); await Until(() => NativeDialogs.IsRealized(Dialog(window)));
             Check(server.Rotations == rotations, "rotation waits for destructive confirmation");
             await Invoke(Need<Button>(Dialog(window)!, "PrimaryButton")); await Until(() => Dialog(window) == null); await Until(() => server.Rotations == rotations + 1); await Settled(page);
             Check(server.Rotations == rotations + 1, "rotation sends exactly one request");
@@ -192,9 +192,9 @@ internal static partial class AdminAutoscanSourcesNativeFixture
             window.AppWindow.ResizeClient(new(800, 600)); await Task.Delay(150); await Capture(shell, "autoscan-sources-compact.png");
             await Invoke(Need<Button>(shell, "AutoscanAdd")); await Invoke(Need<Button>(shell, "AutoscanPlugin_fixture.poll_poll"));
             Need<TextBox>(shell, "AutoscanLabel").Text = "Unsaved fixture";
-            var leave = page.CanLeaveAsync(); await Until(() => Dialog(window) != null); await Invoke(Need<Button>(Dialog(window)!, "CloseButton"));
+            var leave = page.CanLeaveAsync(); await Until(() => NativeDialogs.IsRealized(Dialog(window))); await Invoke(Need<Button>(Dialog(window)!, "CloseButton"));
             Check(!await leave && Need<TextBox>(shell, "AutoscanLabel").Text == "Unsaved fixture", "cancelled navigation preserves the editor draft"); await Until(() => Dialog(window) == null);
-            leave = page.CanLeaveAsync(); await Until(() => Dialog(window) != null); await Invoke(Need<Button>(Dialog(window)!, "PrimaryButton"));
+            leave = page.CanLeaveAsync(); await Until(() => NativeDialogs.IsRealized(Dialog(window))); await Invoke(Need<Button>(Dialog(window)!, "PrimaryButton"));
             Check(await leave, "confirmed navigation discards the editor"); await Until(() => Dialog(window) == null && Find<Grid>(shell, "AutoscanEditor") == null);
             await Invoke(Need<Button>(shell, "AutoscanAdd")); await Invoke(Need<Button>(shell, "AutoscanPlugin_fixture.poll_poll"));
             auth.SelectProfile("secondary", null, new Profile { Id = "secondary", IsPrimary = false });

@@ -78,7 +78,7 @@ internal static partial class RealtimeSeriesStateNativeFixture
                 }
                 else
                 {
-                    await UntilAsync(() => PartyDialog(page) != null);
+                    await UntilAsync(() => NativeDialogs.IsRealized(PartyDialog(page)));
                     var dialog = PartyDialog(page)!;
                     if (phase == "primary") vm.Seasons[0].SeasonNumber = 2;
                     if (phase == "viewer-progress") vm.Seasons[0].UserData!.WatchedCount = 1;

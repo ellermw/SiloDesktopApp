@@ -3158,7 +3158,8 @@ public sealed partial class ItemDetailPage : Page
         var client = App.Services.GetRequiredService<SiloApiClient>();
         var authority = client.CaptureContext();
         var owner = CaptureActionOwner();
-        var contentId = await ResolvePlayableContentIdForPlaybackAsync();
+        var contentId = EmbeddedPlayback is { } panelPlayback ? panelPlayback.FirstUnwatched
+            : await ResolvePlayableContentIdForPlaybackAsync();
         if (contentId == null || !client.IsCurrentContext(authority) || ViewModel.Item != item || !OwnsAction(owner)) return;
         // The version shown with this title, even if the page moves on before it is sent.
         var fileId = _selectedVersion?.FileId;
@@ -3238,7 +3239,9 @@ public sealed partial class ItemDetailPage : Page
             var capabilities = await api.GetWatchTogetherCapabilitiesAsync();
             if (!Current()) return;
             if (!capabilities.Allowed || capabilities.State != "available" || !capabilities.StagedSelection) { App.Services.GetRequiredService<ToastService>().Error("Watch Together is unavailable on this server."); return; }
-            var target = await ResolvePlayableContentIdForPlaybackAsync();
+            // From the season panel a party continues with the first unwatched episode, elsewhere with the Play target.
+            var target = EmbeddedPlayback is { } panelPlayback ? panelPlayback.FirstUnwatched
+                : await ResolvePlayableContentIdForPlaybackAsync();
             if (!Current()) return;
             // Resolving a season target may populate its canonical episode list.
             var seasonEpisodes = ViewModel.Episodes.ToArray();
@@ -3306,7 +3309,11 @@ public sealed partial class ItemDetailPage : Page
                 var choices = targetChoice.Items.Cast<ComboBoxItem>().ToArray();
                 var index = EpisodeRange.IndexOfRow(choices.Select(choice => (Episode)choice.Tag).ToArray(), target);
                 defaultChoice = index >= 0 ? choices[index] : null;
-                targetChoice.SelectedItem = defaultChoice ?? choices.FirstOrDefault();
+                // The season panel may not know yet what plays. Then the viewer chooses, or nothing is staged.
+                targetChoice.SelectedItem = defaultChoice ?? (target == null && EmbeddedPlayback != null ? null : choices.FirstOrDefault());
+                if (_isEmbeddedSeason || targetChoice.SelectedItem == null)
+                    MediaItemCardActions.BindText(targetChoice, "Placeholder", element =>
+                        element.PlaceholderText = AppStrings.Get("web.watchTogether.startSheet.chooseEpisode"));
                 panel.Children.Add(targetChoice);
             }
             var mode = new ComboBox { Header = "How to pick", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -3351,6 +3358,22 @@ public sealed partial class ItemDetailPage : Page
                 pause.Header = AppStrings.Get("web.watchTogether.startSheet.allowPause");
                 Localized.RefreshItems(mode);
             });
+            var episodePicked = false;
+            void OnEpisodeSelectionChanged(object sender, SelectionChangedEventArgs args)
+            {
+                // Assigning the current default is not a pick. Once the host picks, keep that choice.
+                if (targetChoice.SelectedItem is ComboBoxItem choice && !ReferenceEquals(choice, defaultChoice)) episodePicked = true;
+            }
+            void AdoptPartyTarget()
+            {
+                // Once the room is being created, what was confirmed stands.
+                if (!targetChoice.IsEnabled || episodePicked || EmbeddedPlayback is not { } playback) return;
+                if (defaultTarget == playback.FirstUnwatched) return;
+                var index = EpisodeRange.IndexOfRow(seasonEpisodes, playback.FirstUnwatched);
+                defaultTarget = index >= 0 ? playback.FirstUnwatched : null;
+                defaultChoice = index >= 0 ? (ComboBoxItem)targetChoice.Items[index] : null;
+                targetChoice.SelectedItem = defaultChoice;
+            }
             dialog.PrimaryButtonClick += async (_, args) =>
             {
                 args.Cancel = true; var deferral = args.GetDeferral(); dialog.IsPrimaryButtonEnabled = false;
@@ -3432,9 +3455,26 @@ public sealed partial class ItemDetailPage : Page
                     DispatcherQueue.TryEnqueue(() => App.Services.GetRequiredService<NavigationService>().Navigate<WatchTogetherRoomPage>(new WatchTogetherRoomNavigationArgs { RoomId = response.Room.RoomId, RoomAccessToken = response.RoomAccessToken }));
                 }
                 catch (Exception ex) { SiloPlayer.Controls.MediaItemCardActions.BindText(error, "Text", element => element.Text = SiloPlayer.Controls.MediaItemCardActions.Problem(ex)); error.Visibility = Visibility.Visible; }
-                finally { dialog.IsPrimaryButtonEnabled = true; controls.IsEnabled = pause.IsEnabled = mode.IsEnabled = targetChoice.IsEnabled = true; deferral.Complete(); }
+                finally
+                {
+                    dialog.IsPrimaryButtonEnabled = true;
+                    controls.IsEnabled = pause.IsEnabled = mode.IsEnabled = targetChoice.IsEnabled = true;
+                    if (args.Cancel) AdoptPartyTarget();
+                    deferral.Complete();
+                }
             };
-            await dialog.ShowAsync();
+            targetChoice.SelectionChanged += OnEpisodeSelectionChanged;
+            _embeddedPlaybackChanged += AdoptPartyTarget;
+            try
+            {
+                AdoptPartyTarget(); // The inventory may have arrived during the guest policy read.
+                await dialog.ShowAsync();
+            }
+            finally
+            {
+                _embeddedPlaybackChanged -= AdoptPartyTarget;
+                targetChoice.SelectionChanged -= OnEpisodeSelectionChanged;
+            }
         }
         catch (Exception ex) { App.Services.GetRequiredService<ToastService>().Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex)); }
     }
@@ -3503,7 +3543,7 @@ public sealed partial class ItemDetailPage : Page
         if (item == null) return;
         var hasOverflowActions = false;
         if ((item.Type == "series" && ViewModel.Seasons.Sum(season => Math.Max(0, season.EpisodeCount)) > 1) ||
-            (item.Type == "season" && ViewModel.Episodes.Count(episode => episode.Files.Count > 0) > 1))
+            (item.Type == "season" && (EmbeddedPlayback?.CanShuffle ?? ViewModel.Episodes.Count(episode => episode.Files.Count > 0) > 1)))
         {
             var shuffle = SiloPlayer.Controls.MediaItemCardActions.Localize(new MenuFlyoutItem { Text = "Shuffle" }, text: "web.detail.actions.shuffle");
             shuffle.Click += async (_, _) =>
@@ -3552,7 +3592,9 @@ public sealed partial class ItemDetailPage : Page
                 var go = new MenuFlyoutItem { Text = "Go to live room" };
                 go.Click += (_, _) => App.Services.GetRequiredService<NavigationService>().Navigate<WatchTogetherRoomPage>(new WatchTogetherRoomNavigationArgs { RoomId = active.RoomId, RoomAccessToken = active.RoomToken });
                 MoreFlyout.Items.Add(go);
-                if (active.Capabilities.PartyUpgrades && active.IsHost && !active.IsVoteMode)
+                // Without a known episode there is nothing to send to the room.
+                var sendable = EmbeddedPlayback is not { FirstUnwatched: null };
+                if (sendable && active.Capabilities.PartyUpgrades && active.IsHost && !active.IsVoteMode)
                 {
                     var pick = new MenuFlyoutItem { Text = active.IsPlaying
                         ? AppStrings.Get("web.detail.actions.playInRoom", new Dictionary<string, object?> { ["code"] = active.DisplayCode }, $"Play in {active.DisplayCode}")
@@ -3562,7 +3604,7 @@ public sealed partial class ItemDetailPage : Page
                 }
                 var suggest = new MenuFlyoutItem { Text = active.Capabilities.PartyUpgrades || !active.IsHost ? "Suggest this to live room" : "Stage this in live room" };
                 suggest.Click += async (_, _) => await SendDetailToRoomAsync(active, active.Capabilities.PartyUpgrades ? true : null);
-                MoreFlyout.Items.Add(suggest);
+                if (sendable) MoreFlyout.Items.Add(suggest);
             }
         }
 
@@ -5040,6 +5082,8 @@ public sealed partial class ItemDetailPage : Page
         if (ViewModel.Item is not { Type: "season" } item) return;
         _playableContentId = item.HasAuthoritativePlayTarget ? item.PlayContentId
             : ViewModel.EpisodesSeasonContentId == item.ContentId ? ViewModel.Episodes.FirstOrDefault()?.ContentId : null;
+        // The panel inside a series screen promises the first episode, and its screen knows which one plays.
+        if (EmbeddedPlayback is { } playback) _playableContentId = playback.First;
         var playable = !string.IsNullOrWhiteSpace(_playableContentId);
         SiloPlayer.Controls.MediaItemCardActions.BindText(PlayButtonText, "Text", element => element.Text = SiloPlayer.Core.Localization.AppStrings.Get("web.detail.actions.playFirstEpisode", fallback: "Play First Episode"));
         SplitPlayButton.Visibility = playable ? Visibility.Visible : Visibility.Collapsed;
@@ -5117,6 +5161,7 @@ public sealed partial class ItemDetailPage : Page
     {
         var item = ViewModel.Item;
         if (item == null) return null;
+        if (EmbeddedPlayback is { } playback) return playback.First;
         if ((item.Type is "series" or "season") && item.HasAuthoritativePlayTarget)
             return string.IsNullOrWhiteSpace(item.PlayContentId) ? null : item.PlayContentId;
         if (item.Type == "series")
@@ -8371,7 +8416,7 @@ public sealed partial class ItemDetailPage : Page
                 bool pending;
                 if (_seriesScreen is { } screen)
                 {
-                    screen.Episodes = response.Episodes;
+                    AdoptSeriesEpisodes(screen, response.Episodes);
                     await MergeSeriesRailAsync(screen, Current, ct, align: false);
                     if (!Current()) return;
                     if (ViewModel.Item?.Type == "episode") UpdateEpisodeRangePresentation();
@@ -8599,7 +8644,7 @@ public sealed partial class ItemDetailPage : Page
 
         var hideOverview = _episodeSpoilerPreferences?.HideOverviews == true &&
             EpisodeSpoilerPolicy.IsUnwatched(episode.UserData?.Played, episode.UserData?.IsInProgress, episode.UserData?.PositionSeconds);
-        var playbackEpisode = seriesRail ? _seriesScreen?.PlaybackEpisodes?.GetValueOrDefault(episode.ContentId) ?? episode : episode;
+        var playbackEpisode = seriesRail ? EpisodePlaybackInventory.RowFor(episode, _seriesScreen?.PlaybackEpisodes) : episode;
         // The shared still overlay owns the check on both grids and rails, not the caption.
         var caption = new EpisodeCardCaption(episode, FormatDetailDate(episode.AirDate), hideOverview,
             _tvViewport != null && ActualWidth < 1024, isCurrent, watched: false, ViewModel.Item?.EpisodeLabels, seriesRail, playbackEpisode);
@@ -8731,7 +8776,7 @@ public sealed partial class ItemDetailPage : Page
         };
         quickPlayButton.Click += async (_, _) =>
         {
-            if (!quickPlayButton.IsEnabled || !IsCurrentCardOwner() || playbackEpisode.Files?.Any(file => file.Unreadable != true) != true) return;
+            if (!quickPlayButton.IsEnabled || !IsCurrentCardOwner() || !EpisodePlaybackInventory.IsPlayable(playbackEpisode)) return;
             quickPlayButton.IsEnabled = false;
             // A rendered card may outlive an access revision, but not its
             // account/profile. Preparation captures fresh read contexts under
@@ -8880,7 +8925,7 @@ public sealed partial class ItemDetailPage : Page
             owner: moreButton).ShowAt(moreButton);
         actionLayer.Children.Add(quickWatchedButton);
         actionLayer.Children.Add(moreButton);
-        if (playbackEpisode.Files?.Any(file => file.Unreadable != true) == true) actionLayer.Children.Add(quickPlayButton);
+        if (EpisodePlaybackInventory.IsPlayable(playbackEpisode)) actionLayer.Children.Add(quickPlayButton);
 
         root.Children.Add(button);
         root.Children.Add(actionLayer);

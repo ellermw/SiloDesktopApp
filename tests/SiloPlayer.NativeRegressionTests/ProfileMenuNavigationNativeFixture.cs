@@ -515,7 +515,7 @@ internal static class ProfileMenuNavigationNativeFixture
         await Visit<SettingsPage>();
         var editor = await DirtyEditor();
         navigation.GoBack();
-        await Until(() => OpenDialog() != null);
+        await Until(() => NativeDialogs.IsRealized(OpenDialog()));
         var dialog = OpenDialog()!;
         auth.ClearSelectedProfile();
         await Task.Delay(400);
@@ -533,7 +533,7 @@ internal static class ProfileMenuNavigationNativeFixture
         await Enter();
         editor = await DirtyEditor();
         OpenPrivateCollection();
-        await Until(() => OpenDialog() != null);
+        await Until(() => NativeDialogs.IsRealized(OpenDialog()));
         dialog = OpenDialog()!;
         auth.ClearSelectedProfile();
         await Until(() => editor.Visibility == Visibility.Collapsed && Descendants<Button>(dialog).Any(b => b.Name == "PrimaryButton"));
@@ -596,7 +596,7 @@ internal static class ProfileMenuNavigationNativeFixture
             else if (scenario == "delete")
             {
                 typeof(CollectionEditorPage).GetMethod("DeleteCollection_Click", Instance)!.Invoke(editor, [editor, null]);
-                await Until(() => OpenDialog() != null);
+                await Until(() => NativeDialogs.IsRealized(OpenDialog()));
             }
             else if (scenario is "cancel" or "new")
             {

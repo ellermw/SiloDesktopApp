@@ -369,6 +369,8 @@ internal static class RequestRemovalNativeFixture
                 wire.Writes.Any(write => write.Method != "DELETE" || write.Path != "/api/v2/requests/f1" || write.HadBody))
                 throw new InvalidOperationException("Shell refresh lost the removal visit or changed its mutation during " + phase + ".");
             var removed = phase == "missing-row" || status is HttpStatusCode.NoContent or HttpStatusCode.NotFound;
+            // The list shows the settled data one frame later.
+            await Until(() => ButtonNames(page).Contains("Remove request for Failed one") != removed && (removed || Remove(page, "Failed one").IsEnabled));
             if (vm.MyRequests.Any(row => row.Id == "f1") == removed ||
                 ButtonNames(page).Contains("Remove request for Failed one") == removed ||
                 (!removed && !Remove(page, "Failed one").IsEnabled))
@@ -657,7 +659,7 @@ internal static class RequestRemovalNativeFixture
             await Until(() => ((FrameworkElement)Requests.FindName("MyRequestsSection")).Visibility == Visibility.Visible);
         }
         internal ContentDialog? Dialog() => VisualTreeHelper.GetOpenPopupsForXamlRoot(_parent.XamlRoot).SelectMany(popup => new[] { popup.Child }.Concat(Descendants(popup.Child))).OfType<ContentDialog>().FirstOrDefault();
-        internal async Task<ContentDialog> DialogAsync() { ContentDialog? dialog = null; await Until(() => (dialog = Dialog()) != null); return dialog!; }
+        internal async Task<ContentDialog> DialogAsync() { ContentDialog? dialog = null; await Until(() => NativeDialogs.IsRealized(dialog = Dialog())); return dialog!; }
         internal IEnumerable<string> ToastTexts() => Descendants(_toast).OfType<TextBlock>().Select(text => text.Text);
         internal async Task NoToastAsync(string text) => await Until(() => !ToastTexts().Any(value => value.Contains(text)));
         internal async Task ToastAsync(string? text)

@@ -165,7 +165,7 @@ internal static class NotificationsParityNativeFixture
                     // The add dialog: kind, name, the plugin's schema form (text with default, secret, number, switch, select), what to send for.
                     var open = (Task)typeof(NotificationSettingsControl).GetMethod("OpenDestinationDialogAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(settings, [null])!;
                     ContentDialog? dialog = null;
-                    await Until(() => (dialog = FindDialog(window)) != null);
+                    await Until(() => NativeDialogs.IsRealized(dialog = FindDialog(window)));
                     dialog!.UpdateLayout(); await Task.Delay(500);
                     Require(Descendants(dialog).OfType<PasswordBox>().Count() == 1 && Descendants(dialog).OfType<ComboBox>().Count() == 2 && Descendants(dialog).OfType<ToggleSwitch>().Count() >= 3, "add dialog draws the plugin's form");
                     Require(!dialog.IsPrimaryButtonEnabled, "Add is off while a required field is empty");
@@ -192,7 +192,7 @@ internal static class NotificationsParityNativeFixture
 
                     // Delete confirmation.
                     var delete = Descendants(settings).OfType<Button>().First(button => button.Content as string == "Delete");
-                    Invoke(delete); dialog = null; await Until(() => (dialog = FindDialog(window)) != null);
+                    Invoke(delete); dialog = null; await Until(() => NativeDialogs.IsRealized(dialog = FindDialog(window)));
                     dialog!.UpdateLayout(); await Task.Delay(400);
                     Require(wire.Deletes.Count == 0, "nothing is deleted before the confirmation");
                     await MediaParityNativeFixture.CaptureAsync(dialog, "settings-destination-delete-confirmation.png");

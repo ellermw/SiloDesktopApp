@@ -65,7 +65,7 @@ internal static class WatchPartyActionsNativeFixture
                 page.Measure(new Windows.Foundation.Size(500, 720)); page.Arrange(new Windows.Foundation.Rect(0, 0, 500, 720)); page.UpdateLayout();
                 await Task.Delay(100); ((StackPanel)page.FindName("ActivityList")).Children.Clear(); Press("RailSheetButton");
                 ContentDialog? sheet = null;
-                await UntilAsync(() => (sheet = VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot).SelectMany(popup => new[] { popup.Child }.Concat(Descendants(popup.Child))).OfType<ContentDialog>().FirstOrDefault()) != null);
+                await UntilAsync(() => NativeDialogs.IsRealized(sheet = VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot).SelectMany(popup => new[] { popup.Child }.Concat(Descendants(popup.Child))).OfType<ContentDialog>().FirstOrDefault()));
                 try
                 {
                     var activity = Descendants(sheet!).OfType<Button>().FirstOrDefault(button => (button.Content as string) == "Activity" || Descendants(button).OfType<TextBlock>().Any(text => text.Text == "Activity"));

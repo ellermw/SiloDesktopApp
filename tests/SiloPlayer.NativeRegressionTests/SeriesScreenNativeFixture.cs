@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
@@ -57,9 +58,9 @@ internal static class SeriesScreenNativeFixture
 
             Invoke(Field<Button>(page, "_seriesSearch"));
             ContentDialog? picker = null;
-            await Until(() => (picker = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
+            await Until(() => NativeDialogs.IsRealized(picker = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
                 .Select(popup => popup.Child).OfType<DependencyObject>().SelectMany(Descendants<ContentDialog>)
-                .FirstOrDefault(dialog => Find<TextBox>(dialog, "SeriesEpisodeSearch") != null)) != null, "episode range and search dialog");
+                .FirstOrDefault(dialog => Find<TextBox>(dialog, "SeriesEpisodeSearch") != null)), "episode range and search dialog");
             var search = Find<TextBox>(picker!, "SeriesEpisodeSearch")!;
             search.Text = "S01E53";
             await Until(() => Descendants<Button>(picker!).Any(button => button.Content is string text && text.Contains("Episode 53")),
@@ -317,7 +318,10 @@ internal static class SeriesScreenNativeFixture
             await VerifyTextSizeAsync(frame, fixture);
             await VerifyPartyFollowsNewestChoiceAsync(frame, fixture);
             await VerifyWatchedRailRefreshAsync(frame, fixture);
+            await VerifyPlaybackInventoryAsync(frame, fixture);
             await VerifyRailRefreshAsync(frame, fixture);
+            await VerifyRemoteWatchedChangeAsync(frame, fixture);
+            await VerifyOutOfLibraryPartyAsync(frame, fixture);
             Program.Log("PASS: shared series screen, season deep link, virtualized 50-card ranges, in-place episode, single season, missing stack, upcoming card and narrow season details.");
         }
         finally
@@ -407,6 +411,280 @@ internal static class SeriesScreenNativeFixture
         wire.WatchedCount = 1;
     }
 
+    /// <summary>
+    /// The rail reads which episodes another library can play apart from its own rows. That answer must outlive a
+    /// refresh of the rail, a failed refresh of the answer itself, and a first failure must say what can be retried.
+    /// </summary>
+    private static async Task VerifyPlaybackInventoryAsync(Frame frame, Services fixture)
+    {
+        var failures = new List<string>();
+        var wire = fixture.Transport;
+        wire.FailPlaybackInventory = true;
+        frame.Width = 1200;
+        frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long", 73), PageTransitionHelper.ForPageChange());
+        var page = (ItemDetailPage)frame.Content;
+        await Until(() => RailItems(page) == 50 && wire.PlaybackInventoryReads > 0, "rail beside a failing playback read");
+        var repeater = Field<ItemsRepeater>(page, "_seriesRepeater");
+        var retry = Field<Button>(page, "_seriesRetry");
+        var status = Field<TextBlock>(page, "_seriesRailStatus");
+        FrameworkElement? FirstCard() => repeater.TryGetElement(0) is FrameworkElement cell
+            && Descendants<Button>(cell).Any(button => Equals(button.Tag, "e1")) ? cell : null;
+        bool Playable() => FirstCard() is { } card && Descendants<Button>(card).Any(button => button.Content is FontIcon { Glyph: "\uE768" });
+        bool ReadSettled() => typeof(ItemDetailPage).GetField("_seriesPlaybackRead", Private)!.GetValue(page) == null;
+        await Until(() => ReadSettled() && FirstCard() != null, "failed playback read settles");
+        Check(!Playable(), "The fixture's first card must have no file in its own library.");
+        // The web page keeps this to the open season panel, with the reason beside the button.
+        if (retry.Visibility == Visibility.Visible) failures.Add("A failed optional playback read put a button without a reason above a loaded rail.");
+        Invoke(Field<Button>(page, "_seriesMore"));
+        await Until(() => Field<Border>(page, "_seriesSeasonPanel").Visibility == Visibility.Visible, "season panel opens");
+        if (retry.Visibility != Visibility.Visible || status.Visibility != Visibility.Visible || status.Text.Length == 0)
+            failures.Add("The open season panel did not offer the failed playback read with its reason.");
+        await MediaParityNativeFixture.CaptureAsync(Field<StackPanel>(page, "_seriesNavigationPanel"), "series-playback-retry-wide.png");
+
+        // The first episode, which is watched, plays only from another library; the season's next target is the second.
+        await Until(() => Field<ItemDetailPage>(page, "_embeddedSeasonPage")?.ViewModel.Item?.ContentId == "season-1", "season panel content");
+        var season = Field<ItemDetailPage>(page, "_embeddedSeasonPage");
+        await Until(() => season.ViewModel.EpisodesSeasonContentId == "season-1", "season panel episodes");
+        bool PlayOffered() => ((FrameworkElement)season.FindName("SplitPlayButton")).Visibility == Visibility.Visible;
+        if (PlayOffered()) failures.Add("The season panel offered Play First Episode while a failed read left that episode unknown.");
+        if (await PanelPartyTargetAsync(season) is { } guessed) failures.Add("After the failed read the season panel's party proposed " + guessed + ".");
+        await MediaParityNativeFixture.CaptureAsync(Field<Border>(page, "_seriesSeasonPanel"), "series-season-panel-failed-wide.png");
+        wire.FailPlaybackInventory = false;
+        var pending = wire.PlaybackInventory = new Wire.Held();
+        Invoke(retry);
+        await pending.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (PlayOffered()) failures.Add("The season panel offered Play First Episode before it knew which episode that is.");
+        await MediaParityNativeFixture.CaptureAsync(Field<Border>(page, "_seriesSeasonPanel"), "series-season-panel-pending-wide.png");
+        var proposed = await PanelPartyTargetAsync(season, async (_, choice) =>
+        {
+            var initial = SelectedPartyEpisode(choice);
+            if (initial != null) failures.Add("While the read was pending the season panel's party proposed " + initial + ".");
+            wire.PlaybackInventory = null;
+            pending.Release.TrySetResult();
+            await Until(() => ReadSettled() && Playable(), "playback inventory arrives behind the party sheet");
+            await Task.Delay(100);
+        });
+        if (proposed != "e2") failures.Add("The arrived inventory left the party's episode at " + (proposed ?? "none") + " instead of the first unwatched one.");
+        var first = await (Task<string?>)typeof(ItemDetailPage).GetMethod("ResolvePlayableContentIdForPlaybackAsync", Private)!.Invoke(season, null)!;
+        if (!PlayOffered() || first != "e1") failures.Add("Play First Episode would start " + (first ?? "nothing") + ".");
+        await MediaParityNativeFixture.CaptureAsync(Field<Border>(page, "_seriesSeasonPanel"), "series-season-panel-loaded-wide.png");
+        await Until(() => Playable() && retry.Visibility == Visibility.Collapsed && status.Visibility == Visibility.Collapsed,
+            "retry restores Quick Play and withdraws the notice");
+        var picked = await PanelPartyTargetAsync(season, async (_, choice) =>
+        {
+            Check(SelectedPartyEpisode(choice) == "e2", "The loaded season did not propose its first unwatched episode.");
+            wire.AllUnreadable = true;
+            await RefreshRailAsync("season-1");
+            await Until(() => ReadSettled() && !PlayOffered(), "no playable episode remains");
+            Check(SelectedPartyEpisode(choice) == null, "The party retained an unavailable automatic target.");
+            choice.SelectedIndex = 3;
+            wire.AllUnreadable = false;
+            await RefreshRailAsync("season-1");
+            await Until(() => ReadSettled() && PlayOffered(), "the automatic target returns");
+        });
+        Check(picked == "e4", "The returning default replaced the host's explicit episode choice.");
+        Invoke(Field<Button>(page, "_seriesMore"));
+
+        async Task RefreshRailAsync(string content)
+        {
+            var slice = repeater.ItemsSource;
+            typeof(ItemDetailPage).GetMethod("OnSeriesEvent", Private)!.Invoke(page,
+                ["catalog", "catalog.item.changed", JsonSerializer.SerializeToElement(new { content_id = content })]);
+            await Until(() => !ReferenceEquals(repeater.ItemsSource, slice) && FirstCard() is { ActualWidth: > 0 }, "rail refreshed with new cards");
+        }
+        var held = wire.PlaybackInventory = new Wire.Held();
+        await RefreshRailAsync("season-1");
+        await held.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (!Playable()) failures.Add("A rail refresh removed Quick Play until the playback read answered again.");
+        wire.FailPlaybackInventory = true;
+        held.Release.TrySetResult();
+        wire.PlaybackInventory = null;
+        await Until(() => ReadSettled() && FirstCard() != null, "failed playback refresh settles");
+        if (!Playable()) failures.Add("A failed playback refresh removed Quick Play that already worked.");
+
+        // The library's own rows stay the newest word on their files while the inventory cannot be read again.
+        FrameworkElement? SecondCard() => repeater.TryGetElement(1) is FrameworkElement cell
+            && Descendants<Button>(cell).Any(button => Equals(button.Tag, "e2")) ? cell : null;
+        async Task<(bool Plays, bool Damaged)> SecondAfterRefreshAsync(int unreadable, bool failInventory)
+        {
+            wire.UnreadableEpisode = unreadable;
+            wire.FailPlaybackInventory = failInventory;
+            await RefreshRailAsync("season-1");
+            await Until(() => ReadSettled() && FirstCard() != null && SecondCard() != null, "second card after a refresh");
+            return (Descendants<Button>(SecondCard()!).Any(button => button.Content is FontIcon { Glyph: "\uE768" }),
+                Find<EpisodeCardCaption>(SecondCard()!, "EpisodeCardCaption")!.Presentation.ShowUnreadable);
+        }
+        if (await SecondAfterRefreshAsync(unreadable: 2, failInventory: true) != (false, true) || !Playable())
+            failures.Add("A file that became unreadable kept Quick Play and no warning after a failed playback refresh.");
+        await SecondAfterRefreshAsync(unreadable: 2, failInventory: false);
+        if (await SecondAfterRefreshAsync(unreadable: 0, failInventory: true) != (true, false))
+            failures.Add("A file that became readable again stayed unplayable after a failed playback refresh.");
+        wire.FailPlaybackInventory = false;
+
+        // Keyboard focus on a part of a multi-episode video stays there while the rows behind it refresh.
+        await (Task)typeof(ItemDetailPage).GetMethod("SwitchSeriesDetailAsync", Private)!.Invoke(page, ["e1", null, null])!;
+        var tabs = (Panel)page.FindName("EpisodePartsTabs");
+        await Until(() => page.ViewModel.Item?.ContentId == "e1" && tabs.Children.Count == 2 && ((Control)tabs.Children[1]).IsLoaded, "episode part tabs");
+        typeof(ItemDetailPage).GetMethod("SelectEpisodePart", Private)!.Invoke(page, [1]);
+        var tab = (Control)tabs.Children[1];
+        Check(tab.Focus(FocusState.Keyboard), "Could not focus an episode part with the keyboard.");
+        var scroll = (ScrollViewer)page.FindName("ContentScroll");
+        scroll.ChangeView(null, 60, null, disableAnimation: true);
+        await Until(() => Math.Abs(scroll.VerticalOffset - 60) < 1, "page scrolled below the episode parts");
+        await RefreshRailAsync("season-1");
+        await Task.Delay(300);
+        if (!ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), tabs.Children[1]))
+            failures.Add("A rail refresh took keyboard focus away from the selected episode part.");
+        if (Math.Abs(scroll.VerticalOffset - 60) >= 1) failures.Add("A rail refresh scrolled the page back to the episode parts.");
+
+        // The notice does not wait for the unavailable episodes, which are read beside it.
+        wire.FailPlaybackInventory = true;
+        var unavailable = wire.UnavailableRead = new Wire.Held();
+        frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long", 73), PageTransitionHelper.ForPageChange());
+        page = (ItemDetailPage)frame.Content;
+        await Until(() => unavailable.Entered.Task.IsCompleted && RailItems(page) == 50 && ReadSettled(), "failed playback read beside a held one");
+        Invoke(Field<Button>(page, "_seriesMore"));
+        await Until(() => Field<Button>(page, "_seriesRetry").Visibility == Visibility.Visible, "playback retry in the opened panel");
+        if (Field<TextBlock>(page, "_seriesRailStatus").Visibility != Visibility.Visible)
+            failures.Add("The playback retry had no reason beside it while another read was outstanding.");
+        await MediaParityNativeFixture.CaptureAsync(Field<StackPanel>(page, "_seriesNavigationPanel"), "series-playback-retry-held-wide.png");
+        wire.UnavailableRead = null;
+        unavailable.Release.TrySetResult();
+        wire.FailPlaybackInventory = false;
+
+        Check(failures.Count == 0, string.Join(" | ", failures));
+        Program.Log("PASS: Quick Play and the season panel follow the playback inventory while it is pending, failed, loaded and out of date.");
+    }
+
+    private static string? SelectedPartyEpisode(ComboBox choice)
+        => (choice.SelectedItem as ComboBoxItem)?.Tag is Episode episode ? episode.ContentId : null;
+
+    /// <summary>The episode the season panel's party sheet proposes, after <paramref name="open"/> ran beside the open sheet.</summary>
+    private static async Task<string?> PanelPartyTargetAsync(ItemDetailPage season, Func<ContentDialog, ComboBox, Task>? open = null)
+    {
+        var opening = (Task)typeof(ItemDetailPage).GetMethod("ShowStartPartyAsync", Private)!.Invoke(season, null)!;
+        ContentDialog? dialog = null;
+        await Until(() => NativeDialogs.IsRealized(dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(season.XamlRoot).Select(popup => popup.Child)
+            .OfType<DependencyObject>().SelectMany(Descendants<ContentDialog>).FirstOrDefault()), "season panel party sheet");
+        try
+        {
+            var choice = Descendants<ComboBox>(dialog!).First();
+            if (open != null) await open(dialog!, choice);
+            return SelectedPartyEpisode(choice);
+        }
+        finally { dialog!.Hide(); await opening; }
+    }
+
+    private static async Task VerifyOutOfLibraryPartyAsync(Frame frame, Services fixture)
+    {
+        var wire = fixture.Transport;
+        fixture.SelectProfile();
+        wire.WatchedCount = 1;
+        wire.NoScopedFiles = true;
+        var pending = wire.PlaybackInventory = new Wire.Held();
+        frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("series-long", 73), PageTransitionHelper.ForPageChange());
+        var page = (ItemDetailPage)frame.Content;
+        await Until(() => RailItems(page) == 50 && pending.Entered.Task.IsCompleted && Field<Button>(page, "_seriesMore").IsEnabled,
+            "season held entirely by another library");
+        Invoke(Field<Button>(page, "_seriesMore"));
+        await Until(() => Field<ItemDetailPage>(page, "_embeddedSeasonPage") is { IsLoaded: true } panel
+            && panel.ViewModel.EpisodesSeasonContentId == "season-1" && ((MenuFlyout)panel.FindName("MoreFlyout")).Items.Count > 0,
+            "empty scoped season panel");
+        var season = Field<ItemDetailPage>(page, "_embeddedSeasonPage");
+        var retry = Field<Button>(page, "_seriesRetry");
+        bool PlayOffered() => ((FrameworkElement)season.FindName("SplitPlayButton")).Visibility == Visibility.Visible;
+        Task<string?> PlayTarget() => (Task<string?>)typeof(ItemDetailPage).GetMethod("ResolvePlayableContentIdForPlaybackAsync", Private)!.Invoke(season, null)!;
+        async Task CheckUnresolvedAsync(string state)
+        {
+            Check(!PlayOffered() && await PlayTarget() == null, $"Play guessed an episode with {state} inventory.");
+            Check(((MenuFlyout)season.FindName("MoreFlyout")).Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "Shuffle"),
+                $"Shuffle ignored the season's episode count with {state} inventory.");
+            Check(await PanelPartyTargetAsync(season) == null, $"Start Party guessed an episode with {state} inventory.");
+        }
+        Check(season.ViewModel.Episodes.Count == 55 && season.ViewModel.Episodes.All(row => row.Files.Count == 0), "Expected only empty scoped rows.");
+        await CheckUnresolvedAsync("pending");
+        wire.FailPlaybackInventory = true;
+        pending.Release.TrySetResult();
+        await Until(() => retry.Visibility == Visibility.Visible, "unscoped inventory failure");
+        await CheckUnresolvedAsync("failed");
+
+        wire.FailPlaybackInventory = false;
+        var inventory = wire.PlaybackInventory = new Wire.Held();
+        Invoke(retry);
+        await inventory.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var policy = wire.PartyPolicy = new Wire.Held();
+        var sheet = PanelPartyTargetAsync(season, async (dialog, choice) =>
+        {
+            Check(SelectedPartyEpisode(choice) == "e2", "The party missed the inventory delivered during the guest policy read.");
+            using var realtime = new RealtimeMediaStateRefresh(fixture.Client, action => frame.DispatcherQueue.TryEnqueue(() => action()));
+            wire.WatchedCount = 2;
+            realtime.ReceiveRealtime("user_state", "user_state.changed", JsonSerializer.SerializeToElement(new
+            {
+                profile_id = Services.ProfileId, content_id = "e2", series_id = "series-long", change = "watched",
+            }));
+            await Until(() => SelectedPartyEpisode(choice) == "e3", "the open party follows the new first unwatched episode");
+            wire.HoldRoomCreation().Release.TrySetResult();
+            var staging = wire.Staging = new Wire.Held();
+            Invoke(Descendants<Button>(dialog).Single(button => button.Name == "PrimaryButton"));
+            await staging.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // Retire the fixture before the reply so no room is remembered or opened on this PC.
+            fixture.RetireAccess();
+            staging.Release.TrySetResult();
+            await Until(() => dialog.IsPrimaryButtonEnabled, "room staging settled");
+            Check(wire.StagedContentId == "e3", "The room did not stage the updated automatic selection.");
+        });
+        await policy.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        wire.PlaybackInventory = null;
+        inventory.Release.TrySetResult();
+        await Until(PlayOffered, "Play restored before the policy read finishes");
+        Check(await PlayTarget() == "e1", "The loaded season did not play its first episode.");
+        policy.Release.TrySetResult();
+        await sheet;
+        wire.PartyPolicy = wire.Staging = null;
+        wire.NoScopedFiles = false;
+        wire.WatchedCount = 1;
+        Program.Log("PASS: an out-of-library season waits for inventory and stages the current first unwatched episode.");
+    }
+
+    /// <summary>Another device marks a sibling of the open episode; only the socket says so.</summary>
+    private static async Task VerifyRemoteWatchedChangeAsync(Frame frame, Services fixture)
+    {
+        var wire = fixture.Transport;
+        wire.LateMissing = null;
+        wire.WatchedCount = 54;
+        fixture.SelectProfile();
+        using var realtime = new RealtimeMediaStateRefresh(fixture.Client, action => frame.DispatcherQueue.TryEnqueue(() => action()));
+        frame.Width = 1200;
+        frame.Navigate(typeof(ItemDetailPage), new ItemDetailNavigationArgs("e1", 73), PageTransitionHelper.ForPageChange());
+        var page = (ItemDetailPage)frame.Content;
+        bool Watched(int index) => ((SeriesEpisodeCard[])Field<ItemsRepeater>(page, "_seriesRepeater").ItemsSource)[index].Episode.UserData?.Played == true;
+        await Until(() => page.ViewModel.Item?.ContentId == "e1" && RailItems(page) == 50 && !Watched(2), "episode beside an unwatched sibling");
+        var repeater = Field<ItemsRepeater>(page, "_seriesRepeater");
+        await Task.Delay(1300); // Nothing of the opening itself may still be queued.
+        void Event(string id, string series, string change) => realtime.ReceiveRealtime("user_state", "user_state.changed",
+            JsonSerializer.SerializeToElement(new { profile_id = Services.ProfileId, content_id = id, series_id = series, change }));
+
+        var reads = Volatile.Read(ref wire.FirstSeasonEpisodeReads);
+        // Sent apart: one batch names its items and series, not which belongs to which.
+        foreach (var (id, series, change) in new[] { ("elsewhere", "another-series", "watched"), ("e3", "series-long", "favorite") })
+        {
+            Event(id, series, change);
+            await Task.Delay(2500);
+        }
+        Check(Volatile.Read(ref wire.FirstSeasonEpisodeReads) == reads, "Changes that cannot alter the rail made it read again.");
+
+        var progress = Field<TextBlock>(page, "_seriesWatchedProgress").Text;
+        wire.WatchedCount = 55;
+        Event("e3", "series-long", "watched");
+        await Until(() => Watched(2) && Field<TextBlock>(page, "_seriesWatchedProgress").Text != progress
+            && repeater.TryGetElement(2) is FrameworkElement cell && Find<CardWatchStatusIndicator>(cell, "SeriesEpisodeWatchedCheck") is { Visibility: Visibility.Visible },
+            "a sibling watched on another device is marked on the rail");
+        await Task.Delay(1300);
+        Check(Volatile.Read(ref wire.FirstSeasonEpisodeReads) == reads + 1, "One remote change should read the rail exactly once.");
+        wire.WatchedCount = 1;
+        Program.Log("PASS: a sibling watched on another device refreshes the open episode's rail once; unrelated changes do not.");
+    }
+
     private static async Task VerifyRailRefreshAsync(Frame frame, Services fixture)
     {
         var wire = fixture.Transport;
@@ -455,7 +733,7 @@ internal static class SeriesScreenNativeFixture
         Invoke(Field<Button>(page, "_seriesMore"));
 
         Invoke(Field<Button>(page, "_seriesSearch"));
-        await Until(() => Field<ContentDialog>(page, "_seriesPicker") is { IsLoaded: true }, "picker before rail reload");
+        await Until(() => NativeDialogs.IsRealized(Field<ContentDialog>(page, "_seriesPicker")), "picker before rail reload");
         var picker = Field<ContentDialog>(page, "_seriesPicker");
         var late = wire.LateMissing = new Wire.Held();
         typeof(ItemDetailPage).GetMethod("OnSeriesEvent", Private)!.Invoke(page,
@@ -716,7 +994,7 @@ internal static class SeriesScreenNativeFixture
         var creating = wire.HoldRoomCreation();
         var starting = StartParty();
         ContentDialog? dialog = null;
-        await Until(() => (dialog = Dialog()) != null, "Start Party opens for the current episode");
+        await Until(() => NativeDialogs.IsRealized(dialog = Dialog()), "Start Party opens for the current episode");
         Invoke(Descendants<Button>(dialog!).Single(button => button.Name == "PrimaryButton"));
         await Until(() => creating.Entered.Task.IsCompleted, "party room is being created");
         await (Task)switchDetail.Invoke(page, ["e1-part", null, null])!;
@@ -774,8 +1052,8 @@ internal static class SeriesScreenNativeFixture
     {
         var opening = (Task)typeof(ItemDetailPage).GetMethod("ShowStartPartyAsync", Private)!.Invoke(page, null)!;
         ContentDialog? dialog = null;
-        await Until(() => (dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child)
-            .OfType<DependencyObject>().SelectMany(Descendants<ContentDialog>).FirstOrDefault()) != null, "legacy Start Party dialog");
+        await Until(() => NativeDialogs.IsRealized(dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child)
+            .OfType<DependencyObject>().SelectMany(Descendants<ContentDialog>).FirstOrDefault()), "legacy Start Party dialog");
         var choice = Descendants<ComboBox>(dialog!).First().SelectedItem as ComboBoxItem;
         Check(choice?.Tag is Episode episode && episode.ContentId == target, "Legacy Start Party did not select the current playback episode.");
         dialog!.Hide();
@@ -834,6 +1112,10 @@ internal static class SeriesScreenNativeFixture
         internal ItemDetailPrefetchCache Cache => _cache;
         internal DetailMetadataChangeHub Metadata => _metadata;
         internal Action? ToastRequested { get; set; }
+        internal const string ProfileId = "series-fixture-profile";
+        internal SiloApiClient Client => _api;
+        /// <summary>Realtime changes belong to a profile.</summary>
+        internal void SelectProfile() => _api.SetProfile(ProfileId);
         internal void RetireAccess() => _api.InvalidateAccessContext();
         /// <summary>The realtime connection came back: reads retire, the account and its access do not.</summary>
         internal void Reconnect() => Check(_api.TryInvalidateAccessContext(_api.CaptureContext(), out _, transportCatchUp: true),
@@ -912,6 +1194,13 @@ internal static class SeriesScreenNativeFixture
         internal int RailPosts;
         internal volatile int WatchedCount = 1;
         internal volatile Held? PartSnapshot;
+        internal volatile Held? PlaybackInventory;
+        internal volatile bool FailPlaybackInventory, NoScopedFiles, AllUnreadable;
+        internal volatile Held? PartyPolicy, Staging;
+        internal volatile string? StagedContentId;
+        internal volatile int PlaybackInventoryReads;
+        internal volatile int UnreadableEpisode;
+        internal volatile Held? UnavailableRead;
         internal volatile int PartPosition;
         internal int TranslationStatusReads, RoomWrites;
         /// <summary>A reply that waits until the fixture releases it.</summary>
@@ -946,6 +1235,8 @@ internal static class SeriesScreenNativeFixture
             if (path.EndsWith("/similar/series-long", StringComparison.Ordinal)) Interlocked.Increment(ref _similarReads);
             if (path == "/api/v2/settings/values/effective" && Uri.UnescapeDataString(request.RequestUri.Query).Contains("ui.title_art"))
                 Interlocked.Increment(ref _titleArtReads);
+            if (path == "/api/v2/settings/values/effective" && request.RequestUri.Query.Contains("watch_party.guest_control_policy")
+                && PartyPolicy is { } policy) await policy.PassAsync(ct);
             if (path == Catalog + "e1") Interlocked.Increment(ref FirstEpisodeDetailReads);
             if (path == "/api/v2/catalog/series/series-dates/seasons")
             {
@@ -988,6 +1279,7 @@ internal static class SeriesScreenNativeFixture
                 Interlocked.Increment(ref FirstSeasonUnavailableReads);
                 await UnavailableRelease.Task.WaitAsync(ct);
                 if (LateMissing is { } late) await late.PassAsync(ct);
+                if (UnavailableRead is { } unavailable) await unavailable.PassAsync(ct);
             }
             if (path == Catalog + "e2")
             {
@@ -1009,6 +1301,12 @@ internal static class SeriesScreenNativeFixture
                 }), Encoding.UTF8, "application/json") };
             }
             if (path.StartsWith("/api/v2/watch-together/rooms/", StringComparison.Ordinal)) Interlocked.Increment(ref RoomWrites);
+            if (path == "/api/v2/watch-together/rooms/fixture-room/staged-selection" && request.Method == HttpMethod.Put && Staging is { } staging)
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                StagedContentId = body.RootElement.GetProperty("content_id").GetString();
+                await staging.PassAsync(ct);
+            }
             if (path is Catalog + "season-legacy/episodes" or "/api/v2/catalog/series/series-legacy/seasons/1/episodes"
                 && _legacyEpisodes is { } legacy) await legacy.PassAsync(ct);
             if (path == Catalog + "legacy-chosen")
@@ -1025,6 +1323,12 @@ internal static class SeriesScreenNativeFixture
             {
                 SecondSeasonEntered.TrySetResult();
                 await SecondSeasonRelease.Task.WaitAsync(ct);
+            }
+            if (path == "/api/v2/catalog/series/series-long/seasons/1/episodes" && request.RequestUri.Query.Length == 0)
+            {
+                Interlocked.Increment(ref PlaybackInventoryReads);
+                if (PlaybackInventory is { } inventory) await inventory.PassAsync(ct);
+                if (FailPlaybackInventory) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{}") };
             }
             if (path == "/art/broken.png") return new HttpResponseMessage(HttpStatusCode.NotFound);
             if (path is "/art/series.png" or "/art/episode.png")
@@ -1062,7 +1366,8 @@ internal static class SeriesScreenNativeFixture
                 Catalog + "single-e2" => new { content_id = "single-e2", type = "episode", title = "The next season", series_id = "series-single",
                     season_number = 2, episode_number = 1, user_rating = 3 },
                 "/api/v2/capabilities/metadata-ai" when RailStatus != null => new { state = "available", allowed = true, on_view = "button" },
-                Catalog + "season-1" => SeasonDetail("season-1", "series-long", 1, SeasonOverview),
+                Catalog + "season-1" => new { content_id = "season-1", type = "season", series_id = "series-long", title = "Provider season title",
+                    season_number = 1, overview = SeasonOverview, episode_count = 55, air_date = "2024-05-01", user_rating = 3, play_content_id = "e2" },
                 Catalog + "e51" => new { content_id = "e51", type = "episode", title = "Episode 51", series_id = "series-long",
                     series_title = "The Long Series", season_number = 1, episode_number = 51, user_rating = 3 },
                 Catalog + "season-2" => SeasonDetail("season-2", "series-long", 2, SeasonOverview, SeasonTranslationPending ? "fr" : null),
@@ -1085,11 +1390,11 @@ internal static class SeriesScreenNativeFixture
                     => new { items = new[] { Episode("legacy-2e1", 2, 1, past, false) } },
                 "/api/v2/catalog/series/series-dates/seasons" => new { items = new[] { Season("season-dates", 1, 1) } },
                 "/api/v2/catalog/series/series-long/seasons/1/episodes" when request.RequestUri.Query.Length == 0
-                    => new { items = new[] { Episode("e1", 1, 1, past, true) } },
+                    => new { items = Enumerable.Range(1, 55).Select(number => Episode($"e{number}", 1, number, past, FirstSeasonPlayed(number))) },
                 Catalog + "season-1/unavailable-episodes" when LateMissing != null => new { items = new[] { Episode("e1", 1, 1, past, false, false) } },
                 Catalog + "season-1/episodes" => new { items = Enumerable.Range(1, 55).Skip(LateMissing == null ? 0 : 1)
                     .Select(number => Episode(SplitParts && number == 2 ? "e1-part" : $"e{number}", 1, number, past,
-                        number == 1 || WatchedCount == 55 || WatchedCount == 54 && number != 3, playable: number != 1)) },
+                        FirstSeasonPlayed(number), playable: !NoScopedFiles && number != 1)) },
                 Catalog + "season-2/episodes" => new { items = new[] { Episode("e2x1", 2, 1, past, false) } },
                 Catalog + "season-single/episodes" => new { items = new[] { Episode("single-e1", 1, 1, past, false) } },
                 Catalog + "season-single-2/episodes" or "/api/v2/catalog/series/series-single/seasons/2/episodes"
@@ -1130,6 +1435,7 @@ internal static class SeriesScreenNativeFixture
                 season_count = seasons, episode_count = count, overview = "A series about the discoveries that change an expedition.",
                 user_rating = 3, networks = new[] { "Silo" }, first_air_date = "2024-05-01", last_air_date = "2026-09-01",
                 backdrop_url = "https://series-native-fixture.invalid/art/series.png", logo_url = "https://series-native-fixture.invalid/art/series.png" };
+        private bool FirstSeasonPlayed(int number) => WatchedCount == 54 ? number != 3 : number <= WatchedCount;
         private object Season(string id, int number, int count) => new { content_id = id, season_number = number,
             episode_count = count, title = "Provider season title", user_data = new { watched_count = id == "season-1" ? WatchedCount : 0 } };
         private static object UnwatchedSeason(string id, int number, bool specials = false) => new { content_id = id, season_number = number, is_specials = specials,
@@ -1144,6 +1450,6 @@ internal static class SeriesScreenNativeFixture
                 runtime = 43, overview = "The crew follows a signal across an empty part of the sea.",
                 spanned_episodes = id == "e1" && !SplitParts ? new object[] { new { content_id = "e1-part", episode_number = 2,
                     title = "The next part", overview = "List description for the next part." } } : [],
-                user_data = new { played }, files = playable ? new object[] { new { file_id = number, resolution = "1080p" } } : [] };
+                user_data = new { played }, files = playable ? new object[] { new { file_id = number, resolution = "1080p", unreadable = AllUnreadable || UnreadableEpisode == number } } : [] };
     }
 }

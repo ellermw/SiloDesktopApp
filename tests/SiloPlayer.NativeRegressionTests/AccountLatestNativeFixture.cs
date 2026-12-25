@@ -171,7 +171,7 @@ internal static class AccountLatestNativeFixture
         Check(All<TextBlock>(sessions).Count(text => text.Text == "Chrome on Windows") == 1, "Appended sessions must deduplicate by session identity");
         Check(All<TextBlock>(sessions).Any(text => text.Text == "Living Room TV"), "Session continuation did not append next page");
         Click(Buttons(sessions).First(button => ButtonText(button) == "Sign out"));
-        await Until(() => Read(page, "_loginSessionDialog") is ContentDialog);
+        await Until(() => NativeDialogs.IsRealized(Read(page, "_loginSessionDialog") as ContentDialog));
         var dialog = (ContentDialog)Read(page, "_loginSessionDialog")!;
         await Until(() => All<Button>(dialog).Any(button => button.Name == "PrimaryButton"));
         wire.SessionDeletePending = NewGate(); Click(All<Button>(dialog).Single(button => button.Name == "PrimaryButton"));
@@ -417,7 +417,7 @@ internal static class AccountLatestNativeFixture
         Click(submit); await Until(() => wire.CredentialsWrites == 3 && (bool)Read(page, "_signInLoaded")! && !Buttons(body).Any(button => Equals(button.Content, "Connect Fixture Directory")));
         Check(wire.CredentialsBody.GetProperty("username").GetString() == "fixture-name" && wire.RefreshRequests == 0, "Credentials payload or forbidden auth retry incorrect");
         await Pairs(frame, window, "latest-identities", (FrameworkElement)page.FindName("AccountSignInGroup"));
-        Click(Buttons(body).First(button => Equals(button.Content, "Disconnect"))); await Until(() => Read(page, "_signInDialog") is ContentDialog);
+        Click(Buttons(body).First(button => Equals(button.Content, "Disconnect"))); await Until(() => NativeDialogs.IsRealized(Read(page, "_signInDialog") as ContentDialog));
         var dialog = (ContentDialog)Read(page, "_signInDialog")!; await Until(() => All<Button>(dialog).Any(button => button.Name == "PrimaryButton"));
         wire.Pending = NewGate(); Click(All<Button>(dialog).Single(button => button.Name == "PrimaryButton")); await Until(() => wire.Unlinks == 1);
         Check(!dialog.IsPrimaryButtonEnabled && dialog.CloseButtonText == "", "Unlink pending allows duplicate/cancel");

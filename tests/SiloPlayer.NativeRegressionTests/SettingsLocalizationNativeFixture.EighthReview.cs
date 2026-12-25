@@ -155,8 +155,8 @@ internal static partial class SettingsLocalizationNativeFixture
     {
         ContentDialog? dialog = null;
         launch();
-        await Until(() => (dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot)
-            .SelectMany(popup => popup.Child is ContentDialog own ? new[] { own } : Descendants(popup.Child).OfType<ContentDialog>()).FirstOrDefault()) != null);
+        await Until(() => NativeDialogs.IsRealized(dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(parent.XamlRoot)
+            .SelectMany(popup => popup.Child is ContentDialog own ? new[] { own } : Descendants(popup.Child).OfType<ContentDialog>()).FirstOrDefault()));
         try { await Settle(dialog!); await verify(dialog!); }
         finally { dialog!.Hide(); await Task.Delay(160); }
     }
