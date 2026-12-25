@@ -135,7 +135,7 @@ internal static class ScrollbarGutterProbe
     {
         var service = new AccessibilityService(null!, null!);
         typeof(AccessibilityService).GetMethod("ApplyTypography", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(service, [root, AccessibilityTypographyPolicy.ScaleFactor(size), false]);
+            .Invoke(service, [root, AccessibilityTypographyPolicy.ScaleFactor(size), false, null]);
         if (root is UIElement element) element.UpdateLayout();
     }
 
