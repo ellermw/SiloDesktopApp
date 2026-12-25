@@ -600,6 +600,9 @@ public sealed partial class MainWindow : Window
             localFrameEnabled = ContentFrame.ReadLocalValue(Control.IsEnabledProperty);
             ContentFrame.IsEnabled = false;
             if (!await PrepareAppUpdateExitAsync()) return;
+            // Closing the window bypasses OnNavigatedFrom. Retire queued Home
+            // renders and section reads only once the close can no longer be vetoed.
+            if (ContentFrame.Content is HomePage home) TryShellAction("home_shutdown", home.Deactivate);
             await DrainPlaybackForCloseAsync();
             try { await App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().ShutdownAsync(); }
             catch (Exception ex) { LocalLog.AppendLine("silocast.txt", $"shutdown_failed | {ex.GetType().Name}"); }
