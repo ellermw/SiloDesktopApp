@@ -113,6 +113,8 @@ public static class ExternalTitleCard
             RoundedBadge.SetRadius(chip, 999);
             // A card too narrow for the word keeps the library icon; the chip's accessible name stays.
             if (width < 104) ((StackPanel)chip.Content).Children.RemoveAt(1);
+            // The narrowest posters also carry a bookmark and a request button, so the chip is a small round mark.
+            if (width < 72) { chip.Height = 20; chip.MinHeight = 0; chip.MinWidth = 0; chip.Padding = new Thickness(4, 0, 4, 0); chip.Margin = new Thickness(2); }
             MediaItemCardActions.BindText(chip, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.requests.hub.openInLibraryFor", new Dictionary<string, object?> { ["title"] = item.Title })));
             chip.Click += (_, _) => { if (isCurrentPresentation?.Invoke() != false) navigation.Navigate<ItemDetailPage>(libraryId); };
             card.Children.Add(chip);
@@ -161,8 +163,10 @@ public static class ExternalTitleCard
             var linked = item.LibraryContentId is { Length: > 0 };
             // Beside the library chip where both fit; a narrow card has no room for two, so the badge goes under it.
             var below = linked && width - 88 < 72;
-            if (below) badge.Margin = new Thickness(8, 44, 8, 8); // under the chip's 8px margin and 32px button
-            badge.MaxWidth = Math.Max(0, width - (linked && !below ? 88 : 16));
+            var edge = width < 72 ? 2 : 8;
+            // Under the chip's margin and button: 8 + 32, or 2 + 20 on the narrowest posters.
+            badge.Margin = new Thickness(edge, below ? width < 72 ? 24 : 44 : edge, edge, edge);
+            badge.MaxWidth = Math.Max(0, width - (linked && !below ? 88 : 2 * edge));
             card.Children.Add(badge);
         }
         var actions = new List<(Button Button, Func<bool> Pending)>();
@@ -179,15 +183,27 @@ public static class ExternalTitleCard
         if (request != null && CanDiscover() && api?.SubmissionAllowed != false && item.Request.Requestable)
         {
             var pending = false;
-            var button = new Button { Height = 36, MinHeight = 0, Padding = new Thickness(14, 0, 14, 0),
-                Style = (Style)Application.Current.Resources["AccentButtonStyle"], HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Opacity = 0 };
+            // A poster too narrow for the word keeps the plus, in the corner the bookmark leaves free: centred it
+            // would lie over the chip and the status badge. The accessible name is unchanged.
+            var iconOnly = width < 110;
+            var side = width < 72 ? 20 : 32;
+            var button = new Button { Height = iconOnly ? side : 36, MinHeight = 0, Padding = new Thickness(iconOnly ? 0 : 14, 0, iconOnly ? 0 : 14, 0),
+                Style = (Style)Application.Current.Resources["AccentButtonStyle"], HorizontalAlignment = iconOnly ? HorizontalAlignment.Left : HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center, Opacity = 0 };
+            if (iconOnly)
+            {
+                button.Width = side; button.MinWidth = 0;
+                button.VerticalAlignment = VerticalAlignment.Bottom;
+                button.Margin = new Thickness(width < 72 ? 2 : 6);
+            }
             RoundedBadge.SetRadius(button, 999);
-            object NormalContent() => new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
+            object NormalContent() => iconOnly ? WebUiIcon.Create("plus", width < 72 ? 12 : 14, Brush("AccentForegroundBrush"), 2.5) : new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6,
                 Children = { WebUiIcon.Create("plus", 14, Brush("AccentForegroundBrush"), 2.5), SiloPlayer.Controls.MediaItemCardActions.Localize(new TextBlock { Text = "Request", FontSize = 12, FontWeight = FontWeights.SemiBold }, text: "web.requests.request") } };
             button.Content = NormalContent(); MediaItemCardActions.BindText(button, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.requests.card.requestTitle", new Dictionary<string, object?> { ["title"] = item.Title })));
             button.Click += async (_, _) => { if (pending || !CanDiscover()) return; pending = true; button.IsEnabled = false;
                 MediaItemCardActions.BindText(button, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.requests.card.sendingFor", new Dictionary<string, object?> { ["title"] = item.Title })));
-                button.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { new ProgressRing { IsActive = true, Width = 14, Height = 14 }, SiloPlayer.Controls.MediaItemCardActions.Localize(new TextBlock { Text = "Sending", FontSize = 12, FontWeight = FontWeights.SemiBold }, text: "web.requests.card.sending") } }; UpdateReveal();
+                button.Content = iconOnly ? new ProgressRing { IsActive = true, Width = 14, Height = 14, MinWidth = 0, MinHeight = 0 }
+                    : new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { new ProgressRing { IsActive = true, Width = 14, Height = 14 }, SiloPlayer.Controls.MediaItemCardActions.Localize(new TextBlock { Text = "Sending", FontSize = 12, FontWeight = FontWeights.SemiBold }, text: "web.requests.card.sending") } }; UpdateReveal();
                 try { await request(); }
                 catch (Exception ex) { App.Services.GetRequiredService<ToastService>().Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex)); }
                 finally { pending = false; button.IsEnabled = true; button.Content = NormalContent(); MediaItemCardActions.BindText(button, "Name", element => AutomationProperties.SetName(element, SiloPlayer.Core.Localization.AppStrings.Get("web.requests.card.requestTitle", new Dictionary<string, object?> { ["title"] = item.Title }))); UpdateReveal(); } };
@@ -199,8 +215,8 @@ public static class ExternalTitleCard
             var button = new Button { Width = 32, Height = 32, MinWidth = 0, MinHeight = 0, Padding = new Thickness(0), CornerRadius = new CornerRadius(10),
                 Margin = new Thickness(10), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Opacity = 0,
                 Background = AlphaBrush("AppBackgroundBrush", .8), BorderBrush = AlphaBrush("BorderBrush", .2), BorderThickness = new Thickness(1) };
-            void UpdateBookmark() { var wide = card.XamlRoot == null || card.XamlRoot.Size.Width >= 640;
-                button.Width = button.Height = wide ? 32 : 24; button.Margin = new Thickness(wide ? 10 : 6);
+            void UpdateBookmark() { var wide = width >= 96 && (card.XamlRoot == null || card.XamlRoot.Size.Width >= 640);
+                button.Width = button.Height = wide ? 32 : 24; button.Margin = new Thickness(wide ? 10 : width < 72 ? 2 : 6);
                 button.Content = WebUiIcon.Create(item.InWatchlist == true || removeOnly ? "bookmark-check" : "bookmark", wide ? 16 : 12,
                 item.InWatchlist == true || removeOnly ? Brush("AccentBrush") : Brush("PrimaryTextBrush"));
                 ToolTipService.SetToolTip(button, SiloPlayer.Core.Localization.AppStrings.Get(item.InWatchlist == true || removeOnly ? "web.requests.card.onWatchlist" : "web.requests.card.addToWatchlist"));
