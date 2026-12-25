@@ -4517,7 +4517,7 @@ public sealed partial class LibraryPage : Page,
         var narrow = cardWidth < 80;
         var posterPlaceholder = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Spacing = narrow ? 4 : 12, Margin = new Thickness(narrow ? 4 : 12) };
         if (collection.IsUserCollection && cardWidth >= 64) posterPlaceholder.Children.Add(new FontIcon { Glyph = "\uE77B", FontSize = narrow ? 20 : 32 });
-        posterPlaceholder.Children.Add(new TextBlock { Text = collection.Title, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = narrow ? 2 : 0,
+        posterPlaceholder.Children.Add(new TextBlock { Text = collection.Title, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = cardWidth < 64 ? 1 : narrow ? 2 : 0,
             TextAlignment = TextAlignment.Center, FontSize = narrow ? 11 : 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         posterBorder.Child = posterPlaceholder;
 

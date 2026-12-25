@@ -269,8 +269,13 @@ internal static class GridColumnsNativeFixture
                 .GroupBy(item => Math.Round(item!.TransformToVisual(grid).TransformPoint(new()).Y)).OrderBy(group => group.Key).FirstOrDefault()?.Count() ?? 0;
             await Until(() => Columns() == upstream, null);
             await Task.Delay(300);
+            var container = (FrameworkElement)grid.ContainerFromIndex(0);
+            var card = Descendants<ContentControl>(container).First(host => host.Content is Grid);
+            var tile = (FrameworkElement)card.Content;
+            var right = tile.TransformToVisual(container).TransformBounds(new(0, 0, tile.ActualWidth, tile.ActualHeight)).Right;
             if (Columns() != upstream) Fail(failures, $"request browse at {width}px: {Columns()} columns (web {upstream})");
-            else Program.Log($"PASS: request browse at {width}px: {upstream} columns.");
+            else if (right > container.ActualWidth + .5) Fail(failures, $"request browse at {width}px: the card ends at {right:0.#} in a {container.ActualWidth:0.#}px slot.");
+            else Program.Log($"PASS: request browse at {width}px: {upstream} columns, cards whole.");
             await Capture($"grid-request-browse-{width}.png");
         }
         await ResizeAsync(1024);
@@ -506,8 +511,11 @@ internal static class GridColumnsNativeFixture
             var shelf = (FrameworkElement)factory.Invoke(library, [new SiloPlayer.ViewModels.LibraryTabCollectionDisplay { Id = "narrow", Title = "A long collection title", ItemCount = 3 },
                 width, Activator.CreateInstance(factory.GetParameters()[2].ParameterType, nonPublic: true)])!;
             shelves.Children.Add(shelf);
+            // The pin, the placeholder title and the item count share the small poster.
             cards.Add(($"library collection {width}", width, width * 1.5, shelf, () => ((Grid)shelf).Children.OfType<Button>()
-                .Where(button => button.ActualWidth > 0 && button.ActualWidth < width - 1).Cast<FrameworkElement>().ToArray()));
+                .Where(button => button.ActualWidth > 0 && button.ActualWidth < width - 1).Cast<FrameworkElement>()
+                .Concat(Descendants<TextBlock>(shelf).Where(text => text.Text == "A long collection title" && text.TextWrapping == TextWrapping.Wrap))
+                .Concat(Descendants<Border>(shelf).Where(border => border.Child is TextBlock { Text: "3" })).ToArray()));
 
             var layer = new Grid();
             var owned = new Border { Width = width, Height = width * 1.5, Background = (Brush)Application.Current.Resources["CardBackgroundBrush"], Child = layer };
