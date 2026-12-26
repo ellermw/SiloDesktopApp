@@ -274,6 +274,64 @@ public sealed class AdminTvChannelsControllerTests
         Assert.Equal(2, Reads());
     });
 
+    [Fact]
+    public void ReadsNothingAgainByItselfWhileTheWindowIsHidden() => Run(async page =>
+    {
+        int Reads(string path) => page.Kit.Http.Requests.Count(request => request.StartsWith("GET " + path));
+        page.Controller.Open();
+        await page.SettleAsync();
+        await AdminTvPage.UntilAsync(() => Reads("/api/v2/tv/on-now") == 1, "what is on");
+        page.Controller.Shown = false;
+        var sources = Reads("/api/v2/admin/tv/sources");
+        page.Time.Advance(TimeSpan.FromSeconds(31));
+        await AdminTvPage.RestAsync();
+        Assert.Equal((1, sources), (Reads("/api/v2/tv/on-now"), Reads("/api/v2/admin/tv/sources")));
+        // Back in sight, what is late is read at once, and once.
+        page.Controller.Shown = true;
+        await AdminTvPage.UntilAsync(() => Reads("/api/v2/tv/on-now") == 2 && Reads("/api/v2/admin/tv/sources") == sources + 1, "the late reads");
+        await AdminTvPage.RestAsync();
+        Assert.Equal((2, sources + 1), (Reads("/api/v2/tv/on-now"), Reads("/api/v2/admin/tv/sources")));
+    });
+
+    // --- Drawing the page ----------------------------------------------------------
+
+    [Fact]
+    public void OpeningEndsOnceEverythingThatDecidesTheLayoutWasAnswered() => Run(async page =>
+    {
+        Assert.True(page.Controller.IsOpening);
+        page.Controller.Open();
+        Assert.True(page.Controller.IsOpening);
+        await AdminTvPage.UntilAsync(() => !page.Controller.IsOpening, "the answers");
+        Assert.NotEmpty(page.Controller.Rows);
+        Assert.NotNull(page.Controller.Settings);
+        Assert.NotNull(page.Controller.Collections);
+        page.Controller.Suspend();
+        Assert.True(page.Controller.IsOpening);
+    });
+
+    [Fact]
+    public void AnAnswerThatFailedDoesNotKeepThePageFromOpening()
+    {
+        var server = AdminTvServer.WithLineup();
+        server.HasLivePart = false;
+        Run(async page =>
+        {
+            page.Controller.Open();
+            await AdminTvPage.UntilAsync(() => !page.Controller.IsOpening, "the answers");
+            Assert.False(page.Controller.HasLivePart);
+        }, server);
+    }
+
+    [Fact]
+    public void ChannelsMadeElsewhereAreReadAndTheirWarningsSaid() => Run(async page =>
+    {
+        await page.OpenAllAsync();
+        page.Server.Lineup.Add(new() { Id = "sched-11", Name = "Comedy", Number = "0", Etag = "\"s11\"", HasRule = true });
+        page.Controller.ChannelsMade(["schedule_not_built", "unknown_to_this_app"]);
+        Assert.Equal([AdminTvChannelsText.T("warning.scheduleNotBuilt")], page.Controller.Warnings);
+        await AdminTvPage.UntilAsync(() => page.Controller.Rows[0].Id == "sched-11", "the new channel");
+    });
+
     // --- Enable and disable -------------------------------------------------------
 
     [Fact]

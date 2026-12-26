@@ -308,6 +308,7 @@ public sealed partial class AdminTvChannelsController
                 }
                 known = false;
                 await Task.Delay(wait, _time, loop.Token);
+                await WhenShownAsync(loop.Token);
             }
         }
         catch (Exception) when (loop.IsCancellationRequested) { }

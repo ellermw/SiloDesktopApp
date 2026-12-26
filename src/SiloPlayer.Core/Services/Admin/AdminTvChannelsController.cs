@@ -233,6 +233,11 @@ public sealed partial class AdminTvChannelsController : IDisposable
     private bool IsPlaceholder => _failed == null && _shownFor != _asked;
     private bool IsFetching => _fetch != null && !_fetchQuiet;
     /// <summary>
+    /// Something that decides how the page is laid out was not answered yet: the list, the switches, the sources, the names of the collections or
+    /// the last switch of everything. The page shows its placeholders until then, so that nothing is put in between once it is drawn.
+    /// </summary>
+    public bool IsOpening => IsFirstLoad || !(_settings.Answered && _sources.Answered && _collections.Answered && _lastSwitch.Answered);
+    /// <summary>
     /// The list on screen is the one asked for, and the search typed has been sent. Only then can the whole of it be chosen or acted on, since its
     /// count is the promise.
     /// </summary>
@@ -540,6 +545,7 @@ public sealed partial class AdminTvChannelsController : IDisposable
             while (true)
             {
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, _time, loop.Token);
+                await WhenShownAsync(loop.Token);
                 wait = AiringsAgain;
                 try
                 {
@@ -565,6 +571,33 @@ public sealed partial class AdminTvChannelsController : IDisposable
     }
 
     // --- Reading again ----------------------------------------------------------
+
+    private TaskCompletionSource? _shownAgain;
+
+    /// <summary>Whether the window shows the page. What is read again by itself waits while it does not, and is read at once when it is back.</summary>
+    public bool Shown
+    {
+        get => _shownAgain == null;
+        set
+        {
+            if (value == Shown) return;
+            var waiting = _shownAgain;
+            _shownAgain = value ? null : new(TaskCreationOptions.RunContinuationsAsynchronously);
+            waiting?.TrySetResult();
+        }
+    }
+
+    private Task WhenShownAsync(CancellationToken ct) => _shownAgain?.Task.WaitAsync(ct) ?? Task.CompletedTask;
+
+    /// <summary>Channels were made outside the list, by "One channel per genre": says what that found about their schedules, and reads the list again.</summary>
+    public void ChannelsMade(IReadOnlyList<string> warnings)
+    {
+        if (Owner is not { IsCurrent: true }) return;
+        StartSaying();
+        Warnings = Presentation.Warnings(warnings);
+        Raise(AdminTvListChange.Notices);
+        Invalidate();
+    }
 
     /// <summary>
     /// After a write: channels, collections and sources name each other, so all of it is read again. What is shown stays until its answer is in.
@@ -638,6 +671,8 @@ public sealed partial class AdminTvChannelsController : IDisposable
         public T? Value { get; private set; }
         /// <summary>Why the last read failed, or null.</summary>
         public Exception? Error { get; private set; }
+        /// <summary>A read has ended, one way or the other.</summary>
+        public bool Answered { get; private set; }
 
         public async Task ReadAsync()
         {
@@ -664,6 +699,7 @@ public sealed partial class AdminTvChannelsController : IDisposable
                 if (ReferenceEquals(_running, running)) _running = null;
                 running.Dispose();
             }
+            Answered = true;
             Schedule();
             answered();
         }
@@ -679,7 +715,11 @@ public sealed partial class AdminTvChannelsController : IDisposable
             if (page.Owner is not { IsCurrent: true } owner) return;
             using var waiting = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
             _waiting = waiting;
-            try { await Task.Delay(after, page._time, waiting.Token); }
+            try
+            {
+                await Task.Delay(after, page._time, waiting.Token);
+                await page.WhenShownAsync(waiting.Token);
+            }
             catch (OperationCanceledException) { return; }
             finally { if (ReferenceEquals(_waiting, waiting)) _waiting = null; }
             await ReadAsync();
@@ -691,6 +731,7 @@ public sealed partial class AdminTvChannelsController : IDisposable
             Cancel(ref _running);
             Value = null;
             Error = null;
+            Answered = false;
         }
     }
 }
