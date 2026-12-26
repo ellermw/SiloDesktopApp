@@ -44,7 +44,7 @@
                     <DataTemplate>
                         <Grid>
                         <Button Click="ProfileButton_Click" Tag="{Binding Profile}" Background="Transparent" Visibility="{Binding IsProfile, Converter={StaticResource BoolToVis}}"
-                                BorderThickness="0" Padding="0" Margin="0"
+                                BorderThickness="0" CornerRadius="28" Padding="0" Margin="0"
                                 AutomationProperties.Name="{Binding AccessibleName}"
                                 PointerEntered="ProfileCard_PointerEntered" PointerExited="ProfileCard_PointerExited">
                             <Border x:Name="ProfileCardBorder" Width="148" Background="{StaticResource SurfaceBrush}" CornerRadius="28" Padding="20" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
@@ -64,7 +64,7 @@
                                 </StackPanel>
                             </Border>
                         </Button>
-                        <Button x:Name="AddProfileCard" Click="AddProfileButton_Click" AutomationProperties.Name="Add profile" loc:Localized.Name="web.profiles.picker.add" Background="Transparent" BorderThickness="0" Padding="0" Margin="0" Visibility="{Binding IsAdd, Converter={StaticResource BoolToVis}}" PointerEntered="ProfileCard_PointerEntered" PointerExited="ProfileCard_PointerExited">
+                        <Button x:Name="AddProfileCard" Click="AddProfileButton_Click" AutomationProperties.Name="Add profile" loc:Localized.Name="web.profiles.picker.add" Background="Transparent" BorderThickness="0" CornerRadius="28" Padding="0" Margin="0" Visibility="{Binding IsAdd, Converter={StaticResource BoolToVis}}" PointerEntered="ProfileCard_PointerEntered" PointerExited="ProfileCard_PointerExited">
                             <Border x:Name="AddProfileCardBorder" Width="148" CornerRadius="28" Padding="20" BorderBrush="{StaticResource BorderBrush}" BorderThickness="2">
                                 <StackPanel Spacing="12" HorizontalAlignment="Center">
                                     <Border Width="80" Height="80" CornerRadius="40" BorderBrush="{StaticResource BorderBrush}" BorderThickness="2">
