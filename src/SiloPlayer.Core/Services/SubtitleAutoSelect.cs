@@ -114,7 +114,7 @@ public static class SubtitleAutoSelect
         string? LegacyLabel = null,
         int? PreferenceIndex = null);
 
-    private static bool IsBitmapCodec(string? codec)
+    public static bool IsBitmapCodec(string? codec)
         => Normalize(codec) is "pgs" or "pgssub" or "hdmv_pgs_subtitle" or "sup" or "dvb_teletext"
             || NeedsBitmapBurnIn(codec);
 
