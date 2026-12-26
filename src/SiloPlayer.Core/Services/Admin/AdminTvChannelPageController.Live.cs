@@ -28,16 +28,14 @@ public sealed partial class AdminTvChannelPageController
     public string SourceName => Live?.Source.Name ?? "";
 
     /// <summary>What keeps the channel out of lineups beside its own switch: its source no longer lists it, or is off.</summary>
-    public IReadOnlyList<string> LiveStates
+    public IReadOnlyList<string> LiveStates => Live is { } live ? StatesOf(live.Present, live.Source.Enabled) : [];
+
+    public static IReadOnlyList<string> StatesOf(bool listed, bool sourceEnabled)
     {
-        get
-        {
-            var states = new List<string>();
-            if (Live is not { } live) return states;
-            if (!live.Present) states.Add(Text.T("channels.live.gone"));
-            if (!live.Source.Enabled) states.Add(Text.T("channels.live.sourceOff"));
-            return states;
-        }
+        var states = new List<string>();
+        if (!listed) states.Add(Text.T("channels.live.gone"));
+        if (!sourceEnabled) states.Add(Text.T("channels.live.sourceOff"));
+        return states;
     }
 
     public AdminTvSourceNote? NameNote => Live is { SourceName: { Length: > 0 } source } live

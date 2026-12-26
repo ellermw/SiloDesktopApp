@@ -31,7 +31,7 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
     private readonly AdminTvChannelPageSection _appearance;
     private readonly AdminTvChannelPageColors _colors;
     private readonly AdminTvChannelPageLogo _logo;
-    private string? _sourceId;
+    private (string Id, string Name)? _sourceShown;
     private string _statesKey = "";
 
     internal override bool IsLive => true;
@@ -42,7 +42,7 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
         Root.Children.Add(BackLink());
         _title = AdminSettingsUi.Title("");
         // A line of its height until the name is known.
-        _title.Text = Text.T("channels.live.title");
+        _title.Text = expected.Title ?? Text.T("channels.live.title");
         _title.TextReadingOrder = TextReadingOrder.DetectFromContent;
         Kit.Named(_title, "TvChannelPageName");
         var badge = Kit.Badge(Kit.Text(Text.T("channels.live.title"), 12), "secondary");
@@ -82,6 +82,8 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
         var chip = new Border { Child = _match, Padding = new(12, 8, 12, 8), CornerRadius = new(Kit.RadiusLg), BorderThickness = new(1), BorderBrush = Kit.Line };
         _matchPlace.Children.Add(chip);
         _matchPlace.Opacity = 0;
+        _matchPlace.IsHitTestVisible = false;
+        if (expected.Source is { } known) DrawSource(known.Id, known.Name, known.States);
         var guide = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 12,
@@ -95,7 +97,7 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
             Children = { AdminTvChannelPageHeading.Row(basics, Cover.Over(_enabled, 20, 88)), _identity, new AdminTvChannelPageEnds(Cover.Over(origin, 14, 180), guide, 12, 12) },
         }, "TvChannelPageDetails", basics);
 
-        _collections = new(host, controller, Cover);
+        _collections = new(host, controller, Cover, expected.Collections);
 
         // --- Appearance
         _callsign = new("TvChannelPageCallsign", Text.T("channels.field.callsign"), AdminTvChannelDraft.CallsignLength, controller.SetCallsign);
@@ -139,7 +141,8 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
         _number.Show(details.Number, edits);
         Say(_numberNote, Controller.NumberNote, edits);
         _numberField.Say(Controller.NumberError);
-        DrawSource();
+        if (Controller.SourceId is { } source) DrawSource(source, Controller.SourceName, Controller.LiveStates);
+        DrawMatch();
         _collections.Draw();
 
         _appearance.Show("", Controller.AppearanceRefused);
@@ -151,14 +154,14 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
         _logo.Draw();
     }
 
-    private void DrawSource()
+    private void DrawSource(string id, string called, IReadOnlyList<string> badges)
     {
-        if (Controller.SourceId is { } id && id != _sourceId)
+        if ((id, called) != _sourceShown)
         {
-            _sourceId = id;
+            _sourceShown = (id, called);
             var href = "/admin/tv/sources/" + Uri.EscapeDataString(id);
             var opens = Host.CanOpen(href);
-            var name = Kit.Text(Controller.SourceName, wrap: false);
+            var name = Kit.Text(called, wrap: false);
             name.TextReadingOrder = TextReadingOrder.DetectFromContent;
             Kit.SetTip(name, name.Text);
             _source.Children.Clear();
@@ -170,19 +173,21 @@ internal sealed class AdminTvChannelPageLive : AdminTvChannelPageForm
                 _matchPlace.Children.Add(Kit.Bare(chip, "TvChannelPageGuideMatchOpen", _match.Text, () => Host.Open(href)));
             }
         }
-        var states = string.Join('\n', Controller.LiveStates);
-        if (states != _statesKey)
+        var states = string.Join('\n', badges);
+        if (states == _statesKey) return;
+        _statesKey = states;
+        _states.Children.Clear();
+        foreach (var state in badges)
         {
-            _statesKey = states;
-            _states.Children.Clear();
-            foreach (var state in Controller.LiveStates)
-            {
-                var badge = Kit.Badge(Kit.Text(state, 12));
-                badge.BorderBrush = Ui.Solid(Ui.Warning, .5);
-                ((TextBlock)badge.Child).Foreground = Ui.Brush("WarningLabelBrush");
-                _states.Children.Add(badge);
-            }
+            var badge = Kit.Badge(Kit.Text(state, 12));
+            badge.BorderBrush = Ui.Solid(Ui.Warning, .5);
+            ((TextBlock)badge.Child).Foreground = Ui.Brush("WarningLabelBrush");
+            _states.Children.Add(badge);
         }
+    }
+
+    private void DrawMatch()
+    {
         if (Controller.GuideMatch is { } match)
         {
             AdminSettingsUi.UpdateLiveText(_match, match);

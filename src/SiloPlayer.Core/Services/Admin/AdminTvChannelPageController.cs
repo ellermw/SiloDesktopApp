@@ -338,13 +338,16 @@ public sealed partial class AdminTvChannelPageController : IDisposable
         : Channel is { } channel ? string.Join(Text.Separator, ScheduleFacts(channel)) : Text.T("builder.draftSubtitle");
 
     /// <summary>A channel's stored schedule as short facts: when it was built, how many files it holds, how far ahead it reaches.</summary>
-    public static IReadOnlyList<string> ScheduleFacts(AdminTvChannelRecord channel)
+    public static IReadOnlyList<string> ScheduleFacts(AdminTvChannelRecord channel) =>
+        ScheduleFacts(channel.ScheduleRule != null, channel.Schedule?.BuiltAt, channel.Schedule?.CandidateCount, channel.Schedule?.HorizonAt);
+
+    public static IReadOnlyList<string> ScheduleFacts(bool hasRule, DateTimeOffset? builtAt, long? candidates, DateTimeOffset? horizonAt)
     {
-        if (channel.ScheduleRule == null) return [Text.T("channels.status.noRule")];
-        if (channel.Schedule is not { BuiltAt: { } built } schedule) return [Text.T("channels.status.notBuilt")];
+        if (!hasRule) return [Text.T("channels.status.noRule")];
+        if (builtAt is not { } built) return [Text.T("channels.status.notBuilt")];
         var facts = new List<string> { Text.T("channels.status.built", ("when", Text.DateAndTime(built))) };
-        if (schedule.CandidateCount is { } files) facts.Add(Text.Counted("channels.status.matched", files));
-        facts.Add(schedule.HorizonAt is { } horizon ? Text.T("channels.status.horizon", ("when", Text.DateAndTime(horizon))) : Text.T("channels.status.nothingScheduled"));
+        if (candidates is { } files) facts.Add(Text.Counted("channels.status.matched", files));
+        facts.Add(horizonAt is { } horizon ? Text.T("channels.status.horizon", ("when", Text.DateAndTime(horizon))) : Text.T("channels.status.nothingScheduled"));
         return facts;
     }
 

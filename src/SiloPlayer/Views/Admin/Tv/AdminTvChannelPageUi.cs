@@ -61,6 +61,19 @@ internal static class AdminTvChannelPageUi
         AutomationProperties.SetName(button, label);
     }
 
+    /// <summary>
+    /// Shows a part of a row that wraps, or takes it away. A row that is as high with it as without is given the same place as before, and then does
+    /// not place what is new in it by itself.
+    /// </summary>
+    internal static void ShowPart(FrameworkElement part, bool shown)
+    {
+        if (shown == (part.Visibility == Visibility.Visible)) return;
+        Kit.Show(part, shown);
+        if (part.Parent is not UIElement row) return;
+        row.InvalidateMeasure();
+        row.InvalidateArrange();
+    }
+
     /// <summary>What went wrong with a field, said at once.</summary>
     internal static TextBlock Problem(string id, double size = 12)
     {
@@ -450,7 +463,7 @@ internal sealed class AdminTvChannelPageNote : Grid
         Kit.Show(this, !string.IsNullOrEmpty(text));
         AdminSettingsUi.UpdateLiveText(_text, text ?? "");
         _text.Foreground = warns ? Ui.Brush("WarningLabelBrush") : Kit.Muted;
-        Kit.Show(_action, action != null);
+        AdminTvChannelPageUi.ShowPart(_action, action != null);
         if (action != null) Kit.Relabel(_action, action);
         _action.IsEnabled = enabled;
     }
@@ -606,7 +619,8 @@ internal sealed class AdminTvChannelPageSection
         name.TextWrapping = TextWrapping.NoWrap;
         _facts = Kit.Named(Kit.Text("", muted: true), id + "Facts");
         _facts.TextReadingOrder = TextReadingOrder.DetectFromContent;
-        _factsPlace = cover.Over(_facts, 14, 220);
+        // As wide as what is said, so that it is under the title only when that will be.
+        _factsPlace = cover.Over(_facts, 14);
         var line = new LogsWrapPanel
         {
             Spacing = 12, RowSpacing = 2, CenterItemsVertically = true,
@@ -637,7 +651,7 @@ internal sealed class AdminTvChannelPageSection
         Kit.Show(_content, open);
         Kit.Show(_opened, open);
         Kit.Show(_closed, !open);
-        Kit.Show(_factsPlace, !open && _facts.Text.Length > 0);
+        AdminTvChannelPageUi.ShowPart(_factsPlace, !open && _facts.Text.Length > 0);
         Describe();
         _head.Report(open);
         if (open) Opened?.Invoke();
@@ -647,7 +661,7 @@ internal sealed class AdminTvChannelPageSection
     internal void Show(string facts, bool refused)
     {
         Kit.SetText(_facts, facts);
-        Kit.Show(_factsPlace, !IsOpen && facts.Length > 0);
+        AdminTvChannelPageUi.ShowPart(_factsPlace, !IsOpen && facts.Length > 0);
         Describe();
         if (refused == _refused) return;
         _refused = refused;

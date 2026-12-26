@@ -10,6 +10,7 @@ using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
 using Presentation = SiloPlayer.Core.Services.Admin.AdminTvChannelsPresentation;
 using Text = SiloPlayer.Core.Services.Admin.AdminTvChannelPageText;
 
@@ -35,10 +36,10 @@ internal sealed class AdminTvChannelPagePreview : Panel
     private string _identity = "";
     private bool _white;
     private int _version;
-    private (SoftwareBitmapSource Color, SoftwareBitmapSource White)? _art;
+    private (SoftwareBitmapSource Color, SoftwareBitmapSource White, LoadedImageSurface Shape)? _art;
     private SpriteVisual? _shadow;
     private DropShadow? _drop;
-    private ImageSource? _masked;
+    private LoadedImageSurface? _masked;
 
     /// <summary>The image over the picture is drawn, or there is none to draw.</summary>
     internal bool IsDrawn { get; private set; } = true;
@@ -117,6 +118,7 @@ internal sealed class AdminTvChannelPagePreview : Panel
 
     private void Clear()
     {
+        _art?.Shape.Dispose();
         _art = null;
         _logo.Source = null;
         IsDrawn = true;
@@ -131,12 +133,14 @@ internal sealed class AdminTvChannelPagePreview : Panel
             var bytes = file?.Bytes ?? (url != null && _logos() is { } logos && !AdminTvLogos.IsBroken(identity) ? await logos.ReadAsync(identity, url) : null);
             if (version != _version) return;
             if (bytes is not { Length: > 0 }) { Clear(); return; }
-            var (color, white) = await Task.Run(() => DecodeAsync(bytes));
+            var (color, white, outline) = await Task.Run(() => DecodeAsync(bytes));
             if (version != _version) return;
-            var art = (Color: new SoftwareBitmapSource(), White: new SoftwareBitmapSource());
+            var art = (Color: new SoftwareBitmapSource(), White: new SoftwareBitmapSource(), Shape: LoadedImageSurface.StartLoadFromStream(outline));
+            art.Shape.LoadCompleted += (_, _) => outline.Dispose();
             await art.Color.SetBitmapAsync(color);
             await art.White.SetBitmapAsync(white);
-            if (version != _version) return;
+            if (version != _version) { art.Shape.Dispose(); return; }
+            _art?.Shape.Dispose();
             _art = art;
             _logo.Source = _white ? art.White : art.Color;
             IsDrawn = true;
@@ -146,8 +150,8 @@ internal sealed class AdminTvChannelPagePreview : Panel
         catch (Exception) { if (version == _version) Clear(); }
     }
 
-    /// <summary>The image as it is, and with every pixel white under its own transparency.</summary>
-    private static async Task<(SoftwareBitmap Color, SoftwareBitmap White)> DecodeAsync(byte[] bytes)
+    /// <summary>The image as it is, with every pixel white under its own transparency, and stored once more for the compositor, which reads its shape from it.</summary>
+    private static async Task<(SoftwareBitmap Color, SoftwareBitmap White, InMemoryRandomAccessStream Outline)> DecodeAsync(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
         var decoder = await BitmapDecoder.CreateAsync(stream.AsRandomAccessStream());
@@ -162,7 +166,13 @@ internal sealed class AdminTvChannelPagePreview : Panel
         var pixels = new byte[4 * color.PixelWidth * color.PixelHeight];
         color.CopyToBuffer(pixels.AsBuffer());
         for (var at = 0; at + 3 < pixels.Length; at += 4) pixels[at] = pixels[at + 1] = pixels[at + 2] = pixels[at + 3];
-        return (color, SoftwareBitmap.CreateCopyFromBuffer(pixels.AsBuffer(), BitmapPixelFormat.Bgra8, color.PixelWidth, color.PixelHeight, BitmapAlphaMode.Premultiplied));
+        var white = SoftwareBitmap.CreateCopyFromBuffer(pixels.AsBuffer(), BitmapPixelFormat.Bgra8, color.PixelWidth, color.PixelHeight, BitmapAlphaMode.Premultiplied);
+        var outline = new InMemoryRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, outline);
+        encoder.SetSoftwareBitmap(white);
+        await encoder.FlushAsync();
+        outline.Seek(0);
+        return (color, white, outline);
     }
 
     // --- Layout ---------------------------------------------------------------------------
@@ -195,7 +205,7 @@ internal sealed class AdminTvChannelPagePreview : Panel
     private void Shade()
     {
         var size = _logo.DesiredSize;
-        if (_logo.Source == null || !IsLoaded || size.Width <= 0 || size.Height <= 0)
+        if (_art is not { } art || !IsLoaded || size.Width <= 0 || size.Height <= 0)
         {
             if (_shadow != null) _shadow.IsVisible = false;
             return;
@@ -211,10 +221,13 @@ internal sealed class AdminTvChannelPagePreview : Panel
             _shadow.Shadow = _drop;
             ElementCompositionPreview.SetElementChildVisual(_shade, _shadow);
         }
-        if (!ReferenceEquals(_masked, _logo.Source))
+        if (!ReferenceEquals(_masked, art.Shape))
         {
-            _masked = _logo.Source;
-            _drop!.Mask = _logo.GetAlphaMask();
+            _masked = art.Shape;
+            var mask = _shadow.Compositor.CreateSurfaceBrush(art.Shape);
+            mask.Stretch = CompositionStretch.Fill;
+            _drop!.Mask?.Dispose();
+            _drop.Mask = mask;
         }
         // The image stands in its corner of the square it is fitted into.
         var (width, height) = (DesiredSize.Width, DesiredSize.Height);

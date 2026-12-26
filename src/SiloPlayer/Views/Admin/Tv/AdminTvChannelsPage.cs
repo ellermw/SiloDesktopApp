@@ -293,7 +293,7 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
     {
         if (!_active) return;
         // What the row knows of the channel gives its page placeholders of the right size.
-        if (_controller?.Rows.FirstOrDefault(row => AdminTvChannelRow.ChannelHref(row) == href) is { } channel) AdminTvChannelPage.Expect(channel);
+        if (_controller?.Rows.FirstOrDefault(row => AdminTvChannelRow.ChannelHref(row) == href) is { } channel) AdminTvChannelPage.Expect(channel, _controller.Collections);
         AdminShellPage.TryOpenHref(href);
     }
 

@@ -157,7 +157,7 @@ internal sealed class AdminTvChannelPageScreenLogo
         if (!_controller.ScreenLogoOpen) return;
 
         PageUi.Say(_status, _controller.ScreenImageStatus);
-        Kit.Show(_useLogo, _controller.HasScreenImage);
+        PageUi.ShowPart(_useLogo, _controller.HasScreenImage);
         Choose.IsEnabled = _useLogo.IsEnabled = edits;
         PageUi.Say(_imageProblem, _controller.ScreenImageProblem);
         AutomationProperties.SetHelpText(Choose, string.Join(" ", new[] { Text.T("channels.screenLogo.imageHelp"), _controller.ScreenImageProblem }.Where(text => text != null)));

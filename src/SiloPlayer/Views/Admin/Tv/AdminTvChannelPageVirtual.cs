@@ -63,15 +63,16 @@ internal sealed class AdminTvChannelPageVirtual : AdminTvChannelPageForm
         _name.LineHeight = 32;
         _name.CharacterSpacing = -20;
         _name.TextReadingOrder = TextReadingOrder.DetectFromContent;
-        _name.Text = Text.T("builder.newTitle");
+        _name.Text = expected.Title ?? Text.T("builder.newTitle");
         Kit.Named(_name, "TvChannelPageName");
         AutomationProperties.SetHeadingLevel(_name, AutomationHeadingLevel.Level1);
         PageUi.Tabular(_numberText);
         _number = Kit.Named(Kit.Badge(_numberText), "TvChannelPageNumberBadge");
-        _number.Visibility = Visibility.Collapsed;
+        _numberText.Text = expected.Number ?? "";
+        Kit.Show(_number, _numberText.Text.Length > 0);
         // As long as what is said of a channel that is built, so that it takes as many lines before it is known.
         var now = DateTimeOffset.Now;
-        _facts.Text = isNew ? controller.Subtitle : string.Join(Text.Separator, Text.T("channels.status.built", ("when", Text.DateAndTime(now))),
+        _facts.Text = isNew ? controller.Subtitle : expected.Facts ?? string.Join(Text.Separator, Text.T("channels.status.built", ("when", Text.DateAndTime(now))),
             Text.Counted("channels.status.matched", 100), Text.T("channels.status.horizon", ("when", Text.DateAndTime(now))));
         var line = new LogsWrapPanel { Spacing = 10, RowSpacing = 4, CenterItemsVertically = true, Children = { _name, _number } };
         var texts = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Children = { TitleOf(Cover.Over(line, 24, 200)), Cover.Over(_facts, 14, 280) } };
@@ -112,7 +113,7 @@ internal sealed class AdminTvChannelPageVirtual : AdminTvChannelPageForm
 
         Root.Children.Add(_schedule);
 
-        _collections = new(host, controller, Cover);
+        _collections = new(host, controller, Cover, expected.Collections);
         var memberships = Panels.Add(_collections.Section.Root, "TvChannelPageCollectionsPanel", Text.T("builder.memberships.groupTitle"));
 
         // --- Appearance and guide
@@ -138,7 +139,7 @@ internal sealed class AdminTvChannelPageVirtual : AdminTvChannelPageForm
         _appearanceFields.Add(_logo, wide: true);
         var appearance = Text.T("setup.appearance");
         _appearance = new(appearance, "TvChannelPageAppearance", _appearanceFields, Cover);
-        _appearance.Show(string.Join(Text.Separator, Text.T("builder.identity.kindAuto"), Text.T("builder.identity.ratingNone"), Text.T("builder.identity.noLogo"),
+        _appearance.Show(expected.Appearance ?? string.Join(Text.Separator, Text.T("builder.identity.kindAuto"), Text.T("builder.identity.ratingNone"), Text.T("builder.identity.noLogo"),
             Text.T("builder.identity.guideMinimum", ("duration", Text.Duration(300)))), refused: false);
         var shown = Panels.Add(_appearance.Root, "TvChannelPageAppearancePanel", appearance);
 
@@ -201,8 +202,8 @@ internal sealed class AdminTvChannelPageVirtual : AdminTvChannelPageForm
         Kit.SetTip(_name, Controller.ShownName);
         _tile.Show(Controller.ShownName, details.Color, logo.Url, logo.File);
         var number = Controller.ShownNumber;
-        Kit.Show(_number, number != null);
         Kit.SetText(_numberText, number ?? "");
+        PageUi.ShowPart(_number, number != null);
         AdminSettingsUi.UpdateLiveText(_facts, Controller.Subtitle);
         Kit.Show(_delete, Controller.OffersDelete);
         _delete.IsEnabled = Controller.CanDelete;
@@ -263,7 +264,7 @@ internal sealed class AdminTvChannelPageVirtual : AdminTvChannelPageForm
         }
         var typed = TypesSeconds;
         _guideMin.Show(_guideMins, typed ? Custom : details.GuideMin.Trim(), edits);
-        Kit.Show(_custom, typed);
+        PageUi.ShowPart(_custom, typed);
         _seconds.Show(details.GuideMin, edits);
         _guideMinField.Say(Controller.GuideMinError);
         PageUi.SetRefused(_guideMin.Box, typed ? null : Controller.GuideMinError, Text.T("builder.identity.guideMinHelp"));

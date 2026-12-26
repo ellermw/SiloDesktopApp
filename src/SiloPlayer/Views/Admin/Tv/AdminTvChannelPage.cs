@@ -30,7 +30,9 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
     /// <summary>What stands beside the channel is waited for this long after it, so that nothing of it moves the form.</summary>
     private static readonly TimeSpan RevealAfter = TimeSpan.FromMilliseconds(700);
 
+    /// <summary>What the placeholders of a channel need room for, for as long as the same administrator is signed in.</summary>
     private static readonly Dictionary<string, AdminTvChannelPageExpected> Known = new(StringComparer.Ordinal);
+    private static long KnownEpoch;
 
     private readonly AdminTvChannelPageApi _api;
     private readonly AdminMonitorAuthority _authority;
@@ -128,12 +130,18 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
     }
 
     /// <summary>What the list knows of a channel before its page is opened.</summary>
-    internal static void Expect(AdminTvListChannel channel)
+    internal static void Expect(AdminTvListChannel channel, IReadOnlyList<AdminTvListCollection>? offered)
     {
-        // How a source's numbers are used is known only from a visit.
-        var number = Known.GetValueOrDefault(channel.Id)?.NumberNote;
-        Known[channel.Id] = channel.Live is not { } live ? new(false, channel.Enabled) : new(true, channel.Enabled,
-            live.NameOverridden ? AdminTvChannelPageExpected.Name : null, live.NumberOverridden ? number ?? AdminTvChannelPageExpected.Number : number is { Action: null } ? number : null);
+        var known = Recall(App.Services.GetRequiredService<AdminMonitorAuthority>());
+        known[channel.Id] = AdminTvChannelPageExpected.Of(channel, offered, known.GetValueOrDefault(channel.Id));
+    }
+
+    private static Dictionary<string, AdminTvChannelPageExpected> Recall(AdminMonitorAuthority authority)
+    {
+        var epoch = authority.Epoch;
+        if (epoch != KnownEpoch) Known.Clear();
+        KnownEpoch = epoch;
+        return Known;
     }
 
     private string? ChannelId => _request.Segment(0) is { } id && id != New ? id : null;
@@ -189,7 +197,7 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
     {
         _reveal.Stop();
         (_waited, _started, _discarded, _moved, _drawnState, _title) = (false, false, false, null, null, null);
-        Make(ChannelId is { } id ? Known.GetValueOrDefault(id) : null);
+        Make(ChannelId is { } id ? Recall(_authority).GetValueOrDefault(id) : null);
         Kit.Show(_slot, true);
         Kit.Show(_unavailable, false);
         try { controller.Open(ChannelId); }
@@ -356,8 +364,8 @@ public sealed partial class AdminTvChannelPage : Page, IAdminGutterScrollPage, I
             return;
         }
         // As it is stored, not as it is typed.
-        if (controller.Channel is { } channel && !controller.IsDirty) Known[channel.Id] = AdminTvChannelPageExpected.Of(controller, channel.Enabled);
-        if (_form?.IsLive != controller.IsLive) Make(controller.Channel is { } read ? Known.GetValueOrDefault(read.Id) ?? new(controller.IsLive) : new());
+        if (controller.Channel is { } channel && !controller.IsDirty) Recall(_authority)[channel.Id] = AdminTvChannelPageExpected.Of(controller, channel);
+        if (_form?.IsLive != controller.IsLive) Make(controller.Channel is { } read ? Recall(_authority).GetValueOrDefault(read.Id) ?? new(controller.IsLive) : new());
         if (_form is not { } form) return;
         if (!form.IsDrawn)
         {

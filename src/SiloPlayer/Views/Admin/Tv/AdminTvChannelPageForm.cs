@@ -5,6 +5,8 @@ using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
 using Windows.System;
 using Kit = SiloPlayer.Views.Admin.Tv.AdminTvChannelsUi;
@@ -15,17 +17,49 @@ using Ui = SiloPlayer.Controls.AdminMonitorUi;
 namespace SiloPlayer.Views.Admin.Tv;
 
 /// <summary>
-/// What is known of a channel before its page has read it, from its row in the list or from an earlier visit: the placeholders have the size of what
-/// comes. It holds nothing of the channel's own.
+/// What is known of a channel before its page has read it, from its row in the list or from an earlier visit: the texts stand unseen behind the
+/// placeholders, so that these take as many lines as what comes. What is not known is null, and has the room of a usual channel's.
 /// </summary>
-internal sealed record AdminTvChannelPageExpected(bool IsLive = false, bool IsEnabled = true, AdminTvSourceNote? NameNote = null, AdminTvSourceNote? NumberNote = null)
+internal sealed record AdminTvChannelPageExpected(bool IsLive = false, bool IsEnabled = true)
 {
-    /// <summary>A note as long as one that names the source's own value.</summary>
-    internal static AdminTvSourceNote Name { get; } = new(Text.T("channels.live.sourceName", ("name", "Channel")), Text.T("channels.live.useSourceName"));
-    internal static AdminTvSourceNote Number { get; } = new(Text.T("channels.live.sourceNumber", ("number", "10")), Text.T("channels.live.useSourceNumber"));
+    public string? Title { get; init; }
+    public string? Number { get; init; }
+    /// <summary>What is said of the schedule.</summary>
+    public string? Facts { get; init; }
+    /// <summary>What the closed sections say.</summary>
+    public string? Collections { get; init; }
+    public string? Appearance { get; init; }
+    public AdminTvSourceNote? NameNote { get; init; }
+    public AdminTvSourceNote? NumberNote { get; init; }
+    public (string Id, string Name, IReadOnlyList<string> States)? Source { get; init; }
 
-    internal static AdminTvChannelPageExpected Of(AdminTvChannelPageController controller, bool enabled) => new(controller.IsLive, enabled,
-        controller.NameNote == null ? null : Name, controller.NumberNote is { Action: { } action } && action == Number.Action ? Number : controller.NumberNote);
+    /// <summary>As a visit leaves it.</summary>
+    internal static AdminTvChannelPageExpected Of(AdminTvChannelPageController controller, AdminTvChannelRecord channel) => new(controller.IsLive, channel.Enabled)
+    {
+        Title = channel.Name, Number = channel.Number, Facts = controller.Subtitle, Collections = controller.MembershipsSummary, Appearance = controller.AppearanceSummary,
+        NameNote = controller.NameNote, NumberNote = controller.NumberNote, Source = controller.SourceId is { } source ? (source, controller.SourceName, controller.LiveStates) : null,
+    };
+
+    /// <summary>As a row of the list says it. What a row does not say is taken from an earlier visit.</summary>
+    internal static AdminTvChannelPageExpected Of(AdminTvListChannel row, IReadOnlyList<AdminTvListCollection>? offered, AdminTvChannelPageExpected? before)
+    {
+        var names = row.Collections.Select(id => offered?.FirstOrDefault(collection => collection.Id == id)?.Name).OfType<string>().ToArray();
+        var expected = new AdminTvChannelPageExpected(row.Live != null, row.Enabled)
+        {
+            Title = row.Name, Number = row.Number, Appearance = before?.Appearance,
+            Facts = string.Join(Text.Separator, AdminTvChannelPageController.ScheduleFacts(row.HasRule, row.Schedule?.BuiltAt, row.Schedule?.CandidateCount, row.Schedule?.HorizonAt)),
+            Collections = row.Collections.Count == 0 ? Text.T("builder.memberships.inNone") : names.Length == row.Collections.Count ? AppStrings.JoinList(names) : before?.Collections,
+        };
+        if (row.Live is not { } live) return expected;
+        // The source's own values are not in the row: only that they are not the channel's. How its numbers are used is known only from a visit.
+        return expected with
+        {
+            NameNote = live.NameOverridden ? before?.NameNote ?? new(Text.T("channels.live.sourceName", ("name", "Channel")), Text.T("channels.live.useSourceName")) : null,
+            NumberNote = live.NumberOverridden ? before?.NumberNote ?? new(Text.T("channels.live.sourceNumber", ("number", "10")), Text.T("channels.live.useSourceNumber"))
+                : before?.NumberNote is { Action: null } always ? always : null,
+            Source = (live.Source.Id, live.Source.Name, AdminTvChannelPageController.StatesOf(live.Present, live.Source.Enabled)),
+        };
+    }
 }
 
 /// <summary>What the page does for the form in it.</summary>
@@ -214,7 +248,7 @@ internal sealed class AdminTvChannelPageCollections
 
     internal AdminTvChannelPageSection Section { get; }
 
-    internal AdminTvChannelPageCollections(IAdminTvChannelPageHost host, AdminTvChannelPageController controller, AdminTvChannelPageCover cover)
+    internal AdminTvChannelPageCollections(IAdminTvChannelPageHost host, AdminTvChannelPageController controller, AdminTvChannelPageCover cover, string? expected)
     {
         _controller = controller;
         var help = Kit.Text("", 13, muted: true);
@@ -232,7 +266,7 @@ internal sealed class AdminTvChannelPageCollections
         _problem.Margin = new(0, 8, 0, 0);
         Section = new(Text.T("builder.memberships.groupTitle"), "TvChannelPageCollections",
             new StackPanel { Children = { help, _state, PageUi.UpTo(576, _list), _problem } }, cover);
-        Section.Show(Text.T("builder.memberships.inNone"), refused: false);
+        Section.Show(expected ?? Text.T("builder.memberships.inNone"), refused: false);
         Section.Opened = Draw;
     }
 
@@ -480,8 +514,8 @@ internal sealed class AdminTvChannelPageLogo : Grid
         var shown = _controller.LogoShown;
         _tile.Show(_controller.Details.Name.Trim() is { Length: > 0 } name ? name : "?", _controller.Details.Color, shown.Url, shown.File);
         AdminSettingsUi.UpdateLiveText(_status, _controller.LogoStatus);
-        Kit.Show(_undo, _controller.Logo.IsStaged);
-        Kit.Show(_remove, _controller.CanRemoveLogo);
+        PageUi.ShowPart(_undo, _controller.Logo.IsStaged);
+        PageUi.ShowPart(_remove, _controller.CanRemoveLogo);
         PageUi.Relabel(_remove, _controller.RemoveLogoLabel, "trash-2");
         Choose.IsEnabled = _undo.IsEnabled = _remove.IsEnabled = _controller.CanEdit;
         PageUi.Say(_problem, _controller.LogoProblem);
