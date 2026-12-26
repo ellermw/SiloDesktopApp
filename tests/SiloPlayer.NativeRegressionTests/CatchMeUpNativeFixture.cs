@@ -106,7 +106,8 @@ internal static class CatchMeUpNativeFixture
         await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-preparing.png");
 
         wire.SeriesReady = true;
-        await Until(() => Shows(dialog, "Episode 1: Arrival") && Shows(dialog, "Episode 3, up to 12:00"), "The ready recap was not followed.");
+        try { await Until(() => Shows(dialog, "Episode 1: Arrival") && Shows(dialog, "Episode 3, up to 12:00"), "The ready recap was not followed."); }
+        catch (InvalidOperationException) { throw new InvalidOperationException("The ready recap was not followed. " + Diagnose(scope, page, dialog)); }
         await Until(() => Shows(dialog, "Episode 2"), "The earlier episodes were not read.");
         await Task.Delay(300);
         Check((surface.ActualWidth, surface.ActualHeight) == size, "The dialog changed size as the recap arrived.");
@@ -238,6 +239,18 @@ internal static class CatchMeUpNativeFixture
     // ----- Helpers --------------------------------------------------------------------------------------------------
 
     private static object? Field(object target, string name) => target.GetType().GetField(name, Private)!.GetValue(target);
+
+    // What the page, its session and the server each hold, so a missed update names where it stopped.
+    private static string Diagnose(Scope scope, ItemDetailPage page, CatchMeUpDialog dialog)
+    {
+        var session = Field(page, "_titleRecap") as TitleRecapSession;
+        var drawn = "ok";
+        try { typeof(CatchMeUpDialog).GetMethod("Render", Private)!.Invoke(dialog, null); }
+        catch (TargetInvocationException error) { drawn = error.InnerException?.ToString() ?? "failed"; }
+        var held = session == null ? "no session"
+            : $"open={session.DialogOpen} so_far={session.Read?.SoFar?.State} previously={session.Read?.Previously?.State} polling={Field(session, "_polling") != null} reading={Field(session, "_reading")} issued={Field(session, "_issued")} applied={Field(session, "_applied")} context={Field(session, "_context")} now={scope.Api.CaptureContext()}";
+        return $"dialogHeld={Field(page, "_catchUpDialog") != null} loaded={dialog.IsLoaded}; {held}; render={drawn}\ntexts={string.Join('|', Words(dialog))}\nsentences={SentenceText(dialog)}\nrequests:\n{scope.Wire.Table()}";
+    }
 
     private static async Task<CatchMeUpDialog> DialogAsync(ItemDetailPage page)
     {
@@ -396,13 +409,15 @@ internal static class CatchMeUpNativeFixture
     {
         private readonly object _gate = new();
         private readonly List<string> _requests = [];
+        private readonly List<string> _times = [];
+        private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
         private readonly List<string> _posts = [];
         internal TaskCompletionSource? Hold;
         internal volatile bool SeriesReady, Older;
 
         internal List<string> Posts { get { lock (_gate) return [.. _posts]; } }
         internal int Count(string part) { lock (_gate) return _requests.Count(request => request.Contains(part, StringComparison.Ordinal)); }
-        internal string Table() { lock (_gate) return string.Join("\n", _requests); }
+        internal string Table() { lock (_gate) return string.Join("\n", _requests.Select((request, index) => _times[index] + " " + request)); }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -414,6 +429,7 @@ internal static class CatchMeUpNativeFixture
             lock (_gate)
             {
                 _requests.Add(all);
+                _times.Add("+" + _clock.ElapsedMilliseconds + "ms " + request.Method.Method);
                 if (path.EndsWith("/companion/recaps", StringComparison.Ordinal)) _posts.Add(body);
             }
             if (path.EndsWith("/companion", StringComparison.Ordinal) && Hold is { } hold) await hold.Task.WaitAsync(ct);
