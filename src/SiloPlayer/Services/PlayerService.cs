@@ -6431,10 +6431,13 @@ public partial class PlayerService : IDisposable
         ProcessClaimedMpvEnd(end, pos, dur);
     }
 
+    private bool IsPrematureEnd(double pos, double dur) => dur > 0 && pos >= 0 &&
+        (_tvProgram != null ? ScheduledChannel.IsEarlyEnd(pos, dur) : !IsAtMediaEnd(pos, dur));
+
     private void ProcessClaimedMpvEnd(EpisodeEnd end, double pos, double dur)
     {
         var trigger = end.Trigger;
-        var premature = dur > 0 && pos >= 0 && !IsAtMediaEnd(pos, dur);
+        var premature = IsPrematureEnd(pos, dur);
         lock (_playbackBusyLock)
         {
             if (end.Load != Volatile.Read(ref _fileLoadGeneration) || end.Seek != Volatile.Read(ref _episodeSeek)) return;
@@ -10496,6 +10499,8 @@ public partial class PlayerService : IDisposable
     private async Task CloseCoreAsync()
     {
         Interlocked.Increment(ref _closeGeneration);
+        // A canceled program can leave its catalog id beside the previous picture's mpv sample.
+        var closingChannel = IsLiveTv;
         await StopLiveChannelAsync();
         EndBufferingQuality();
         var closingAuthority = _activeAuthority;
@@ -10541,7 +10546,7 @@ public partial class PlayerService : IDisposable
         // ItemDetail view models reflect the new position without waiting
         // for a full refetch. "Completed" = watched past 90% of duration,
         // matching the webui `isCompleted` heuristic.
-        if (!HasRemoteAuthority && !unpublishedRoomPreparation && !string.IsNullOrEmpty(closedContentId) &&
+        if (!closingChannel && !HasRemoteAuthority && !unpublishedRoomPreparation && !string.IsNullOrEmpty(closedContentId) &&
             (closedPosition > 0 || multipartProgress))
         {
             if (closingIdentity is not { } owner || _localAuthority.ApiClient.IsCurrentIdentityContext(owner))

@@ -246,12 +246,44 @@ public sealed class ScheduledChannelTests
 
         var live = kit.Channel.GoLive();
         Assert.Equal(kit.Channel.LivePosition, live);
-        Assert.True(kit.Channel.AtLive);
+        Assert.False(kit.Channel.AtLive);
         // The picture stands where it was until the seek is through: that is not where it was sent.
         kit.Channel.Look(new(at, 7200, false));
+        Assert.False(kit.Channel.AtLive);
         kit.Clock.Advance(1_500);
+        kit.Channel.Look(new(live, 7200, false));
+        Assert.True(kit.Channel.AtLive);
         kit.Watch(4, live);
         Assert.True(kit.Channel.AtLive);
+    }
+
+    [Theory]
+    [InlineData(40)] // refused: the original picture continues
+    [InlineData(20)] // superseded by a rewind
+    public void AnUnsuccessfulGoLiveCanBeTriedAgain(double from)
+    {
+        var kit = new Kit().Playing();
+        kit.Watch(2, 100);
+        kit.Channel.Look(new(40, 7200, true));
+        kit.Channel.GoLive();
+        kit.Watch(2, from);
+        Assert.False(kit.Channel.AtLive);
+        kit.Watch(16, from + 2);
+        Assert.False(kit.Channel.AtLive);
+        var target = kit.Channel.GoLive();
+        kit.Clock.Advance(7_000);
+        kit.Channel.Look(new(target, 7200, false));
+        Assert.True(kit.Channel.AtLive);
+        kit.Watch(7, target, playing: false);
+        Assert.False(kit.Channel.AtLive);
+    }
+
+    [Fact]
+    public void PausedBeforeTheFirstStepStillFallsBehind()
+    {
+        var kit = new Kit().Playing();
+        kit.Watch(7, 100, playing: false);
+        Assert.False(kit.Channel.AtLive);
     }
 
     [Fact]

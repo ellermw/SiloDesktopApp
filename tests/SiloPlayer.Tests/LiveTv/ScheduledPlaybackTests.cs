@@ -233,6 +233,50 @@ public sealed class ScheduledPlaybackTests
     }
 
     [Fact]
+    public void OnlyTheLastLiveChannelStartsAfterTheProgramReleasesItsStream()
+    {
+        var kit = new Kit().Open().Show();
+        var stopping = new TaskCompletionSource();
+        kit.Library.Stopping = stopping.Task;
+        kit.Player.Pick("b");
+        kit.Channels.Clock.Flush();
+        kit.Player.Pick("c");
+        kit.Channels.Clock.Flush();
+        Assert.Empty(kit.Channels.Starts);
+        stopping.SetResult();
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            kit.Channels.Clock.Flush();
+            return kit.Channels.Starts.Count != 0;
+        }, TimeSpan.FromSeconds(2)));
+        Assert.Equal(["c"], kit.Channels.Started);
+    }
+
+    [Fact]
+    public void AnAccountLimitDuringSlowRetirementIsRetriedOnceAfterRelease()
+    {
+        var kit = new Kit().Open().Show();
+        var stopping = new TaskCompletionSource();
+        kit.Library.Stopping = stopping.Task;
+        kit.Channels.OnStart = (_, _) => Task.FromException<TvPlaySession>(Problems.Limit("account"));
+        kit.Player.Pick("b");
+        kit.Channels.Clock.Advance(2_999);
+        Assert.Empty(kit.Channels.Starts);
+        kit.Channels.Clock.Advance(1);
+        Assert.Equal(["b"], kit.Channels.Started);
+        Assert.Empty(kit.Channels.Screen.Toasts);
+        stopping.SetResult();
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            kit.Channels.Clock.Flush();
+            return kit.Channels.Starts.Count == 2;
+        }, TimeSpan.FromSeconds(2)));
+        Assert.Equal(["b", "b"], kit.Channels.Started);
+        Assert.Equal("m", kit.Player.ChannelId);
+        Assert.Single(kit.Channels.Screen.Toasts);
+    }
+
+    [Fact]
     public void ARefusedLiveChannelGoesBackToTheProgram()
     {
         var kit = new Kit().Open().Show();
@@ -258,6 +302,9 @@ public sealed class ScheduledPlaybackTests
         Assert.False(kit.Bar.GetProperty("at_live").GetBoolean());
         kit.Player.Transport.GoLive();
         Assert.Equal(["play from 2068"], kit.Library.Told);
+        Assert.False(kit.Bar.GetProperty("at_live").GetBoolean());
+        kit.Library.Picture = new(2068, 7200, true);
+        kit.Channels.Clock.Advance(500);
         Assert.True(kit.Bar.GetProperty("at_live").GetBoolean());
         // The live channel's own ways through time do nothing here.
         kit.Player.Transport.Skip(back: true);

@@ -353,6 +353,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     private void Move(string channelId, ChannelMove by, TvPlayChannel? channel)
     {
         var go = ++_goes;
+        _retryAfterProgram = null;
         _channelId = channelId;
         _picked = channel;
         _restored = _returning = _rejoining = _disabled = false;
@@ -373,12 +374,12 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         if (state is not (TunerTuning or TunerError)) _disabled = false;
         switch (state)
         {
-            case TunerLive:
+            case TunerLive live:
                 _programs?.Off();
                 Remember(state.ChannelId);
-                _controller.Watch(state.ChannelId);
-                // Turned back to before its session was let go: nothing new is said of it, and its picture was dropped.
-                if (_load == null && Mine is LivePlaying { Resting: false } playing) Load(playing.Session);
+                if (_session is LiveIdle && !_programStop.IsCompleted)
+                    WatchAfterProgram(live, _goes, _programStop);
+                else WatchLive(state.ChannelId);
                 break;
             case TunerTuning or TunerError:
                 _programs?.Off();
@@ -434,9 +435,24 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
 
     // --- the session
 
+    private void WatchLive(string channelId)
+    {
+        _controller.Watch(channelId);
+        // Turned back to before its session was let go: nothing new is said of it, and its picture was dropped.
+        if (_load == null && Mine is LivePlaying { Resting: false } playing) Load(playing.Session);
+    }
+
     private void OnSession(LiveState state)
     {
         if (_stopped) return;
+        if (state is LiveRefused { Refusal.Limit: LiveStreamLimit.Account } refused &&
+            state.ChannelId == _channelId && _retryAfterProgram is { } stopping)
+        {
+            _retryAfterProgram = null;
+            _ = RetryAfterProgramAsync(refused, _goes, stopping);
+            return;
+        }
+        if (state is LivePlaying or LiveIdle or LiveRefused or LiveEnded) _retryAfterProgram = null;
         _session = state;
         if (_switching.On(state) is { } back)
         {
@@ -1283,7 +1299,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         _controller.Leave();
         _surface.SetRunning(false);
         _surface.Send("osc-live-clear");
-        return _stopping = Task.WhenAny(Task.WhenAll(_stops), Task.Delay(TimeSpan.FromSeconds(3)));
+        return _stopping = WaitForRelease(Task.WhenAll(_stops));
     }
 
     // --- what is said

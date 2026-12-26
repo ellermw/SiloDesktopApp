@@ -193,6 +193,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
     internal ConcurrentQueue<Call> Calls { get; } = new();
     internal volatile Func<Call, Task>? BeforeReply;
     internal volatile bool SingleStream;
+    internal volatile int SubtitleOffsetMs;
     internal volatile string? LastChannel;
     internal ConcurrentQueue<Session> Started { get; } = new();
     internal Channel this[string id] => Channels.Single(channel => channel.Id == id);
@@ -287,11 +288,15 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
             case ("GET", "tv/on-now"):
                 await JsonAsync(context, 200, OnNow(this[query["channel_id"]!]));
                 return;
+            case ("PUT", "settings/values/player.subtitle_sync_ms"):
+                using (var offset = JsonDocument.Parse(call.Body)) SubtitleOffsetMs = offset.RootElement.GetProperty("value").GetInt32();
+                await JsonAsync(context, 200, new { key = "player.subtitle_sync_ms", value = SubtitleOffsetMs, scope = "profile_device" });
+                return;
             case ("GET", "settings/values/effective"):
                 await JsonAsync(context, 200, new { items = (query.GetValues("keys") ?? []).Select(key => new
                 {
                     key,
-                    value = key == "tv.last_channel" ? LastChannel ?? Channels[0].Id : key == "tv.timezone" ? "Etc/UTC" : null,
+                    value = key == "player.subtitle_sync_ms" ? (object)SubtitleOffsetMs : key == "tv.last_channel" ? LastChannel ?? Channels[0].Id : key == "tv.timezone" ? "Etc/UTC" : null,
                     source = key == "tv.last_channel" ? "profile_device" : "profile",
                 }).ToArray() });
                 return;
@@ -305,7 +310,9 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         else if (parts is ["api", "v2", "tv", "channels", var start, "session"] && call.Method == "POST")
         {
             var channel = this[start];
-            if (SingleStream && Started.LastOrDefault() is { EndReason: null }) { await ProblemAsync(context, 409, "tv_stream_limit_reached", "account"); return; }
+            var libraryOpen = Playing > 0;
+            if (libraryOpen) Overlapped = true;
+            if (SingleStream && (libraryOpen || Started.LastOrDefault() is { EndReason: null })) { await ProblemAsync(context, 409, "tv_stream_limit_reached", "account"); return; }
             if (channel.Refusal is { } refusal) { await ProblemAsync(context, refusal.Status, refusal.Type, refusal.Code); return; }
             using var asked = JsonDocument.Parse(call.Body);
             var session = new Session(channel, asked.RootElement.TryGetProperty("replace_session_id", out var replaces) ? replaces.GetString() : null, () => _clock.Elapsed.TotalSeconds);

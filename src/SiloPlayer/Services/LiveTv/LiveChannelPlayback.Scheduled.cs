@@ -42,7 +42,7 @@ public sealed partial class LiveChannelPlayback
     private void StartProgram(IScheduledChannelPlayer player, ProgramStart start)
     {
         // The program before, or the live channel, may have the account's only stream until the server has heard of its end.
-        var vacated = Task.WhenAny(Task.WhenAll(_stops), Task.Delay(TimeSpan.FromSeconds(3)));
+        var vacated = WaitForRelease(Task.WhenAll(_stops));
         AfterHold(() =>
         {
             if (!_stopped && _programs is { Running: true } programs && programs.Attempt == start.Attempt) player.Start(this, start, vacated);
@@ -70,8 +70,45 @@ public sealed partial class LiveChannelPlayback
         _lookTimer = null;
     }
 
+    private const int ReleaseWaitMs = 3_000;
+    private Task _programStop = Task.CompletedTask;
+    private Task? _retryAfterProgram;
+
+    private static Task WaitForRelease(Task stopping) => stopping.IsCompleted ? Task.CompletedTask
+        : Task.WhenAny(stopping, Task.Delay(ReleaseWaitMs));
+
     /// <summary>A program's stream is being given back: the next one is not started before.</summary>
-    public void ProgramStopping(Task stopping) => Track(stopping);
+    public void ProgramStopping(Task stopping)
+    {
+        Track(stopping);
+        _programStop = Task.WhenAll(_stops);
+    }
+
+    private void WatchAfterProgram(TunerLive live, long go, Task stopping)
+    {
+        void Watch(bool released)
+        {
+            if (_stopped || go != _goes || _channelId != live.ChannelId || !ReferenceEquals(_tuner.State, live)) return;
+            // Only a start sent before release can be refused because of our own stream.
+            if (!released && !stopping.IsCompleted) _retryAfterProgram = stopping;
+            WatchLive(live.ChannelId);
+        }
+        _clock.ObserveWithin(ReleaseWaitMs, async token =>
+        {
+            await stopping.WaitAsync(token).ConfigureAwait(false);
+            return true;
+        }, Watch, _ => Watch(false));
+    }
+
+    private async Task RetryAfterProgramAsync(LiveRefused refused, long go, Task stopping)
+    {
+        await stopping.ConfigureAwait(false);
+        _clock.Post(() =>
+        {
+            if (!_stopped && go == _goes && _channelId == refused.ChannelId && _tuner.State is TunerLive &&
+                ReferenceEquals(_controller.State, refused)) _controller.Retry();
+        });
+    }
 
     /// <summary>The first picture of a program is there. Called from any thread, as what follows is.</summary>
     public void OnProgramShown(long attempt) => _clock.Post(() =>

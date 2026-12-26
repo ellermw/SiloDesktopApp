@@ -116,7 +116,8 @@ public partial class PlayerService
 
     private Task FlushSubtitleOffsetAsync()
     {
-        if (_subtitleOffsetDraft is not { } draft) return Task.CompletedTask;
+        // Channel retirement may already have dispatched the write and cleared its draft.
+        if (_subtitleOffsetDraft is not { } draft) return _subtitleOffsetSaveTask;
         if (_subtitleOffsetDelay == null || _subtitlePreferences is not { } state || _subtitleOffsetIntent is not { } intent)
             return _subtitleOffsetSaveTask;
         _subtitleOffsetDelay.Cancel();

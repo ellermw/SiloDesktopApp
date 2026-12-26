@@ -79,7 +79,15 @@ internal sealed partial class LiveTvPlaybackServer
                 await JsonAsync(context, 200, new { protocol_version = 3, outcome = "adaptation_unavailable", terminal = new { reason = refusal.Reason, message = "For the log.", retryable = refusal.Retryable } });
                 return true;
             }
-            if (Playing > 0 || Started.LastOrDefault() is { EndReason: null }) Overlapped = true;
+            if (Playing > 0 || Started.LastOrDefault() is { EndReason: null })
+            {
+                Overlapped = true;
+                if (SingleStream)
+                {
+                    await JsonAsync(context, 200, new { protocol_version = 3, outcome = "adaptation_unavailable", terminal = new { reason = "stream_limit_reached", retryable = true } });
+                    return true;
+                }
+            }
             var file = int.Parse(asked.GetProperty("file_id").GetString()!, CultureInfo.InvariantCulture);
             var id = Guid.NewGuid().ToString();
             var plan = Interlocked.Increment(ref _plansMade);

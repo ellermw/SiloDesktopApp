@@ -20,6 +20,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             new("a", "Harbour One", "5.1", "blue", 210) { Program = "The Lighthouse" },
             new("m", "Movie Night", "5.5", "purple", 280) { Schedule = [new("one", 41, "The Long Crossing", now.AddSeconds(-40), now.AddHours(1)), new("later", 42, "Harbour Lights", now.AddHours(1), now.AddHours(2))] },
             new("b", "Garden", "6", "green", 100) { Program = "The Kitchen Garden" },
+            new("x", "Late Show", "7", "blue", 210) { Schedule = [new("queued", 43, "Night Train", now, now.AddHours(1))] },
         ], await LogoAsync());
         server.AddFilm(41, 300, 30);
         server.AddFilm(42, 24, 160);
@@ -38,7 +39,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             {
                 await StepsAsync(AProgramIsJoinedWhereItsChannelIs, TheControlsAreTheLibrarysAndTheChannels, NothingGoesPastTheChannel, APauseFallsBehindAndLiveComesBack,
                     TheNextProgramFollowsOverTheLastPicture, AFileShorterThanItsSlotSaysSo, AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
-                    ExitLeavesNothingBehind);
+                    TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
             }
             finally { WeakReferenceMessenger.Default.UnregisterAll(this); }
         }
@@ -86,6 +87,8 @@ internal static partial class LiveTvPlaybackNativeFixture
                 && !start.GetProperty("allow_alternate_versions").GetBoolean() && Math.Abs(start.GetProperty("start_position").GetDouble() - Channel) < 12, "The start does not say what it should: " + start);
             Require(server.Started.IsEmpty && service.IsLiveTv && service.State == PlayerState.Expanded && service.Title == "Movie Night", "The channel was opened as something else.");
             Require(state.AtLive, "A channel that was just joined is behind.");
+            Require(!(bool)Call(service, "IsPrematureEnd", 7195d, 7200d)! && (bool)Call(service, "IsPrematureEnd", 7189d, 7200d)!,
+                "A scheduled ending did not use the channel's ten-second tolerance.");
             Program.Log($"PASS: a scheduled channel's film is joined {Channel - Position:0.0} s behind the channel, under its cover, with a start that says it is a channel's; Exit and the card stay where they were.");
         }
 
@@ -199,11 +202,13 @@ internal static partial class LiveTvPlaybackNativeFixture
             var refusals = 0;
             server.RefusePlay = () => Interlocked.Increment(ref refusals) == 1 ? ("dependency_unavailable", true) : null;
             var now = DateTimeOffset.UtcNow;
+            ChangeSubtitleDelay(100);
             Show(new LiveTvPlaybackServer.Showing("four", 41, "The Long Crossing", now.AddSeconds(-20), now.AddHours(1)));
             service.LiveChannelForTests()!.SetShown(false);
             service.LiveChannelForTests()!.SetShown(true);
             var state = await screen.Until(state => state.Cover && state.Title.Length > 0, "A start that failed was not said.");
             Require(state.Detail.Contains("Trying again", StringComparison.Ordinal), "The failure says something else: " + state.Detail);
+            Require(server.SubtitleOffsetMs == 100, "Rollover discarded the subtitle offset.");
             await ProgramPlays("The Long Crossing");
 
             server.RefusePlay = () => ("no_compatible_route", false);
@@ -224,10 +229,26 @@ internal static partial class LiveTvPlaybackNativeFixture
             Program.Log("PASS: a start that failed in passing is tried again by itself; a refused one is not, and the next program plays.");
         }
 
+        private void ChangeSubtitleDelay(int milliseconds)
+        {
+            Require(service.SubtitlePreferencesLoaded, "Subtitle preferences did not load.");
+            _ = service.SetSubtitleOffsetAsync(milliseconds);
+            Require(service.SubtitleOffsetMs == milliseconds, "The subtitle offset was not applied.");
+        }
+
         private async Task BothKindsOfChannelFollowEachOther()
         {
-            Press(PageUp);
-            await Watching("b");
+            server.SingleStream = true;
+            server.BeforeReply = call => call.Method == "DELETE" && call.Path.StartsWith("/api/v2/playback/", StringComparison.Ordinal)
+                ? Task.Delay(750) : Task.CompletedTask;
+            try
+            {
+                ChangeSubtitleDelay(200);
+                Press(PageUp);
+                await Watching("b");
+            }
+            finally { server.BeforeReply = null; }
+            Require(server.SubtitleOffsetMs == 200, "Switching channels discarded the subtitle offset.");
             Require(!(await screen.QueryAsync()).Scheduled && server.Playing == 0, "The program outlived its channel.");
             await screen.ShowControls();
             await screen.CaptureAsync("scheduled-then-live.png");
@@ -242,12 +263,82 @@ internal static partial class LiveTvPlaybackNativeFixture
             Program.Log("PASS: channel up and down go through both kinds, and each gives its stream back before the other starts.");
         }
 
+        private async Task TheLastProgramGetsItsTurn()
+        {
+            var live = service.LiveChannelForTests()!;
+            var queued = server["x"].Schedule!;
+            lock (queued) queued[0] = queued[0] with { From = DateTimeOffset.UtcNow };
+            var gate = (SemaphoreSlim)Get(service, "_authoritySwitchGate")!;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var starts = server.PlayStarts.Count;
+            // Keep the authority gate busy as it would be during cleanup of an accepted start.
+            Require(await gate.WaitAsync(TimeSpan.FromSeconds(5)), "The playback gate was busy before the switch.");
+            server.BeforeReply = call => call.Method == "DELETE" && call.Path.StartsWith("/api/v2/playback/", StringComparison.Ordinal)
+                ? release.Task : Task.CompletedTask;
+            try
+            {
+                live.Pick("x");
+                await Until(() => Get(service, "_viewerPlayReservation") != null, "The intermediate program never queued.");
+                live.Pick("m");
+                await Until(() => Get(service, "_tvProgram") != null, "The last program was not prepared.");
+                release.SetResult();
+                await Until(() => server.Playing == 0, "The held DELETE did not settle.");
+                Require(server.PlayStarts.Count == starts, "A queued program bypassed the busy gate.");
+            }
+            finally
+            {
+                release.TrySetResult();
+                server.BeforeReply = null;
+                gate.Release();
+            }
+            await ProgramPlays("The Long Crossing");
+            Require(server.PlayStarts.Count == starts + 1 && server.PlayStarts.Last().GetProperty("file_id").GetString() == "41",
+                "A canceled reservation displaced the final program.");
+        }
+
+        private async Task ExitDuringPreparationDoesNotPublishProgress()
+        {
+            var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.BeforeReply = call =>
+            {
+                if (call is not { Method: "POST", Path: "/api/v2/playback/start" }) return Task.CompletedTask;
+                requested.TrySetResult();
+                return release.Task;
+            };
+            // Do not allocate a new stream after the caller has canceled its request.
+            server.RefusePlay = () => { answered.TrySetResult(); return ("dependency_unavailable", true); };
+            try
+            {
+                service.LiveChannelForTests()!.Pick("x");
+                await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Require(service.ContentId == "film-43" && Mpv.Position > 0, "The new title did not have an old picture's sample.");
+                var closing = service.CloseAsync();
+                release.SetResult();
+                await closing;
+                await answered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Require(_progress.Count == 0, "Exit during preparation published another picture's progress.");
+            }
+            finally
+            {
+                release.TrySetResult();
+                server.BeforeReply = null;
+                server.RefusePlay = null;
+            }
+            await provider.GetRequiredService<SiloPlayer.Core.Services.Tv.ILiveChannelPlayer>().OpenAsync(new("m", auth.SelectedProfileId));
+            await ProgramPlays("The Long Crossing");
+        }
+
         private async Task ExitLeavesNothingBehind()
         {
             await screen.ShowControls();
+            ChangeSubtitleDelay(300);
             await ClickAsync("btn_exit");
             await Until(() => service.State == PlayerState.Idle && !service.IsLiveTv, "Exit did not leave the channel.");
             await Until(() => server.Playing == 0, "Exit did not stop the program.");
+            Require(server.SubtitleOffsetMs == 300, "Exit discarded the subtitle offset.");
+            Require((bool)Call(service, "IsPrematureEnd", 7195d, 7200d)!, "A library title inherited the channel's EOF tolerance.");
             var state = await screen.QueryAsync();
             Require(!state.On && !state.Scheduled, "The channel's controls outlived it.");
             var calls = server.Calls.Count;

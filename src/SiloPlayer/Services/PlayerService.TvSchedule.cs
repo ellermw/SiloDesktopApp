@@ -21,6 +21,7 @@ public partial class PlayerService
         public CancellationTokenSource Over { get; } = new();
         /// <summary>mpv has been given its file: from here on it is taken down, not only called off.</summary>
         public volatile bool Submitted;
+        public Task Preparation { get; set; } = Task.CompletedTask;
         /// <summary>Seconds into the file where the channel is now.</summary>
         public double LivePosition => Channel.ProgramLivePosition ?? Tune.LivePositionSeconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
@@ -44,8 +45,11 @@ public partial class PlayerService
         StopTvProgram()();
         if (!ReferenceEquals(channel, _channel)) return;
         var program = _tvProgram = new(channel, start);
+        // Let the next program read the saved offset, without holding up a live stream.
+        if (!_subtitleOffsetSaveTask.IsCompleted)
+            vacated = Task.WhenAll(vacated, Task.WhenAny(_subtitleOffsetSaveTask, Task.Delay(2000)));
         LogToFile("state_trace.txt", $"Channel program {start.Attempt} starting");
-        _ = PlayTvProgramAsync(program, vacated);
+        program.Preparation = PlayTvProgramAsync(program, vacated);
     }
 
     private async Task PlayTvProgramAsync(TvProgram program, Task vacated)
@@ -69,11 +73,16 @@ public partial class PlayerService
                 return;
             }
             await vacated.WaitAsync(token);
+            // A canceled program can still own the reservation while an earlier start drains.
+            // A viewer's title, on the other hand, will cancel us when it takes the player.
+            while (PendingReplacement() is { } pending) await pending.WaitAsync(token);
             if (!ReferenceEquals(program, _tvProgram)) return;
             await PlayWithOwnerAsync(tune.MediaItemId, fileId: file, startPositionOverride: program.LivePosition, prefetchedWatchDetail: detail,
                 cancellationToken: token, automaticContinuation: true, tvProgram: program);
-            // Something else had its turn. When the viewer has asked for a title, it takes the channel's place.
-            if (!program.Submitted && !token.IsCancellationRequested && PendingReplacement() == null)
+            // A reservation may also have won the race to admission and then been abandoned.
+            if (program.Submitted || token.IsCancellationRequested) return;
+            if (PendingReplacement() is { } replacement) await replacement.WaitAsync(token);
+            if (!token.IsCancellationRequested && ReferenceEquals(program, _tvProgram))
                 program.Channel.OnProgramFailed(program.Attempt, ProgramFailure.Passing);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -118,13 +127,17 @@ public partial class PlayerService
             _live = _channel;
         }
         program.Over.Cancel();
-        // One that is still being prepared is cleaned up where it was called off.
-        return program.Submitted ? RetireTvProgram(program) : static () => { };
+        if (program.Submitted) return RetireTvProgram(program);
+        // Preparation may already have a session. Its cancellation handler returns that stream.
+        program.Channel.ProgramStopping(program.Preparation);
+        return static () => { };
     }
 
     private Action RetireTvProgram(TvProgram program)
     {
         Interlocked.Exchange(ref _tvTracksChosen, 1);
+        // Dispatch the draft with its original preference owner before resetting the session.
+        _ = FlushSubtitleOffsetAsync();
         CancelPendingPlayRequest();
         CancelPendingTransportRestarts();
         Volatile.Write(ref _mpvLoadingOverlayOwner, null);

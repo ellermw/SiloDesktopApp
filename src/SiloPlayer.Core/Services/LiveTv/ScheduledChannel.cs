@@ -57,8 +57,8 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
     private long? _playingSinceMs;
     // How far behind the channel the picture was when it started, or came back to live; null until it has moved.
     private double? _joinedBehind;
-    // A picture still before this second has not come to where it was sent.
-    private double _joinFrom;
+    // A seek is only a request: the old picture may keep playing if it is refused.
+    private double? _goLiveTarget;
 
     /// <summary>The program on air, by the last answer; null while the channel has none.</summary>
     public TunerOnAir? OnAir { get; private set; }
@@ -132,11 +132,14 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
         return true;
     }
 
+    /// <summary>Only a missing tail longer than the channel's allowance calls for recovery.</summary>
+    public static bool IsEarlyEnd(double position, double duration) => duration > 0 && position < duration - EarlyEndSeconds;
+
     /// <summary>The player came to the end of a try's stream.</summary>
     public void End(long attempt, ProgramPicture at)
     {
         if (!Running || attempt != _attempt || OnAir is not { } onAir) return;
-        if (at.Duration > 0 && at.Position < at.Duration - EarlyEndSeconds) Fail(attempt, ProgramFailure.Passing);
+        if (IsEarlyEnd(at.Position, at.Duration)) Fail(attempt, ProgramFailure.Passing);
         else ended(onAir.PlayKey);
     }
 
@@ -146,11 +149,22 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
         if (!Running || !HasPicture) return;
         var before = _picture;
         _picture = picture;
-        // Paused at its first picture, it has come to where it was sent as well.
-        var moved = before is { } last && picture.Position - last.Position is var step && step < PlayedStepSeconds
-            && (picture.Playing ? step > 0 : last.Playing && step >= 0);
-        if (_joinedBehind == null && moved && picture.Position >= _joinFrom)
-            _joinedBehind = Math.Clamp(LivePosition - picture.Position, 0, StartAllowanceSeconds);
+        var step = picture.Position - (before?.Position ?? picture.Position);
+        var live = LivePosition;
+        // A pause can be the first observation. Count the delay from then, not from resume.
+        if (_joinedBehind == null && (!picture.Playing || step is > 0 and < PlayedStepSeconds))
+            _joinedBehind = Math.Clamp(live - picture.Position, 0, StartAllowanceSeconds);
+        if (_goLiveTarget is { } target)
+        {
+            // A rewind or a late sample from the old stream must not reset the baseline.
+            if (step < 0 || live - target > StartAllowanceSeconds) _goLiveTarget = null;
+            else if (step >= PlayedStepSeconds || live - picture.Position <= BehindSeconds)
+            {
+                if (picture.Position >= target - 1)
+                    _joinedBehind = Math.Clamp(live - picture.Position, 0, StartAllowanceSeconds);
+                _goLiveTarget = null;
+            }
+        }
         if (!picture.Playing) return;
         _playingSinceMs ??= clock.NowMs;
         if (clock.NowMs - _playingSinceMs >= SettledMs) _failures = 0;
@@ -160,8 +174,7 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
     public double GoLive()
     {
         var live = LivePosition;
-        _joinFrom = live - 1;
-        _joinedBehind = null;
+        _goLiveTarget = live;
         return live;
     }
 
@@ -180,7 +193,7 @@ public sealed class ScheduledChannel(ILiveClock clock, Action<ProgramStart> star
         _picture = null;
         _playingSinceMs = null;
         _joinedBehind = null;
-        _joinFrom = 0;
+        _goLiveTarget = null;
         if (running) stop();
         HasPicture = false;
     }
