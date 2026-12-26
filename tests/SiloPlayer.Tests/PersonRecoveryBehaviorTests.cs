@@ -77,6 +77,10 @@ public sealed class PersonRecoveryBehaviorTests
         var vm = wire.Model();
         var load = vm.LoadCommand.ExecuteAsync("person-fixture");
         await wire.RefreshStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        // An open page also reads its person again after 3 s (official observePersonRefresh), which publishes a new
+        // instance. A busy suite can hold this test that long, so that read is stopped: it is not what is under test.
+        typeof(PersonDetailViewModel).GetMethod("CancelRefresh", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!.Invoke(vm, null);
         await vm.FilterCommand.ExecuteAsync("movie");
         var person = vm.Person;
         var held = Assert.Single(vm.Filmography);

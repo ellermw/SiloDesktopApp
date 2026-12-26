@@ -34,7 +34,7 @@ internal static partial class SettingsLocalizationNativeFixture
         {
             await Settle(host); wire.AllowanceMenuCase = true; wire.AllowanceAvailabilityFails = true;
             var seam = typeof(AllowCollectionDialog).Assembly.GetType("SiloPlayer.Controls.CollectionAllowanceMenu")!;
-            seam.GetMethod("Attach", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [menu, host, collection, (Func<bool>)(() => true)]);
+            seam.GetMethod("Attach", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [menu, host, collection, (Func<bool>)(() => true), null]);
             var action = menu.Items.OfType<MenuFlyoutItem>().Single();
             Apply("de"); menu.ShowAt(host);
             await Until(() => action.Visibility == Visibility.Visible && action.Text == AppStrings.Get("common.retry"));
