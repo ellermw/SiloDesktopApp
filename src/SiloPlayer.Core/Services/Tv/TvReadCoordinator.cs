@@ -88,6 +88,8 @@ public sealed partial class TvReadCoordinator : IDisposable
             _events.StateChanged += OnSocketState;
             _events.SnapshotReceived += OnSnapshot;
             _events.EventReceived += OnEvent;
+            // Made after the socket's first snapshot: that one is heard now, so the next is known for a reconnect.
+            if (_events.TryGetLatestSnapshot("tv", out var snapshot)) OnSnapshot("tv", snapshot);
         }
     }
 

@@ -199,6 +199,45 @@ public sealed class OnNowBlocksTests
     }
 
     [Fact]
+    public async Task WhateverOrderAnswersAndEventsComeInTheListEndsWholeOnTheLastLineup()
+    {
+        // Answers arrive on other threads, late and out of order, while the lineup moves and the view scrolls.
+        using var h = new TvHarness();
+        var delays = new Random(20261225);
+        h.Respond = async request =>
+        {
+            var revision = h.Revision;
+            int wait;
+            lock (delays) wait = delays.Next(4);
+            await Task.Delay(wait).ConfigureAwait(false);
+            return TvHarness.Json(request.Path.EndsWith("on-now")
+                ? TvJson.OnNow(revision, h.Time.GetUtcNow(), [TvJson.Item($"b{request.Offset / 50}@{revision}")], request.Offset, 500)
+                : request.Path.EndsWith("channels") ? TvJson.Channels(revision, 500) : """{"state":"available","allowed":true}""");
+        };
+        h.Snapshot("rev-0");
+        h.Revision = "rev-0";
+        using var count = h.Reads.Count(TvListFilter.Everything).Watch();
+        using var list = new OnNowBlocks(h.Reads, TvListFilter.Everything, h.Post);
+        var mixed = 0;
+        list.Changed += () => { if (list.Current.ReadItems?.Select(item => item.Channel.Id.Split('@')[1]).Distinct().Count() > 1) mixed++; };
+        list.Show(0, 1);
+        for (var step = 1; step <= 60; step++)
+        {
+            if (step % 3 == 0) h.Revision = $"rev-{step}";
+            if (step % 5 != 0) h.Event(step % 2 == 0 ? "tv.guide_changed" : "tv.collections_changed", h.Revision);
+            list.Show(step % 4, step % 4 + 1);
+            h.Pump();
+            await Task.Delay(1);
+        }
+        h.Event("tv.collections_changed", h.Revision);
+        list.Show(0, 1);
+        await h.Until(() => list.Current is { Stale: false, IsFetching: false } && Ids(list.Current.Items) == "b0@rev-60 b1@rev-60");
+        await count.Read.RefreshAsync();
+        Assert.Equal(500, count.Read.State.Data!.Total);
+        Assert.Equal(("rev-60", 0), (h.Reads.LineupRevision!, mixed));
+    }
+
+    [Fact]
     public async Task ALeftListHearsNothingMore()
     {
         var s = new Server();
