@@ -25,6 +25,7 @@ public partial class PlayerService : IWatchCompanionHost
     private double _companionPosition = double.NaN;
     private (bool InRoom, bool CanSeek) _companionRoom = (false, true);
     private int _companionViewQueued;
+    private bool _companionDisposed;
 
     // What was asked for, until the play it is for takes it; and the one of this play.
     private CompanionJump? _pendingCompanionJump, _companionJump;
@@ -61,6 +62,7 @@ public partial class PlayerService : IWatchCompanionHost
     /// </summary>
     private void SyncCompanion()
     {
+        if (_companionDisposed) return;
         try
         {
             var manager = _playbackManager;
@@ -87,7 +89,7 @@ public partial class PlayerService : IWatchCompanionHost
                 _companionPlaying = session;
                 var version = CurrentMarkerVersion;
                 var split = version?.PresentationPartTotal > 1;
-                companion.SetPlay(new(_activeAuthority.ApiClient.CaptureIdentityContext(), detail.ContentId, session.MediaFileId, session.SessionId,
+                companion.SetPlay(new(_activeAuthority.ApiClient.CaptureIdentityContext(), detail!.ContentId, session.MediaFileId, session.SessionId,
                     session.PlaybackAttemptId, split, split && version?.PresentationPartIndex > 1));
                 SendCompanionHold();
                 QueueCompanionView();
@@ -132,7 +134,7 @@ public partial class PlayerService : IWatchCompanionHost
 
     private void OnCompanionProgressAccepted(AcceptedProgressReport report)
     {
-        if (!IsAudiobook && !HasRemoteAuthority) Companion().NoteProgressAccepted(report);
+        if (!_companionDisposed && !IsAudiobook && !HasRemoteAuthority) Companion().NoteProgressAccepted(report);
     }
 
     /// <summary>A seek the viewer made. A guest's press in a Watch Party goes nowhere, so it is none.</summary>
@@ -268,7 +270,7 @@ public partial class PlayerService : IWatchCompanionHost
         {
             var view = _companion?.View ?? WatchCompanionView.Hidden;
             FollowCompanionVideo(view.Available);
-            // A room, a chip and a card share the picture with the way back: a narrow player shows that alone.
+            // On a narrow or short player the way back takes the place of the chip and the card.
             var card = view.Card;
             var pill = card != null && CompanionFrame is { IsShort: true } ? card : null;
             var covered = _companionJump?.Return != null && CompanionFrame is { IsShort: true } or { IsNarrow: true };
@@ -433,6 +435,7 @@ public partial class PlayerService : IWatchCompanionHost
 
     private void DisposeCompanion()
     {
+        _companionDisposed = true;
         FollowCompanionReports(null);
         WatchCompanionSession? companion;
         lock (_companionGate) (companion, _companion) = (_companion, null);

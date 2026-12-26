@@ -797,6 +797,7 @@ public partial class PlayerService : IDisposable
 
     public void UpdateRoomSeekDisplay()
     {
+        NoteCompanionPosition();
         var target = IsWatchTogetherPlayback ? RoomSeekPosition?.Invoke() : null;
         var value = target?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) ?? "";
         if (ReferenceEquals(_roomSeekDisplayPlayer, _mpv) && value == _lastRoomSeekDisplay) return;

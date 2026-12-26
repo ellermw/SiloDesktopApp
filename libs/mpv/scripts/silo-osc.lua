@@ -1748,11 +1748,11 @@ local function compute_layout()
     L.short_landscape = W > H and H <= math.floor(512 * sc)
     -- An open companion panel takes the end of the player. The floating transport centres in
     -- what is left, with tighter gaps, and on a narrow player smaller discs.
-    local center_x = W / 2
+    local aside = 0
     if companion.open and L.floating_transport and (roomy or L.short_landscape) then
         local span = 384 * (tonumber(companion.scale) or 1)
         if L.short_landscape then span = math.min(span, W * 0.55) end
-        center_x = (W - span) / 2
+        aside = span / 2
         gap = math.floor(clamp((W - span - 264 * sc) / 4, 6 * sc, 20 * sc))
         if W < 672 * sc then main_size, small_size = math.floor(44 * sc), math.floor(44 * sc) end
     end
@@ -1774,8 +1774,8 @@ local function compute_layout()
 
     -- Main transport is locked to the exact frame center.
     L.btn_play = {
-        x = center_x - main_size / 2, y = controls_y - main_size / 2,
-        w = main_size, h = main_size, cx = center_x, cy = controls_y
+        x = W / 2 - main_size / 2 - aside, y = controls_y - main_size / 2,
+        w = main_size, h = main_size, cx = W / 2 - aside, cy = controls_y
     }
     L.btn_skip_back = {
         x = L.btn_play.x - gap - small_size, y = controls_y - small_size / 2,
