@@ -126,6 +126,15 @@ internal sealed class ChannelListRows : UserControl
         Moved();
     }
 
+    /// <summary>The list begins this much lower in the panel than it did: its rows stay where they are on the screen.</summary>
+    internal void StartLower(double by)
+    {
+        if (_scroll.Position <= 0) return;
+        _scroll.Resize(_view.ActualHeight);
+        _scroll.StandAt(_scroll.Position + by);
+        Moved();
+    }
+
     /// <summary>The row that Tab stops at. It is made wherever the list stands, so the focus always has somewhere to be.</summary>
     internal void SetActive(int index)
     {

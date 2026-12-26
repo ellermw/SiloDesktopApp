@@ -103,6 +103,12 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
         _more.Click += (_, _) => _model.TogglePicker();
         _groups.Child = _groupScroll;
         _groups.PreviewKeyDown += OnGroupKey;
+        // A second line of chips, as the collections are read: the rows below it do not move for it.
+        _groups.SizeChanged += (_, args) =>
+        {
+            var sameWidth = args.NewSize.Width == args.PreviousSize.Width;
+            if (!_wide && sameWidth && args.PreviousSize.Height > 0) _rows!.StartLower(args.NewSize.Height - args.PreviousSize.Height);
+        };
 
         _rows = new(_look, _model.RowHeight);
         _rows.ViewMoved += _model.ViewMoved;

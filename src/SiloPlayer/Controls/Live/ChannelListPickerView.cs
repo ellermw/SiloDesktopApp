@@ -163,6 +163,7 @@ internal sealed class ChannelListPickerView : Grid
             _name.Set(name);
             _count.Set(count is { } channels ? LiveStrings.Count(channels) : "");
             _check.Opacity = chosen ? 1 : 0;
+            _name.FontWeight = chosen ? FontWeights.SemiBold : FontWeights.Normal;
             _button.Colors(place == picker.ActivePlace ? HudColors.Hover : LiveUi.Clear, HudColors.Hover, HudColors.Paper);
             _button.Named(_owner.Spoken(place));
             AutomationProperties.SetItemStatus(_button, chosen ? Core.Localization.AppStrings.Get("web.player.quality.selected", fallback: "Selected") : "");
