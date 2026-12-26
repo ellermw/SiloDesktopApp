@@ -344,7 +344,7 @@ internal static partial class AdminTvSourcesNativeFixture
             {
                 ["mode"] = "selected", ["channels"] = 186, ["page"] = new JsonObject { ["has_more"] = false }, ["target"] = new JsonObject { ["kind"] = "source", ["source_id"] = "s1" },
                 ["items"] = new JsonArray(Who("group", "Family", null, true, new JsonObject { ["kind"] = "all" }), Who("user", "ana", null, true, new JsonObject { ["kind"] = "source", ["source_id"] = "s1" }),
-                    Who("profile", "Mia", "ben", false, new JsonObject { ["kind"] = "collection", ["collection_id"] = "c1" }, new JsonObject { ["kind"] = "group", ["source_id"] = "s1", ["group"] = "Kids" })),
+                    Who("profile", "Mia", "ben", false, new JsonObject { ["kind"] = "collection", ["collection_id"] = "c1" }, new JsonObject { ["kind"] = "source_group", ["source_id"] = "s1", ["group"] = "Kids" })),
             });
         }
     }

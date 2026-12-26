@@ -38,8 +38,9 @@ public sealed class AdminTvSourcesRegistrationTests
         var files = Files();
         Assert.True(files.Length > 20);
         Assert.All(files, file => Assert.Single(listed, name => name == Path.GetRelativePath(TestRepository.Root, file).Replace('\\', '/')));
-        Assert.Single(listed, name => name.EndsWith("/AdminTvAvailability.cs", StringComparison.Ordinal));
-        Assert.Single(listed, name => name.EndsWith("/AdminTvNavigation.cs", StringComparison.Ordinal));
+        // These two came with the other Live pages, each of which lists them.
+        Assert.Contains("src/SiloPlayer.Core/Services/Admin/AdminTvAvailability.cs", listed);
+        Assert.Contains("src/SiloPlayer.Core/Services/Admin/AdminTvNavigation.cs", listed);
         // The packaging check refuses a compiled Admin page that is not in its list.
         var installer = Read("installer/build.ps1");
         Assert.Contains("'Views/Admin/Tv/AdminTvSourcesPage.xbf',", installer);
@@ -92,7 +93,7 @@ public sealed class AdminTvSourcesRegistrationTests
     {
         foreach (var file in Files())
             foreach (var line in File.ReadLines(file).Where(line => line.Contains("LocalLog.", StringComparison.Ordinal)))
-                Assert.Contains("LocalLog.AppendException(\"admin_monitor.txt\", error, \"tv sources draw\")", line);
+                Assert.Matches("LocalLog\\.AppendException\\(\"admin_monitor\\.txt\", error, \"tv sources (draw|dialog)\"\\);", line);
     }
 
     /// <summary>The Dashboard says first what live sources need, each as a way to the source.</summary>

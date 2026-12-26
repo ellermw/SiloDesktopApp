@@ -535,6 +535,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     await ScrollTo("TvSourceNumbers");
                     await CaptureAsync(root, $"admin-tv-source-settings-more-{width}.png");
                     await ScrollTo("TvSourceReach");
+                    Check(Texts(page).Contains("Collection: Kids, Kids in Harbour playlist") && Texts(page).Contains("Mia (ben, child)"), "who has access, and by what");
                     await CaptureAsync(root, $"admin-tv-source-access-{width}.png");
 
                     // A name that is changed, and dropped again.
