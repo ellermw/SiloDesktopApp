@@ -802,9 +802,9 @@ internal static class WatchCompanionNativeFixture
     }
 
     /// <summary>One of the companion's windows, read as a viewer sees it. The window itself is internal to the app.</summary>
-    private sealed class Surface(Stage stage, string field)
+    private sealed class Surface(Stage stage, string name)
     {
-        private object? Window => Get(stage.Service, field);
+        private object? Window => Get(stage.Service, name);
         internal bool Shown => Window is { } window && Get(window, "Shown") is true;
         internal FrameworkElement Root => (FrameworkElement)Get(Window!, "Root")!;
         internal IntPtr Hwnd => (IntPtr)Get(Window!, "_hwnd")!;
@@ -838,7 +838,8 @@ internal static class WatchCompanionNativeFixture
 
         internal Windows.Foundation.Rect Over(IntPtr video, double scale)
         {
-            Require(GetWindowRect(video, out var frame) && GetWindowRect(Hwnd, out var own), "A window is gone.");
+            Require(GetWindowRect(video, out var frame), "The video window is gone.");
+            Require(GetWindowRect(Hwnd, out var own), "A companion window is gone.");
             return new((own.Left - frame.Left) / scale, (own.Top - frame.Top) / scale, (own.Right - own.Left) / scale, (own.Bottom - own.Top) / scale);
         }
 
