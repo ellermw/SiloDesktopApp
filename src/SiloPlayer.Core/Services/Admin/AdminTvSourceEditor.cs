@@ -34,9 +34,18 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     /// <summary>Moves with every new address: a test answers for the one that was stored when it began.</summary>
     private int _addressVersion;
     private string? _testEtag;
-    private string? _invalidTestEtag;
+    private readonly HashSet<string> _invalidTestEtags = new(StringComparer.Ordinal);
+    private bool _testSourceMissing;
 
-    private protected override Task<AdminTvSourceRecord> ReadAsync(MonitorAuthorityLease owner, string id, CancellationToken ct) => Api.SourceAsync(owner, id, ct);
+    private protected override async Task<AdminTvSourceRecord> ReadAsync(MonitorAuthorityLease owner, string id, CancellationToken ct)
+    {
+        // Only a detail read started after the verification 404 can restore testing.
+        var missing = _testSourceMissing;
+        var record = await Api.SourceAsync(owner, id, ct);
+        if (missing && IsMine(owner) && record.Id == id) _testSourceMissing = false;
+        return record;
+    }
+
     private protected override Task<AdminTvSourceRecord> WriteAsync(MonitorAuthorityLease owner, AdminTvSourceRecord record, JsonObject patch, CancellationToken ct) =>
         Api.UpdateSourceAsync(owner, record, patch, ct);
     private protected override Task DeleteAsync(MonitorAuthorityLease owner, AdminTvSourceRecord record, CancellationToken ct) => Api.DeleteSourceAsync(owner, record, ct);
@@ -47,7 +56,6 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     private protected override bool EditsDetails(AdminTvSourceDraft draft, AdminTvSourceRecord record) => draft.Edits(record);
     private protected override bool IsPlaced(string field) => field is "name" or "stream_limit" or "number_start" or "remove_unlisted_after_days"
         || field.StartsWith("playlist", StringComparison.Ordinal) || field.StartsWith("tuner", StringComparison.Ordinal);
-    private protected override long? RemoveAfterDays => Record?.RemoveUnlistedAfterDays;
     private protected override string DeleteText => Text.Counted("live.detail.deleteSourceDescription", Status!.ChannelCount);
     public override AdminTvAddressKind AddressKind => Record is { IsTuner: true } ? AdminTvAddressKind.Tuner : AdminTvAddressKind.Playlist;
 
@@ -242,9 +250,9 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     // --- Trying the stored address --------------------------------------------------------
 
     // On a timestamp tie a cached list and a fresh detail read can disagree. Wait for the list to catch up.
-    private AdminTvSourceRecord? TestSource => !IsDeleted && Status is { ConfigPresent: true } status
+    private AdminTvSourceRecord? TestSource => !IsDeleted && !_testSourceMissing && Status is { ConfigPresent: true } status
         && !string.IsNullOrWhiteSpace(status.Etag) && !status.Etag.StartsWith("W/", StringComparison.Ordinal)
-        && status.Etag != _invalidTestEtag && status.Etag == SectionSource?.Etag ? status : null;
+        && !_invalidTestEtags.Contains(status.Etag) && status.Etag == SectionSource?.Etag ? status : null;
     private bool TestIsCurrent => _testEtag != null && _testEtag == TestSource?.Etag;
     private AdminTvSourcesTestResult? _tested;
     private string? _testError;
@@ -252,12 +260,12 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     public bool CanTest => !IsTesting && TestSource != null;
     public string TestLabel => Text.T(IsTesting ? "live.test.running" : "live.test.run");
     public AdminTvSourceTestText? Tested => _tested != null && TestIsCurrent ? Health.TestText(_tested) : null;
-    public string? TestError => _testError != null && TestIsCurrent ? _testError : null;
+    public string? TestError => _testSourceMissing ? Text.T("live.detail.notFoundTitle") : _testError != null && TestIsCurrent ? _testError : null;
 
     private protected override void ConfigurationChanged(string? invalidatedEtag = null)
     {
         if (HasConflict) _askingSave = null;
-        if (invalidatedEtag != null) _invalidTestEtag = invalidatedEtag;
+        if (invalidatedEtag != null) _invalidTestEtags.Add(invalidatedEtag);
         _addressVersion++;
         _testEtag = null;
         _tested = null;
@@ -283,6 +291,13 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
         if (_addressVersion == asked && TestIsCurrent)
         {
             try { verified = await Api.SourceAsync(owner, Id, owner.Token); }
+            catch (ApiException error) when (error.StatusCode == 404)
+            {
+                if (!IsMine(owner)) return;
+                _testSourceMissing = true;
+                ConfigurationChanged();
+                Store.Sources.Invalidate();
+            }
             catch (Exception) { }
             if (!IsMine(owner)) return;
         }
@@ -418,7 +433,8 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
         Groups = null;
         Reach?.Dispose();
         Reach = null;
-        _invalidTestEtag = null;
+        _invalidTestEtags.Clear();
+        _testSourceMissing = false;
         _testEtag = null;
         _tested = null;
         _testError = null;

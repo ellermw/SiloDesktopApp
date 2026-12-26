@@ -313,14 +313,16 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
     /// <summary>Saves a channel's delay at once. A failed reread must not undo an acknowledged change.</summary>
     public async Task SetDelayAsync(string channelId, long? seconds)
     {
-        if (_disposed || !_owner.IsCurrent || _performance?.Channels.FirstOrDefault(row => row.ChannelId == channelId) is not { } channel
+        var snapshot = _performance;
+        if (_disposed || !_owner.IsCurrent || snapshot?.Channels.FirstOrDefault(row => row.ChannelId == channelId) is not { } channel
             || channel.FixedDelaySeconds == seconds || !_page.Store.TryBeginDelay(_owner, channelId)) return;
         _saving++;
         try
         {
             _page.Raise();
             await _page.Api.SetDelayAsync(_owner, channelId, seconds, _owner.Token);
-            ApplyDelay(channelId, seconds);
+            // Another channel's verification may already have read a newer value for this one.
+            if (ReferenceEquals(snapshot, _performance)) ApplyDelay(channelId, seconds);
             _page.Store.AcknowledgeDelay(_owner);
             _page.Say(AdminTvSourcesToastKind.Success, Text.T("live.performance.saved", ("channel", channel.ChannelName)));
             await ReadAsync();

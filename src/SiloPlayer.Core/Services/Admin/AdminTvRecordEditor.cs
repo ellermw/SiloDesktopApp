@@ -22,7 +22,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     private AdminTvRefreshJob? _refresh;
     private string? _error;
     private bool _saveFailed;
-    private bool _askingHeld;
+    private HeldScope? _askingHeld;
 
     private protected AdminTvRecordEditor(AdminTvSourcesApi api, AdminTvSourcesStore store, AdminMonitorAuthority authority, TimeProvider? time) : base(api, store, authority, time) { }
 
@@ -38,8 +38,6 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     /// <summary>What changed of the details, the address aside.</summary>
     private protected abstract bool EditsDetails(TDraft draft, TRecord record);
     private protected abstract bool IsPlaced(string field);
-    /// <summary>After how many days a channel that is not listed goes; null for a guide, which removes none.</summary>
-    private protected virtual long? RemoveAfterDays => null;
     /// <summary>The record or its lists moved: what the page reads beside them is read again.</summary>
     private protected virtual void ListsChanged() { }
     /// <summary>A replacement was saved or the stored configuration may have changed elsewhere.</summary>
@@ -239,6 +237,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
 
     private protected void SavePreviewChanged()
     {
+        if (!IsDirty) return;
         _error = Text.T("live.detail.saveChanged");
         _saveFailed = true;
     }
@@ -328,6 +327,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
         Record = latest;
         var (next, outcome) = AdminTvReloadOutcome.Rebase(Fields, Draft!, DraftOf(previous), DraftOf(latest));
         Draft = next;
+        Touched();
         if (Address.Replaces)
         {
             var address = Text.T("live.address.label");
@@ -439,35 +439,42 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     public AdminTvHeldRefresh? Held => Status is { } status ? Health.Held(status) : null;
     public string? HeldText => Held is { } held ? Health.HeldText(held) : null;
     public string? HeldAgainText => Held is { } held ? Health.HeldAgainText(held) : null;
+
+    private sealed record HeldScope(string Etag, AdminTvHeldRefresh Held, long? RemoveAfterDays);
+    private HeldScope? CurrentHeldScope => Status is { ConfigPresent: true } status && Health.Held(status) is { } held
+        ? new(status.Etag, held, status is AdminTvSourceRecord source ? source.RemoveUnlistedAfterDays : null) : null;
+
     /// <summary>The question before it is applied anyway, while it is asked.</summary>
-    public AdminTvSourceQuestion? AskingHeld => _askingHeld && Held is { } held ? Health.HeldQuestion(held, RemoveAfterDays) : null;
+    public AdminTvSourceQuestion? AskingHeld => _askingHeld is { } asked && asked == CurrentHeldScope ? Health.HeldQuestion(asked.Held, asked.RemoveAfterDays) : null;
 
     public void AskHeld()
     {
-        if (Held == null || !CanRefresh) return;
-        _askingHeld = true;
+        if (!CanRefresh || CurrentHeldScope is not { } scope) return;
+        _askingHeld = scope;
         Raise();
     }
 
     public void CloseHeld()
     {
-        if (!_askingHeld) return;
-        _askingHeld = false;
+        if (_askingHeld == null) return;
+        _askingHeld = null;
         Raise();
     }
 
     public Task ConfirmHeldAsync()
     {
-        if (AskingHeld == null || !CanRefresh || Owner is not { IsCurrent: true } owner) return Task.CompletedTask;
-        _askingHeld = false;
+        if (!CanRefresh || Owner is not { IsCurrent: true } owner || AskingHeld == null) return Task.CompletedTask;
+        _askingHeld = null;
         return _refresh!.StartAsync(force: true, owner.Token);
     }
 
     private protected override void SharedChanged() => Settle();
 
     /// <summary>What follows from a newer record, a newer list or the end of a refresh.</summary>
-    // A hold that ends ends its question, so that a later one does not open it unasked.
-    private protected virtual void Settle() => _askingHeld &= Held != null;
+    private protected virtual void Settle()
+    {
+        if (_askingHeld != null && _askingHeld != CurrentHeldScope) _askingHeld = null;
+    }
 
     // --- Deleting -----------------------------------------------------------------------------------------
 
@@ -544,7 +551,8 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
         Reloaded = null;
         LoadError = DeleteError = null;
         _deleteRecord = null;
-        NameMissing = NotFound = IsBusy = HasConflict = IsSwitching = IsDeleting = IsDeleted = _askingHeld = false;
+        _askingHeld = null;
+        NameMissing = NotFound = IsBusy = HasConflict = IsSwitching = IsDeleting = IsDeleted = false;
         ClearError();
     }
 }

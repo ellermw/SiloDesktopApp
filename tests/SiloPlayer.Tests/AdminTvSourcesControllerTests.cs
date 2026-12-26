@@ -395,6 +395,38 @@ public sealed class AdminTvSourcesControllerTests
     });
 
     [Fact]
+    public void ADelayedPutCannotOverwriteAnotherChannelsVerificationInTheSamePanel() => Run(async () =>
+    {
+        const string get = "GET /live/performance", put = "PUT /channels/ch-1/delay";
+        using var bench = new AdminTvSourcesBench();
+        var performance = AdminTvSourcesServer.Parse("""
+            {"channels":[{"channel_id":"ch-1","channel_name":"News One","fixed_delay_seconds":12},
+                         {"channel_id":"ch-2","channel_name":"News Two","fixed_delay_seconds":10}]}
+            """);
+        bench.Server.On(get, performance);
+        var held = bench.Server.Hold(put);
+        var panel = (await bench.OpenAsync(AdminTvSourcesTab.Playback)).Playback!;
+        await UntilAsync(() => panel.Rows != null, "the original delays");
+        var saving = panel.SetDelayAsync("ch-1", 20);
+        await UntilAsync(() => bench.Server.Calls(put).Count == 1, "the pending acknowledgement");
+
+        performance["channels"]![0]!["fixed_delay_seconds"] = 30;
+        performance["channels"]![1]!["fixed_delay_seconds"] = 15;
+        bench.Server.On("PUT /channels/ch-2/delay", new JsonObject { ["fixed_delay_seconds"] = 15 });
+        await panel.SetDelayAsync("ch-2", 15);
+        Assert.Equal(30, panel.Rows![0].Delay);
+        Assert.True(panel.Rows[0].Saving);
+
+        bench.Server.On(get, _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
+        held.SetResult(AdminTvSourcesServer.Json(new() { ["fixed_delay_seconds"] = 20 }));
+        await saving;
+        Assert.True(panel.Failed);
+        Assert.False(panel.Rows[0].Saving);
+        Assert.Equal(30, panel.Rows[0].Delay);
+        Assert.Equal(15, panel.Rows[1].Delay);
+    });
+
+    [Fact]
     public void DelayedPutCannotReplaceANewerReadWhenReconciliationFails() => Run(async () =>
     {
         const string get = "GET /live/performance", put = "PUT /channels/ch-1/delay";
