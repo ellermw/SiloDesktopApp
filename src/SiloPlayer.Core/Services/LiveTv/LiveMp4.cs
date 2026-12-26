@@ -9,6 +9,7 @@ namespace SiloPlayer.Core.Services.LiveTv;
 public sealed record LiveMp4Track(uint TimeScale, byte[] ParameterSets, byte[] Setup)
 {
     private const int VisualEntryBytes = 78, SoundEntryBytes = 28;
+    public bool IsPicture { get; init; } = ParameterSets.Length > 0;
 
     /// <summary>Null for a file that describes no picture and no sound this player is given.</summary>
     public static LiveMp4Track? Read(ReadOnlySpan<byte> init)
@@ -24,7 +25,7 @@ public sealed record LiveMp4Track(uint TimeScale, byte[] ParameterSets, byte[] S
         entries = entries[8..];
         var picture = LiveMp4Box.Find(entries, "hvc1");
         if (picture.IsEmpty) picture = LiveMp4Box.Find(entries, "hev1");
-        if (picture.Length > VisualEntryBytes) return new(scale, SetsOf(LiveMp4Box.Find(picture[VisualEntryBytes..], "hvcC")), []);
+        if (picture.Length > VisualEntryBytes) return new(scale, SetsOf(LiveMp4Box.Find(picture[VisualEntryBytes..], "hvcC")), []) { IsPicture = true };
         var sound = LiveMp4Box.Find(entries, "mp4a");
         return sound.Length > SoundEntryBytes ? new(scale, [], SetupOf(LiveMp4Box.Find(sound[SoundEntryBytes..], "esds"))) : null;
     }

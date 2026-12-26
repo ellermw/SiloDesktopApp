@@ -31,6 +31,8 @@ public interface ILiveRelay
     long PicturesSent => 0;
     /// <summary>Raised on a worker thread.</summary>
     event Action<ILiveRelay, LiveRelayEvent>? Raised;
+    /// <summary>Before a reload, carry over any decoder boundary within the same upstream playlist.</summary>
+    void ContinueFrom(ILiveRelay previous) { }
     /// <summary>Starts reading the channel, and answers the address to give to mpv.</summary>
     string Start();
     /// <summary>Stops at once and closes every request mpv has open.</summary>
@@ -512,8 +514,9 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
         {
             if (part != Part.Stream)
             {
-                track = await TrackOfAsync(source, part, patience.Token).ConfigureAwait(false);
-                if (track == null || (part == Part.Sound && !await LearnFromPictureAsync(sequence, source, patience.Token).ConfigureAwait(false)))
+                var file = await InitOfAsync(source, part, patience.Token).ConfigureAwait(false);
+                track = file?.Track;
+                if (file == null || (part == Part.Sound && track != null && !await LearnFromPictureAsync(sequence, source, patience.Token).ConfigureAwait(false)))
                 {
                     await HeaderAsync(stream, 404, "Not Found", null, 0, ct).ConfigureAwait(false);
                     return;

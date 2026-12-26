@@ -167,6 +167,48 @@ public sealed class LiveMp4RetimerTests
     }
 
     [Fact]
+    public void AnOmittedCompositionOffsetDoesNotChangeTheDecodeLead()
+    {
+        var stream = Stream();
+        var map = new LiveTimelineMap();
+        byte[] Moof(int offset) => LiveMp4Reader.Box("moof", LiveMp4Reader.Box("traf",
+            LiveMp4Reader.Box("tfhd", LiveMp4Reader.Words(0x020000, 1)),
+            LiveMp4Reader.Box("tfdt", LiveMp4Reader.Words(1 << 24, 0, 10 * Picture)),
+            LiveMp4Reader.Box("trun", LiveMp4Reader.Words(0x701, 2, offset, 176_400, 1, 0, 3_600, 1, 0))));
+        byte[] plain = [.. Moof(Moof(0).Length + 8), .. LiveMp4Reader.Box("mdat", new byte[] { 10, 20 })];
+        var first = LiveMp4Reader.Read(Pass(Retimer(stream.PictureInit(), 0, delay: map.DelayOf), plain, 1));
+        stream.Segment(50);
+        var next = LiveMp4Reader.Read(Pass(Retimer(stream.PictureInit(), 0, delay: map.DelayOf), stream.Segment(50).Picture));
+        Assert.Equal(10 * (long)Picture, first.Samples[0].Shown);
+        Assert.Equal(12 * (long)Picture, next.Samples[0].Shown);
+        Assert.Equal(first.Samples[^1].Decoded + 3_600, next.Begins);
+    }
+
+    [Fact]
+    public void ParameterSetsMoveTheSecondRunsExplicitOffsetWithItsPayload()
+    {
+        var init = Stream().PictureInit();
+        var sets = LiveMp4Track.Read(init)!.ParameterSets;
+        byte[] Moof(int offset) => LiveMp4Reader.Box("moof", LiveMp4Reader.Box("traf",
+            LiveMp4Reader.Box("tfhd", LiveMp4Reader.Words(0x020000, 1)),
+            LiveMp4Reader.Box("tfdt", LiveMp4Reader.Words(1 << 24, 0, 10 * Picture)),
+            LiveMp4Reader.Box("trun", LiveMp4Reader.Words(0xF01, 1, offset, 3_600, 3, 0, 0)),
+            LiveMp4Reader.Box("trun", LiveMp4Reader.Words(0xF01, 1, offset + 3, 3_600, 2, 0, 0))));
+        byte[] original = [.. Moof(Moof(0).Length + 8), .. LiveMp4Reader.Box("mdat", new byte[] { 1, 2, 3, 4, 5 })];
+        var moved = Pass(Retimer(init, 0), original, 7);
+        var traf = LiveMp4Reader.Boxes(LiveMp4Reader.Boxes(moved).First().Body).Single().Body;
+        var runs = LiveMp4Reader.Boxes(traf).Where(box => box.Kind == "trun").ToArray();
+        byte[] Data(byte[] run)
+        {
+            var start = BinaryPrimitives.ReadInt32BigEndian(run.AsSpan(8));
+            var size = BinaryPrimitives.ReadInt32BigEndian(run.AsSpan(16));
+            return moved[start..(start + size)];
+        }
+        Assert.Equal([.. sets, 1, 2, 3], Data(runs[0].Body));
+        Assert.Equal([4, 5], Data(runs[1].Body));
+    }
+
+    [Fact]
     public void TheSegmentsFirstPictureBringsItsOwnParameterSets()
     {
         var stream = Stream(setup: 6);

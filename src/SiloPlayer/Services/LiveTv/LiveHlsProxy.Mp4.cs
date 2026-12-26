@@ -21,8 +21,9 @@ public sealed partial class LiveHlsProxy
     private sealed record Source(Uri Address, Init? Init, Uri? Sound, Init? SoundInit);
 
     /// <summary>The init file of one run, read once.</summary>
-    private sealed class Init(int number, Uri address, bool isSound)
+    private sealed class Init(int number, Uri address, bool isSound, long firstSequence)
     {
+        public long FirstSequence { get; } = firstSequence;
         public int Number { get; } = number;
         public Uri Address { get; } = address;
         public bool IsSound { get; } = isSound;
@@ -30,18 +31,43 @@ public sealed partial class LiveHlsProxy
         public Task<InitFile?>? Reading { get; set; }
     }
 
-    private sealed record InitFile(byte[] Bytes, LiveMp4Track Track);
+    private sealed record InitFile(byte[] Bytes, LiveMp4Track? Track);
 
     /// <summary>One reading of the playlists: the sound's when it has one of its own.</summary>
     private sealed record Reading(LivePlaylistDocument Playlist, Uri From, LivePlaylistDocument? Sound, Uri? SoundFrom);
 
-    // One that says nothing of its track: its segments go out as they are.
-    private static readonly LiveMp4Track UnknownTrack = new(1, [], []);
+    private sealed class PassThrough : ILiveRetimer
+    {
+        public bool Failed => true;
+        public void Write(ReadOnlySpan<byte> input, IBufferWriter<byte> output) => output.Write(input);
+        public void Complete(IBufferWriter<byte> output) { }
+    }
 
     private readonly List<Init> _inits = [];
     // What FFmpeg reads all segments of a picture, or of a sound, with: the first of each.
-    private readonly LiveMp4Track?[] _setUp = new LiveMp4Track?[2];
+    private readonly (LiveMp4Track Track, long FirstSequence)?[] _setUp = new (LiveMp4Track, long)?[2];
+    private Uri? _playlist;
+    private long _firstSequence;
+    private long _delayFloor, _decodeDelay;
     private long _picturesSent;
+
+    public void ContinueFrom(ILiveRelay previous)
+    {
+        if (previous is not LiveHlsProxy prior || prior._master != _master) return;
+        lock (prior._gate) (_playlist, _firstSequence, _delayFloor) = (prior._playlist, prior._firstSequence, prior._map.DelayOf(0));
+    }
+
+    private long DecodeDelay(long needed)
+    {
+        lock (_gate)
+        {
+            // Once a fragment has gone out, increasing the lead would move the next DTS backwards.
+            // Record the larger requirement for the replacement before retiring this load.
+            var required = _map.DelayOf(Math.Max(_delayFloor, needed));
+            if (_decodeDelay != 0 && required > _decodeDelay) throw new RelayOver(LiveRelayEvent.EpochRetired);
+            return _decodeDelay = required;
+        }
+    }
 
     /// <summary>Segments with a picture that mpv has been given whole.</summary>
     public long PicturesSent => Interlocked.Read(ref _picturesSent);
@@ -50,11 +76,20 @@ public sealed partial class LiveHlsProxy
     private async Task<Reading> ReadPlaylistsAsync(Uri address, Uri? sound, CancellationToken ct)
     {
         var (playlist, from) = await ReadPlaylistAsync(address, isMaster: false, LivePlaylistParser.ParseMedia, ct).ConfigureAwait(false);
+        lock (_gate)
+        {
+            // A real epoch change can start its sequence numbers over. A decoder change cannot.
+            if (_playlist != from) (_playlist, _firstSequence, _delayFloor) = (from, 0, 0);
+            if (_firstSequence > playlist.MediaSequence)
+                playlist = playlist with { MediaSequence = _firstSequence, Segments = [.. playlist.Segments.Where(segment => segment.Sequence >= _firstSequence)] };
+        }
         if (sound == null) return new(playlist, from, null, null);
         var (heard, heardFrom) = await ReadPlaylistAsync(sound, isMaster: false, LivePlaylistParser.ParseMedia, ct).ConfigureAwait(false);
+        // Either window can slide between requests. An empty intersection waits for the next poll.
+        var first = Math.Max(playlist.MediaSequence, heard.MediaSequence);
         var newest = heard.Segments.Count == 0 ? -1 : heard.Segments[^1].Sequence;
-        if (playlist.Segments.Count > 0 && playlist.Segments[^1].Sequence > newest)
-            playlist = playlist with { Segments = [.. playlist.Segments.Where(segment => segment.Sequence <= newest)] };
+        if (first != playlist.MediaSequence || (playlist.Segments.Count > 0 && playlist.Segments[^1].Sequence > newest))
+            playlist = playlist with { MediaSequence = first, Segments = [.. playlist.Segments.Where(segment => segment.Sequence >= first && segment.Sequence <= newest)] };
         return new(playlist, from, heard, heardFrom);
     }
 
@@ -66,17 +101,17 @@ public sealed partial class LiveHlsProxy
         {
             if (Resolve(now.From, segment.Uri) is not { } address) continue;
             var sound = sounds?.GetValueOrDefault(segment.Sequence);
-            _sources[segment.Sequence] = new(address, InitOf(now.From, segment.Map, isSound: false),
-                sound == null ? null : Resolve(now.SoundFrom!, sound.Uri), sound == null ? null : InitOf(now.SoundFrom!, sound.Map, isSound: true));
+            _sources[segment.Sequence] = new(address, InitOf(now.From, segment, isSound: false),
+                sound == null ? null : Resolve(now.SoundFrom!, sound.Uri), sound == null ? null : InitOf(now.SoundFrom!, sound, isSound: true));
         }
         while (_sources.Count > 0 && _sources.Keys.First() is var oldest && oldest < now.Playlist.MediaSequence - KeptAddresses) _sources.Remove(oldest);
     }
 
-    private Init? InitOf(Uri from, string? map, bool isSound)
+    private Init? InitOf(Uri from, LivePlaylistSegment segment, bool isSound)
     {
-        if (map == null || Resolve(from, map) is not { } address) return null;
+        if (segment.Map == null || Resolve(from, segment.Map) is not { } address) return null;
         if (_inits.FindLast(init => init.IsSound == isSound && init.Address == address) is { } known) return known;
-        var added = new Init(_inits.Count + 1, address, isSound);
+        var added = new Init(_inits.Count + 1, address, isSound, segment.Sequence);
         _inits.Add(added);
         return added;
     }
@@ -148,10 +183,14 @@ public sealed partial class LiveHlsProxy
                         await response.Content.LoadIntoBufferAsync(MaxInitBytes, deadline.Token).ConfigureAwait(false);
                         var bytes = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
                         var track = LiveMp4Track.Read(bytes);
-                        if (track == null) Log($"load {Load} init {init.Number} cannot be read");
+                        if (track == null)
+                        {
+                            Log($"load {Load} init {init.Number} cannot be read");
+                            _map.MarkUnreliable();
+                        }
                         // FFmpeg keeps the clock and the sound's setup of the first: another needs a new player.
                         else if (!Fits(init, track)) throw new RelayOver(LiveRelayEvent.EpochRetired);
-                        return new(bytes, track ?? UnknownTrack);
+                        return new(bytes, track);
                     }
                     await ThrowIfOverAsync(response, isMaster: false, deadline.Token).ConfigureAwait(false);
                     asked = RetryAfter(response);
@@ -166,8 +205,11 @@ public sealed partial class LiveHlsProxy
     {
         lock (_gate)
         {
-            var first = _setUp[init.IsSound ? 1 : 0] ??= track;
-            return first.TimeScale == track.TimeScale && first.Setup.AsSpan().SequenceEqual(track.Setup);
+            var first = _setUp[init.IsSound ? 1 : 0] ??= (track, init.FirstSequence);
+            if (first.Track.TimeScale == track.TimeScale && first.Track.Setup.AsSpan().SequenceEqual(track.Setup)) return true;
+            // Even if the older init was requested by a rewind, restart on the newer side of the seam.
+            _firstSequence = Math.Max(_firstSequence, Math.Max(first.FirstSequence, init.FirstSequence));
+            return false;
         }
     }
 
@@ -194,14 +236,15 @@ public sealed partial class LiveHlsProxy
 
     // --- segments
 
-    /// <summary>What the segment is read with; null when its init file is gone.</summary>
-    private async Task<LiveMp4Track?> TrackOfAsync(Source source, Part part, CancellationToken ct)
-        => (part == Part.Sound ? source.SoundInit : source.Init) is { } init && await ReadInitAsync(init).WaitAsync(ct).ConfigureAwait(false) is { } file ? file.Track : null;
+    /// <summary>Null when the init file is gone; an unreadable file still has its original bytes.</summary>
+    private async Task<InitFile?> InitOfAsync(Source source, Part part, CancellationToken ct)
+        => (part == Part.Sound ? source.SoundInit : source.Init) is { } init ? await ReadInitAsync(init).WaitAsync(ct).ConfigureAwait(false) : null;
 
     private ILiveRetimer RetimerOf(long sequence, Part part, LiveMp4Track? track) => part == Part.Stream
         ? new LiveTsRetimer(_map.OffsetOf(sequence), picture => _map.Learn(sequence, picture))
+        : track == null ? new PassThrough()
         // The picture alone says where its run is: the sound may begin before it.
-        : new LiveMp4Retimer(track!, _map.OffsetOf(sequence), begins => part == Part.Picture ? _map.Learn(sequence, begins) : null, _map.DelayOf);
+        : new LiveMp4Retimer(track, _map.OffsetOf(sequence), begins => part == Part.Picture ? _map.Learn(sequence, begins) : null, DecodeDelay);
 
     /// <summary>
     /// The sound of a run was asked for before any of its pictures: the head of the picture it goes with
@@ -210,7 +253,8 @@ public sealed partial class LiveHlsProxy
     private async Task<bool> LearnFromPictureAsync(long sequence, Source source, CancellationToken ct)
     {
         if (_map.OffsetOf(sequence) != null) return true;
-        if (await TrackOfAsync(source, Part.Picture, ct).ConfigureAwait(false) is not { } track) return false;
+        if (await InitOfAsync(source, Part.Picture, ct).ConfigureAwait(false) is not { } file) return false;
+        if (file.Track is not { } track) return true;
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
         try
         {

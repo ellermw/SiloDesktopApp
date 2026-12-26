@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.LiveTv;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services.LiveTv;
 
 namespace SiloPlayer.Tests.LiveTv;
@@ -94,12 +95,17 @@ public sealed class LiveHevcCapabilitiesTests
         public List<string> Asked { get; } = [];
         public string Capability { get; set; } = "\"live_hevc\":true";
         public int Status { get; set; } = 200;
+        public int ProbeStatus { get; set; } = 200;
+        public bool Unlimited { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.PathAndQuery;
             lock (Asked) Asked.Add(path);
             var (status, body) = path.Contains("tv/capabilities") ? (200, $$"""{"state":"available","allowed":true,"supported_modes":["live"],{{Capability}}}""")
+                : path.Contains("settings/contract/capabilities") ? (ProbeStatus, """{"api_version":1,"manifest_revision":30,"supports_batched_effective":true}""")
+                : path.Contains("values/effective") && path.Contains("cellular_max_bitrate_kbps") ? (Status, """{"items":[{"key":"playback.cellular_max_bitrate_kbps","value":4000,"source":"profile"}]}""")
+                : path.Contains("values/effective") && Unlimited ? (Status, """{"items":[{"key":"playback.max_bitrate_kbps","value":null,"source":"profile"}]}""")
                 : path.Contains("values/effective") ? (Status, """{"items":[{"key":"playback.preferred_quality","value":"720p","source":"profile"},{"key":"playback.max_bitrate_kbps","value":25000,"source":"profile"}]}""")
                 : (404, "{}");
             return Task.FromResult(new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
@@ -124,6 +130,34 @@ public sealed class LiveHevcCapabilitiesTests
         // Read once for the tune and its start.
         Assert.Equal(takes ? 1 : 0, server.Asked.Count(path => path.Contains("values/effective")));
         Assert.Single(server.Asked, path => path.Contains("tv/capabilities"));
+    }
+
+    [Fact]
+    public async Task AChangeOfConnectionChangesTheLimitEvenDuringTheCacheLifetime()
+    {
+        var server = new Settings { Unlimited = true };
+        var client = new SiloApiClient(new HttpClient(server));
+        client.SetBaseUrl("https://fixture.invalid");
+        client.SetProfile("profile-1");
+        var metered = false;
+        var limit = new LiveBitrateLimit(client, () => metered, new LiveClockTime(_clock));
+        Assert.Null(await limit.ReadAsync());
+        metered = true;
+        Assert.Equal(4_000, await limit.ReadAsync());
+        metered = false;
+        Assert.Null(await limit.ReadAsync());
+    }
+
+    [Fact]
+    public async Task AFailedMeteredProbeDoesNotPermitUnrestrictedHevc()
+    {
+        var server = new Settings { Unlimited = true, ProbeStatus = 500 };
+        var client = new SiloApiClient(new HttpClient(server));
+        client.SetBaseUrl("https://fixture.invalid");
+        client.SetProfile("profile-1");
+        var own = LiveHevcCapabilities.For(client, new TvPlaybackGate(client, new TvPlaybackApi(client)), static () => true);
+        Assert.Empty(await own.ForStartAsync("a"));
+        Assert.DoesNotContain(server.Asked, path => path.Contains("values/effective"));
     }
 
     [Fact]
@@ -525,6 +559,34 @@ public sealed class LiveHevcPlaybackTests
     }
 
     [Fact]
+    public void TwoEarlyDeliveriesFollowedBySilenceAreAnOutage()
+    {
+        var kit = Kit().On("a");
+        Stand(kit, 2, segments: 1);
+        Stand(kit, 10, segments: 0);
+        Stand(kit, 2, segments: 1);
+        Assert.Single(kit.Starts);
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(10)]
+    public void LongSegmentsWithoutAPictureStillLeadToFallback(int seconds)
+    {
+        var kit = Kit();
+        kit.Player.Start("a");
+        kit.Clock.Flush();
+        kit.Last.Window = new(10, 110, seconds, null, true);
+        for (var i = 0; i < 2; i++)
+        {
+            kit.Clock.Advance(seconds * 1_000 - 500);
+            kit.Last.PicturesSent++;
+            kit.Clock.Advance(500);
+        }
+        Assert.Equal([true, false], Hevc(kit));
+    }
+
+    [Fact]
     public void APausedPictureIsNotMissing()
     {
         var kit = Kit(rewind: true).On("a");
@@ -533,6 +595,19 @@ public sealed class LiveHevcPlaybackTests
         Stand(kit, 40);
         Assert.Single(kit.Starts);
         Assert.False(kit.Covered);
+    }
+
+    [Theory]
+    [InlineData(PlaybackRouteFailure.Decoder, true)]
+    [InlineData(PlaybackRouteFailure.MediaLoad, false)]
+    public void OnlyADecoderErrorBeforeTheFirstPictureExcludesHevc(PlaybackRouteFailure failure, bool fallback)
+    {
+        var kit = Kit();
+        kit.Player.Start("a");
+        kit.Clock.Flush();
+        kit.Player.OnInputFailed(kit.Last.Number, failure);
+        kit.Clock.Advance(5_000);
+        Assert.Equal(fallback ? new[] { true, false } : new[] { true }, Hevc(kit));
     }
 
     [Fact]
@@ -582,6 +657,38 @@ public sealed class LiveHevcPlaybackTests
         Assert.False(kit.AtLive);
         Assert.InRange(kit.Bar.GetProperty("behind").GetDouble(), behind - 2, behind + 3);
         Assert.Empty(kit.Screen.Toasts);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void RestorationUsesTheMediaEdgeAndDoesNotHideAPlayingReplacement(bool missed, bool restarted)
+    {
+        var kit = Kit(rewind: true).On("a");
+        kit.Last.Window = new(10, 310, 4, 12, true);
+        kit.Screen.Position = 298;
+        kit.Player.SeekBehind(100);
+        kit.Player.OnPictureShown();
+        kit.Clock.Flush();
+        Assert.Equal(198, kit.Screen.Position);
+        kit.Screen.HasVideo = false;
+        kit.Clock.Advance(500);
+        kit.Screen.HasVideo = true;
+        kit.Last.Window = new(10, 310, 2, 6, true);
+        kit.Screen.Position = 304;
+        kit.Screen.Lags = missed;
+        kit.Show();
+        Assert.True(kit.Covered);
+        Assert.Equal("seek 198", kit.Screen.Told[^1]);
+        if (restarted) kit.Screen.Position = 302;
+        if (!missed || restarted) kit.Player.OnPictureShown();
+        kit.Clock.Flush();
+        if (missed) kit.Play(4);
+        Assert.False(kit.Covered);
+        Assert.Equal(missed, kit.AtLive);
+        Assert.Equal(missed ? 1 : 0, kit.Screen.Toasts.Count);
+        Assert.Equal(2, kit.Relays.Count);
     }
 
     [Fact]

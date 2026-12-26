@@ -133,19 +133,25 @@ public sealed class LiveBitrateLimit(SiloApiClient client, Func<bool> isMetered,
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly object _gate = new();
     private ApiIdentityContext _owner;
+    private bool _metered;
     private Task<int?>? _reading;
     private long _askedAt;
 
     /// <summary>In kilobits a second; null for no limit. Callers share one read. One that failed is made again.</summary>
-    public Task<int?> ReadAsync()
+    public Task<int?> ReadAsync() => Task.Run(() =>
     {
+        // Ask Windows off the UI thread, even on a cache hit: the connection may have changed.
+        var metered = isMetered();
         var owner = client.CaptureIdentityContext();
         lock (_gate)
         {
-            if (_reading is { IsFaulted: false, IsCanceled: false } known && owner == _owner && _time.GetElapsedTime(_askedAt) < Fresh) return known;
-            (_owner, _askedAt) = (owner, _time.GetTimestamp());
-            // Windows is asked about the connection, which is not for the UI thread.
-            return _reading = Task.Run(async () => (await PlaybackQualityPreferences.ReadAsync(client, null, CancellationToken.None, metered: isMetered()).ConfigureAwait(false)).BandwidthCapKbps);
+            if (_reading is { IsFaulted: false, IsCanceled: false } known && owner == _owner && metered == _metered
+                && _time.GetElapsedTime(_askedAt) < Fresh) return known;
+            (_owner, _metered, _askedAt) = (owner, metered, _time.GetTimestamp());
+            return _reading = ReadLimitAsync(metered);
         }
-    }
+    });
+
+    private async Task<int?> ReadLimitAsync(bool metered)
+        => (await PlaybackQualityPreferences.ReadAsync(client, null, CancellationToken.None, metered: metered, forPlaybackStart: true).ConfigureAwait(false)).BandwidthCapKbps;
 }

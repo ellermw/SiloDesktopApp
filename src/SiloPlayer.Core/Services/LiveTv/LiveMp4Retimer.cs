@@ -24,7 +24,7 @@ public interface ILiveRetimer
 /// <item>FFmpeg takes the parameter sets of the first init file for all that follow. A source that
 /// comes back with others is decoded with the wrong ones, so each segment is given its own.</item>
 /// </list>
-/// Boxes may arrive split in any way. A sound keeps its length; a picture grows by its parameter sets.
+/// Boxes may arrive split in any way. A sound keeps its length; a picture can grow by its parameter sets and composition fields.
 /// </summary>
 /// <param name="track">What the segment's init file says of it.</param>
 /// <param name="offset">What the segment's run is moved by, in 90 kHz ticks, when that is known.</param>
@@ -98,7 +98,11 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
         _boxLength = 0;
         if (!IsMedia(box))
         {
-            if (LiveMp4Box.Is(box, "moof")) Move(box);
+            if (LiveMp4Box.Is(box, "moof"))
+            {
+                if (track.IsPicture && WithCompositionFields(box) is { } expanded) box = expanded;
+                Move(box);
+            }
             output.Write(box);
             return;
         }
@@ -131,12 +135,66 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
         _passing = long.MaxValue;
     }
 
-    /// <summary>Moves one fragment, in place: no box of it changes its length.</summary>
+    // Video with no reordering may omit the zero composition offsets. Make them explicit so the
+    // same decode lead can be applied without moving its presentation times. Only the single-track,
+    // moof-relative layout can grow here; the media itself still streams without buffering.
+    private static byte[]? WithCompositionFields(ReadOnlySpan<byte> moof)
+    {
+        const int header = LiveMp4Box.HeaderBytes;
+        var (traf, size) = LiveMp4Box.Place(moof, "traf", header);
+        if (size == 0 || LiveMp4Box.Place(moof, "traf", traf + size).Length != 0) return null;
+        var fragment = moof.Slice(traf + header, size - header);
+        var added = 0;
+        for (var (at, length) = LiveMp4Box.Place(fragment, "trun"); length > 0; (at, length) = LiveMp4Box.Place(fragment, "trun", at + length))
+        {
+            if (Run.Of(fragment.Slice(at + header, length - header)) is not { } run) return null;
+            if (run.Has(HasShown)) continue;
+            if (run.Count > (MaxBoxBytes - moof.Length - added) / 4) return null;
+            added += run.Count * 4;
+        }
+        if (added == 0) return null;
+        var tfhd = LiveMp4Box.Find(fragment, "tfhd");
+        if (tfhd.Length < 8 || (tfhd[3] & 1) != 0) return null; // explicit base-data-offset
+        var result = new byte[moof.Length + added];
+        var copied = 0;
+        var shift = 0;
+        for (var (at, length) = LiveMp4Box.Place(fragment, "trun"); length > 0; (at, length) = LiveMp4Box.Place(fragment, "trun", at + length))
+        {
+            var start = traf + header + at;
+            var body = fragment.Slice(at + header, length - header);
+            var run = Run.Of(body)!.Value;
+            var samples = start + header + run.From;
+            moof[copied..samples].CopyTo(result.AsSpan(copied + shift));
+            copied = samples;
+            var box = result.AsSpan(start + shift);
+            if (run.Has(HasDataOffset))
+            {
+                var offset = BinaryPrimitives.ReadInt32BigEndian(body[8..]);
+                if (offset < moof.Length || offset > int.MaxValue - added) return null;
+                BinaryPrimitives.WriteInt32BigEndian(box[(header + 8)..], offset + added);
+            }
+            if (run.Has(HasShown)) continue;
+            BinaryPrimitives.WriteInt32BigEndian(box, length + 4 * run.Count);
+            BinaryPrimitives.WriteUInt32BigEndian(box[header..], BinaryPrimitives.ReadUInt32BigEndian(body) | HasShown);
+            for (var i = 0; i < run.Count; i++)
+            {
+                moof.Slice(copied, run.Each).CopyTo(result.AsSpan(copied + shift));
+                copied += run.Each;
+                shift += 4; // newly allocated bytes are zero
+            }
+        }
+        moof[copied..].CopyTo(result.AsSpan(copied + shift));
+        BinaryPrimitives.WriteInt32BigEndian(result, result.Length);
+        BinaryPrimitives.WriteInt32BigEndian(result.AsSpan(traf), size + added);
+        return result;
+    }
+
     private void Move(Span<byte> moof)
     {
-        for (var (at, length) = LiveMp4Box.Place(moof, "traf", LiveMp4Box.HeaderBytes); length > 0; (at, length) = LiveMp4Box.Place(moof, "traf", at + length))
-            if (Move(moof, moof.Slice(at + LiveMp4Box.HeaderBytes, length - LiveMp4Box.HeaderBytes))) _moved = true;
-            else Failed = true;
+        var (at, length) = LiveMp4Box.Place(moof, "traf", LiveMp4Box.HeaderBytes);
+        if (length == 0 || LiveMp4Box.Place(moof, "traf", at + length).Length != 0
+            || !Move(moof, moof.Slice(at + LiveMp4Box.HeaderBytes, length - LiveMp4Box.HeaderBytes))) Failed = true;
+        else _moved = true;
     }
 
     private bool Move(ReadOnlySpan<byte> moof, Span<byte> fragment)
@@ -153,15 +211,17 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
 
         // How long before its decoding the earliest picture is shown.
         long need = 0;
-        var reorders = false;
+        var canInject = !_setsGiven && track.ParameterSets.Length > 0;
         for (var (at, length) = LiveMp4Box.Place(fragment, "trun"); length > 0; (at, length) = LiveMp4Box.Place(fragment, "trun", at + length))
         {
-            if (Run.Of(fragment.Slice(at + LiveMp4Box.HeaderBytes, length - LiveMp4Box.HeaderBytes)) is not { } run) return false;
-            if (!run.Has(HasShown)) continue;
-            reorders = true;
-            for (var i = 0; i < run.Count; i++) need = Math.Max(need, -run.Shown(fragment[(at + LiveMp4Box.HeaderBytes)..], i));
+            var body = fragment.Slice(at + LiveMp4Box.HeaderBytes, length - LiveMp4Box.HeaderBytes);
+            if (Run.Of(body) is not { } run) return false;
+            if (run.Has(HasDataOffset) && BinaryPrimitives.ReadInt32BigEndian(body[8..]) > int.MaxValue - track.ParameterSets.Length) canInject = false;
+            if (!track.IsPicture || run.Count == 0) continue;
+            if (!run.Has(HasShown)) return false;
+            for (var i = 0; i < run.Count; i++) need = Math.Max(need, -run.Shown(body, i));
         }
-        var earlier = reorders ? Here(delay((long)Math.Ceiling(need * (double)LiveTsRetimer.TicksPerSecond / track.TimeScale))) : 0;
+        var earlier = track.IsPicture ? Here(delay((long)Math.Ceiling(need * (double)LiveTsRetimer.TicksPerSecond / track.TimeScale))) : 0;
         var moved = begins + Here(ticks) - earlier;
         if (moved < 0 || (!isLong && moved > uint.MaxValue)) return false;
         if (isLong) BinaryPrimitives.WriteInt64BigEndian(time[4..], moved);
@@ -174,13 +234,25 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
             var run = Run.Of(body)!.Value;
             if (earlier > 0 && run.Has(HasShown))
                 for (var i = 0; i < run.Count; i++) BinaryPrimitives.WriteInt32BigEndian(body[run.ShownAt(i)..], (int)(run.Shown(body, i) + earlier));
+            // Later explicit offsets still point at the original payload; implicit runs already
+            // follow the enlarged first sample.
+            if (!first && _setsDue && run.Has(HasDataOffset))
+            {
+                var data = BinaryPrimitives.ReadInt32BigEndian(body[8..]);
+                if (data >= moof.Length + LiveMp4Box.HeaderBytes)
+                    BinaryPrimitives.WriteInt32BigEndian(body[8..], data + track.ParameterSets.Length);
+            }
             // Only where the media begins with this picture, right behind this box.
-            if (first && !_setsGiven && track.ParameterSets is { Length: > 0 } sets && run.Count > 0 && run.Has(HasSize) && run.Has(HasDataOffset)
+            if (first && canInject && run.Count > 0 && run.Has(HasSize) && run.Has(HasDataOffset)
                 && BinaryPrimitives.ReadInt32BigEndian(body[8..]) == moof.Length + LiveMp4Box.HeaderBytes)
             {
                 var size = body[run.SizeAt(0)..];
-                BinaryPrimitives.WriteUInt32BigEndian(size, BinaryPrimitives.ReadUInt32BigEndian(size) + (uint)sets.Length);
-                _setsDue = true;
+                var bytes = BinaryPrimitives.ReadUInt32BigEndian(size);
+                if (bytes <= uint.MaxValue - track.ParameterSets.Length)
+                {
+                    BinaryPrimitives.WriteUInt32BigEndian(size, bytes + (uint)track.ParameterSets.Length);
+                    _setsDue = true;
+                }
             }
             first = false;
         }
@@ -204,7 +276,7 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
             var count = BinaryPrimitives.ReadUInt32BigEndian(body[4..]);
             var from = 8 + Bytes(flags, HasDataOffset) + Bytes(flags, HasFirstFlags);
             var each = Bytes(flags, HasLength) + Bytes(flags, HasSize) + Bytes(flags, HasFlags) + Bytes(flags, HasShown);
-            return from + (long)count * each > body.Length ? null : new(flags, body[0] != 0, (int)count, from, each);
+            return count > int.MaxValue || from + (long)count * each > body.Length ? null : new(flags, body[0] != 0, (int)count, from, each);
         }
     }
 }

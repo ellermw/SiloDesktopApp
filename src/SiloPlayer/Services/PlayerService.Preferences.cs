@@ -49,7 +49,7 @@ public partial class PlayerService
 
     private void ReportOwnedInputFailure((long FileGeneration, PlaybackRouteFailure Failure) failure)
     {
-        if (_live is { } live) { live.OnInputFailed(failure.FileGeneration); return; }
+        if (_live is { } live) { live.OnInputFailed(failure.FileGeneration, failure.Failure); return; }
         var output = _nativeOutputOwner;
         if (output?.FileGeneration == failure.FileGeneration &&
             (!_prematureEofRecoveryActive || !_transportHasFirstOutput))

@@ -25,20 +25,23 @@ public sealed partial class LiveChannelPlayback
         // mpv has given up on the picture, and plays the sound alone.
         if (load.FileLoaded && !_surface.HasVideo) return true;
         var sent = load.Relay.PicturesSent;
-        if (_arriving.Load != load || _arriving.AdvancedMs != load.LastAdvanceMs) _arriving = (load, load.LastAdvanceMs, sent, 0, 0);
-        else if (sent != _arriving.Sent)
-        {
-            // Not counted from when the picture stopped: an outage has none to show, and one segment may be the end of it.
-            var goesOn = _arriving.NewestMs != 0 && now - _arriving.NewestMs < PictureMissingMs;
-            _arriving = _arriving with { Sent = sent, SinceMs = goesOn ? _arriving.SinceMs : now, NewestMs = now };
-        }
-        return _arriving.NewestMs > _arriving.SinceMs && now - _arriving.SinceMs >= PictureMissingMs;
+        if (_arriving.Load != load || _arriving.AdvancedMs != load.LastAdvanceMs)
+            _arriving = (load, load.LastAdvanceMs, load.Started ? sent : 0, 0, 0);
+        // Allow a late segment, including on channels with long segments, but never count silence
+        // toward the diagnosis. Only a fresh delivery can complete the observation interval.
+        var gapMs = Math.Clamp((load.Relay.Window?.Segment ?? 2) * 1_500 + SampleMs, 3_000, GiveUpMs / 2);
+        if (now - _arriving.NewestMs > gapMs) _arriving = _arriving with { SinceMs = 0, NewestMs = 0 };
+        if (sent == _arriving.Sent) return false;
+        _arriving = _arriving with { Sent = sent, SinceMs = _arriving.NewestMs == 0 ? now : _arriving.SinceMs, NewestMs = now };
+        return now - _arriving.SinceMs >= PictureMissingMs;
     }
 
     /// <summary>Keeps the place of a viewer who has gone back, for the stream that may take over from this one.</summary>
     private void NotePlace(Loaded load)
     {
-        if (load.Hevc) _leftAtMs = !_following && !_paused && Place() is { } now ? _clock.NowMs - (long)((now.LiveNow - now.At) * 1000) : null;
+        // The two streams can have different hold-backs. Date the picture from the media edge, not the live button.
+        if (load.Hevc) _leftAtMs = !_following && !_paused && Place() is { } now
+            ? _clock.NowMs - (long)(((_edge.End(_clock.NowMs) ?? now.End) - now.At) * 1000) : null;
     }
 
     /// <summary>
@@ -49,14 +52,20 @@ public sealed partial class LiveChannelPlayback
     {
         if (load.Hevc || _leftAtMs is not { } left) return false;
         _leftAtMs = null;
-        if (Followed is not { ReliableSeeks: true } window || WindowSeconds < LiveTimelineView.MinWindowSeconds) return false;
-        var now = LivePosition.Of(window, _edge.End(_clock.NowMs), _surface.Position, WindowSeconds);
-        var place = now.LiveNow - (_clock.NowMs - left) / 1000d;
-        if (place < now.Earliest)
+        if (Followed is not { ReliableSeeks: true } window || WindowSeconds < LiveTimelineView.MinWindowSeconds)
         {
             SayRestarted();
             return false;
         }
+        var edge = _edge.End(_clock.NowMs) ?? window.End;
+        var now = LivePosition.Of(window, edge, _surface.Position, WindowSeconds);
+        var place = edge - (_clock.NowMs - left) / 1000d;
+        if (place < now.Earliest || place >= window.End)
+        {
+            SayRestarted();
+            return false;
+        }
+        load.LastAdvanceMs = _clock.NowMs;
         Seek(place);
         _following = false;
         return true;

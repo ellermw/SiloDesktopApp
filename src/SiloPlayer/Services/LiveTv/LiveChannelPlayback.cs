@@ -2,6 +2,7 @@ using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.LiveTv;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services.LiveTv;
 
 namespace SiloPlayer.Services.LiveTv;
@@ -512,7 +513,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
 
     // --- the stream in mpv
 
-    private void Load(TvPlaySession session)
+    private void Load(TvPlaySession session, ILiveRelay? previous = null)
     {
         DropPicture();
         if (_deps.Resolve(session.MasterUrl) is not { } master)
@@ -525,6 +526,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         try
         {
             relay = _deps.Relay(master, ++_loads);
+            if (previous != null) relay.ContinueFrom(previous);
             relay.Raised += OnRelay;
             url = relay.Start();
         }
@@ -560,7 +562,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     /// <summary>The same session's stream again, at live.</summary>
     private void Reload()
     {
-        if (Mine is LivePlaying playing) Load(playing.Session);
+        if (Mine is LivePlaying playing) Load(playing.Session, _load?.Relay);
         // What a viewer who had gone back was watching went with the stream before.
         _leftAtMs = null;
     }
@@ -664,9 +666,10 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     }
 
     /// <summary>mpv could not play a load, or not any further. Called from its thread.</summary>
-    public void OnInputFailed(long number) => _clock.Post(() =>
+    public void OnInputFailed(long number, PlaybackRouteFailure failure = PlaybackRouteFailure.MediaLoad) => _clock.Post(() =>
     {
-        if (_load is { } load && load.Number == number) Fail(load);
+        if (_load is { } load && load.Number == number)
+            Fail(load, noPicture: load.Hevc && failure == PlaybackRouteFailure.Decoder);
     });
 
     /// <summary>mpv came to the end of a file: a live stream has none. Called from its thread.</summary>
@@ -787,11 +790,25 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             load.LastAdvanceMs = now;
             return;
         }
-        var position = At;
+        // During the initial restoration, At can still be the requested second rather than the picture.
+        var position = load.Started ? At : _surface.Position;
         var advanced = (position - load.LastPosition) * 1000;
         load.LastPosition = position;
         // A jump is not playing.
-        if (load.Started && advanced > 0 && advanced <= elapsed * 1.25 + 250)
+        var moving = advanced > 0 && advanced <= elapsed * 1.25 + 250;
+        if (!load.Started && _pendingSeek is { } restoring && moving && now - _seekAtMs >= SeekNamedMs)
+        {
+            // The restart was missed or the seek ignored. Don't hide a playing replacement until the watchdog fires.
+            _seekTo = null;
+            if (position < restoring.Target - SeekNamedSeconds || position > restoring.Target + (now - _seekAtMs) / 1000d + SeekNamedSeconds)
+            {
+                _following = true;
+                SayRestarted();
+            }
+            PictureShown(load, restoring);
+            return;
+        }
+        if (load.Started && moving)
         {
             load.LastAdvanceMs = now;
             load.PlayedMs += advanced;
