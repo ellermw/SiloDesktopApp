@@ -55,10 +55,13 @@ public sealed class AdminTvSourcesStore : IDisposable
         return true;
     }
 
-    internal void EndDelay(MonitorAuthorityLease owner, string channelId, long? seconds, bool saved)
+    internal void AcknowledgeDelay(MonitorAuthorityLease owner, string channelId, long? seconds) => DelayChanged?.Invoke(owner, (channelId, seconds));
+
+    internal void EndDelay(MonitorAuthorityLease owner, string channelId)
     {
         lock (_delays) _delays.Remove((owner.Epoch, channelId));
-        DelayChanged?.Invoke(owner, saved ? (channelId, seconds) : null);
+        // Verification may finish after another page has read a newer value. Only release the guard here.
+        DelayChanged?.Invoke(owner, null);
     }
 
     /// <summary>A write changed the sources: what is shown is read again, and what is not is read when it is.</summary>

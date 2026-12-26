@@ -61,12 +61,12 @@ public static class AdminTvSourceHealth
     }
 
     /// <summary>
-    /// A source as its status is told: the row of the list, which is read again all the time, once a refresh has finished since the page read its own.
+    /// The list can see a replacement configuration before its first refresh, even on a disabled source.
     /// A row from before an edit made here is not newer, whatever it says.
     /// </summary>
     public static T Latest<T>(T source, IEnumerable<T>? rows) where T : AdminTvAnySource =>
         rows?.FirstOrDefault(row => row.Id == source.Id) is { } listed && listed.UpdatedAt >= source.UpdatedAt
-            && (listed.LastRefreshAt ?? DateTimeOffset.MinValue) > (source.LastRefreshAt ?? DateTimeOffset.MinValue) ? listed : source;
+            && (listed.UpdatedAt > source.UpdatedAt || (listed.LastRefreshAt ?? DateTimeOffset.MinValue) > (source.LastRefreshAt ?? DateTimeOffset.MinValue)) ? listed : source;
 
     // --- Failures ------------------------------------------------------------------
 

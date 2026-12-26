@@ -136,34 +136,44 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
 
     // --- Saving ----------------------------------------------------------------------
 
+    // The form owns the write validator, but a list poll can change the impact without changing that validator.
+    private sealed record SaveScope(AdminTvSourceRecord Record, AdminTvSourceDraft Draft, AdminTvAddressDraft Address,
+        string StatusEtag, DateTimeOffset? LastRefresh, long Channels, long Present, long Due);
+    private SaveScope? CurrentSaveScope => Record is { } record && Draft is { } draft && Status is { } status
+        ? new(record, draft, Address, status.Etag, status.LastRefreshAt, status.ChannelCount, status.PresentCount, status.RemovalDueCount) : null;
+    private (SaveScope Scope, AdminTvSaveQuestion Question)? _askingSave;
+
     /// <summary>What the save asks first, while it does.</summary>
-    public AdminTvSaveQuestion? AskingSave { get; private set; }
+    public AdminTvSaveQuestion? AskingSave => _askingSave?.Question;
 
     public void CloseSaveQuestion()
     {
         if (AskingSave == null) return;
-        AskingSave = null;
+        _askingSave = null;
         Raise();
     }
 
     /// <summary>Goes ahead with the save. What was agreed to is not asked twice.</summary>
     public Task ConfirmSaveAsync()
     {
-        if (AskingSave is not { } asked) return Task.CompletedTask;
+        if (_askingSave is not { } asked) return Task.CompletedTask;
         CloseSaveQuestion();
-        return SaveAsync(renumber: true, lower: asked.Kind == AdminTvSaveQuestionKind.Lower);
+        return SaveAsync(asked);
     }
 
-    public Task SaveAsync() => SaveAsync(renumber: false, lower: false);
+    public Task SaveAsync() => SaveAsync(null);
 
     /// <summary>
     /// Saves the details. A save that numbers the source's channels again, or that lowers the removal window so that channels no longer listed become
     /// due, is asked about first.
     /// </summary>
-    private async Task SaveAsync(bool renumber, bool lower)
+    private async Task SaveAsync((SaveScope Scope, AdminTvSaveQuestion Question)? approved)
     {
-        if (Record is not { } record || Draft is not { } draft || IsBusy || HasConflict || Owner is not { IsCurrent: true } owner) return;
-        Problem = Address.Problem();
+        if (IsBusy || HasConflict || Owner is not { IsCurrent: true } owner || CurrentSaveScope is not { } scope) return;
+        if (approved is { } prior && prior.Scope != scope) return;
+        var record = scope.Record;
+        var draft = scope.Draft;
+        Problem = scope.Address.Problem();
         NameMissing = draft.Name.Trim().Length == 0;
         _limitWrong = !record.IsTuner && AdminTvSourceDraft.ParseStreamLimit(draft.StreamLimit) == null;
         _startWrong = draft.NumberMode == "list_order" && AdminTvSourceDraft.ParseNumberStart(draft.NumberStart) == null;
@@ -176,31 +186,34 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
             AskFocus(field);
             return;
         }
-        var patch = draft.Patch(record, Address);
+        var patch = draft.Patch(record, scope.Address);
         // Saving numbers the source's channels again: the server does it at once.
-        var channels = Status!.ChannelCount;
-        if (!renumber && channels > 0 && (draft.NumberMode == "list_order" && patch.ContainsKey("number_mode") || patch.ContainsKey("number_start")))
+        if (approved == null && scope.Channels > 0 && (draft.NumberMode == "list_order" && patch.ContainsKey("number_mode") || patch.ContainsKey("number_start")))
         {
-            AskingSave = new(AdminTvSaveQuestionKind.Renumber, channels, AdminTvSourceDraft.ParseNumberStart(draft.NumberStart) ?? record.NumberStart);
+            _askingSave = (scope, new(AdminTvSaveQuestionKind.Renumber, scope.Channels, AdminTvSourceDraft.ParseNumberStart(draft.NumberStart) ?? record.NumberStart));
             Raise();
             return;
         }
-        var lowerTo = !lower && patch["remove_unlisted_after_days"]?.GetValue<long>() is { } days && days < record.RemoveUnlistedAfterDays ? days : (long?)null;
-        long turnedOn = 0;
+        var lowerTo = approved?.Question.Kind != AdminTvSaveQuestionKind.Lower && patch["remove_unlisted_after_days"]?.GetValue<long>() is { } days
+            && days < record.RemoveUnlistedAfterDays ? days : (long?)null;
+        AdminTvSourceRecord? written = null;
         // The count a lower window asks about is read as part of the save, busy.
         var saved = await AttemptAsync(async (lease, current) =>
         {
-            if (lowerTo is { } window && await Api.RemovalDueAsync(lease, Id, window, lease.Token) is > 0 and var due)
+            if (lowerTo is { } window)
             {
-                if (IsMine(lease)) AskingSave = new(AdminTvSaveQuestionKind.Lower, due, window);
-                return null;
+                var due = await Api.RemovalDueAsync(lease, Id, window, lease.Token);
+                if (!IsMine(lease) || scope != CurrentSaveScope) return null;
+                if (due > 0)
+                {
+                    _askingSave = (scope, new(AdminTvSaveQuestionKind.Lower, due, window));
+                    return null;
+                }
             }
-            var sent = draft.Patch(current, Address);
-            var written = await WriteEditsAsync(lease, current, sent);
-            turnedOn = written.TurnedOn ?? 0;
+            written = await WriteEditsAsync(lease, current, patch);
             return written;
         }, ofEdits: true);
-        if (AskingSave != null || !IsMine(owner)) return;
+        if (!IsMine(owner) || saved && written == null) return;
         // The lineup shows the source's name and its channels too.
         InvalidateLists();
         if (saved)
@@ -209,7 +222,7 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
             _tested = null;
             SyncGroups();
             // The server's count, as written, which the page's own may not have foreseen.
-            Say(AdminTvSourcesToastKind.Success, turnedOn > 0 ? Text.Counted("live.detail.savedTurnedOn", turnedOn) : Text.T("live.detail.saved"));
+            Say(AdminTvSourcesToastKind.Success, written?.TurnedOn is > 0 and var turnedOn ? Text.Counted("live.detail.savedTurnedOn", turnedOn) : Text.T("live.detail.saved"));
         }
         Raise();
         if (saved) AskFocus(AdminTvSourceField.Details);
@@ -217,29 +230,33 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
 
     // --- Trying the stored address --------------------------------------------------------
 
+    // On a timestamp tie a cached list and a fresh detail read can disagree. Wait for the list to catch up.
+    private AdminTvSourceRecord? TestSource => Status is { ConfigPresent: true } status && status.Etag == SectionSource?.Etag ? status : null;
+    private bool TestIsCurrent => _testEtag != null && _testEtag == TestSource?.Etag;
     private AdminTvSourcesTestResult? _tested;
+    private string? _testError;
     public bool IsTesting { get; private set; }
-    public bool CanTest => Record is { ConfigPresent: true } && !IsTesting;
+    public bool CanTest => !IsTesting && TestSource != null;
     public string TestLabel => Text.T(IsTesting ? "live.test.running" : "live.test.run");
-    public AdminTvSourceTestText? Tested => _tested == null ? null : Health.TestText(_tested);
-    public string? TestError { get; private set; }
+    public AdminTvSourceTestText? Tested => _tested != null && TestIsCurrent ? Health.TestText(_tested) : null;
+    public string? TestError => _testError != null && TestIsCurrent ? _testError : null;
 
     private protected override void ConfigurationChanged()
     {
-        if (HasConflict) AskingSave = null;
+        if (HasConflict) _askingSave = null;
         _addressVersion++;
         _testEtag = null;
         _tested = null;
-        TestError = null;
+        _testError = null;
     }
 
     public async Task TestAsync()
     {
-        if (!CanTest || Owner is not { IsCurrent: true } owner) return;
+        if (IsTesting || TestSource is not { } source || Owner is not { IsCurrent: true } owner) return;
         var asked = _addressVersion;
-        _testEtag = SectionSource?.Etag;
+        _testEtag = source.Etag;
         IsTesting = true;
-        TestError = null;
+        _testError = null;
         _tested = null;
         Raise();
         AdminTvSourcesTestResult? result = null;
@@ -249,10 +266,10 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
         if (!IsMine(owner)) return;
         IsTesting = false;
         // A shared read may have finished before its notification reaches the page thread.
-        if (_addressVersion == asked && _testEtag == SectionSource?.Etag)
+        if (_addressVersion == asked && TestIsCurrent)
         {
             _tested = result;
-            TestError = failed == null ? null : Text.Failure(failed);
+            _testError = failed == null ? null : Text.Failure(failed);
         }
         Raise();
     }
@@ -334,9 +351,10 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     {
         base.Settle();
         // A poll can see a replacement before the form is reloaded. Never move the draft's validator with it.
-        if (_testEtag != null && SectionSource?.Etag != _testEtag) ConfigurationChanged();
+        if (_testEtag != null && !TestIsCurrent) ConfigurationChanged();
         // The result of the server's own refresh of a new address comes with the list, for the record this form still holds.
         if (IsReplacing && !IsRefreshing && Listed?.FirstOrDefault(row => row.Id == Id) is { IsNeverRefreshed: false } listed && listed.Etag == Record!.Etag) Record = listed;
+        if (_askingSave is { } asked && asked.Scope != CurrentSaveScope) _askingSave = null;
         SyncGroups();
     }
 
@@ -360,14 +378,14 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
         _watching = null;
         AskingSwitch?.Dispose();
         AskingSwitch = null;
-        AskingSave = null;
+        _askingSave = null;
         Groups?.Dispose();
         Groups = null;
         Reach?.Dispose();
         Reach = null;
         _testEtag = null;
         _tested = null;
-        TestError = null;
+        _testError = null;
         IsTesting = _limitWrong = _startWrong = _daysWrong = false;
     }
 }

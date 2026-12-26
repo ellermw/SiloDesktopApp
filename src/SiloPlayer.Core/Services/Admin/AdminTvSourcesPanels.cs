@@ -316,13 +316,12 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
         if (_disposed || !_owner.IsCurrent || _performance?.Channels.FirstOrDefault(row => row.ChannelId == channelId) is not { } channel
             || channel.FixedDelaySeconds == seconds || !_page.Store.TryBeginDelay(_owner, channelId)) return;
         _saving++;
-        var saved = false;
         try
         {
             _page.Raise();
             await _page.Api.SetDelayAsync(_owner, channelId, seconds, _owner.Token);
-            saved = true;
             ApplyDelay(channelId, seconds);
+            _page.Store.AcknowledgeDelay(_owner, channelId, seconds);
             _page.Say(AdminTvSourcesToastKind.Success, Text.T("live.performance.saved", ("channel", channel.ChannelName)));
             await ReadAsync();
         }
@@ -333,7 +332,7 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
         finally
         {
             _saving--;
-            _page.Store.EndDelay(_owner, channelId, seconds, saved);
+            _page.Store.EndDelay(_owner, channelId);
             if (!_disposed) _page.DelaySettled();
         }
     }
@@ -353,9 +352,9 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
             if (_disposed || !_owner.IsCurrent) return;
             if (saved is { } delay)
             {
+                // Keep the acknowledgement if the read fails, but always reconcile with the server.
                 ApplyDelay(delay.ChannelId, delay.Seconds);
-                // An opening read may still be bringing back the value from before the write.
-                if (_read.IsRunning) _ = ReadAsync();
+                _ = ReadAsync();
             }
             _page.Raise();
         });

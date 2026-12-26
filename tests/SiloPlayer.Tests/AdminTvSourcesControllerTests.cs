@@ -393,6 +393,34 @@ public sealed class AdminTvSourcesControllerTests
     });
 
     [Fact]
+    public void DelayedVerificationCannotReplaceANewerDelayOnAReopenedPage() => Run(async () =>
+    {
+        const string get = "GET /live/performance", put = "PUT /channels/ch-1/delay";
+        using var bench = new AdminTvSourcesBench();
+        var performance = AdminTvSourcesServer.Parse("""{"channels":[{"channel_id":"ch-1","channel_name":"News One","fixed_delay_seconds":12}]}""");
+        bench.Server.On(get, performance);
+        bench.Server.On(put, new JsonObject { ["fixed_delay_seconds"] = 20 });
+        var leaving = await bench.OpenAsync(AdminTvSourcesTab.Playback);
+        await UntilAsync(() => leaving.Playback!.Rows != null, "the original delay");
+        var verification = bench.Server.Hold(get);
+        var saving = leaving.Playback!.SetDelayAsync("ch-1", 20);
+        leaving.Shown = false;
+        await UntilAsync(() => bench.Server.Calls(get).Count == 2, "the verification read");
+
+        performance["channels"]![0]!["fixed_delay_seconds"] = 30;
+        bench.Server.On(get, performance);
+        var reopened = (await bench.OpenAsync(AdminTvSourcesTab.Playback)).Playback!;
+        await UntilAsync(() => reopened.Rows?[0].Delay == 30, "the newer server value");
+        verification.SetResult(AdminTvSourcesServer.Json(performance));
+        await saving;
+        Assert.False(reopened.Rows![0].Saving);
+        Assert.Equal(30, reopened.Rows[0].Delay);
+        performance["channels"]![0]!["fixed_delay_seconds"] = 20;
+        await reopened.SetDelayAsync("ch-1", 20);
+        Assert.Equal(2, bench.Server.Calls(put).Count);
+    });
+
+    [Fact]
     public void ADelayIsSavedAtOnceAndReadAgain() => Run(async () =>
     {
         using var bench = new AdminTvSourcesBench();

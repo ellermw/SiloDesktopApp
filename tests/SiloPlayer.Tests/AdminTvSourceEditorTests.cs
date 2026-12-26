@@ -200,6 +200,40 @@ public sealed class AdminTvSourceEditorTests
         Assert.Equal("""{"remove_unlisted_after_days":3}""", Sent(bench, 2));
     });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AListRefreshInvalidatesTheRemovalCountEvenUnderTheSameValidator(bool pending) => Run(async () =>
+    {
+        using var bench = Bench();
+        const string due = "GET /sources/s1/removal-due";
+        var held = bench.Server.Hold(due);
+        var page = await bench.OpenSourceAsync();
+        page.SetRemoveDays("0");
+        var saving = page.SaveAsync();
+        if (!pending)
+        {
+            held.SetResult(AdminTvSourcesServer.Json(new() { ["removal_due_count"] = 1 }));
+            await saving;
+            Assert.True(page.AskingSave is { Kind: AdminTvSaveQuestionKind.Lower, Count: 1 });
+        }
+
+        bench.Server.Sources = [AdminTvSourcesServer.Source("s1", ("last_refresh_at", "2026-11-14T11:00:00Z"), ("present_count", 3))];
+        await bench.Store.Sources.ReadAgainAsync();
+        if (pending)
+        {
+            held.SetResult(AdminTvSourcesServer.Json(new() { ["removal_due_count"] = 0 }));
+            await saving;
+        }
+        await UntilAsync(() => page.AskingSave == null, "the old removal question to close");
+        await page.ConfirmSaveAsync();
+        Assert.Empty(bench.Server.Calls(Patch));
+        Assert.Empty(bench.Toasts);
+        bench.Server.On(due, new JsonObject { ["removal_due_count"] = 3 });
+        await page.SaveAsync();
+        Assert.True(page.AskingSave is { Kind: AdminTvSaveQuestionKind.Lower, Count: 3 });
+    });
+
     [Fact]
     public void AConflictKeepsWhatWasEnteredUntilTheLatestWasRead() => Run(async () =>
     {
@@ -287,6 +321,34 @@ public sealed class AdminTvSourceEditorTests
         Assert.True(page.CanSave);
         Assert.Equal(["Address"], page.Reloaded!.Overwrites);
         Assert.Equal("https://example.test/mine", page.Address.Value);
+    });
+
+    [Theory]
+    [InlineData("\"s1-1\"", 9)]
+    [InlineData("\"s1-2\"", 6)]
+    public void ARefreshCannotCarryARenumberApprovalToAnotherLineupOrValidator(string etag, int count) => Run(async () =>
+    {
+        using var bench = Bench();
+        bench.Server.On(Refresh, AdminTvSourcesServer.Job("succeeded"));
+        var page = await bench.OpenSourceAsync();
+        var held = bench.Server.Hold(Get);
+        var refresh = page.RefreshAsync();
+        await UntilAsync(() => bench.Server.Calls(Get).Count == 2, "the status read");
+        page.SetNumberMode("list_order");
+        await page.SaveAsync();
+        Assert.True(page.AskingSave is { Kind: AdminTvSaveQuestionKind.Renumber, Count: 6 });
+
+        var changed = AdminTvSourcesServer.Source("s1", ("etag", etag), ("channel_count", count), ("updated_at", "2026-11-14T11:00:00Z"));
+        bench.Server.Sources = [changed];
+        held.SetResult(AdminTvSourcesServer.Json(changed));
+        await refresh;
+        Assert.Null(page.AskingSave);
+        await page.ConfirmSaveAsync();
+        Assert.Empty(bench.Server.Calls(Patch));
+        Assert.True(page.IsDirty);
+        await page.SaveAsync();
+        Assert.Equal(AdminTvSaveQuestionKind.Renumber, page.AskingSave?.Kind);
+        Assert.Equal(count, page.AskingSave!.Count);
     });
 
     [Fact]
@@ -502,6 +564,24 @@ public sealed class AdminTvSourceEditorTests
         await pending;
         Assert.Null(page.Tested);
         Assert.Null(page.TestError);
+    });
+
+    [Fact]
+    public void ATestShowsTheListedAddressBeforeItsFirstRefreshWithoutRebasingTheForm() => Run(async () =>
+    {
+        using var bench = Bench(("enabled", false));
+        var page = await bench.OpenSourceAsync();
+        page.SetName("Mine");
+        bench.Server.Sources = [AdminTvSourcesServer.Source("s1", ("enabled", false), ("etag", "\"s1-2\""), ("address_origin", "https://other.test"),
+            ("updated_at", "2026-11-14T11:00:00Z"), ("status", "never_refreshed"), ("last_refresh_at", null))];
+        await bench.Store.Sources.ReadAgainAsync();
+        bench.Server.On("POST /sources/s1/test", new JsonObject { ["ok"] = true });
+        await page.TestAsync();
+        Assert.True(page.Tested is { Ok: true });
+        Assert.Equal("https://other.test", page.Status!.AddressOrigin);
+        Assert.Equal("https://other.test", page.StatusFacts[^1].Lines[0].Text);
+        Assert.Equal("\"s1-1\"", page.Record!.Etag);
+        Assert.Equal("Mine", page.Draft!.Name);
     });
 
     [Theory]

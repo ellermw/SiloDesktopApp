@@ -301,9 +301,9 @@ internal abstract class AdminTvSourcesRecordView<TRecord, TDraft> : AdminTvSourc
         DrawHeader(record);
         DrawNotices();
         var refresh = Editor.Refresh;
-        Status.Show(new(RefreshLabel, IsReview, Editor.IsRefreshing, Editor.CanRefresh, record.ConfigPresent, Editor.StatusFacts, Editor.RefreshLines, refresh.ReadFailed,
+        Status.Show(new(RefreshLabel, IsReview, Editor.IsRefreshing, Editor.CanRefresh, status.ConfigPresent, Editor.StatusFacts, Editor.RefreshLines, refresh.ReadFailed,
             Editor.HeldText, Editor.HeldAgainText, Editor.StatusNotice));
-        DrawForm(record);
+        DrawForm(record, status);
         DrawMore();
         _bar.Show(Editor.IsDirty, Editor.SaveMessage, Editor.SaveLabel, Editor.CanSave, !Editor.IsBusy);
         Kit.Show(_room, Editor.IsDirty);
@@ -378,12 +378,12 @@ internal abstract class AdminTvSourcesRecordView<TRecord, TDraft> : AdminTvSourc
         Kit.Show(_notices, _notices.Children.Any(notice => notice.Visibility == Visibility.Visible));
     }
 
-    private void DrawForm(TRecord record)
+    private void DrawForm(TRecord record, TRecord status)
     {
         _form.IsEnabled = !Editor.IsBusy;
         _name.Show(DraftName);
         _nameField.Refuse(Editor.NameError);
-        _address.Show(new(Editor.Address, Editor.AddressKind, Editor.Settings, record.ConfigPresent, record.AddressOrigin, record.AddressFile, Editor.AddressError, Editor.HeadersError));
+        _address.Show(new(Editor.Address, Editor.AddressKind, Editor.Settings, status.ConfigPresent, status.AddressOrigin, status.AddressFile, Editor.AddressError, Editor.HeadersError));
         var every = DraftRefreshEvery;
         // A stored value the list lacks stays on offer, also while another one is chosen.
         var choices = AdminTvSourceDraft.RefreshChoicesWith(record.RefreshIntervalSeconds).Append(every).Distinct().Order();
