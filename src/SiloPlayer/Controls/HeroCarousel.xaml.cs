@@ -181,6 +181,8 @@ public sealed partial class HeroCarousel : UserControl
         UpdateThemeGradientColors();
         UpdateHeightFromWindow();
         AttachHeroTitleLogo();
+        AttachScaleRoot();
+        GrowBackdrop(); // The window may have grown while the page was cached.
 
         DetachSizeRoot();
         if (XamlRoot?.Content is FrameworkElement root)
@@ -306,6 +308,7 @@ public sealed partial class HeroCarousel : UserControl
     {
         if (e.NewSize.Width != e.PreviousSize.Width)
             UpdateHeightFromWindow();
+        GrowBackdrop();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
@@ -320,6 +323,7 @@ public sealed partial class HeroCarousel : UserControl
         UnsubscribePlayer();
         CancelBackdropLoad(clearImages: false);
         DetachHeroTitleLogo();
+        DetachScaleRoot();
         DetachSizeRoot();
     }
 
@@ -568,10 +572,12 @@ public sealed partial class HeroCarousel : UserControl
         _imageLoadGate.Cancel();
         try { _imageCts?.Cancel(); } catch { }
         _imageCts = null;
+        CancelBackdropGrowth();
 
         if (!clearImages)
             return;
 
+        _shownBackdrop = null;
         BackdropImageA.ClearValue(Image.SourceProperty);
         BackdropImageB.ClearValue(Image.SourceProperty);
         _lastDisplayedContentId = null;
@@ -870,6 +876,7 @@ public sealed partial class HeroCarousel : UserControl
         {
             if (IsCurrentBackdropLoad(version, ct))
             {
+                _shownBackdrop = null;
                 Crossfade();
                 MarkBackdropDisplayed(item);
             }
@@ -878,25 +885,12 @@ public sealed partial class HeroCarousel : UserControl
 
         try
         {
-            var imageService = App.Services.GetRequiredService<ImageService>();
-            var httpClient = App.Services.GetRequiredService<HttpClient>();
-
-            var bytes = await imageService.GetImageAsync(
-                item.ContentId, "backdrop", item.BackdropUrl, httpClient, ct);
-
+            var bytes = await ReadBackdropAsync(item, ct);
             if (!IsCurrentBackdropLoad(version, ct) || bytes == null) return;
-
-            _spoilerPreferences ??= App.Services.GetService<EpisodeSpoilerPreferences>();
-            if (item.Type == "episode" && _spoilerPreferences != null) await _spoilerPreferences.EnsureLoadedAsync(ct);
-            if (EpisodeSpoilerPolicy.HideImage(item.Type, item.BackdropIsEpisodeStill, item.UserState?.Played, item.UserState?.IsInProgress, item.PositionSeconds, _spoilerPreferences?.HideImages == true))
-                bytes = await ArtworkEffects.BlurEpisodeStillAsync(bytes, ct);
-            if (!IsCurrentBackdropLoad(version, ct)) return;
 
             // Breadcrumbs reach ui_lag.txt and crash reports: operation names only, never an item id.
             App.SetPerfBreadcrumb("Hero backdrop decode start");
-            var bitmapImage = new BitmapImage();
-            using var stream = new MemoryStream(bytes);
-            await bitmapImage.SetSourceAsync(stream.AsRandomAccessStream());
+            var picture = await DecodeBackdropAsync(bytes, ct);
 
             if (!IsCurrentBackdropLoad(version, ct)) return;
 
@@ -905,11 +899,13 @@ public sealed partial class HeroCarousel : UserControl
             while (owner is not null and not Page) owner = VisualTreeHelper.GetParent(owner);
             using (UiStallLog.Shared.Measure("hero-backdrop", UiStallMonitor.LocationOf(owner)))
             {
-                incoming.Source = bitmapImage;
+                incoming.Source = picture.Bitmap;
+                _shownBackdrop = new(item, incoming, picture);
                 Crossfade();
                 MarkBackdropDisplayed(item);
             }
             App.SetPerfBreadcrumb("Hero backdrop source end");
+            GrowBackdrop(); // The hero may have grown during the decode itself.
         }
         catch (OperationCanceledException)
         {
@@ -920,7 +916,10 @@ public sealed partial class HeroCarousel : UserControl
             // Backdrop load failed, placeholder remains — still crossfade so
             // at least the gradient moves.
             if (IsCurrentBackdropLoad(version, ct))
+            {
+                _shownBackdrop = null;
                 Crossfade();
+            }
         }
     }
 
