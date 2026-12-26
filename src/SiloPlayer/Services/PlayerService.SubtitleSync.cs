@@ -437,7 +437,14 @@ public partial class PlayerService
                 : new HttpRequestMessage(HttpMethod.Get, pair.Value.FullUrl);
             if (!SyncCurrent(ct) || !scope.ApiClient.IsCurrentContext(authority)) return;
             request.Headers.CacheControl = new() { NoCache = true, NoStore = true };
-            var downloadClient = authenticated ? AuthenticatedSubtitleSyncDownloadClient : SubtitleSyncDownloadClient;
+            // A direct session's cue reload goes through its gateway handler (no redirect is followed there); any other
+            // URL keeps the same handler settings as the shared clients. A regular session uses the shared clients as before.
+            using var directClient = _playbackManager?.CurrentSession?.DirectTransport is { } directTransport
+                ? new HttpClient(directTransport.CreateHandler(authenticated
+                    ? new HttpClientHandler { AllowAutoRedirect = false }
+                    : new HttpClientHandler { MaxAutomaticRedirections = 5 }), disposeHandler: true) { Timeout = TimeSpan.FromSeconds(8) }
+                : null;
+            var downloadClient = directClient ?? (authenticated ? AuthenticatedSubtitleSyncDownloadClient : SubtitleSyncDownloadClient);
             using var response = await downloadClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, bounded.Token);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength > SubtitleSidecarFile.MaxBytes)

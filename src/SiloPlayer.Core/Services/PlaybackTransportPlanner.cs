@@ -15,8 +15,15 @@ public sealed class PlaybackTransportContractException(string message)
 /// </summary>
 public static class PlaybackTransportPlanner
 {
+    /// <summary>
+    /// The next plan's media comes over the path the loaded transport reads: the same gateway binding, or none for both. The same
+    /// file over another path is another transport, whatever its URL says.
+    /// </summary>
+    public static bool KeepsMediaPath(PlaybackStartResponse current, PlaybackStartResponse next)
+        => ReferenceEquals(current.DirectTransport, next.DirectTransport);
+
     public static bool KeepsOriginalStream(PlaybackStartResponse current, PlaybackStartResponse next)
-        => current.ProtocolPlan is { } currentPlan && next.ProtocolPlan is { } nextPlan &&
+        => KeepsMediaPath(current, next) && current.ProtocolPlan is { } currentPlan && next.ProtocolPlan is { } nextPlan &&
            KeepsOriginalStream(currentPlan, nextPlan);
 
     /// <summary>A subtitle replan can keep the original file on the loaded transport.</summary>

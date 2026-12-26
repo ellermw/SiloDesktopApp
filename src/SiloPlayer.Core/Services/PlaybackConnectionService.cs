@@ -5,7 +5,7 @@ using SiloPlayer.Core.Models.Playback;
 namespace SiloPlayer.Core.Services;
 
 /// <summary>One connection observer per authenticated client, shared by settings and playback.</summary>
-public sealed class PlaybackConnectionService
+public sealed partial class PlaybackConnectionService
 {
     private static readonly ConditionalWeakTable<PlaybackApi, PlaybackConnectionService> Instances = new();
     public static PlaybackConnectionService For(PlaybackApi api) => Instances.GetValue(api, a => new(a));
@@ -349,9 +349,18 @@ public sealed class PlaybackConnectionService
                 if (!manual && (!AutomaticAllowed() || retestAfter != null && _reportedRetest == retestAfter))
                     throw new OperationCanceledException("An automatic connection test is no longer due.");
             }
-            var result = await _api.MeasureConnectionAsync(owner, cap, manual, transport, ct).ConfigureAwait(false)
+            // An enrolled device runs the paired test (dc-api.md "Probe Receipt"); any other device measures exactly as before.
+            var routing = DirectMedia;
+            var paired = routing != null && routing.IsEnrolledFor(owner.BaseUrl) && routing.ServerAcceptsMediaTransport(owner.BaseUrl);
+            var result = (paired
+                    ? await _api.MeasureConnectionAsync(owner, cap, manual, transport,
+                        DirectConnections.DirectMediaTransportValues.Regular, null, ct).ConfigureAwait(false)
+                    : await _api.MeasureConnectionAsync(owner, cap, manual, transport, ct).ConfigureAwait(false))
                 ?? throw new IOException("The connection speed could not be measured.");
             if (!Current(owner, network)) throw new OperationCanceledException();
+            // An enrolled device never posts a result without its receipt (the server would answer 422 missing).
+            if (paired && result.ConnectionReceipt == null)
+                throw new ConnectionProbeNotSavedException(new InvalidDataException("The speed test host returned no connection receipt."));
             try { await _api.ReportConnectionProbeAsync(owner, result, ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -363,6 +372,9 @@ public sealed class PlaybackConnectionService
             {
                 if (retestAfter != null && Current(owner, network)) _reportedRetest = retestAfter;
             }
+            // Only a test the viewer starts measures the direct path: the server plans Auto over Direct under a stored probe,
+            // never under a playback sample alone (official #6393), so an automatic test must not leave one there.
+            if (paired && manual) await RunDirectProbeLegAsync(owner, network, cap, manual, transport, routing!, ct).ConfigureAwait(false);
             // Saving succeeded. A failed follow-up read must not claim the test
             // failed, or leave an older, higher playback sample in use.
             try
@@ -388,3 +400,40 @@ public sealed class PlaybackConnectionService
 }
 
 public sealed class ConnectionProbeNotSavedException(Exception inner) : IOException("The speed test result could not be saved.", inner);
+
+public sealed partial class PlaybackConnectionService
+{
+    /// <summary>The signed-in account's direct-media routing (set for the desktop account's service only).</summary>
+    public DirectConnections.DirectMediaRouting? DirectMedia { get; set; }
+
+    /// <summary>The last direct leg of the paired test that was measured and posted; null before one or after a failure.</summary>
+    public PlaybackProbeResult? LastDirectProbe { get; private set; }
+
+    /// <summary>
+    /// The second leg of a test the viewer started: <c>media_transport=direct</c> with the bytes read through the gateway. It is posted only
+    /// with its receipt. A failure here never fails the test the regular leg already saved, and is never retried.
+    /// </summary>
+    private async Task RunDirectProbeLegAsync(ApiIdentityContext owner, string network, PlaybackCapabilityV3 cap, bool manual,
+        string transport, DirectConnections.DirectMediaRouting routing, CancellationToken ct)
+    {
+        LastDirectProbe = null;
+        var direct = routing.CreateProbeTransport(owner.BaseUrl);
+        if (direct == null) return;
+        try
+        {
+            var result = await _api.MeasureConnectionAsync(owner, cap, manual, transport,
+                DirectConnections.DirectMediaTransportValues.Direct, direct, ct).ConfigureAwait(false);
+            if (result == null || !result.MeasuredDirect || result.ConnectionReceipt == null || !Current(owner, network)) return;
+            await _api.ReportConnectionProbeAsync(owner, result, ct).ConfigureAwait(false);
+            LastDirectProbe = result;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            // The leg's own first-byte deadline is a failure of this leg too, not a cancellation of the saved test.
+            // The server's rate limit covers both legs, so it also holds the next automatic test.
+            if (ex is ApiException { StatusCode: 429 } refused) HoldAutomaticTests(refused);
+            LocalLog.AppendLine("state_trace.txt", $"Direct speed test leg not saved: {DirectConnections.DirectMediaPathClassifier.Classify(ex) ?? ex.GetType().Name}");
+        }
+    }
+}

@@ -424,6 +424,8 @@ local state = {
     play_method_str = "",
     stream_type_str = "",
     protocol_str    = "",
+    -- Direct connections path label (osc-set-connection-path); empty hides the row.
+    connection_path_str = "",
     stream_codec_video = "",
     stream_codec_audio = "",
 
@@ -575,6 +577,7 @@ local state = {
     playback_failure_title = "",
     playback_failure_message = "",
     playback_failure_can_retry = true,
+    playback_failure_switch_automatic = false,
     playback_failure_focus = "retry",
     playback_failure_actions = {},
     playback_failure_overlay = nil,
@@ -3205,6 +3208,10 @@ local function render_stats()
     table.insert(s1.rows, { id = "player.playMethod", label = T("web.player.info.playMethod"), value = shown(state.play_method_str) })
     table.insert(s1.rows, { id = "player.protocol", label = T("web.player.info.protocol"), value = shown(state.protocol_str) })
     table.insert(s1.rows, { id = "player.streamType", label = T("web.player.info.streamType"), value = shown(state.stream_type_str) })
+    -- Desktop-only (no catalog key): the direct-connections path, only when the host sends one.
+    if state.connection_path_str ~= "" then
+        table.insert(s1.rows, { id = "player.connectionPath", label = "Connection", value = state.connection_path_str })
+    end
     if state.media_info and state.media_info.requested_source and state.media_info.requested_source ~= "" then
         table.insert(s1.rows, { id = "player.autoSwitchedFrom", label = T("web.player.info.autoSwitchedFrom"), value = state.media_info.requested_source })
     end
@@ -4497,9 +4504,20 @@ end
 -- Persistent Playback Failure Overlay
 --------------------------------------------------------------------------------
 
+-- The failure card's actions, left to right. The host offers "Switch to
+-- Automatic" (desktop-only wording, no catalog key) for a direct_only stop.
+function state.playback_failure_action_names()
+    local names = {}
+    if state.playback_failure_switch_automatic then table.insert(names, "switch_automatic") end
+    if state.playback_failure_can_retry then table.insert(names, "retry") end
+    table.insert(names, "exit")
+    return names
+end
+
 local function render_playback_failure()
     if not state.playback_failure_visible then
         state.playback_failure_actions = {}
+        state.playback_failure_rect = nil
         if state.playback_failure_overlay then
             state.playback_failure_overlay.data = ""
             state.playback_failure_overlay:update()
@@ -4524,10 +4542,23 @@ local function render_playback_failure()
     local button_h = math.floor(42 * sc)
     local button_gap = math.floor(12 * sc)
     local button_w = math.floor(128 * sc)
+    local switch_w = math.floor(184 * sc)
+    local names = state.playback_failure_action_names()
+    local function width_of(name) return name == "switch_automatic" and switch_w or button_w end
+    local function row_width(row)
+        local total = 0
+        for i, name in ipairs(row) do total = total + width_of(name) + (i > 1 and button_gap or 0) end
+        return total
+    end
+    -- A card too narrow for one row puts Switch to Automatic on its own row above the others.
+    local stacked = names[1] == "switch_automatic" and row_width(names) > box_w - padding * 2
     local box_h = padding * 2 + math.floor(32 * sc) + math.floor(12 * sc)
-        + #lines * line_h + math.floor(24 * sc) + button_h
+        + #lines * line_h + math.floor(24 * sc) + button_h + (stacked and (button_h + button_gap) or 0)
     local box_x = (W - box_w) / 2
     local box_y = math.max(math.floor(24 * sc), (H - box_h) / 2)
+    -- A short window keeps the whole card on screen (a stacked action row makes it taller).
+    if box_y + box_h > H then box_y = math.max(0, H - box_h) end
+    state.playback_failure_rect = { x = box_x, y = box_y, w = box_w, h = box_h }
 
     -- Full-window scrim consumes the visual surface, while the nearly opaque
     -- card stays readable over bright HDR frames and above the seek timeline.
@@ -4549,27 +4580,37 @@ local function render_playback_failure()
     end
 
     local actions = {}
-    local action_count = state.playback_failure_can_retry and 2 or 1
-    local total_w = action_count * button_w + (action_count - 1) * button_gap
-    local button_x = box_x + box_w - padding - total_w
     local button_y = box_y + box_h - padding - button_h
 
-    local function draw_action(name, label, x)
+    local function draw_action(name, label, x, y, w)
         local focused = state.playback_failure_focus == name
-        draw_rounded_rect(ass, x, button_y, x + button_w, button_y + button_h,
+        draw_rounded_rect(ass, x, y, x + w, y + button_h,
             math.floor(8 * sc), focused and config.accent_color or "333333", focused and "10" or "20", 1.0)
-        draw_text(ass, x + button_w / 2, button_y + button_h / 2,
-            ass_escape_text(truncate_display_text(label, button_w - math.floor(8 * sc), body_fs)),
+        draw_text(ass, x + w / 2, y + button_h / 2,
+            ass_escape_text(truncate_display_text(label, w - math.floor(8 * sc), body_fs)),
             body_fs, config.text_color, "00", 1.0, 5, nil, true, bolder_weight.label)
-        table.insert(actions, { x = x, y = button_y, w = button_w, h = button_h, action = name })
+        table.insert(actions, { x = x, y = y, w = w, h = button_h, action = name })
+    end
+    local function label_of(name)
+        if name == "switch_automatic" then return "Switch to Automatic" end
+        if name == "retry" then return T("common.retry") end
+        -- "Exit player" is native-only: the web's failure screen has no exit action.
+        return "Exit player"
     end
 
-    if state.playback_failure_can_retry then
-        draw_action("retry", T("common.retry"), button_x)
-        button_x = button_x + button_w + button_gap
+    local row = names
+    if stacked then
+        local w = math.min(switch_w, box_w - padding * 2)
+        draw_action("switch_automatic", label_of("switch_automatic"), box_x + box_w - padding - w,
+            button_y - button_h - button_gap, w)
+        row = {}
+        for i = 2, #names do table.insert(row, names[i]) end
     end
-    -- "Exit player" is native-only: the web's failure screen has no exit action.
-    draw_action("exit", "Exit player", button_x)
+    local button_x = box_x + box_w - padding - row_width(row)
+    for _, name in ipairs(row) do
+        draw_action(name, label_of(name), button_x, button_y, width_of(name))
+        button_x = button_x + width_of(name) + button_gap
+    end
     state.playback_failure_actions = actions
 
     if not state.playback_failure_overlay then
@@ -4586,6 +4627,8 @@ local function invoke_playback_failure_action(action)
     if not state.playback_failure_visible then return false end
     if action == "retry" and state.playback_failure_can_retry then
         mp.commandv("script-message", "silo-playback-retry")
+    elseif action == "switch_automatic" and state.playback_failure_switch_automatic then
+        mp.commandv("script-message", "silo-playback-switch-automatic")
     elseif action == "exit" then
         mp.commandv("script-message", "silo-exit")
     else
@@ -4594,13 +4637,15 @@ local function invoke_playback_failure_action(action)
     return true
 end
 
-local function move_playback_failure_focus()
+local function move_playback_failure_focus(direction)
     if not state.playback_failure_visible then return false end
-    if state.playback_failure_can_retry then
-        state.playback_failure_focus = state.playback_failure_focus == "retry" and "exit" or "retry"
-    else
-        state.playback_failure_focus = "exit"
+    local names = state.playback_failure_action_names()
+    local at = 1
+    for i, name in ipairs(names) do
+        if name == state.playback_failure_focus then at = i end
     end
+    local step = direction == "previous" and -1 or 1
+    state.playback_failure_focus = names[((at - 1 + step) % #names) + 1]
     render_playback_failure()
     return true
 end
@@ -6061,7 +6106,7 @@ local function move_controller_focus(direction)
         return true
     end
     if state.playback_failure_visible then
-        return move_playback_failure_focus()
+        return move_playback_failure_focus((direction == "up" or direction == "left") and "previous" or nil)
     end
     if move_buffering_quality_focus() then return true end
     if current_keyboard_menu() then
@@ -7245,7 +7290,9 @@ local function observe_properties()
         state.playback_failure_title = data.title or "Playback interrupted"
         state.playback_failure_message = data.message or "Playback could not continue."
         state.playback_failure_can_retry = data.can_retry ~= false
-        state.playback_failure_focus = state.playback_failure_can_retry and "retry" or "exit"
+        -- Switching changes the setting and then retries, so it comes only with a retry.
+        state.playback_failure_switch_automatic = data.switch_automatic == true and state.playback_failure_can_retry
+        state.playback_failure_focus = state.playback_failure_action_names()[1]
         state.playback_failure_visible = true
         state.dragging_seek = false
         state.dragging_volume = false
@@ -7266,6 +7313,7 @@ local function observe_properties()
 
     mp.register_script_message("osc-clear-playback-failure", function()
         state.playback_failure_visible = false
+        state.playback_failure_switch_automatic = false
         state.playback_failure_actions = {}
         render_playback_failure()
         show_osc()
@@ -7507,6 +7555,14 @@ local function observe_properties()
         state.stream_codec_video = video_codec or ""
         state.stream_codec_audio = audio_codec or ""
         state.stream_target_video_kbps = tonumber(target_video_kbps) or 0
+    end)
+
+    -- Direct connections: Direct, Direct (mapped port) or Regular; empty when they do not apply (no row).
+    mp.register_script_message("osc-set-connection-path", function(label)
+        local value = label or ""
+        if state.connection_path_str == value then return end
+        state.connection_path_str = value
+        if state.stats_visible then render_stats() end
     end)
 
     mp.register_script_message("osc-set-subtitles", function(json_str, media_file_id)
@@ -7892,7 +7948,7 @@ local function setup_key_bindings()
     mp.add_forced_key_binding("LEFT", "silo-seek-back", function()
         if native_menu_input("left") then return end
         if state.adjust_focused_volume("left") then return end
-        if move_playback_failure_focus() then return end
+        if move_playback_failure_focus("previous") then return end
         if current_keyboard_menu() then return end
         seek_relative_and_resume(-state.video_skip_back)
     end)
@@ -7906,7 +7962,7 @@ local function setup_key_bindings()
     mp.add_forced_key_binding("UP", "silo-vol-up", function()
         if native_menu_input("up") then return end
         if state.adjust_focused_volume("up") then return end
-        if move_playback_failure_focus() then return end
+        if move_playback_failure_focus("previous") then return end
         if move_keyboard_menu_focus("previous") then return end
         if scroll_stats("up") then return end
         mp.commandv("add", "volume", "5")
@@ -7923,7 +7979,7 @@ local function setup_key_bindings()
         if native_menu_input("home") then return end
         if state.adjust_focused_volume("home") then return end
         if state.playback_failure_visible then
-            state.playback_failure_focus = state.playback_failure_can_retry and "retry" or "exit"
+            state.playback_failure_focus = state.playback_failure_action_names()[1]
             render_playback_failure()
             return
         end

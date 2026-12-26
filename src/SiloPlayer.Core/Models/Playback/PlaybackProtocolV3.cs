@@ -50,6 +50,8 @@ public sealed class PlaybackStartRequestV3
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? ObservedThroughputKbps { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? LearnedLimit { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? BandwidthCapKbps { get; set; }
+    /// <summary><c>regular</c> or <c>direct</c>; null omits the field (a server without direct connections rejects unknown members).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? MediaTransport { get; set; }
     public PlaybackClientCapabilitiesV3 ClientCapabilities { get; set; } = new();
     public PlaybackClientContextV3 ClientPlaybackContext { get; set; } = new();
 }
@@ -175,6 +177,8 @@ public sealed class PlaybackPlanV3
     public int RequestedMediaFileId { get; set; }
     public int EffectiveMediaFileId { get; set; }
     public PlaybackSourceV3 Source { get; set; } = new();
+    /// <summary>The path that carries this plan's media (dc-api.md "Media Transport"). Missing means <c>regular</c>.</summary>
+    public string? MediaTransport { get; set; }
 }
 
 public sealed class PlaybackStreamV3
@@ -307,6 +311,8 @@ public sealed class PlaybackReplanRequestV3
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? ObservedThroughputKbps { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? LearnedLimit { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? BandwidthCapKbps { get; set; }
+    /// <summary><c>regular</c> or <c>direct</c>; null omits the field (an absent value is never sent as null).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? MediaTransport { get; set; }
     public PlaybackSelectedTracksV3 SelectedTracks { get; set; } = new();
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public PlaybackFailureV3? Failure { get; set; }
     public PlaybackClientCapabilitiesV3 ClientCapabilities { get; set; } = new();

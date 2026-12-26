@@ -17,6 +17,8 @@
     <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.5" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <!-- The scripted helper and gateway pipe of the direct-connection unit tests; neither file uses xunit. -->
+    <Compile Include="../SiloPlayer.Tests/DirectConnectionTestSupport.cs;../SiloPlayer.Tests/DirectConnectionPipeHttpServer.cs" Link="%(Filename)%(Extension)" />
     <Reference Include="SiloPlayer">
       <HintPath>$(SiloPlayerAssemblyDirectory)/SiloPlayer.dll</HintPath>
     </Reference>

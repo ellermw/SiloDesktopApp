@@ -115,6 +115,11 @@ public static class PlaybackFailureDescription
             "capacity_unavailable" => (
                 T("web.player.error.capacityUnavailable.title", "The server is busy"),
                 T("web.player.error.capacityUnavailable.message", "There's no capacity to convert this file right now. Please try again in a moment.")),
+            // Desktop wording (native only): a direct_only device never falls back to the regular path (app rule 6).
+            DirectConnections.DirectMediaRouting.DirectOnlyUnavailableReason => (
+                DirectConnections.DirectMediaRouting.DirectOnlyUnavailableText,
+                "This device is set to use only a direct connection to the server, and that connection isn't available right now. " +
+                "Try again, or change Connection path to Automatic in Settings."),
             "session_expired" => (
                 T("web.player.error.sessionExpired.title", "Playback session expired"),
                 T("web.player.error.sessionExpired.message", "This playback session is no longer active. Start it again to keep watching.")),

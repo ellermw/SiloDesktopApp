@@ -56,6 +56,10 @@ public sealed class HlsProxy : IDisposable
     {
     }
 
+    /// <summary>
+    /// <paramref name="handler"/> is owned by the proxy. A direct session passes its media handler here: it routes the
+    /// session's media through the direct-connection gateway and everything else as before.
+    /// </summary>
     internal HlsProxy(string remoteManifestUrl, Uri? serverOrigin, Func<string?> accessTokenProvider, HttpMessageHandler handler)
     {
         if (!Uri.TryCreate(remoteManifestUrl, UriKind.Absolute, out var remoteManifestUri) ||
@@ -299,6 +303,15 @@ public sealed class HlsProxy : IDisposable
                 Log(ex.Message);
                 await WriteResponseAsync(stream, 502, "Bad Gateway", "text/plain", null, headOnly, ct)
                     .ConfigureAwait(false);
+                return;
+            }
+            catch (global::SiloPlayer.Core.Services.DirectConnections.DirectMediaPathUnavailableException ex)
+            {
+                // The direct path is unavailable: never retried here. The session's transport already raised the
+                // event that replans (automatic) or stops (direct_only) playback.
+                Log($"Direct path unavailable ({ex.Reason}); not retried");
+                if (!responseStarted)
+                    await WriteResponseAsync(stream, 502, "Bad Gateway", "text/plain", null, headOnly, ct).ConfigureAwait(false);
                 return;
             }
             catch (OperationCanceledException ex)

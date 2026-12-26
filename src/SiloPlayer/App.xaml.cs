@@ -129,12 +129,14 @@ public partial class App : Application
         // Arguments a second launch forwarded while this window was being built.
         foreach (var argument in _earlyActivations.Release())
             MainWindowInstance.ActivateFromArgument(argument);
+        StartDirectConnections(Services);
         _window.Closed += (_, _) =>
         {
             // On the UI thread: a log disk that does not answer must not keep the window from closing.
             PlayerService.FlushLogsWithTimeout(TimeSpan.FromSeconds(2));
             images.Dispose();
             _activationPipeCts?.Cancel();
+            StopDirectConnections();
             _activationPipeCts?.Dispose();
             _activationPipeCts = null;
         };
@@ -463,6 +465,11 @@ public partial class App : Application
         services.AddSingleton<EpisodeSpoilerPreferences>();
 
         // Player service (owns mpv lifecycle, not tied to page navigation)
+        // Direct connections: the routing always exists (it answers "regular" until a helper is attached); the service
+        // itself is built off the UI thread after the first window (App.DirectConnections.cs).
+        services.AddSingleton(provider => new DirectConnectionsApi(
+            provider.GetRequiredService<SiloApiClient>()));
+        services.AddSingleton(CreateDirectMediaRouting);
         services.AddSingleton<PlayerService>();
         services.AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>();
         services.AddSingleton<AccessibilityService>();

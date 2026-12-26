@@ -180,6 +180,8 @@ public partial class PlayerService
             var paused = _restorePausedAfterLoad ?? CaptureUserPausedState();
             var ended = paused && _bufferingManager?.SupportsConnectionRecovery == true && mpv.GetPropertyFlag("eof-reached");
             var position = CurrentMediaPosition;
+            // Waiting while the direct path is down is an outage. It must not lower the quality or teach a limit.
+            var pathDown = DirectMedia?.IsPathDown(Volatile.Read(ref _watchedDirectTransport)) == true;
             lock (_bufferingGate)
             {
                 if (plan != _bufferingPlanGeneration || _bufferingController == null || !ReferenceEquals(_mpv, mpv) || _closing || State == PlayerState.Idle || !ReferenceEquals(_bufferingManager, _playbackManager)) return;
@@ -208,7 +210,7 @@ public partial class PlayerService
                 var wait = cacheWait || (!_transportHasFirstOutput && IsLoading);
                 var silence = sample.SinceLastByteMs ?? now - lastDataAt;
                 var segmented = _bufferingSession?.Delivery is "server_transcode_hls" or "server_remux_hls";
-                var outage = NativeBufferingSignalPolicy.IsOutage(wait, sample.TransportFailing, silence, segmented);
+                var outage = NativeBufferingSignalPolicy.IsOutage(wait, sample.TransportFailing || pathDown, silence, segmented);
                 var observation = new BufferingObservation(now, wait, paused, seeking, outage, IsWatchTogetherPlayback,
                     sample.BufferedSeconds, rate, _bufferingObscured, _transportHasFirstOutput, ended,
                     _bufferingRecoveryTrouble || sample.TransportFailing, position);
@@ -256,7 +258,7 @@ public partial class PlayerService
         BufferingActionOwner? owner;
         lock (_bufferingGate)
         {
-            if (IsWatchTogetherPlayback) return false;
+            if (IsWatchTogetherPlayback || IsDirectPathLost(_bufferingSession)) return false;
             action = _bufferingController?.StartDeadlinePassed(Environment.TickCount64);
             owner = CaptureBufferingActionOwnerCore();
         }
@@ -298,6 +300,12 @@ public partial class PlayerService
         try
         {
             if (!IsBufferingActionCurrent(actionOwner) || manager == null) return;
+            if (replan.LearnedLimit != "clear" && IsDirectPathLost(actionOwner.Session))
+            {
+                // The path is gone, not slow, and its recovery replans. Take the unsent lowering back.
+                lock (_bufferingGate) actionOwner.Controller.ReplanFailed(unsent: true);
+                return;
+            }
             manager.KeptBufferingEstimateKbps = replan.LearnedLimit == "clear" ? null : replan.BandwidthEstimateKbps;
             await SwitchQualityTierAsync(replan.QualityPreference, replan, actionOwner.Session);
             if (!ReferenceEquals(owner, _activeAuthority) || !ReferenceEquals(manager, _playbackManager)) return;
@@ -374,7 +382,8 @@ public partial class PlayerService
         if (recoveryEnabled && _bufferingRecoverySource is { } openedOn)
         {
             headroom = _bufferingRecoveryMeter?.HeadroomKbps(summary.CleanPlayedMs);
-            if (headroom is int rate)
+            // The reading shown and kept here is the regular connection's; a direct plan's rate belongs to another one.
+            if (headroom is int rate && _bufferingSession.DirectTransport == null)
                 PlaybackConnectionService.For(openedOn.Authority.PlaybackApi)
                     .NotePlaybackRecovery(openedOn.Owner, openedOn.Network, summary.CleanPlayedMs, rate);
         }
