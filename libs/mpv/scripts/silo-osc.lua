@@ -2589,6 +2589,7 @@ local function render_osc()
         set_osc_overlay(ass.text, w, h)
         return
     end
+    state.live_tv.screen_logo.tend()
     if state.live_tv.on then return state.live_tv.render() end
     state.live_tv.tend_program()
     if state.live_tv.list_open() or state.current_alpha <= 0.01 then
@@ -9689,6 +9690,153 @@ function state.define_live_tv()
 end
 state.define_live_tv()
 
+-- A scheduled channel's logo over the program's picture (WebUI OnScreenLogo.tsx). The host says when the
+-- program's position has it up, and makes the bitmap in its strengths (ten: it fades for a second); here are
+-- its corner, its small moves, and what keeps it away: the cover, the controls, which use the same corners,
+-- and a subtitle line in its half of the picture, for mpv draws bitmaps above subtitles. Overlay id 23.
+function state.define_screen_logo()
+    local live = state.live_tv
+    local utils = require("mp.utils")
+    local logo = { alpha = 0, last = 0, x = 0, y = 0, quiet_until = 0 }
+    live.screen_logo = logo
+
+    function logo.remove()
+        logo.alpha = 0
+        if not logo.shown then return end
+        pcall(mp.command_native, { name = "overlay-remove", id = 23 })
+        logo.shown = nil
+    end
+
+    -- What the corners are of: the fitted picture, once its shape is known, or the whole player.
+    local function area_of(anchor)
+        local W, H = state.osd_width, state.osd_height
+        if W < 1 or H < 1 then return nil end
+        if anchor == "picture" then
+            local dim = mp.get_property_native("osd-dimensions")
+            if not ((tonumber(mp.get_property_native("video-out-params/aspect")) or 0) > 0 and dim and dim.ml) then return nil end
+            -- A picture cropped to fill reaches past the window: the window's corners are its own.
+            if dim.ml >= 0 and dim.mr >= 0 and dim.mt >= 0 and dim.mb >= 0 then
+                return { x = dim.ml, y = dim.mt, w = W - dim.ml - dim.mr, h = H - dim.mt - dim.mb }
+            end
+        end
+        if not live.browsing then return { x = 0, y = 0, w = W, h = H } end
+        return { x = 0, y = 0, w = W * (1 - live.taken.right), h = H * (1 - live.taken.bottom) }
+    end
+
+    -- A subtitle line is on in the half of this corner. A line with its own alignment says where it stands.
+    local function line_in(corner)
+        if mp.get_property_native("sub-visibility") == false then return false end
+        local text = mp.get_property_native("sub-text")
+        -- A picture-based line has no text, only a time.
+        if (text == nil or text == "") and mp.get_property_native("sub-start") == nil then return false end
+        local usual = mp.get_property_native("sub-align-y") == "top" and "top" or "bottom"
+        local half = corner:find("top", 1, true) and "top" or "bottom"
+        local lines = mp.get_property_native("sub-text/ass")
+        if type(lines) ~= "string" or lines == "" then return usual == half end
+        for line in lines:gmatch("[^\n]+") do
+            local at = tonumber(line:match("\\an(%d)"))
+            local where = not at and usual or (at >= 7 and "top") or (at <= 3 and "bottom")
+            if where == half then return true end
+        end
+        return false
+    end
+
+    function logo.tend()
+        local now = mp.get_time()
+        local dt = clamp(now - logo.last, 0, 0.25)
+        logo.last = now
+        local data = logo.data
+        if not (live.program and data and data.serial and live.cover_alpha <= 0) then return logo.remove() end
+        local area = area_of(data.anchor)
+        local box = area and math.floor(area.w * (tonumber(data.width) or 0) / 100 + 0.5) or 0
+        if box < 1 then return logo.remove() end
+        local image = logo.image
+        if image and image.of ~= data.serial then image = nil end
+        -- Asked for as soon as the size is known, so that it is there when it is first wanted.
+        local asked = data.serial .. "/" .. box
+        if logo.asked ~= asked and not (image and image.box == box) then
+            logo.asked = asked
+            mp.commandv("script-message", "silo-live-logo-box", tostring(box))
+        end
+        if not image or (not data.up and logo.alpha <= 0) then return logo.remove() end
+
+        local controls = not live.browsing and (state.visible or state.current_alpha > 0.01)
+        local line = line_in(data.corner)
+        -- It does not come back for the breath between two lines.
+        if line then logo.quiet_until = now + 1 end
+        local wanted = data.up and not controls and not state.stats_visible and now >= logo.quiet_until
+        -- It makes way for what it would cover as fast as the controls come.
+        local seconds = (controls or line or state.stats_visible) and config.fade_duration or 1
+        logo.alpha = clamp(logo.alpha + (wanted and dt or -dt) / seconds, 0, 1)
+
+        -- The move to its next place takes a second; unseen it is simply there.
+        local x, y = tonumber(data.shift_x) or 0, tonumber(data.shift_y) or 0
+        if logo.alpha <= 0 then logo.x, logo.y = x, y
+        else logo.x, logo.y = logo.x + clamp(x - logo.x, -dt, dt), logo.y + clamp(y - logo.y, -dt, dt) end
+
+        local step = math.floor(logo.alpha * image.steps + 0.5)
+        if step <= 0 then
+            if logo.shown then
+                pcall(mp.command_native, { name = "overlay-remove", id = 23 })
+                logo.shown = nil
+            end
+            return
+        end
+        -- Until the bitmap of this size is here, the one there is is scaled to it.
+        local scale = box / image.box
+        local corner = tostring(data.corner)
+        local margin_x = area.w * (tonumber(data.margin_x) or 0) / 100
+        local margin_y = area.w * (tonumber(data.margin_y) or 0) / 100
+        local left = corner:find("left", 1, true) and area.x + margin_x or area.x + area.w - margin_x - image.draw_w * scale
+        local top = corner:find("top", 1, true) and area.y + margin_y or area.y + area.h - margin_y - image.draw_h * scale
+        -- A step of its moves is 0.2 % of that width.
+        left = math.floor(left + logo.x * area.w * 0.002 - image.pad * scale + 0.5)
+        top = math.floor(top + logo.y * area.w * 0.002 - image.pad * scale + 0.5)
+        local width, height = math.floor(image.w * scale + 0.5), math.floor(image.h * scale + 0.5)
+        local signature = table.concat({ image.file, image.serial, step, left, top, width, height }, "|")
+        if logo.shown == signature then return end
+        local ok = pcall(mp.command_native, {
+            name = "overlay-add", id = 23, x = left, y = top, file = image.file, offset = (step - 1) * image.stride * image.h,
+            fmt = "bgra", w = image.w, h = image.h, stride = image.stride, dw = width, dh = height,
+        })
+        logo.shown = ok and signature or nil
+    end
+
+    -- Whatever takes the channel's drawings off the screen takes this one too.
+    -- At once, not at the next tick: a program's cover is drawn in the turn it is told of.
+    local hide, finish, leave = live.hide, live.finish, live.leave_program
+    function live.hide()
+        logo.remove()
+        hide()
+    end
+    function live.leave_program()
+        logo.remove()
+        leave()
+    end
+    function live.finish()
+        finish()
+        logo.data, logo.image, logo.asked, logo.quiet_until = nil, nil, nil, 0
+    end
+
+    function logo.setup()
+        mp.register_script_message("osc-live-logo", function(json)
+            local ok, data = pcall(utils.parse_json, json)
+            if not ok or type(data) ~= "table" then return end
+            logo.data = data
+            request_tick()
+        end)
+        mp.register_script_message("osc-live-logo-image", function(of, file, w, h, stride, pad, draw_w, draw_h, box, steps, serial)
+            local image = { of = tonumber(of), file = file, w = tonumber(w), h = tonumber(h), stride = tonumber(stride), pad = tonumber(pad),
+                draw_w = tonumber(draw_w), draw_h = tonumber(draw_h), box = tonumber(box), steps = tonumber(steps), serial = serial or "" }
+            if not (image.of and file and image.w and image.h and image.stride and image.pad and image.draw_w and image.draw_h
+                and image.box and image.box > 0 and image.steps and image.steps >= 1) then return end
+            logo.image = image
+            request_tick()
+        end)
+    end
+end
+state.define_screen_logo()
+
 --------------------------------------------------------------------------------
 -- Script Messages (for host app communication)
 --------------------------------------------------------------------------------
@@ -10039,6 +10187,7 @@ local function init()
     -- Set up script messages for host app communication
     setup_script_messages()
     state.live_tv.setup()
+    state.live_tv.screen_logo.setup()
 
     -- Create overlays
     state.osc_overlay = mp.create_osd_overlay("ass-events")

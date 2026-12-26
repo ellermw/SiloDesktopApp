@@ -115,6 +115,10 @@ public partial class PlayerService
         }
     }
 
+    /// <summary>The marked ranges of the file the program plays. Nothing of them is skipped or shown; the channel's logo may stay away from them.</summary>
+    internal IReadOnlyList<LogoQuietSpan> TvProgramMarks => _tvProgram is not { Submitted: true } ? [] : OnScreenLogoRules.MarkedSpans(
+        Versions.FirstOrDefault(version => version.FileId == _playbackManager?.CurrentSession?.MediaFileId) ?? Versions.FirstOrDefault());
+
     internal void PlayTvProgramFrom(double seconds)
     {
         if (_tvProgram == null) return;
@@ -230,5 +234,6 @@ public sealed class ScheduledChannelPlayer(PlayerService player) : IScheduledCha
     public void Start(LiveChannelPlayback channel, ProgramStart start, Task vacated) => player.StartTvProgram(channel, start, vacated);
     public Action Stop() => player.StopTvProgram();
     public ProgramPicture? Picture => player.TvProgramPicture;
+    public IReadOnlyList<LogoQuietSpan> Marked => player.TvProgramMarks;
     public void PlayFrom(double seconds) => player.PlayTvProgramFrom(seconds);
 }

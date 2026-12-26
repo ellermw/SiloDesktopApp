@@ -35,7 +35,7 @@ public partial class PlayerService
     /// UI thread, so a pause, a copy of the picture and the next file keep their order and nobody waits
     /// for mpv. Bitmaps go to the controls as files, as the library's loading cover does.
     /// </summary>
-    private sealed class LiveSurface(PlayerService player) : ILivePlayerSurface
+    private sealed partial class LiveSurface(PlayerService player) : ILivePlayerSurface
     {
         // Wide enough for a picture that is blurred.
         private const int PictureWidth = 480;
@@ -234,9 +234,10 @@ public partial class PlayerService
         /// Writes a bitmap in its strengths and tells the controls. Two files take turns, so the one the
         /// controls may be fading through is left alone.
         /// </summary>
-        private void Publish(string kind, byte[] bitmap, int width, int height, Func<bool> current, Func<string, string, string[]> message)
+        private void Publish(string kind, byte[] bitmap, int width, int height, Func<bool> current, Func<string, string, string[]> message,
+            int strengths = Steps)
         {
-            var steps = ChannelTileBitmap.InSteps(bitmap, Steps);
+            var steps = ChannelTileBitmap.InSteps(bitmap, strengths);
             lock (_fileGate)
             {
                 if (!current()) return;

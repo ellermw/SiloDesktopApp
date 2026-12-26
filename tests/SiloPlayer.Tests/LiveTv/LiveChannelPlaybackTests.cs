@@ -64,6 +64,10 @@ internal sealed class ChannelKit
         public void SetTitle(string title) => Title = title;
         public void SetRunning(bool running) => Running = running;
         public void Close() => Closed = true;
+        /// <summary>The on-screen logos asked for, and whether each could be had.</summary>
+        public List<ScreenLogoImage> Logos { get; } = [];
+        public Func<ScreenLogoImage, bool> HasLogo { get; set; } = _ => true;
+        public Task<bool> PrepareScreenLogoAsync(ScreenLogoImage image) { Logos.Add(image); return Task.FromResult(HasLogo(image)); }
     }
 
     public FakeLiveClock Clock { get; } = new();
@@ -94,6 +98,7 @@ internal sealed class ChannelKit
     public Action? Guide { get; init; }
     /// <summary>What plays scheduled channels; none unless the test has some.</summary>
     public IScheduledChannelPlayer? Scheduled { get; init; }
+    public Func<Task<bool>>? ScreenLogos { get; init; }
     public Action<string, DateTimeOffset>? ShowInGuide { get; init; }
     public ITvChannelTray? Tray { get; init; }
     /// <summary>How far back a session may go; none unless the test says so.</summary>
@@ -157,6 +162,7 @@ internal sealed class ChannelKit
         ZoneLabel = _ => "UTC",
         OpenGuide = Guide,
         Scheduled = Scheduled,
+        ScreenLogos = ScreenLogos,
         ShowInGuide = ShowInGuide,
         Tray = Tray,
     });

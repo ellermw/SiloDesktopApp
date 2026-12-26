@@ -34,6 +34,11 @@ public interface ILivePlayerSurface
     void ShowChannel(TvPlayChannel? channel);
     /// <summary>A message to the on-screen controls.</summary>
     void Send(string message, params string[] arguments);
+    /// <summary>
+    /// Gets the image of a scheduled channel's on-screen logo, which the controls then ask for at the size
+    /// they draw it. Answers whether it could be had.
+    /// </summary>
+    Task<bool> PrepareScreenLogoAsync(ScreenLogoImage image) => Task.FromResult(false);
     void Toast(string message, bool isError, int milliseconds = 4000);
     void SetTitle(string title);
     /// <summary>A picture is running: the display stays awake.</summary>
@@ -75,6 +80,8 @@ public interface IScheduledChannelPlayer
     Action Stop();
     /// <summary>What the program shows now; null while there is nothing to tell.</summary>
     ProgramPicture? Picture { get; }
+    /// <summary>The marked ranges of the program's file (intro, recap, credits, preview), which its logo may stay away from.</summary>
+    IReadOnlyList<LogoQuietSpan> Marked => [];
     /// <summary>To this second of the file, to play on from there.</summary>
     void PlayFrom(double seconds);
 }
@@ -110,6 +117,8 @@ public sealed class LiveChannelDeps
     public Action<string, DateTimeOffset>? ShowInGuide { get; init; }
     public ITvChannelTray? Tray { get; init; }
     public IScheduledChannelPlayer? Scheduled { get; init; }
+    /// <summary>Reads <c>tv.on_screen_logos</c>: whether this viewer's player draws channel logos. Fails when it cannot be read.</summary>
+    public Func<Task<bool>>? ScreenLogos { get; init; }
     public bool Online { get; init; } = true;
 }
 
@@ -1293,6 +1302,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         _saidHud = _saidCover = _saidStall = "";
         _saidBar = null;
         _saidProgram = null;
+        _saidLogo = "";
         Publish();
     }
 
@@ -1362,6 +1372,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         if (_programs is { HasPicture: true }) PublishProgram();
         PublishCover();
         PublishProgram();
+        PublishLogo();
         // After the cover: under it the last channel's bar may go.
         PublishBar();
         PublishStall();

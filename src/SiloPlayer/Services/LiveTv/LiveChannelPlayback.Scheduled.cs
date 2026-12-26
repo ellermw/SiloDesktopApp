@@ -146,6 +146,7 @@ public sealed partial class LiveChannelPlayback
         _lookTimer = _clock.After(LookMs, LookAtProgram);
         if (_deps.Scheduled?.Picture is { } picture) programs.Look(picture);
         PublishProgram();
+        PublishLogo();
     }
 
     private bool GoLiveInProgram()
