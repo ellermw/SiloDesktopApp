@@ -54,7 +54,7 @@ internal static class PlaybackPopupLayoutNativeFixture
             }
             var menu = ctor.Invoke([video, Activator.CreateInstance(anchor, [.8d, .92d, .95d, .98d]),
                 footerVisible ? "Subtitles" : "Quality", choices, (Func<bool>)(() => true), (Action<string>)(_ => { }), close,
-                (Action<DependencyObject>)Typography, footer, null, false]);
+                (Action<DependencyObject>)Typography, footer, null, false, false]);
             try
             {
                 await (Task)type.GetMethod("ShowAsync", Private)!.Invoke(menu, null)!;
@@ -122,7 +122,7 @@ internal static class PlaybackPopupLayoutNativeFixture
                 return chapters;
             }
             var menu = ctor.Invoke([video, Activator.CreateInstance(anchor, [.8d, .92d, .95d, .98d]),
-                "Chapters", Chapters(0), (Func<bool>)(() => true), (Action<string>)(_ => { }), close, null, null, null, false]);
+                "Chapters", Chapters(0), (Func<bool>)(() => true), (Action<string>)(_ => { }), close, null, null, null, false, false]);
             try
             {
                 await (Task)type.GetMethod("ShowAsync", Private)!.Invoke(menu, null)!;

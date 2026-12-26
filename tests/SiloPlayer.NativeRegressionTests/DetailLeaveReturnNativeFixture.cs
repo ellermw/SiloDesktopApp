@@ -263,26 +263,38 @@ internal static class DetailLeaveReturnNativeFixture
         const string id = "movie-leave-e";
         var seen = new List<string>();
         var page = Open(scope.Frame, id);
-        foreach (var delay in new[] { 0, 40 })
+        foreach (var waitForChild in new[] { false, true })
         {
             await Until(() => TitleShown(page, TitleOf(id)) && ((Panel)page.FindName("TrailersPanel")).Children.Count > 0, 10, "The trailer card never appeared.");
             int unhandledBefore; lock (Unhandled) unhandledBefore = Unhandled.Count;
-            PressTrailer(page);
-            if (delay > 0) await Task.Delay(delay);
             var host = (Border)page.FindName("TrailerWebViewHost");
-            var starting = host.Child is not WebView2 { CoreWebView2: not null };
-            Check(starting, $"With a {delay} ms wait the web view was already ready; the fixture cannot test closing while it starts.");
-            var childAtLeave = host.Child == null ? "no child yet" : "a WebView2 whose core was not ready";
+            var elapsed = Stopwatch.StartNew();
+            PressTrailer(page);
+            while (waitForChild && host.Child == null && elapsed.Elapsed < TimeSpan.FromSeconds(10))
+                await Task.Yield();
+            var child = host.Child;
+            var state = child switch
+            {
+                null => "no child yet",
+                WebView2 { CoreWebView2: null } => "a WebView2 whose core was not ready",
+                WebView2 => "a ready WebView2",
+                _ => child.GetType().Name
+            };
+            var observed = $"{elapsed.ElapsedMilliseconds} ms after pressing ({state})";
+            if (waitForChild)
+                Check(child is WebView2 { CoreWebView2: null }, $"Expected an attached WebView2 still awaiting its core; observed {observed}.");
+            else
+                Check(child is null or WebView2 { CoreWebView2: null }, $"Expected immediate leave during startup; observed {observed}.");
             Leave(scope.Frame);
             // The start settles on its own: give its pending steps time, then look.
             await Task.Delay(2500);
-            Check(((UIElement)page.FindName("TrailerOverlay")).Visibility == Visibility.Collapsed, $"({delay} ms) the trailer overlay is visible after leaving while it started.");
-            Check(host.Child == null, $"({delay} ms) the trailer host holds {host.Child?.GetType().Name} after the start settled.");
-            lock (Unhandled) Check(Unhandled.Count == unhandledBefore, $"({delay} ms) an exception reached the dispatcher: " + string.Join("\n", Unhandled.Skip(unhandledBefore)));
-            seen.Add($"{delay} ms after pressing ({childAtLeave}) leaving left the overlay collapsed and the host empty after the start settled");
+            Check(((UIElement)page.FindName("TrailerOverlay")).Visibility == Visibility.Collapsed, $"Leaving {observed} left the trailer overlay visible.");
+            Check(host.Child == null, $"Leaving {observed} left {host.Child?.GetType().Name} in the trailer host after the start settled.");
+            lock (Unhandled) Check(Unhandled.Count == unhandledBefore, $"Leaving {observed} raised an exception on the dispatcher: " + string.Join("\n", Unhandled.Skip(unhandledBefore)));
+            seen.Add($"leaving {observed} left the overlay collapsed and the host empty after the start settled");
 
             page = await BackAsync(scope.Frame);
-            if (delay == 40)
+            if (waitForChild)
             {
                 await Until(() => TitleShown(page, TitleOf(id)) && ((Panel)page.FindName("TrailersPanel")).Children.Count > 0, 10, "The trailer card never appeared after Back.");
                 await PlayTrailerAsync(page, id);
