@@ -63,8 +63,12 @@ public partial class SettingsViewModel
     /// </summary>
     public Task MoveHomeRowAsync(string movedId, int targetIndex)
     {
-        if (!HomeRowsLoadedForCurrentScope || IsSavingHomeSections || !_homeMove.IsCompleted) return Task.CompletedTask;
-        return _homeMove = MoveAndSaveAsync(movedId, targetIndex);
+        if (!HomeRowsLoadedForCurrentScope || !_onNowWrite.IsCompleted
+            || (HomeOnNowOffered && (IsSavingHomeSections || !_homeMove.IsCompleted))) return Task.CompletedTask;
+        // Section-only edits queue the latest order immediately. Navigation still waits for every move.
+        var move = MoveAndSaveAsync(movedId, targetIndex);
+        _homeMove = _homeMove.IsCompleted ? move : Task.WhenAll(_homeMove, move);
+        return move;
     }
 
     private async Task MoveAndSaveAsync(string movedId, int targetIndex)

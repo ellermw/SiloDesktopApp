@@ -320,6 +320,21 @@ internal static class HomeOnNowNativeFixture
             await Until(() => vm.ErrorMessage is { } error && error.Contains("moved") && Texts(content).Contains(error), "the partial move warning");
             await vm.ResetHomeSectionsCommand.ExecuteAsync(null);
             await Until(() => vm.ErrorMessage is { } error && error.Contains("reset") && Texts(content).Contains(error), "the partial reset warning");
+            // A library stays editable while saving. The second move must queue behind the first PUT.
+            vm.SelectedScope = "library:1";
+            await vm.LoadHomeSectionsCommand.ExecuteAsync(null);
+            Check(vm.HomeRowsLoadedForCurrentScope && !vm.HomeOnNowOffered, "The library editor did not load.");
+            wire.SectionGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var writesBefore = wire.SectionWrites;
+            var first = vm.MoveHomeRowAsync("s2", 0);
+            await Until(() => wire.SectionWrites > writesBefore, "the first library move");
+            var second = vm.MoveHomeRowAsync("s1", 0);
+            var drained = vm.WaitForHomeRowsWritesAsync();
+            Check(vm.HomeRowOrder.SequenceEqual(["s1", "s2"]) && !drained.IsCompleted, "The queued library move was dropped or released early.");
+            wire.SectionGate.SetResult();
+            await drained.WaitAsync(TimeSpan.FromSeconds(10));
+            Check(first.IsCompletedSuccessfully && second.IsCompletedSuccessfully, "Navigation did not wait for both moves.");
+            Check(wire.LibraryTopRows.SequenceEqual(["s2", "s1"]), "The library moves did not save in order.");
             Program.Log("PASS: HOME_ON_NOW_EDITOR server and own rows, move, removal, gallery kind and form.");
         }
         finally
@@ -459,6 +474,7 @@ internal static class HomeOnNowNativeFixture
         internal TaskCompletionSource? PutGate, SectionGate;
         internal bool RejectPut, NullEditingRead;
         internal int CapabilityReads, RowReads, SectionWrites;
+        internal readonly List<string> LibraryTopRows = [];
         internal readonly List<string> Favorites = [];
         internal readonly List<(string? IfMatch, string Body)> Writes = [];
         private int _version = 1;
@@ -541,6 +557,13 @@ internal static class HomeOnNowNativeFixture
                 {
                     SectionWrites++;
                     await SectionGate.Task.WaitAsync(ct);
+                    if (uri.Query.Contains("scope=library", StringComparison.Ordinal) && uri.Query.Contains("library_id=1", StringComparison.Ordinal))
+                    {
+                        using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                        var top = body.RootElement.GetProperty("overrides").EnumerateArray().Single(row => row.GetProperty("position").GetInt32() == 0);
+                        LibraryTopRows.Add(top.GetProperty("section_id").GetString()!);
+                        return new(HttpStatusCode.NoContent);
+                    }
                     return new(HttpStatusCode.Forbidden);
                 }
                 if (request.Method != HttpMethod.Get) { SectionWrites++; return new(HttpStatusCode.NoContent); }
