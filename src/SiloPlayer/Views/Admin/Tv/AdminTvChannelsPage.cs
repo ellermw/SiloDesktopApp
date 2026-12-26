@@ -116,7 +116,7 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
         AdminTvChannelsUi.Named(_lastSwitch, "TvChannelsLastSwitch");
         _lastSwitch.Height = 16;
         _lastSwitch.Margin = new(0, -8, 0, -8);
-        foreach (var part in new FrameworkElement[] { _placingSpace, _filters, _bar, _arrangeHelp, _lastSwitch, _failed, _none, _tablePanel, _pager, _foot }) _list.Children.Add(part);
+        foreach (var part in new FrameworkElement[] { _placingSpace, _filters, _barPlace, _arrangeHelp, _lastSwitch, _failed, _none, _tablePanel, _pager, _foot }) _list.Children.Add(part);
         _body.Children.Add(_list);
 
         _scroll.Content = _body;
@@ -376,6 +376,7 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
         AdminTvChannelsUi.Show(_lastSwitch, true);
         SayLastSwitch("");
         CoverFilters(true);
+        HoldBar();
         ClearRows();
         AdminTvChannelsUi.SetText(_subtitle, Text.T("channels.subtitle"));
     }

@@ -71,7 +71,8 @@ public sealed partial class AdminTvChannelsPage
         Grid.SetColumn(_placingCancel, 2);
         _placingRow.Children.Add(_placingCancel);
         _placingBar.Child = _placingRow;
-        _placingBar.Background = Ui.Solid(Ui.ColorOf("CardBackgroundBrush", Ui.Surface), .98);
+        // Opaque: nothing blurs what goes under it here, as the WebUI does.
+        _placingBar.Background = Ui.Solid(Ui.ColorOf("CardBackgroundBrush", Ui.Surface));
         _placingBar.BorderBrush = Ui.Solid(Ui.Primary, .40);
         _placingBar.RenderTransform = _placingAt;
         AdminTvChannelsUi.Named(_placingBar, "TvChannelsPlacingBar");

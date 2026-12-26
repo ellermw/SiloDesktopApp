@@ -125,9 +125,11 @@ public sealed partial class AdminTvChannelsPage
     private ContentDialog NewDialog(string title, FrameworkElement content, double width, string id)
     {
         var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = title, Content = content };
+        // Never wider than the window leaves: a long title wraps then, over its content.
+        width = Math.Max(290, Math.Min(width, (XamlRoot?.Size.Width ?? width) - 32));
         dialog.Resources["ContentDialogMaxWidth"] = width;
         // The template's own padding (24) and edge.
-        content.Width = Math.Max(240, Math.Min(width, (XamlRoot?.Size.Width ?? width) - 32) - 50);
+        content.Width = width - 50;
         return AdminTvChannelsUi.Named(dialog, id);
     }
 

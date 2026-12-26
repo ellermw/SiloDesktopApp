@@ -79,7 +79,7 @@ internal sealed class AdminTvChannelRow : AdminTvTableRow
     private readonly AdminTvChips _chips = new();
     private readonly TextBlock _noChips = AdminTvChannelsUi.Text(Text.None, 12, muted: true);
     private readonly TextBlock _title = AdminTvChannelsUi.Text("", 12, wrap: false);
-    private readonly Grid _bar = new() { Height = 4, MaxWidth = 160, CornerRadius = new(2), HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly Grid _bar = new() { Height = 4, CornerRadius = new(2) };
     private readonly TextBlock _nothing = AdminTvChannelsUi.Text(Text.None, 12, muted: true);
     private readonly Grid _now = new();
     private readonly StackPanel _airing = new() { Spacing = 6, VerticalAlignment = VerticalAlignment.Top };
@@ -134,7 +134,10 @@ internal sealed class AdminTvChannelRow : AdminTvTableRow
         _bar.ColumnDefinitions.Add(new());
         _bar.Children.Add(new Border { Background = AdminTvChannelsUi.Muted, CornerRadius = new(2) });
         _airing.Children.Add(_title);
-        _airing.Children.Add(AdminTvChannelsUi.Decorative(_bar));
+        // At most 160 px, from the start of the cell.
+        var bar = new Grid { Children = { AdminTvChannelsUi.Decorative(_bar) } };
+        bar.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star), MaxWidth = 160 });
+        _airing.Children.Add(bar);
         _now.Children.Add(_airing);
         _now.Children.Add(_nothing);
         Cells[NowCell] = _now;

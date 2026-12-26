@@ -47,11 +47,16 @@ internal static partial class AdminTvChannelsNativeFixture
         if (!condition()) throw new InvalidOperationException("Timed out: " + label);
     }
 
+    /// <summary>Closes what a group that failed left open, so that the next one starts from the page.</summary>
+    private static Func<Task>? Recover;
+
     private static async Task Step(string name, Func<Task> body)
     {
         Program.Log("GROUP: " + name);
-        try { await body(); }
-        catch (Exception error) { Check(false, name + " threw " + error.GetType().Name + ": " + error.Message + " " + error.StackTrace?.Split('\n').FirstOrDefault()?.Trim()); }
+        try { await body(); return; }
+        catch (Exception error) { Check(false, name + " threw " + error.GetType().Name + ": " + error.Message + " " + error.StackTrace?.Split('\n').Skip(1).FirstOrDefault()?.Trim()); }
+        try { if (Recover != null) await Recover(); }
+        catch (Exception error) { Program.Log("INFO: not recovered: " + error.Message); }
     }
 
     /// <summary>Stands in for the viewer's Live page, which another part of the app registers.</summary>
@@ -156,6 +161,13 @@ internal static partial class AdminTvChannelsNativeFixture
                 await Task.Delay(120);
             }
 
+            Recover = async () =>
+            {
+                if (OpenDialog(root) is { } left) { Program.Log("INFO: left open: " + string.Join(" | ", Texts(left).Take(20))); left.Hide(); }
+                if (page?.Controller is { } controller) { controller.CloseNumbering(); controller.StopPlacing(); controller.ClearChosen(); await ClosePopupsAsync(page, root); }
+                await Task.Delay(500);
+            };
+
             // --- A server without the feature, and this build by itself -------------------------------------------------
             await Step("a server without Live TV administration", async () =>
             {
@@ -189,7 +201,7 @@ internal static partial class AdminTvChannelsNativeFixture
                     // The other reads are in: only the list is waited for.
                     await Until(() => Controller().Sources != null && Controller().Settings != null, "the other reads");
                     await Task.Delay(250);
-                    var parts = new[] { "_filters", "_bar", "_tablePanel" };
+                    var parts = new[] { "_filters", "_barPlace", "_tablePanel" };
                     var before = parts.ToDictionary(name => name, name => Bounds((FrameworkElement)Field(page, name)!, page));
                     var addBefore = Bounds(Find<Button>(page, "TvChannelsAdd")!, page);
                     var rowBefore = ((System.Collections.IList)Field(page, "_placeholders")!).Cast<FrameworkElement>().First().ActualHeight;
@@ -209,9 +221,11 @@ internal static partial class AdminTvChannelsNativeFixture
                     }
                     var add = Bounds(Find<Button>(page, "TvChannelsAdd")!, page);
                     Check(Math.Abs(add.X - addBefore.X) + Math.Abs(add.Y - addBefore.Y) < 1.5, $"{width}: Add channels keeps its place ({addBefore} -> {add})");
-                    var row = Rows(page).First().ActualHeight;
-                    if (width >= 1100) Check(Math.Abs(row - rowBefore) < 1.5, $"{width}: a row is as high as its placeholder ({rowBefore} -> {row})");
-                    else Program.Log($"INFO: {width}: the first row is {row} high, its placeholder {rowBefore}.");
+                    // One whose name, type and collections each fit a line; what wraps is the channel's own.
+                    var row = Rows(page).Min(view => view.ActualHeight);
+                    if (width >= 1100) Check(Math.Abs(row - rowBefore) < 1.5, $"{width}: a plain row is as high as its placeholder ({rowBefore} -> {row})");
+                    else Program.Log($"INFO: {width}: the lowest row is {row} high, its placeholder {rowBefore}.");
+                    Check(IsShown(Find<Button>(page, "TvChannelsArrange")) && !IsShown(Find<Button>(page, "TvChannelsEnable")), width + ": the bar offers actions only for what is chosen");
                     var overflow = Rows(page).Where(view => view.ActualWidth > ((FrameworkElement)Field(page, "_tablePanel")!).ActualWidth + .5).Count();
                     Check(overflow == 0, width + ": no row is wider than the list");
                     await CaptureAsync(root, $"admin-tv-channels-list-{width}.png");
@@ -230,6 +244,11 @@ internal static partial class AdminTvChannelsNativeFixture
                 Check(Find<Button>(page, "TvChannelRest_ch-2") != null && Find<Button>(page, "TvChannelCollection_c2") != null, "collections are named, and the rest are behind a count");
                 await Until(() => Rows(page).SelectMany(Tree).OfType<Image>().Count(image => image.Source != null && image.Opacity == 1) >= 2, "two logos");
                 await CaptureAsync(root, "admin-tv-channels-all-1440.png");
+                ((ScrollViewer)Field(page, "_scroll")!).ChangeView(null, 640, null, true);
+                await Task.Delay(300);
+                await CaptureAsync(root, "admin-tv-channels-rows-1440.png");
+                ((ScrollViewer)Field(page, "_scroll")!).ChangeView(null, 0, null, true);
+                await Until(() => ((ScrollViewer)Field(page, "_scroll")!).VerticalOffset < 1, "back at the top");
             });
 
             // --- The list changes in place ---------------------------------------------------------------------------------
@@ -390,7 +409,7 @@ internal static partial class AdminTvChannelsNativeFixture
                 await Task.Delay(400);
                 await CaptureAsync(Ground(dialog), "admin-tv-channels-collect-new.png");
                 Find<TextBox>(dialog, "TvChannelsNewCollectionName")!.Text = "Late night";
-                await Until(() => Find<Button>(dialog, "TvChannelsCollectSubmit")!.IsEnabled, "a name");
+                await Until(() => Controller().Collecting is { Name: "Late night" } && Find<Button>(dialog, "TvChannelsCollectSubmit")!.IsEnabled, "a name");
                 await Click(Find<Button>(dialog, "TvChannelsCollectSubmit"), reveal: false);
                 await Until(() => OpenDialog(root) == null && server.Lineup[7].Collections.Contains("c9") && server.Lineup[8].Collections.Contains("c9"), "both in the new collection");
                 await Until(() => Drawn() && Texts(page).Contains("Late night"), "its name on the rows");
@@ -644,6 +663,7 @@ internal static partial class AdminTvChannelsNativeFixture
         }
         finally
         {
+            Recover = null;
             foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)) (popup.Child as ContentDialog)?.Hide();
             page?.SuspendAdminPage();
             outer.Navigate(typeof(Page));
@@ -762,7 +782,9 @@ internal static partial class AdminTvChannelsNativeFixture
     private static async Task CapturePopupAsync(FrameworkElement root, string name)
     {
         await Task.Delay(250);
-        await CaptureAsync((FrameworkElement)Popups(root).First(popup => popup is not ToolTip), name);
+        var popup = Popups(root).OfType<FrameworkElement>().Where(shown => shown is not ToolTip).MaxBy(shown => shown.ActualWidth * shown.ActualHeight)!;
+        // A flyout's presenter draws nothing by itself here: its content does.
+        await CaptureAsync(popup is FlyoutPresenter { Content: FrameworkElement content } ? content : popup, name);
     }
 
     /// <summary>A disc on a clear ground, as a channel's logo.</summary>
