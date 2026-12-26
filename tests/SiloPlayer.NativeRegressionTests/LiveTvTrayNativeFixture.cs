@@ -458,6 +458,19 @@ internal static partial class LiveTvPlaybackNativeFixture
             await StillOpenAsync();
             Invoke(Chip("Favorites"));
             await Until(() => !Model.Busy && OnScreen() is { Length: > 5 } rows && rows.All(row => row.Item.Channel.Favorite), "Favorites are not alone in their list.");
+            Require(OnScreen()[0].Row.Focus(FocusState.Keyboard), "The first favorite could not take the focus.");
+            using (Hold("from_number="))
+            {
+                // Wait for each typing pause to send its request before letting either answer through.
+                foreach (var number in new[] { "4", "42" })
+                {
+                    await KeyAsync((VirtualKey)number[^1], () => server.Calls.Any(call => call.Query.Contains("from_number=" + number, StringComparison.Ordinal)),
+                        $"The list did not ask for channel {number}.");
+                    Require(ReferenceEquals(FocusManager.GetFocusedElement(ListPanel.XamlRoot), ListRows), $"The list lost focus while loading channel {number}.");
+                    Require(!ListRows.IsHitTestVisible, "The old favorites still take pointer presses.");
+                }
+            }
+            await Until(() => !Model.Busy && FocusedRow() == "n41", "Channel 42 did not take focus after leaving Favorites.");
             Invoke(Chip("Movies tonight"));
             await Until(() => !Model.Busy && OnScreen() is { Length: 4 } rows && rows[0].Id == "n3", "The collection does not have its channels.");
             Invoke(Chip("Groups"));

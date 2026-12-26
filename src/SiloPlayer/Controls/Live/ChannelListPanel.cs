@@ -312,8 +312,8 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
         else _picker.Show(false);
         // The picker stands in the list's place: the rows keep their place, unseen and out of reach.
         var shown = picker == null && _model.Rows.Count > 0;
-        var enabled = picker == null && (!shown || _model.RowsCurrent);
-        (_rows.Opacity, _rows.IsHitTestVisible, _rows.IsEnabled) = (shown ? 1 : 0, shown && enabled, enabled);
+        // Keep keyboard focus on the list while a number replaces the old rows.
+        (_rows.Opacity, _rows.IsHitTestVisible, _rows.IsEnabled) = (shown ? 1 : 0, shown && _model.RowsCurrent, picker == null);
         AutomationProperties.SetAccessibilityView(_rows, shown ? AccessibilityView.Content : AccessibilityView.Raw);
         _rows.SetActive(_model.ActiveIndex);
 
