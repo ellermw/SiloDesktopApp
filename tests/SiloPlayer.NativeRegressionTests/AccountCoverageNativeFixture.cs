@@ -95,6 +95,12 @@ internal static class AccountCoverageNativeFixture
             if (!vm.SeekSettingsAvailable || vm.ErrorMessage is not null) throw new InvalidOperationException("Actual Settings load did not establish usable contract state: " + vm.ErrorMessage);
             if (!SiloPlayer.Helpers.PageBackdrop.GetEnabled(page) || page.Background is not RadialGradientBrush)
                 throw new InvalidOperationException("Navigated Settings page did not attach the standard body backdrop.");
+            if (Environment.GetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE") == "webui-icons")
+            {
+                await ProfileKeysAsync(frame, page, wire);
+                await TourHeadphonesAsync(frame);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_ACCOUNT_COVERAGE_CASE") == "advanced")
             {
                 wire.AdvancedActive = true;
@@ -127,7 +133,6 @@ internal static class AccountCoverageNativeFixture
                 }
                 frame.Width = 1400; await LayoutAsync(frame);
             }
-            await ProfileKeysAsync(frame, page, wire);
             Invoke(page, "ShowSettingsOverview"); await LayoutAsync(frame);
             var search = (TextBox)page.FindName("SettingsSearchBox");
             search.Text = "seek"; await UntilAsync(() => ((TextBlock)page.FindName("SettingsSearchStatus")).Text != "Press Ctrl+K to search");
@@ -479,6 +484,22 @@ internal static class AccountCoverageNativeFixture
         frame.Width = 1400; await LayoutAsync(frame);
         wire.JellyfinEnabled = false;
         Program.Log("PASS: CONNECT_APPS_PIN_KEY the profile with a PIN carries the key and says PIN in its name.");
+    }
+    // The audiobooks tour step draws headphones, where it fell to the default star.
+    private static async Task TourHeadphonesAsync(Frame frame)
+    {
+        var tour = new SiloPlayer.Views.Dialogs.FeatureTourDialog(new() { TourId = "fixture-icons", Steps = [new() { Id = "audiobooks", Kind = "feature_card", Illustration = "audiobooks", Title = "Listen to audiobooks", Body = "Fixture audiobooks step" }] }) { XamlRoot = frame.XamlRoot };
+        var showing = tour.ShowAsync();
+        try
+        {
+            await UntilAsync(() => Descendants<Border>(tour).Any(border => border.Name == "TourIllustration"));
+            var tile = Descendants<Border>(tour).Single(border => border.Name == "TourIllustration");
+            if (tile.Child is not FontIcon { Glyph: "\uE7F6" }) throw new InvalidOperationException("The audiobooks tour step does not draw headphones.");
+            await Task.Delay(400);
+            await MediaParityNativeFixture.CaptureAsync(tour, "tour-audiobooks-step.png");
+        }
+        finally { tour.Hide(); await showing; }
+        Program.Log("PASS: TOUR_AUDIOBOOKS_ICON the audiobooks tour step draws headphones.");
     }
     private static async Task ConnectAddressAsync(Frame frame, SettingsPage page, Wire wire)
     {
