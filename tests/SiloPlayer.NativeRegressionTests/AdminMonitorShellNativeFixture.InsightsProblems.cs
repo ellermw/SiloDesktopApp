@@ -355,7 +355,7 @@ internal static partial class AdminMonitorShellNativeFixture
             await Click(() => Find<Button>(Overlay(), "AdminHistoryDetailPrevious"));
             await Wait(() => Has(Session(), "problem-1"));
             Check(Has(Session(), "problem-1"), $"{width}: Previous returns to the first problem");
-            await Click(() => Find<Button>(Overlay(), "LogsDetailClose"));
+            await Click(() => Find<Button>(Session()!, "LogsDetailClose"));
             await Wait(() => Session() == null && FocusedId(insights) == "AdminInsightsProblemsSession_problem-1_heavy_buffering", 3000);
             Check(Session() == null && FocusedId(insights) == "AdminInsightsProblemsSession_problem-1_heavy_buffering",
                 $"{width}: closing the session returns the focus to its row ({FocusedId(insights)})");

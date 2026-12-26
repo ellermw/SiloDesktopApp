@@ -258,7 +258,9 @@ internal static partial class AdminMonitorShellNativeFixture
             await Wait(() => Has(Overlay<Grid>("AdminInsightsProblemSession"), "page-21"));
             Check(shell.CurrentRequest.Route == AdminRoute.Insights && ReferenceEquals(inner.Content, leaving) && Has(Overlay<Grid>("AdminInsightsProblemSession"), "page-21"),
                 "pages: a row opens its session over the third page");
-            await Press(() => Overlay<Button>("LogsDetailClose"), "pages: closing the session");
+            // The page's own hidden title sheet has the same close button id, so look inside the session sheet.
+            await Press(() => Overlay<Grid>("AdminInsightsProblemSession") is { } open
+                ? Descendants(open).OfType<Button>().FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == "LogsDetailClose") : null, "pages: closing the session");
             await Wait(() => Overlay<Grid>("AdminInsightsProblemSession") == null);
             await Task.Delay(400);
             Check(Overlay<Grid>("AdminInsightsProblemSession") == null && Summary("Problems") == "Showing 21–23 of 23 items" && Summary("Groups") == "Showing 11–14 of 14 items" &&
