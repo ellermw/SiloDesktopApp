@@ -141,7 +141,7 @@ public partial class PlaybackManager : IDisposable
             var metered = IsMeteredConnection();
             var preferences = await _playbackApi.RetryStartAsync(
                 token => PlaybackQualityPreferences.ReadAsync(_apiClient, _authService.SelectedProfile?.QualityPreference,
-                    token, capability.Features.Contains("buffering_quality_v1"), expectedContext, metered),
+                    token, capability.Features.Contains("buffering_quality_v1"), expectedContext, metered, forPlaybackStart: true),
                 owner, retry, ct, ct).ConfigureAwait(false);
             if (!_apiClient.IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Playback owner changed.", ct);
             if (metered == IsMeteredConnection()) return preferences with { CapabilitySnapshot = (owner, capability), StartRetry = retry };

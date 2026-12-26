@@ -360,9 +360,12 @@ public sealed class PlayerServiceSourceTests
         Assert.Contains("GetOrFetchWatchDetailAsync(contentId", detail, StringComparison.Ordinal);
         Assert.DoesNotContain("playbackApi.GetWatchDetailAsync(contentId)", detail, StringComparison.Ordinal);
 
-        var playPrefetchIndex = service.IndexOf("// Prefetch owns and observes the network task", StringComparison.Ordinal);
+        var playPrefetchIndex = service.IndexOf("PrefetchWatchDetailCore(contentId, _activeAuthority, watchLibraryId, fileId);", StringComparison.Ordinal);
         var mpvInitIndex = service.IndexOf("EnsureMpvInitialized();", playPrefetchIndex, StringComparison.Ordinal);
-        var watchAwaitIndex = service.IndexOf("watchDetail = await GetOrFetchWatchDetailCoreAsync(", playPrefetchIndex, StringComparison.Ordinal);
+        var watchAwaitIndex = service.IndexOf("watchDetail = await PrepareReadAsync(ReadStartWatchAsync);", playPrefetchIndex, StringComparison.Ordinal);
+        var readStartWatchIndex = service.IndexOf("Task<WatchDetailResponse> ReadStartWatchAsync(", StringComparison.Ordinal);
+        Assert.InRange(readStartWatchIndex, 0, playPrefetchIndex - 1);
+        Assert.Contains("GetOrFetchWatchDetailCoreAsync(contentId, consumePrefetch: true", service[readStartWatchIndex..playPrefetchIndex]);
         Assert.True(playPrefetchIndex >= 0 && mpvInitIndex > playPrefetchIndex && watchAwaitIndex > mpvInitIndex,
             "First-play libmpv initialization should overlap the in-flight watch-detail request.");
         Assert.Contains("mpv.SendScriptMessage(\"osc-set-loading\", \"true\")", service, StringComparison.Ordinal);

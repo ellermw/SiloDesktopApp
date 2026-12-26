@@ -38,7 +38,7 @@ public sealed record PlaybackQualityPreferences(ApiRequestContext Context, strin
     }
 
     public static async Task<PlaybackQualityPreferences> ReadAsync(SiloApiClient client, string? fallback, CancellationToken ct, bool includeBuffering = false,
-        ApiRequestContext? expectedContext = null, bool metered = false)
+        ApiRequestContext? expectedContext = null, bool metered = false, bool forPlaybackStart = false)
     {
         var context = expectedContext ?? client.CaptureContext();
         var quality = Normalize(fallback);
@@ -54,8 +54,13 @@ public sealed record PlaybackQualityPreferences(ApiRequestContext Context, strin
                     var capability = await settings.GetContractCapabilitiesAsync(context, ct).ConfigureAwait(false);
                     metered = capability.ApiVersion == 1 && capability.Revision >= 20 && capability.SupportsBatchedEffective;
                 }
-                // Only a missing capability route means an older server. An outage must not drop the metered cap.
-                catch (ApiException ex) when (ex.StatusCode is 404 or 405)
+                // Standalone reads can use main settings if the optional probe fails. During a start,
+                // let the shared retry policy handle outages instead of dropping the metered cap.
+                catch (ApiException ex) when (ex.StatusCode is 404 or 405 || (!forPlaybackStart && ex.StatusCode is 429 or >= 500))
+                { metered = false; }
+                catch (Exception ex) when (!forPlaybackStart && !ct.IsCancellationRequested &&
+                    ex is HttpRequestException or IOException or TimeoutException or JsonException or
+                        OperationCanceledException { InnerException: TimeoutException })
                 { metered = false; }
             }
             var qualityKey = metered ? "playback.cellular_preferred_quality" : "playback.preferred_quality";
@@ -81,9 +86,9 @@ public sealed record PlaybackQualityPreferences(ApiRequestContext Context, strin
         catch (ApiException ex) when (metered && ex.StatusCode == 422 && ex.ErrorLocation is null or "query.keys")
         {
             // If cellular keys are unavailable despite the advertised contract, use main settings.
-            return await ReadAsync(client, fallback, ct, includeBuffering, context, metered: false).ConfigureAwait(false);
+            return await ReadAsync(client, fallback, ct, includeBuffering, context, metered: false, forPlaybackStart: forPlaybackStart).ConfigureAwait(false);
         }
-        catch (ApiException ex) when (ex.StatusCode is 404 or 405)
+        catch (ApiException ex) when (ex.StatusCode is 404 or 405 || (!forPlaybackStart && ex.StatusCode == 501))
         {
             var profile = await new SettingsApi(client).TryGetPlaybackProfileAsync(context, ct).ConfigureAwait(false);
             quality = Normalize(profile?.QualityPreference ?? fallback);
