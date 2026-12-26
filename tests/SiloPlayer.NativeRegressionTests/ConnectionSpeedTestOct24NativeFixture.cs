@@ -221,7 +221,7 @@ internal static class ConnectionSpeedTestOct24NativeFixture
         typeof(PlayerService).GetField("_mpv", flags)!.SetValue(player, mpv);
         typeof(PlayerService).GetField("<State>k__BackingField", flags)!.SetValue(player, PlayerState.Minimized);
         typeof(PlayerService).GetMethod("WireMpvEvents", flags)!.Invoke(player, null);
-        bool Active() => (bool)typeof(PlaybackConnectionService).GetField("_mediaActive", flags)!.GetValue(observer)!;
+        bool Active() => observer.IsMediaActive;
         var pause = (Action<bool>)typeof(PlayerService).GetField("_mpvPauseHandler", flags)!.GetValue(player)!;
         var buffer = (Action<bool>)typeof(PlayerService).GetField("_mpvBufferingHandler", flags)!.GetValue(player)!;
         try

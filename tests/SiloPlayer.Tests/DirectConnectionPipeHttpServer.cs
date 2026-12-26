@@ -27,12 +27,14 @@ internal sealed class DirectConnectionPipeHttpServer : IAsyncDisposable
 {
     private readonly CancellationTokenSource _stop = new();
     private readonly ConcurrentBag<NamedPipeServerStream> _streams = [];
+    private readonly ConcurrentDictionary<int, NamedPipeServerStream> _connected = new();
     private readonly Task _accept;
     private int _connections;
 
     public DirectConnectionPipeHttpServer()
     {
-        PipeName = DirectEngineHost.NewPipeName();
+        // Not DirectEngineHost.NewPipeName, which the native regression tests cannot reach (this file is linked into them).
+        PipeName = DirectEngineHost.PipeNamePrefix + Guid.NewGuid().ToString("N");
         // The first instance exists before the constructor returns, so a client never races the server.
         _accept = AcceptLoopAsync(NewInstance());
     }
@@ -62,6 +64,7 @@ internal sealed class DirectConnectionPipeHttpServer : IAsyncDisposable
             catch { return; }
             var id = Interlocked.Increment(ref _connections);
             var connected = next;
+            _connected[id] = connected;
             _ = Task.Run(() => ServeAsync(connected, id));
             try { next = NewInstance(); }
             catch { return; }
@@ -116,7 +119,17 @@ internal sealed class DirectConnectionPipeHttpServer : IAsyncDisposable
             }
         }
         catch { /* The client closed the connection. */ }
-        finally { await stream.DisposeAsync().ConfigureAwait(false); }
+        finally
+        {
+            _connected.TryRemove(connection, out _);
+            await stream.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Breaks every open connection, also in the middle of a body; new ones are still accepted.</summary>
+    public void DropConnections()
+    {
+        foreach (var stream in _connected.Values) stream.Dispose();
     }
 
     private async Task<string?> ReadHeadAsync(Stream stream)

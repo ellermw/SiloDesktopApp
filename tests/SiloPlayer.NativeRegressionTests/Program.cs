@@ -553,6 +553,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await OscHudStatesNativeFixture.RunAsync(_window, reviewCase ?? "all");
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "direct-connection-playback")
+            {
+                await ActualTransportReloadNativeFixture.DirectPathAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "osc-direct-connection")
             {
                 await OscHudStatesNativeFixture.VerifyDirectConnectionAsync(_window);
