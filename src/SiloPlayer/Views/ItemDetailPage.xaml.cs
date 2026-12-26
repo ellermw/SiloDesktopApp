@@ -266,8 +266,8 @@ public sealed partial class ItemDetailPage : Page
         HeroInfoPanel.VerticalAlignment = VerticalAlignment.Bottom;
         _tvCopyHost.Children.Add(_tvCopyScroll);
         _tvPinnedActions = new StackPanel { Spacing = 8 };
-        HeroInfoPanel.Children.Remove(HeroActionsRow); HeroInfoPanel.Children.Remove(PlaybackOptionsRow);
-        _tvPinnedActions.Children.Add(HeroActionsRow); _tvPinnedActions.Children.Add(PlaybackOptionsRow);
+        HeroInfoPanel.Children.Remove(HeroActionsRow); HeroInfoPanel.Children.Remove(PlaybackOptionsRow); HeroInfoPanel.Children.Remove(CatchUpLine);
+        _tvPinnedActions.Children.Add(HeroActionsRow); _tvPinnedActions.Children.Add(PlaybackOptionsRow); _tvPinnedActions.Children.Add(CatchUpLine);
         _tvActionsScroll = ScrollbarGutter.Reserve(new ScrollViewer { Content = _tvPinnedActions, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 180 });
         Grid.SetRow(_tvActionsScroll, 1); _tvCopyHost.Children.Add(_tvActionsScroll); HeroContentGrid.Children.Add(_tvCopyHost);
     }
@@ -425,7 +425,7 @@ public sealed partial class ItemDetailPage : Page
         _tvSectionIndexes.Clear();
         _tvCopyScroll.Content = null;
         _tvPinnedActions.Children.Clear();
-        HeroInfoPanel.Children.Add(HeroActionsRow); HeroInfoPanel.Children.Add(PlaybackOptionsRow);
+        HeroInfoPanel.Children.Add(HeroActionsRow); HeroInfoPanel.Children.Add(PlaybackOptionsRow); HeroInfoPanel.Children.Add(CatchUpLine);
         HeroContentGrid.Children.Remove(_tvCopyHost);
         Grid.SetRow(HeroInfoPanel, 0); Grid.SetColumn(HeroInfoPanel, 1); Grid.SetColumnSpan(HeroInfoPanel, 1);
         HeroContentGrid.Children.Add(HeroInfoPanel);
@@ -980,6 +980,7 @@ public sealed partial class ItemDetailPage : Page
         MoveIntoHero(BookProgressSummaryText);
         MoveIntoHero(HeroActionsRow);
         MoveIntoHero(PlaybackOptionsRow);
+        MoveIntoHero(CatchUpLine);
 
         HeroMetadataRow.Margin = new Thickness(0, 6, 0, 0);
         ScoresPanel.Margin = new Thickness(0, 2, 0, 0);
@@ -1188,6 +1189,7 @@ public sealed partial class ItemDetailPage : Page
             DispatcherQueue?.TryEnqueue(() =>
             {
                 if (_navigationCts is not { IsCancellationRequested: false }) return;
+                RefreshTitleRecapAfterPlayback(_playerService?.PendingProgressSave ?? Task.CompletedTask);
                 // A container's playable ID names an episode, not this page's
                 // owner. Its /watch controls must never be painted on the container.
                 if (ViewModel.Item?.Type is "series")
@@ -1225,6 +1227,7 @@ public sealed partial class ItemDetailPage : Page
         ++_titleArtRevision;
         ViewModel.CancelPendingLoads();
         EndServerMetadataWatch();
+        RetireTitleRecap();
         _uiCustomizationService.Changed -= UICustomization_Changed;
         App.Services.GetRequiredService<global::SiloPlayer.Services.CardOverlayService>().Changed -= OnSeasonOverlaySettingsChanged;
         _navigationCts?.Cancel();
@@ -1339,6 +1342,9 @@ public sealed partial class ItemDetailPage : Page
         // pre-play selections influence the next item's actions while its
         // companion watch request is still loading.
         _watchDetail = null;
+        // A series screen swaps its hero in place; its line is composed again when the new item paints.
+        RetireTitleRecap();
+        if (seriesSwitch == null) ShowCatchUpLine(null, slot: false);
         _detailVersions = new(); _detailVersionOwner = null;
         _trackSelectionFileId = null; _trackSelectionOwner = null;
         ++_versionQualityRevision;
@@ -2099,6 +2105,7 @@ public sealed partial class ItemDetailPage : Page
         UpdateWatchedButton();
         UpdateFavoriteButton();
         UpdateStarRating();
+        SyncTitleRecap();
         BuildMoreFlyout();
 
         // Set initial play button text from catalog item user data (before watch detail loads)
@@ -5323,7 +5330,7 @@ public sealed partial class ItemDetailPage : Page
         App.Services.GetRequiredService<Services.ToastService>().Error(message);
     }
 
-    private void NavigateToPlayer(string contentId, bool fromStart = false, int? fileId = null)
+    private void NavigateToPlayer(string contentId, bool fromStart = false, int? fileId = null, int? otherContentFileId = null)
     {
         var playerService = App.Services.GetRequiredService<Services.PlayerService>();
         playerService.BeginViewerPlaybackIntent();
@@ -5345,7 +5352,8 @@ public sealed partial class ItemDetailPage : Page
         _ = playerService.PlayAsync(
             contentId,
             fromStart: fromStart,
-            fileId: selectionsMatchContent ? fileId : null,
+            // The page's selectors say nothing about another title; a recap names the file it is about.
+            fileId: selectionsMatchContent ? fileId : otherContentFileId,
             audioTrackIndex: selectionsMatchContent ? playbackIntent.AudioTrackIndex : null,
             subtitleSelection: selectionsMatchContent ? playbackIntent.SubtitleIndex : null,
             prefetchedWatchDetail: string.Equals(_watchDetail?.ContentId, contentId, StringComparison.Ordinal)
@@ -6756,6 +6764,7 @@ public sealed partial class ItemDetailPage : Page
         VersionSummaryText.Text = DetailVersionSummary(version);
         UpdateSelectedVersionHeroSummary(version);
         BuildMoreFlyout();
+        SyncTitleRecapVersion();
     }
 
     private void UpdateSelectedVersionHeroSummary(FileVersion version)

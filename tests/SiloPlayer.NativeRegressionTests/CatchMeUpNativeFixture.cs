@@ -1,0 +1,495 @@
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Media;
+using SiloPlayer.Controls;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
+using SiloPlayer.Services;
+using SiloPlayer.ViewModels;
+using SiloPlayer.Views;
+using SiloPlayer.Views.Dialogs;
+
+/// <summary>
+/// "Catch Me Up" (official #6930, #6941) on the real <see cref="ItemDetailPage"/> and its dialog, against an
+/// in-process server: the offer line keeps its place, the More entry, a series recap from writing to ready, an
+/// opened episode, a premiere's last season, a translated movie recap, a refused recap, Play, a narrow window
+/// and a server without the feature. Selector: catch-me-up.
+/// </summary>
+internal static class CatchMeUpNativeFixture
+{
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    internal static async Task RunAsync(StackPanel parent)
+    {
+        var slot = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var original = (IServiceProvider)slot.GetValue(null)!;
+        var window = new Window { Content = new Grid { Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] } };
+        var root = (Grid)window.Content;
+        try
+        {
+            window.AppWindow.Move(new Windows.Graphics.PointInt32(-20000, -20000));
+            window.AppWindow.Show(false);
+            await Task.Delay(150);
+            await SizeAsync(window, root, 1440, 900);
+            await using (var scope = new Scope(original, slot, root))
+            {
+                await SeriesAsync(scope, root);
+                await MovieAsync(scope, window, root);
+                await PremiereAsync(scope, root);
+            }
+            await using (var older = new Scope(original, slot, root))
+                await OlderServerAsync(older);
+            Program.Log("PASS: CATCH_ME_UP_COMPLETED");
+        }
+        finally { slot.SetValue(null, original); window.Close(); }
+    }
+
+    private static async Task SizeAsync(Window window, FrameworkElement root, int width, int height)
+    {
+        var scale = root.XamlRoot?.RasterizationScale ?? 1;
+        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32((int)Math.Round(width * scale), (int)Math.Round(height * scale)));
+        await Until(() => Math.Abs(root.ActualWidth - width) < 2, "The fixture window did not reach " + width);
+        await Task.Delay(200);
+    }
+
+    private static async Task SeriesAsync(Scope scope, Grid root)
+    {
+        var wire = scope.Wire;
+        // The capability a title page already read is what keeps the line's place on the next one.
+        await TitleRecapApi.For(scope.Api).GetCapabilityAsync(scope.Api.CaptureContext());
+        wire.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var page = scope.Open("series-cu");
+        var line = (Button)page.FindName("CatchUpLine");
+        var title = (TextBlock)page.FindName("TitleText");
+        var actions = (FrameworkElement)page.FindName("HeroActionsRow");
+        await Until(() => title.Text == "The Long Night" && line.Visibility == Visibility.Visible, "The series page did not keep the line's place.");
+        await Until(() => wire.Count("/api/v2/watch/series-cu/companion?") == 1, "The series page did not read its recap.");
+        await Task.Delay(900);
+        Check(line.Opacity == 0 && !line.IsTabStop, "The held line is already visible or focusable.");
+        Check(!MenuItems(page).Any(item => AutomationProperties.GetAutomationId(item) == "catch-up"), "The More entry showed before the read answered.");
+        var before = new[] { Bounds(title, page), Bounds(actions, page), Bounds(line, page) };
+        wire.Hold.SetResult();
+        wire.Hold = null;
+        await Until(() => line.Opacity == 1 && Words(line).Contains("Catch up before S02E03"), "The offer line never appeared: " + string.Join('|', Words(line)));
+        await Task.Delay(600);
+        var after = new[] { Bounds(title, page), Bounds(actions, page), Bounds(line, page) };
+        Check(before[0] == after[0] && before[1] == after[1] && before[2].Y == after[2].Y && before[2].Height == after[2].Height,
+            $"The late answer moved the hero: {string.Join(" / ", before)} -> {string.Join(" / ", after)}");
+        await MediaParityNativeFixture.CaptureAsync(root, "catch-up-offer.png");
+        var menu = MenuItems(page);
+        var entry = menu.Single(item => AutomationProperties.GetAutomationId(item) == "catch-up");
+        Check(entry.Text == "Catch Me Up", "The More entry is worded " + entry.Text);
+        Program.Log("PASS: series page reads its recap once, fills the reserved offer line without moving the hero and offers the More entry.");
+
+        Invoke(line);
+        var dialog = await DialogAsync(page);
+        await Until(() => wire.Posts.Count == 2, "Opening did not ask for the two recaps.");
+        Check(wire.Posts[0].Contains("\"so_far\"") && wire.Posts[1].Contains("\"previously\""), "Recaps were asked out of order: " + string.Join(' ', wire.Posts));
+        await Until(() => Shows(dialog, "Writing recap…") && Shows(dialog, "Getting earlier episodes ready…"), "The writing state is not shown.");
+        Check(Shows(dialog, "Before you resume S02E03 at 12:34"), "The subtitle is missing.");
+        Check(ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), ById(dialog, "catch-up-play")), "Focus did not start on Play.");
+        await Task.Delay(500);
+        var surface = Surface(dialog);
+        var size = (surface.ActualWidth, surface.ActualHeight);
+        Check(Math.Abs(surface.ActualWidth - 576) < 2 && Math.Abs(surface.ActualHeight - 640) < 2, $"The dialog is {size}.");
+        await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-preparing.png");
+
+        wire.SeriesReady = true;
+        await Until(() => Shows(dialog, "Episode 1: Arrival") && Shows(dialog, "Episode 3, up to 12:00"), "The ready recap was not followed.");
+        await Until(() => Shows(dialog, "Episode 2"), "The earlier episodes were not read.");
+        await Task.Delay(300);
+        Check((surface.ActualWidth, surface.ActualHeight) == size, "The dialog changed size as the recap arrived.");
+        Check(Shows(dialog, "AI summary of subtitles.") && Shows(dialog, "Resume S02E03"), "The footer is incomplete.");
+        await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-series.png");
+
+        var firstStop = ById(dialog, "catch-up-stop-ep-1");
+        Invoke((Button)firstStop);
+        await Until(() => Shows(dialog, "The crew reach the station and find it empty."), "The episode did not open.");
+        Toggle(dialog, "stop:ep-1", 0);
+        Toggle(dialog, "current", 1);
+        await Until(() => Shows(dialog, "Nobody has been here for weeks.") && Shows(dialog, "4:10"), "The cited line is not shown.");
+        await Task.Delay(300);
+        await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-episode-open.png");
+        Check(ReferenceEquals(ById(dialog, "catch-up-stop-ep-1"), firstStop), "An unchanged stop was rebuilt.");
+        Program.Log("PASS: series dialog keeps its size from writing to ready, lists episodes oldest first and opens an episode with its subtitle line.");
+
+        Invoke((Button)ById(dialog, "catch-up-play"));
+        await Until(() => wire.Count("/api/v2/watch/ep-3") > 0 && Field(page, "_catchUpDialog") == null, "Play did not start the episode: " + wire.Table());
+        Program.Log("PASS: Play closes the dialog and starts the episode Play resumes.");
+        await scope.LeaveAsync();
+    }
+
+    private static async Task MovieAsync(Scope scope, Window window, Grid root)
+    {
+        var wire = scope.Wire;
+        var page = scope.Open("movie-cu");
+        var line = (Button)page.FindName("CatchUpLine");
+        await Until(() => line.Opacity == 1 && Words(line).Contains("Recap up to 30:30"), "The movie offer line is missing.");
+        await Task.Delay(700);
+        await MediaParityNativeFixture.CaptureAsync(root, "catch-up-movie-page.png");
+        Check(wire.Count("/api/v2/watch/movie-cu/companion?") == 1, "The selected version was read twice: " + wire.Table());
+
+        var entry = MenuItems(page).Single(item => AutomationProperties.GetAutomationId(item) == "catch-up");
+        ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(entry)).Invoke();
+        var dialog = await DialogAsync(page);
+        await Until(() => Shows(dialog, "So far · Up to 30:00") && Shows(dialog, "Translated from Spanish"), "The translated movie recap is not shown.");
+        await Task.Delay(500);
+        var surface = Surface(dialog);
+        Check(surface.ActualHeight < 500, "A movie with a finished recap is not sized to its content: " + surface.ActualHeight);
+        Check(wire.Posts.All(body => !body.Contains("at_seconds") && !body.Contains("playback_attempt_id")), "A title page named a position.");
+        Toggle(dialog, "current", 0);
+        await Task.Delay(300);
+        await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-movie.png");
+
+        Invoke((Button)ById(dialog, "catch-up-original"));
+        await Until(() => Shows(dialog, "Show translation") && SentenceText(dialog).Contains("La tripulación"), "The original was not shown.");
+        await Task.Delay(300);
+        await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-movie-original.png");
+
+        await SizeAsync(window, root, 460, 800);
+        await Until(() => surface.ActualWidth <= 429, "The dialog did not fit the narrow window: " + surface.ActualWidth);
+        await Task.Delay(400);
+        await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-narrow.png");
+        Invoke((Button)ById(dialog, "catch-up-close"));
+        await Until(() => Field(page, "_catchUpDialog") == null, "Close did not close the dialog.");
+        await Task.Delay(500);
+        await MediaParityNativeFixture.CaptureAsync(root, "catch-up-narrow-page.png");
+        await SizeAsync(window, root, 1440, 900);
+        await scope.LeaveAsync();
+        Program.Log("PASS: movie recap is sized to its content, shows its translation and original, and fits a narrow window.");
+
+        var failed = scope.Open("movie-fail");
+        var failedLine = (Button)failed.FindName("CatchUpLine");
+        await Until(() => failedLine.Opacity == 1, "The second movie has no offer line.");
+        Invoke(failedLine);
+        var refused = await DialogAsync(failed);
+        await Until(() => Shows(refused, "Couldn’t write a recap. Try again later."), "A refused recap does not read as failed.");
+        await Task.Delay(500);
+        await MediaParityNativeFixture.CaptureAsync(Surface(refused), "catch-up-failed.png");
+        refused.Hide();
+        await scope.LeaveAsync();
+        Program.Log("PASS: a refused recap says it could not be written.");
+    }
+
+    private static async Task PremiereAsync(Scope scope, Grid root)
+    {
+        var page = scope.Open("ep-premiere");
+        await Until(() => MenuItems(page).Any(item => AutomationProperties.GetAutomationId(item) == "catch-up"), "The premiere has no More entry.");
+        Check(((Button)page.FindName("CatchUpLine")).Visibility == Visibility.Collapsed, "An unsuggested recap has an offer line.");
+        var entry = MenuItems(page).Single(item => AutomationProperties.GetAutomationId(item) == "catch-up");
+        ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(entry)).Invoke();
+        var dialog = await DialogAsync(page);
+        await Until(() => Shows(dialog, "This is the first episode of Season 3.") && Shows(dialog, "Season 2") && Shows(dialog, "Last 8 episodes · Show"),
+            "The premiere view is incomplete: " + string.Join('|', Words(dialog)));
+        Check(Shows(dialog, "Before S03E01 · Homecoming") && Shows(dialog, "Play S03E01"), "The premiere wording is wrong.");
+        Check(scope.Wire.Count("open=last_season") == 0, "A closed group read last season.");
+        await Task.Delay(500);
+        var surface = Surface(dialog);
+        await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-premiere.png");
+        Invoke((Button)ById(dialog, "catch-up-last-season"));
+        await Until(() => Shows(dialog, "The station falls silent after the storm.") && Shows(dialog, "Last 8 episodes · Hide"), "The group did not open.");
+        Invoke((Button)ById(dialog, "catch-up-bullet-0"));
+        await Until(() => Shows(dialog, "Subtitle line · S02E07 · 1:02:05"), "The row did not open to its line.");
+        Check(Shows(dialog, "Episode description"), "A row without a line has no chip.");
+        await Task.Delay(400);
+        await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-last-season.png");
+        dialog.Hide();
+        await scope.LeaveAsync();
+        Program.Log("PASS: a season premiere offers last season as a closed group and reads it only once opened.");
+    }
+
+    private static async Task OlderServerAsync(Scope scope)
+    {
+        scope.Wire.Older = true;
+        var page = scope.Open("movie-cu");
+        var line = (Button)page.FindName("CatchUpLine");
+        await Until(() => scope.Wire.Count("/api/v2/capabilities/watch-companion") == 1 && scope.Wire.Count("/api/v2/watch/movie-cu") >= 1,
+            "The older server was not asked for the capability.");
+        await Task.Delay(1500);
+        Check(line.Visibility == Visibility.Collapsed, "A server without recaps shows the offer line.");
+        Check(!MenuItems(page).Any(item => AutomationProperties.GetAutomationId(item) == "catch-up"), "A server without recaps offers the More entry.");
+        Check(scope.Wire.Count("/companion") == 0, "A server without recaps was asked for one.");
+        await scope.LeaveAsync();
+        Program.Log("PASS: a server without the capability route shows nothing and is asked for no recap.");
+    }
+
+    // ----- Helpers --------------------------------------------------------------------------------------------------
+
+    private static object? Field(object target, string name) => target.GetType().GetField(name, Private)!.GetValue(target);
+
+    private static async Task<CatchMeUpDialog> DialogAsync(ItemDetailPage page)
+    {
+        await Until(() => Field(page, "_catchUpDialog") is CatchMeUpDialog { IsLoaded: true }, "The dialog did not open.");
+        return (CatchMeUpDialog)Field(page, "_catchUpDialog")!;
+    }
+
+    private static Border Surface(CatchMeUpDialog dialog) => Descendants<Border>(dialog).First(border => border.Name == "BackgroundElement");
+
+    private static FrameworkElement ById(DependencyObject root, string id)
+        => Descendants<FrameworkElement>(root).First(element => AutomationProperties.GetAutomationId(element) == id);
+
+    private static List<MenuFlyoutItem> MenuItems(ItemDetailPage page)
+        => ((MenuFlyout)page.FindName("MoreFlyout")).Items.OfType<MenuFlyoutItem>().ToList();
+
+    private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button)).Invoke();
+
+    private static void Toggle(CatchMeUpDialog dialog, string key, int sentence)
+        => ((Dictionary<string, Action<int>>)Field(dialog, "_sentenceToggles")!)[key](sentence);
+
+    private static List<string> Words(DependencyObject root)
+        => Descendants<TextBlock>(root).Where(Visible).Select(text => text.Text).ToList();
+
+    private static string SentenceText(DependencyObject root) => string.Join(' ', Descendants<RichTextBlock>(root)
+        .SelectMany(block => block.Blocks.OfType<Paragraph>()).SelectMany(paragraph => paragraph.Inlines)
+        .Select(inline => inline switch
+        {
+            Run run => run.Text,
+            Hyperlink link => string.Concat(link.Inlines.OfType<Run>().Select(run => run.Text)),
+            _ => "",
+        }));
+
+    private static bool Shows(DependencyObject root, string text) => Words(root).Contains(text) || SentenceText(root).Contains(text);
+
+    private static bool Visible(FrameworkElement element)
+    {
+        for (DependencyObject? node = element; node != null; node = VisualTreeHelper.GetParent(node))
+            if (node is UIElement { Visibility: Visibility.Collapsed }) return false;
+        return true;
+    }
+
+    private static Windows.Foundation.Rect Bounds(FrameworkElement element, UIElement within)
+        => element.TransformToVisual(within).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        if (root is T match) yield return match;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+            foreach (var child in Descendants<T>(VisualTreeHelper.GetChild(root, index))) yield return child;
+    }
+
+    private static async Task Until(Func<bool> ready, string message)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (!ready() && DateTime.UtcNow < deadline) await Task.Delay(25);
+        Check(ready(), message);
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    // ----- The app's services on an in-process server ---------------------------------------------------------------
+
+    private sealed class Scope : IServiceProvider, IAsyncDisposable
+    {
+        private readonly IServiceProvider _original;
+        private readonly Grid _root;
+        private readonly HttpClient _http;
+        private readonly AuthService _auth;
+        private readonly CatalogApi _catalog;
+        private readonly SettingsApi _settings;
+        private readonly ItemDetailPrefetchCache _cache;
+        private readonly PlayerService _player;
+        private readonly ToastService _toast = new();
+        private readonly Border _toasts;
+        private readonly Frame _frame = new();
+
+        internal Wire Wire { get; } = new();
+        internal SiloApiClient Api { get; }
+
+        internal Scope(IServiceProvider original, FieldInfo slot, Grid root)
+        {
+            _original = original; _root = root;
+            _http = new HttpClient(Wire);
+            Api = new SiloApiClient(_http); Api.SetBaseUrl("https://catch-up.invalid"); Api.SetProfile("me");
+            _auth = new AuthService(Api, new AuthApi(Api)); _auth.SelectProfile("me");
+            _catalog = new CatalogApi(Api); _settings = new SettingsApi(Api);
+            _cache = new ItemDetailPrefetchCache(_catalog, _auth);
+            _player = new PlayerService(new PlaybackApi(Api), _catalog, _auth, Api,
+                new SettingsService(Path.Combine(Program.ResultDirectory, "catch-up-settings")), _settings);
+            var container = new ToastContainer();
+            _toasts = new Border { Child = container, IsHitTestVisible = false };
+            root.Children.Add(_frame);
+            root.Children.Add(_toasts);
+            _toast.Register(container, root.DispatcherQueue);
+            slot.SetValue(null, this);
+        }
+
+        internal ItemDetailPage Open(string id)
+        {
+            Check(_frame.Navigate(typeof(ItemDetailPage), id), "Opening " + id + " was rejected.");
+            return (ItemDetailPage)_frame.Content;
+        }
+
+        internal async Task LeaveAsync()
+        {
+            _frame.Navigate(typeof(Page));
+            _frame.BackStack.Clear();
+            await Task.Delay(300);
+            _toasts.Visibility = Visibility.Collapsed;
+        }
+
+        public object? GetService(Type type)
+        {
+            if (type == typeof(SiloApiClient)) return Api;
+            if (type == typeof(AuthService)) return _auth;
+            if (type == typeof(ItemDetailViewModel)) return new ItemDetailViewModel(_catalog, _cache);
+            if (type == typeof(CatalogApi)) return _catalog;
+            if (type == typeof(SettingsApi)) return _settings;
+            if (type == typeof(ItemDetailPrefetchCache)) return _cache;
+            if (type == typeof(PlayerService)) return _player;
+            if (type == typeof(ToastService)) return _toast;
+            return _original.GetService(type);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Wire.Hold?.TrySetResult();
+            await LeaveAsync();
+            _toast.Unregister();
+            _root.Children.Remove(_frame);
+            _root.Children.Remove(_toasts);
+            _player.Dispose();
+            _auth.Dispose();
+            _http.Dispose();
+        }
+    }
+
+    private sealed class Wire : HttpMessageHandler
+    {
+        private readonly object _gate = new();
+        private readonly List<string> _requests = [];
+        private readonly List<string> _posts = [];
+        internal TaskCompletionSource? Hold;
+        internal volatile bool SeriesReady, Older;
+
+        internal List<string> Posts { get { lock (_gate) return [.. _posts]; } }
+        internal int Count(string part) { lock (_gate) return _requests.Count(request => request.Contains(part, StringComparison.Ordinal)); }
+        internal string Table() { lock (_gate) return string.Join("\n", _requests); }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var uri = request.RequestUri!;
+            if (uri.Host != "catch-up.invalid") throw new InvalidOperationException("The catch-me-up fixture attempted external network: " + uri);
+            var path = uri.AbsolutePath;
+            var all = uri.PathAndQuery;
+            var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct);
+            lock (_gate)
+            {
+                _requests.Add(all);
+                if (path.EndsWith("/companion/recaps", StringComparison.Ordinal)) _posts.Add(body);
+            }
+            if (path.EndsWith("/companion", StringComparison.Ordinal) && Hold is { } hold) await hold.Task.WaitAsync(ct);
+            return Answer(path, all);
+        }
+
+        private HttpResponseMessage Answer(string path, string all)
+        {
+            if (path == "/api/v2/capabilities/watch-companion")
+                return Older ? Missing() : Json("""{"state":"available","recaps":true,"just_said":true,"text_provider":"set","revision":"1"}""");
+            var companion = Regex.Match(path, "^/api/v2/watch/([^/]+)/companion(/earlier|/recaps)?$");
+            if (companion.Success)
+            {
+                var id = companion.Groups[1].Value;
+                if (companion.Groups[2].Value == "/recaps")
+                    return id == "movie-fail" ? Json("""{"status":409,"title":"Conflict","detail":"off"}""", HttpStatusCode.Conflict)
+                        : Json("""{"state":"preparing"}""", HttpStatusCode.Accepted);
+                if (companion.Groups[2].Value == "/earlier") return Json(Earlier);
+                return Json(id switch
+                {
+                    "series-cu" => SeriesRecap(),
+                    "movie-cu" => MovieRecap(all.Contains("original=true", StringComparison.Ordinal)),
+                    "movie-fail" => FailedRecap,
+                    _ => PremiereRecap(all.Contains("open=last_season", StringComparison.Ordinal)),
+                });
+            }
+            if (path.StartsWith("/api/v2/watch/movie-", StringComparison.Ordinal))
+            {
+                var id = path["/api/v2/watch/".Length..];
+                return Json("{\"content_id\":\"" + id + "\",\"type\":\"movie\",\"title\":\"Fixture\",\"versions\":[{\"file_id\":7,\"resolution\":\"1080p\",\"codec_video\":\"h264\",\"codec_audio\":\"aac\"}]}");
+            }
+            if (path.StartsWith("/api/v2/watch/", StringComparison.Ordinal)) return Missing();
+            if (path.StartsWith("/api/v2/catalog/items/", StringComparison.Ordinal) && path.IndexOf('/', "/api/v2/catalog/items/".Length) < 0)
+                return Json(Item(path["/api/v2/catalog/items/".Length..]));
+            if (path.StartsWith("/api/v2/catalog/series/", StringComparison.Ordinal) && path.EndsWith("/seasons", StringComparison.Ordinal))
+                return Json("""{"items":[{"content_id":"season-cu-2","title":"Season 2","season_number":2,"episode_count":3}]}""");
+            if (path.EndsWith("/episodes", StringComparison.Ordinal))
+                return Json("""{"items":[{"content_id":"ep-1","title":"Arrival","episode_number":1,"season_number":2},{"content_id":"ep-2","title":"Episode 2","episode_number":2,"season_number":2},{"content_id":"ep-3","title":"The Vault","episode_number":3,"season_number":2}]}""");
+            return Json(path.Contains("/settings/", StringComparison.Ordinal) ? """{"settings":[]}""" : """{"items":[]}""");
+        }
+
+        private static string Item(string id) => id switch
+        {
+            "series-cu" => """{"content_id":"series-cu","type":"series","title":"The Long Night","year":2024,"overview":"A station goes quiet and a crew goes to find out why.","user_data":{"watched_count":2},"user_state":{},"play_content_id":"ep-3","play_season_number":2}""",
+            "ep-3" => """{"content_id":"ep-3","type":"episode","title":"The Vault","series_title":"The Long Night","season_number":2,"episode_number":3,"overview":"The vault."}""",
+            "ep-premiere" => """{"content_id":"ep-premiere","type":"episode","title":"Homecoming","series_title":"The Long Night","season_number":3,"episode_number":1,"overview":"A new season.","user_state":{}}""",
+            _ => "{\"content_id\":\"" + id + "\",\"type\":\"movie\",\"title\":\"Quiet Harbour\",\"year\":2024,\"runtime\":100,\"overview\":\"A crew waits out a storm in a harbour that should not be there.\",\"user_data\":{\"position_seconds\":1830,\"duration_seconds\":6000,\"is_in_progress\":true},\"user_state\":{}}",
+        };
+
+        private string SeriesRecap()
+        {
+            const string target = "\"target\":{\"content_id\":\"ep-3\",\"file_id\":\"11\",\"resume_seconds\":754,\"catch_up_suggested\":true},\"last_season\":{\"state\":\"empty\",\"reason\":\"not_a_premiere\"}";
+            if (SeriesReady)
+                return "{" + target + """
+                    ,"previously":{"state":"ready","bullets":[
+                      {"text":"The crew reach the station.","episode":{"id":"ep-1","season":2,"number":1,"title":"Arrival"}},
+                      {"text":"A recording warns them not to open the vault, and the captain hides it from everyone else aboard.","episode":{"id":"ep-2","season":2,"number":2,"title":"Episode 2"}}]},
+                     "so_far":{"state":"ready","up_to_seconds":720,"events":[
+                      {"text":"Mara finds the vault already open."},
+                      {"text":"She follows the wet footprints down to the lower deck.","line":{"text":"These are not ours.","start_seconds":600}}]}}
+                    """;
+            // Before a recap is asked for it is not started; afterwards it is being written.
+            var state = Posts.Count == 0 ? "not_started" : "preparing";
+            return "{" + target + ",\"previously\":{\"state\":\"" + state + "\"},\"so_far\":{\"state\":\"" + state + "\"}}";
+        }
+
+        private static string MovieRecap(bool original)
+        {
+            const string head = "{\"target\":{\"content_id\":\"movie-cu\",\"file_id\":\"7\",\"resume_seconds\":1830,\"catch_up_suggested\":true},\"previously\":{\"state\":\"empty\",\"reason\":\"not_an_episode\"},\"last_season\":{\"state\":\"empty\"},\"so_far\":{\"state\":\"ready\",\"up_to_seconds\":1800,\"language\":\"es\",";
+            return original
+                ? head + """
+                    "events":[{"text":"La tripulación entra en el puerto durante la tormenta.","line":{"text":"No debería estar aquí.","start_seconds":312}},{"text":"Nadie responde a la radio."}]}}
+                    """
+                : head + """
+                    "translation":{"state":"ready","language":"en"},"events":[{"text":"The crew sail into the harbour as the storm breaks.","line":{"text":"It should not be here.","start_seconds":312}},{"text":"Nobody answers the radio, and the lights on the quay go out one by one."}]}}
+                    """;
+        }
+
+        private const string FailedRecap = """{"target":{"content_id":"movie-fail","file_id":"7","resume_seconds":1830,"catch_up_suggested":true},"previously":{"state":"empty"},"last_season":{"state":"empty"},"so_far":{"state":"not_started"}}""";
+
+        private static string PremiereRecap(bool opened)
+        {
+            const string head = "{\"target\":{\"content_id\":\"ep-premiere\",\"file_id\":\"31\",\"resume_seconds\":0,\"catch_up_suggested\":false},\"previously\":{\"state\":\"empty\",\"reason\":\"nothing_earlier\"},\"last_season\":{\"state\":\"ready\",\"range\":{\"season\":2,\"first_episode\":1,\"last_episode\":8}";
+            return opened
+                ? head + """
+                    ,"bullets":[
+                     {"text":"The station falls silent after the storm.","episode":{"id":"p7","season":2,"number":7},"line":{"text":"Is anyone still out there?","start_seconds":3725}},
+                     {"text":"Mara takes command and turns the ship back towards home.","episode":{"id":"p8","season":2,"number":8}}]}}
+                    """
+                : head + "}}";
+        }
+
+        private const string Earlier = """
+            {"items":[
+             {"episode":{"id":"ep-2","season":2,"number":2,"title":"Episode 2"},"synopsis":"A warning is found."},
+             {"episode":{"id":"ep-1","season":2,"number":1,"title":"Arrival"},"events":[
+               {"text":"The crew reach the station and find it empty.","line":{"text":"Nobody has been here for weeks.","start_seconds":250}},
+               {"text":"Mara restarts the generator."}]}]}
+            """;
+
+        private static HttpResponseMessage Missing() => Json("""{"status":404,"title":"Not Found","detail":"not found"}""", HttpStatusCode.NotFound);
+
+        private static HttpResponseMessage Json(string json, HttpStatusCode status = HttpStatusCode.OK)
+            => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+    }
+}
