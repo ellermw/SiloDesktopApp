@@ -224,6 +224,23 @@ internal static class CatchMeUpNativeFixture
         await Task.Delay(500);
         await MediaParityNativeFixture.CaptureAsync(root, "catch-up-narrow-page.png");
         await SizeAsync(window, root, 1440, 900);
+
+        // A catalog reload can lose the file still selected by the retained watch detail.
+        await Until(() => Field(page, "_watchDetail") != null, "The movie watch detail did not load.");
+        var session = (TitleRecapSession)Field(page, "_titleRecap")!;
+        var reads = wire.Count("/api/v2/watch/movie-cu/companion?");
+        page.ViewModel.Item!.Versions = [new() { FileId = 8, Resolution = "720p" }];
+        typeof(ItemDetailPage).GetMethod("UpdateUI", Private)!.Invoke(page, null);
+        Check(Field(page, "_selectedVersion") is SiloPlayer.Core.Models.Playback.FileVersion { FileId: 7 }
+            && session.Read?.Target?.FileId == "7" && line.IsTabStop, "The repaint lost the watch-selected recap.");
+        Check(wire.Count("/api/v2/watch/movie-cu/companion?") == reads, "The repaint requested an intermediate file: " + wire.Table());
+        await NoDialogAsync(page);
+        Invoke(line);
+        dialog = await DialogAsync(page);
+        var played = wire.Count("/api/v2/watch/movie-cu?file_id=7");
+        Invoke((Button)ById(dialog, "catch-up-play"));
+        await Until(() => Field(page, "_catchUpDialog") == null && wire.Count("/api/v2/watch/movie-cu?file_id=7") > played,
+            "Play did not start the watch-selected movie file.");
         await scope.LeaveAsync();
         Program.Log("PASS: movie recap is sized to its content, shows its translation and original, and fits a narrow window.");
 
@@ -599,6 +616,8 @@ internal static class CatchMeUpNativeFixture
                     _ => PremiereRecap(all.Contains("open=last_season", StringComparison.Ordinal)),
                 });
             }
+            // Stop at the file-specific playback request, as for the episode Play checks.
+            if (path == "/api/v2/watch/movie-cu" && all.Contains("file_id=7")) return Missing();
             if (path.StartsWith("/api/v2/watch/movie-", StringComparison.Ordinal))
             {
                 var id = path["/api/v2/watch/".Length..];

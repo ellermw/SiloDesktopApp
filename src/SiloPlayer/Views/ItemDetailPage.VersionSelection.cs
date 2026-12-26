@@ -132,8 +132,9 @@ public sealed partial class ItemDetailPage
     private void RepaintDetailVersions()
     {
         if (ViewModel.Item?.Type is not ("movie" or "episode")) return;
-        if (_watchDetail != null) { UpdatePlayButton(); UpdateQualityBadges(); SyncTitleRecapVersion(); }
+        if (_watchDetail != null) { UpdatePlayButton(); UpdateQualityBadges(); }
         else if (ViewModel.Item is { } item) { UpdatePlayButtonFromItemData(item); UpdateQualityBadgesFromItemData(item); }
+        SyncTitleRecapVersion();
     }
 
     private void ChooseDetailAuto(List<FileVersion> versions, List<PlaybackVariant>? variants, string? edition = null)

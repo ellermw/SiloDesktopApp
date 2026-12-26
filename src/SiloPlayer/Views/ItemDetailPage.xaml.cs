@@ -2107,8 +2107,6 @@ public sealed partial class ItemDetailPage : Page
         UpdateStarRating();
         // Set initial play button text from catalog item user data (before watch detail loads)
         UpdatePlayButtonFromItemData(item);
-        SyncTitleRecap();
-        BuildMoreFlyout();
 
         // Set initial quality badges from catalog item user data (before watch detail loads)
         UpdateQualityBadgesFromItemData(item);
@@ -2185,6 +2183,10 @@ public sealed partial class ItemDetailPage : Page
             UpdateQualityBadges();
             BuildMediaLocationsSection(canCurateMetadata, _watchDetail.Versions);
         }
+        // Only publish the file Play settled on, never the temporary catalog pick.
+        SyncTitleRecap();
+        BuildMoreFlyout();
+
         // Book surfaces deliberately diverge from the generic movie/episode
         // watch controls. Apply them last so a companion /watch response cannot
         // reintroduce video-quality badges or hide the listening actions.
@@ -5460,7 +5462,6 @@ public sealed partial class ItemDetailPage : Page
                 ?? item.Versions[0];
             best = RetainExplicitVersion(item.Versions, best);
             _selectedVersion = best;
-            SyncTitleRecapVersion();
             UpdateSelectedVersionHeroSummary(best);
             VersionSummaryText.Text = DetailVersionSummary(best);
             if (qualityParts.Count == 0 && !string.IsNullOrEmpty(best.Resolution))

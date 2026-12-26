@@ -303,9 +303,11 @@ public sealed class TitleRecapSession : IDisposable
             await ReadAsync();
             Poll();
         }
-        catch (OperationCanceledException) when (open.IsCancellationRequested) { _translations.Remove(key); }
-        catch (Exception)
+        catch (Exception error)
         {
+            if (open.IsCancellationRequested) { _translations.Remove(key); return; }
+            // A transient translation failure blocks polls only until OpenAsync clears _asked.
+            if (TvProblems.IsTransient(error) && _translations.Remove(key)) _asked.Add(key);
             _refused.Add(key);
             Notify();
         }
@@ -336,7 +338,7 @@ public sealed class TitleRecapSession : IDisposable
     {
         if (_dialog == null || Read?.Target == null || Section(Read, kind) is not { State: "ready", Translation.State: "not_started" }) return;
         var key = TranslationKey(kind);
-        if (!_translations.Add(key)) return;
+        if (_asked.Contains(key) || !_translations.Add(key)) return;
         _ = RequestAsync(kind, key, _dialog.Token);
         Notify();
     }

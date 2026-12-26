@@ -393,6 +393,31 @@ public sealed class TitleRecapTests
     });
 
     [Fact]
+    public Task AThrottledSectionTranslationRetriesOnlyOnReopen() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var posts = 0;
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal) ? Server.Json(Capability)
+            : request.Method == "POST" ? ++posts == 1 ? Server.Problem(HttpStatusCode.TooManyRequests, retryAfter: 60)
+                : Server.Json("""{"state":"ready"}""")
+            : posts < 2 ? Server.Json(Movie("""{"state":"ready","events":[{"text":"Se van."}],"translation":{"state":"not_started"}}"""))
+            : Server.Json(Movie("""{"state":"ready","events":[{"text":"They leave."}],"translation":{"state":"ready"}}"""));
+        using var session = server.Session("movie", isMovie: true, delay: Server.Never);
+        await session.LoadAsync();
+        await session.OpenAsync();
+        await Until(() => session.TranslationState(session.Read?.SoFar) == "failed");
+        await session.RefreshAsync();
+        Assert.Equal(1, posts);
+        Assert.Equal("Se van.", session.Read?.SoFar?.Events?[0].Text);
+
+        session.Close();
+        await session.OpenAsync();
+        await Until(() => session.TranslationState(session.Read?.SoFar) == "ready");
+        Assert.Equal(2, posts);
+        Assert.Equal("They leave.", session.Read?.SoFar?.Events?[0].Text);
+    });
+
+    [Fact]
     public Task AReadyRecapInAnotherLanguageIsTranslatedOnceAndTheOriginalCanBeRead() => OnOneThread(async () =>
     {
         using var server = new Server();
