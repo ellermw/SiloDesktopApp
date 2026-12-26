@@ -9,7 +9,9 @@ public sealed partial class NotificationsApi
     public async Task<NotificationCapability> GetCapabilityAsync(ApiRequestContext context, CancellationToken ct = default)
     {
         var result = await client.SendRequestAsync<NotificationCapability>(context, HttpMethod.Get, "/api/v2/notifications/capabilities", null, ct);
-        RequireSeriesContext(context, ct); return result;
+        RequireSeriesContext(context, ct);
+        _batchReadContext = result.BatchRead ? context : null;
+        return result;
     }
 
     public async Task<NotificationPreferences> GetPreferencesAsync(ApiRequestContext context, CancellationToken ct = default)

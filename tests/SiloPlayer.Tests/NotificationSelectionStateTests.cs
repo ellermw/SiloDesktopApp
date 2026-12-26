@@ -200,6 +200,92 @@ public sealed class NotificationSelectionStateTests
     }
 
     [Fact]
+    public async Task SelectedReadsGoInBatchesOfOneHundredWhenAdvertised()
+    {
+        var writes = new List<(string Path, string[] Ids)>();
+        using var http = new HttpClient(new Wire(async request =>
+        {
+            if (request.Method == HttpMethod.Get) return Json(new { batch_read = true });
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            Assert.Equal("ids", Assert.Single(body.RootElement.EnumerateObject()).Name);
+            var ids = body.RootElement.GetProperty("ids").EnumerateArray().Select(id => id.GetString()!).ToArray();
+            writes.Add((request.RequestUri!.AbsolutePath, ids));
+            return Json(new { marked = ids.Length });
+        }));
+        var api = new NotificationsApi(Client(http));
+        Assert.True((await api.GetCapabilityAsync(api.RequestContext)).BatchRead);
+        var selected = Enumerable.Range(0, 205).Select(index => index.ToString()).ToArray();
+
+        await api.MarkManyReadAsync(api.RequestContext, selected.Concat(selected));
+
+        Assert.All(writes, write => Assert.Equal("/api/v2/notifications/read", write.Path));
+        Assert.Equal(new[] { 100, 100, 5 }, writes.Select(write => write.Ids.Length));
+        Assert.Equal(selected, writes.SelectMany(write => write.Ids));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.MethodNotAllowed)]
+    [InlineData(HttpStatusCode.NotImplemented)]
+    public async Task UnservedBatchReadFallsBackToSingleWritesForWhatIsLeft(HttpStatusCode refusal)
+    {
+        var gate = new object(); var paths = new List<string>(); var batches = 0;
+        using var http = new HttpClient(new Wire(request =>
+        {
+            if (request.Method == HttpMethod.Get) return Task.FromResult(Json(new { batch_read = true }));
+            var path = request.RequestUri!.AbsolutePath;
+            lock (gate) paths.Add(path);
+            return Task.FromResult(path != "/api/v2/notifications/read" ? new HttpResponseMessage(HttpStatusCode.NoContent)
+                : ++batches == 1 ? Json(new { marked = 100 }) : new HttpResponseMessage(refusal));
+        }));
+        var api = new NotificationsApi(Client(http));
+        await api.GetCapabilityAsync(api.RequestContext);
+
+        await api.MarkManyReadAsync(api.RequestContext, Enumerable.Range(0, 102).Select(index => index.ToString()));
+
+        Assert.Equal(2, batches);
+        Assert.Equal(new[] { "/api/v2/notifications/100/read", "/api/v2/notifications/101/read" },
+            paths.Where(path => path != "/api/v2/notifications/read").OrderBy(path => path));
+    }
+
+    [Fact]
+    public async Task RefusedBatchReadKeepsTheFailureAndSendsNoSingleWrites()
+    {
+        var paths = new List<string>();
+        using var http = new HttpClient(new Wire(request =>
+        {
+            if (request.Method == HttpMethod.Get) return Task.FromResult(Json(new { batch_read = true }));
+            paths.Add(request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.UnprocessableEntity));
+        }));
+        var api = new NotificationsApi(Client(http));
+        await api.GetCapabilityAsync(api.RequestContext);
+
+        await Assert.ThrowsAsync<ApiException>(() => api.MarkManyReadAsync(api.RequestContext, ["one", "two"]));
+
+        Assert.Equal("/api/v2/notifications/read", Assert.Single(paths));
+    }
+
+    [Fact]
+    public async Task BatchReadAdvertisedToAnotherProfileIsNotUsed()
+    {
+        var paths = new List<string>();
+        using var http = new HttpClient(new Wire(request =>
+        {
+            if (request.Method == HttpMethod.Get) return Task.FromResult(Json(new { batch_read = true }));
+            paths.Add(request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+        }));
+        var client = Client(http); var api = new NotificationsApi(client);
+        await api.GetCapabilityAsync(api.RequestContext);
+        client.SetProfile("replacement");
+
+        await api.MarkManyReadAsync(api.RequestContext, ["one"]);
+
+        Assert.Equal("/api/v2/notifications/one/read", Assert.Single(paths));
+    }
+
+    [Fact]
     public async Task InboxMuteDeselectsSeriesEntriesButRetainsRequests()
     {
         using var http = new HttpClient(new Wire(request => Task.FromResult(request.Method == HttpMethod.Post
