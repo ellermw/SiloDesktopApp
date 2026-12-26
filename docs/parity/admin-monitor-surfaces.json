@@ -60,6 +60,7 @@
     "src/SiloPlayer.Core/Api/AdminAppearanceApi.Overlays.cs",
     "src/SiloPlayer.Core/Api/SiloApiClient.AdminAppearance.Overlays.cs",
     "src/SiloPlayer.Core/Services/Admin/AdminAppearanceOverlayText.cs",
+    "src/SiloPlayer/Views/Admin/AdminInsightsProblemSessionSheet.cs",
     "src/SiloPlayer/Controls/AdminAppearanceOverlayEditor.cs",
     "src/SiloPlayer/Controls/AdminAppearanceOverlayEditor.Look.cs",
     "src/SiloPlayer/Controls/AdminAppearanceOverlayEditor.Images.cs",
