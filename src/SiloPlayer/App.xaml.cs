@@ -374,6 +374,8 @@ public partial class App : Application
         services.AddSingleton<WebhookSyncApi>(sp => new WebhookSyncApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<PlexBrowserAuthApi>();
         services.AddSingleton<PlaybackApi>(sp => new PlaybackApi(sp.GetRequiredService<SiloApiClient>()));
+        services.AddSingleton<IWatchCompanionApi>(sp => new WatchCompanionApi(sp.GetRequiredService<SiloApiClient>()));
+        services.AddSingleton(sp => new SiloPlayer.Core.Services.WatchCompanion.WatchCompanionCapabilityCache(sp.GetRequiredService<IWatchCompanionApi>()));
         services.AddSingleton<MediaMaintenanceApi>(sp => new MediaMaintenanceApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<EpisodeOrderApi>();
         services.AddSingleton(new EpisodeOrderActivity());
@@ -425,6 +427,7 @@ public partial class App : Application
         services.AddAdminAutoscanActivity();
         services.AddAdminPreparedFiles();
         services.AddAdminCollections();
+        services.AddAdminTvChannels();
         services.AddAdminHomeSections();
         services.AddAdminUserResources();
         services.AddAdminRequests();

@@ -554,6 +554,7 @@ public sealed partial class AdminShellPage : Page
             _drawerPanelHost.Children.Insert(0, _drawerSidebar.Root);
         }
         RefreshSidebars();
+        RefreshTvTabs();
         _refreshPluginSearch?.Invoke();
         if (IsUnavailableIssueRoute(_route))
             Navigate(new AdminRouteRequest(AdminRoute.Dashboard));
@@ -1075,6 +1076,7 @@ public sealed partial class AdminShellPage : Page
             _contentColumn.MaxWidth = ContentMaxWidth;
             _contentColumn.Margin = new Thickness(_gutter, top, _gutter, bottom);
         }
+        RefreshTvTabs();
     }
 
     private void OpenDrawer()
