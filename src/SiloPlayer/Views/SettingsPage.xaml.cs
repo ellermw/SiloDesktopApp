@@ -550,10 +550,14 @@ public sealed partial class SettingsPage : Page
         // Pick the visible route before awaiting network data. A late response
         // must not reset a tab the user selected while settings was loading.
         BuildSettingsOverview();
+        // Back from device approval reopens the section it was opened from, not the one this entry first showed.
+        var returnSection = e.NavigationMode == NavigationMode.Back ? _deviceApprovalReturnSection : null;
+        _deviceApprovalReturnSection = null;
+        ForgetUnavailableDeviceApproval();
         _selectingInitialSettingsSection = true;
         try
         {
-            if (e.Parameter is string requestedTab && ResolveSettingsTabButton(requestedTab) is { } button)
+            if ((returnSection ?? e.Parameter as string) is { } requestedTab && ResolveSettingsTabButton(requestedTab) is { } button)
                 ShowSettingsDetail(button);
             else if (SettingsViewportWidth >= 1024)
                 ShowSettingsDetail(PlaybackTab);

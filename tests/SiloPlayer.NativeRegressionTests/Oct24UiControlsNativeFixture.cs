@@ -211,6 +211,7 @@ internal static class Oct24UiControlsNativeFixture
             wire.SignInMode = mode;
             await (Task)Call(page, "LoadConnectAppsAsync")!;
             Click(All<Button>(host).Single(b => Equals(b.Content, "Silo app or website")));
+            Check(host.Children[0] is Button { Content: "Sign in a TV or app" }, "Connect Apps does not open device approval above the credentials.");
             var texts = string.Join("\n", All<TextBlock>(host).Select(t => t.Text));
             Check(mode is "password" or "credentials" ? texts.Contains("your password") : !texts.Contains("your password"), "Connect Apps advertised an unavailable password field.");
             if (mode == "credentials") Check(texts.Contains("directory-user"), "Directory sign-in lost its actual linked username.");
@@ -230,6 +231,15 @@ internal static class Oct24UiControlsNativeFixture
             && All<TextBlock>(host).Any(t => t.Text == "R") && All<Button>(host).Count(b => AutomationProperties.GetName(b) is "Primary" or "Robin") == 2,
             "Connect Apps profile buttons do not draw each profile's picture over its initial.");
         await MediaParityNativeFixture.CaptureAsync(host, "connect-apps-profile-pictures.png");
+        // Signed-in sessions offers the same way in, beside Refresh.
+        var cards = (StackPanel)page.FindName("SessionCardsContainer");
+        ((StackPanel)page.FindName("SessionsPanel")).Children.Remove(cards); parent.Children.Add(cards); attached.Add(cards); cards.Width = 850;
+        Call(page, "RebuildSessionCards");
+        await Until(() => All<Button>(cards).Any(b => Equals(b.Content, "Sign in a TV or app") && b.Visibility == Visibility.Visible));
+        await Task.Delay(200);
+        Check(cards.Children[0] is StackPanel { Orientation: Orientation.Horizontal, Children.Count: 2 }, "Device approval is not beside Refresh.");
+        await MediaParityNativeFixture.CaptureAsync(cards, "device-approval-entry-sessions.png");
+        parent.Children.Remove(cards);
         host.Width = 420; await Task.Delay(200);
         await MediaParityNativeFixture.CaptureAsync(host, "connect-apps-profile-pictures-narrow.png");
         host.Width = 850; wire.PictureProfiles = false; wire.SignInMode = "oauth";
@@ -305,6 +315,7 @@ internal static class Oct24UiControlsNativeFixture
                 if (HoldProviders) { ProviderStarted = true; await Release!.Task; }
                 return Ok(new { password_login = SignInMode != "recovery", items = new[] { new { id = "provider", mode = SignInMode.StartsWith("oauth") ? "oauth" : SignInMode, display_name = "Fixture provider", native_start_path = SignInMode == "oauth-no-address" ? "" : "/oauth/start", installation_id = "5" } } });
             }
+            if (path == "/api/v2/auth/device/capability") return Ok(new { state = "available" });
             if (path == "/api/v2/account/identities") return Ok(new { items = new[] { new { provider_id = SignInMode is "disabled" or "recovery" ? "" : "provider", provider_name = "Fixture provider", username = "directory-user" } } });
             if (path == "/api/v2/compat/connect-info") return Ok(new { account = new { password_login_available = SignInMode is "password" or "recovery" }, jellyfin = new { enabled = true, public_url = "https://compat.fixture.invalid" } });
             if (path == "/api/v2/profiles" && PictureProfiles) return Ok(new { items = new[] {

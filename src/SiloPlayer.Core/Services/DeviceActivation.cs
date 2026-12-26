@@ -48,6 +48,9 @@ public static class DeviceActivation
     public const string QuickConnectPurpose = "jellyfin_quick_connect";
     public const string DeviceLoginPurpose = "device_login";
 
+    /// <summary>Whether this server takes device sign-ins, so the app offers a way into the approval page.</summary>
+    public static bool CanApproveHere(DeviceLoginCapability capability) => capability.State == "available";
+
     /// <summary>After approving, the page follows the request every few seconds, then less often.</summary>
     public static readonly TimeSpan WatchInterval = TimeSpan.FromSeconds(3);
     public static readonly TimeSpan WatchSlowInterval = TimeSpan.FromSeconds(15);

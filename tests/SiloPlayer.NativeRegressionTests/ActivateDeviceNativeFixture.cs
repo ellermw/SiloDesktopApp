@@ -48,6 +48,7 @@ internal static class ActivateDeviceNativeFixture
             await Guard("ResultsAsync", () => ResultsAsync(parent, field));
             await Guard("DecisionRulesAsync", () => DecisionRulesAsync(parent, field));
             await Guard("QuickConnectAsync", () => QuickConnectAsync(parent, field));
+            await Guard("BackAsync", () => BackAsync(parent, field));
             if (Failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, Failures));
             Program.Log("PASS Activate device page states, requests and captures (" + string.Join("/", Widths) + " wide)");
         }
@@ -81,6 +82,37 @@ internal static class ActivateDeviceNativeFixture
         Check(scene.Wire.Requests.Count(r => r.StartsWith("GET /api/v2/auth/device?code=" + NamedTv)) == 1, "Continue looks the compact code up once");
         Check(scene.Wire.Authenticated.Last(), "a signed-in lookup carries the session");
         Check(!scene.Find<TextBox>("CodeBox").IsVisibleOnPage(), "the code box leaves once the request is in play");
+    }
+
+    private static async Task BackAsync(StackPanel parent, FieldInfo field)
+    {
+        await using var scene = new Scene(field);
+        await scene.OpenAsync(parent, signedIn: true, token: null, code: null);
+        Check(!scene.Shown("BackButton"), "a page with nothing behind it offers no Back");
+        parent.Children.Remove(scene.Page);
+        var frame = new Frame { Width = Widths[0], Height = 900 };
+        parent.Children.Add(frame);
+        try
+        {
+            // The way Connect Apps and Signed-in sessions open it: through the shell's navigation, over a page to return to.
+            scene.Navigation.Frame = frame;
+            frame.Navigate(typeof(Page), "settings");
+            scene.Navigation.Navigate<ActivateDevicePage>();
+            scene.Page = (ActivateDevicePage)frame.Content;
+            await scene.LayoutAsync();
+            Check(scene.Shown("BackButton") && scene.Shown("CodeForm"), "opened from inside the app the page offers Back above code entry");
+            foreach (var width in Widths)
+            {
+                frame.Width = width; await scene.LayoutAsync();
+                await SaveAsync(frame, "activate-back-" + width + ".png");
+            }
+            var back = scene.Find<Button>("BackButton");
+            ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(back)
+                .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+            await Task.Delay(300);
+            Check(frame.Content is Page and not ActivateDevicePage && !frame.CanGoBack, "Back returns to the page that opened it");
+        }
+        finally { scene.Navigation.Frame = null; parent.Children.Remove(frame); }
     }
 
     private static async Task NotFoundAndFailuresAsync(StackPanel parent, FieldInfo field)
@@ -367,6 +399,7 @@ internal static class ActivateDeviceNativeFixture
     private sealed class Scene(FieldInfo field) : IAsyncDisposable
     {
         internal Wire Wire { get; } = new();
+        internal NavigationService Navigation => _services!.GetRequiredService<NavigationService>();
         internal bool Impersonating;
         internal ActivateDevicePage Page = null!;
         internal ActivateDeviceViewModel Vm = null!;

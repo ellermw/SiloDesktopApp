@@ -118,7 +118,13 @@ public sealed partial class SettingsPage
         var refresh = new Button { Content = L("web.settings.sessions.refresh", "Refresh"), IsEnabled = !_loginSessionLoading, HorizontalAlignment = HorizontalAlignment.Left };
         refresh.Click += async (_, _) => await Task.WhenAll(LoadSessionsAsync(), LoadSiloSyncAsync(true));
         AutomationProperties.SetName(refresh, L("web.settings.sessions.refreshLabel", "Refresh sessions"));
-        SessionCardsContainer.Children.Add(refresh);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var approve = DeviceApprovalButton("Sessions");
+        approve.Visibility = Visibility.Collapsed;
+        actions.Children.Add(refresh);
+        actions.Children.Add(approve);
+        SessionCardsContainer.Children.Add(actions);
+        _ = ShowWhenDeviceApprovalIsAvailableAsync(approve);
         if (_loginSessionLoading) SessionCardsContainer.Children.Add(SecondaryText(L("web.settings.sessions.loading", "Loading sessions…")));
         if (_loginSessionUnavailable) { SessionCardsContainer.Children.Add(SecondaryText(L("web.settings.signedInSessions.unavailable", "Signed-in session management is unavailable on this server."))); return; }
         if (_loginSessionError != null)

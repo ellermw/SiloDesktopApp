@@ -4,6 +4,9 @@ public sealed class DeviceLoginCapability
 {
     /// <summary>Null when the answer does not mention binding, which is not an explicit refusal.</summary>
     public bool? SessionBinding { get; set; }
+
+    /// <summary>"available" when this server takes device sign-ins.</summary>
+    public string? State { get; set; }
 }
 
 /// <summary>

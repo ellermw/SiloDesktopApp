@@ -596,7 +596,8 @@ public sealed partial class SettingsPage
             var auth = App.Services.GetRequiredService<AuthService>();
             var compatTask = api.GetCompatConnectInfoAsync(owner.Token);
             var profilesTask = api.GetProfilesAsync(owner.Token);
-            await Task.WhenAll(compatTask, profilesTask);
+            var approvalTask = DeviceApprovalAvailableAsync();
+            await Task.WhenAll(compatTask, profilesTask, approvalTask);
             if (!Current()) return;
 
             AuthProvidersResponse? discovery = null;
@@ -633,6 +634,8 @@ public sealed partial class SettingsPage
             Grid.SetColumn(jellyfinButton, 1);
             picker.Children.Add(jellyfinButton);
             var details = new StackPanel { Spacing = 12 };
+            // Every profile may approve a TV or app, whichever kind of app the credentials below are for.
+            if (approvalTask.Result) ConnectAppsContentHost.Children.Add(DeviceApprovalButton("ConnectApps"));
             ConnectAppsContentHost.Children.Add(picker);
             ConnectAppsContentHost.Children.Add(details);
 
