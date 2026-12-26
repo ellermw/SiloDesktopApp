@@ -321,7 +321,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         var key = (VirtualKey)virtualKey;
         if (key is VirtualKey.PageUp or VirtualKey.PageDown)
         {
-            if (_view.Page(key == VirtualKey.PageDown ? 1 : -1)) return true;
+            if (_view.FillsPage) return _view.Page(key == VirtualKey.PageDown ? 1 : -1);
             var step = Math.Max(120, _page.ViewportHeight * .9);
             _page.ChangeView(null, Math.Clamp(_page.VerticalOffset + (key == VirtualKey.PageDown ? step : -step), 0, _page.ScrollableHeight), null, !SystemMotion.AnimationsEnabled);
             return true;

@@ -40,6 +40,8 @@ internal sealed partial class LiveBrowserView
     private Chip _narrowed = null!;
     private double _width = 1200;
     private bool _low, _filtersShown;
+    // The search as the box and the page last agreed on it.
+    private string _searchSaid = "";
     private Action? _dialogClose;
 
     // The room of a count that is not known yet: a lineup of some hundred channels, on a profile's very first visit.
@@ -137,6 +139,7 @@ internal sealed partial class LiveBrowserView
         _search.TextChanged += (_, _) =>
         {
             _clear.Show(_search.Text.Length > 0);
+            _searchSaid = TvListFilter.CapSearch(_search.Text);
             _model.SetSearch(_search.Text);
         };
         _search.KeyDown += (_, args) =>
@@ -212,8 +215,13 @@ internal sealed partial class LiveBrowserView
         _search.Named(label);
         if (_search.PlaceholderText != placeholder) _search.PlaceholderText = placeholder;
         _clear.Named(LiveStrings.Get("web.tv.search.clear", "Clear search"));
-        // What an address or a button said: the viewer's own typing is there already, with the space it ends in.
-        if (_search.Text != _model.Browse.Search) _search.Text = _model.Browse.Search;
+        // What an address or a button said. The box tells of the viewer's own typing a moment after it: a drawing in between
+        // does not put the text before it back.
+        if (_searchSaid != _model.Browse.Search)
+        {
+            _searchSaid = _model.Browse.Search;
+            if (_search.Text != _searchSaid) _search.Text = _searchSaid;
+        }
         _viewSwitchEdge.Named(LiveStrings.Get("web.tv.view.label", "View"));
         foreach (var (view, chip) in _views)
         {

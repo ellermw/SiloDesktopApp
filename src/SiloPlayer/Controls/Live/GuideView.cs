@@ -270,7 +270,9 @@ internal sealed class GuideView : Grid, ILiveView
 
     bool ILiveView.Page(int direction)
     {
-        if (_grid.Visibility == Visibility.Visible) _grid.Page(direction);
+        // Inside the grid the same keys move the row the keyboard is on.
+        if (_grid.Visibility != Visibility.Visible || HasFocusInside(_grid)) return false;
+        _grid.Page(direction);
         return true;
     }
 

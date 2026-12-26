@@ -325,14 +325,28 @@ internal static partial class LivePageNativeFixture
             await Task.Delay(1200);
             await CaptureAsync(s_root, "live-guide-match-1440.png");
             box.Text = "";
+            // The page draws before the box has told of the change.
             choices.PickKind("news");
             await Task.Delay(1000);
+            Check(box.Text.Length == 0 && ByStart(page, "Harbor News Special") == null, "a search that is emptied stays empty while the page draws something else");
             await CaptureAsync(s_root, "live-guide-type-1440.png");
+            // A list of fewer rows than fit goes to another time too.
+            choices.ShowAll();
+            Press(ByStart(page, "Favorites")!);
+            Press(Named<Button>(page, "Compact rows"));
+            await Task.Delay(500);
+            Press(Named<Button>(page, "Now"));
+            await Task.Delay(700);
+            Check(Descendants(grid).OfType<TextBlock>().Any(text => text.Text.StartsWith("Now ", StringComparison.Ordinal) && text.Parent is Border { Opacity: 1 }), "a short list goes back to now");
+            await CaptureAsync(s_root, "live-guide-favorites-1440.png");
+            Press(Named<Button>(page, "Compact rows"));
+            choices.ShowAll();
             choices.PickKind(null);
             Press(Named<Button>(page, "Now"));
             Press(Named<Button>(page, "Compact rows"));
             await Task.Delay(900);
             await CaptureAsync(s_root, "live-guide-compact-1440.png");
+            Check(Descendants(grid).OfType<TextBlock>().Any(text => text.Text.StartsWith("Now ", StringComparison.Ordinal) && text.Parent is Border { Opacity: 1 }), "the guide is at now, as its button says");
             Press(Named<Button>(page, "Compact rows"));
             Press(Named<Button>(page, "Details panel"));
             await ResizeAsync(900, 1000);

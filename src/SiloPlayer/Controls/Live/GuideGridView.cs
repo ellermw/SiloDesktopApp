@@ -327,10 +327,11 @@ internal sealed partial class GuideGridView : UserControl
             _pending = false;
             return;
         }
-        var laidOut = Math.Abs(_scroller.ExtentWidth - _surface.WholeWidth) < 2 && Math.Abs(_scroller.ExtentHeight - _surface.WholeHeight) < 2;
-        if (laidOut) _scroller.ChangeView(_toLeft, _toTop, null, true);
+        // A list that has just come, or grown, is as tall as it is only after the next layout.
+        var reachable = _scroller.ScrollableWidth + 1 >= _toLeft && _scroller.ScrollableHeight + 1 >= _toTop;
+        if (reachable) _scroller.ChangeView(_toLeft, _toTop, null, true);
         if (!_rest.IsEnabled) _rest.Start();
-        if (laidOut || _awaitsLayout) return;
+        if (reachable || _awaitsLayout) return;
         _awaitsLayout = true;
         LayoutUpdated += OnLaidOut;
     }

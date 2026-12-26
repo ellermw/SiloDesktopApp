@@ -20,7 +20,7 @@ internal interface ILiveView : IDisposable
     double LeastHeight => 0;
     /// <summary>The page's own width, and the width and height the layout is chosen by.</summary>
     void Fit(double width, double viewport, double tall) { }
-    /// <summary>Scrolls by a page for a key pressed beside the view. False where the page scrolls instead.</summary>
+    /// <summary>Scrolls a view that fills the page by a page, for a key pressed beside it. False when the key is the view's own.</summary>
     bool Page(int direction) => false;
     /// <summary>The page is somewhere else, or knows more: draws what differs.</summary>
     void Show(LiveViewModel page);
