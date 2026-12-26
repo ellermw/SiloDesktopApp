@@ -21,6 +21,12 @@ public sealed class PlaybackUrlRedactorTests
         "/api/v1/playback/transcode/session-uuid/master.m3u8?access_token=secret",
         "/api/v1/playback/transcode/<redacted>/master.m3u8")]
     [InlineData(
+        "https://silo.example/api/v2/tv/live/s/the-grant/e/3/seg_000001.ts?behind=6",
+        "https://silo.example/api/v2/tv/live/s/<redacted>/e/3/seg_000001.ts")]
+    [InlineData(
+        "/api/v2/tv/live/s/the-grant/master.m3u8",
+        "/api/v2/tv/live/s/<redacted>/master.m3u8")]
+    [InlineData(
         "http://127.0.0.1:4567/master.m3u8?k=loopback-secret#fragment",
         "http://127.0.0.1:4567/master.m3u8")]
     [InlineData(
@@ -29,6 +35,14 @@ public sealed class PlaybackUrlRedactorTests
     public void Redact_RemovesPlaybackCredentialsAndQueryValues(string input, string expected)
     {
         Assert.Equal(expected, PlaybackUrlRedactor.Redact(input));
+    }
+
+    [Fact]
+    public void ALiveGrantNeverStaysInOrdinaryDiagnosticText()
+    {
+        var text = LocalLog.RedactDiagnosticText("GET \"/api/v2/tv/live/s/the-grant/master.m3u8\" failed (https://silo.example/api/v2/tv/live/s/the-grant/e/3/index.m3u8?behind=6)");
+        Assert.DoesNotContain("the-grant", text);
+        Assert.Contains("/tv/live/s/<redacted>/master.m3u8", text);
     }
 
     [Fact]

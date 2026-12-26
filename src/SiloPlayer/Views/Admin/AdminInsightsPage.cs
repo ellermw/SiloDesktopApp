@@ -382,6 +382,16 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         else _detailSheet.Show(panel.Title, panel.Description, panel.Body, footer: panel.Footer, headingSupplement: panel.Supplement);
     }
 
+    /// <summary>A second sheet a tab owns beside the page's title and person panels (a problem's session detail).</summary>
+    internal LogsDetailSheet AddTabSheet(double width)
+    {
+        var sheet = new LogsDetailSheet(_scroll, width);
+        _root.Children.Add(sheet);
+        return sheet;
+    }
+
+    internal void RemoveTabSheet(LogsDetailSheet sheet) => _root.Children.Remove(sheet);
+
     private void CloseDetailSheet(bool restoreFocus = true)
     {
         _closingPanel = true;

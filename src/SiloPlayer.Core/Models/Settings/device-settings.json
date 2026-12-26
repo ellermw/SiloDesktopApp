@@ -1206,5 +1206,66 @@
     "description": "Cap how much data playback may use on mobile data or another metered connection.",
     "recommended_control": "select",
     "notes": "The bitrate axis paired with playback.cellular_preferred_quality, with the same bounds and null-is-uncapped meaning as playback.max_bitrate_kbps. The 2000 kbps default matches the 720p preset the clients already offer."
+  },
+  {
+    "key": "tv.live_buffer_seconds",
+    "introduced_in": 39,
+    "persistence": "remote",
+    "allowed_scopes": [
+      "profile",
+      "profile_device"
+    ],
+    "resolution_order": [
+      "profile_device",
+      "profile",
+      "default"
+    ],
+    "value_schema": {
+      "type": "enum",
+      "values": [
+        {
+          "value": 0,
+          "label": "Automatic"
+        },
+        {
+          "value": 5,
+          "label": "5 seconds extra"
+        },
+        {
+          "value": 10,
+          "label": "10 seconds extra"
+        }
+      ]
+    },
+    "default_value": 0,
+    "admin_default": true,
+    "category": "tv",
+    "label": "Live TV buffer",
+    "description": "Add extra buffer so playback stalls less on unstable channels. Channels take longer to open and play further behind live.",
+    "recommended_control": "select",
+    "notes": "Seconds a live channel starts further behind live than the server would have it start by itself. The server measures how evenly each channel arrives and picks that distance; this comes on top of it, for every channel. 0 is Automatic: the server's own distance and nothing more. A later revision may offer other amounts, so a client shows a number it does not know as it is. The server applies the value when a live session starts (POST /api/v2/tv/channels/{channel_id}/session), in the playlist's start position, its hold-back and live_offset_seconds, so a client neither sends it nor computes a position from it, and a change takes effect from the next channel start. It does not apply to scheduled channels. An administrator sets the server-wide default (admin_default); a profile without rewind is held to the live edge and may get less."
+  },
+  {
+    "key": "tv.on_screen_logos",
+    "introduced_in": 39,
+    "persistence": "remote",
+    "allowed_scopes": [
+      "profile",
+      "profile_device"
+    ],
+    "resolution_order": [
+      "profile_device",
+      "profile",
+      "default"
+    ],
+    "value_schema": {
+      "type": "boolean"
+    },
+    "default_value": true,
+    "category": "tv",
+    "label": "Channel logos on screen",
+    "description": "Show a channel's logo in the corner of the picture. Turn it off if you are worried about screen burn-in.",
+    "recommended_control": "switch",
+    "notes": "Whether the player draws the logo a scheduled channel is set to show (on_screen_logo of GET /api/v2/tv/channels). The client draws the logo itself, so it also applies this itself, at once and to every channel. An administrator cannot override it: burn-in is a risk to the viewer's own screen."
   }
 ]

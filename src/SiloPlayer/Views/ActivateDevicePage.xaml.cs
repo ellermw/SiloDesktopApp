@@ -38,6 +38,7 @@ public sealed partial class ActivateDevicePage : Page
     {
         ViewModel = App.Services.GetRequiredService<ActivateDeviceViewModel>();
         this.InitializeComponent();
+        BackIcon.Content = SiloPlayer.Controls.WebUiIcon.Create("arrow-left", 16);
         // Official #4287: Enter confirming an IME candidate must not submit the device code.
         SiloPlayer.Helpers.ImeCompositionGuard.Attach(CodeBox);
         SizeChanged += (_, e) => ActivateLayout.Width = Math.Min(448, Math.Max(1, e.NewSize.Width - 48));
@@ -50,6 +51,8 @@ public sealed partial class ActivateDevicePage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        // Settled before the first frame, so the card never moves.
+        BackButton.Visibility = App.Services.GetRequiredService<Helpers.NavigationService>().CanGoBack ? Visibility.Visible : Visibility.Collapsed;
 
         string? token = null;
         string? code = null;
@@ -235,6 +238,9 @@ public sealed partial class ActivateDevicePage : Page
             e.Handled = true;
         }
     }
+
+    private void Back_Click(object sender, RoutedEventArgs e)
+        => App.Services.GetRequiredService<Helpers.NavigationService>().GoBack();
 
     private void SignInButton_Click(object sender, RoutedEventArgs e)
     {

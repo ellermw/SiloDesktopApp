@@ -53,7 +53,7 @@ public partial class SiloApiClient
     public const string DefaultClientName = "Silo for Windows";
     public const string ClientFamily = "desktop";
     public event Action? ContextInvalidated;
-    internal event Action? ServerChanged;
+    public event Action? ServerChanged;
     internal event Action? PlaybackConnectionAuthorityChanged;
     private long _requestStatusRevision;
     internal long RequestStatusRevision => Interlocked.Read(ref _requestStatusRevision);
@@ -1193,6 +1193,10 @@ public partial class SiloApiClient
                 // Destination settings carry secrets the person typed: record only a fixed category.
                 else if (path.StartsWith("/api/v2/notifications/plugin-destinations", StringComparison.Ordinal))
                     Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=notification_destination_transport_failed");
+                // A question, its answer and recap text belong to the viewer: record only a fixed category.
+                else if (path.StartsWith("/api/v2/watch/", StringComparison.Ordinal) &&
+                    (path.Contains("/companion", StringComparison.Ordinal) || path.EndsWith("/dialogue/lines", StringComparison.Ordinal)))
+                    Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=watch_companion_transport_failed");
                 else if (path.StartsWith("/api/v2/admin/plugins/", StringComparison.Ordinal))
                     Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=plugin_management_transport_failed");
                 else if (request.Options.TryGetValue(AdminAutoscanSensitiveOption, out var sensitiveAutoscan) && sensitiveAutoscan)
@@ -1247,9 +1251,21 @@ public partial class SiloApiClient
             browseResponse == null ? null : $"{browseResponse}-body-and-json"))
         {
             if (allowNoContent && response.StatusCode == System.Net.HttpStatusCode.NoContent) return default!;
-            var value = await ReadJsonResponseAsync<T>(response, request, ct).ConfigureAwait(false);
-            localizedRead?.EnsureCurrent();
-            return value!;
+            try
+            {
+                var value = await ReadJsonResponseAsync<T>(response, request, ct).ConfigureAwait(false);
+                localizedRead?.EnsureCurrent();
+                return value!;
+            }
+            catch (Exception ex) when (!response.IsSuccessStatusCode &&
+                ex is IOException or HttpRequestException or TimeoutException or OperationCanceledException)
+            {
+                // Problem details are optional. Losing them does not undo a definitive response or Retry-After.
+                var status = new ApiException("unknown", $"HTTP {(int)response.StatusCode}", (int)response.StatusCode,
+                    retryAfterSeconds: ReadRetryAfterSeconds(response));
+                if (ct.IsCancellationRequested) throw new OperationCanceledException(ex.Message, status, ct);
+                throw status;
+            }
         }
     }
 

@@ -53,6 +53,9 @@ internal static partial class AdminMonitorShellNativeFixture
         bool Shown(string tab) => Tab(tab) is { Visibility: Visibility.Visible };
         bool Selected(string tab) => Tab(tab) is { } button && AutomationProperties.GetItemStatus(button) == "selected";
         bool Live() => Descendants(insights).OfType<AdminActivityPage>().Any();
+        // The open session's sheet is moved to the shell's overlay, so it is not under the Insights page.
+        Grid Overlay() => (Grid)Field(shell, "_root")!;
+        FrameworkElement? Session() => Find<Grid>(Overlay(), "AdminInsightsProblemSession") is { Visibility: Visibility.Visible } open ? open : null;
         FrameworkElement? Part(string id) => Find<FrameworkElement>(insights, "AdminInsightsProblems" + id);
         FrameworkElement? Card(string id) => Part("Card_" + id);
         int ReadsOf(string needle) { lock (data.Calls) return data.Calls.Count(call => call.Contains(needle, StringComparison.Ordinal)); }
@@ -341,22 +344,23 @@ internal static partial class AdminMonitorShellNativeFixture
             await Wait(() => legacyScroll.VerticalOffset > 0);
             Check(legacyScroll.VerticalOffset > 0, $"{width}: leaving the fixed lists scrolled down");
             await Click(() => Find<Button>(insights, "AdminInsightsProblemsSession_problem-1_heavy_buffering"));
-            await Wait(() => shell.CurrentRequest.Route == AdminRoute.PlaybackHistory);
-            Check(shell.CurrentRequest.Route == AdminRoute.PlaybackHistory && shell.CurrentRequest.Get("session") == "problem-1", $"{width}: a recent problem opens that session in Playback History");
-            var history = (AdminPlaybackHistoryPage)inner.Content;
-            // The open session's sheet is moved to the shell's overlay, so its controls are not under the History page.
-            await Click(() => Find<Button>((Grid)Field(shell, "_root")!, "AdminHistoryDetailNext"));
-            await Wait(() => shell.CurrentRequest.Get("session") == "problem-2");
-            Check(shell.CurrentRequest.Get("session") == "problem-2", $"{width}: Next follows the Problems list outside the History page");
-            await Click(() => Find<Button>((Grid)Field(shell, "_root")!, "AdminHistoryDetailPrevious"));
-            await Wait(() => shell.CurrentRequest.Get("session") == "problem-1");
-            Check(shell.CurrentRequest.Get("session") == "problem-1", $"{width}: Previous returns to the first problem");
-            inner.GoBack();
-            await Wait(() => inner.Content is AdminInsightsPage returned && !ReferenceEquals(inner.Content, history));
-            insights = (AdminInsightsPage)inner.Content;
-            await Loaded();
+            await Wait(() => Has(Session(), "problem-1"));
+            Check(shell.CurrentRequest.Route == AdminRoute.Insights && ReferenceEquals(inner.Content, insights) && Has(Session(), "problem-1"),
+                $"{width}: a recent problem opens that session over the tab");
+            await Task.Delay(300);
+            await CaptureAsync(Session()!, $"insights-problems-session-{width}.png");
+            await Click(() => Find<Button>(Overlay(), "AdminHistoryDetailNext"));
+            await Wait(() => Has(Session(), "problem-2"));
+            Check(Has(Session(), "problem-2"), $"{width}: Next follows the Problems list");
+            await Click(() => Find<Button>(Overlay(), "AdminHistoryDetailPrevious"));
+            await Wait(() => Has(Session(), "problem-1"));
+            Check(Has(Session(), "problem-1"), $"{width}: Previous returns to the first problem");
+            await Click(() => Find<Button>(Session()!, "LogsDetailClose"));
+            await Wait(() => Session() == null && FocusedId(insights) == "AdminInsightsProblemsSession_problem-1_heavy_buffering", 3000);
+            Check(Session() == null && FocusedId(insights) == "AdminInsightsProblemsSession_problem-1_heavy_buffering",
+                $"{width}: closing the session returns the focus to its row ({FocusedId(insights)})");
             Check(shell.CurrentRequest.Get("tab") == "problems" && shell.CurrentRequest.Get("group_by") == "platform" && Selected("problems") && Has(Part("Groups"), "tvos"),
-                $"{width}: Back returns to Problems with its grouping");
+                $"{width}: the tab keeps its grouping under the session");
             legacyScroll = (ScrollViewer)Field(insights, "_scroll")!;
             legacyScroll.ChangeView(null, 0, null, true);
             await Wait(() => legacyScroll.VerticalOffset == 0);
@@ -364,7 +368,7 @@ internal static partial class AdminMonitorShellNativeFixture
             await Click(() => Find<Button>(insights, "AdminInsightsRefresh"));
             await Wait(() => ReadsOf("/insights/problems?") > problemReads && Find<Button>(insights, "AdminInsightsRefresh") is { IsEnabled: true });
             Check(ReadsOf("/insights/problems?") > problemReads && legacyScroll.VerticalOffset == 0,
-                $"{width}: Refresh after Back leaves the fixed lists at the top ({legacyScroll.VerticalOffset:0})");
+                $"{width}: Refresh after a session leaves the fixed lists at the top ({legacyScroll.VerticalOffset:0})");
             CloseRefreshWindow();
 
             // ── Arrow keys with the tab ──────────────────────
@@ -444,30 +448,24 @@ internal static partial class AdminMonitorShellNativeFixture
         data.HoldProblems = null;
         await Wait(() => Part("Session_problem-3_failed_start") != null || inner.Content != insights);
         await Task.Yield();
-        Check(inner.Content == insights && Selected("problems") && shell.CurrentRequest.Get("device_platform") == "tvos" &&
+        Check(Session() == null && inner.Content == insights && Selected("problems") && shell.CurrentRequest.Get("device_platform") == "tvos" &&
             Part("Session_problem-3_failed_start") != null && ReadsOf("device_platform=tvos") == platformReads,
             "reselecting the in-flight filter shows its result without reviving the earlier session click");
 
         filtered = await ClickPendingProblem();
         filtered.SetResult();
         data.HoldProblems = null;
-        await Wait(() => inner.Content is AdminPlaybackHistoryPage { IsLoaded: true, Controller.State.IsOpen: true });
-        var detail = (AdminPlaybackHistoryPage)inner.Content;
-        Check(shell.CurrentRequest.Get("session") == "problem-1" && detail.Controller?.State.AdjacentSession(1) == "problem-3",
-            "opening the placeholder uses the resolved filter's next session");
+        await Wait(() => Has(Session(), "problem-1"));
+        Check(Has(Session(), "problem-1"), "opening the placeholder opens the pressed session");
+        await Click(() => Find<Button>(Overlay(), "AdminHistoryDetailNext"));
+        await Wait(() => Has(Session(), "problem-3"));
+        Check(Has(Session(), "problem-3"), "opening the placeholder uses the resolved filter's next session");
 
-        await Open(Request(("tab", "playback")));
-        await Wait(() => insights.IsLoaded);
         auth.SelectProfile("problems-other", null, new Profile { Id = "problems-other", IsPrimary = true });
-        inner.GoBack();
-        await Wait(() => inner.Content is AdminPlaybackHistoryPage { IsLoaded: true, Controller.State.IsOpen: true });
-        var restored = (inner.Content as AdminPlaybackHistoryPage)?.Controller?.State;
-        Check(restored is { IsOpen: true, Filter.SessionId: "problem-1" } && restored.AdjacentSession(1) == null,
-            "Back under a new primary profile discards the old Problems order");
+        await Wait(() => Session() == null);
+        Check(Session() == null, "another profile closes the old session");
         auth.SelectProfile("p1", null, new Profile { Id = "p1", Name = "Primary", IsPrimary = true });
-        inner.GoBack();
-        await Wait(() => inner.Content is AdminInsightsPage);
-        insights = (AdminInsightsPage)inner.Content;
+        await Open(Request(("tab", "problems")));
         await Loaded();
 
         Check(frame.Navigate(typeof(Page)), "Insights can be left through the outer frame after using Problems");

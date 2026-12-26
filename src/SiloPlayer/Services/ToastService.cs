@@ -44,8 +44,9 @@ public class ToastService
     }
 
     public void Success(string message) => Show(message, ToastContainer.ToastKind.Success);
-    public void Success(string message, string actionLabel, Func<Task> action)
-        => Show(message, ToastContainer.ToastKind.Success, actionLabel, action);
+    /// <param name="durationMs">How long the toast stays: longer than usual where its action is the quick way back.</param>
+    public void Success(string message, string actionLabel, Func<Task> action, int durationMs = 4000)
+        => Show(message, ToastContainer.ToastKind.Success, actionLabel, action, durationMs: durationMs);
     public void Error(string message, [CallerMemberName] string member = "",
         [CallerFilePath] string file = "", [CallerLineNumber] int line = 0, Func<bool>? isCurrent = null)
     {
@@ -65,9 +66,12 @@ public class ToastService
         Show(message ?? exception.Message, ToastContainer.ToastKind.Error);
     }
     public void Info(string message) => Show(message, ToastContainer.ToastKind.Info);
+    /// <summary>A message that stays as long as it takes to read, over the picture too.</summary>
+    internal void Timed(string message, bool isError, int milliseconds)
+        => Show(message, isError ? ToastContainer.ToastKind.Error : ToastContainer.ToastKind.Info, durationMs: milliseconds);
     public void Warning(string message) => Show(message, ToastContainer.ToastKind.Warning);
-    public void Warning(string message, string actionLabel, Func<Task> action)
-        => Show(message, ToastContainer.ToastKind.Warning, actionLabel, action);
+    public void Warning(string message, string actionLabel, Func<Task> action, int durationMs = 4000)
+        => Show(message, ToastContainer.ToastKind.Warning, actionLabel, action, durationMs: durationMs);
 
     internal void PlaybackEnded(string message, TaskCompletionSource? key, bool replaceOnly = false)
     {
@@ -106,7 +110,7 @@ public class ToastService
     }
 
     private void Show(string message, ToastContainer.ToastKind kind, string? actionLabel = null, Func<Task>? action = null,
-        Func<bool>? isCurrent = null)
+        Func<bool>? isCurrent = null, int durationMs = 4000)
     {
         var container = _container;
         var dispatcher = _dispatcher;
@@ -117,7 +121,7 @@ public class ToastService
             // A queued callback must not dereference a service that was
             // unregistered or replaced after it was queued.
             if (!ReferenceEquals(_container, container) || isCurrent?.Invoke() == false) return;
-            try { container.Show(message, kind, actionLabel: actionLabel, action: action); }
+            try { container.Show(message, kind, durationMs, actionLabel, action); }
             catch (Exception ex) { LocalLog.AppendException("errors.txt", ex, "ToastService.Show", actionId); }
         });
     }

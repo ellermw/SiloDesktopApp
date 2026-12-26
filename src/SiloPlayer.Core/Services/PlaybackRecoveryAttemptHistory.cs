@@ -18,6 +18,10 @@ public sealed class PlaybackRecoveryAttemptHistory
 
     public bool CanAttemptRecovery => _nextAttemptCount <= MaxAttemptCount;
 
+    // Path changes neither exclude the current recipe nor consume a recipe retry. The exhausted
+    // sentinel (MaxAttemptCount + 1) is local only; the wire accepts at most MaxAttemptCount.
+    internal PlaybackRecoveryAttempt Snapshot() => new(_attemptedPlanKeys.ToArray(), Math.Min(_nextAttemptCount, MaxAttemptCount));
+
     public PlaybackRecoveryAttempt PrepareFailure(string planAttemptKey)
     {
         if (!CanAttemptRecovery)

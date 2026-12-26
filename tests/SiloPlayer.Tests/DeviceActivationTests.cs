@@ -493,6 +493,52 @@ public sealed class DeviceActivationTests
         return (api, client, auth);
     }
 
+    // ----- The way into the page -----
+
+    [Theory]
+    [InlineData("""{"state":"available","session_binding":true}""", true)]
+    [InlineData("""{"state":"not_configured","session_binding":true}""", false)]
+    [InlineData("""{"state":"disabled"}""", false)]
+    [InlineData("""{"session_binding":true}""", false)]
+    public async Task TheEntryIsOfferedOnlyWhereTheServerTakesDeviceSignIns(string document, bool offered)
+    {
+        using var http = new HttpClient(new CapabilityWire(document));
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl(Wire.Server);
+
+        var capability = await new AuthApi(client).GetDeviceLoginCapabilityAsync(Wire.Server);
+
+        Assert.Equal(offered, DeviceActivation.CanApproveHere(capability));
+    }
+
+    [Fact]
+    public void ConnectAppsAndSignedInSessionsOpenThePage()
+    {
+        var views = Path.Combine(RepositoryRoot(), "src", "SiloPlayer", "Views");
+        Assert.Contains("Navigate<ActivateDevicePage>(new DeviceApprovalOrigin(section))", File.ReadAllText(Path.Combine(views, "SettingsPage.DeviceApproval.cs")));
+        Assert.Contains("NavigationMode.Back ? DeviceApprovalReturnSection(Frame)", File.ReadAllText(Path.Combine(views, "SettingsPage.xaml.cs")));
+        Assert.Contains("DeviceApprovalButton(\"ConnectApps\")", File.ReadAllText(Path.Combine(views, "SettingsPage.Account.cs")));
+        Assert.Contains("DeviceApprovalButton(\"Sessions\")", File.ReadAllText(Path.Combine(views, "SettingsPage.Sessions.cs")));
+        Assert.Contains("x:Name=\"BackButton\"", File.ReadAllText(Path.Combine(views, "ActivateDevicePage.xaml")));
+    }
+
+    private static string RepositoryRoot()
+    {
+        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder != null; folder = folder.Parent)
+            if (File.Exists(Path.Combine(folder.FullName, "src", "SiloPlayer", "SiloPlayer.csproj"))) return folder.FullName;
+        throw new DirectoryNotFoundException("The repository root was not found above the test output.");
+    }
+
+    private sealed class CapabilityWire(string document) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.Equal("/api/v2/auth/device/capability", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent(document, System.Text.Encoding.UTF8, "application/json") });
+        }
+    }
+
     private sealed record Seen(string Line, string? Body, bool HasBearer, string? ProfileId, string? ProfileProof);
 
     private sealed class Wire : HttpMessageHandler

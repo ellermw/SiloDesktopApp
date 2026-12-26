@@ -12,6 +12,27 @@ public class AudiobookRatePreference
     public DateTime LastUsedUtc { get; set; }
 }
 
+/// <summary>How one profile left the Live page. Each member is absent until the viewer chooses it.</summary>
+public class LiveGuideProfile
+{
+    public string Key { get; set; } = "";
+    public string? View { get; set; }
+    public string? Layout { get; set; }
+    public bool? Compact { get; set; }
+    public bool? Panel { get; set; }
+    public string? Collection { get; set; }
+    public bool? Favorites { get; set; }
+    public string? Group { get; set; }
+    public string? ColorBy { get; set; }
+    /// <summary>What the page read last. Display only: it opens with these in their places.</summary>
+    public string? CollectionName { get; set; }
+    public int? Channels { get; set; }
+    public int? FavoriteChannels { get; set; }
+    public int? Groups { get; set; }
+    /// <summary>The player's channel list was last browsed by group: it opens on the playing channel's.</summary>
+    public bool? ListByGroup { get; set; }
+}
+
 public class AppSettings
 {
     public string? AdminActivityLayout { get; set; }
@@ -29,6 +50,12 @@ public class AppSettings
     /// <summary>The profiles (server and profile) whose Home showed a banner the last time it loaded
     /// (<see cref="Services.HomeBannerHint"/>). Display only.</summary>
     public List<string> HomeBannerProfiles { get; set; } = [];
+    /// <summary>How each profile (server and profile) left the Live page on this PC, the one that chose last at the end
+    /// (<see cref="Services.Tv.LiveGuidePreferences"/>).</summary>
+    public List<LiveGuideProfile> LiveGuideProfiles { get; set; } = [];
+    /// <summary>Per server and profile, where the On Now rows that had cards last time stood on Home
+    /// (<see cref="Services.HomeOnNow.HomeOnNowHint"/>). Display only.</summary>
+    public Dictionary<string, List<Services.HomeOnNow.HomeOnNowPlace>> HomeOnNowPlaces { get; set; } = [];
     /// <summary>The last explicit interface language a profile applied, used before a profile's settings load
     /// (launch, sign-in, profile picker). Cleared when a profile follows the device. Display only.</summary>
     public string? LastAppLanguageOverride { get; set; }

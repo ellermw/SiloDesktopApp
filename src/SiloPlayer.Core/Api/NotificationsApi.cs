@@ -7,9 +7,13 @@ namespace SiloPlayer.Core.Api;
 public sealed partial class NotificationsApi(SiloApiClient client)
 {
     public ApiRequestContext RequestContext => client.CaptureContext();
+    public ApiIdentityContext CaptureIdentityContext() => client.CaptureIdentityContext();
+    public bool IsCurrentIdentityContext(ApiIdentityContext owner) => client.IsCurrentIdentityContext(owner);
     private readonly ConcurrentDictionary<string, (ApiRequestContext Context, string ETag)> _webhookRevisions = new();
-    private readonly ConcurrentDictionary<(ApiRequestContext Context, string Email), string> _emailIntents = new();
+    private readonly ConcurrentDictionary<(ApiIdentityContext Owner, string Email), string> _emailIntents = new();
     private (ApiRequestContext Context, string Cutoff)? _readCutoff;
+    // The sign-in and profile whose capability read advertised POST /notifications/read.
+    private ApiRequestContext? _batchReadContext;
     public event Action<ApiRequestContext>? MarkedAllRead;
     public bool CanMarkAllRead => _readCutoff is { } snapshot && client.IsCurrentContext(snapshot.Context);
 
@@ -74,12 +78,40 @@ public sealed partial class NotificationsApi(SiloApiClient client)
     public async Task MarkManyReadAsync(ApiRequestContext context, IEnumerable<string> notificationIds, CancellationToken ct = default)
     {
         RequireSeriesContext(context, ct);
-        foreach (var batch in notificationIds.Distinct(StringComparer.Ordinal).Chunk(6))
+        var ids = notificationIds.Distinct(StringComparer.Ordinal).ToArray();
+        var marked = 0;
+        if (_batchReadContext == context)
+        {
+            try
+            {
+                foreach (var batch in ids.Chunk(100))
+                {
+                    RequireSeriesContext(context, ct);
+                    await client.SendRequestAsync<NotificationReadBatchResult>(context, HttpMethod.Post, "/api/v2/notifications/read",
+                        new Dictionary<string, object?> { ["ids"] = batch }, ct);
+                    marked += batch.Length;
+                }
+            }
+            // No such route here, or one id in the batch is gone (the batch then changes nothing):
+            // the rest is written one notification at a time.
+            catch (ApiException error) when (error.StatusCode is 404 or 405 or 501) { }
+        }
+        // Report a missing delivery only after attempting the remaining selections.
+        ApiException? missing = null;
+        foreach (var batch in ids.Skip(marked).Chunk(6))
         {
             RequireSeriesContext(context, ct);
-            await Task.WhenAll(batch.Select(id => MarkReadAsync(context, id, ct)));
+            await Task.WhenAll(batch.Select(async id =>
+            {
+                try { await MarkReadAsync(context, id, ct); }
+                catch (ApiException error) when (error.StatusCode == 404)
+                {
+                    Interlocked.CompareExchange(ref missing, error, null);
+                }
+            }));
         }
         RequireSeriesContext(context, ct);
+        if (missing != null) throw missing;
     }
 
     public async Task MarkAllReadAsync(CancellationToken ct = default)
@@ -105,13 +137,19 @@ public sealed partial class NotificationsApi(SiloApiClient client)
     public async Task<NotificationEmailPreferences> RequestEmailAddressAsync(string email, CancellationToken ct = default)
     {
         var context = client.CaptureContext();
-        var key = (context, email);
-        var intent = _emailIntents.GetOrAdd(key, _ => Guid.NewGuid().ToString());
-        await client.PutAsync<JsonElement>("/api/v2/notifications/email-preferences/address",
-            new Dictionary<string, object?> { ["verification_id"] = intent, ["email"] = email }, ct);
-        _emailIntents.TryRemove(key, out _);
+        await QueueEmailVerificationAsync(context, email, ct);
         if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Notification context changed.", ct);
         return await GetEmailPreferencesAsync(ct);
+    }
+
+    public async Task<NotificationEmailVerificationReceipt> QueueEmailVerificationAsync(ApiRequestContext context, string email, CancellationToken ct = default)
+    {
+        var key = (client.CaptureIdentityContext(), email);
+        var intent = _emailIntents.GetOrAdd(key, _ => Guid.NewGuid().ToString());
+        var receipt = await client.SendRequestAsync<NotificationEmailVerificationReceipt>(context, HttpMethod.Put, "/api/v2/notifications/email-preferences/address",
+            new Dictionary<string, object?> { ["verification_id"] = intent, ["email"] = email }, ct);
+        _emailIntents.TryRemove(key, out _);
+        return receipt;
     }
 
     public Task<NotificationEmailPreferences> ClearEmailAddressAsync(CancellationToken ct = default)
@@ -155,9 +193,12 @@ public sealed partial class NotificationsApi(SiloApiClient client)
 
     public async Task<NotificationWebhook> UpdateWebhookAsync(string id, NotificationWebhookInput input, CancellationToken ct = default)
     {
+        var owner = client.CaptureIdentityContext();
         var context = client.CaptureContext();
         var saved = await client.PutWithETagAsync<NotificationWebhook>($"/api/v2/notifications/webhooks/{Uri.EscapeDataString(id)}",
             JsonSerializer.SerializeToElement(input, V2Json.Options), WebhookRevision(id), ct);
+        // The write is confirmed, but a retired read generation cannot supply the next validator.
+        if (!client.IsCurrentContext(context) && client.IsCurrentIdentityContext(owner)) return saved;
         RememberWebhook(saved, context, ct);
         return saved;
     }

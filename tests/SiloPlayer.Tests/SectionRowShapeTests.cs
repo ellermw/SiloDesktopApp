@@ -83,6 +83,16 @@ public sealed class SectionRowShapeTests
     public void The_servers_own_titles_name_what_some_rows_hold(string? titleKey, string? expected)
         => Assert.Equal(expected, SectionRowShape.ExpectedItemType(titleKey));
 
+    // A poster card takes this from its item, so a mixed row draws its audiobooks square too.
+    [Theory]
+    [InlineData("audiobook", true)]
+    [InlineData("Audiobook", true)]
+    [InlineData("ebook", false)]
+    [InlineData("movie", false)]
+    [InlineData(null, false)]
+    public void An_audiobook_has_a_square_cover_wherever_it_is_drawn(string? type, bool square)
+        => Assert.Equal(square, SectionRowShape.HasSquareCover(type));
+
     [Fact]
     public void A_profile_gets_a_banner_placeholder_only_after_its_home_had_one()
     {

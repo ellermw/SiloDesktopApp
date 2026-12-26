@@ -13,12 +13,17 @@ public sealed class CarouselRail : Grid
     private readonly ScrollViewer _scroll;
     private readonly Button _previous, _next;
     private readonly bool _webUiEdges;
+    private readonly bool _ownArrows;
     private readonly Border? _previousFade, _nextFade;
     private bool _hovered, _focused, _dragging;
     private uint? _pointer;
     private double _startX, _startOffset;
-    public CarouselRail(ScrollViewer scroll, bool webUiEdges = false)
+    /// <summary>Card width plus spacing, for a rail whose cards are not in a StackPanel: paging then stops on whole cards.</summary>
+    public double PageStep { get; set; }
+    /// <param name="ownArrows">False for a rail whose arrows stand elsewhere: see <see cref="Page"/> and <see cref="EdgesChanged"/>.</param>
+    public CarouselRail(ScrollViewer scroll, bool webUiEdges = false, bool ownArrows = true)
     {
+        _ownArrows = ownArrows;
         SiloPlayer.Helpers.ArtworkViewport.For(scroll);
         _webUiEdges = webUiEdges;
         _scroll = scroll; scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
@@ -34,7 +39,7 @@ public sealed class CarouselRail : Grid
         }
         _previous = Arrow("back", webUiEdges ? "Scroll left" : "Previous titles", HorizontalAlignment.Left, -1);
         _next = Arrow("chevron-right", webUiEdges ? "Scroll right" : "Next titles", HorizontalAlignment.Right, 1);
-        Children.Add(_previous); Children.Add(_next);
+        if (ownArrows) { Children.Add(_previous); Children.Add(_next); }
         PointerEntered += (_, _) => { _hovered = true; UpdateArrows(); };
         PointerExited += (_, _) => { _hovered = false; UpdateArrows(); };
         GotFocus += (_, _) => { _focused = true; UpdateArrows(); };
@@ -62,6 +67,13 @@ public sealed class CarouselRail : Grid
         scroll.PointerCanceled += (_, _) => { _pointer = null; _dragging = false; };
         scroll.PointerCaptureLost += (_, _) => { _pointer = null; _dragging = false; };
     }
+
+    /// <summary>Moves by as many whole cards as the rail shows: -1 back, 1 on.</summary>
+    public void Page(int direction) => Move(direction);
+    public bool CanGoBack => _previous.IsEnabled;
+    public bool CanGoOn => _next.IsEnabled;
+    /// <summary>Raised when <see cref="CanGoBack"/> or <see cref="CanGoOn"/> may have changed.</summary>
+    public event Action? EdgesChanged;
 
     private bool HandleNavigationKey(VirtualKey key)
     {
@@ -105,7 +117,7 @@ public sealed class CarouselRail : Grid
     private void Move(int direction)
     {
         var distance = Math.Max(240, _scroll.ViewportWidth * .8);
-        if (_webUiEdges && _scroll.Content is StackPanel panel && panel.Children.FirstOrDefault() is FrameworkElement card)
+        if ((_webUiEdges || !_ownArrows) && _scroll.Content is StackPanel panel && panel.Children.FirstOrDefault() is FrameworkElement card)
         {
             // Match slidesToScroll:auto: page by the number of complete cards
             // in the viewport, preserving aligned card starts at each edge.
@@ -114,6 +126,7 @@ public sealed class CarouselRail : Grid
                 // The .01 keeps a page of N whole cards at N when the viewport is a fraction of a pixel short of them (scaled displays).
                 distance = Math.Max(1, Math.Floor((_scroll.ViewportWidth - panel.Margin.Left - panel.Margin.Right + panel.Spacing) / step + .01)) * step;
         }
+        else if (PageStep > 0) distance = Math.Max(1, Math.Floor(_scroll.ViewportWidth / PageStep + .01)) * PageStep;
         _scroll.ChangeView(Math.Clamp(_scroll.HorizontalOffset + direction * distance, 0, _scroll.ScrollableWidth), null, null, ReduceMotion);
     }
     // Official #4311: with Windows animation effects off, paging and Home/End jump
@@ -123,6 +136,7 @@ public sealed class CarouselRail : Grid
     {
         _previous.IsEnabled = _scroll.HorizontalOffset > 1;
         _next.IsEnabled = _scroll.HorizontalOffset < _scroll.ScrollableWidth - 1;
+        EdgesChanged?.Invoke();
         if (_webUiEdges)
         {
             foreach (var button in new[] { _previous, _next })

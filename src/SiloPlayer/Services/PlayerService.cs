@@ -12,6 +12,7 @@ using SiloPlayer.Core.Models.Auth;
 using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.DirectConnections;
 using SiloPlayer.Helpers;
 using SiloPlayer.Messaging;
 using SiloPlayer.Player;
@@ -215,7 +216,8 @@ public partial class PlayerService : IDisposable
         string Trigger,
         bool WasPaused,
         bool CanRetry,
-        PlaybackStartResponse? RestartSession);
+        PlaybackStartResponse? RestartSession,
+        bool SwitchToAutomatic = false);
     private PlaybackTerminalState? _playbackTerminalState;
     private bool? _recoveryPauseIntentOverride;
     private CancellationTokenSource? _playbackCts;
@@ -273,12 +275,14 @@ public partial class PlayerService : IDisposable
         AuthService authService,
         SiloApiClient apiClient,
         SettingsService settingsService,
-        SettingsApi settingsApi)
+        SettingsApi settingsApi,
+        DirectMediaRouting? directMedia = null)
     {
         _localAuthority = new PlaybackAuthorityScope(apiClient, authService, playbackApi, catalogApi, settingsApi);
         _activeAuthority = _localAuthority;
         _settingsService = settingsService;
         _settingsService.TextWeightChanged += OnOscTextWeightChanged;
+        DirectMedia = directMedia;
         _userStateRevision = DetailCacheInvalidation.AttachUserStateRevision(
             isCurrentIdentity: _localAuthority.ApiClient.IsCurrentIdentityContext);
         _watchDetailFreshness = new(_userStateRevision, finalSaveBarrier: TimeSpan.FromSeconds(5),
@@ -490,9 +494,10 @@ public partial class PlayerService : IDisposable
         int? libraryId = null,
         int? fileId = null,
         PlaybackAuthorityScope? authority = null,
-        ApiRequestContext? expectedContext = null)
+        ApiRequestContext? expectedContext = null,
+        (ApiIdentityContext Owner, PlaybackStartRetryPolicy Retry)? start = null)
         => _watchDetailFreshness.GetCurrentAsync(
-            token => GetOrFetchWatchDetailOnceAsync(contentId, consumePrefetch, token, libraryId, fileId, authority, expectedContext),
+            token => GetOrFetchWatchDetailOnceAsync(contentId, consumePrefetch, token, libraryId, fileId, authority, expectedContext, start),
             _ => _watchDetailPrefetches.Invalidate(WatchPreparationKey(contentId, libraryId, fileId)),
             ct);
 
@@ -503,7 +508,8 @@ public partial class PlayerService : IDisposable
         int? libraryId = null,
         int? fileId = null,
         PlaybackAuthorityScope? authority = null,
-        ApiRequestContext? expectedContext = null)
+        ApiRequestContext? expectedContext = null,
+        (ApiIdentityContext Owner, PlaybackStartRetryPolicy Retry)? start = null)
     {
         authority ??= _activeAuthority;
         ArgumentException.ThrowIfNullOrWhiteSpace(contentId);
@@ -521,9 +527,16 @@ public partial class PlayerService : IDisposable
         if (prefetched != null)
             return prefetched;
 
+        // Retry only the foreground read owned by Play, not hover or detail-page requests.
+        Task<WatchDetailResponse> FetchAsync(CancellationToken token) =>
+            FetchWatchDetailAfterFinalSaveAsync(authority, contentId, libraryId, fileId, token, context);
+        Task<WatchDetailResponse> ReadAsync() => start is { } playback
+            ? authority.PlaybackApi.RetryStartAsync(FetchAsync, playback.Owner, playback.Retry, ct, ct)
+            : FetchAsync(ct);
+
         try
         {
-            var detail = await FetchWatchDetailAfterFinalSaveAsync(authority, contentId, libraryId, fileId, ct, expectedContext).ConfigureAwait(false);
+            var detail = await ReadAsync().ConfigureAwait(false);
             EnsurePreparationAuthority();
             return detail;
         }
@@ -534,7 +547,7 @@ public partial class PlayerService : IDisposable
             // imposing this delay on successful requests.
             await Task.Delay(300, ct).ConfigureAwait(false);
             EnsurePreparationAuthority();
-            var detail = await FetchWatchDetailAfterFinalSaveAsync(authority, contentId, libraryId, fileId, ct, expectedContext).ConfigureAwait(false);
+            var detail = await ReadAsync().ConfigureAwait(false);
             EnsurePreparationAuthority();
             return detail;
         }
@@ -703,6 +716,7 @@ public partial class PlayerService : IDisposable
     /// <summary>Only viewer input enters this boundary. Server commands use SetPaused/SeekRoomTarget.</summary>
     public void RequestUserPauseToggle()
     {
+        if (_live is { } live) { live.TogglePause(); return; }
         _stillWatching.RecordViewerInteraction();
         var paused = !(IsWatchTogetherPlayback ? IsPaused : _subtitleReplanPauseIntent ?? IsPaused);
         // A continuing reload's freeze is not the viewer's pause state.
@@ -723,8 +737,12 @@ public partial class PlayerService : IDisposable
     // viewer's own seek is evidence that someone is still watching.
     private void RequestSeek(double seconds, bool forceResume, PlaybackStartTrigger trigger, string? intent = null)
     {
-        if (!double.IsFinite(seconds)) return;
-        if (trigger == PlaybackStartTrigger.Viewer) _stillWatching.RecordViewerInteraction();
+        if (!double.IsFinite(seconds) || _live != null) return;
+        if (trigger == PlaybackStartTrigger.Viewer)
+        {
+            _stillWatching.RecordViewerInteraction();
+            NoteCompanionSeek(seconds);
+        }
         if (IsWatchTogetherPlayback)
         {
             if (trigger == PlaybackStartTrigger.Viewer || !_roomPartyUpgrades)
@@ -788,6 +806,7 @@ public partial class PlayerService : IDisposable
 
     public void UpdateRoomSeekDisplay()
     {
+        NoteCompanionPosition();
         var target = IsWatchTogetherPlayback ? RoomSeekPosition?.Invoke() : null;
         var value = target?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) ?? "";
         if (ReferenceEquals(_roomSeekDisplayPlayer, _mpv) && value == _lastRoomSeekDisplay) return;
@@ -799,7 +818,11 @@ public partial class PlayerService : IDisposable
     public void RequestUserRelativeSeek(double seconds, bool forceResume = false)
     {
         if (!double.IsFinite(seconds)) return;
-        if (IsWatchTogetherPlayback) RoomTransportRequested?.Invoke("seek_relative", seconds, IsPaused);
+        if (IsWatchTogetherPlayback)
+        {
+            NoteCompanionSeek(UserSeekPosition + seconds);
+            RoomTransportRequested?.Invoke("seek_relative", seconds, IsPaused);
+        }
         else RequestUserSeek(Math.Clamp(CurrentMediaPosition + seconds, 0, Math.Max(Duration, CurrentMediaPosition)), forceResume);
     }
 
@@ -891,6 +914,7 @@ public partial class PlayerService : IDisposable
     /// <summary>Pause / resume the local mpv player.</summary>
     public void SetPaused(bool paused)
     {
+        if (_live is { } live) { live.SetPaused(paused); return; }
         var manager = _playbackManager;
         var sessionId = manager?.SessionId;
         if (!paused && manager?.CurrentSessionEnded == true) return;
@@ -1230,6 +1254,16 @@ public partial class PlayerService : IDisposable
             try
             {
                 session = await manager.ReplanSeekAsync(source, ct).ConfigureAwait(false);
+            }
+            catch (PlaybackPlanTerminalException terminal) when (terminal.Reason == DirectMediaRouting.DirectOnlyUnavailableReason)
+            {
+                // A seek re-anchor cannot move a regular session onto Direct. Stop with the switch action
+                // instead of resuming a path the viewer no longer allows after every refused seek.
+                if (!ct.IsCancellationRequested && generation == Volatile.Read(ref _seekRestartGeneration) &&
+                    ReferenceEquals(manager, _playbackManager) && ReferenceEquals(session, manager.CurrentSession) &&
+                    !manager.CurrentSessionEnded)
+                    EnterPlaybackTerminalState(terminal, mediaPosition, "seek-reanchor", seekPaused, session);
+                return;
             }
             catch (Exception refusal) when (invalidatingCopy && refusal is
                 PlaybackPlanTerminalException { ReplanPreservedTransport: true } or ApiException { ReplanPreservedTransport: true } or
@@ -2273,6 +2307,7 @@ public partial class PlayerService : IDisposable
         bool partyUpgrades = false)
     {
         _roomPartyUpgrades = room != null && partyUpgrades;
+        SetCompanionRoom(room, connectionState);
         if (_mpv == null)
             return;
         UpdateRoomInputBindings();
@@ -2338,7 +2373,8 @@ public partial class PlayerService : IDisposable
     /// <summary>All final writes, including retired identities, required by a normal update close.</summary>
     internal Task AllPendingProgressSaves
     {
-        get { lock (_progressSaveGate) return _pendingProgressSave; }
+        // The last live session's stop is such a write too: without it its stream stays taken for a while.
+        get { lock (_progressSaveGate) return Task.WhenAll(_pendingProgressSave, Volatile.Read(ref _liveStopping)); }
     }
 
     private ApiIdentityContext? ProgressIdentityFor(PlaybackManager? manager) =>
@@ -2810,6 +2846,8 @@ public partial class PlayerService : IDisposable
 
     public void Minimize()
     {
+        // A channel has no minimized player to go to.
+        if (IsLiveTv) return;
         if (State == PlayerState.Expanded || State == PlayerState.Fullscreen)
         {
             if (State == PlayerState.Fullscreen)
@@ -3096,6 +3134,9 @@ public partial class PlayerService : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 if (expectedOwner.HasValue && (!IsCurrentOwner() || (supersedesPreparation && closeGeneration != Volatile.Read(ref _closeGeneration))))
                 { ReportAbandonedPlayback(expectedOwner); return; }
+                // A live channel gives its stream and the player up before anything else starts, whoever asked for it.
+                if (_live != null) await CloseAsync();
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(_activeAuthority, nextAuthority))
                 {
                     await CloseAsync();
@@ -3315,13 +3356,16 @@ public partial class PlayerService : IDisposable
             if (requestManager?.CurrentSessionEnded == true)
                 throw new OperationCanceledException("Playback session ended during preparation.", requestToken);
         }
+        var progressIdentity = expectedOwner?.Identity ?? authority.ApiClient.CaptureIdentityContext();
         async Task<T> PrepareReadAsync<T>(Func<ApiRequestContext?, Task<T>> prepare)
         {
             for (var attempt = 0; ; attempt++)
             {
                 EnsureCurrentOwner();
-                ApiRequestContext? context = expectedOwner.HasValue ? authority.ApiClient.CaptureContext() : null;
+                var context = authority.ApiClient.CaptureContext();
                 EnsureCurrentOwner();
+                if (!authority.ApiClient.IsCurrentIdentityContext(progressIdentity))
+                    throw new OperationCanceledException("Playback owner changed.", requestToken);
                 try
                 {
                     var result = await prepare(context);
@@ -3329,7 +3373,7 @@ public partial class PlayerService : IDisposable
                     return result;
                 }
                 catch (OperationCanceledException ex) when (!requestToken.IsCancellationRequested && IsCurrentOwner() &&
-                    context is { } read && !authority.ApiClient.IsCurrentContext(read))
+                    authority.ApiClient.IsCurrentIdentityContext(progressIdentity) && !authority.ApiClient.IsCurrentContext(context))
                 {
                     // Retry retired reads once, never recapturing a departed
                     // account/profile. Session creation is outside this helper.
@@ -3452,6 +3496,7 @@ public partial class PlayerService : IDisposable
             }
             retiringManager.ProgressReportingFailed -= OnProgressReportingFailed;
             retiringManager.SessionEnded -= OnPlaybackSessionEnded;
+            WatchDirectTransport(null);
             _playbackManager = null;
             if (ReferenceEquals(_playbackProgressOwner?.Manager, retiringManager)) _playbackProgressOwner = null;
             _ = FinishClosingSessionAsync(retiringManager, retiringSessionTask);
@@ -3467,6 +3512,7 @@ public partial class PlayerService : IDisposable
         _completedAudiobook = null;
         ContentId = contentId;
         ActiveLibraryId = libraryId;
+        BeginCompanionPlay(contentId, fileId);
         if (string.IsNullOrWhiteSpace(shuffleId)) _shuffleController?.Leave();
         else if (shuffleStart != null) _shuffleController = shuffleStart.Controller;
         else ShuffleController.Attach(shuffleId);
@@ -3515,29 +3561,34 @@ public partial class PlayerService : IDisposable
                     MaxChannels = 8,
                 }
                 : null;
-            var progressIdentity = expectedOwner?.Identity ?? authority.ApiClient.CaptureIdentityContext();
             _playbackManager = requestManager = new PlaybackManager(_playbackApi, _catalogApi, _authService, _apiClient, passthrough)
             {
                 IsMeteredConnection = () => PlaybackConnectionNetwork.CaptureForQuality().Metered,
                 FlushPlanSummaryBeforeStart = FlushBufferingSummaryBeforeStart,
+                // Direct connections belong to the signed-in desktop account only, never a SiloCast or room authority.
+                DirectMedia = ReferenceEquals(authority, _localAuthority) ? this.DirectMedia : null,
             };
             _playbackProgressOwner = new(_playbackManager, progressIdentity, authority.SettingsApi.CaptureSettingsIdentityContext());
             _playbackManager.ProgressReportingFailed += OnProgressReportingFailed;
             _playbackManager.SessionEnded += OnPlaybackSessionEnded;
+            FollowCompanionReports(_playbackManager);
 
             // Start the network request before initializing libmpv. The native
             // window remains hidden until SetState below, but first playback
             // no longer pays the watch-detail and mpv startup costs serially.
             // On deliberate hover the task is usually already complete, while
             // direct clicks still benefit from this overlap.
+            var startRetry = new PlaybackStartRetryPolicy();
+            Task<WatchDetailResponse> ReadStartWatchAsync(ApiRequestContext? context) =>
+                GetOrFetchWatchDetailCoreAsync(contentId, consumePrefetch: true, ct: requestToken, libraryId: watchLibraryId,
+                    fileId: fileId, authority: authority, expectedContext: context, start: (progressIdentity, startRetry));
             WatchDetailResponse watchDetail;
             // A page can hold its /watch snapshot across a Reset Progress or
             // watched toggle; only trust it when no mutation happened since.
             if (expectedOwner.HasValue)
             {
                 EnsureMpvInitialized();
-                watchDetail = await PrepareReadAsync(context => GetOrFetchWatchDetailCoreAsync(contentId, consumePrefetch: true,
-                    ct: requestToken, libraryId: watchLibraryId, fileId: fileId, authority: authority, expectedContext: context));
+                watchDetail = await PrepareReadAsync(ReadStartWatchAsync);
             }
             else if (prefetchedWatchDetail != null &&
                 string.Equals(prefetchedWatchDetail.ContentId, contentId, StringComparison.Ordinal) &&
@@ -3553,12 +3604,7 @@ public partial class PlayerService : IDisposable
                 // call below consumes it after libmpv initialization finishes.
                 PrefetchWatchDetailCore(contentId, _activeAuthority, watchLibraryId, fileId);
                 EnsureMpvInitialized();
-                watchDetail = await GetOrFetchWatchDetailCoreAsync(
-                    contentId,
-                    consumePrefetch: true,
-                    ct: requestToken,
-                    libraryId: watchLibraryId,
-                    fileId: fileId);
+                watchDetail = await PrepareReadAsync(ReadStartWatchAsync);
             }
             EnsureCurrentOwner();
             _playbackManager.UseWatchDetail(watchDetail);
@@ -3615,7 +3661,7 @@ public partial class PlayerService : IDisposable
             // tracks and refine compatibility on the source it actually plays.
             var selectedAudioTrackIndex = audioTrackIndex;
             var qualityPreferences = await PrepareReadAsync(context =>
-                _playbackManager.ResolveQualityPreferencesAsync(requestToken, context));
+                _playbackManager.ResolveQualityPreferencesAsync(requestToken, context, startRetry));
             EnsureCurrentOwner();
             var candidateVersion = SelectVersion(watchDetail, fileId, qualityPreferences.Quality)
                 ?? throw new InvalidOperationException("No playable version found.");
@@ -3821,6 +3867,7 @@ public partial class PlayerService : IDisposable
                 CancelPendingFileLoadTimeout();
                 StopDirectStreamProxy();
                 StopHlsProxy();
+                WatchDirectTransport(null);
                 _playbackManager = null;
                 _playbackCts = null;
                 IsLoading = false;
@@ -3867,6 +3914,7 @@ public partial class PlayerService : IDisposable
                 _playbackManager.ProgressReportingFailed -= OnProgressReportingFailed;
                 _playbackManager.SessionEnded -= OnPlaybackSessionEnded;
                 _playbackManager.Dispose();
+                WatchDirectTransport(null);
                 _playbackManager = null;
             }
             _playbackCts?.Dispose();
@@ -3897,7 +3945,7 @@ public partial class PlayerService : IDisposable
     {
         if (ex is PlaybackPlanTerminalException terminal)
         {
-            var description = PlaybackFailureDescription.Describe(terminal);
+            var description = ForShellErrorSurface(PlaybackFailureDescription.Describe(terminal), terminal.Reason);
             return (description.Title, description.Message);
         }
         if (ex is ApiException api)
@@ -4154,7 +4202,16 @@ public partial class PlayerService : IDisposable
             var output = new NativeOutputOwner(SessionCurrent, fileOwner, prepared.LocalUrl) { Session = manager.CurrentSession };
             output.Plan = prepared.Plan;
             _nativeOutputOwner = output;
-            try { mpv.LoadFile(prepared.LocalUrl, null, prepared.MpvLoadStartSeconds, fileGeneration: fileOwner); }
+            WatchDirectTransport(prepared.DirectTransport);
+            try
+            {
+                // A direct session's in-process reader goes through its gateway handler; every other load is unchanged.
+                if (prepared.DirectTransport is { } directTransport)
+                    mpv.LoadFileWithMediaHandler(prepared.LocalUrl, prepared.MpvLoadStartSeconds, fileOwner,
+                        () => CreateDirectReaderHandler(directTransport));
+                else
+                    mpv.LoadFile(prepared.LocalUrl, null, prepared.MpvLoadStartSeconds, fileGeneration: fileOwner);
+            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 ReportNativePlanFailure(PlaybackRouteFailure.MediaLoad, output);
@@ -4555,6 +4612,7 @@ public partial class PlayerService : IDisposable
 
     private void CheckPlaybackStall()
     {
+        if (_live != null) return;
         // Timer callbacks may overlap when a native read outlasts the period.
         // Own the whole callback, including detector/recovery bookkeeping after
         // the buffering sample, without making UI callers wait for the owner.
@@ -4640,7 +4698,7 @@ public partial class PlayerService : IDisposable
         {
             "progress-reporting-failed" or "file-load-timeout" or "buffering-stalled" or
             "position-stalled" or "direct-transport-error" or "file-load-error" or
-            "playback-error" => reason,
+            "playback-error" or DirectPathUnavailableRecoveryReason => reason,
             _ => "other-playback-recovery"
         };
         _mpv?.Diagnostics?.Record("recovery_requested", new { reason = diagnosticReason, position = currentPosition });
@@ -4782,10 +4840,22 @@ public partial class PlayerService : IDisposable
         try
         {
             PlaybackStartResponse? replannedSession = null;
-            if (manager.CurrentSession != null && !manager.SessionRetirementPending &&
-                session.ProtocolVersion >= 3 &&
-                !string.Equals(reason, "progress-reporting-failed", StringComparison.Ordinal) &&
-                !string.Equals(reason, "viewer-retry", StringComparison.Ordinal))
+            // App rule 6, whatever noticed it first: a lost direct path is never reopened or retried. automatic replans once
+            // on the regular path; direct_only throws the typed terminal, shown below as "Direct connection unavailable".
+            // A viewer retry instead starts a fresh attempt below, which asks for direct again when the path is back.
+            var directPathLost = IsDirectPathLost(session) && !string.Equals(reason, "viewer-retry", StringComparison.Ordinal);
+            if (reason == DirectPathUnavailableRecoveryReason && !directPathLost && manager.CurrentSession != null &&
+                !manager.SessionRetirementPending)
+            {
+                // The accepted plan had already left the path that was lost, but its own load never happened. It did not
+                // fail: open it.
+                replannedSession = session;
+            }
+            else if (manager.CurrentSession != null && !manager.SessionRetirementPending &&
+                (directPathLost ||
+                 session.ProtocolVersion >= 3 &&
+                 !string.Equals(reason, "progress-reporting-failed", StringComparison.Ordinal) &&
+                 !string.Equals(reason, "viewer-retry", StringComparison.Ordinal)))
             {
                 var classification = reason switch
                 {
@@ -4795,11 +4865,13 @@ public partial class PlayerService : IDisposable
                 };
                 try
                 {
-                    replannedSession = await manager.RecoverPlaybackFailureAsync(
-                        sessionPosition,
-                        classification,
-                        reason,
-                        ct).ConfigureAwait(false);
+                    replannedSession = directPathLost
+                        ? await manager.ReplanRegularAfterDirectLossAsync(sessionPosition, session, ct).ConfigureAwait(false)
+                        : await manager.RecoverPlaybackFailureAsync(
+                            sessionPosition,
+                            classification,
+                            reason,
+                            ct).ConfigureAwait(false);
                     // Reopening the same direct stream asks the server nothing; ask once first (official protocol v3 §6.3).
                     if (ReferenceEquals(session, replannedSession))
                         replannedSession = await manager.ConfirmSessionAsync(ct, sessionPosition).ConfigureAwait(false) ?? session;
@@ -4854,7 +4926,7 @@ public partial class PlayerService : IDisposable
             }
 
             if (!sessionMissing && manager.CurrentSession != null && !manager.SessionRetirementPending &&
-                previousPlan != null &&
+                previousPlan != null && !IsDirectPathLost(session) &&
                 PlaybackRecoveryPolicy.CanReloadCurrentDirectSession(
                     previousPlan.TransportKind,
                     reason))
@@ -4994,15 +5066,20 @@ public partial class PlayerService : IDisposable
         // Retire the failed session and use the existing XAML startup error.
         if (!_transportHasFirstOutput && !IsAudiobook)
         {
-            ShowStartupPlaybackFailure(description);
+            ShowStartupPlaybackFailure(ForShellErrorSurface(description, terminal?.Reason));
             return;
         }
+        // A direct_only stop also offers "Switch to Automatic", which changes the setting and then retries the same way.
+        var switchToAutomatic = DirectConnectionPresentation.OffersSwitchToAutomatic(terminal?.Reason, description.CanRetry);
         _playbackTerminalState = new PlaybackTerminalState(
             Math.Max(0, position),
-            terminal?.Reason == "direct_recovery_exhausted" ? "viewer-retry" : trigger,
+            // A direct_only stop retries as a fresh attempt too: its own direct path is gone for good, a new start may have one.
+            terminal?.Reason is "direct_recovery_exhausted" or DirectMediaRouting.DirectOnlyUnavailableReason ? "viewer-retry" : trigger,
             wasPaused,
             description.CanRetry,
-            retainedSession);
+            retainedSession,
+            switchToAutomatic);
+        SyncCompanion();
         SetConnectionMediaActive(false);
 
         _mpv?.Pause();
@@ -5016,6 +5093,7 @@ public partial class PlayerService : IDisposable
                 ["title"] = description.Title,
                 ["message"] = description.Message,
                 ["can_retry"] = description.CanRetry,
+                ["switch_automatic"] = switchToAutomatic,
             }));
 
         if (loadingOwner != null)
@@ -5623,6 +5701,7 @@ public partial class PlayerService : IDisposable
         if (IsAudiobook || _videoWindow == null || _postRollVideoEnded)
             return;
 
+        SyncCompanion();
         if (State == PlayerState.Fullscreen || _videoWindow.IsFullscreen)
         {
             _restoreFullscreenAfterPostRollContinue = true;
@@ -5848,7 +5927,12 @@ public partial class PlayerService : IDisposable
         double ResumeAfterLoadSeconds,
         double TimelineOffsetSeconds,
         double? DurationSeconds,
-        bool CanSeekAnywhere);
+        bool CanSeekAnywhere)
+    {
+        // Not a constructor parameter: the native regression fixtures build this record by reflection with the seven
+        // positional values above.
+        public DirectMediaSessionTransport? DirectTransport { get; init; }
+    }
 
     /// <summary>
     /// Converts the semantic playback decision returned by /playback/start into
@@ -5867,12 +5951,16 @@ public partial class PlayerService : IDisposable
         var knownDuration = GetKnownDuration(session, version);
         mediaStartSeconds = Math.Max(0, mediaStartSeconds);
 
+        // A plan that answered direct carries its media through the direct-connection gateway; every other plan is
+        // prepared exactly as before (app rule 5).
+        var directTransport = session.DirectTransport;
         var localUrl = plan.IsHls
-            ? PrepareHlsStreamForMpv(NormalizePlaybackUrl(remoteStreamUrl))
+            ? PrepareHlsStreamForMpv(NormalizePlaybackUrl(remoteStreamUrl), directTransport)
             : PrepareDirectStreamForMpv(
                 remoteStreamUrl,
                 session.PlayMethod,
-                supportsRanges: session.CanSeekAnywhere);
+                supportsRanges: session.CanSeekAnywhere,
+                directTransport);
         return Task.FromResult(new PreparedPlaybackTransport(
             plan,
             localUrl,
@@ -5882,7 +5970,10 @@ public partial class PlayerService : IDisposable
             ResumeAfterLoadSeconds: 0,
             TimelineOffsetSeconds: Math.Max(0, session.TimelineOffsetSeconds),
             DurationSeconds: knownDuration,
-            CanSeekAnywhere: session.CanSeekAnywhere));
+            CanSeekAnywhere: session.CanSeekAnywhere)
+        {
+            DirectTransport = directTransport,
+        });
     }
 
     private static double? GetKnownDuration(PlaybackStartResponse session, FileVersion version)
@@ -5951,7 +6042,8 @@ public partial class PlayerService : IDisposable
         }
     }
 
-    private string PrepareDirectStreamForMpv(string remoteStreamUrl, string? playMethod, bool supportsRanges)
+    private string PrepareDirectStreamForMpv(string remoteStreamUrl, string? playMethod, bool supportsRanges,
+        DirectMediaSessionTransport? directTransport = null)
     {
         if (string.IsNullOrWhiteSpace(remoteStreamUrl))
             throw new InvalidOperationException("No direct stream URL available.");
@@ -5962,14 +6054,18 @@ public partial class PlayerService : IDisposable
         if (supportsRanges && string.Equals(playMethod, "direct", StringComparison.OrdinalIgnoreCase) &&
             MpvPlayer.CanOpenSignedDirectStream(remoteStreamUrl))
         {
+            // mpv receives a per-load silo-direct key, never this URL; the in-process reader fetches it (through the
+            // direct session's handler when there is one, see BeginMpvLoad).
             LogToFile("state_trace.txt", "Direct stream via native mpv HTTP: bounded ranges, no local relay");
             return remoteStreamUrl;
         }
 
         var streamingApi = _apiClient;
         var identity = streamingApi.CaptureIdentityContext();
+        // A direct session's media goes through its gateway handler; without one the proxy uses its own client.
         _directStreamProxy = new DirectStreamProxy(remoteStreamUrl, new Uri(identity.BaseUrl),
-            () => streamingApi.GetAccessTokenForIdentity(identity), supportsRanges: supportsRanges);
+            () => streamingApi.GetAccessTokenForIdentity(identity), supportsRanges: supportsRanges,
+            mediaHandler: directTransport?.CreateHandler(CreateRegularMediaHandler()));
         var localUrl = _directStreamProxy.Start();
         LogToFile(
             "state_trace.txt",
@@ -5978,7 +6074,8 @@ public partial class PlayerService : IDisposable
         return localUrl;
     }
 
-    private string PrepareHlsStreamForMpv(string remoteManifestUrl)
+    private string PrepareHlsStreamForMpv(string remoteManifestUrl,
+        DirectMediaSessionTransport? directTransport = null)
     {
         if (string.IsNullOrWhiteSpace(remoteManifestUrl))
             throw new InvalidOperationException("No HLS manifest URL available.");
@@ -5987,8 +6084,12 @@ public partial class PlayerService : IDisposable
         StopHlsProxy();
         var streamingApi = _apiClient;
         var identity = streamingApi.CaptureIdentityContext();
-        _hlsProxy = new HlsProxy(remoteManifestUrl, new Uri(identity.BaseUrl),
-            () => streamingApi.GetAccessTokenForIdentity(identity));
+        _hlsProxy = directTransport == null
+            ? new HlsProxy(remoteManifestUrl, new Uri(identity.BaseUrl),
+                () => streamingApi.GetAccessTokenForIdentity(identity))
+            : new HlsProxy(remoteManifestUrl, new Uri(identity.BaseUrl),
+                () => streamingApi.GetAccessTokenForIdentity(identity),
+                directTransport.CreateHandler(CreateRegularMediaHandler()));
         var localUrl = _hlsProxy.Start();
         LogToFile("state_trace.txt", $"HLS stream via local proxy: local={PlaybackUrlRedactor.Redact(localUrl)}");
         return localUrl;
@@ -6546,6 +6647,7 @@ public partial class PlayerService : IDisposable
 
         _mpvPositionHandler = (pos) =>
         {
+            if (_live != null) return;
             if (IsSwitchingContent || _completedAudiobook != null)
                 return;
 
@@ -6554,6 +6656,7 @@ public partial class PlayerService : IDisposable
             Position = mediaPosition;
             UpdatePlaybackManagerPosition(mediaPosition, IsPaused);
             InvokeSubscribersSafely(PositionChanged, mediaPosition, nameof(PositionChanged));
+            NoteCompanionPosition();
             if (IsAudiobook)
                 _ = ReportAudiobookProgressAsync(mediaPosition);
 
@@ -6589,6 +6692,7 @@ public partial class PlayerService : IDisposable
 
         _mpvDurationHandler = (dur) =>
         {
+            if (_live != null) return;
             if (_switchingContent)
                 return;
 
@@ -6605,6 +6709,7 @@ public partial class PlayerService : IDisposable
 
         _mpvPauseHandler = (paused) =>
         {
+            if (_live != null) { OnLivePauseChanged(paused); return; }
             if (!_idleRemuxResume.IsReopening && !paused && TryReopenIdleRemux()) return;
             _idleRemuxResume.ObservePause(paused, _switchingContent || IsLoading, DateTimeOffset.UtcNow);
             IsPaused = paused;
@@ -6625,12 +6730,14 @@ public partial class PlayerService : IDisposable
             UpdatePlaybackManagerPosition(mediaPosition, paused);
             if (!_closing && !_switchingContent && State != PlayerState.Idle)
                 _ = ReportSeekProgressAsync(mediaPosition, paused);
+            SyncCompanion();
             InvokeSubscribersSafely(PauseChanged, paused, nameof(PauseChanged));
         };
         _mpv.PauseChanged += _mpvPauseHandler;
 
         _mpvBufferingHandler = (buffering) =>
         {
+            if (_live is { } live) { live.OnBuffering(buffering); return; }
             if (ReferenceEquals(player, _mpv)) ObserveBufferingQualityCore(buffering);
             SynchronizeConnectionMediaActivity(buffering: buffering);
             LogToFile("state_trace.txt", $"BufferingForCache changed: {buffering} pos={_mpv?.Position:F1} paused={_mpv?.IsPaused}");
@@ -6641,6 +6748,7 @@ public partial class PlayerService : IDisposable
 
         _mpvFileLoadedHandler = () =>
         {
+            if (_live is { } live) { live.OnFileLoaded(); return; }
             var output = _nativeOutputOwner;
             (double MediaPosition, double Position, bool Fast, bool Resume)? copySeek = null;
             if (output != null)
@@ -6804,6 +6912,7 @@ public partial class PlayerService : IDisposable
 
         _mpvPlaybackRestartedHandler = () =>
         {
+            if (_live is { } live) { live.OnPictureShown(); return; }
             var restartedAt = Environment.TickCount64;
             var output = _nativeOutputOwner;
             // Native events order FILE_LOADED before PLAYBACK_RESTART. An old
@@ -6840,10 +6949,19 @@ public partial class PlayerService : IDisposable
         };
         _mpv.PlaybackRestarted += _mpvPlaybackRestartedHandler;
 
-        _mpvPlaybackEndedHandler = () => HandleMpvEndSignal("end-file");
+        _mpvPlaybackEndedHandler = () =>
+        {
+            if (_live is { } live) { live.OnEnded(); return; }
+            HandleMpvEndSignal("end-file");
+        };
         _mpv.PlaybackEnded += _mpvPlaybackEndedHandler;
 
-        _mpvEofReachedHandler = () => HandleMpvEndSignal("eof-reached");
+        _mpvEofReachedHandler = () =>
+        {
+            // A live stream's end is told by the end of its file.
+            if (_live != null) return;
+            HandleMpvEndSignal("eof-reached");
+        };
         _mpv.EofReached += _mpvEofReachedHandler;
 
         _mpvPlaybackErrorHandler = HandleMpvPlaybackError;
@@ -6901,6 +7019,8 @@ public partial class PlayerService : IDisposable
 
     private void HandleMpvFailure(string message, bool directTransport)
     {
+        // A live channel hears of its own load's failure alone (ReportOwnedInputFailure).
+        if (_live != null) return;
         LogToFile(
             "state_trace.txt",
             $"PlaybackError: {message} _switchingContent={_switchingContent} " +
@@ -8788,6 +8908,14 @@ public partial class PlayerService : IDisposable
             catch (OperationCanceledException) when (watchStop.IsCancellationRequested) { }
         }
         var watch = WatchOwnerAsync();
+        // A direct session's sidecars go through its gateway handler (pooled pipe connections are shared), with the shared
+        // client's own handler settings for a sidecar on another origin; a regular session keeps the shared client. The
+        // local deliberately takes the shared client's name, so every read below names "the sidecar download client" of
+        // this session.
+        using var directSidecarClient = session?.DirectTransport is { } directTransport
+            ? new HttpClient(directTransport.CreateHandler(new HttpClientHandler()), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan }
+            : null;
+        var SubtitleSidecarDownloadClient = directSidecarClient ?? PlayerService.SubtitleSidecarDownloadClient;
         string? path = null;
         var allowUrlFallback = true;
         async Task<SubtitlePrefetchOutcome> ReadUrlFallbackAsync()
@@ -8882,13 +9010,20 @@ public partial class PlayerService : IDisposable
         {
             return CurrentOwner() ? SubtitlePrefetchOutcome.TimedOut : SubtitlePrefetchOutcome.Retired;
         }
+        catch (DirectMediaPathUnavailableException ex)
+        {
+            // Never retried or sent another way: the session's transport already replans or stops playback.
+            LogToFile("state_trace.txt", $"Subtitle sidecar prefetch stopped: direct path unavailable ({ex.Reason})");
+            return CurrentOwner() ? SubtitlePrefetchOutcome.Error : SubtitlePrefetchOutcome.Retired;
+        }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException)
         {
             LogToFile("state_trace.txt", $"Subtitle sidecar prefetch skipped: {ex.GetType().Name}");
             if (!CurrentOwner()) return SubtitlePrefetchOutcome.Retired;
             if (!allowUrlFallback) return SubtitlePrefetchOutcome.Error;
             try { return await ReadUrlFallbackAsync(); }
-            catch (Exception fallbackError) when (fallbackError is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException or OperationCanceledException)
+            catch (Exception fallbackError) when (fallbackError is HttpRequestException or IOException or InvalidDataException or
+                UnauthorizedAccessException or OperationCanceledException or DirectMediaPathUnavailableException)
             {
                 return !CurrentOwner() ? SubtitlePrefetchOutcome.Retired :
                     fallbackError is OperationCanceledException ? SubtitlePrefetchOutcome.TimedOut : SubtitlePrefetchOutcome.Error;
@@ -8987,6 +9122,7 @@ public partial class PlayerService : IDisposable
 
         _mpv.SendScriptMessage("osc-set-stream-info", playMethodDisplay, streamType, protocol, vcDisplay, acDisplay,
             (pi?.TargetVideoBitrateKbps ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture), session.PlayMethod ?? "");
+        SendConnectionPathToOsc();
     }
 
     private string BuildRequestedSourceLabel(FileVersion currentVersion)
@@ -9513,6 +9649,11 @@ public partial class PlayerService : IDisposable
 
         var dispatch = App.MainWindowInstance?.DispatcherQueue ?? _nativeMenuDispatcher;
         if (dispatch == null) return;
+        if (args[0].StartsWith("silo-live-", StringComparison.Ordinal))
+        {
+            dispatch.TryEnqueue(() => OnLiveScriptMessage(args));
+            return;
+        }
 
         switch (args[0])
         {
@@ -9529,6 +9670,14 @@ public partial class PlayerService : IDisposable
             case "silo-native-menu-input":
                 if (args.Length == 4)
                     dispatch.TryEnqueue(() => HandleNativeMenuInput(args[1], args[2], args[3]));
+                break;
+            case "silo-companion-metrics":
+            case "silo-companion-toggle":
+            case "silo-companion-chip":
+            case "silo-companion-close":
+            case "silo-companion-back":
+            case "silo-companion-back-dismiss":
+                dispatch.TryEnqueue(() => HandleCompanionMessage(args));
                 break;
             case "silo-stats-panel-rows":
                 if (args.Length == 3)
@@ -9552,6 +9701,9 @@ public partial class PlayerService : IDisposable
                 break;
             case "silo-playback-retry":
                 dispatch.TryEnqueue(() => _ = RetryPlaybackFromTerminalAsync());
+                break;
+            case "silo-playback-switch-automatic":
+                dispatch.TryEnqueue(() => _ = SwitchToAutomaticFromTerminalAsync());
                 break;
             case "silo-fullscreen-toggle":
                 dispatch.TryEnqueue(ToggleFullscreenFromOsc);
@@ -10237,6 +10389,7 @@ public partial class PlayerService : IDisposable
     public void HandleWindowMinimized(bool minimized)
     {
         if (State == PlayerState.Idle) return;
+        _live?.SetShown(!minimized);
         if (minimized && State != PlayerState.PictureInPicture)
             _videoWindow?.Hide();
         else if (_postRollActive && !_postRollVideoEnded)
@@ -10281,6 +10434,7 @@ public partial class PlayerService : IDisposable
     private async Task CloseCoreAsync()
     {
         Interlocked.Increment(ref _closeGeneration);
+        await StopLiveChannelAsync();
         EndBufferingQuality();
         var closingAuthority = _activeAuthority;
         await Task.WhenAny(FlushSubtitleOffsetAsync(), Task.Delay(2000));
@@ -10368,6 +10522,7 @@ public partial class PlayerService : IDisposable
         {
             closingManager.ProgressReportingFailed -= OnProgressReportingFailed;
             closingManager.SessionEnded -= OnPlaybackSessionEnded;
+            if (ReferenceEquals(_playbackManager, closingManager)) WatchDirectTransport(null);
             if (ReferenceEquals(_playbackManager, closingManager))
                 _playbackManager = null;
             if (ReferenceEquals(_playbackProgressOwner?.Manager, closingManager)) _playbackProgressOwner = null;
@@ -10463,9 +10618,11 @@ public partial class PlayerService : IDisposable
     public void Dispose()
     {
         _settingsService.TextWeightChanged -= OnOscTextWeightChanged;
+        if (_live is { } live) StopLiveChannel(live);
         DetachPlaybackLocalization();
         RetirePendingSubtitleReadyRefresh();
         RetireNativeMenus();
+        DisposeCompanion();
         ResetVideoPlaybackRateSession();
         _volumePersistenceDisposed = true;
         try { _volumeSaveTimer?.Stop(); } catch { /* Dispatcher may be shutting down. */ }
@@ -10512,6 +10669,7 @@ public partial class PlayerService : IDisposable
             _playbackManager.ProgressReportingFailed -= OnProgressReportingFailed;
             _playbackManager.SessionEnded -= OnPlaybackSessionEnded;
             _playbackManager.Dispose();
+            WatchDirectTransport(null);
             _playbackManager = null;
         }
         _mpv?.Dispose();
@@ -11683,6 +11841,8 @@ public partial class PlayerService : IDisposable
             case "seek":
                 var pos = cmd.GetNumber("position", "position_seconds", "seconds");
                 if (pos == null) return Complete(new CommandResult { Status = "rejected", Error = "missing_seek_position" });
+                // Someone chose this position for the viewer, so to the companion it is the viewer's seek.
+                NoteCompanionSeek(pos.Value);
                 SeekFastTo(pos.Value);
                 return Complete(new CommandResult());
 

@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Services;
 
@@ -26,6 +27,24 @@ public sealed partial class AdminIntegrationsPage
         ["recommendations.cowatch_cron"] = "30 4 * * *", ["recommendations.recommendations_cron"] = "0 5 * * *",
         ["recommendations.taste_decay_half_life_days"] = "180", ["recommendations.diversity_lambda"] = "0.7"
     };
+    private TextBlock? _textModelDescription;
+    /// <summary>Whether the server's text model also writes recaps and answers questions; null until read, or to be read again.</summary>
+    private bool? _writesRecaps;
+    private bool _writesRecapsShown;
+    private string TextModelDescription() => _writesRecapsShown
+        ? AdminText.T("web.admin.settings.ai.text.taglineWithRecapsAndQuestions")
+        : "Choose the provider and model used for translation and metadata.";
+    private async Task ReadWritesRecapsAsync(MonitorAuthorityLease lease)
+    {
+        if (_writesRecaps != null) return;
+        try { _writesRecaps = (await _api.GetWatchCompanionAsync(lease)).Available; }
+        catch (Exception) { /* A failed read keeps the sentence shown; the next read of the page asks again. */ }
+    }
+    private void ShowTextModelDescription()
+    {
+        if (_writesRecaps is { } writes) _writesRecapsShown = writes;
+        if (_textModelDescription != null) _textModelDescription.Text = TextModelDescription();
+    }
     private string Value(string key, string fallback = "")
     {
         var state = _controller?.State;
@@ -37,10 +56,12 @@ public sealed partial class AdminIntegrationsPage
         var host = new StackPanel { Spacing = 16 };
         if (_route == AdminRoute.AiSettings)
         {
-            host.Children.Add(Group("Text model", "Choose the provider and model used for translation and metadata.",
+            var textModel = Group("Text model", TextModelDescription(),
                 ProviderField("ai.text_provider_id", "Text provider"), ModelField("ai.chat_model", "Text model"),
                 BuildTextModelAdvanced(),
-                ActionRow("Test text model", "AdminAiTextCheck", () => CheckModelAsync("ai_chat", AdminIntegrationsSettings.TextKeys))));
+                ActionRow("Test text model", "AdminAiTextCheck", () => CheckModelAsync("ai_chat", AdminIntegrationsSettings.TextKeys)));
+            _textModelDescription = (TextBlock)((StackPanel)textModel.Child).Children[1];
+            host.Children.Add(textModel);
             host.Children.Add(Group("Speech to text", "Connect a speech-capable provider before enabling transcription.",
                 ProviderField("ai.speech_provider_id", "Speech provider"), ModelField("ai.asr_model", "Speech model"),
                 ActionRow("Test speech model", "AdminAiSpeechCheck", () => CheckModelAsync("ai_transcription", AdminIntegrationsSettings.SpeechKeys))));
@@ -138,12 +159,17 @@ public sealed partial class AdminIntegrationsPage
             if (controller.State.Error != null) return;
         }
     }
+    private (IReadOnlyDictionary<string, string> Values, string? Account)? _textCheck;
+    private string? TextAccountId => Value("ai.auth_mode") == "chatgpt" ? _connection?.ActiveClientId : null;
     private async Task CheckModelAsync(string kind, IReadOnlyList<string> keys) => await RunCommandAsync(async lease =>
     {
         var state = _controller!.State;
         var values = keys.ToDictionary(key => key, key => Value(key));
+        var account = TextAccountId;
         var result = await _api.CheckModelAsync(lease, kind, values, state.DirtyKeys.Where(keys.Contains).ToArray());
-        SetDomainStatus(lease, (result.Success ? "Connection succeeded. " : "Connection failed. ") + result.Message);
+        if (!_active || !lease.IsCurrent) return;
+        UpdateDomainStatus((result.Success ? "Connection succeeded. " : "Connection failed. ") + result.Message);
+        if (kind == "ai_chat") _textCheck = (values, account);
     });
 
     private bool FeatureReady(string key) => key switch

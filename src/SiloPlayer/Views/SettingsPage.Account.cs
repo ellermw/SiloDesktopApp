@@ -395,9 +395,10 @@ public sealed partial class SettingsPage
                 host.Children.Add(unavailable);
                 return;
             }
-            var definitions = DeviceSettingDisplay.ForRevision(capabilities.Revision);
+            var definitions = await OfferedDeviceSettingsAsync(DeviceSettingDisplay.ForRevision(capabilities.Revision));
+            if (generation != _deviceDetailGeneration) return;
             await api.PendingNextUpSave;
-            var effective = await api.GetContractEffectiveSettingsAsync(context, definitions.Select(definition => definition.Key), device.DeviceId, device.ProfileId);
+            var effective = await api.ReadPlaybackSettingsAsync(context, definitions.Select(definition => definition.Key), device);
             if (generation != _deviceDetailGeneration || !api.IsCurrentContext(context)) return;
             var values = effective.Settings.ToDictionary(value => value.Key, StringComparer.Ordinal);
             var retainedOnDevice = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -448,7 +449,7 @@ public sealed partial class SettingsPage
                     {
                         await api.PendingNextUpSave;
                         if (generation != _deviceDetailGeneration || !api.IsCurrentContext(context)) return;
-                        await api.ClearUserDeviceSettingsAsync(device.DeviceId, device.ProfileId);
+                        await api.RunDeviceSettingWriteAsync(context, null, () => api.ClearUserDeviceSettingsAsync(device.DeviceId, device.ProfileId));
                         if (device.IsCurrentDevice && !forSomeoneElse && api.IsCurrentContext(context))
                             api.NotifyLocalizedSettingChanged(NextUpPromptTiming.SettingKey);
                         Toast(L("web.settings.device.resetDone", "Removed the changes on this device"));
@@ -588,7 +589,12 @@ public sealed partial class SettingsPage
         var session = currentAuth.SessionGeneration;
         bool Current() => ReferenceEquals(owner, _connectAppsCancellation) && !owner.IsCancellationRequested && client.IsCurrentContext(context) && currentAuth.SessionGeneration == session;
         ConnectAppsLoadingRing.IsActive = true;
-        ConnectAppsContentHost.Children.Clear();
+        // Approval is available to every profile and does not depend on credential discovery.
+        var approve = DeviceApprovalButton("ConnectApps");
+        ConnectAppsContentHost.Children.Add(approve);
+        _ = ShowWhenDeviceApprovalIsAvailableAsync(approve, Current);
+        var credentials = new StackPanel { Spacing = ConnectAppsContentHost.Spacing };
+        ConnectAppsContentHost.Children.Add(credentials);
         try
         {
             var api = App.Services.GetRequiredService<SettingsApi>();
@@ -632,8 +638,8 @@ public sealed partial class SettingsPage
             Grid.SetColumn(jellyfinButton, 1);
             picker.Children.Add(jellyfinButton);
             var details = new StackPanel { Spacing = 12 };
-            ConnectAppsContentHost.Children.Add(picker);
-            ConnectAppsContentHost.Children.Add(details);
+            credentials.Children.Add(picker);
+            credentials.Children.Add(details);
 
             void ShowSilo()
             {
@@ -834,8 +840,8 @@ public sealed partial class SettingsPage
         catch (Exception ex)
         {
             if (!Current()) return;
-            ConnectAppsContentHost.Children.Clear();
-            ConnectAppsContentHost.Children.Add(InfoCallout(
+            credentials.Children.Clear();
+            credentials.Children.Add(InfoCallout(
                 L("web.settings.connectApps.loadFailed.title", "Couldn't load your sign-in details"),
                 L("web.settings.connectApps.loadFailed.body", "Reload the page to try again. Credentials are withheld rather than guessed, so nothing here is stale or wrong.")));
             System.Diagnostics.Debug.WriteLine($"Connect Apps load failed: {ex}");
@@ -843,6 +849,7 @@ public sealed partial class SettingsPage
         finally
         {
             if (Current()) ConnectAppsLoadingRing.IsActive = false;
+            else if (ReferenceEquals(owner, _connectAppsCancellation)) DeactivateConnectApps();
         }
     }
 
@@ -942,7 +949,8 @@ public sealed partial class SettingsPage
                 SetSettingsEnabled(row, false);
                 // A nullable selection is an explicit override. Only the
                 // separate Use your setting button removes the device row.
-                await api.SetContractSettingValueAsync(context, definition.Key, "profile_device", value, device.DeviceId, device.ProfileId);
+                await api.RunDeviceSettingWriteAsync(context, definition.Key, () =>
+                    api.SetContractSettingValueAsync(context, definition.Key, "profile_device", value, device.DeviceId, device.ProfileId));
                 if (generation == _deviceDetailGeneration && api.IsCurrentContext(context) && definition.Key == "ui.title_art") ViewModel.PublishTitleArtPreferenceChanged();
             }
             catch (Exception ex) { Toast($"Could not save {definition.Label}: {ex.DisplayMessage()}", error: true); }
@@ -1080,7 +1088,8 @@ public sealed partial class SettingsPage
             try
             {
                 reset.IsEnabled = false;
-                await api.DeleteContractSettingValueAsync(resetContext, key, "profile_device", device.DeviceId, device.ProfileId);
+                await api.RunDeviceSettingWriteAsync(resetContext, key, () =>
+                    api.DeleteContractSettingValueAsync(resetContext, key, "profile_device", device.DeviceId, device.ProfileId));
                 if (resetGeneration != _deviceDetailGeneration || !api.IsCurrentContext(resetContext)) return;
                 if (key == "ui.title_art") ViewModel.PublishTitleArtPreferenceChanged();
                 Toast("Device override cleared");

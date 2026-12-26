@@ -37,6 +37,8 @@
     <ProjectReference Include="..\..\src\SiloPlayer.Core\SiloPlayer.Core.csproj" />
     <Compile Include="..\..\src\SiloPlayer\Services\ToastHostPlacement.cs" Link="Production\ToastHostPlacement.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\HlsProxy.cs" Link="Production\HlsProxy.cs" />
+    <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveHlsProxy.cs" Link="Production\LiveHlsProxy.cs" />
+    <Compile Include="..\..\src\SiloPlayer\Services\LiveTv\LiveChannelPlayback.cs" Link="Production\LiveChannelPlayback.cs" />
     <Compile Include="..\..\src\SiloPlayer\Helpers\PlayingNextLayout.cs" Link="Production\PlayingNextLayout.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\PlaybackMenus\PlaybackQualityMenuModel.cs" Link="Production\PlaybackQualityMenuModel.cs" />
     <Compile Include="..\..\src\SiloPlayer\Services\PlaybackMenus\PlaybackSpeedMenuModel.cs" Link="Production\PlaybackSpeedMenuModel.cs" />
@@ -88,6 +90,9 @@
     <Compile Include="..\..\src\SiloPlayer\ViewModels\IssuesPageGate.cs" Link="Production\IssuesPageGate.cs" />
     <Compile Include="..\..\src\SiloPlayer\ViewModels\IssueDetailViewModel.cs" Link="Production\IssueDetailViewModel.cs" />
     <Compile Include="..\..\src\SiloPlayer\ViewModels\ReportIssueViewModel.cs" Link="Production\ReportIssueViewModel.cs" />
+    <Compile Include="..\..\src\SiloPlayer\ViewModels\LiveViewModel.cs" Link="Production\LiveViewModel.cs" />
+    <Compile Include="..\..\src\SiloPlayer\ViewModels\OnNowViewModel.cs" Link="Production\OnNowViewModel.cs" />
+    <Compile Include="..\..\src\SiloPlayer\ViewModels\LiveDetailsViewModel.cs" Link="Production\LiveDetailsViewModel.cs" />
     <Compile Include="..\..\src\SiloPlayer\ViewModels\ProfileSelectViewModel.cs" Link="Production\ProfileSelectViewModel.cs" />
     <Compile Include="..\..\src\SiloPlayer\ViewModels\WatchlistViewModel.Localization.cs" Link="Production\WatchlistViewModel.Localization.cs" />
     <Compile Include="..\..\src\SiloPlayer\ViewModels\SearchViewModel.Localization.cs" Link="Production\SearchViewModel.Localization.cs" />

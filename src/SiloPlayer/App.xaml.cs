@@ -117,6 +117,7 @@ public partial class App : Application
         try { Services.GetRequiredService<SiloPlayer.Core.Localization.AppLocaleCoordinator>().ApplyBeforeSettings(); }
         catch (Exception ex) { LocalLog.AppendException("errors.txt", ex, "app_language_startup"); }
         // Start cache maintenance only after this process owns the instance mutex.
+        PlayerService.ClearLiveArtwork();
         var images = Services.GetRequiredService<ImageService>();
         _window = new MainWindow();
         StartupTiming.Current?.WindowCreated(_window);
@@ -129,12 +130,15 @@ public partial class App : Application
         // Arguments a second launch forwarded while this window was being built.
         foreach (var argument in _earlyActivations.Release())
             MainWindowInstance.ActivateFromArgument(argument);
+        StartDirectConnections(Services);
         _window.Closed += (_, _) =>
         {
             // On the UI thread: a log disk that does not answer must not keep the window from closing.
             PlayerService.FlushLogsWithTimeout(TimeSpan.FromSeconds(2));
+            PlayerService.ClearLiveArtwork();
             images.Dispose();
             _activationPipeCts?.Cancel();
+            StopDirectConnections();
             _activationPipeCts?.Dispose();
             _activationPipeCts = null;
         };
@@ -370,6 +374,8 @@ public partial class App : Application
         services.AddSingleton<WebhookSyncApi>(sp => new WebhookSyncApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<PlexBrowserAuthApi>();
         services.AddSingleton<PlaybackApi>(sp => new PlaybackApi(sp.GetRequiredService<SiloApiClient>()));
+        services.AddSingleton<IWatchCompanionApi>(sp => new WatchCompanionApi(sp.GetRequiredService<SiloApiClient>()));
+        services.AddSingleton(sp => new SiloPlayer.Core.Services.WatchCompanion.WatchCompanionCapabilityCache(sp.GetRequiredService<IWatchCompanionApi>()));
         services.AddSingleton<MediaMaintenanceApi>(sp => new MediaMaintenanceApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<EpisodeOrderApi>();
         services.AddSingleton(new EpisodeOrderActivity());
@@ -381,6 +387,12 @@ public partial class App : Application
         services.AddSingleton<IssuesApi>(sp => new IssuesApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton(sp => new SiloPlayer.Core.Services.IssueStatusStore(sp.GetRequiredService<IssuesApi>(),
             sp.GetRequiredService<SiloApiClient>(), sp.GetRequiredService<AuthService>()));
+        // Live TV: the viewer's reads, whether the profile has it, and the page. The player registers ILiveChannelPlayer.
+        services.AddLiveTv();
+        // Live TV's On Now rows on Home and in Customize Home; the store shares one capability read.
+        services.AddSingleton(sp => new SiloPlayer.Core.Services.HomeOnNow.HomeOnNowStore(
+            new SiloPlayer.Core.Services.HomeOnNow.HomeOnNowApi(sp.GetRequiredService<SiloApiClient>()),
+            tv: sp.GetRequiredService<SiloPlayer.Core.Services.Tv.TvReadCoordinator>()));
         services.AddSingleton<NotificationsApi>(sp => new NotificationsApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<HistoryImportApi>(sp => new HistoryImportApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<RecommendationsApi>(sp => new RecommendationsApi(sp.GetRequiredService<SiloApiClient>()));
@@ -419,10 +431,12 @@ public partial class App : Application
         services.AddAdminAutoscanActivity();
         services.AddAdminPreparedFiles();
         services.AddAdminCollections();
+        services.AddAdminTvChannels();
         services.AddAdminHomeSections();
         services.AddAdminUserResources();
         services.AddAdminRequests();
         services.AddAdminIssues();
+        services.AddAdminLiveTvSettings();
 
         services.AddSingleton<LogsStreamClient>();
         services.AddSingleton(sp => new ServerActivityStore(
@@ -463,7 +477,17 @@ public partial class App : Application
         services.AddSingleton<EpisodeSpoilerPreferences>();
 
         // Player service (owns mpv lifecycle, not tied to page navigation)
+        // Direct connections: the routing always exists (it answers "regular" until a helper is attached); the service
+        // itself is built off the UI thread after the first window (App.DirectConnections.cs).
+        services.AddSingleton(provider => new DirectConnectionsApi(
+            provider.GetRequiredService<SiloApiClient>()));
+        services.AddSingleton(CreateDirectMediaRouting);
         services.AddSingleton<PlayerService>();
+        // Live channels: whether this profile has them, their routes, and the player the guide opens them in.
+        services.AddSingleton(sp => new SiloPlayer.Core.Api.TvPlaybackApi(sp.GetRequiredService<SiloApiClient>()));
+        services.AddSingleton(sp => new SiloPlayer.Core.Services.LiveTv.TvPlaybackGate(sp.GetRequiredService<SiloApiClient>(), sp.GetRequiredService<TvPlaybackApi>()));
+        services.AddSingleton<SiloPlayer.Core.Services.Tv.ILiveChannelPlayer, LiveChannelPlayer>();
+        services.AddSingleton<SiloPlayer.Services.LiveTv.ITvChannelTray, SiloPlayer.Services.LiveTv.LiveChannelTray>();
         services.AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>();
         services.AddSingleton<AccessibilityService>();
 

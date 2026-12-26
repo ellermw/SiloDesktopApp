@@ -28,7 +28,8 @@ public sealed class DirectStreamProxy : IDisposable
         Func<string?> accessTokenProvider,
         Action<string>? log = null,
         HttpClient? httpClient = null,
-        bool supportsRanges = true)
+        bool supportsRanges = true,
+        HttpMessageHandler? mediaHandler = null)
     {
         if (string.IsNullOrWhiteSpace(remoteStreamUrl))
             throw new ArgumentException("Remote stream URL is required.", nameof(remoteStreamUrl));
@@ -39,7 +40,8 @@ public sealed class DirectStreamProxy : IDisposable
 
         _listener = new TcpListener(IPAddress.Loopback, 0);
         _log = log ?? AppendDefaultLog;
-        _httpClient = httpClient ?? CreateHttpClient();
+        // mediaHandler: a direct session's media handler (owned); null keeps today's client exactly.
+        _httpClient = httpClient ?? CreateHttpClient(mediaHandler);
         _ownsHttpClient = httpClient is null;
         _supportsRanges = supportsRanges;
 
@@ -320,9 +322,9 @@ public sealed class DirectStreamProxy : IDisposable
             await stream.WriteAsync(body, cancellationToken);
     }
 
-    private static HttpClient CreateHttpClient()
+    private static HttpClient CreateHttpClient(HttpMessageHandler? mediaHandler)
     {
-        return new HttpClient(PlaybackDeliveryHttp.CreateHandler())
+        return new HttpClient(mediaHandler ?? PlaybackDeliveryHttp.CreateHandler())
         {
             Timeout = Timeout.InfiniteTimeSpan
         };

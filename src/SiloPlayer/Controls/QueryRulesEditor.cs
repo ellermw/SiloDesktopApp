@@ -221,7 +221,8 @@ public sealed partial class QueryRulesEditor : UserControl
         var operatorColumn = new ColumnDefinition { Width = new GridLength(96) };
         selectors.ColumnDefinitions.Add(fieldColumn);
         selectors.ColumnDefinitions.Add(operatorColumn);
-        selectors.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        // Official #7062: the value control stops at 448px (max-w-md) and the remove button follows it.
+        selectors.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 448 });
         selectors.ColumnDefinitions.Add(new() { Width = new GridLength(28) });
         selectors.SizeChanged += (_, args) =>
         {

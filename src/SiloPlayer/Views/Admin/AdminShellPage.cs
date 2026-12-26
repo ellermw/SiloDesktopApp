@@ -76,9 +76,11 @@ public sealed partial class AdminShellPage : Page
     private readonly AdminPageRegistry _registry;
     private readonly IReadOnlyList<IAdminNavBadgeSource> _badgeSources;
     private readonly AdminIssueSettingsAvailability? _issueSettingsAvailability;
+    private readonly AdminTvAvailability? _tvAvailability;
     private readonly AdminIssueCountStore? _issueCounts;
     private bool? _issueSettingsSupported;
     private bool? _issueQueueSupported;
+    private bool? _tvSupported;
     private MonitorAuthorityLease? _lease;
     private IDisposable? _reads;
     private AdminRoute _route = AdminRoute.Dashboard;
@@ -117,6 +119,7 @@ public sealed partial class AdminShellPage : Page
             _theme = App.Services.GetService<ThemeService>();
             _accessibility = App.Services.GetService<AccessibilityService>();
             _issueSettingsAvailability = App.Services.GetService<AdminIssueSettingsAvailability>();
+            _tvAvailability = App.Services.GetService<AdminTvAvailability>();
             _issueCounts = App.Services.GetService<AdminIssueCountStore>();
         }
         catch (InvalidOperationException) { }
@@ -389,6 +392,7 @@ public sealed partial class AdminShellPage : Page
         if (_theme != null) _theme.PaletteChanged += OnPaletteChanged;
         if (_accessibility != null) _accessibility.TextScaleChanged += OnTextScaleChanged;
         if (_issueSettingsAvailability != null) _issueSettingsAvailability.Changed += OnIssueAvailabilityChanged;
+        if (_tvAvailability != null) _tvAvailability.Changed += OnIssueAvailabilityChanged;
         _sidebarPalette.Refresh();
         Recapture();
     }
@@ -462,6 +466,7 @@ public sealed partial class AdminShellPage : Page
         if (_theme != null) _theme.PaletteChanged -= OnPaletteChanged;
         if (_accessibility != null) _accessibility.TextScaleChanged -= OnTextScaleChanged;
         if (_issueSettingsAvailability != null) _issueSettingsAvailability.Changed -= OnIssueAvailabilityChanged;
+        if (_tvAvailability != null) _tvAvailability.Changed -= OnIssueAvailabilityChanged;
         _desktopActivity.Eligible = false;
         _narrowActivity.Eligible = false;
     }
@@ -522,6 +527,7 @@ public sealed partial class AdminShellPage : Page
         _ = LoadPluginAppsAsync(_lease);
         RefreshIssueAvailability();
         if (_issueSettingsAvailability != null) _ = _issueSettingsAvailability.ProbeAsync(_lease);
+        if (_tvAvailability != null) _ = _tvAvailability.ProbeAsync(_lease);
     }
 
     private void OnIssueAvailabilityChanged() => DispatcherQueue.TryEnqueue(RefreshIssueAvailability);
@@ -531,9 +537,11 @@ public sealed partial class AdminShellPage : Page
         if (!_active) return;
         var settingsSupported = _issueSettingsAvailability?.Current;
         var queueSupported = _issueCounts?.QueueAvailable;
-        if (settingsSupported == _issueSettingsSupported && queueSupported == _issueQueueSupported) return;
+        var tvSupported = _tvAvailability?.Current;
+        if (settingsSupported == _issueSettingsSupported && queueSupported == _issueQueueSupported && tvSupported == _tvSupported) return;
         _issueSettingsSupported = settingsSupported;
         _issueQueueSupported = queueSupported;
+        _tvSupported = tvSupported;
         if (_desktopSidebar is { } desktop)
         {
             _desktopSidebarHost.Children.Remove(desktop.Root);
@@ -546,6 +554,7 @@ public sealed partial class AdminShellPage : Page
             _drawerPanelHost.Children.Insert(0, _drawerSidebar.Root);
         }
         RefreshSidebars();
+        RefreshTvTabs();
         _refreshPluginSearch?.Invoke();
         if (IsUnavailableIssueRoute(_route))
             Navigate(new AdminRouteRequest(AdminRoute.Dashboard));
@@ -556,12 +565,13 @@ public sealed partial class AdminShellPage : Page
     {
         AdminRoute.IssueSettings => _issueSettingsSupported == false,
         AdminRoute.IssueQueue => _issueQueueSupported == false,
+        _ when AdminTvNavigation.Owns(route) => _tvSupported == false,
         _ => false,
     };
 
     private void PruneUnavailableIssueHistory()
     {
-        if (_issueSettingsSupported != false && _issueQueueSupported != false) return;
+        if (_issueSettingsSupported != false && _issueQueueSupported != false && _tvSupported != false) return;
         foreach (var stack in new[] { _frame.BackStack, _frame.ForwardStack })
             for (var i = stack.Count - 1; i >= 0; i--)
                 if (stack[i].Parameter is AdminRouteRequest request && IsUnavailableIssueRoute(request.Route)) stack.RemoveAt(i);
@@ -1066,6 +1076,7 @@ public sealed partial class AdminShellPage : Page
             _contentColumn.MaxWidth = ContentMaxWidth;
             _contentColumn.Margin = new Thickness(_gutter, top, _gutter, bottom);
         }
+        RefreshTvTabs();
     }
 
     private void OpenDrawer()
@@ -1385,7 +1396,7 @@ public sealed partial class AdminShellPage : Page
         bool? selected = null;
         updates.Add(() =>
         {
-            var active = _route == route;
+            var active = AdminTvNavigation.SidebarRoute(_route) == route;
             if (selected == active) return;
             selected = active;
             var foreground = active ? _sidebarPalette.Primary : _sidebarPalette.Muted;

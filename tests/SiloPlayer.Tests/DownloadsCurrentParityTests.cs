@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Downloads;
 
 namespace SiloPlayer.Tests;
@@ -47,7 +48,8 @@ public sealed class DownloadsCurrentParityTests
         var downloadsPage = File.ReadAllText(Path.Combine(root, "src", "SiloPlayer", "Views", "DownloadsPage.xaml.cs"));
 
         Assert.Contains("/api/v2/capabilities/downloads", api);
-        Assert.Contains("/api/v2/direct-download-proxy?file_id=", api);
+        Assert.Equal("/api/v2/direct-download?file_id=42", DownloadsApi.GetDirectDownloadPath(42));
+        Assert.Equal("/api/v2/downloads/a%2Fb/file", DownloadsApi.GetDownloadFilePath("a/b"));
         Assert.Contains("SaveDirectDownloadAsync", itemPage);
         Assert.Contains("Choose a file to download", itemPage);
         Assert.Contains("CanCurrentUserDownload", itemPage);
@@ -59,7 +61,7 @@ public sealed class DownloadsCurrentParityTests
         Assert.Contains("dl.DeliveryFormat", downloadsPage);
         Assert.Contains("dl.BytesSent", downloadsPage);
         Assert.Contains("CreateAuthenticatedRequest(HttpMethod.Get, downloadPath)", downloadsPage, StringComparison.Ordinal);
-        Assert.Contains("CreateAuthenticatedRequest(HttpMethod.Get, path)", itemPage, StringComparison.Ordinal);
+        Assert.Contains("CreateAuthenticatedRequest(context, HttpMethod.Get, path)", itemPage, StringComparison.Ordinal);
         Assert.Contains("DownloadsApi.GetDownloadFilePath(downloadId)", downloadsPage, StringComparison.Ordinal);
         Assert.DoesNotMatch(new Regex(@"(?i)[?&]token\s*="), downloadsPage);
         Assert.DoesNotContain("AppendToken", downloadsPage, StringComparison.Ordinal);

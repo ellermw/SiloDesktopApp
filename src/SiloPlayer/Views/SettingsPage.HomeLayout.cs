@@ -13,8 +13,18 @@ namespace SiloPlayer.Views;
 
 public sealed partial class SettingsPage
 {
-    private string CurrentHomePageLabel() => ViewModel.SelectedScope == "home" ? L("web.home.rows.pages.home", "Home")
-        : ViewModel.LibraryCards.FirstOrDefault(card => $"library:{card.LibraryId}" == ViewModel.SelectedScope)?.LibraryName ?? L("web.home.addRow.pages.thisPage", "this page");
+    // The standalone editor loads rows without loading Settings' library cards.
+    private (string Scope, string? Name) _customizeLibrary;
+    private string? CurrentHomePageName()
+    {
+        var scope = ViewModel.SelectedScope;
+        if (scope == "home") return L("web.home.rows.pages.home", "Home");
+        var name = ViewModel.LibraryCards.FirstOrDefault(card => $"library:{card.LibraryId}" == scope)?.LibraryName;
+        if (string.IsNullOrWhiteSpace(name) && _customizeLibrary.Scope == scope) name = _customizeLibrary.Name;
+        return string.IsNullOrWhiteSpace(name) ? null : name;
+    }
+
+    private string CurrentHomePageLabel() => CurrentHomePageName() ?? L("web.home.addRow.pages.thisPage", "this page");
 
     private readonly SemaphoreSlim _homePeekBudget = new(3);
     private readonly Dictionary<string, List<MediaItem>> _homePeekCache = [];
@@ -104,7 +114,7 @@ public sealed partial class SettingsPage
     private static string CustomizeScope(int? libraryId) => libraryId is { } id
         ? id > 0 ? $"library:{id.ToString(System.Globalization.CultureInfo.InvariantCulture)}" : throw new ArgumentOutOfRangeException(nameof(libraryId))
         : "home";
-    public async Task<FrameworkElement> CreateCustomizeHomeContentAsync(int? libraryId = null)
+    public async Task<FrameworkElement> CreateCustomizeHomeContentAsync(int? libraryId = null, string? libraryName = null)
     {
         var api = App.Services.GetRequiredService<SettingsApi>(); var context = api.CaptureContext();
         var generation = ++_customizeHomeGeneration;
@@ -112,6 +122,7 @@ public sealed partial class SettingsPage
         _layoutTransferActive = true;
         await ViewModel.WaitForHomeRowsWritesAsync();
         if (!_layoutTransferActive || generation != _customizeHomeGeneration || !api.IsCurrentContext(context)) throw new OperationCanceledException("The selected page changed.");
+        _customizeLibrary = (scope, libraryName);
         ViewModel.SelectedScope = scope;
         await ViewModel.LoadHomeSectionsCommand.ExecuteAsync(null);
         if (!_layoutTransferActive || generation != _customizeHomeGeneration || !api.IsCurrentContext(context) || ViewModel.SelectedScope != scope) throw new OperationCanceledException("The selected page changed.");
@@ -140,7 +151,7 @@ public sealed partial class SettingsPage
         var generation = ++_collectionRowEditorGeneration;
         var scope = CustomizeScope(args.LibraryId);
         if (ViewModel.SelectedScope != scope || ViewModel.HomeRowsRevision == 0)
-            await CreateCustomizeHomeContentAsync(args.LibraryId);
+            await CreateCustomizeHomeContentAsync(args.LibraryId, args.LibraryName);
         bool Current() => _layoutTransferActive && generation == _collectionRowEditorGeneration && api.IsCurrentContext(context)
             && ViewModel.SelectedScope == scope && ViewModel.HomeRowsLoadedForCurrentScope;
         if (!Current()) return;
@@ -280,7 +291,9 @@ public sealed partial class SettingsPage
                 var saved = false;
                 try
                 {
-                    await transfer.ApplyAsync(plan);
+                    // A partial import can already have changed Home's visible anchors.
+                    try { await transfer.ApplyAsync(plan); }
+                    finally { App.Services.GetService<SiloPlayer.Core.Services.HomeOnNow.HomeOnNowStore>()?.NoteRowsWritten(context); }
                     await ViewModel.LoadHomeSectionsCommand.ExecuteAsync(null);
                     if (!api.IsCurrentContext(context) || !_layoutTransferActive) return;
                     WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.HomeLayoutChanged, ""));

@@ -1,5 +1,6 @@
 using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.DirectConnections;
 
 namespace SiloPlayer.Tests;
 
@@ -144,6 +145,21 @@ public sealed class PlaybackTransportPlannerTests
         }
 
         Assert.False(PlaybackTransportPlanner.KeepsOriginalStream(playing, answered));
+    }
+
+    [Fact]
+    public void DirectConnectionSubtitleReplanReloadsWhenTheMediaPathChanges()
+    {
+        DirectMediaSessionTransport Path(long generation) => new(null, null, new Uri("https://silo.example"), generation);
+        PlaybackStartResponse On(DirectMediaSessionTransport? path) => new() { ProtocolPlan = OriginalStream(), DirectTransport = path };
+        var path = Path(1);
+        Assert.True(PlaybackTransportPlanner.KeepsOriginalStream(On(null), On(null)));
+        Assert.True(PlaybackTransportPlanner.KeepsOriginalStream(On(path), On(path)));
+        // The same stream over the regular path, over the direct path, or over a restarted helper's path.
+        Assert.False(PlaybackTransportPlanner.KeepsOriginalStream(On(path), On(null)));
+        Assert.False(PlaybackTransportPlanner.KeepsOriginalStream(On(null), On(path)));
+        Assert.False(PlaybackTransportPlanner.KeepsOriginalStream(On(path), On(Path(2))));
+        Assert.False(PlaybackTransportPlanner.KeepsMediaPath(On(path), On(null)));
     }
 
     private static PlaybackPlanV3 OriginalStream() => new()

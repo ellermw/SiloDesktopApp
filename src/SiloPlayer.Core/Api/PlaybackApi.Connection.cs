@@ -30,14 +30,26 @@ public partial class PlaybackApi
     }
     public async Task ReportConnectionProbeAsync(ApiIdentityContext owner, PlaybackProbeResult result, CancellationToken ct = default)
     {
-        await client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Post, "/api/v2/playback/bandwidth-probe/results", new Dictionary<string, object?>
+        var body = new Dictionary<string, object?>
         {
             ["kbps"] = result.Kbps, ["bytes"] = result.Bytes, ["duration_ms"] = result.DurationMs,
             ["transport"] = result.Transport, ["lower_bound"] = result.LowerBound, ["manual"] = result.Manual,
-        }, ct).ConfigureAwait(false);
+        };
+        // Only a server with direct connections sends a receipt, so only that server sees the member (closed schemas).
+        if (result.ConnectionReceipt is { Length: > 0 } receipt) body["connection_receipt"] = receipt;
+        await client.SendIdentityBoundNoContentAsync(owner, HttpMethod.Post, "/api/v2/playback/bandwidth-probe/results", body, ct)
+            .ConfigureAwait(false);
         EnsureAuthority(owner);
     }
     public Task<PlaybackProbeResult?> MeasureConnectionAsync(ApiIdentityContext owner, PlaybackCapabilityV3 capability,
         bool manual, string transport, CancellationToken ct = default)
         => client.MeasurePlaybackConnectionAsync(owner, capability, manual, transport, ct);
+    /// <summary>
+    /// One leg of the paired test: <paramref name="mediaTransport"/> is sent as the probe's query parameter, and a
+    /// <c>direct</c> leg reads the probe bytes through <paramref name="direct"/>'s gateway handler.
+    /// </summary>
+    public Task<PlaybackProbeResult?> MeasureConnectionAsync(ApiIdentityContext owner, PlaybackCapabilityV3 capability,
+        bool manual, string transport, string mediaTransport,
+        Services.DirectConnections.DirectMediaSessionTransport? direct, CancellationToken ct = default)
+        => client.MeasurePlaybackConnectionAsync(owner, capability, manual, transport, ct, mediaTransport, direct);
 }

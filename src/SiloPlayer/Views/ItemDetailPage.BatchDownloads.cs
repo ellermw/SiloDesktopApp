@@ -31,7 +31,8 @@ public sealed partial class ItemDetailPage
         bool Current() => !ct.IsCancellationRequested && ReferenceEquals(_batchDownloadAttempt, owner)
             && ReferenceEquals(_navigationCts, navigation) && IsCurrentDetail(item.ContentId)
             && ViewModel.LibraryId == library && client.IsCurrentIdentityContext(authority);
-        var content = new StackPanel { MaxWidth = 420, Spacing = 12 };
+        // One width from the first frame, so a longer status or refusal never widens the open dialog.
+        var content = new StackPanel { MaxWidth = 420, MinWidth = Math.Min(420, Math.Max(260, XamlRoot.Size.Width - 96)), Spacing = 12 };
         var status = new TextBlock { Text = "Preparing downloads…", TextWrapping = TextWrapping.Wrap };
         content.Children.Add(status);
         var dialog = SiloPlayer.Controls.MediaItemCardActions.Localize(new ContentDialog
@@ -88,11 +89,12 @@ public sealed partial class ItemDetailPage
                     // Server text is not always punctuated, so it is closed before another sentence follows it.
                     static string Sentence(string text) { text = text.Trim(); return text.Length == 0 || ".!?…".Contains(text[^1]) ? text : text + "."; }
                     // A closed or retired picker cannot show reconciliation, so the same viewer gets it as a toast.
-                    void Abandon()
+                    void Abandon(string? failure = null)
                     {
                         dialog.Hide();
                         if (!client.IsCurrentIdentityContext(authority)) return;
-                        App.Services.GetRequiredService<ToastService>().Warning("Download registration was interrupted. " + reconcile, "View Downloads", () =>
+                        var message = (failure ?? "Download registration was interrupted.") + " " + reconcile;
+                        App.Services.GetRequiredService<ToastService>().Warning(message, "View Downloads", () =>
                         {
                             if (client.IsCurrentIdentityContext(authority)) App.Services.GetRequiredService<NavigationService>().Navigate<DownloadsPage>();
                             return Task.CompletedTask;
@@ -127,7 +129,8 @@ public sealed partial class ItemDetailPage
                         // Server errors and transport failures stay uncertain and keep the reconciliation below.
                         catch (ApiException ex) when (!accepted && ex.StatusCode is >= 400 and < 500)
                         {
-                            var refused = "No downloads were registered. " + Sentence(ex.Message);
+                            var refused = "No downloads were registered. "
+                                + (ex.StatusCode == 429 ? DownloadFileTransfer.LimitMessage : Sentence(ex.Message));
                             if (!Current())
                             {
                                 dialog.Hide();
@@ -142,10 +145,11 @@ public sealed partial class ItemDetailPage
                         }
                         catch (Exception ex)
                         {
-                            if (!Current()) { Abandon(); return; }
+                            var limit = ex is ApiException { StatusCode: 429 } ? DownloadFileTransfer.LimitMessage : null;
+                            if (!Current()) { Abandon(limit); return; }
                             // A previous page may be accepted, also when a retired request stops the cursor. A new attempt requires an explicit reconciliation.
-                            status.Text = (Sentence(ex is OperationCanceledException ? "The connection changed while registering downloads." : SiloPlayer.Controls.MediaItemCardActions.Problem(ex))
-                                + " " + reconcile).TrimStart();
+                            var failure = limit ?? Sentence(ex is OperationCanceledException ? "The connection changed while registering downloads." : SiloPlayer.Controls.MediaItemCardActions.Problem(ex));
+                            status.Text = (failure + " " + reconcile).TrimStart();
                             dialog.CloseButtonText = "Close";
                             var inspect = new Button { Content = "View Downloads" };
                             inspect.Click += (_, _) => { var current = Current(); dialog.Hide(); if (current) App.Services.GetRequiredService<NavigationService>().Navigate<DownloadsPage>(); };

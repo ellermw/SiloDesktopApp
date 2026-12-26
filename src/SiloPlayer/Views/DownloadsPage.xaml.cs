@@ -273,14 +273,15 @@ public sealed partial class DownloadsPage : Page
             var downloadPath = DownloadsApi.GetDownloadFilePath(downloadId);
             var httpClient = App.Services.GetRequiredService<HttpClient>();
             string suggestedName;
-            // HEAD is supported by the native proxy route. Do not hold a GET
-            // body open while the user is choosing a destination.
+            long? contentLength;
+            // Probe the delivered file without holding a GET open during the picker.
             using (var metadataRequest = apiClient.CreateAuthenticatedRequest(HttpMethod.Head, downloadPath))
             using (var metadata = await httpClient.SendAsync(metadataRequest,
                 HttpCompletionOption.ResponseHeadersRead, cancellation.Token))
             {
                 DownloadFileTransfer.EnsureSuccessfulResponse(metadata);
                 suggestedName = DownloadFileTransfer.GetSuggestedFileName(metadata.Content.Headers);
+                contentLength = metadata.Content.Headers.ContentLength;
             }
             EnsureCurrentContext();
             var picker = CreateDownloadPicker(suggestedName);
@@ -300,7 +301,7 @@ public sealed partial class DownloadsPage : Page
                 request,
                 HttpCompletionOption.ResponseHeadersRead, cancellation.Token);
             EnsureCurrentContext();
-            await DownloadFileTransfer.SaveAsync(response, file.Path, cancellation.Token, EnsureCurrentContext);
+            await DownloadFileTransfer.SaveAsync(response, file.Path, cancellation.Token, EnsureCurrentContext, contentLength);
             toast.Success("Download saved to disk.");
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)

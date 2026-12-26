@@ -91,7 +91,7 @@ public sealed partial class MainWindow : Window
             var icon = (item.Tag as string) switch
             {
                 "Home" => "house", "Search" => "search", "Recommendations" => "sparkles",
-                "Requests" => "send", "Calendar" => "calendar-days", "Notifications" => "bell",
+                "Requests" => "send", "Calendar" => "calendar-days", "Live" => "tv", "Notifications" => "bell",
                 "Favorites" => "heart", "Watchlist" => "list", "WatchParty" => "users-round",
                 "Collections" => "folder-open", "History" => "clock", "Issues" => "flag", "Downloads" => "download", _ => null,
             };
@@ -130,6 +130,8 @@ public sealed partial class MainWindow : Window
         _issueStatus = App.Services.GetService<SiloPlayer.Core.Services.IssueStatusStore>();
         // The entry follows every new status answer (and a forgotten one on a viewer change) without a restart.
         if (_issueStatus != null) _issueStatus.Changed += () => DispatcherQueue.TryEnqueue(UpdateIssuesNavItem);
+        InitializeLive();
+        AddLiveChannelEntry();
         _eventChannel = App.Services.GetRequiredService<EventChannelClient>();
         _realtimeMediaStateRefresh = new RealtimeMediaStateRefresh(_apiClient,
             callback => DispatcherQueue.TryEnqueue(() => callback()));
@@ -273,6 +275,8 @@ public sealed partial class MainWindow : Window
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
         _isWindowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+        // Direct connections read their capability again on coming to the foreground (at most once a minute).
+        if (_isWindowActive) App.NotifyDirectConnectionsForeground();
         SyncHomeRealtimeActivity();
         if (_isWindowActive && CanExposeAuthenticatedNavigation && _hydratedShellKey is {} profileShellKey)
             _ = RunShellWorkAsync("profile_limits_focus", () => UpdateProfileDisplayAsync(profileShellKey, _shellHydrationCts?.Token ?? CancellationToken.None));
@@ -536,6 +540,7 @@ public sealed partial class MainWindow : Window
 
     internal void SyncHomeRealtimeActivity()
     {
+        SyncLiveActivity();
         if (ContentFrame.Content is not HomePage home) return;
         home.ViewModel.SetRealtimeFocus(_isWindowActive);
         home.ViewModel.SetRealtimeVisibility(IsHomeVisible);
@@ -654,7 +659,9 @@ public sealed partial class MainWindow : Window
         _catalogApi.PinTitlesChanged -= OnPinTitlesChanged;
         _apiClient.LocalizedReads.Invalidated -= OnPinMetadataLanguageChanged;
         _realtimeMediaStateRefresh.Dispose();
+        RemoveLiveChannelEntry();
         DisposeAdminMonitor();
+        ReleaseLive();
         _windowClosed = true;
         App.Services.GetRequiredService<ToastService>().Unregister();
         if (ContentFrame.Content is ItemDetailPage detail) detail.ViewModel.CancelPendingLoads();
@@ -1977,6 +1984,7 @@ public sealed partial class MainWindow : Window
         }
         if (!IsCurrentAccess()) return;
         App.Services.GetRequiredService<SettingsApi>().LibraryPageState.Invalidate();
+        _playerService.NoteCompanionAccessChanged();
         void Refresh()
         {
             if (!IsCurrentAccess() || !CanExposeAuthenticatedNavigation) return;
@@ -2015,6 +2023,7 @@ public sealed partial class MainWindow : Window
             if (_windowClosed || !_apiClient.IsCurrentContext(context) || !CanExposeAuthenticatedNavigation) return;
             using var stall = UiStallLog.Shared.Measure("catch-up", UiStallMonitor.LocationOf(ContentFrame.Content));
             _playerService.RefreshNextUpAfterReconnect();
+            _playerService.ReloadCompanion();
             RefreshAppLanguageForOwner(catchUp: true);
             _ = App.Services.GetRequiredService<CardOverlayService>().RefreshUnstartedCountsAsync();
             _catalogApi.InvalidateLibraryCache();
@@ -2042,9 +2051,9 @@ public sealed partial class MainWindow : Window
                 ApplyPendingAccessRefresh();
                 return;
             }
-            if (ContentFrame.Content is IssueDetailPage)
+            if (ContentFrame.Content is IssueDetailPage or LivePage)
             {
-                // Keep the comment draft, scroll position and any Withdraw confirmation mounted.
+                // Catch up in place to keep drafts, filters, scroll and dialogs mounted.
                 _pendingDetailCatchUp = true;
                 ApplyPendingAccessRefresh();
                 return;
@@ -2154,10 +2163,10 @@ public sealed partial class MainWindow : Window
         if ((!_pendingAccessRefresh && !_pendingDetailCatchUp) || !CanExposeAuthenticatedNavigation || !NavView.IsPaneVisible ||
             _playerService.State is PlayerState.Expanded or PlayerState.Fullscreen) return;
         using var stall = UiStallLog.Shared.Measure("access-refresh", UiStallMonitor.LocationOf(ContentFrame.Content));
-        // Access changes still remount the route. Reconnect alone preserves a
-        // healthy catalog detail or an issue detail, which can retry in place.
+        // Access changes still remount the route. Reconnect alone preserves pages that refresh in place.
         var catchUpIssue = _pendingDetailCatchUp && !_pendingAccessRefresh ? ContentFrame.Content as IssueDetailPage : null;
-        var preserveDetail = !_pendingAccessRefresh && (catchUpIssue != null
+        var catchUpLive = _pendingDetailCatchUp && !_pendingAccessRefresh ? ContentFrame.Content as LivePage : null;
+        var preserveDetail = !_pendingAccessRefresh && (catchUpIssue != null || catchUpLive != null
             || (!_pendingDetailCatchUpRequiresRemount
                 && (ContentFrame.Content is ItemDetailPage detail && detail.CanPreserveOnReconnect
                     || ContentFrame.Content is LibraryPage retainedLibrary && retainedLibrary.CanPreserveOnReconnect)));
@@ -2169,6 +2178,8 @@ public sealed partial class MainWindow : Window
         _pendingDetailCatchUpRequiresRemount = false;
         if (catchUpIssue != null)
             _ = RunShellWorkAsync("issue_detail_catch_up", catchUpIssue.CatchUpAfterReconnectAsync);
+        if (catchUpLive != null)
+            _ = RunShellWorkAsync("live_catch_up", catchUpLive.CatchUpAfterReconnectAsync);
         if (shellHydrationStarted || !string.Equals(_hydratedShellKey, GetAuthenticatedShellKey(), StringComparison.Ordinal))
         {
             // A new request authority needs the complete hydration once. Show
@@ -2342,6 +2353,7 @@ public sealed partial class MainWindow : Window
         _notificationSubscription?.Dispose();
         _notificationSubscription = null;
         _notificationSubscriptionShellKey = null;
+        ReleaseLiveSubscription();
     }
 
     private void OnShellEventSnapshot(string channel, System.Text.Json.JsonElement data)
@@ -2676,7 +2688,9 @@ public sealed partial class MainWindow : Window
             NotificationsNavItem.Visibility = Visibility.Collapsed;
         }
 
+        await RefreshLiveChannelEntryAsync(shellKey, cancellationToken);
         await RefreshIssuesNavItemAsync(shellKey, cancellationToken);
+        await RefreshLiveNavItemAsync(shellKey, cancellationToken);
         UpdateSidebarPanePresentation(NavView.IsPaneOpen);
     }
 
@@ -2879,6 +2893,7 @@ public sealed partial class MainWindow : Window
             || e.SourcePageType == typeof(RequestDetailPage));
         _lastShellPageType = e.SourcePageType;
         _lastShellParameter = e.Parameter;
+        UpdateLiveNavItem();
 
         if (e.SourcePageType == typeof(PasswordRecoveryPage))
         {
@@ -2931,6 +2946,7 @@ public sealed partial class MainWindow : Window
             var type when type == typeof(RecommendationsPage) => FindNavigationItemByStringTag("Recommendations"),
             var type when type == typeof(RequestsPage) => FindNavigationItemByStringTag("Requests"),
             var type when type == typeof(CalendarPage) => FindNavigationItemByStringTag("Calendar"),
+            var type when type == typeof(LivePage) => FindNavigationItemByStringTag("Live"),
             var type when type == typeof(NotificationsPage) => FindNavigationItemByStringTag("Notifications"),
             var type when type == typeof(WatchTogetherJoinPage) => FindNavigationItemByStringTag("WatchParty"),
             var type when type == typeof(CollectionsPage) => FindNavigationItemByStringTag("Collections"),
@@ -4475,6 +4491,9 @@ public sealed partial class MainWindow : Window
                     case "Calendar":
                         _navigationService.Navigate<CalendarPage>();
                         break;
+                    case "Live":
+                        OpenLive();
+                        break;
                     case "Requests":
                         _navigationService.Navigate<RequestsPage>();
                         break;
@@ -4602,6 +4621,8 @@ public sealed partial class MainWindow : Window
     {
         // Navigate to profile select, keeping existing auth
         DismissProfileFlyout();
+        // A live session is stopped by the profile that started it: its stop goes out before another one is chosen.
+        if (_playerService.IsLiveTv) _ = _playerService.CloseAsync();
         HideMainNavigation();
         _navigationService.Navigate<ProfileSelectPage>("switch");
     }

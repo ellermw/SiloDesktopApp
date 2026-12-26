@@ -70,6 +70,8 @@ internal static class HomeRowsCollectionsNativeFixture
                 if (width == 1440) await GutterAsync(parent, window);
                 await ServerRowAsync(parent, width);
                 await RequestRowsAsync(parent, width);
+                await RowTextAsync(parent, width, settingsApi);
+                if (width == 1440) await RuleValueWidthAsync(parent);
             }
             await TimedOutLoadAsync(parent);
             // Route the Home Screen tab's profile reloads through the same wire as the gallery.
@@ -77,9 +79,12 @@ internal static class HomeRowsCollectionsNativeFixture
             var theme = new ThemeService(settings, settingsApi);
             var catalog = new CatalogApi(client);
             overrides[typeof(CatalogApi)] = catalog;
-            overrides[typeof(SettingsViewModel)] = new SettingsViewModel(settingsApi, catalog, new AuthApi(client),
+            SettingsViewModel CreateSettingsViewModel() => new(settingsApi, catalog, new AuthApi(client),
                 new HistoryImportApi(client), new WatchProvidersApi(client), auth, theme, settings, new AccessibilityService(settings, theme));
+            overrides[typeof(SettingsViewModel)] = CreateSettingsViewModel();
             await DelayedAddRowAsync(parent, settingsApi, catalog, wire);
+            overrides[typeof(SettingsViewModel)] = CreateSettingsViewModel();
+            await StandaloneLibraryRowsAsync(parent);
             Program.Log("PASS: row of collections on Home, Settings > Home Screen origin tags, the collections row editor and its library filter.");
         }
         finally
@@ -203,6 +208,123 @@ internal static class HomeRowsCollectionsNativeFixture
             await Capture(surface, $"settings-home-rows-origin-{width}.png");
         }
         finally { parent.Children.Remove(surface); parent.Children.Remove(page); }
+    }
+
+    // Official #7062: each row's line comes from the catalog in the interface language, and a rule's value control stops at 448px.
+    private static async Task RowTextAsync(StackPanel parent, int width, SettingsApi settingsApi)
+    {
+        var shared = SiloPlayer.Core.Localization.LocaleService.Shared;
+        var before = shared.Current;
+        try
+        {
+            foreach (var language in new[] { "en", "de" })
+            {
+                shared.Apply(shared.Create(SiloPlayer.Core.Localization.AppLocaleResolution.Resolve(language, [], language == "de" ? "de-DE" : "en-US")));
+                var page = new SettingsPage { Width = 400, Height = 100, Opacity = 0 };
+                parent.Children.Add(page); await Task.Delay(150);
+                var surface = new Border { Width = Math.Min(width - 48, 768) + 48, Padding = new Thickness(24), Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] };
+                var list = new StackPanel { Spacing = 8 };
+                surface.Child = list; parent.Children.Add(surface);
+                try
+                {
+                    page.ViewModel.CanEditHomeSections = true;
+                    var build = typeof(SettingsPage).GetMethod("BuildHomeSectionRow", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    var position = 0;
+                    SettingsSectionEntry Row(string type, string title, Dictionary<string, object> config, string? renamedFrom = null) =>
+                        new() { Id = "t" + position, SectionType = type, Title = title, DefaultTitle = renamedFrom, ItemLimit = 20, Position = position++, Config = config };
+                    foreach (var entry in new[]
+                    {
+                        Row("continue_watching", "Continue Reading", new() { ["continue_type"] = "reading" }),
+                        Row("next_in_series", "Next in Series", new()),
+                        Row("recently_added", "Recently Added", new() { ["library_ids"] = new List<int> { 1, 2 } }),
+                        Row("custom_filter", "Smart books", new() { ["media_scope"] = "ebook" }),
+                        Row("hidden_gems", "Hidden Gems", new() { ["max_play_count"] = 2 }),
+                        Row("genre", "Genre", new()),
+                        Row("favorites", "Keepers", new(), "Favorites"),
+                    }) list.Children.Add((Border)build.Invoke(page, [entry])!);
+                    var library = new LibraryCardViewModel(new() { Id = 651, Name = "Filme" }, null, settingsApi, true, (_, _) => { }, _ => { }, _ => { });
+                    var scope = page.ViewModel.SelectedScope;
+                    page.ViewModel.LibraryCards.Add(library);
+                    try
+                    {
+                        foreach (var (selected, kind, label) in new[] { ("home", "home", "Home"), ("library:651", "library", library.LibraryName) })
+                        {
+                            page.ViewModel.SelectedScope = selected;
+                            var hidden = Row("favorites", "Kino", new(), "Favorites");
+                            hidden.Hidden = true;
+                            var row = (Border)build.Invoke(page, [hidden])!;
+                            list.Children.Add(row);
+                            surface.UpdateLayout();
+                            var sentence = SiloPlayer.Core.Localization.AppStrings.Get("web.home.rows.describe.collapsedProfile",
+                                new Dictionary<string, object?> { ["page_kind"] = kind, ["page"] = label });
+                            Check(!sentence.StartsWith("web.") && All<TextBlock>(row).Any(text =>
+                                string.Concat(text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(run => run.Text)) == hidden.DisplayTitle + " " + sentence),
+                                $"the hidden {language} row on {label} did not combine its title and localized sentence");
+                        }
+                    }
+                    finally { page.ViewModel.SelectedScope = scope; page.ViewModel.LibraryCards.Remove(library); }
+                    await Task.Delay(300); surface.UpdateLayout();
+                    var texts = All<TextBlock>(list).Select(text => text.Text).ToList();
+                    foreach (var key in new[] { "ownCwReading", "ownNextInSeries", "genre" })
+                    {
+                        var sentence = SiloPlayer.Core.Localization.AppStrings.Get("web.home.rows.describe." + key);
+                        Check(!sentence.StartsWith("web.") && texts.Any(text => text.StartsWith(sentence + " \u00B7 ")), $"the {language} row line for {key} is not the catalog's: " + string.Join("|", texts));
+                    }
+                    await Capture(surface, $"settings-home-rows-text-{language}-{width}.png");
+                }
+                finally { parent.Children.Remove(surface); parent.Children.Remove(page); }
+            }
+        }
+        finally { shared.Apply(shared.Create(before.Resolution)); }
+    }
+
+    private static async Task StandaloneLibraryRowsAsync(StackPanel parent)
+    {
+        var page = new SettingsPage();
+        var content = await page.CreateCustomizeHomeContentAsync(651, "Movies");
+        parent.Children.Add(content);
+        try
+        {
+            void CheckHiddenRow(string expected)
+            {
+                Check(page.ViewModel.LibraryCards.Count == 0, "standalone Customize unexpectedly loaded library cards");
+                var hidden = new SettingsSectionEntry { Id = "hidden", SectionType = "favorites", Title = "Kino", Hidden = true, Config = [] };
+                page.ViewModel.HomeSections.Add(hidden);
+                content.UpdateLayout();
+                Check(All<TextBlock>(content).Any(text => string.Concat(text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(run => run.Text))
+                    == hidden.DisplayTitle + " " + expected), $"standalone Customize did not show the hidden row status: {expected}");
+            }
+
+            CheckHiddenRow(SiloPlayer.Core.Localization.AppStrings.Get("web.home.rows.describe.collapsedProfile",
+                new Dictionary<string, object?> { ["page_kind"] = "library", ["page"] = "Movies" }));
+            await page.CreateCustomizeHomeContentAsync(652);
+            CheckHiddenRow("· " + SiloPlayer.Core.Localization.AppStrings.Get("web.home.rows.sections.hidden"));
+        }
+        finally { page.DeactivateCustomizeHome(); parent.Children.Remove(content); }
+    }
+
+    private static async Task RuleValueWidthAsync(StackPanel parent)
+    {
+        foreach (var collection in new[] { false, true })
+        {
+            var editor = new QueryRulesEditor { Width = 1100, CollectionPresentation = collection, CapabilitiesLoader = null, HorizontalAlignment = HorizontalAlignment.Left };
+            var surface = new Border { Child = editor, Width = 1132, Padding = new Thickness(16), Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] };
+            parent.Children.Add(surface);
+            try
+            {
+                editor.Load(new() { Groups = [new() { Rules = [new() { Field = "year", Op = "is", Value = 2020 }] }] });
+                await Until(() => All<TextBox>(editor).Any(box => AutomationProperties.GetAutomationId(box) == "Rule value" && box.ActualWidth > 0));
+                surface.UpdateLayout();
+                var value = All<TextBox>(editor).Single(box => AutomationProperties.GetAutomationId(box) == "Rule value");
+                var remove = All<Button>(editor).Single(button => AutomationProperties.GetName(button) == "Remove rule");
+                double Left(FrameworkElement element) => element.TransformToVisual(editor).TransformPoint(new(0, 0)).X;
+                var gap = Left(remove) - (Left(value) + value.ActualWidth);
+                Check(Math.Abs(value.ActualWidth - 448) < 1, $"a wide rule value control is {value.ActualWidth}px, not 448 (collection {collection})");
+                Check(gap >= 0 && gap <= 16, $"the remove button does not follow the value control: gap {gap} (collection {collection})");
+                await Capture(surface, $"rule-value-width-{(collection ? "collection" : "rows")}.png");
+            }
+            finally { parent.Children.Remove(surface); }
+        }
     }
 
     // ── The collections row editor ──────────────────────────────────────────────────────────────────────────────

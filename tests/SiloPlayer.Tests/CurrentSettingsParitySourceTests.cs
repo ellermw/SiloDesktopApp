@@ -198,8 +198,12 @@ public sealed class CurrentSettingsParitySourceTests
         Assert.Contains("ui.library_page_state", page);
         Assert.Contains("HomeSectionsCountText", xaml);
         Assert.DoesNotContain("Click=\"HomeSectionsSave_Click\"", xaml);
-        Assert.Contains("ViewModel.HomeSections.Move(ViewModel.HomeSections.IndexOf(source), ViewModel.HomeSections.IndexOf(section))", page);
-        Assert.Matches("HomeSections\\.Move\\(ViewModel.HomeSections.IndexOf\\(source\\), ViewModel.HomeSections.IndexOf\\(section\\)\\);[\\s\\S]{0,160}SaveHomeSectionsCommand", page);
+        // A dropped section moves within the list it shares with the On Now rows (official #7062), and is saved.
+        var rows = ReadRepoFile("src", "SiloPlayer", "Views", "SettingsPage.HomeOnNow.cs");
+        var move = ReadRepoFile("src", "SiloPlayer", "ViewModels", "SettingsViewModel.HomeOnNow.cs");
+        Assert.Contains("AcceptHomeRowDrop(row, section.Id, section.DisplayTitle);", page);
+        Assert.Contains("await ViewModel.MoveHomeRowAsync(sourceId, index);", rows);
+        Assert.Matches("HomeSections\\.Move\\(current, index\\);[\\s\\S]{0,160}SaveHomeSectionsCommand", move);
         Assert.Matches("ToggleSectionVisibility\\(section\\);[\\s\\S]{0,160}SaveHomeSectionsCommand", page);
     }
 

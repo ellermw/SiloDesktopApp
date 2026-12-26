@@ -394,6 +394,7 @@ public sealed record AdminLibraryWrite
     public int? BoxSetMinMovies { get; init; }
     public bool? BoxSetsInSearch { get; init; }
     public string? EpisodeOrderProvider { get; init; }
+    public bool? DialogueProcessingEnabled { get; init; }
 
     internal Dictionary<string, object?> ToCreateBody()
     {
@@ -434,6 +435,7 @@ public sealed record AdminLibraryWrite
         if (BoxSetsEnabled is { } boxSets) body["box_sets_enabled"] = boxSets;
         if (BoxSetMinMovies is { } minimum) body["box_set_min_movies"] = minimum;
         if (BoxSetsInSearch is { } inSearch) body["box_sets_in_search"] = inSearch;
+        if (DialogueProcessingEnabled is { } dialogue) body["dialogue_processing_enabled"] = dialogue;
     }
 }
 

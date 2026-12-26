@@ -27,6 +27,20 @@ public sealed class ImageServiceTests
         finally { DeleteTempCacheDir(cacheDir); }
     }
 
+    [Theory]
+    // The path of a TV image names its content, so a link signed again is the same picture; another size or another image is not.
+    [InlineData("/api/v2/tv/channel-logos/c/ab?exp=1&sig=a&w=128", "/api/v2/tv/channel-logos/c/ab?exp=2&sig=b&w=128", true)]
+    [InlineData("/api/v2/tv/program-images/p/ab?exp=1&sig=a&w=640", "/api/v2/tv/program-images/p/ab?w=640&exp=2&sig=b", true)]
+    [InlineData("/api/v2/tv/program-images/p/ab?exp=1&sig=a&w=640", "/api/v2/tv/program-images/p/ab?exp=2&sig=b&w=1280", false)]
+    [InlineData("/api/v2/tv/channel-logos/c/ab?exp=1&sig=a&w=128", "/api/v2/tv/channel-logos/c/cd?exp=1&sig=a&w=128", false)]
+    // Any other signed artwork keeps the rule it had.
+    [InlineData("/api/v2/artwork/posters/a.jpg?exp=1&sig=a", "/api/v2/artwork/posters/a.jpg?exp=2&sig=b", false)]
+    public void ARenewedTvImageLinkIsTheSamePicture(string first, string second, bool same)
+    {
+        const string server = "https://silo.invalid";
+        Assert.Equal(same, ImageService.NormalizeImageUrlForCache(server + first, server) == ImageService.NormalizeImageUrlForCache(server + second, server));
+    }
+
     [Fact]
     public async Task GetImageDiskPathAsync_DoesNotReuseACompletedDownloadAfterItsFileIsRemoved()
     {

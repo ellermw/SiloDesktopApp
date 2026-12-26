@@ -35,7 +35,7 @@ internal static class AdminIntegrationsNativeFixture
         internal bool Conflict, FailRead, FailProviderAction, EnvironmentOwnedWeb, EnvironmentOwnedApi, StaleWebRead, LostWebOperation, FailedWebInstallation;
         /// <summary>False models an older server that sends the managed list but no managed_by_env_vars map.</summary>
         internal bool NamedVariables = true;
-        internal bool ChatConnected = true, LoginPending, WebOperationRunning, CreatedProvider, UsagePaused;
+        internal bool ChatGptSignIn = true, ChatConnected = true, LoginPending, WebOperationRunning, CreatedProvider, UsagePaused;
         /// <summary>normal: account-1 follows ChatConnected and account-2 stays signed in; none: never used (no accounts); all-signed-out: every account needs login.</summary>
         internal string ChatAccountsMode = "normal";
         /// <summary>The deployment declares the provider "declared" (official #4668), and with <see cref="TakeOverOpenAi"/> the one named "openai" as well; the variable is synthetic and as long as a name can be.</summary>
@@ -47,6 +47,8 @@ internal static class AdminIntegrationsNativeFixture
         /// <summary>When set, the text model check answers with exactly this JSON (a failed check with its reason key, or an older server's bare message).</summary>
         internal string? ChatCheckAnswer;
         internal string ActiveAccount = "account-1", LoginResult = "idle";
+        /// <summary>The server offers Watch Companion (official #6930); false answers the capability without a state.</summary>
+        internal bool Companion, FirstConnection;
         internal int InFlight, MaximumInFlight, Reads, Version = 1;
         internal Server()
         {
@@ -126,8 +128,9 @@ internal static class AdminIntegrationsNativeFixture
                     ? new { configured = Array.Empty<string>(), managed_by_env = new[] { "jellyfin_compat.web_enabled" }, managed_by_env_vars = new Dictionary<string, string> { ["jellyfin_compat.web_enabled"] = "SILO_JELLYFIN_WEB_ENABLED" } }
                     : (object)new { configured = Array.Empty<string>(), managed_by_env = EnvironmentOwnedWeb ? new[] { "jellyfin_compat.web_enabled" } : Array.Empty<string>() },
                 "/api/v2/admin/settings/restart-keys" => new { keys = Array.Empty<string>(), prefixes = Array.Empty<string>() },
-                "/api/v2/admin/ai/capabilities" => new { reasoning_levels = new[] { "minimal", "high" }, openai_service_tiers = new[] { "default", "priority", "ultrafast" }, chatgpt_sign_in = true },
+                "/api/v2/admin/ai/capabilities" => new { reasoning_levels = new[] { "minimal", "high" }, openai_service_tiers = new[] { "default", "priority", "ultrafast" }, chatgpt_sign_in = ChatGptSignIn },
                 "/api/v2/admin/ai/chatgpt" => ChatStatus(),
+                "/api/v2/capabilities/watch-companion" => Companion ? (object)new { state = "available", text_provider = "set" } : new { },
                 "/api/v2/admin/ai/chatgpt/models" => new { models = new[] { new { id = "gpt-test", name = "Synthetic ChatGPT model" } } },
                 "/api/v2/admin/ai/providers" => new { providers = ProviderList(), types = new[] { new { type = "openai", label = "OpenAI", default_base_url = "https://example.invalid/v1", capabilities = new[] { "chat", "embeddings" }, key_required = true } } },
                 "/api/v2/admin/ai/providers/openai/models" => new { success = true, models = new[] { new { id = "gpt-test", kind = "chat" }, new { id = "embedding-test", kind = "embeddings" }, new { id = "unsupported-image-model", kind = "" } } },
@@ -159,7 +162,7 @@ internal static class AdminIntegrationsNativeFixture
         {
             "none" => new { active_client_id = "", accounts = Array.Empty<object>(), login_pending = LoginPending, login_result = LoginResult, attempt_id = "attempt-1" },
             "all-signed-out" => new { active_client_id = ActiveAccount, accounts = new[] { new { client_id = "account-1", email = "first@example.invalid", connected = false, needs_login = true, usage_limited = false }, new { client_id = "account-2", email = "second@example.invalid", connected = false, needs_login = true, usage_limited = false } }, login_pending = LoginPending, login_result = LoginResult, attempt_id = "attempt-1" },
-            _ => new { active_client_id = ActiveAccount, accounts = new[] { new { client_id = "account-1", email = "first@example.invalid", connected = ChatConnected, needs_login = !ChatConnected, usage_limited = false }, new { client_id = "account-2", email = "second@example.invalid", connected = !UsagePaused, needs_login = false, usage_limited = UsagePaused } }, login_pending = LoginPending, login_result = LoginResult, attempt_id = "attempt-1" }
+            _ => new { active_client_id = ActiveAccount, accounts = new[] { new { client_id = "account-1", email = "first@example.invalid", connected = ChatConnected, needs_login = !ChatConnected, usage_limited = false }, new { client_id = "account-2", email = "second@example.invalid", connected = !UsagePaused, needs_login = false, usage_limited = UsagePaused } }, login_pending = LoginPending, login_result = LoginResult, attempt_id = "attempt-1", login_first_connection = FirstConnection }
         };
         private object[] ProviderList()
         {
@@ -249,6 +252,10 @@ internal static class AdminIntegrationsNativeFixture
             await Until(() => Enabled(page, "AdminAiProviderAdd"), "provider load after Retry");
             Check(!Shown("AdminAiLoadError") && formIds.All(Shown), "Retry succeeds: the form replaces the load error");
             Check(Shown("AdminIntegrationsReloadKeep") && Shown("AdminIntegrationsReloadDiscard"), "the loaded form keeps its Reload recovery actions");
+            const string textModelBefore = "Choose the provider and model used for translation and metadata.";
+            const string textModelWithRecaps = "Translates subtitles and descriptions, writes recaps, and answers viewers' questions";
+            bool Says(string value) => Descendants(page).OfType<TextBlock>().Any(text => text.Text == value && IsVisibleInTree(text));
+            Check(Says(textModelBefore) && !Says(textModelWithRecaps), "a server without Watch Companion keeps the text model's sentence");
             // A later failed re-read keeps the form and its drafts.
             var loadedController = (AdminIntegrationSettingsController)Field(page, "_controller")!;
             loadedController.Set("ai.chat_model", "drafted-model"); await Idle(page);
@@ -260,8 +267,10 @@ internal static class AdminIntegrationsNativeFixture
             await CaptureBoth(window, outer, "integrations-ai-reread-failed");
             handler.FailSettingsRead = false;
             await Unload(outer, page);
+            handler.Companion = true;
             page = await Open(outer, "/admin/settings/ai");
             await Until(() => Enabled(page, "AdminAiProviderAdd"), "provider load");
+            Check(Says(textModelWithRecaps) && !Says(textModelBefore), "with Watch Companion the text model says it writes recaps and answers questions");
             var suggestions = Find<ComboBox>(page, "AdminIntegration-ai.chat_model-Models");
             ReviewCheck(suggestions.Items.OfType<ComboBoxItem>().Select(item => item.Tag?.ToString()).SequenceEqual(new[] { "gpt-test" }), "model suggestions require the exact usable kind");
             ReviewCheck(!Find<TextBox>(page, "AdminIntegration-ai.chat_model").IsReadOnly, "provider models retain manual entry");
@@ -299,6 +308,7 @@ internal static class AdminIntegrationsNativeFixture
             Invoke(Find<Button>(page, "AdminIntegrationsSave")); await Idle(page);
             Invoke(Find<Button>(page, "AdminAiProviderAdd"));
             Invoke(Find<Button>(page, "AdminAiProviderCancel"));
+            handler.FirstConnection = true;
             Invoke(Find<Button>(page, "AdminChatGptConnect"));
             await Until(() => Field(page, "_dialog") is ContentDialog { IsLoaded: true }, "ChatGPT manual sign-in dialog");
             var loginDialog = (ContentDialog)Field(page, "_dialog")!;
@@ -313,6 +323,9 @@ internal static class AdminIntegrationsNativeFixture
             var callback = Find<PasswordBox>(loginDialog, "AdminChatGptCallback"); callback.Password = "http://127.0.0.1:51121/auth/callback?state=synthetic-state&code=synthetic-code";
             Invoke(Find<Button>(loginDialog, "AdminChatGptComplete")); Check(callback.Password == "", "manual callback is cleared immediately");
             await Idle(page); Check(!loginDialog.IsLoaded, "matching login attempt closes dialog");
+            Check(((TextBlock)Field(page, "_domainStatus")!).Text.StartsWith("Your ChatGPT plan is connected. To use your plan for eligible text AI requests, select ChatGPT plan", StringComparison.Ordinal),
+                "a first connection says how to use the plan, not that it is already in use");
+            handler.FirstConnection = false;
             var accountSelect = Find<ComboBox>(page, "AdminChatGptAccount"); accountSelect.SelectedItem = accountSelect.Items.OfType<ComboBoxItem>().First(item => item.Tag?.ToString() == "account-2"); await Idle(page);
             Check(handler.Writes.Contains("POST /api/v2/admin/ai/chatgpt/accounts/account-2/select"), "account picker issues official account-specific select");
             handler.UsagePaused = true; await Refresh(page);
@@ -448,7 +461,28 @@ internal static class AdminIntegrationsNativeFixture
                 await CaptureBoth(window, outer, "integrations-ai-chatgpt-hidden");
                 Invoke(Find<Button>(page, "AdminAiProviderAdd")); await Idle(page);
                 Check(Shown("AdminAiProviderChooseChatGpt"), "Add provider offers ChatGPT plan while the model supports sign-in");
+                var providerName = Find<TextBox>(page, "AdminAiProviderName"); providerName.Text = "Unfinished provider";
+                handler.ChatGptSignIn = false;
+                Invoke(Find<Button>(page, "AdminIntegrationsReloadKeep")); await Idle(page);
+                Check(!Shown("AdminAiProviderChooseChatGpt") && !Enabled(page, "AdminAiProviderChooseChatGpt") &&
+                    Find<TextBox>(page, "AdminAiProviderName").Text == "Unfinished provider", "losing sign-in support withdraws the plan without discarding the open provider draft");
+                handler.ChatGptSignIn = true;
+                Invoke(Find<Button>(page, "AdminIntegrationsReloadKeep")); await Idle(page);
+                Check(Shown("AdminAiProviderChooseChatGpt") && Enabled(page, "AdminAiProviderChooseChatGpt"), "the open editor offers the plan again when support returns");
                 Invoke(Find<Button>(page, "AdminAiProviderCancel")); await Idle(page);
+                // Official openChatGPTSetup: choosing the plan under Add provider stages the text model's switch to it.
+                var chosen = (AdminIntegrationSettingsController)Field(page, "_controller")!;
+                Invoke(Find<Button>(page, "AdminAiTextCheck")); await Idle(page);
+                var textStatus = (TextBlock)Field(page, "_domainStatus")!;
+                Check(chosen.State.Values["ai.auth_mode"] == "api_key" && textStatus.Text.StartsWith("Connection succeeded.", StringComparison.Ordinal), "the API text provider passed its connection test");
+                Invoke(Find<Button>(page, "AdminAiProviderAdd")); await Idle(page);
+                var writesBeforeChoice = handler.Writes.Count;
+                Invoke(Find<Button>(page, "AdminAiProviderChooseChatGpt")); await Idle(page);
+                Check(chosen.State.Values["ai.auth_mode"] == "chatgpt" && chosen.State.DirtyKeys.Contains("ai.auth_mode") && handler.Writes.Count == writesBeforeChoice,
+                    "choosing ChatGPT plan under Add provider stages it for the text model without saving");
+                Check(textStatus.Text == "" && !Enabled(page, "AdminAiTextCheck"), "the unconnected plan does not show the previous provider's success");
+                Invoke(Find<Button>(page, "AdminIntegrationsDiscard")); await Until(() => chosen.State.DirtyKeys.Count == 0, "add-provider choice discarded");
+                await Idle(page);
 
                 handler.ChatAccountsMode = "all-signed-out";
                 await Refresh(page); await Idle(page);
@@ -473,12 +507,20 @@ internal static class AdminIntegrationsNativeFixture
                 var signIn = Find<FrameworkElement>(page, "AdminChatGptSignIn");
                 var signInText = string.Join(" | ", Descendants(signIn).OfType<TextBlock>().Select(text => text.Text));
                 Check(signInText.StartsWith("ChatGPT account", StringComparison.Ordinal), "the listed row's sign-in is headed ChatGPT account (found: " + signInText + ")");
+                var managed = (AdminIntegrationSettingsController)Field(page, "_controller")!;
+                var writesBeforeManage = handler.Writes.Count;
                 Invoke(Find<Button>(page, "AdminAiProviderChatGptManage")); await Idle(page); await Task.Delay(400);
+                Check(managed.State.Values["ai.auth_mode"] == "chatgpt" && managed.State.DirtyKeys.Contains("ai.auth_mode") && handler.Writes.Count == writesBeforeManage,
+                    "Manage stages the ChatGPT plan for the text model and saves nothing");
+                Check(Find<ComboBox>(page, "AdminIntegration-ai.text_provider_id").SelectedItem is ComboBoxItem planItem && planItem.Tag?.ToString() == "__chatgpt" && Enabled(page, "AdminIntegrationsSave"),
+                    "the text provider shows ChatGPT plan and Save is offered");
                 signIn = Find<FrameworkElement>(page, "AdminChatGptSignIn");
                 var signInTop = signIn.TransformToVisual(outer).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
                 Check(signInTop >= -1 && signInTop + signIn.ActualHeight <= outer.ActualHeight + 1 || signInTop is >= -1 and <= 120,
                     "Manage brings the ChatGPT sign-in into view (top " + signInTop.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + ")");
                 await CaptureBoth(window, outer, "integrations-ai-chatgpt-manage");
+                Invoke(Find<Button>(page, "AdminIntegrationsDiscard")); await Until(() => managed.State.DirtyKeys.Count == 0, "Manage draft discarded");
+                await Idle(page);
 
                 handler.ChatConnected = true;
                 handler.ChatAccountsMode = "normal";

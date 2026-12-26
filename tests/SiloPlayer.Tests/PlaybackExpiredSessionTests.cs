@@ -424,11 +424,11 @@ public sealed class PlaybackExpiredSessionTests
         using var manager = Manager(wire);
         var original = await manager.StartSessionAsync(42);
         wire.QueueReplanAnswers(original.SessionId, 200);
-        wire.StartAnswers.Enqueue(500);
+        wire.StartAnswers.Enqueue(422); // Final: a 5xx is asked again.
 
         var error = await Assert.ThrowsAsync<ApiException>(() => manager.ReplanSeekAsync(37));
 
-        Assert.Equal(500, error.StatusCode);
+        Assert.Equal(422, error.StatusCode);
         Assert.Equal(new[] { "start", "stop:session-1", "start" }, wire.StartAndStop.ToArray());
         await AssertReplayAttemptCannotBeReusedAsync(wire, manager, original);
         var recovered = await ReplaceLikeThePlayerAsync(manager, 41);
@@ -436,6 +436,85 @@ public sealed class PlaybackExpiredSessionTests
         Assert.Same(recovered, manager.CurrentSession);
         Assert.False(manager.CurrentSessionMissing);
         Assert.NotNull(Field(manager, "_progressTimer"));
+    }
+
+    [Fact]
+    public async Task ReplanReplayStartSurvivesAServerErrorWithTheSameAttempt()
+    {
+        var wire = new ExpiryWire();
+        using var manager = Manager(wire);
+        var original = await manager.StartSessionAsync(42);
+        wire.QueueReplanAnswers(original.SessionId, 200);
+        wire.StartAnswers.Enqueue(500);
+
+        var accepted = await manager.ReplanSeekAsync(37);
+
+        Assert.Equal(new[] { "start", "stop:session-1", "start", "start" }, wire.StartAndStop.ToArray());
+        Assert.Equal(2, wire.StartBodies.Distinct().Count());
+        Assert.Equal(wire.StartBodies.ElementAt(1), wire.StartBodies.ElementAt(2));
+        Assert.Same(accepted, manager.CurrentSession);
+        Assert.False(manager.CurrentSessionMissing);
+    }
+
+    [Fact]
+    public async Task ReplanReplayStopsAskingForAStartOnceTheViewerLeaves()
+    {
+        using var viewer = new CancellationTokenSource();
+        var wire = new ExpiryWire();
+        using var manager = Manager(wire);
+        var original = await manager.StartSessionAsync(42);
+        wire.QueueReplanAnswers(original.SessionId, 200);
+        for (var i = 0; i < 6; i++) wire.StartAnswers.Enqueue(500);
+
+        var seek = manager.ReplanSeekAsync(37, viewer.Token);
+        await WaitUntil(() => wire.StartBodies.Count == 2, TimeSpan.FromSeconds(10));
+        viewer.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => seek.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.InRange(wire.StartBodies.Count, 2, 3); // At most the request already leaving when the viewer left.
+    }
+
+    [Fact]
+    public async Task ReplanReplayCanceledAfterLostCapabilitiesNeverStarts()
+    {
+        using var viewer = new CancellationTokenSource();
+        var clock = new PlaybackStartRetryTests.StartClock { OnWait = viewer.Cancel };
+        var wire = new ExpiryWire();
+        using var manager = Manager(wire, clock);
+        var original = await manager.StartSessionAsync(42);
+        wire.QueueReplanAnswers(original.SessionId, 200);
+        var reads = 0;
+        wire.BeforeCapabilitiesResponse = () =>
+        {
+            if (++reads == 1) throw new IOException("Lost capabilities.");
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => manager.ReplanSeekAsync(37, viewer.Token));
+
+        Assert.Equal(1, reads);
+        Assert.Equal(new[] { "start", "stop:session-1" }, wire.StartAndStop.ToArray());
+    }
+
+    [Fact]
+    public async Task ReplanReplayDefiniteFailuresDoNotSpendLostStartCleanupRepeats()
+    {
+        using var viewer = new CancellationTokenSource();
+        var clock = new PlaybackStartRetryTests.StartClock();
+        var wire = new ExpiryWire();
+        using var manager = Manager(wire, clock);
+        var original = await manager.StartSessionAsync(42);
+        wire.QueueReplanAnswers(original.SessionId, 200);
+        wire.StartAnswers.Enqueue(500);
+        wire.StartAnswers.Enqueue(500);
+        wire.LoseCommittedReplies = 2;
+        clock.OnWait = () => { if (clock.WaitSeconds.Length == 3) viewer.Cancel(); };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => manager.ReplanSeekAsync(37, viewer.Token));
+
+        Assert.Equal(new double[] { 0.5, 1, 2, 4 }, clock.WaitSeconds);
+        Assert.Single(wire.StartBodies.Skip(1).Distinct());
+        Assert.Equal(new[] { "session-1", "session-2" }, wire.Deletes.ToArray());
+        Assert.Same(original, manager.CurrentSession);
     }
 
     [Fact]
@@ -711,11 +790,12 @@ public sealed class PlaybackExpiredSessionTests
         }
     }
 
-    private static PlaybackManager Manager(ExpiryWire wire)
+    private static PlaybackManager Manager(ExpiryWire wire, TimeProvider? startClock = null)
     {
         var api = new SiloApiClient(new HttpClient(wire));
         api.SetBaseUrl("https://example.test");
-        var manager = new PlaybackManager(new PlaybackApi(api), new CatalogApi(api), new AuthService(api, new AuthApi(api)), api);
+        var playback = new PlaybackApi(api) { StartRetryClock = startClock ?? TimeProvider.System };
+        var manager = new PlaybackManager(playback, new CatalogApi(api), new AuthService(api, new AuthApi(api)), api);
         manager.UseWatchDetail(new()
         {
             ContentId = "fixture-episode",
@@ -744,6 +824,9 @@ public sealed class PlaybackExpiredSessionTests
         public HttpStatusCode? StopStatus { get; init; }
         public Action<CancellationToken>? BeforeStopResponse { get; init; }
         public Action<int, CancellationToken>? BeforeStartResponse { get; init; }
+        public Action? BeforeCapabilitiesResponse { get; set; }
+        public int LoseCommittedReplies;
+        private (string Body, string Decision)? _committedStart;
         private readonly ConcurrentDictionary<string, string> _delivery = new();
         public bool LegacyNotFound { get; init; }
         public ConcurrentQueue<string> StartBodies { get; } = new();
@@ -774,7 +857,10 @@ public sealed class PlaybackExpiredSessionTests
         {
             var path = request.RequestUri?.AbsolutePath ?? "";
             if (path == "/api/v2/playback/capabilities")
+            {
+                BeforeCapabilitiesResponse?.Invoke();
                 return PlaybackSessionEndTests.Json("{\"allowed\":true,\"state\":\"available\",\"installation_id\":\"11111111-1111-4111-8111-111111111111\",\"protocol_versions\":[3],\"features\":[\"fixed_media_file_v1\",\"paused_timeout_v1\"]}");
+            }
             if (request.Method == HttpMethod.Post && path == "/api/v2/playback/start")
             {
                 StartAndStop.Enqueue("start");
@@ -788,9 +874,15 @@ public sealed class PlaybackExpiredSessionTests
                     if (status == -1) throw new IOException("Lost start response.");
                     if (status == 201) return Replacement(HttpStatusCode.Created);
                     if (status == 500) return PlaybackSessionEndTests.Problem(HttpStatusCode.InternalServerError, "internal_error");
+                    if (status == 422) return PlaybackSessionEndTests.Problem(HttpStatusCode.UnprocessableEntity, "validation_failed");
                     var unavailable = PlaybackSessionEndTests.Problem(HttpStatusCode.ServiceUnavailable, "dependency_unavailable");
                     unavailable.Headers.RetryAfter = new(TimeSpan.FromSeconds(1));
                     return unavailable;
+                }
+                if (_committedStart is { } committed && committed.Body == text)
+                {
+                    if (LoseCommittedReplies > 0) { LoseCommittedReplies--; throw new IOException("Lost replay response."); }
+                    return PlaybackSessionEndTests.Json(committed.Decision);
                 }
                 var number = Interlocked.Increment(ref _starts);
                 BeforeStartResponse?.Invoke(number, ct);
@@ -798,8 +890,15 @@ public sealed class PlaybackExpiredSessionTests
                 var subtitle = Index(body.RootElement, "subtitle_track_index") ??
                     (body.RootElement.TryGetProperty("subtitle_track_id", out var idField) && idField.GetString() == "file:42:subtitle:1"
                         ? 1 : StartAutoSubtitle);
-                return PlaybackSessionEndTests.Json(Decision(session, _delivery[session] = Delivery(number),
-                    Index(body.RootElement, "audio_track_index") ?? 0, subtitle, number == 1 && UnresolvedInitialSubtitle));
+                var decision = Decision(session, _delivery[session] = Delivery(number),
+                    Index(body.RootElement, "audio_track_index") ?? 0, subtitle, number == 1 && UnresolvedInitialSubtitle);
+                if (LoseCommittedReplies > 0)
+                {
+                    _committedStart = (text, decision);
+                    LoseCommittedReplies--;
+                    throw new IOException("Lost committed START response.");
+                }
+                return PlaybackSessionEndTests.Json(decision);
             }
             if (path == "/api/v2/playback/route-events") return new HttpResponseMessage(HttpStatusCode.Accepted);
             var parts = path.Split('/');

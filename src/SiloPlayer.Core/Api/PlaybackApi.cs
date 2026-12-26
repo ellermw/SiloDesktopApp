@@ -57,7 +57,7 @@ public partial class PlaybackApi(SiloApiClient client)
         string sessionId,
         PlaybackReplanRequestV3 request,
         CancellationToken ct = default)
-        => ReplanV2Async(sessionId, request, ct);
+        => ReplanPlaybackV3Async(sessionId, request, ct, outageOwner: null);
 
     public Task<PlaybackMutationReceipt> ReportProgressAsync(string sessionId, double position, bool isPaused, CancellationToken ct = default)
         => ReportProgressV2Async(sessionId, position, isPaused, ct);

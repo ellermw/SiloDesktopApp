@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
@@ -183,6 +184,7 @@ public sealed partial class SettingsPage : Page
 
         ViewModel.LibraryCards.CollectionChanged += LibraryCards_CollectionChanged;
         ViewModel.HomeSections.CollectionChanged += HomeSections_CollectionChanged;
+        ViewModel.HomeOnNowRowsChanged += RebuildHomeSectionItems;
         ViewModel.ImportRuns.CollectionChanged += ImportRuns_CollectionChanged;
         ViewModel.PluginSettingsList.CollectionChanged += PluginSettings_CollectionChanged;
         ViewModel.WatchProviderCards.CollectionChanged += WatchProviderCards_CollectionChanged;
@@ -549,10 +551,13 @@ public sealed partial class SettingsPage : Page
         // Pick the visible route before awaiting network data. A late response
         // must not reset a tab the user selected while settings was loading.
         BuildSettingsOverview();
+        // Back from device approval reopens the section it was opened from, not the one this entry first showed.
+        var returnSection = e.NavigationMode == NavigationMode.Back ? DeviceApprovalReturnSection(Frame) : null;
+        _deviceApproval = null;
         _selectingInitialSettingsSection = true;
         try
         {
-            if (e.Parameter is string requestedTab && ResolveSettingsTabButton(requestedTab) is { } button)
+            if ((returnSection ?? e.Parameter as string) is { } requestedTab && ResolveSettingsTabButton(requestedTab) is { } button)
                 ShowSettingsDetail(button);
             else if (SettingsViewportWidth >= 1024)
                 ShowSettingsDetail(PlaybackTab);
@@ -631,9 +636,11 @@ AudioPassthroughToggle.IsOn = App.Services.GetRequiredService<SiloPlayer.Core.Se
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         ++_settingsVisit;
+        _deviceApproval = null;
         ViewModel.CancelLibraryCardRead();
         _watchProviderRead?.Cancel();
         _playbackSectionRefresh?.Cancel();
+        CancelLiveTvSettingsRead();
         ViewModel.CloseMarkerDetailsSettings();
         App.Services.GetRequiredService<SiloPlayer.Services.SiloCast.SiloCastReceiverService>().StatusChanged -= OnSiloCastStatusChanged;
         DeactivateDevices();
@@ -1276,6 +1283,7 @@ _webhookPlexAuthCts?.Cancel();
     {
         _watchProviderRead?.Cancel();
         _playbackSectionRefresh?.Cancel();
+        CancelLiveTvSettingsRead();
         PlaybackConnectionPanel.SetHostActive(false);
         StopHouseholdSessionsPolling();
         RetireWebhookOwnership();
@@ -1450,6 +1458,8 @@ _webhookPlexAuthCts?.Cancel();
         InterfacePanel.Visibility = tag == "Interface" ? Visibility.Visible : Visibility.Collapsed;
         PlaybackPanel.Visibility = tag == "Playback" ? Visibility.Visible : Visibility.Collapsed;
         PlaybackConnectionPanel.SetHostActive(tag == "Playback");
+        if (tag == "Playback") _ = LoadLiveTvSettingsAsync();
+        else CancelLiveTvSettingsRead();
         LibrariesPanel.Visibility = tag == "Libraries" ? Visibility.Visible : Visibility.Collapsed;
         SubtitlesPanel.Visibility = tag == "Subtitles" ? Visibility.Visible : Visibility.Collapsed;
         HomeScreenPanel.Visibility = tag == "HomeScreen" ? Visibility.Visible : Visibility.Collapsed;
@@ -3402,9 +3412,10 @@ _webhookPlexAuthCts?.Cancel();
     private void RebuildHomeSectionItems()
     {
         HomeSectionItemsContainer.Children.Clear();
-        HomeSectionsCountText.Text = $"{ViewModel.HomeSections.Count} {(ViewModel.HomeSections.Count == 1 ? "row" : "rows")}";
+        var slots = ViewModel.HomeRowSlots();
+        HomeSectionsCountText.Text = $"{slots.Count} {(slots.Count == 1 ? "row" : "rows")}";
 
-        if (ViewModel.HomeSections.Count == 0)
+        if (slots.Count == 0)
         {
             HomeSectionItemsContainer.Children.Add(new TextBlock
             {
@@ -3416,9 +3427,9 @@ _webhookPlexAuthCts?.Cancel();
             return;
         }
 
-        foreach (var section in ViewModel.HomeSections)
+        foreach (var slot in slots)
         {
-            HomeSectionItemsContainer.Children.Add(BuildHomeSectionRow(section));
+            HomeSectionItemsContainer.Children.Add(slot.Section != null ? BuildHomeSectionRow(slot.Section) : BuildHomeOnNowRow(slot.Row!));
         }
     }
 
@@ -3450,14 +3461,25 @@ _webhookPlexAuthCts?.Cancel();
         if (!section.Hidden) AttachHomeRowPeek(art, section);
         var info = new StackPanel { Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
         var title = new WrapPanel { HorizontalSpacing = 6, VerticalSpacing = 4 };
-        title.Children.Add(new TextBlock { Text = section.DisplayTitle, FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (section.Hidden)
+        {
+            var page = CurrentHomePageName();
+            var pageKind = ViewModel.SelectedScope == "home" || page == "Home" ? "home" : "library";
+            var sentence = page == null ? "· " + L("web.home.rows.sections.hidden", "Hidden")
+                : AppStrings.Get("web.home.rows.describe.collapsedProfile", Args(("page_kind", pageKind), ("page", page)));
+            var heading = new TextBlock { FontSize = 14, TextWrapping = TextWrapping.Wrap };
+            heading.Inlines.Add(new Run { Text = section.DisplayTitle, FontWeight = FontWeights.SemiBold });
+            heading.Inlines.Add(new Run { Text = " " + sentence, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
+            title.Children.Add(heading);
+        }
+        else title.Children.Add(new TextBlock { Text = section.DisplayTitle, FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
         if (section.Featured) title.Children.Add(BuildHomeSectionBadge(L("web.home.rows.line.heroBanner", "Hero banner"), true));
         // Official #4702: every row says whose it is, the server's or this profile's own.
         title.Children.Add(SiloPlayer.Controls.RowOriginBadge.Create(SiloPlayer.Core.Services.HomeRowCollections.OriginOf(section.IsCustom)));
         info.Children.Add(title);
-        info.Children.Add(new TextBlock
+        if (!section.Hidden) info.Children.Add(new TextBlock
         {
-            Text = section.Hidden ? "Hidden from this page" : HomeSectionLineText(section),
+            Text = HomeSectionLineText(section),
             FontSize = 13, TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"]
         });
         var open = new Button { Content = info, HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -3485,8 +3507,9 @@ _webhookPlexAuthCts?.Cancel();
         { section.Featured = !section.Featured; ViewModel.TakeHeroFor(section); RebuildHomeSectionItems(); await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(section.Id); },
             // Official: a row of collections cannot become the hero; a flag it already has can still be cleared.
             section.Featured || !SiloPlayer.Core.Services.HomeRowCollections.Holds(section.SectionType));
-        Action(L("web.home.rows.page.moveToTop", "Move to top"), async () => { ViewModel.HomeSections.Move(ViewModel.HomeSections.IndexOf(section), 0); await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(section.Id); }, ViewModel.HomeSections.FirstOrDefault() != section);
-        Action(L("web.home.rows.page.moveToBottom", "Move to bottom"), async () => { ViewModel.HomeSections.Move(ViewModel.HomeSections.IndexOf(section), ViewModel.HomeSections.Count - 1); await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(section.Id); }, ViewModel.HomeSections.LastOrDefault() != section);
+        var order = ViewModel.HomeRowOrder;
+        Action(L("web.home.rows.page.moveToTop", "Move to top"), () => ViewModel.MoveHomeRowAsync(section.Id, 0), order.FirstOrDefault() != section.Id);
+        Action(L("web.home.rows.page.moveToBottom", "Move to bottom"), () => ViewModel.MoveHomeRowAsync(section.Id, int.MaxValue), order.LastOrDefault() != section.Id);
         menu.Items.Add(new MenuFlyoutSeparator());
         Action(section.IsCustom ? L("web.settings.homeScreen.deleteRow", "Delete row…") : "Remove from my page…", () => RemoveHomeRowAsync(section));
         var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Flyout = menu, Style = (Style)Application.Current.Resources["GhostButtonStyle"], Padding = new Thickness(5) };
@@ -3497,22 +3520,7 @@ _webhookPlexAuthCts?.Cancel();
             art.Visibility = section.Hidden || args.NewSize.Width < 480 ? Visibility.Collapsed : Visibility.Visible;
             shown.MinWidth = 0;
         };
-        row.DragOver += (_, args) =>
-        {
-            if (!ViewModel.CanEditHomeSections || !args.DataView.Contains(StandardDataFormats.Text)) return;
-            args.AcceptedOperation = DataPackageOperation.Move; args.DragUIOverride.Caption = $"Move before {section.DisplayTitle}";
-        };
-        row.Drop += async (_, args) =>
-        {
-            var context = App.Services.GetRequiredService<SettingsApi>().CaptureContext();
-            if (!ViewModel.CanEditHomeSections || !args.DataView.Contains(StandardDataFormats.Text)) return;
-            var sourceId = await args.DataView.GetTextAsync();
-            if (!App.Services.GetRequiredService<SettingsApi>().IsCurrentContext(context)) return;
-            var source = ViewModel.HomeSections.FirstOrDefault(candidate => candidate.Id == sourceId);
-            if (source == null || ReferenceEquals(source, section) || !ViewModel.HomeSections.Contains(section)) return;
-            ViewModel.HomeSections.Move(ViewModel.HomeSections.IndexOf(source), ViewModel.HomeSections.IndexOf(section));
-            await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(source.Id);
-        };
+        AcceptHomeRowDrop(row, section.Id, section.DisplayTitle);
         return row;
     }
     private static Border BuildHomeSectionBadge(string text, bool accent) => new()
@@ -3533,32 +3541,9 @@ _webhookPlexAuthCts?.Cancel();
     /// <summary>The row line's description and title limit. A row of collections has no title limit: its description counts its collections.</summary>
     private string HomeSectionLineText(SettingsSectionEntry section)
     {
-        var description = HomeRecipePresentation.Describe(section, ViewModel.SelectedScope.StartsWith("library:"), HomeSectionTypeLabel(section.SectionType));
+        var description = HomeRecipePresentation.Describe(section, ViewModel.SelectedScope.StartsWith("library:"));
         return SiloPlayer.Core.Services.HomeRowCollections.ShowsTitleLimit(section.SectionType) ? $"{description} · {HomeRecipePresentation.TitleCount(section.ItemLimit)}" : description;
     }
-
-    private static string HomeSectionTypeLabel(string type) => type switch
-    {
-        "recently_added" => L("web.home.rows.kinds.recentlyAdded", "Recently Added"),
-        "recently_released" => L("web.home.rows.kinds.recentlyReleased", "Recently Released"),
-        "genre" => "Genre",
-        "custom_filter" => L("web.home.rows.kinds.customFilter", "Custom Filter"),
-        "random" => L("web.home.rows.kinds.random", "Random"),
-        "continue_watching" => L("web.home.rows.kinds.continueWatching", "Continue Watching"),
-        "recommended_for_you" => L("web.home.rows.kinds.recommendedForYou", "Recommended For You"),
-        "because_you_watched" => L("web.home.rows.kinds.becauseYouWatched", "Because You Watched"),
-        "similar_users_liked" => L("web.home.rows.kinds.similarUsersLiked", "Profiles Like You Enjoyed"),
-        "taste_match" => L("web.home.rows.kinds.tasteMatch", "Top Picks Today"),
-        "next_up" => L("web.home.rows.kinds.nextUp", "Next Up"),
-        "next_in_series" => L("web.home.rows.kinds.nextInSeries", "Next in Series"),
-        "watchlist" => L("web.home.rows.kinds.watchlist", "Watchlist"),
-        "favorites" => L("web.home.rows.kinds.favorites", "Favorites"),
-        "requested_by_you" => L("web.home.rows.kinds.requestedByYou", "Your requests"),
-        "recently_requested" => L("web.home.rows.kinds.recentlyRequested", "Recently requested"),
-        "collection" =>L("web.home.rows.kinds.collection", "Collection"),
-        "collection_posters" => SiloPlayer.Core.Services.HomeRowText.T("web.home.rows.kinds.collectionPosters"),
-        _ => type.Replace('_', ' '),
-    };
 
     private Func<bool>? _homeSectionAddOwner;
 
@@ -3581,8 +3566,15 @@ _webhookPlexAuthCts?.Cancel();
         {
             var catalog = await LoadAllowedRecipeCatalogAsync();
             if (!Current()) return;
+            // Official: the On Now kind is offered on Home while Live TV is on.
+            if (ViewModel.HomeOnNowOffered && scope == "home") catalog = RecipeGalleryDialog.WithOnNowKind(catalog);
             var selected = await RecipeGalleryDialog.ShowAsync(root, catalog, CurrentHomePageLabel(), Current);
             if (selected is null || !Current()) return;
+            if (selected.SectionType == SiloPlayer.Core.Services.HomeOnNow.HomeOnNowEditRow.Kind)
+            {
+                await ViewModel.AddHomeOnNowRowAsync(selected.Title, RecipeGalleryDialog.OnNowSourceOf(selected.Config), selected.ItemLimit);
+                return;
+            }
 
             ViewModel.AddHomeSection(new SettingsSectionEntry
             {
@@ -3664,7 +3656,7 @@ _webhookPlexAuthCts?.Cancel();
             element.Content = L("web.home.rows.profilePage.resetDescription", "This page goes back to the server's rows.", arguments)
                 + "\n\n" + L("web.home.rows.reset.hidden", "Rows you hid come back.")
                 + "\n" + L("web.home.rows.reset.changed", "Rows you changed go back to their original settings.")
-                + "\n" + L("web.home.rows.reset.added", "Rows you added are deleted.", Args(("rows", ViewModel.HomeSections.Count(row => row.IsCustom))))
+                + "\n" + L("web.home.rows.reset.added", "Rows you added are deleted.", Args(("rows", ViewModel.HomeSections.Count(row => row.IsCustom) + ViewModel.HomeOnNowRows.Count(row => row.Own))))
                 + "\n\n" + L("web.home.rows.reset.otherPages", "Your other pages and profiles don't change.");
         });
         var result = await dialog.ShowAsync();
@@ -5577,6 +5569,17 @@ _webhookPlexAuthCts?.Cancel();
         WebhookCreateConnectionButton.IsEnabled = canCreate;
     }
 
+    private void SetWebhookPlexServers(List<PlexBrowserResource> servers)
+    {
+        _webhookPlexServers = servers;
+        WebhookPlexServerCombo.Items.Clear();
+        foreach (var server in servers)
+            WebhookPlexServerCombo.Items.Add(new ComboBoxItem { Content = server.Name, Tag = server });
+        if (servers.Count > 0) WebhookPlexServerCombo.SelectedIndex = 0;
+        WebhookPlexServerRow.Visibility = servers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateWebhookCreateButtonState();
+    }
+
     private async void WebhookPlexSignIn_Click(object sender, RoutedEventArgs e)
     {
         if (CaptureWebhookOwner() is not { } owner) return;
@@ -5586,7 +5589,9 @@ _webhookPlexAuthCts?.Cancel();
         var ct = _webhookPlexAuthCts.Token;
         WebhookPlexSignInButton.IsEnabled = false;
         WebhookPlexAuthStatus.Text = "Starting Plex sign-in…";
-        WebhookPlexServerRow.Visibility = Visibility.Collapsed;
+        SetWebhookPlexServers([]);
+        // Official #6922: which sentence a failure gets depends on whether the browser opened.
+        var approvalOpened = false;
         try
         {
             var auth = App.Services.GetRequiredService<PlexBrowserAuthApi>();
@@ -5594,6 +5599,7 @@ _webhookPlexAuthCts?.Cancel();
             if (!CurrentWebhook(owner)) return;
             if (!await Windows.System.Launcher.LaunchUriAsync(auth.BuildAuthenticationUri(pin)))
                 throw new InvalidOperationException("Windows could not open the Plex sign-in page.");
+            approvalOpened = true;
             if (!CurrentWebhook(owner)) return;
             WebhookPlexAuthStatus.Text = "Complete sign-in in your browser. Waiting for Plex…";
 
@@ -5605,29 +5611,28 @@ _webhookPlexAuthCts?.Cancel();
                 token = await auth.CheckPinAsync(pin, ct);
                 if (!CurrentWebhook(owner)) return;
             }
-            if (string.IsNullOrWhiteSpace(token)) throw new TimeoutException("Plex sign-in expired.");
+            if (string.IsNullOrWhiteSpace(token)) ct.ThrowIfCancellationRequested();
 
             var servers = await auth.GetServersAsync(token, ct);
             if (!CurrentWebhook(owner)) return;
-            _webhookPlexServers = servers;
-            WebhookPlexServerCombo.Items.Clear();
-            foreach (var server in _webhookPlexServers)
-                WebhookPlexServerCombo.Items.Add(new ComboBoxItem { Content = server.Name, Tag = server });
-            if (WebhookPlexServerCombo.Items.Count > 0) WebhookPlexServerCombo.SelectedIndex = 0;
-            WebhookPlexServerRow.Visibility = _webhookPlexServers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            SetWebhookPlexServers(servers);
             WebhookPlexAuthStatus.Text = _webhookPlexServers.Count == 0
                 ? "Plex sign-in succeeded, but no media servers were found."
                 : $"{_webhookPlexServers.Count} server{(_webhookPlexServers.Count == 1 ? "" : "s")} available";
             WebhookPlexSignInButton.Content = L("web.settings.webhooks.add.reauthenticate", "Re-authenticate");
-            UpdateWebhookCreateButtonState();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             if (CurrentWebhook(owner)) WebhookPlexAuthStatus.Text = "Plex sign-in expired or was cancelled. Please try again.";
         }
         catch (Exception ex)
         {
-            if (CurrentWebhook(owner)) WebhookPlexAuthStatus.Text = $"Plex sign-in failed: {ex.DisplayMessage()}";
+            // Includes a request that timed out on its own, which is not the sign-in expiring.
+            System.Diagnostics.Debug.WriteLine($"Plex sign-in failed: {ex}");
+            if (CurrentWebhook(owner))
+                WebhookPlexAuthStatus.Text = SiloPlayer.Core.Localization.ApiProblemText.Failure(ex, approvalOpened
+                    ? L("web.settings.webhooks.plexAuth.finishFailed", "Failed to finish Plex sign-in")
+                    : L("web.settings.webhooks.plexAuth.startFailed", "Failed to start Plex sign-in"));
         }
         finally
         {
@@ -5640,7 +5645,7 @@ _webhookPlexAuthCts?.Cancel();
         if (CaptureWebhookOwner() is not { } owner) return;
         var provider = (WebhookProviderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "plex";
         var profileId = (WebhookDefaultProfileCombo.SelectedItem as ComboBoxItem)?.Tag as string;
-        var plexServer = (WebhookPlexServerCombo.SelectedItem as ComboBoxItem)?.Tag as PlexBrowserResource;
+        var plexServer = provider == "plex" ? (WebhookPlexServerCombo.SelectedItem as ComboBoxItem)?.Tag as PlexBrowserResource : null;
         if (string.IsNullOrWhiteSpace(profileId) ||
             (provider == "plex" && plexServer == null) ||
             (provider != "plex" && string.IsNullOrWhiteSpace(WebhookManualServerName.Text)))

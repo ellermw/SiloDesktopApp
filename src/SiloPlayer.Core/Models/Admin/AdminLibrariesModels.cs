@@ -31,6 +31,8 @@ public sealed class AdminLibrary
     public List<string> TrailerKinds { get; set; } = [];
     public bool RealtimeMonitoring { get; set; }
     public string EpisodeOrderProvider { get; set; } = "";
+    /// <summary>Consent to send this library's subtitle text to the text provider. Absent (an older server) reads off.</summary>
+    public bool? DialogueProcessingEnabled { get; set; }
     public long SortOrder { get; set; }
     public string? PosterUrl { get; set; }
     public DateTimeOffset? LastScannedAt { get; set; }
