@@ -78,6 +78,7 @@ internal static class SettingsV2Values
         ["nav.primary_menu"] = "object",
         ["nav.shortcuts"] = "object",
         ["ui.card_presentation"] = "object",
+        ["tv.last_channel"] = "string",
         ["ui.sidebar_pins"] = "object",
         ["ui.disabled_library_ids"] = "object",
         ["ui.library_order"] = "object",

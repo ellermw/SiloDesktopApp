@@ -1,0 +1,196 @@
+using System.Text.Json;
+
+namespace SiloPlayer.Core.Models.LiveTv;
+
+// What the live channel player reads of the server's TV routes. The guide has its own
+// models on purpose: these carry only what playing a channel needs, and every member but
+// an id may be absent.
+
+/// <summary><c>GET /api/v2/tv/capabilities</c>: whether the acting profile has Live TV, and what a player may send.</summary>
+public sealed record TvPlayCapabilities
+{
+    public string? State { get; init; }
+    public bool Allowed { get; init; }
+    public List<string>? SupportedModes { get; init; }
+    public double? TimeshiftWindowSeconds { get; init; }
+    public bool? LiveHevc { get; init; }
+    public bool? LiveStallReports { get; init; }
+    public double? LiveBufferDefaultSeconds { get; init; }
+    public string? Revision { get; init; }
+
+    /// <summary>Tuner and playlist channels can be played here by this profile.</summary>
+    public bool PlaysLive => State == "available" && Allowed && SupportedModes?.Contains("live") == true;
+}
+
+/// <summary>A channel, as a list or its own read gives it.</summary>
+public sealed record TvPlayChannel
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string? Number { get; init; }
+    public string? Callsign { get; init; }
+    public string? Mode { get; init; }
+    public string? Group { get; init; }
+    public string? Color { get; init; }
+    public string? LogoUrl { get; init; }
+    public string? LogoTone { get; init; }
+    public string? Unplayable { get; init; }
+    public bool Favorite { get; init; }
+    public bool Listed { get; init; } = true;
+}
+
+public sealed record TvPlayPosition
+{
+    public int Offset { get; init; }
+    public int Total { get; init; }
+    public string? PreviousCursor { get; init; }
+}
+
+public sealed record TvPlayChannelList
+{
+    public List<TvPlayChannel>? Items { get; init; }
+    public TvPlayPosition? Position { get; init; }
+    public string? LineupRevision { get; init; }
+}
+
+/// <summary>One page of the channel list, by the place it opens at.</summary>
+public sealed record TvPlayChannelQuery(int Limit)
+{
+    public string? Around { get; init; }
+    public int? Offset { get; init; }
+    public string? Cursor { get; init; }
+    public string? Mode { get; init; }
+}
+
+/// <summary>A slot of a channel's schedule.</summary>
+public sealed record TvPlayProgram
+{
+    public string Id { get; init; } = "";
+    public string? ChannelId { get; init; }
+    public DateTimeOffset StartAt { get; init; }
+    public DateTimeOffset EndAt { get; init; }
+    public string Title { get; init; } = "";
+    public string? Subtitle { get; init; }
+    public int? SeasonNumber { get; init; }
+    public int? EpisodeNumber { get; init; }
+    public int? Year { get; init; }
+    public string? Rating { get; init; }
+    public string? Kind { get; init; }
+    public bool IsLive { get; init; }
+    public bool IsNew { get; init; }
+    public bool? IsPremiere { get; init; }
+    public string? Listing { get; init; }
+    public string? MediaItemId { get; init; }
+
+    /// <summary>Time no guide listing covers: the channel plays as always, and there is no program to name.</summary>
+    public bool IsUnlisted => Listing == "none";
+}
+
+/// <summary>What the catalog says of the item a slot plays.</summary>
+public sealed record TvPlaySummary
+{
+    public string? MediaItemId { get; init; }
+    public string? Type { get; init; }
+    public string? Title { get; init; }
+    public string? SeriesTitle { get; init; }
+    public int? SeasonNumber { get; init; }
+    public int? EpisodeNumber { get; init; }
+    public int? Year { get; init; }
+}
+
+public sealed record TvPlaySlot
+{
+    public TvPlayProgram Program { get; init; } = new();
+    public TvPlaySummary? Summary { get; init; }
+}
+
+public sealed record TvPlayOnNowItem
+{
+    public TvPlayChannel Channel { get; init; } = new();
+    public TvPlaySlot? Now { get; init; }
+    public string? Reason { get; init; }
+    public TvPlaySlot? Next { get; init; }
+    public List<TvPlaySlot>? Upcoming { get; init; }
+}
+
+public sealed record TvPlayOnNow
+{
+    public List<TvPlayOnNowItem>? Items { get; init; }
+    public DateTimeOffset? ServerTime { get; init; }
+    public string? LineupRevision { get; init; }
+}
+
+/// <summary>What the acting profile gets on a channel now. Asking starts nothing.</summary>
+public sealed record TvPlayTune
+{
+    public string? Status { get; init; }
+    public string? Mode { get; init; }
+    public DateTimeOffset ServerTime { get; init; }
+    public string? LineupRevision { get; init; }
+    public string? FileId { get; init; }
+    public string? MediaItemId { get; init; }
+    public double? StartPositionSeconds { get; init; }
+    public DateTimeOffset? SlotEndAt { get; init; }
+    public TvPlayProgram? Program { get; init; }
+    public string? Reason { get; init; }
+    public double? RetryAfterSeconds { get; init; }
+}
+
+/// <summary>What one start of a live session asks for: a repeat of the same start sends the same.</summary>
+public sealed record TvPlaySessionStart(string InstallationId, string PlayerInstanceId, string AttemptId,
+    IReadOnlyDictionary<string, object?> ClientCapabilities, string? ReplaceSessionId = null, int? MaxTimeshiftWindowSeconds = null);
+
+/// <summary>How often a session's picture stopped to wait for more, and for how long in all.</summary>
+public readonly record struct TvPlayStalls(int Count, long Ms);
+
+/// <summary>A refusal that came after the start was answered <c>starting</c>: the problem the start would have had.</summary>
+public sealed record TvPlaySessionRefusal
+{
+    public string? Type { get; init; }
+    public string? Code { get; init; }
+    public double? RetryAfterSeconds { get; init; }
+}
+
+public sealed record TvPlayInventory
+{
+    public List<string>? Captions { get; init; }
+}
+
+public static class TvPlaySessionStates
+{
+    public const string Starting = "starting";
+    public const string Ready = "ready";
+    public const string Reconnecting = "reconnecting";
+    public const string Ended = "ended";
+}
+
+/// <summary>
+/// A live session. <see cref="MasterUrl"/> carries the session's grant in its path: whoever has it
+/// has the stream, so it is never logged or shown, and <see cref="ToString"/> leaves it out.
+/// </summary>
+public sealed record TvPlaySession
+{
+    public string Id { get; init; } = "";
+    public string? ChannelId { get; init; }
+    public string State { get; init; } = "";
+    public string? MasterUrl { get; init; }
+    public double HeartbeatIntervalSeconds { get; init; } = 15;
+    public double TimeshiftWindowSeconds { get; init; }
+    public double? LiveOffsetSeconds { get; init; }
+    public TvPlayInventory? Inventory { get; init; }
+    public string? EndReason { get; init; }
+    public TvPlaySessionRefusal? Refusal { get; init; }
+    public DateTimeOffset? WindowStart { get; init; }
+    /// <summary>What the server does with the stream and why. For display only; nothing is decided from it.</summary>
+    public JsonElement? Playback { get; init; }
+
+    public bool HasEnded => State == TvPlaySessionStates.Ended;
+
+    /// <summary>The player is given the source's own HEVC.</summary>
+    public bool IsHevc => Playback is { ValueKind: JsonValueKind.Object } playback
+        && playback.TryGetProperty("video", out var video) && video.ValueKind == JsonValueKind.Object
+        && video.TryGetProperty("codec", out var codec) && codec.ValueKind == JsonValueKind.String
+        && codec.GetString() == "hevc";
+
+    public override string ToString() => $"TvPlaySession {{ Id = {Id}, Channel = {ChannelId}, State = {State}, EndReason = {EndReason} }}";
+}
