@@ -61,6 +61,8 @@ public sealed class LiveHevcCapabilitiesTests
     [Fact]
     public void WaitsForTheViewersLimitAndLeavesHevcOutWhenItDoesNotCome()
     {
+        // What goes on after an answer goes on within it: the class made its clock before xUnit set a context of its own.
+        SynchronizationContext.SetSynchronizationContext(null);
         var limit = new TaskCompletionSource<int?>();
         var capabilities = Of(limit: () => limit.Task);
         var late = capabilities.ForStartAsync("a");
