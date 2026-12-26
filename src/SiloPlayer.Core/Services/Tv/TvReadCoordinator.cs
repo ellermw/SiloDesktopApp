@@ -43,6 +43,7 @@ public sealed partial class TvReadCoordinator : IDisposable
     private long _accessGeneration;
     private bool _windowShown = true;
     private bool _socketReopened = true;
+    private bool _eventsLive = true;
     private bool _disposed;
 
     internal object Gate { get; } = new();
@@ -91,6 +92,7 @@ public sealed partial class TvReadCoordinator : IDisposable
             _events.EventReceived += OnEvent;
             // Made after the socket's first snapshot: that one is heard now, so the next is known for a reconnect.
             if (_events.TryGetLatestSnapshot("tv", out var snapshot)) OnSnapshot("tv", snapshot);
+            _eventsLive = _events.CurrentState == WebSocketState.Open;
         }
     }
 
@@ -114,6 +116,31 @@ public sealed partial class TvReadCoordinator : IDisposable
     public string LineupKey => Current().Lineup.Key;
 
     public string? LineupRevision => Current().Lineup.Current;
+
+    /// <summary>
+    /// Whether the events socket is up. While it is down no event says that the schedule changed. One that keeps trying to
+    /// connect is down all along.
+    /// </summary>
+    public bool EventsLive
+    {
+        get { lock (Gate) return _eventsLive; }
+        internal set
+        {
+            lock (Gate)
+            {
+                if (_eventsLive == value) return;
+                _eventsLive = value;
+            }
+            EventsLiveChanged?.Invoke();
+        }
+    }
+
+    /// <summary>Raised when <see cref="EventsLive"/> changes.</summary>
+    public event Action? EventsLiveChanged;
+
+    /// <summary>Raised when anything about a kept block of the guide changed: its answer, its failure, or that it is being read.</summary>
+    internal event Action? GuideBlocksChanged;
+    internal void RaiseGuideBlocks() => GuideBlocksChanged?.Invoke();
 
     /// <summary>
     /// Whether anybody can see the app's window. While it is hidden or minimized nothing is read for events or by the
@@ -168,6 +195,17 @@ public sealed partial class TvReadCoordinator : IDisposable
             _reads.Add(name, made);
             return made;
         }
+    }
+
+    /// <summary>Makes room for an answer about to be held, so its group's bound holds at every moment.</summary>
+    internal void MakeRoomLocked(TvRead arriving)
+    {
+        if (arriving.Options.KeepAtMost <= 0) return;
+        var held = _reads.Where(read => read.Value.Group == arriving.Group && read.Value.HasDataLocked && !ReferenceEquals(read.Value, arriving)).ToList();
+        var over = held.Count + 1 - arriving.Options.KeepAtMost;
+        if (over <= 0) return;
+        foreach (var (name, _) in held.Where(read => read.Value.Watchers == 0 && read.Value.InFlightLocked == null)
+            .OrderBy(read => read.Value.LastUseLocked).Take(over).ToList()) _reads.Remove(name);
     }
 
     // ---- the revision rule -------------------------------------------------------------------------------------
@@ -388,6 +426,7 @@ public sealed partial class TvReadCoordinator : IDisposable
 
     private void OnSocketState(WebSocketState state)
     {
+        EventsLive = state == WebSocketState.Open;
         if (state != WebSocketState.Connecting) return;
         lock (Gate) _socketReopened = true;
     }

@@ -22,6 +22,11 @@ public sealed record TvReadOptions(TimeSpan StaleAfter)
     public TimeSpan KeepFor { get; init; } = TimeSpan.FromMinutes(5);
     /// <summary>Two timed retries of a failure that may pass by itself. False: one request an asking.</summary>
     public bool Retry { get; init; } = true;
+    /// <summary>
+    /// How many answers of the group are held at once: as one comes in, those used longest ago go. One that is watched or on its
+    /// way stays, so the bound is passed only while those alone are more. 0 has no bound.
+    /// </summary>
+    public int KeepAtMost { get; init; }
 }
 
 /// <summary>
@@ -57,9 +62,15 @@ public abstract class TvRead
     internal int Watchers { get; set; }
     internal DateTimeOffset LeftAt { get; set; }
     internal bool Retired { get; set; }
+    /// <summary>Read before it is needed: it waits for what is on screen. Asked for as its turn comes, on any thread.</summary>
+    internal volatile bool Ahead;
 
     public event Action? Changed;
-    private protected void Raise() => Changed?.Invoke();
+    private protected void Raise()
+    {
+        Changed?.Invoke();
+        if (Group == TvReadGroup.GuideBlocks) Owner.RaiseGuideBlocks();
+    }
 
     /// <summary>The read on its way, or null.</summary>
     internal abstract Task? InFlightLocked { get; }
@@ -67,6 +78,9 @@ public abstract class TvRead
     /// <summary>The last read was refused for what was asked (422): the schedule cannot correct the words of a search.</summary>
     internal abstract bool RefusedLocked { get; }
     internal abstract bool InvalidatedLocked { get; }
+    internal abstract bool HasDataLocked { get; }
+    /// <summary>When the answer was last asked for, watched or brought.</summary>
+    internal abstract DateTimeOffset LastUseLocked { get; }
     internal abstract void InvalidateLocked();
     internal abstract void CancelLocked(List<CancellationTokenSource> cancelled);
 
@@ -100,6 +114,11 @@ public sealed class TvRead<T> : TvRead where T : class
     internal override Task? InFlightLocked => _flight?.Done.Task;
     internal override CancellationToken FlightTokenLocked => _flight?.Cancellation.Token ?? default;
     internal override bool RefusedLocked => _state.Error is Api.ApiException { StatusCode: 422 };
+    internal override bool HasDataLocked => _state.Data != null;
+    internal override DateTimeOffset LastUseLocked => LeftAt > _state.AnsweredAt ? LeftAt : _state.AnsweredAt;
+
+    /// <summary>There is no answer, or it is stale: watching it would read it.</summary>
+    internal bool NeedsRead { get { lock (Owner.Gate) return StaleLocked; } }
 
     /// <summary>
     /// Watches the answer: reads it now when there is none or it is stale, and again whenever something changes it, until
@@ -178,6 +197,7 @@ public sealed class TvRead<T> : TvRead where T : class
         lock (Owner.Gate)
         {
             if (Retired) return;
+            if (_state.Data == null) Owner.MakeRoomLocked(this);
             _state = new(MergedLocked(data), Owner.Time.GetUtcNow(), null, default, _flight != null, false);
         }
         Raise();
@@ -253,6 +273,7 @@ public sealed class TvRead<T> : TvRead where T : class
             if (!ReferenceEquals(_flight, flight)) return;
             _flight = null;
             var now = Owner.Time.GetUtcNow();
+            if (failure == null && _state.Data == null) Owner.MakeRoomLocked(this);
             _state = failure switch
             {
                 null => new(MergedLocked(answer!), now, null, default, false, flight.Invalidated),
