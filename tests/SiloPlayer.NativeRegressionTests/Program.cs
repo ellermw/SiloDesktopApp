@@ -529,6 +529,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await LiveTvPlaybackNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-timeshift")
+            {
+                await LiveTvPlaybackNativeFixture.RunTimeshiftAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "transport-reload-controls")
             {
                 await TransportReloadControlsNativeFixture.RunAsync(_window);
@@ -846,7 +851,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await PausedPlaybackTimeoutNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
-            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "sidebar-publication" or "sidebar-detached-publication" or "sidebar-removed-rows" ||
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "live-page" or "sidebar-publication" or "sidebar-detached-publication" or "sidebar-removed-rows" ||
                 Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY")?.StartsWith("sidebar-review-", StringComparison.Ordinal) == true)
             {
                 await ProfileMenuNavigationNativeFixture.RunAsync();
@@ -1156,6 +1161,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "watch-party-source-fallback")
             {
                 await WatchPartySourceFallbackNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "leave-party-confirm")
+            {
+                await LeavePartyConfirmNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "room-navigation-ownership")

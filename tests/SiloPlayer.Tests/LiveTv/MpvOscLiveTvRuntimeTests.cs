@@ -39,10 +39,16 @@ public sealed partial class MpvOscRuntimeTests
         local function hud(more)
             local data = {number='5.1', name='Harbour One', monogram='HO', tile='2563EB', edge='', program='The Lighthouse (2024)', badge='LIVE',
                 badge_live=true, times='9:00 PM - 9:30 PM CET', episode='S2:E6', left='12m left', unlisted='', next_label='Up next', next_time='9:30 PM',
-                next_title='Evening News', next_room=true, up=true, down=false, favorite='off', guide=true, channels=false, at_live=true,
-                can_go_closer=false, live_text='LIVE', guide_text='Full Guide', channels_text='Channels', buttons={}}
+                next_title='Evening News', next_room=true, up=true, down=false, favorite='off', guide=true, channels=false,
+                live='Live', live_text='LIVE', golive_text='GO TO LIVE', guide_text='Full Guide', channels_text='Channels', buttons={}}
             for key, value in pairs(more or {}) do data[key] = value end
             handlers['osc-live-set'](json.format_json(data))
+        end
+        -- The timeline: at live with half an hour behind it, unless the test says otherwise.
+        local function bar(more)
+            local data = {seekable=true, at_live=true, can_go_closer=false, back=true, forward=false, behind=0, clock='', available=1794, span=1794}
+            for key, value in pairs(more or {}) do data[key] = value end
+            handlers['osc-live-bar'](json.format_json(data))
         end
         local function cover(more)
             local data = {on=true, busy=false, title='', detail='', status='', retry=''}
@@ -81,7 +87,7 @@ public sealed partial class MpvOscRuntimeTests
                 assert(r.x >= 0 and r.y >= 0 and r.x + r.w <= s.osd_width + 1 and r.y + r.h <= s.osd_height + 1, name .. ' leaves the window')
             end
         end
-        local order = {'btn_play', 'btn_volume', 'btn_live_extra_1', 'btn_fullscreen'}
+        local order = {'btn_play', 'btn_live_back', 'btn_live_forward', 'btn_volume', 'btn_live_extra_1', 'btn_fullscreen'}
         for i = 2, #order do assert(L[order[i]].x >= L[order[i-1]].x + L[order[i-1]].w, order[i] .. ' overlaps') end
         order = {'btn_exit', 'btn_live_star', 'btn_live_down', 'btn_live_up', 'btn_live_guide'}
         for i = 2, #order do assert(L[order[i]].x >= L[order[i-1]].x + L[order[i-1]].w, order[i] .. ' overlaps') end
@@ -106,7 +112,8 @@ public sealed partial class MpvOscRuntimeTests
         end
         -- A way that leads nowhere is dimmed, not gone; at live the pill does nothing.
         assert(press('btn_live_down') == '' and press('btn_live') == '', 'a dimmed control answered')
-        hud({at_live=false, live_text='GO TO LIVE'}) shown()
+        assert(press('btn_live_back') == '' and press('btn_live_forward') == '', 'a skip without a window')
+        bar({seekable=false, at_live=false, back=false}) shown()
         assert(press('btn_live') == 'silo-live-golive', 'the way back to live')
         sent = {}
         handlers['osc-video-click'](700, 400)

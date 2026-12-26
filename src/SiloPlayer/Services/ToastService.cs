@@ -44,8 +44,9 @@ public class ToastService
     }
 
     public void Success(string message) => Show(message, ToastContainer.ToastKind.Success);
-    public void Success(string message, string actionLabel, Func<Task> action)
-        => Show(message, ToastContainer.ToastKind.Success, actionLabel, action);
+    /// <param name="durationMs">How long the toast stays: longer than usual where its action is the quick way back.</param>
+    public void Success(string message, string actionLabel, Func<Task> action, int durationMs = 4000)
+        => Show(message, ToastContainer.ToastKind.Success, actionLabel, action, durationMs: durationMs);
     public void Error(string message, [CallerMemberName] string member = "",
         [CallerFilePath] string file = "", [CallerLineNumber] int line = 0, Func<bool>? isCurrent = null)
     {

@@ -38,6 +38,10 @@ internal sealed class LiveTvPlaybackServer : IDisposable
         internal (int Width, int Height) Size { get; set; } = (640, 352);
         internal bool Favorite { get; set; }
         internal string? Program { get; init; }
+        /// <summary>How far back a viewer may go, in seconds.</summary>
+        internal double Rewind { get; init; }
+        /// <summary>The seconds it holds as it is opened; all that it keeps unless this says otherwise.</summary>
+        internal double? Held { get; init; }
         /// <summary>How long its source takes to open.</summary>
         internal double OpensIn { get; set; }
         /// <summary>The problem every start is answered with: its status, type and code.</summary>
@@ -59,14 +63,17 @@ internal sealed class LiveTvPlaybackServer : IDisposable
         private long _next = 1;
         private bool _restarted;
         private double _emptyFrom = double.PositiveInfinity;
+        // The newest pieces its playlist names.
+        private readonly int _listed;
 
         internal Session(Channel channel, string? replaces, Func<double> now)
         {
             (_channel, Replaces, _now) = (channel, replaces, now);
             _encoder = new(channel.Size.Width, channel.Size.Height, channel.Hue);
             _readyAt = now() + channel.OpensIn;
+            _listed = Math.Max(Listed, (int)Math.Ceiling(channel.Rewind / SegmentSeconds));
             // It has been running for as long as it keeps.
-            _nextAt = _readyAt - Listed * SegmentSeconds;
+            _nextAt = _readyAt - (channel.Held ?? _listed * SegmentSeconds);
         }
 
         internal string Id { get; } = Guid.NewGuid().ToString();
@@ -91,6 +98,16 @@ internal sealed class LiveTvPlaybackServer : IDisposable
                 Advance();
                 _nextAt += seconds;
                 _restarted = true;
+            }
+        }
+
+        /// <summary>This much of the channel goes by at once, as it does for a viewer who is not looking.</summary>
+        internal void GoBy(double seconds)
+        {
+            lock (_gate)
+            {
+                Advance();
+                _nextAt -= seconds;
             }
         }
 
@@ -121,7 +138,7 @@ internal sealed class LiveTvPlaybackServer : IDisposable
                 _restarted = false;
                 _nextAt += SegmentSeconds;
             }
-            if (_pieces.Count > Listed + 8) _pieces.RemoveRange(0, _pieces.Count - Listed - 8);
+            if (_pieces.Count > _listed + 8) _pieces.RemoveRange(0, _pieces.Count - _listed - 8);
         }
 
         internal string Playlist()
@@ -129,7 +146,7 @@ internal sealed class LiveTvPlaybackServer : IDisposable
             lock (_gate)
             {
                 Advance();
-                var listed = _pieces.TakeLast(Listed).ToArray();
+                var listed = _pieces.TakeLast(_listed).ToArray();
                 var gone = _pieces.Take(_pieces.Count - listed.Length).Count(piece => piece.Restarted);
                 var text = new StringBuilder("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n");
                 text.Append(CultureInfo.InvariantCulture, $"#EXT-X-MEDIA-SEQUENCE:{listed[0].Sequence}\n#EXT-X-DISCONTINUITY-SEQUENCE:{gone}\n");
@@ -323,7 +340,7 @@ internal sealed class LiveTvPlaybackServer : IDisposable
         state = session.State,
         master_url = session.EndReason == null ? $"/api/v2/tv/live/s/{session.Token}/master.m3u8" : null,
         heartbeat_interval_seconds = 1,
-        timeshift_window_seconds = 0,
+        timeshift_window_seconds = this[session.ChannelId].Rewind,
         inventory = new { captions = Array.Empty<string>() },
         end_reason = session.EndReason,
     };

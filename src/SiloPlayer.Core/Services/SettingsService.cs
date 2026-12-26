@@ -79,6 +79,8 @@ public class SettingsService
         settings.HiddenLibraryIds ??= [];
         settings.HomeBannerProfiles ??= [];
         settings.HomeBannerProfiles.RemoveAll(key => key is null);
+        settings.LiveGuideProfiles ??= [];
+        settings.LiveGuideProfiles.RemoveAll(profile => profile?.Key is null);
         settings.AudiobookPlaybackRates ??= [];
         foreach (var key in settings.AudiobookPlaybackRates.Where(rate => rate.Value is null).Select(rate => rate.Key).ToList())
             settings.AudiobookPlaybackRates.Remove(key);
@@ -190,6 +192,7 @@ public class SettingsService
         settings.Servers.RemoveAll(s =>
             string.Equals(ServerUrlIdentity.Normalize(s.Url), normalized, StringComparison.OrdinalIgnoreCase));
         HomeBannerHint.Forget(settings, normalized);
+        Tv.LiveGuidePreferences.Forget(settings, normalized);
         Save(settings);
     }
 

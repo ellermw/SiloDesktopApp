@@ -5,7 +5,7 @@ using SiloPlayer.Core.Api;
 namespace SiloPlayer.Views;
 
 /// <summary>ServerCollection: CollectionId names a server (library) collection, not one of the profile's own.</summary>
-public sealed record CustomizeHomeNavigationArgs(string CollectionId, string Name, int? LibraryId = null, bool ServerCollection = false);
+public sealed record CustomizeHomeNavigationArgs(string CollectionId, string Name, int? LibraryId = null, bool ServerCollection = false, string? LibraryName = null);
 
 /// <summary>Compact profile Home/library editor sharing the same row mutations and responsive form.</summary>
 public sealed class CustomizeHomePage : Page
@@ -27,7 +27,7 @@ public sealed class CustomizeHomePage : Page
         Content = error;
         try
         {
-            var content = await _editor.CreateCustomizeHomeContentAsync(args?.LibraryId);
+            var content = await _editor.CreateCustomizeHomeContentAsync(args?.LibraryId, args?.LibraryName);
             if (Current())
             {
                 _editor.Content = content; Content = _editor;
@@ -49,7 +49,7 @@ public sealed class CustomizeHomePage : Page
                 retry.IsEnabled = false;
                 try
                 {
-                    var content = await _editor.CreateCustomizeHomeContentAsync(args?.LibraryId);
+                    var content = await _editor.CreateCustomizeHomeContentAsync(args?.LibraryId, args?.LibraryName);
                     if (!Current()) return;
                     _editor.Content = content; Content = _editor;
                     if (args != null) { await Task.Yield(); if (Current()) await _editor.OpenCollectionRowEditorAsync(args); }

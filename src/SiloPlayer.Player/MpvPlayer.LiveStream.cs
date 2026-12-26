@@ -20,7 +20,8 @@ public sealed partial class MpvPlayer
         ("rebase-start-time", "no"),
         ("demuxer-lavf-o", "prefer_x_start=1"),
         ("demuxer-max-bytes", "128MiB"),
-        ("demuxer-max-back-bytes", "32MiB"),
+        // The rewind window lives on the server. What is kept here makes a short way back instant.
+        ("demuxer-max-back-bytes", "256MiB"),
         ("demuxer-readahead-secs", "30"),
         ("cache-secs", "30"),
         ("cache-pause-initial", "no"),

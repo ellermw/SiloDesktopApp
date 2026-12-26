@@ -737,6 +737,8 @@ public sealed class MpvVideoWindow : IDisposable
         const uint WM_RBUTTONUP = 0x0205;
         const uint WM_MOUSEWHEEL = 0x020A;
         const uint WM_MOUSELEAVE = 0x02A3;
+        const uint WM_CAPTURECHANGED = 0x0215;
+        const uint WM_CANCELMODE = 0x001F;
         const uint WM_SETCURSOR = 0x0020;
         const uint WM_KEYDOWN = 0x0100;
 
@@ -799,8 +801,17 @@ public sealed class MpvVideoWindow : IDisposable
             _mpv?.SendScriptMessage("osc-mouse-down", SiloPlayer.Player.MpvPlayer.FormatCoordinate(x), SiloPlayer.Player.MpvPlayer.FormatCoordinate(y));
             _mpv?.SendKeydown("MBTN_LEFT");
         }
+        else if (msg is WM_CAPTURECHANGED or WM_CANCELMODE && _lbuttonDownTicks != 0)
+        {
+            _lbuttonDownTicks = 0;
+            _mpv?.SendScriptMessage("osc-mouse-cancel");
+            _mpv?.SendKeyup("MBTN_LEFT");
+        }
         else if (msg == WM_LBUTTONUP)
         {
+            // ReleaseCapture sends WM_CAPTURECHANGED synchronously. This release is a commit.
+            var downTicks = _lbuttonDownTicks;
+            _lbuttonDownTicks = 0;
             ReleaseCapture();
             int x = loWord(lParam), y = hiWord(lParam);
             _mpv?.SendMousePos(x, y);
@@ -809,16 +820,15 @@ public sealed class MpvVideoWindow : IDisposable
 
             // Clean click? Delegate hit-check to Lua which toggles pause if
             // the point isn't on OSC chrome or an open menu overlay.
-            long elapsed = Environment.TickCount64 - _lbuttonDownTicks;
+            long elapsed = Environment.TickCount64 - downTicks;
             int dx = x - _lbuttonDownX, dy = y - _lbuttonDownY;
-            if (_lbuttonDownTicks > 0
+            if (downTicks > 0
                 && elapsed <= CleanClickMaxMs
                 && Math.Abs(dx) <= CleanClickMaxDeltaPx
                 && Math.Abs(dy) <= CleanClickMaxDeltaPx)
             {
                 _mpv?.SendScriptMessage("osc-video-click", SiloPlayer.Player.MpvPlayer.FormatCoordinate(x), SiloPlayer.Player.MpvPlayer.FormatCoordinate(y));
             }
-            _lbuttonDownTicks = 0;
         }
         else if (msg == WM_LBUTTONDBLCLK)
         {

@@ -3424,17 +3424,21 @@ public sealed partial class ItemDetailPage : Page
                     reflectingPolicy = true;
                     try { pause.IsOn = response.Room.GuestControlPolicy == "guest_play_pause"; }
                     finally { reflectingPolicy = false; }
+                    var suggest = mode.SelectedIndex == 1;
+                    var queued = false;
                     try
                     {
                         if (target != null && !OwnsAction(owner))
                             throw new InvalidOperationException("The page moved to another title while the room was created.");
                         if (target != null)
-                            if (mode.SelectedIndex == 0)
+                            if (!suggest)
                             {
                                 var staged = await api.StageWatchTogetherRoomItemAsync(response.Room.RoomId, target,
                                     confirmedFileId, libraryId);
                                 response.Room = staged.Room;
                                 response.RoomAccessToken = staged.RoomAccessToken ?? response.RoomAccessToken;
+                                // A different resolved presentation needs its own catalog headline.
+                                queued = staged.Room.SelectedContentId == target && staged.Room.SelectedLibraryId == libraryId;
                             }
                             else
                             {
@@ -3444,11 +3448,20 @@ public sealed partial class ItemDetailPage : Page
                                     target, item.Type == "movie" ? "movie" : "episode",
                                     subtitle is not null && partyEpisode is not null ? partyEpisode.Title : item.Title,
                                     subtitle, item.PosterUrl);
+                                queued = true;
                             }
                     }
                     catch { App.Services.GetRequiredService<ToastService>().Error("Room created. This title could not be queued; choose it from the room."); }
                     if (!client.IsCurrentContext(authority)) return;
                     await RecentPartyStore.RememberAsync(client, App.Services.GetRequiredService<AuthService>(), response);
+                    if (!client.IsCurrentContext(authority)) return;
+                    if (queued && target != null)
+                    {
+                        var chosen = pickedEpisode ?? detailRange;
+                        await RecentPartyStore.SetTitleAsync(client, App.Services.GetRequiredService<AuthService>(),
+                            response.Room.RoomId, response.RoomAccessToken!, target, libraryId, chosen == null ? item.Title
+                                : $"{chosen.Title} · {EpisodeLabels.PartySubtitle(item.EpisodeLabels, chosen.AirDate, chosen.SeasonNumber, chosen.EpisodeNumber, EpisodeRange.End(chosen))}", suggest);
+                    }
                     if (capabilities.PartyUpgrades && client.IsCurrentContext(authority))
                         WatchTogetherCoordinator.CopyInvite(response.Room);
                     args.Cancel = false;

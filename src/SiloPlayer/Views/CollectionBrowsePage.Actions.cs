@@ -127,7 +127,7 @@ public sealed partial class CollectionBrowsePage
         if (!HeroCurrent(scope)) return;
         // Opens Settings > Home Screen on that library page with Add row on this collection; nothing changes until that row is added.
         App.Services.GetRequiredService<NavigationService>().Navigate<CustomizeHomePage>(
-            new CustomizeHomeNavigationArgs(scope.Args.CollectionId, scope.Args.Title, library.Id, ServerCollection: !scope.Args.IsUserCollection));
+            new CustomizeHomeNavigationArgs(scope.Args.CollectionId, scope.Args.Title, library.Id, ServerCollection: !scope.Args.IsUserCollection, LibraryName: library.Name));
     }
 
     private async Task SyncAsync(HeroScope scope)
