@@ -71,6 +71,8 @@ internal static class HeroTitleLogoNativeFixture
             catch (Exception ex) { failures.Add("ownership: " + ex.Message); Program.Log("FAIL: ownership: " + ex); }
             try { await CancelledReadsAsync(root, stack, wire, api); Program.Log("PASS: hero reads settle across cancellation, profile changes and reconnect catch-up."); }
             catch (Exception ex) { failures.Add("cancelled reads: " + ex.Message); Program.Log("FAIL: cancelled reads: " + ex); }
+            try { await BackdropDecodeAsync(window, root, stack, wire); Program.Log("PASS: HERO_BACKDROP_DECODE decoded at the drawn size, again only on growth, and never blank between."); }
+            catch (Exception ex) { failures.Add("backdrop decode: " + ex.Message); Program.Log("FAIL: backdrop decode: " + ex); }
             Require(!wire.Requests.Any(path => path.Contains("episode-series", StringComparison.Ordinal)), "An episode slide fetched its series' logo.");
             if (failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, failures));
             Program.Log("PASS: HERO_TITLE_LOGO logo or text, held box, failed logos, live preference, start alignment and slide ownership.");
@@ -352,6 +354,71 @@ internal static class HeroTitleLogoNativeFixture
         await CheckCatchUpAsync(() => image.Visibility == Visibility.Visible && ReferenceEquals(image.Source, shownLogo), "decoded logo");
     }
 
+    // A 3840-wide backdrop is decoded for the hero that draws it; a larger window decodes it again over the shown picture,
+    // and a smaller one keeps what it has.
+    private static async Task BackdropDecodeAsync(Window window, Grid root, StackPanel stack, Wire wire)
+    {
+        const string path = "/backdrop/decode.png";
+        wire["decode.png"] = await BackdropPngAsync(3840, 2160);
+        var hero = new HeroCarousel();
+        stack.Children.Clear();
+        stack.Children.Add(hero);
+        window.AppWindow.ResizeClient(new(700, 900));
+        await Settle(root);
+        var layers = new[] { (BackdropImage)hero.FindName("BackdropImageA"), (BackdropImage)hero.FindName("BackdropImageB") };
+        hero.ItemsSource = new List<MediaItem> { new() { ContentId = "hero-backdrop-decode", Type = "movie", Title = "Wide Country", BackdropUrl = Host + path, Year = 2026 } };
+        BackdropImage? shown = null;
+        await Until(() => (shown = layers.FirstOrDefault(layer => layer.Source is BitmapImage { PixelWidth: > 0 } && layer.Opacity > .99)) is not null, "the backdrop shown");
+        // The width the decode was asked for, in physical pixels; PixelWidth reports the source's own size.
+        int Decoded() => ((BitmapImage)shown!.Source).DecodePixelWidth;
+        double Drawn() => Math.Max(hero.ActualWidth, hero.ActualHeight * 16 / 9) * hero.XamlRoot.RasterizationScale;
+        var small = Decoded();
+        Program.Log($"Hero backdrop: {hero.ActualWidth:F0}x{hero.ActualHeight:F0} at {hero.XamlRoot.RasterizationScale}, decode asked {small} wide, bitmap reports {((BitmapImage)shown!.Source).PixelWidth}.");
+        Require(small >= Drawn() - 1 && small < 3840, $"A {Drawn():F0} pixel hero decoded its backdrop {small} wide.");
+
+        var assigned = new List<int>();
+        var watching = shown!.RegisterPropertyChangedCallback(BackdropImage.SourceProperty, (_, _) => assigned.Add((shown.Source as BitmapImage)?.PixelWidth ?? 0));
+        try
+        {
+            window.AppWindow.ResizeClient(new(1600, 900));
+            await Settle(root);
+            await Until(() => Decoded() > small && Decoded() >= Drawn() - 1, "a larger decode for the larger window");
+            var large = Decoded();
+            Program.Log($"Hero backdrop: {hero.ActualWidth:F0}x{hero.ActualHeight:F0}, decoded again {large} wide.");
+            Require(large < 3840, $"The larger hero decoded the whole {large} wide source.");
+            Require(assigned.Count > 0 && assigned.All(width => width > 0), "The hero blanked while it decoded again: " + string.Join(",", assigned));
+            await MediaParityNativeFixture.CaptureAsync(hero, "hero-backdrop-grown.png");
+
+            var changes = assigned.Count;
+            window.AppWindow.ResizeClient(new(700, 900));
+            await Settle(root);
+            await Task.Delay(400);
+            Require(Decoded() == large && assigned.Count == changes, "A smaller window decoded the backdrop again.");
+        }
+        finally { shown.UnregisterPropertyChangedCallback(BackdropImage.SourceProperty, watching); }
+        Require(wire.Requests.Count(entry => entry == path) == 1, "Decoding again read the backdrop from the server again.");
+    }
+
+    private static async Task<byte[]> BackdropPngAsync(int width, int height)
+    {
+        var pixels = new byte[width * height * 4];
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+            {
+                var at = (y * width + x) * 4;
+                pixels[at] = (byte)(40 + 160 * x / width); pixels[at + 1] = (byte)(30 + 120 * y / height); pixels[at + 2] = 60; pixels[at + 3] = 255;
+            }
+        using var stream = new InMemoryRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+        encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, (uint)width, (uint)height, 96, 96, pixels);
+        await encoder.FlushAsync();
+        var bytes = new byte[stream.Size];
+        using var reader = new DataReader(stream.GetInputStreamAt(0));
+        await reader.LoadAsync((uint)stream.Size);
+        reader.ReadBytes(bytes);
+        return bytes;
+    }
+
     internal static async Task<byte[]> LogoPngAsync(StackPanel parent, string text, double fontSize, Windows.UI.Color color)
     {
         var block = new TextBlock
@@ -433,6 +500,11 @@ internal static class HeroTitleLogoNativeFixture
                 if (gate is not null) await gate.Task.WaitAsync(ct);
                 if (unavailable) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
                 return Json(new { items = new[] { new { key = "ui.title_art", value = titleArt, source = "profile", scope = "profile", constrained = false } }, revision = 16 });
+            }
+            if (path.StartsWith("/backdrop/", StringComparison.Ordinal))
+            {
+                Requests.Enqueue(path);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(_logos[path["/backdrop/".Length..]]) };
             }
             if (path.StartsWith("/logo/", StringComparison.Ordinal))
             {
