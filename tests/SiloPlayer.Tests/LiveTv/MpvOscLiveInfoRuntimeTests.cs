@@ -53,7 +53,7 @@ public sealed partial class MpvOscRuntimeTests
         local p = s.stats_panel_rect
         assert(p.x == (W >= 640 and 32 or 16) and p.y == 80 and p.w == math.min(352, W - 32), 'the panel is not where the web has it')
         assert(p.y + p.h <= s.layout.live_head.bottom - 64 and p.h > 100, 'the panel runs into the channel head')
-        for _, text in ipairs({'Playback info', 'PLAYBACK STREAM INFO', 'Play method', 'Transcode', 'Passing this stream', '0190f0a2'}) do
+        for _, text in ipairs({'Playback info', 'PLAYBACK STREAM INFO', 'Play method', 'Transcode', 'Passing this stream'}) do
             assert(has(drawn(), text), text .. ' is not drawn')
         end
         assert(not has(drawn(), LONG), 'a long sentence was not wrapped')
@@ -61,6 +61,9 @@ public sealed partial class MpvOscRuntimeTests
         sent = {}
         rows('1000×700') shown()
         assert(has(all(), 'silo-stats-panel-rows update') and has(drawn(), '1000×700'), 'a change was not drawn')
+        -- Where the panel scrolls, the arrows reach its last row; the session's id stands whole on a line.
+        for _ = 1, 20 do keys['silo-vol-down']() end
+        assert(has(drawn(), '0190f0a2-7f0a-7c11-9a54-3c1b6f3f9d2e'), 'the session id is not drawn whole')
         """, width, height));
 
     [Fact]
