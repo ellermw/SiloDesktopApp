@@ -4251,17 +4251,21 @@ public sealed partial class ItemDetailPage : Page
         var userId = auth.CurrentUser?.Id;
         var contentId = _currentContentId;
         var library = ViewModel.LibraryId;
-        using var owner = CancellationTokenSource.CreateLinkedTokenSource(navigation.Token);
+        // The visit owns the choices, not a transfer already accepted by the viewer.
+        // Reconnect and access refreshes can replace the whole page during a save.
+        using var owner = new CancellationTokenSource();
         var ct = owner.Token;
+        var transferring = false;
         // The commit guard also runs on the transfer thread. Only read managed state here.
         bool SameViewer() => auth.CurrentUser?.Id == userId && client.IsCurrentIdentityContext(identity);
-        bool Current() => !ct.IsCancellationRequested && ReferenceEquals(_directDownloadAttempt, owner)
-            && ReferenceEquals(_navigationCts, navigation) && _currentContentId == contentId
-            && ReferenceEquals(ViewModel.Item, item) && ViewModel.LibraryId == library
+        bool TransferCurrent() => !ct.IsCancellationRequested && ReferenceEquals(_directDownloadAttempt, owner)
             && auth.CurrentUser?.DownloadAllowed == true && SameViewer();
+        bool Current() => TransferCurrent() && (transferring ||
+            (!navigation.IsCancellationRequested && ReferenceEquals(_navigationCts, navigation) && _currentContentId == contentId
+            && ReferenceEquals(ViewModel.Item, item) && ViewModel.LibraryId == library));
         void EnsureCurrent()
         {
-            if (!Current()) throw new OperationCanceledException(ct);
+            if (!TransferCurrent()) throw new OperationCanceledException(ct);
         }
 
         async Task<bool> SaveDirectDownloadAsync(FileVersion version)
@@ -4275,6 +4279,7 @@ public sealed partial class ItemDetailPage : Page
                 // rejects any switch between that check and taking the headers.
                 var context = client.CaptureContext();
                 if (destination == null || !Current()) return false;
+                transferring = true;
                 var path = DownloadsApi.GetDirectDownloadPath(version.FileId);
                 var http = App.Services.GetRequiredService<HttpClient>();
                 using var request = client.CreateAuthenticatedRequest(context, HttpMethod.Get, path);
@@ -4290,8 +4295,12 @@ public sealed partial class ItemDetailPage : Page
                 if (Current() || (ex is DownloadCleanupException && SameViewer()))
                     toast.Error(ex, destination == null ? SiloPlayer.Controls.MediaItemCardActions.Problem(ex)
                         : DownloadFileTransfer.GetDirectSaveErrorMessage(ex) + DownloadFileTransfer.GetEmptyDestinationNotice(destination));
+                else if (transferring && SameViewer() && auth.CurrentUser?.DownloadAllowed != true)
+                    toast.Warning("Save canceled: you no longer have permission to download this file."
+                        + DownloadFileTransfer.GetEmptyDestinationNotice(destination));
                 return false;
             }
+            finally { transferring = false; }
         }
 
         var dialog = SiloPlayer.Controls.MediaItemCardActions.Localize(new ContentDialog
@@ -4393,6 +4402,9 @@ public sealed partial class ItemDetailPage : Page
             }
         });
         dialog.Closing += (_, _) => owner.Cancel();
+        var window = App.MainWindowInstance;
+        void OnWindowClosed(object sender, WindowEventArgs args) => owner.Cancel();
+        if (window != null) window.Closed += OnWindowClosed;
         _directDownloadAttempt = owner;
         auth.UserChanged += Retire; auth.ProfileChanged += Retire; auth.LoggedOut += Retire;
         auth.ProfileVerificationRequired += Retire; client.ServerChanged += Retire;
@@ -4400,6 +4412,7 @@ public sealed partial class ItemDetailPage : Page
         try { if (Current()) await dialog.ShowAsync(); }
         finally
         {
+            if (window != null) window.Closed -= OnWindowClosed;
             auth.UserChanged -= Retire; auth.ProfileChanged -= Retire; auth.LoggedOut -= Retire;
             auth.ProfileVerificationRequired -= Retire; client.ServerChanged -= Retire;
             owner.Cancel();

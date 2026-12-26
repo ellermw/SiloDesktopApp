@@ -38,12 +38,14 @@ internal static class DownloadLimitNativeFixture
         using var auth = new AuthService(client, new AuthApi(client));
         auth.SetCurrentUser(new() { Id = "fixture", DownloadAllowed = true });
         var catalog = new CatalogApi(client); var settings = new SettingsApi(client);
-        var vm = new ItemDetailViewModel(catalog, new ItemDetailPrefetchCache(catalog, auth));
         var toasts = new ToastService(); ToastContainer? notices = null;
         using var owned = new ServiceCollection().AddSingleton(client).AddSingleton(http).AddSingleton(auth).AddSingleton(catalog)
-            .AddSingleton(vm).AddSingleton(new UICustomizationService(settings)).AddSingleton(toasts).BuildServiceProvider();
+            .AddTransient(_ => new ItemDetailViewModel(catalog, new ItemDetailPrefetchCache((id, _) => Task.FromResult(
+                new MediaItemDetail { ContentId = id, Type = "movie", Title = "Native fixture", UserState = new(), UserRating = 3 }))))
+            .AddSingleton(settings).AddSingleton(new UICustomizationService(settings)).AddSingleton(toasts).BuildServiceProvider();
         servicesField.SetValue(null, new Services(owned, previous));
         var page = new ItemDetailPage { Width = 900, Height = 720 }; parent.Children.Add(page);
+        var vm = page.ViewModel;
         using var navigation = new CancellationTokenSource();
         typeof(ItemDetailPage).GetField("_navigationCts", Private)!.SetValue(page, navigation);
         var folder = Path.Combine(Program.ResultDirectory, "download-limit-files");
@@ -110,6 +112,16 @@ internal static class DownloadLimitNativeFixture
                 "The previous viewer's transfer must not commit or notify the new viewer.");
             auth.SelectProfile("fixture");
 
+            FreshNotices();
+            var revoked = await StartSave(41);
+            await Until(() => Directory.GetFiles(folder, "*.partial").Length == 1);
+            auth.SetCurrentUser(new() { Id = "fixture", DownloadAllowed = false });
+            await revoked.Shown.WaitAsync(TimeSpan.FromSeconds(12));
+            await Until(() => Directory.GetFiles(folder, "*.partial").Length == 0);
+            await Notice("Save canceled: you no longer have permission to download this file.");
+            Check(File.ReadAllText(file) == "previous", "Revoking download permission must preserve the destination.");
+            auth.SetCurrentUser(new() { Id = "fixture", DownloadAllowed = true });
+
             // Leave the first response held across Cancel and a successful save to the same destination.
             FreshNotices();
             var first = await StartSave(41);
@@ -157,6 +169,38 @@ internal static class DownloadLimitNativeFixture
                     ? "PASS: a later batch page refused with 429 shows the limit message and the reconciliation."
                     : "PASS: a batch refused with 429 shows the limit message and can be retried in place.");
             }
+
+            // Reconnect replaces a leaf detail while its independent HTTP body is still held.
+            FreshNotices();
+            server.FileAnswer = "held";
+            server.ReleaseBody = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var frame = new Frame { Width = 900, Height = 720 };
+            var routes = new SiloPlayer.Helpers.NavigationService { Frame = frame };
+            parent.Children.Add(frame);
+            try
+            {
+                Check(routes.Navigate<ItemDetailPage>("movie-1"), "Could not open the movie route.");
+                var movie = (ItemDetailPage)frame.Content;
+                await Until(() => movie.IsLoaded && movie.ViewModel.Item?.ContentId == "movie-1");
+                var running = await StartSave(41, detail: movie);
+                await Until(() => Directory.GetFiles(folder, "*.partial").Length == 1);
+                Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true), "Catch-up failed.");
+                Check(routes.RefreshCurrentEntry(), "Could not refresh the movie route.");
+                await Until(() => frame.Content is ItemDetailPage refreshed && !ReferenceEquals(movie, refreshed)
+                    && refreshed.IsLoaded && refreshed.ViewModel.Item?.ContentId == "movie-1");
+                auth.SetCurrentUser(new() { Id = "fixture", DownloadAllowed = true });
+                server.ReleaseBody.SetResult(true);
+                await running.Shown.WaitAsync(TimeSpan.FromSeconds(12));
+                await Notice("Download saved");
+                Check(File.ReadAllText(file) == "older bytes" && Directory.GetFiles(folder).Length == 1,
+                    "A same-viewer remount must finish the held save without leaving a partial file.");
+                Program.Log("PASS: a direct download survives a same-viewer movie remount.");
+            }
+            finally
+            {
+                frame.Navigate(typeof(Page));
+                parent.Children.Remove(frame);
+            }
         }
         finally
         {
@@ -166,11 +210,11 @@ internal static class DownloadLimitNativeFixture
         }
 
         // Substitute only the OS picker, so the real version button owns cancellation and request dispatch.
-        async Task<(Task Shown, ContentDialog Dialog, Button Version)> StartSave(int fileId, Task<string?>? destination = null)
+        async Task<(Task Shown, ContentDialog Dialog, Button Version)> StartSave(int fileId, Task<string?>? destination = null, ItemDetailPage? detail = null)
         {
             var picked = false;
             Func<FileVersion, string, Task<string?>> pick = (_, _) => { picked = true; return destination ?? Task.FromResult<string?>(file); };
-            var shown = (Task)Call(page, "ShowDirectDownloadPickerAsync", "Native fixture", new[] { new FileVersion { FileId = fileId } }, true, pick)!;
+            var shown = (Task)Call(detail ?? page, "ShowDirectDownloadPickerAsync", "Native fixture", new[] { new FileVersion { FileId = fileId } }, true, pick)!;
             var dialog = await Dialog(parent);
             var version = ((StackPanel)dialog.Content).Children.OfType<Button>().Single();
             Invoke(version);
@@ -209,7 +253,7 @@ internal static class DownloadLimitNativeFixture
         private readonly CancellationTokenSource _stop = new();
         internal volatile string FileAnswer = "limit";
         internal volatile int FileRequests;
-        internal readonly TaskCompletionSource<bool> ReleaseBody = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal volatile TaskCompletionSource<bool> ReleaseBody = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal volatile bool AcceptFirstPage;
         internal volatile int Registrations;
         internal string Origin { get; }
