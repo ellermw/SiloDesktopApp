@@ -620,10 +620,17 @@ internal static partial class AdminTvChannelsNativeFixture
                 {
                     // A press on the title brings the window to the front; the drag is then what an administrator does.
                     root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, args) => Program.Log("INFO: press at " + args.GetCurrentPoint(root).Position)), true);
-                    MoveTo(Find<TextBlock>(page, "TvChannelsSubtitle")!);
-                    await Task.Delay(100);
-                    mouse_event(2, 0, 0, 0, 0);
-                    mouse_event(4, 0, 0, 0, 0);
+                    for (var attempt = 1; attempt <= 6 && !OwnsForeground(); attempt++)
+                    {
+                        window.Activate();
+                        MoveTo(Find<TextBlock>(page, "TvChannelsSubtitle")!);
+                        await Task.Delay(100);
+                        mouse_event(2, 0, 0, 0, 0);
+                        await Task.Delay(40);
+                        mouse_event(4, 0, 0, 0, 0);
+                        for (var wait = 0; wait < 20 && !OwnsForeground(); wait++) await Task.Delay(25);
+                        Program.Log($"INFO: attempt {attempt} to bring the window to the front: {OwnsForeground()}");
+                    }
                     await Until(() => OwnsForeground(), "the window in front");
                     await Task.Delay(300);
                     MoveTo(Find<FrameworkElement>(page, "TvChannelGrip_ch-1")!);
@@ -687,6 +694,7 @@ internal static partial class AdminTvChannelsNativeFixture
                     var x = (uint)Math.Clamp(Math.Round((point.X - GetSystemMetrics(76)) * 65535d / (GetSystemMetrics(78) - 1)), 0, 65535);
                     var y = (uint)Math.Clamp(Math.Round((point.Y - GetSystemMetrics(77)) * 65535d / (GetSystemMetrics(79) - 1)), 0, 65535);
                     mouse_event(0xE001, x, y, 0, 0);
+                    if (!GetCursorPos(out var actual) || Math.Abs(actual.X - point.X) > 1 || Math.Abs(actual.Y - point.Y) > 1) SetCursorPos(point.X, point.Y);
                 }
                 async Task KeyAsync(byte key)
                 {
