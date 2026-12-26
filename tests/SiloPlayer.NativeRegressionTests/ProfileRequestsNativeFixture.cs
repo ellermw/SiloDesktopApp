@@ -312,7 +312,13 @@ internal static class ProfileRequestsNativeFixture
                 await Until(() => error.Visibility == Visibility.Visible);
                 Check(error.Text == "Choose at least one tag." && wire.LastProfileBody == null && showing.Status == Windows.Foundation.AsyncStatus.Started,
                     "Save without a tag says what is missing and writes nothing");
-                card.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                var viewport = (ScrollViewer)dialog.Content;
+                await Until(() =>
+                {
+                    var shown = error.TransformToVisual(viewport).TransformBounds(new Windows.Foundation.Rect(0, 0, error.ActualWidth, error.ActualHeight));
+                    return error.ActualHeight > 0 && shown.Top >= 0 && shown.Bottom <= viewport.ActualHeight;
+                });
+                Program.Log("PASS: the form scrolls to the required message");
                 await Task.Delay(150);
                 await MediaParityNativeFixture.CaptureAsync(dialog, "profile-tags-required-wide.png");
 

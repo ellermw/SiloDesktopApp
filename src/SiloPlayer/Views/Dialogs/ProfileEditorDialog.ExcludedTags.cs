@@ -88,7 +88,9 @@ public sealed partial class ProfileEditorDialog
         if (!_excludedTagsSupported || !_hideTags.IsOn || _excludedTags == null || _excludedTags.Values.Length > 0) return true;
         _validationText.Visibility = Visibility.Collapsed;
         _excludedTagsError.Visibility = Visibility.Visible;
-        _excludedTagsError.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        // The message was collapsed until now: it needs its place before the form can scroll to it.
+        _excludedTagsBody.UpdateLayout();
+        _excludedTagsBody.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
         return false;
     }
 

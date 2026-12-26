@@ -402,7 +402,12 @@ internal sealed class AdminUsersProfileForm : IDisposable
         var (name, pin, libraries) = _draft.Problems(_isPrimary);
         var tags = _draft.TagsMissing(_support);
         Say(_tagsProblem, tags ? S("web.profiles.excludedTags.required", "Choose at least one tag.") : null);
-        if (tags && !name && !pin && !libraries) _tagsProblem.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        if (tags && !name && !pin && !libraries)
+        {
+            // The message was collapsed until now: it needs its place before the form can scroll to it.
+            _tagsBody.UpdateLayout();
+            _tagsBody.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        }
         Say(_nameProblem, name ? S("web.profiles.editor.nameRequired", "Enter a profile name.") : null);
         Say(_pinProblem, pin ? S("web.profiles.editor.pinInvalid", "PIN must be exactly 4 digits.") : null);
         Say(_libraryProblem, libraries ? S("web.profiles.editor.librariesRequired", "Choose at least one library.") : null);
