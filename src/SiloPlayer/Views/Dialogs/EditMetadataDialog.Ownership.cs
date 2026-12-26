@@ -93,6 +93,10 @@ public sealed partial class EditMetadataDialog
     private static string CustomTagsUnavailable => AppStrings.Get("web.item.editMetadata.customTagsUnavailable",
         fallback: "Custom tag editing is no longer available. Unsaved tag changes cannot be applied.");
 
+    // The write observer can rebase before the initiating handler resumes. Only a save, reset or
+    // explicit refusal of this draft accounts for its loss, not an unrelated pending refresh.
+    private bool _customTagDraftHandled;
+
     private void RebaseItem(MediaItemDetail refreshed)
     {
         var previousSeries = ResetSeriesId;
@@ -103,7 +107,7 @@ public sealed partial class EditMetadataDialog
             if (refreshed.CustomTags == null && _tagInputs.Remove("custom_tags", out var tags))
             {
                 // An external write can retire a draft while another tab is visible.
-                if (!_pending && (tags.HasPending || !tags.Values.SequenceEqual(_item.CustomTags ?? [], StringComparer.Ordinal)))
+                if (!_customTagDraftHandled && (tags.HasPending || !tags.Values.SequenceEqual(_item.CustomTags ?? [], StringComparer.Ordinal)))
                     Toast().Error(CustomTagsUnavailable);
                 tags.Retire();
                 _labelBlocks.Remove("custom_tags");

@@ -14,6 +14,7 @@ public sealed partial record AdminProfileDraft(
 {
     /// <summary>The custom tags whose titles the profile cannot see (official #5820); the switch off keeps them in the draft.</summary>
     public IReadOnlyList<string> Tags => ExcludedTags ?? [];
+    private IReadOnlyList<string> EffectiveTags => ExcludedTagsEnabled ? Tags : [];
 
     private static IReadOnlyList<string> TagList(JsonNode? node) => (node as JsonArray)?.Select(tag => tag?.ToString() ?? "").Where(tag => tag.Length > 0).ToArray() ?? [];
 
@@ -43,7 +44,10 @@ public sealed partial record AdminProfileDraft(
     public AdminProfileDraft Rebase(AdminProfileDraft before, AdminProfileDraft fresh)
     {
         static T Keep<T>(T before, T draft, T fresh) => EqualityComparer<T>.Default.Equals(before, draft) ? fresh : draft;
-        var tagsUnchanged = ExcludedTagsEnabled == before.ExcludedTagsEnabled && Tags.SequenceEqual(before.Tags, StringComparer.Ordinal);
+        var restrictionUnchanged = EffectiveTags.SequenceEqual(before.EffectiveTags, StringComparer.Ordinal);
+        // A staged switch-off still picks up fresh chips for re-enabling. If both sides are off, keep the dormant draft.
+        var keepDormant = !ExcludedTagsEnabled && !fresh.ExcludedTagsEnabled;
+        var refreshChips = !keepDormant && (restrictionUnchanged || Tags.SequenceEqual(before.Tags, StringComparer.Ordinal));
         return this with
         {
             Name = Name.Trim() == before.Name ? fresh.Name : Name, Avatar = Keep(before.Avatar, Avatar, fresh.Avatar),
@@ -53,8 +57,8 @@ public sealed partial record AdminProfileDraft(
             Quality = Keep(before.Quality, Quality, fresh.Quality), LibraryRestrictions = Keep(before.LibraryRestrictions, LibraryRestrictions, fresh.LibraryRestrictions),
             AllowedLibraries = AllowedLibraries.ToHashSet(StringComparer.Ordinal).SetEquals(before.AllowedLibraries) ? fresh.AllowedLibraries : AllowedLibraries,
             RequestsAllowed = Keep(before.RequestsAllowed, RequestsAllowed, fresh.RequestsAllowed),
-            ExcludedTagsEnabled = tagsUnchanged ? fresh.ExcludedTagsEnabled : ExcludedTagsEnabled,
-            ExcludedTags = tagsUnchanged ? fresh.ExcludedTags : ExcludedTags,
+            ExcludedTagsEnabled = restrictionUnchanged ? fresh.ExcludedTagsEnabled : ExcludedTagsEnabled,
+            ExcludedTags = refreshChips ? fresh.ExcludedTags : ExcludedTags,
         };
     }
 
@@ -123,7 +127,7 @@ public sealed partial record AdminProfileDraft(
             if (support.RequireAdvisoryAge) next["require_advisory_age"] = MaxAdvisoryAge != null && RequireAdvisoryAge;
         }
         if (support.RequestsAllowed) next["requests_allowed"] = RequestsAllowed;
-        if (support.ExcludedTags) next["excluded_tags"] = TagArray(ExcludedTagsEnabled ? Tags : []);
+        if (support.ExcludedTags) next["excluded_tags"] = TagArray(EffectiveTags);
         var body = new JsonObject();
         foreach (var pair in next)
         {

@@ -74,6 +74,7 @@ internal static partial class ConditionalEditorsNativeFixture
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1320, 900));
             await Task.Delay(120);
             await CaseAsync("custom tags field, its suggestions and the save", () => CustomTagsAsync(owner, window, wire));
+            await CaseAsync("metadata refresh warns about a hidden tag draft", () => RefreshWithCustomTagsAsync(owner, toasts, wire));
             if (Failures.Count != 0) throw new InvalidOperationException(string.Join(" | ", Failures));
         }
         finally { toast.Unregister(); servicesField.SetValue(null, previous); window.Close(); }
@@ -136,6 +137,37 @@ internal static partial class ConditionalEditorsNativeFixture
             await showing;
         }
         finally { ForceClose(dialog); await showing; }
+    }
+
+    private static async Task RefreshWithCustomTagsAsync(FrameworkElement owner, ToastContainer toasts, WorkspaceWire wire)
+    {
+        var item = new MediaItemDetail { Type = "movie", ContentId = "movie", Title = "Fixture movie", CustomTags = ["gore"] };
+        var dialog = new EditMetadataDialog(item) { XamlRoot = owner.XamlRoot };
+        var gate = wire.RefreshGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var showing = dialog.ShowAsync();
+        try
+        {
+            await UntilAsync(() => dialog.CloseButtonText == "Done");
+            Invoke(WorkspaceButton(dialog, "tags"));
+            var inputs = Field<Dictionary<string, MetadataTagsInput>>(dialog, "_tagInputs");
+            var input = inputs["custom_tags"];
+            await UntilAsync(() => ScrollbarGutterProbe.Shown(input, dialog));
+            Descendants<TextBox>(input).Single().Text = "war";
+            input.CommitPending();
+            await UntilAsync(() => dialog.IsPrimaryButtonEnabled && input.Values.SequenceEqual(["gore", "war"]));
+            Invoke(WorkspaceButton(dialog, "general"));
+            await UntilAsync(() => !ScrollbarGutterProbe.Shown(input, dialog));
+            bool Warned() => Descendants<TextBlock>(toasts).Any(text => text.Text.Contains("Custom tag editing is no longer available"));
+            Check(!Warned(), "an accepted tag save was reported as a lost draft");
+            Invoke(WorkspaceButton(dialog, "refresh"));
+            await UntilAsync(() => !inputs.ContainsKey("custom_tags") && Warned(),
+                () => "refresh retired the hidden tag draft without a toast");
+            gate.TrySetResult();
+            await UntilAsync(() => WorkspaceButton(dialog, "refresh").IsEnabled);
+            Close(dialog);
+            await showing;
+        }
+        finally { gate.TrySetResult(); ForceClose(dialog); await showing; wire.RefreshGate = null; }
     }
 
     private static Windows.Foundation.Rect BoundsOnScreen(FrameworkElement element)

@@ -7094,6 +7094,13 @@ _webhookPlexAuthCts?.Cancel();
         try
         {
             var result = await Dialogs.ProfileEditorDialog.ShowWithContextAsync(XamlRoot, profile);
+            if (result.ProfileMissing)
+            {
+                App.Services.GetRequiredService<SiloPlayer.Services.ToastService>()
+                    .Warning(L("web.settings.profiles.unavailable", "This profile is no longer available."));
+                await LoadProfilesAsync();
+                return;
+            }
             var saved = result.Profile;
             if (saved == null) return;
 

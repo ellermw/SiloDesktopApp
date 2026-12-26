@@ -193,7 +193,11 @@ public sealed partial class EditMetadataDialog : ContentDialog
                     ? _state.EffectiveLocks(_item.LockedFields).Except(_state.FieldLockMap.Values).Order().ToArray()
                     : Array.Empty<int>();
                 var completed = false;
-                var refreshed = await RunOwnedWriteAsync(async ct => { completed = await _api.ResetToProviderAndWaitAsync(capability, _item.ContentId, locksToKeep, LibraryId, ct); });
+                var refreshed = await RunOwnedWriteAsync(async ct =>
+                {
+                    completed = await _api.ResetToProviderAndWaitAsync(capability, _item.ContentId, locksToKeep, LibraryId, ct);
+                    _customTagDraftHandled = true;
+                });
                 if (!CurrentOwner) return;
                 HasSaved = true;
                 Toast().Success(completed ? AppStrings.Get("web.item.toast.refreshed")
@@ -275,8 +279,8 @@ public sealed partial class EditMetadataDialog : ContentDialog
         if (!_state.Fields.TryGetValue(key, out var saved)) return;
         var input = new MetadataTagsInput((string[])saved!, "web.item.editMetadata.addCustomTag", "Add tag...", CustomTags.Normalize);
         _tagInputs[key] = input;
-        input.Changed += (_, _) => { if (_updatingForm) return; _state.Set(key, input.Values); RefreshLocks(); };
-        input.DraftChanged += (_, _) => UpdateWorkspaceFooter();
+        input.Changed += (_, _) => { if (_updatingForm) return; _customTagDraftHandled = false; _state.Set(key, input.Values); RefreshLocks(); };
+        input.DraftChanged += (_, _) => { if (input.HasPending) _customTagDraftHandled = false; UpdateWorkspaceFooter(); };
         var group = _customTagsGroup = new StackPanel { Spacing = 6 };
         group.Children.Add(Label(key, "Custom tags")); group.Children.Add(input);
         group.Children.Add(new TextBlock { Text = "Your own labels. A metadata refresh never changes them, and a profile can hide the titles that carry them.",
@@ -590,12 +594,14 @@ public sealed partial class EditMetadataDialog : ContentDialog
                         throw new InvalidOperationException(ArtworkLoadFailed());
                     if (current.CustomTags == null && changes.ContainsKey("custom_tags"))
                     {
+                        _customTagDraftHandled = true; // The save error below reports this loss.
                         RebaseItem(current);
                         throw new InvalidOperationException(CustomTagsUnavailable);
                     }
                     changes["locked_fields"] = _state.EffectiveLocks(current.LockedFields).Order().ToArray();
                 }
                 await _api.UpdateMetadataAsync(_item.ContentId, changes, ct);
+                if (changes.ContainsKey("custom_tags")) _customTagDraftHandled = true;
             });
             // The list of tags in use changed with this title's.
             if (changes.ContainsKey("custom_tags")) App.Services.GetService<CatalogApi>()?.InvalidateCustomTags();

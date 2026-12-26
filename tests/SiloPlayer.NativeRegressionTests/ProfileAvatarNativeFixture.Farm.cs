@@ -29,6 +29,10 @@ internal static partial class ProfileAvatarNativeFixture
         await ResizeAsync(window, owner, 1440, 1000);
         var bea = new Profile { Id = "p1", Name = "Avery", IsPrimary = true, Avatar = "preset:farm-bea", AvatarSource = "preset" };
 
+        // Settings must distinguish a stale card from a user cancelling the editor.
+        var missing = await ProfileEditorDialog.ShowWithContextAsync(owner.XamlRoot, new Profile { Id = "deleted" });
+        Check(missing.ProfileMissing && missing.Profile == null, "A deleted profile looked like an ordinary cancellation");
+
         // A stored farm picture: its category first, its tile marked, the preview showing it.
         var (dialog, closed) = await OpenAsync(owner, wire, bea);
         Check(Selected(dialog) == "farmers" && Tiles(dialog).Length == 16, "A stored farmer does not open the picker on Farmers with its sixteen pictures");

@@ -116,6 +116,37 @@ public sealed class CustomTagTests
     }
 
     [Fact]
+    public void DormantChipsDoNotClearANewRestrictionOnRenameRetry()
+    {
+        var saved = Json("""{"name":"Kid","excluded_tags":[]}""");
+        var before = AdminProfileDraft.From(saved);
+        var enabled = before with { ExcludedTagsEnabled = true, ExcludedTags = ["gore"] };
+        var draft = enabled with { ExcludedTagsEnabled = false, Name = "Child" };
+        Assert.False(draft.UpdateBody(saved, Supported, false).ContainsKey("excluded_tags"));
+
+        var fresh = Json("""{"name":"Kid","excluded_tags":["war"]}""");
+        var retry = draft.Rebase(before, AdminProfileDraft.From(fresh));
+        Assert.True(retry.ExcludedTagsEnabled);
+        Assert.Equal(["war"], retry.Tags);
+        var body = retry.UpdateBody(fresh, Supported, false);
+        Assert.Equal("Child", body["name"]!.GetValue<string>());
+        Assert.False(body.ContainsKey("excluded_tags"));
+    }
+
+    [Fact]
+    public void ReEnablingAfterReloadKeepsRemoteAdditionsToUneditedChips()
+    {
+        var before = AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":["gore"]}"""));
+        var fresh = Json("""{"name":"Kid","excluded_tags":["gore","war"]}""");
+        var off = (before with { ExcludedTagsEnabled = false }).Rebase(before, AdminProfileDraft.From(fresh));
+        Assert.False(off.ExcludedTagsEnabled);
+        Assert.Empty(off.UpdateBody(fresh, Supported, false)["excluded_tags"]!.AsArray());
+        var on = off with { ExcludedTagsEnabled = true };
+        Assert.Equal(["gore", "war"], on.Tags);
+        Assert.False(on.UpdateBody(fresh, Supported, false).ContainsKey("excluded_tags"));
+    }
+
+    [Fact]
     public void RemoteClearingKeepsTheWholeStagedRestrictionInTheUpdate()
     {
         var before = AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":["gore"]}"""));

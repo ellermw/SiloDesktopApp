@@ -60,9 +60,8 @@ public sealed class MetadataTagsInput : UserControl
         };
         _input.KeyDown += (_, e) =>
         {
-            // Preview already consulted the one-shot IME allowance for these keys.
-            if (e.Key is VirtualKey.Back or VirtualKey.Up or VirtualKey.Down) return;
-            if (SiloPlayer.Helpers.ImeCompositionGuard.ShouldIgnore(composition, e)) return;
+            // Consult the one-shot IME allowance only for keys not already checked in preview.
+            if (IsPreviewKey(e.Key) || SiloPlayer.Helpers.ImeCompositionGuard.ShouldIgnore(composition, e)) return;
             if (e.Key == VirtualKey.Enter)
             {
                 if (ListShown && _list!.SelectedIndex >= 0) Pick(_offered[_list.SelectedIndex]); else Commit();
@@ -87,9 +86,11 @@ public sealed class MetadataTagsInput : UserControl
         SizeChanged += (_, _) => RefreshList();
         Unloaded += (_, _) => CloseList();
     }
+    private static bool IsPreviewKey(VirtualKey key) => key is VirtualKey.Back or VirtualKey.Up or VirtualKey.Down;
+
     private bool HandlePreviewKey(ImeCompositionState composition, VirtualKey key, VirtualKey originalKey)
     {
-        if (key is not (VirtualKey.Back or VirtualKey.Up or VirtualKey.Down) || composition.ShouldIgnoreKey((int)key, (int)originalKey)) return false;
+        if (!IsPreviewKey(key) || composition.ShouldIgnoreKey((int)key, (int)originalKey)) return false;
         if (key == VirtualKey.Back)
         {
             if (_input.Text.Length != 0 || _values.Count == 0) return false;

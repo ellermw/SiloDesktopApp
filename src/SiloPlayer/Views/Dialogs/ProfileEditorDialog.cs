@@ -207,7 +207,7 @@ public sealed partial class ProfileEditorDialog
         {
             var id = profile.Id;
             profile = profileResponse.Profiles.FirstOrDefault(candidate => candidate.Id == id);
-            if (profile == null) return new(null, "");
+            if (profile == null) return new(null, "") { ProfileMissing = true };
         }
         else if (!ProfileLimits.CanAdd(profileResponse.Profiles.Count, profileResponse.MaxProfiles))
             return new(null, "");
@@ -947,4 +947,7 @@ public sealed partial class ProfileEditorDialog
 
 }
 
-public sealed record ProfileEditorResult(Profile? Profile, string Pin);
+public sealed record ProfileEditorResult(Profile? Profile, string Pin)
+{
+    public bool ProfileMissing { get; init; }
+}
