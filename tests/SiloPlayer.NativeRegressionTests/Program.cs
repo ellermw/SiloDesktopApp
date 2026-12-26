@@ -1153,6 +1153,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await WatchPartySourceFallbackNativeFixture.RunAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "leave-party-confirm")
+            {
+                await LeavePartyConfirmNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "room-navigation-ownership")
             {
                 await RoomNavigationOwnershipNativeFixture.RunAsync();
