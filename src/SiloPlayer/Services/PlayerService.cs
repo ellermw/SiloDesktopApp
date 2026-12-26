@@ -10738,15 +10738,15 @@ public partial class PlayerService : IDisposable
     private async Task PersistAudioPreferenceAsync(CapturedAudioPreference? captured)
     {
         if (captured == null) return;
-        try
-        {
-            await captured.Authority.CatalogApi.SetAudioPrefsAsync(captured.Owner, captured.Key,
-                captured.Preference, captured.OwnerToken);
-        }
-        catch (Exception ex)
-        {
-            LogToFile("state_trace.txt", $"SetAudioPrefs error: {ex.Message}");
-        }
+        bool OwnerIsCurrent() => !captured.OwnerToken.IsCancellationRequested
+            && captured.Authority.ApiClient.IsCurrentContext(captured.Owner);
+        var notice = await AudioPreferenceSave.RunAsync(
+            () => captured.Authority.CatalogApi.SetAudioPrefsAsync(captured.Owner, captured.Key,
+                captured.Preference, captured.OwnerToken),
+            OwnerIsCurrent,
+            ex => LogToFile("state_trace.txt", $"SetAudioPrefs error: {ex.Message}"));
+        // The toast host moves above the video, windowed and fullscreen.
+        if (notice != null) App.Services.GetService<ToastService>()?.Error(notice, isCurrent: OwnerIsCurrent);
     }
 
     private static Core.Models.Catalog.AudioTrackSignature? CreateAudioTrackSignature(AudioTrackInfo? track)
