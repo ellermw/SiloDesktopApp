@@ -173,7 +173,7 @@ public static class DownloadFileTransfer
         HttpRequestException { StatusCode: HttpStatusCode.NotFound } => "Save failed: this download is no longer available. Refresh Downloads or request it again.",
         HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => LimitMessage,
         // HttpIOException: the server cut the response off, as it does when it cannot keep a held transfer.
-        HttpRequestException or HttpIOException or OperationCanceledException =>"Save failed: the server connection was interrupted or returned an incomplete response. Check your connection and try again.",
+        HttpRequestException or HttpIOException or OperationCanceledException => "Save failed: the server connection was interrupted or returned an incomplete response. Check your connection and try again.",
         UnauthorizedAccessException => "Save failed: the destination is not writable. Choose a folder you can write to and try again.",
         IOException => "Save failed: the transfer or disk write could not finish. Check free space, close any app using the destination file, and try again.",
         _ => "Save failed. Choose a writable destination and try again."
