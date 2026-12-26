@@ -129,6 +129,9 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
         AutomationProperties.SetAutomationId(_loadError, "LiveTvLoadError");
         _body.Children.Add(_loadError);
 
+        // The number sits in the middle of its box.
+        _minutes.Padding = new(12, 7, 12, 4);
+
         // General.
         _enabledRow = Row(T("settings.enable", ("label", Label)), T("settings.enableDescription", ("label", Label)), Slot(_enabled), _enabled);
         _enabledRow.AddStatus(Links("settings.manage", ("channels", "/admin/tv/channels"), ("collections", "/admin/tv/collections")));

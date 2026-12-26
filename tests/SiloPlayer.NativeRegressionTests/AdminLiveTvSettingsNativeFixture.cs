@@ -280,7 +280,8 @@ internal static class AdminLiveTvSettingsNativeFixture
             await CaptureAsync(dialog, "admin-live-settings-restrict-560.png");
             await ResizeAsync(window, host, 1440);
             Invoke(DialogButton(dialog, "Cancel"));
-            await Until(() => Dialog(host) == null && !Page().Controller!.State.Saving, "cancelled");
+            // The popup leaves before the page has its answer; a press in between would be dropped.
+            await Until(() => Dialog(host) == null && Released(Page()), "cancelled");
             Check(!server.Writes.Any(write => write.StartsWith("PATCH", StringComparison.Ordinal)), "Cancel saves nothing");
             Click(page, "LiveTvSave");
             await Until(() => Dialog(host) is { IsLoaded: true } open && DialogButton(open, "Restrict access") is { IsEnabled: true }, "asked again");
@@ -410,6 +411,9 @@ internal static class AdminLiveTvSettingsNativeFixture
     private static ContentDialog? Dialog(FrameworkElement host, string id = "LiveTvRestrictDialog") => host.XamlRoot == null ? null
         : VisualTreeHelper.GetOpenPopupsForXamlRoot(host.XamlRoot).SelectMany(popup => Visuals(popup.Child)).OfType<ContentDialog>()
             .FirstOrDefault(dialog => AutomationProperties.GetAutomationId(dialog) == id);
+
+    private static bool Released(AdminLiveTvSettingsPage page) =>
+        typeof(AdminLiveTvSettingsPage).GetField("_dialog", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page) == null;
 
     private static Size DialogSize(ContentDialog dialog)
     {
