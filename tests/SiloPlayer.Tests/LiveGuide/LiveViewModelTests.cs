@@ -243,4 +243,19 @@ public sealed class LiveViewModelTests
         Assert.False(page.ZoneMatches(null));
         Assert.Equal(TvTimeZones.DeviceZone, page.Zone);
     }
+
+    [Fact]
+    public async Task SavingTheDeviceZoneAfterAFailedReadSucceedsWhenNoOverrideExists()
+    {
+        using var p = new Page { WriteStatus = 404 };
+        var answer = p.H.Respond;
+        p.H.Respond = request => request.Path.EndsWith("/effective") ? Task.FromResult(TvHarness.Problem(500, "internal")) : answer(request);
+        using var page = p.Open();
+        Assert.False(page.ZoneMatches(null));
+
+        await page.SaveZoneAsync(null);
+
+        Assert.Equal(["DELETE /api/v2/settings/values/tv.timezone"], p.Writes);
+        Assert.True(page.ZoneMatches(null));
+    }
 }

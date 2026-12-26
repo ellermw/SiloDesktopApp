@@ -76,7 +76,11 @@ public sealed class LivePageSettings(SettingsApi settings, SiloApiClient client)
         var owner = client.CaptureIdentityContext();
         var context = client.CaptureContext();
         if (!client.IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Live viewer changed.", ct);
-        if (zone == null) await settings.DeleteContractSettingValueAsync(context, TimeZoneKey, "profile", ct: ct).ConfigureAwait(false);
+        if (zone == null)
+        {
+            try { await settings.DeleteContractSettingValueAsync(context, TimeZoneKey, "profile", ct: ct).ConfigureAwait(false); }
+            catch (ApiException error) when (error.StatusCode == 404) { /* The profile already follows the device. */ }
+        }
         else await settings.SetContractSettingValueAsync(context, TimeZoneKey, "profile", zone, ct: ct).ConfigureAwait(false);
         lock (_gate)
         {
