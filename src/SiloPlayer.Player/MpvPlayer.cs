@@ -1159,7 +1159,7 @@ public sealed partial class MpvPlayer : IDisposable
                             {
                                 var errMsg = GetErrorString(endFile.Error);
                                 if (OwnedInputGeneration(endFile.PlaylistEntryId) is { } generation)
-                                    InvokeSafely(OwnedInputFailed, (generation, PlaybackRouteFailureClassifier.FromMpvError(errMsg)), nameof(OwnedInputFailed));
+                                    InvokeSafely(OwnedInputFailed, (generation, PlaybackRouteFailureClassifier.FromMpvError(endFile.Error)), nameof(OwnedInputFailed));
                                 InvokeSafely(
                                     PlaybackError,
                                     $"Playback failed: {errMsg}",

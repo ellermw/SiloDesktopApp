@@ -587,6 +587,23 @@ public sealed class LiveHevcPlaybackTests
     }
 
     [Fact]
+    public void SixSecondBurstsWithoutAPictureLeadToFallbackOnlyOnAFreshDelivery()
+    {
+        var kit = Kit();
+        kit.Player.Start("a");
+        kit.Clock.Flush();
+        kit.Last.Window = new(10, 110, 2, 12, true);
+        kit.Last.PicturesSent += 3;
+        kit.Clock.Advance(6_000);
+        kit.Last.PicturesSent += 3;
+        kit.Clock.Advance(6_000);
+        Assert.Single(kit.Starts);
+        kit.Last.PicturesSent += 3;
+        kit.Clock.Advance(500);
+        Assert.Equal([true, false], Hevc(kit));
+    }
+
+    [Fact]
     public void APausedPictureIsNotMissing()
     {
         var kit = Kit(rewind: true).On("a");
@@ -595,6 +612,21 @@ public sealed class LiveHevcPlaybackTests
         Stand(kit, 40);
         Assert.Single(kit.Starts);
         Assert.False(kit.Covered);
+    }
+
+    [Theory]
+    [InlineData(-16, 1, true)]  // MPV_ERROR_NOTHING_TO_PLAY
+    [InlineData(-16, 0, false)]
+    [InlineData(-13, 1, false)] // MPV_ERROR_LOADING_FAILED
+    public void NothingToPlayExcludesHevcOnlyAfterPictureDelivery(int error, int pictures, bool fallback)
+    {
+        var kit = Kit();
+        kit.Player.Start("a");
+        kit.Clock.Flush();
+        kit.Last.PicturesSent = pictures;
+        kit.Player.OnInputFailed(kit.Last.Number, PlaybackRouteFailureClassifier.FromMpvError(error));
+        kit.Clock.Advance(5_000);
+        Assert.Equal(fallback ? new[] { true, false } : new[] { true }, Hevc(kit));
     }
 
     [Theory]

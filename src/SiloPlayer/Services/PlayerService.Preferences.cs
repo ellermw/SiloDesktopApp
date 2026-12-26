@@ -53,7 +53,7 @@ public partial class PlayerService
         var output = _nativeOutputOwner;
         if (output?.FileGeneration == failure.FileGeneration &&
             (!_prematureEofRecoveryActive || !_transportHasFirstOutput))
-            ReportNativePlanFailure(failure.Failure, output);
+            ReportNativePlanFailure(failure.Failure == PlaybackRouteFailure.NothingToPlay ? PlaybackRouteFailure.MediaLoad : failure.Failure, output);
     }
     private SeekPreferences _seekIntervals = new();
     private readonly object _seekSettingsGate = new();

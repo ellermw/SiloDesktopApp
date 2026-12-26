@@ -669,7 +669,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     public void OnInputFailed(long number, PlaybackRouteFailure failure = PlaybackRouteFailure.MediaLoad) => _clock.Post(() =>
     {
         if (_load is { } load && load.Number == number)
-            Fail(load, noPicture: load.Hevc && failure == PlaybackRouteFailure.Decoder);
+            Fail(load, noPicture: load.Hevc && (failure == PlaybackRouteFailure.Decoder ||
+                failure == PlaybackRouteFailure.NothingToPlay && load.Relay.PicturesSent > 0));
     });
 
     /// <summary>mpv came to the end of a file: a live stream has none. Called from its thread.</summary>

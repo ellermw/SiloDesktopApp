@@ -29,7 +29,11 @@ public sealed partial class LiveChannelPlayback
             _arriving = (load, load.LastAdvanceMs, load.Started ? sent : 0, 0, 0);
         // Allow a late segment, including on channels with long segments, but never count silence
         // toward the diagnosis. Only a fresh delivery can complete the observation interval.
-        var gapMs = Math.Clamp((load.Relay.Window?.Segment ?? 2) * 1_500 + SampleMs, 3_000, GiveUpMs / 2);
+        var window = load.Relay.Window;
+        var segment = window?.Segment ?? 2;
+        // As in LiveFollow, hold-back beyond three segments allows for a whole burst.
+        var burst = Math.Max(0, (window?.HoldBack ?? 0) - 3 * segment);
+        var gapMs = Math.Clamp(segment * 1_500 + burst * 1_000 + SampleMs, 3_000, GiveUpMs / 2);
         if (now - _arriving.NewestMs > gapMs) _arriving = _arriving with { SinceMs = 0, NewestMs = 0 };
         if (sent == _arriving.Sent) return false;
         _arriving = _arriving with { Sent = sent, SinceMs = _arriving.NewestMs == 0 ? now : _arriving.SinceMs, NewestMs = now };
