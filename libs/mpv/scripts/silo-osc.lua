@@ -9044,7 +9044,11 @@ function state.define_live_tv()
             end
         end
         mp.register_script_message("osc-live-set", parsed(function(data) live.hud = data end))
-        mp.register_script_message("osc-live-bar", parsed(function(data) live.bar, live.asked = data, nil end))
+        mp.register_script_message("osc-live-bar", parsed(function(data)
+            live.bar = data
+            -- One that was on its way before a drag ended says where the picture was.
+            if live.asked and math.abs((tonumber(data.behind) or 0) - live.asked.behind) < 6 then live.asked = nil end
+        end))
         mp.register_script_message("osc-live-cover", parsed(live.set_cover))
         mp.register_script_message("osc-live-stall", parsed(function(data) live.stall = data end))
         mp.register_script_message("osc-live-clear", live.finish)

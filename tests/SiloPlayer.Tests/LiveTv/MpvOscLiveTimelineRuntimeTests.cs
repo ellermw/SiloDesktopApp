@@ -69,6 +69,8 @@ public sealed partial class MpvOscRuntimeTests
         assert(got == 'silo-live-seek 73.50', got)
         shown(0.05)
         assert(near(live.thumb_x, at(0.75)), 'the thumb went back while the host answers')
+        bar({available=295, span=294}) shown(0.05)
+        assert(near(live.thumb_x, at(0.75)), 'the thumb went back for something said before the drag ended')
         bar({at_live=false, behind=74, clock='−1:14', available=294, span=294}) shown()
         assert(near(live.thumb_x, at(1 - 74 / 294)), 'the answer')
         now = now + 1
