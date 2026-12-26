@@ -372,6 +372,20 @@ public sealed class LiveTimeshiftTests
     }
 
     [Fact]
+    public void AMoveLeftBehindByAChangeOfChannelShowsNoRingOverTheNext()
+    {
+        var kit = On();
+        kit.Player.SeekBehind(200);
+        kit.Clock.Advance(100);
+        kit.Player.Step(ChannelStep.Up);
+        kit.Show();
+        Assert.False(kit.Covered);
+        kit.Play(4);
+        Assert.False(kit.Stall.GetProperty("ring").GetBoolean());
+        Assert.True(kit.AtLive);
+    }
+
+    [Fact]
     public void APictureThatStopsWhileThePlaylistKeepsPushingItForwardIsAFailure()
     {
         var kit = On(rewind: 60, start: 540);
