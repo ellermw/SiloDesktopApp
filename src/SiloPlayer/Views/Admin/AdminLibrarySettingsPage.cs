@@ -58,6 +58,13 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
     private readonly Border _spacer = new() { Height = 112, Visibility = Visibility.Collapsed };
     private readonly Border _scrim = new() { Height = 160, VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly Button _restoreDefaults;
+    private readonly TextBlock _savedLanguagesSize = U.Text(T("web.admin.settings.libraryMetadata.general.savedLanguages.allSize"), 13, true);
+    private readonly Border _savedLanguagesEmpty = U.Warning(T("web.admin.settings.libraryMetadata.general.savedLanguages.list.empty"), "LibrarySettingsLanguagesEmpty");
+    private readonly AdminLanguageMultiSelect _languages = new("LibrarySettingsLanguages",
+        T("web.admin.settings.libraryMetadata.general.savedLanguages.list.placeholder"), R.SavedLanguageName);
+    private readonly AdminSettingsRow _languagesRow;
+    /// <summary>The list last staged while "Selected languages" is chosen; an empty one is stored as off.</summary>
+    private string? _stagedLanguages;
     private readonly Border _syncNoNodesWarning;
     private readonly AdvancedSection _scanningAdvanced;
     private readonly AdvancedSection _subtitleAdvanced;
@@ -109,6 +116,9 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
                 .Append(("original", T("web.admin.settings.libraryMetadata.general.fallbackLanguage.original"))));
         AddToggle(_general, R.LocalizedTitles, "web.admin.settings.libraryMetadata.general.localizedTitles.label",
             "web.admin.settings.libraryMetadata.general.localizedTitles.description");
+        _languagesRow = new(T("web.admin.settings.libraryMetadata.general.savedLanguages.list.label"),
+            T("web.admin.settings.libraryMetadata.general.savedLanguages.list.description"), _languages, nameEditor: false) { Visibility = Visibility.Collapsed };
+        AddSavedLanguages();
 
         AddToggle(_scanning, R.RealtimeMonitoring, "web.admin.settings.libraryMetadata.scanning.realtime.label",
             "web.admin.settings.libraryMetadata.scanning.realtime.description");
@@ -232,6 +242,50 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
         };
     }
 
+    /// <summary>Official SavedLanguagesField: the choice, and under it the list while "Selected languages" is chosen.</summary>
+    private void AddSavedLanguages()
+    {
+        const string prefix = "web.admin.settings.libraryMetadata.general.savedLanguages.";
+        var mode = U.Select(T(prefix + "label"), "LibrarySettings_" + R.SavedLanguages,
+            [("off", T(prefix + "off")), ("selected", T(prefix + "selected")), ("all", T(prefix + "all"))]);
+        var row = Place(_general, R.SavedLanguages, prefix + "label", prefix + "description", mode);
+        _savedLanguagesSize.Visibility = Visibility.Collapsed; row.AddStatus(_savedLanguagesSize);
+        mode.SelectionChanged += (_, _) =>
+        {
+            if (!_syncing && mode.SelectedItem is ComboBoxItem { Tag: string value }) ChooseSavedMode(value);
+        };
+        _savedLanguagesEmpty.Padding = new(0);
+        _languagesRow.AddStatus(_savedLanguagesEmpty);
+        _languagesRow.HelpTarget = _languages;
+        _languagesRow.RefreshHelp();
+        _general.Add(_languagesRow);
+        _languages.SelectionChanged += ChooseLanguages;
+    }
+
+    private void ChooseSavedMode(string mode)
+    {
+        if (_controller?.State is not { Loaded: true } state) return;
+        if (mode == "selected")
+        {
+            if (state.ProfileLanguagesLoading) { Render(state); return; }
+            // "Selected languages" starts from the saved list, else from the languages profiles use.
+            var saved = R.ParseSavedLanguages(state.PersistedValues.GetValueOrDefault(R.SavedLanguages, ""));
+            ChooseLanguages(saved.Count > 0 ? saved : state.ProfileLanguages);
+            return;
+        }
+        _stagedLanguages = null;
+        StageLanguages(mode == "all" ? R.AllLanguages : "");
+    }
+
+    private void ChooseLanguages(IReadOnlyList<string> languages) => StageLanguages(_stagedLanguages = R.JoinSavedLanguages(languages));
+
+    private void StageLanguages(string value)
+    {
+        Set(R.SavedLanguages, value);
+        // An unchanged value raises no state change, and the rows still follow the choice.
+        if (_controller is { } controller) Render(controller.State);
+    }
+
     private void Set(string key, string value)
     {
         if (!_syncing && _controller?.State is { Loaded: true } state && state.Values.GetValueOrDefault(key, "") != value)
@@ -316,6 +370,8 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
         bool Dirty(string key) => state.DirtyKeys.Contains(key);
         bool Managed(string key) => state.ManagedByEnv.Contains(key);
         var editable = current && state.Loaded && !state.Loading && !accessBlocked && !state.SensitiveStatusError;
+        var savedLanguages = current ? state.Values.GetValueOrDefault(R.SavedLanguages, "") : "";
+        var savedMode = R.SavedLanguagesMode(savedLanguages, _stagedLanguages);
         _syncing = true;
         try
         {
@@ -346,8 +402,12 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
                             R.FallbackLanguage when value.Length == 0 => "en",
                             R.UnratedContent when value.Length == 0 => "hide",
                             R.SubtitleSyncExecution when value.Length == 0 => R.DefaultSubtitleSyncExecution,
+                            R.SavedLanguages => savedMode.ToString().ToLowerInvariant(),
                             _ => value,
                         };
+                        if (key == R.SavedLanguages)
+                            foreach (var item in select.Items.OfType<ComboBoxItem>())
+                                if (item.Tag is "selected") item.IsEnabled = !state.ProfileLanguagesLoading;
                         select.SelectedValuePath = "Tag";
                         if (!Equals(select.SelectedValue, selected)) select.SelectedValue = selected;
                         select.IsEnabled = enabled;
@@ -371,6 +431,7 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
         // An older server has no such setting, so the row is not offered.
         foreach (var key in R.OfferedOnlyWhenReported)
             _rows[key].Visibility = state.UnreportedKeys.Contains(key) ? Visibility.Collapsed : Visibility.Visible;
+        RenderSavedLanguages(state, savedLanguages, savedMode, editable && !Managed(R.SavedLanguages));
         _general.RefreshRules();
         var generalKeys = R.GeneralKeys.Where(key => !state.UnreportedKeys.Contains(key)).ToArray();
         var execution = state.Values.GetValueOrDefault(R.SubtitleSyncExecution, "");
@@ -419,6 +480,18 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
                 if (_active) { _root.UpdateLayout(); _scroller.ChangeView(null, offset, null, true); _scroller.Focus(FocusState.Programmatic); }
             });
         }
+    }
+
+    private void RenderSavedLanguages(AdminLibrarySettingsState state, string value, AdminSavedLanguagesMode mode, bool editable)
+    {
+        var offered = state.Loaded && !state.UnreportedKeys.Contains(R.SavedLanguages);
+        var selected = R.ParseSavedLanguages(value);
+        _savedLanguagesSize.Visibility = mode == AdminSavedLanguagesMode.All ? Visibility.Visible : Visibility.Collapsed;
+        _languagesRow.Visibility = offered && mode == AdminSavedLanguagesMode.Selected ? Visibility.Visible : Visibility.Collapsed;
+        _savedLanguagesEmpty.Visibility = selected.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _languages.IsEnabled = editable;
+        if (_languagesRow.Visibility == Visibility.Visible) _languages.Update(R.SavedLanguageOptions(state.ProfileLanguages, selected), selected);
+        else _languages.Close();
     }
 
     private void SetGroup(AdminSettingsGroup group, IReadOnlyList<string> keys, string description, AdminLibrarySettingsState state, bool showDirty = true)
@@ -580,6 +653,8 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
             }
             foreach (var toggle in _ratingToggles.Values) { toggle.IsOn = false; toggle.IsEnabled = false; }
             foreach (var key in _errors.Keys) SetError(key, "");
+            _stagedLanguages = null; _languages.Close(); _languages.IsEnabled = false; _languages.Update([], []);
+            _languagesRow.Visibility = Visibility.Collapsed;
         }
         finally { _syncing = false; }
     }
