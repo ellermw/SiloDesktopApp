@@ -702,24 +702,11 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
             profile.Children.Add(RowLabel(row.ProfileId, 12, muted: true));
 
             var client = Stack(2);
-            var clientLine = new Grid { ColumnSpacing = 4 };
-            var live = A.TvOriginPill(row.Origin);
-            // The name gives up the room each pill takes.
-            clientLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto, MaxWidth = Math.Max(56, 94 - (row.IsJellyfinClient ? 25 : 0) - (live == null ? 0 : 36)) });
-            clientLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            // The pills follow the name, and go under it where the column has no room for them.
+            var clientLine = new LogsWrapPanel { Spacing = 4, RowSpacing = 2, CenterItemsVertically = true };
             clientLine.Children.Add(RowLabel(row.ClientName ?? "—", 12, strong: true));
-            if (row.IsJellyfinClient)
-            {
-                var badge = JellyfinBadge();
-                Grid.SetColumn(badge, 1);
-                clientLine.Children.Add(badge);
-            }
-            if (live != null)
-            {
-                clientLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-                Grid.SetColumn(live, clientLine.ColumnDefinitions.Count - 1);
-                clientLine.Children.Add(live);
-            }
+            if (row.IsJellyfinClient) clientLine.Children.Add(JellyfinBadge());
+            if (A.TvOriginPill(row.Origin) is { } live) clientLine.Children.Add(live);
             client.Children.Add(clientLine);
             var platform = string.Join(" · ", new[] { row.DevicePlatform ?? "", AdminAppVersion.Format(row.ClientVersion, row.ClientBuild) }.Where(part => part.Length > 0));
             if (platform.Length > 0) client.Children.Add(Text(platform, 11, true));

@@ -278,6 +278,12 @@ internal static class AdminPlaybackAuditNativeFixture
                 TextShown(history, "Client") && TextShown(history, "JF"), "official pager, columns and Jellyfin badge render");
             Check(Descendants(history).OfType<Border>().Count(badge => AutomationProperties.GetAutomationId(badge) == "TvOriginPill") == 1,
                 "the play started from a Live channel carries one Live pill in its row (official #7062)");
+            var pill = Descendants(history).OfType<Border>().First(badge => AutomationProperties.GetAutomationId(badge) == "TvOriginPill");
+            // pill, client line, client cell content, table cell: the cell clips what stands outside it.
+            var clientCell = (FrameworkElement)VisualTreeHelper.GetParent(VisualTreeHelper.GetParent(VisualTreeHelper.GetParent(pill)));
+            var pillBounds = pill.TransformToVisual(clientCell).TransformBounds(new Windows.Foundation.Rect(0, 0, pill.ActualWidth, pill.ActualHeight));
+            Check(pill.ActualWidth > 0 && pillBounds.Left >= -0.5 && pillBounds.Right <= clientCell.ActualWidth + 0.5,
+                $"the Live pill stands whole inside its Client cell ({pillBounds.Left:F0} to {pillBounds.Right:F0} of {clientCell.ActualWidth:F0})");
             Check(TextShown(Find<FrameworkElement>(history, "AdminHistoryStatVisible")!, "25") &&
                 TextShown(Find<FrameworkElement>(history, "AdminHistoryStatCompleted")!, "17") &&
                 TextShown(Find<FrameworkElement>(history, "AdminHistoryStatPartial")!, "8"), "KPIs count the current page");
