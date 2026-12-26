@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Input;
 using SiloPlayer.Controls;
+using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
 using Presentation = SiloPlayer.Core.Services.Admin.AdminTvChannelsPresentation;
 using Text = SiloPlayer.Core.Services.Admin.AdminTvChannelsText;

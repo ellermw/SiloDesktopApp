@@ -1,4 +1,3 @@
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Automation;
@@ -10,6 +9,7 @@ using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
 using Windows.Foundation;
 using Windows.System;
+using DispatcherQueuePriority = Microsoft.UI.Dispatching.DispatcherQueuePriority;
 using Text = SiloPlayer.Core.Services.Admin.AdminTvChannelsText;
 using Ui = SiloPlayer.Controls.AdminMonitorUi;
 
@@ -236,10 +236,10 @@ public sealed partial class AdminTvChannelsPage
         if (_drag is not { Keyboard: false } drag) return;
         args.Handled = true;
         if (drag.Moving) FollowPointer(drag);
-        Drop(drag);
+        LetGo(drag);
     }
 
-    private void Drop(Drag drag)
+    private void LetGo(Drag drag)
     {
         var moved = drag.Moving;
         EndDrag();
@@ -298,7 +298,7 @@ public sealed partial class AdminTvChannelsPage
         {
             args.Handled = true;
             Announce(AppStrings.Get("web.common.sortable.droppedAt", Placed(drag), "{name} dropped at position {position} of {total}."));
-            Drop(drag);
+            LetGo(drag);
             return;
         }
         if (args.Key is not (VirtualKey.Up or VirtualKey.Down)) return;
