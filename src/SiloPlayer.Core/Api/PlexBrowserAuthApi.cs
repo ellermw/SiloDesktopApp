@@ -21,8 +21,10 @@ public sealed class PlexBrowserAuthApi(HttpMessageHandler? handler = null) : IDi
         request.Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["strong"] = "true" });
         using var response = await _client.SendAsync(request, ct);
         EnsureSuccess(response);
-        return await response.Content.ReadFromJsonAsync<PlexBrowserPin>(cancellationToken: ct)
-               ?? throw new InvalidOperationException("Plex returned an empty PIN response.");
+        var pin = await response.Content.ReadFromJsonAsync<PlexBrowserPin>(cancellationToken: ct);
+        if (pin is not { Id: > 0 } || string.IsNullOrWhiteSpace(pin.Code))
+            throw new InvalidOperationException(AppStrings.Get("web.settings.plexAuth.invalidPinResponse", fallback: "Plex returned an invalid PIN response."));
+        return pin;
     }
 
     public Uri BuildAuthenticationUri(PlexBrowserPin pin)

@@ -5577,6 +5577,17 @@ _webhookPlexAuthCts?.Cancel();
         WebhookCreateConnectionButton.IsEnabled = canCreate;
     }
 
+    private void SetWebhookPlexServers(List<PlexBrowserResource> servers)
+    {
+        _webhookPlexServers = servers;
+        WebhookPlexServerCombo.Items.Clear();
+        foreach (var server in servers)
+            WebhookPlexServerCombo.Items.Add(new ComboBoxItem { Content = server.Name, Tag = server });
+        if (servers.Count > 0) WebhookPlexServerCombo.SelectedIndex = 0;
+        WebhookPlexServerRow.Visibility = servers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateWebhookCreateButtonState();
+    }
+
     private async void WebhookPlexSignIn_Click(object sender, RoutedEventArgs e)
     {
         if (CaptureWebhookOwner() is not { } owner) return;
@@ -5586,7 +5597,7 @@ _webhookPlexAuthCts?.Cancel();
         var ct = _webhookPlexAuthCts.Token;
         WebhookPlexSignInButton.IsEnabled = false;
         WebhookPlexAuthStatus.Text = "Starting Plex sign-in…";
-        WebhookPlexServerRow.Visibility = Visibility.Collapsed;
+        SetWebhookPlexServers([]);
         // Official #6922: which sentence a failure gets depends on whether the browser opened.
         var approvalOpened = false;
         try
@@ -5612,17 +5623,11 @@ _webhookPlexAuthCts?.Cancel();
 
             var servers = await auth.GetServersAsync(token, ct);
             if (!CurrentWebhook(owner)) return;
-            _webhookPlexServers = servers;
-            WebhookPlexServerCombo.Items.Clear();
-            foreach (var server in _webhookPlexServers)
-                WebhookPlexServerCombo.Items.Add(new ComboBoxItem { Content = server.Name, Tag = server });
-            if (WebhookPlexServerCombo.Items.Count > 0) WebhookPlexServerCombo.SelectedIndex = 0;
-            WebhookPlexServerRow.Visibility = _webhookPlexServers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            SetWebhookPlexServers(servers);
             WebhookPlexAuthStatus.Text = _webhookPlexServers.Count == 0
                 ? "Plex sign-in succeeded, but no media servers were found."
                 : $"{_webhookPlexServers.Count} server{(_webhookPlexServers.Count == 1 ? "" : "s")} available";
             WebhookPlexSignInButton.Content = L("web.settings.webhooks.add.reauthenticate", "Re-authenticate");
-            UpdateWebhookCreateButtonState();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -5648,7 +5653,7 @@ _webhookPlexAuthCts?.Cancel();
         if (CaptureWebhookOwner() is not { } owner) return;
         var provider = (WebhookProviderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "plex";
         var profileId = (WebhookDefaultProfileCombo.SelectedItem as ComboBoxItem)?.Tag as string;
-        var plexServer = (WebhookPlexServerCombo.SelectedItem as ComboBoxItem)?.Tag as PlexBrowserResource;
+        var plexServer = provider == "plex" ? (WebhookPlexServerCombo.SelectedItem as ComboBoxItem)?.Tag as PlexBrowserResource : null;
         if (string.IsNullOrWhiteSpace(profileId) ||
             (provider == "plex" && plexServer == null) ||
             (provider != "plex" && string.IsNullOrWhiteSpace(WebhookManualServerName.Text)))

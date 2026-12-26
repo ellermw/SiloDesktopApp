@@ -160,19 +160,13 @@ public sealed partial class NotificationSettingsControl : UserControl
     private async Task SubmitEmailAddressAsync()
     {
         if (string.IsNullOrWhiteSpace(ViewModel.EmailAddressInput)) return;
-        await ViewModel.RequestEmailAddressAsync();
-        if (string.IsNullOrWhiteSpace(ViewModel.ErrorMessage)) SetEmailEditorOpen(false);
+        if (await ViewModel.RequestEmailAddressAsync()) SetEmailEditorOpen(false);
     }
 
     private async void ClearEmail_Click(object sender, RoutedEventArgs e) => await ViewModel.ClearEmailAddressAsync();
 
     private async void LinkDiscord_Click(object sender, RoutedEventArgs e)
-    {
-        var url = await ViewModel.StartDiscordLinkAsync();
-        // The authorization URL comes from the server: open web links only.
-        if (ExternalBrowserUrlPolicy.TryGetSafeUri(url, out var uri))
-            await Launcher.LaunchUriAsync(uri);
-    }
+        => await ViewModel.StartDiscordLinkAsync(async uri => await Launcher.LaunchUriAsync(uri));
 
     private async void UnlinkDiscord_Click(object sender, RoutedEventArgs e)
     {
@@ -271,8 +265,15 @@ public sealed partial class NotificationSettingsControl : UserControl
 
     private async void WebhookEnabled_Toggled(object sender, RoutedEventArgs e)
     {
-        if (sender is ToggleSwitch { Tag: NotificationWebhook webhook } toggle && toggle.IsOn != webhook.Enabled)
+        if (sender is not ToggleSwitch { Tag: NotificationWebhook webhook } toggle || toggle.IsOn == webhook.Enabled) return;
+        toggle.IsEnabled = false;
+        try
+        {
             await ViewModel.ToggleWebhookAsync(webhook, toggle.IsOn);
+            // A confirmed change replaces the row. Otherwise restore its last known state without another write.
+            if (ReferenceEquals(toggle.Tag, webhook) && ViewModel.Webhooks.Contains(webhook)) toggle.IsOn = webhook.Enabled;
+        }
+        finally { toggle.IsEnabled = true; }
     }
 
     private async void TestWebhook_Click(object sender, RoutedEventArgs e)

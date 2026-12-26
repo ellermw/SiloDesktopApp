@@ -21,12 +21,45 @@ public sealed class FailedActionTextTests
     {
         foreach (var failure in new Exception[]
         {
+            new ApiException("unknown", "HTTP 502", 502),
             new HttpRequestException("No such host is known. (plex.tv:443)"),
             new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout of 100 seconds elapsing."),
             new JsonException("'<' is an invalid start of a value."),
             new InvalidOperationException("Plex returned an empty PIN response."),
         })
             Assert.Equal(ActionFailed, ApiProblemText.Failure(failure, ActionFailed));
+    }
+
+    [Theory]
+    [InlineData("<html>Bad gateway</html>", "text/html", ActionFailed)]
+    [InlineData("", "text/plain", ActionFailed)]
+    [InlineData("{\"detail\":\"\"}", "application/problem+json", ActionFailed)]
+    [InlineData("{\"detail\":\"  \",\"title\":\"Upstream unavailable\"}", "application/problem+json", "Upstream unavailable")]
+    public async Task ProxyAndBlankProblemsUseViewerText(string body, string mediaType, string expected)
+    {
+        using var http = new HttpClient(new Response(HttpStatusCode.BadGateway, body, mediaType));
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://example.test");
+        var error = await Assert.ThrowsAsync<ApiException>(() => new NotificationsApi(client).StartDiscordLinkAsync());
+        Assert.Equal(expected, ApiProblemText.Failure(error, ActionFailed));
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"id\":0,\"code\":\"fixture\"}")]
+    [InlineData("{\"id\":1}")]
+    [InlineData("{\"id\":1,\"code\":\"  \"}")]
+    public async Task InvalidPinCannotStartBrowserApproval(string body)
+    {
+        using var api = new PlexBrowserAuthApi(new Response(HttpStatusCode.OK, body, "application/json"));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => api.CreatePinAsync());
+        Assert.Equal(ActionFailed, ApiProblemText.Failure(error, ActionFailed));
+    }
+
+    private sealed class Response(HttpStatusCode status, string body, string mediaType) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body, System.Text.Encoding.UTF8, mediaType) });
     }
 
     [Fact]

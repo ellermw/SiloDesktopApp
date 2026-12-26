@@ -63,7 +63,7 @@ public partial class NotificationSettingsViewModel(NotificationsApi notification
         ? EmailPreferences.CustomEmail
         : AppStrings.Get("web.settings.notifications.email.noAddress");
     public string EmailPendingText => HasPendingEmail
-        ? $"Verification email sent to {EmailPreferences.PendingEmail} — it becomes active once the link in it is opened."
+        ? AppStrings.Get("web.settings.notifications.email.pending", new Dictionary<string, object?> { ["email"] = EmailPreferences.PendingEmail })
         : "";
     public bool CanAddWebhook => HasWebhooks && Webhooks.Count < MaxWebhooks;
     public bool IsWebhookLimitReached => HasWebhooks && !CanAddWebhook;
@@ -193,16 +193,29 @@ public partial class NotificationSettingsViewModel(NotificationsApi notification
             StatusMessage = "Email notification frequency saved.";
         });
 
-    public async Task RequestEmailAddressAsync()
+    public async Task<bool> RequestEmailAddressAsync()
     {
         var address = EmailAddressInput.Trim();
-        if (address.Length == 0) return;
+        if (address.Length == 0) return false;
+        var context = notificationsApi.RequestContext;
+        NotificationEmailVerificationReceipt? receipt = null;
         await RunAsync(async () =>
         {
-            EmailPreferences = await notificationsApi.RequestEmailAddressAsync(address);
-            EmailAddressInput = "";
-            StatusMessage = $"Verification email sent to {EmailPreferences.PendingEmail}.";
-        }, () => AppStrings.Get("web.notifications.queries.verificationFailed", fallback: "Failed to queue verification request"));
+            receipt = await notificationsApi.QueueEmailVerificationAsync(context, address);
+            if (!notificationsApi.IsCurrentContext(context)) return;
+            var preferences = await notificationsApi.GetEmailPreferencesAsync();
+            if (notificationsApi.IsCurrentContext(context)) EmailPreferences = preferences;
+        }, () => receipt is null
+            ? AppStrings.Get("web.notifications.queries.verificationFailed", fallback: "Failed to queue verification request")
+            : AppStrings.Get("web.notifications.preferences.loadFailed", fallback: "Couldn’t load preferences."));
+
+        if (receipt is null || !notificationsApi.IsCurrentContext(context)) return false;
+        StatusMessage = receipt.Current
+            ? AppStrings.Get("web.notifications.queries.verificationQueued", fallback: "Verification request queued.")
+            : AppStrings.Get("web.notifications.queries.verificationNotPending", fallback: "This verification request is no longer pending.");
+        if (EmailAddressInput.Trim() != address) return false;
+        EmailAddressInput = "";
+        return true;
     }
 
     public async Task ClearEmailAddressAsync()
@@ -213,17 +226,22 @@ public partial class NotificationSettingsViewModel(NotificationsApi notification
             StatusMessage = "Email destination removed.";
         });
 
-    public async Task<string?> StartDiscordLinkAsync()
+    public async Task<string?> StartDiscordLinkAsync(Func<Uri, Task<bool>>? launch = null)
     {
         var context = CaptureDiscordAuthority(); if (!context.HasValue) return null;
+        bool Current() => notificationsApi.IsCurrentContext(context.Value)
+            && authService?.SelectedProfile is { IsPrimary: true } profile && profile.Id == context.Value.ProfileId;
         string? url = null;
         await RunAsync(async () =>
         {
-            if (!notificationsApi.IsCurrentContext(context.Value) || authService?.SelectedProfile?.IsPrimary != true) return;
+            if (!Current()) return;
             var link = await notificationsApi.StartDiscordLinkAsync(context.Value);
-            if (notificationsApi.IsCurrentContext(context.Value)) url = link.Url;
-        }, () => AppStrings.Get("web.notifications.queries.discordLinkFailed", fallback: "Failed to start Discord link"));
-        return url;
+            if (!Current()) return;
+            if (!ExternalBrowserUrlPolicy.TryGetSafeUri(link.Url, out var uri) || (launch is not null && !await launch(uri)))
+                throw new InvalidOperationException("Discord authorization could not be opened.");
+            url = link.Url;
+        }, () => AppStrings.Get("web.notifications.queries.discordLinkFailed", fallback: "Failed to start Discord link"), Current);
+        return Current() ? url : null;
     }
 
     public async Task SaveDiscordModeAsync()
@@ -256,29 +274,49 @@ public partial class NotificationSettingsViewModel(NotificationsApi notification
 
     public async Task<NotificationWebhook?> SaveWebhookAsync(string? id, NotificationWebhookInput input)
     {
+        var context = notificationsApi.RequestContext;
         NotificationWebhook? result = null;
         await RunAsync(async () =>
         {
-            result = id is null
-                ? await notificationsApi.CreateWebhookAsync(input)
-                : await notificationsApi.UpdateWebhookAsync(id, input);
-            await ReloadWebhooksAsync();
-            StatusMessage = id is null ? "Webhook created." : "Webhook saved.";
-        }, () => result is not null ? null : id is null ? WebhookCreateFailed() : WebhookUpdateFailed());
+            try
+            {
+                result = id is null
+                    ? await notificationsApi.CreateWebhookAsync(input)
+                    : await notificationsApi.UpdateWebhookAsync(id, input);
+            }
+            catch (Exception ex) when (id is not null && input.Enabled.HasValue && notificationsApi.IsCurrentContext(context)
+                && ex is not ApiException { StatusCode: >= 400 and < 500 and not 408 })
+            {
+                // A lost response may hide a committed toggle. Read once, never replay the PUT.
+                try
+                {
+                    await ReloadWebhooksAsync(context);
+                    if (Webhooks.Any(row => row.Id == id && row.Enabled == input.Enabled)) return;
+                }
+                catch (Exception readError) { System.Diagnostics.Debug.WriteLine(readError); }
+                throw;
+            }
+            if (!notificationsApi.IsCurrentContext(context)) return;
+            await ReloadWebhooksAsync(context);
+        }, () => result is not null ? WebhookRefreshFailed() : id is null ? WebhookCreateFailed() : WebhookUpdateFailed());
+        if (result is null || !notificationsApi.IsCurrentContext(context)) return null;
+        StatusMessage = id is null
+            ? AppStrings.Get("web.settings.notifications.webhooks.created", new Dictionary<string, object?> { ["name"] = result.Name })
+            : "Webhook saved.";
+        // PUT returns the confirmed row. POST returns only identity and a one-time secret, never list data.
+        if (ErrorMessage is not null && id is not null && Webhooks.FirstOrDefault(row => row.Id == id) is { } old)
+            Webhooks[Webhooks.IndexOf(old)] = result;
         return result;
     }
 
-    public async Task ToggleWebhookAsync(NotificationWebhook webhook, bool enabled)
-    {
-        var saved = false;
-        await RunAsync(async () =>
-        {
-            await notificationsApi.UpdateWebhookAsync(webhook.Id, new NotificationWebhookInput { Enabled = enabled });
-            saved = true;
-            await ReloadWebhooksAsync();
-        }, () => saved ? null : WebhookUpdateFailed());
-    }
+    public Task ToggleWebhookAsync(NotificationWebhook webhook, bool enabled)
+        => SaveWebhookAsync(webhook.Id, new NotificationWebhookInput { Enabled = enabled });
 
+    private static string WebhookRefreshFailed()
+        => AppStrings.Get("web.common.ui.carousel.loadFailed", new Dictionary<string, object?>
+        {
+            ["title_lower"] = AppStrings.Get("web.settings.notifications.webhooks.title").ToLower(AppStrings.FormatCulture),
+        }, "Could not load webhooks.");
     private static string WebhookCreateFailed()
         => AppStrings.Get("web.settings.notifications.webhooks.createFailed", fallback: "Failed to create webhook");
     private static string WebhookUpdateFailed()
@@ -316,9 +354,11 @@ public partial class NotificationSettingsViewModel(NotificationsApi notification
             StatusMessage = "Browser subscription removed.";
         });
 
-    private async Task ReloadWebhooksAsync()
+    private async Task ReloadWebhooksAsync(ApiRequestContext? owner = null)
     {
+        var context = owner ?? notificationsApi.RequestContext;
         var values = await notificationsApi.GetWebhooksAsync();
+        if (!notificationsApi.IsCurrentContext(context)) return;
         Webhooks.Clear();
         foreach (var value in values) Webhooks.Add(value);
         RefreshCollectionState();
@@ -335,15 +375,18 @@ public partial class NotificationSettingsViewModel(NotificationsApi notification
     /// <param name="action">The work to run.</param>
     /// <param name="actionFailed">The sentence for a failure the server did not word (official #6922);
     /// null keeps the general presentation.</param>
-    private async Task RunAsync(Func<Task> action, Func<string?>? actionFailed = null)
+    /// <param name="stillCurrent">Additional authority checks for account-only actions.</param>
+    private async Task RunAsync(Func<Task> action, Func<string>? actionFailed = null, Func<bool>? stillCurrent = null)
     {
         if (IsBusy) return;
+        var context = notificationsApi.RequestContext;
         IsBusy = true;
         ErrorMessage = null;
         StatusMessage = null;
         try { await action(); }
         catch (Exception ex)
         {
+            if (!notificationsApi.IsCurrentContext(context) || stillCurrent?.Invoke() == false) return;
             System.Diagnostics.Debug.WriteLine($"Notification settings request failed: {ex}");
             ErrorMessage = actionFailed?.Invoke() is { } sentence ? ApiProblemText.Failure(ex, sentence) : ex.DisplayMessage();
         }

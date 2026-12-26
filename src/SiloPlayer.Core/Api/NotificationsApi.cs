@@ -105,13 +105,19 @@ public sealed partial class NotificationsApi(SiloApiClient client)
     public async Task<NotificationEmailPreferences> RequestEmailAddressAsync(string email, CancellationToken ct = default)
     {
         var context = client.CaptureContext();
-        var key = (context, email);
-        var intent = _emailIntents.GetOrAdd(key, _ => Guid.NewGuid().ToString());
-        await client.PutAsync<JsonElement>("/api/v2/notifications/email-preferences/address",
-            new Dictionary<string, object?> { ["verification_id"] = intent, ["email"] = email }, ct);
-        _emailIntents.TryRemove(key, out _);
+        await QueueEmailVerificationAsync(context, email, ct);
         if (!client.IsCurrentContext(context)) throw new OperationCanceledException("Notification context changed.", ct);
         return await GetEmailPreferencesAsync(ct);
+    }
+
+    public async Task<NotificationEmailVerificationReceipt> QueueEmailVerificationAsync(ApiRequestContext context, string email, CancellationToken ct = default)
+    {
+        var key = (context, email);
+        var intent = _emailIntents.GetOrAdd(key, _ => Guid.NewGuid().ToString());
+        var receipt = await client.SendRequestAsync<NotificationEmailVerificationReceipt>(context, HttpMethod.Put, "/api/v2/notifications/email-preferences/address",
+            new Dictionary<string, object?> { ["verification_id"] = intent, ["email"] = email }, ct);
+        _emailIntents.TryRemove(key, out _);
+        return receipt;
     }
 
     public Task<NotificationEmailPreferences> ClearEmailAddressAsync(CancellationToken ct = default)

@@ -2,6 +2,7 @@ using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -9,6 +10,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Settings;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
@@ -58,7 +60,7 @@ internal static class SettingsErrorsNativeFixture
         {
             await HistoryImportAsync(parent, vm, wire, () => launches);
             await WebhookSyncAsync(parent, wire);
-            await NotificationsAsync(parent, wire);
+            await NotificationsAsync(parent, wire, client);
         }
         finally { field.SetValue(null, previous); }
     }
@@ -116,12 +118,33 @@ internal static class SettingsErrorsNativeFixture
             var status = (TextBlock)page.FindName("WebhookPlexAuthStatus");
             var button = (Button)page.FindName("WebhookPlexSignInButton");
             var panel = (FrameworkElement)page.FindName("WebhookPlexAuthPanel");
+            var profiles = (ComboBox)page.FindName("WebhookDefaultProfileCombo");
+            profiles.Items.Add(new ComboBoxItem { Content = "Primary", Tag = "primary-fixture" });
+            profiles.SelectedIndex = 0;
+            var create = (Button)page.FindName("WebhookCreateConnectionButton");
+            var servers = (ComboBox)page.FindName("WebhookPlexServerCombo");
+            Invoke(page, "SetWebhookPlexServers", new List<PlexBrowserResource>
+            {
+                new() { Name = "Previous", ClientIdentifier = "old-server", AccessToken = "old-token" },
+            });
+            Check(create.IsEnabled, "a discovered server and default profile allow creation");
+            var providers = (ComboBox)page.FindName("WebhookProviderCombo");
+            providers.SelectedIndex = 1;
+            ((TextBox)page.FindName("WebhookManualServerName")).Text = "Manual";
+            Invoke(page, "WebhookCreateConnection_Click", create, new RoutedEventArgs());
+            await Until(() => wire.ConnectionBody is not null && create.IsEnabled);
+            using var body = JsonDocument.Parse(wire.ConnectionBody!);
+            Check(body.RootElement.GetProperty("provider").GetString() == "emby" &&
+                !body.RootElement.TryGetProperty("access_token", out _) && !body.RootElement.TryGetProperty("base_url", out _) &&
+                !body.RootElement.TryGetProperty("server_id", out _), "manual connections never inherit Plex credentials");
+            providers.SelectedIndex = 0;
             foreach (var (mode, expected) in new[] { ("offline", "Failed to start Plex sign-in"), ("timeout", "Failed to start Plex sign-in"), ("refused", "Plex request failed with status 401") })
             {
                 wire.PlexMode = mode; status.Text = "";
                 Invoke(page, "WebhookPlexSignIn_Click", button, new RoutedEventArgs());
                 await Until(() => button.IsEnabled && status.Text.Length > 0 && !status.Text.StartsWith("Starting", StringComparison.Ordinal));
                 Check(status.Text == expected, $"{mode}: Webhook Sync reads '{status.Text}'");
+                Check(!create.IsEnabled && servers.SelectedItem is null && servers.Items.Count == 0, "failed reauthentication retires the previous Plex server");
             }
             foreach (var width in new[] { 1440, 560 })
             {
@@ -133,7 +156,7 @@ internal static class SettingsErrorsNativeFixture
         finally { parent.Children.Remove(page); await Task.Delay(100); }
     }
 
-    private static async Task NotificationsAsync(StackPanel parent, Wire wire)
+    private static async Task NotificationsAsync(StackPanel parent, Wire wire, SiloApiClient client)
     {
         var control = new NotificationSettingsControl { Width = 900 };
         var shell = new Border { Width = 948, Padding = new(24), Background = (Brush)Application.Current.Resources["AppBackgroundBrush"], Child = control };
@@ -152,7 +175,17 @@ internal static class SettingsErrorsNativeFixture
             await Expect(() => vm.StartDiscordLinkAsync(), "Failed to start Discord link");
             await Expect(() => vm.SaveWebhookAsync(null, new() { Name = "New", Url = "https://hook.example.invalid" }), "Failed to create webhook");
             await Expect(() => vm.SaveWebhookAsync("hook-1", new() { Name = "Renamed" }), "Failed to update webhook");
+            var reads = wire.WebhookReads;
+            var writes = wire.WebhookWrites;
             await Expect(() => vm.ToggleWebhookAsync(vm.Webhooks[0], false), "Failed to update webhook");
+            Check(wire.WebhookReads == reads + 1 && wire.WebhookWrites == writes + 1, "an uncertain toggle reads once without replaying the write");
+            control.UpdateLayout();
+            await Until(() => Descendants(control).OfType<ToggleSwitch>().Any(item => ReferenceEquals(item.Tag, vm.Webhooks[0]) && item.IsOn));
+            var toggle = Descendants(control).OfType<ToggleSwitch>().Single(item => ReferenceEquals(item.Tag, vm.Webhooks[0]));
+            wire.NextWrite = Wire.Json(HttpStatusCode.Conflict, "{\"detail\":\"Webhook update refused.\"}");
+            toggle.IsOn = false;
+            await Until(() => !vm.IsBusy && toggle.IsEnabled && vm.ErrorMessage == "Webhook update refused.");
+            Check(toggle.IsOn && vm.Webhooks[0].Enabled && wire.WebhookWrites == writes + 2, "refused toggle restores the confirmed switch without a second PUT");
             wire.RefuseWrites = true;
             vm.EmailAddressInput = "viewer@example.invalid";
             await Expect(vm.RequestEmailAddressAsync, "That address is already used.");
@@ -166,6 +199,69 @@ internal static class SettingsErrorsNativeFixture
                 await Capture(shell, $"settings-errors-notifications-{width}.png");
             }
             Check(!Descendants(control).OfType<TextBlock>().Any(text => text.Text.Contains(Raw, StringComparison.Ordinal)), "no exception text is shown");
+            foreach (var json in new[] { "{}", "{\"url\":\"not a uri\"}", "{\"url\":\"file:///untrusted\"}" })
+            {
+                wire.NextWrite = Wire.Json(HttpStatusCode.OK, json);
+                var launched = false;
+                await Expect(() => vm.StartDiscordLinkAsync(_ => Task.FromResult(launched = true)), "Failed to start Discord link");
+                Check(!launched, "invalid Discord links cannot reach the browser");
+            }
+            const string discord = "{\"url\":\"https://approval-fixture.invalid/discord\"}";
+            wire.NextWrite = Wire.Json(HttpStatusCode.OK, discord);
+            await Expect(() => vm.StartDiscordLinkAsync(_ => Task.FromResult(false)), "Failed to start Discord link");
+            wire.NextWrite = Wire.Json(HttpStatusCode.OK, discord);
+            await Expect(() => vm.StartDiscordLinkAsync(_ => throw new InvalidOperationException(Raw)), "Failed to start Discord link");
+            wire.NextWrite = Task.FromException<HttpResponseMessage>(new TaskCanceledException("Synthetic client timeout."));
+            await Expect(() => vm.StartDiscordLinkAsync(), "Failed to start Discord link");
+
+            wire.FailRefresh = true;
+            Invoke(control, "SetEmailEditorOpen", true);
+            vm.EmailAddressInput = "viewer@example.invalid";
+            wire.NextWrite = Wire.Json(HttpStatusCode.OK, "{\"current\":true}");
+            await (Task)Invoke(control, "SubmitEmailAddressAsync")!;
+            Check(vm.StatusMessage == "Verification request queued." && vm.ErrorMessage == "Couldn’t load preferences." &&
+                vm.EmailAddressInput == "" && ((FrameworkElement)control.FindName("EmailAddressEditor")).Visibility == Visibility.Collapsed,
+                "a failed read does not invite resending the accepted verification");
+            vm.EmailAddressInput = "viewer@example.invalid";
+            wire.NextWrite = Wire.Json(HttpStatusCode.OK, "{\"current\":false}");
+            await vm.RequestEmailAddressAsync();
+            Check(vm.StatusMessage == "This verification request is no longer pending.", "a replay reports the receipt's current state");
+
+            const string reload = "Could not load webhooks.";
+            wire.NextWrite = Wire.Json(HttpStatusCode.Created, "{\"id\":\"hook-2\",\"type\":\"generic\",\"name\":\"New\",\"signing_secret\":\"once\"}");
+            var created = await vm.SaveWebhookAsync(null, new() { Name = "New", Url = "https://hook.example.invalid" });
+            Check(created?.SigningSecret == "once" && vm.ErrorMessage == reload && vm.StatusMessage != null, "create preserves the secret on refresh failure");
+            wire.NextWrite = Wire.Json(HttpStatusCode.OK, "{\"id\":\"hook-1\",\"name\":\"Renamed\",\"etag\":\"\\\"v2\\\"\",\"enabled\":true}");
+            await Expect(() => vm.SaveWebhookAsync("hook-1", new() { Name = "Renamed" }), reload);
+            Check(vm.Webhooks[0].Name == "Renamed", "the confirmed update survives refresh failure");
+            wire.NextWrite = Wire.Json(HttpStatusCode.OK, "{\"id\":\"hook-1\",\"name\":\"Renamed\",\"etag\":\"\\\"v3\\\"\",\"enabled\":false}");
+            await Expect(() => vm.ToggleWebhookAsync(vm.Webhooks[0], false), reload);
+            Check(!vm.Webhooks[0].Enabled, "the confirmed toggle survives refresh failure");
+
+            var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.NextWrite = pending.Task;
+            var linking = vm.StartDiscordLinkAsync();
+            await Until(() => wire.NextWrite is null);
+            client.InvalidateAccessContext();
+            pending.SetResult(await Wire.Json(HttpStatusCode.Conflict, "{\"detail\":\"Old profile refusal\"}"));
+            Check(await linking is null && vm.ErrorMessage is null, "a retired Discord refusal is silent");
+            pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.NextWrite = pending.Task;
+            vm.EmailAddressInput = "previous@example.invalid";
+            var verification = vm.RequestEmailAddressAsync();
+            await Until(() => wire.NextWrite is null);
+            client.InvalidateAccessContext();
+            vm.EmailAddressInput = "current@example.invalid";
+            pending.SetResult(await Wire.Json(HttpStatusCode.OK, "{\"current\":true}"));
+            Check(!await verification && vm.ErrorMessage is null && vm.StatusMessage is null && vm.EmailAddressInput == "current@example.invalid",
+                "a retired verification cannot publish success or clear a new draft");
+            pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.NextWrite = pending.Task;
+            var creating = vm.SaveWebhookAsync(null, new() { Name = "Old", Url = "https://hook.example.invalid" });
+            await Until(() => wire.NextWrite is null);
+            client.InvalidateAccessContext();
+            pending.SetResult(await Wire.Json(HttpStatusCode.Created, "{\"id\":\"old\",\"signing_secret\":\"private\"}"));
+            Check(await creating is null && vm.ErrorMessage is null && vm.StatusMessage is null, "a retired creation cannot expose the previous owner's secret");
             Program.Log("PASS: notification settings name the failed action, and keep the server's own reason.");
         }
         finally { parent.Children.Remove(shell); await Task.Delay(100); }
@@ -220,11 +316,22 @@ internal static class SettingsErrorsNativeFixture
         internal string PinMode = "offline";
         internal bool CheckOffline;
         internal bool RefuseWrites;
+        internal bool FailRefresh;
+        internal int WebhookReads, WebhookWrites;
+        internal Task<HttpResponseMessage>? NextWrite;
+        internal string? ConnectionBody;
         internal Wire() => Plex = new(this);
+
+        private async Task<HttpResponseMessage> CaptureConnectionAsync(HttpRequestMessage request)
+        {
+            ConnectionBody = await request.Content!.ReadAsStringAsync();
+            return await Json(HttpStatusCode.Conflict, "{\"detail\":\"Fixture connection refused.\"}");
+        }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/webhook-sync/connections") && request.Method == HttpMethod.Post) return CaptureConnectionAsync(request);
             if (path.EndsWith("/check") && CheckOffline) throw new HttpRequestException(Raw);
             if (path.EndsWith("/pin"))
             {
@@ -236,9 +343,13 @@ internal static class SettingsErrorsNativeFixture
             {
                 if (request.Method != HttpMethod.Get)
                 {
+                    if (path.Contains("/webhooks/")) WebhookWrites++;
+                    if (NextWrite is { } response) { NextWrite = null; return response; }
                     if (RefuseWrites) return Json(HttpStatusCode.Conflict, "{\"title\":\"Conflict\",\"detail\":\"That address is already used.\"}");
                     throw new HttpRequestException(Raw);
                 }
+                if (path.EndsWith("/webhooks")) WebhookReads++;
+                if (FailRefresh && (path.EndsWith("/webhooks") || path.EndsWith("/email-preferences"))) throw new HttpRequestException(Raw);
                 if (path.EndsWith("/capabilities"))
                     return Json(HttpStatusCode.OK, "{\"webhooks\":{\"available\":true,\"max_per_profile\":10,\"supported_types\":[\"discord\",\"generic\"]},\"email\":{\"available\":true,\"modes\":[\"off\",\"daily_digest\"],\"digest_hour\":8},\"discord\":{\"available\":true,\"modes\":[\"off\",\"daily_digest\"],\"digest_hour\":8}}");
                 if (path.EndsWith("/webhooks"))
@@ -248,7 +359,7 @@ internal static class SettingsErrorsNativeFixture
             return Json(HttpStatusCode.OK, "{\"items\":[],\"page\":{\"has_more\":false}}");
         }
 
-        private static Task<HttpResponseMessage> Json(HttpStatusCode status, string json)
+        internal static Task<HttpResponseMessage> Json(HttpStatusCode status, string json)
             => Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
     }
 }

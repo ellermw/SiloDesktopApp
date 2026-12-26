@@ -30,7 +30,9 @@ public static class ApiProblemText
     /// </summary>
     public static string Failure(Exception exception, string actionFailed) => exception switch
     {
-        ApiException api => Display(api),
+        ApiException api when string.IsNullOrWhiteSpace(api.Message) && !string.IsNullOrWhiteSpace(api.ProblemTitle)
+            => Display(api, api.ProblemTitle),
+        ApiException api => ReadableErrorText.Get(api, actionFailed),
         PlexRequestException plex => plex.Message,
         _ => actionFailed,
     };
