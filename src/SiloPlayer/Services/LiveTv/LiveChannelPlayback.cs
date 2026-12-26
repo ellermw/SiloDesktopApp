@@ -38,6 +38,8 @@ public interface ILivePlayerSurface
     void SetTitle(string title);
     /// <summary>A picture is running: the display stays awake.</summary>
     void SetRunning(bool running);
+    /// <summary>What the player measures of itself, for the playback information. Read in turn, off the clock's thread.</summary>
+    Task<LivePlayerReading> ReadPlayerAsync() => Task.FromResult(new LivePlayerReading());
     /// <summary>Leaves the player, as the viewer's Exit does.</summary>
     void Close();
 }
@@ -1304,7 +1306,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         if (_stopped) return _stopping;
         _stopped = true;
-        foreach (var timer in new[] { _sampler, _refillTimer, _stallTimer, _coverTimer, _headTimer, _barTimer, _rememberTimer }) timer?.Dispose();
+        foreach (var timer in new[] { _sampler, _refillTimer, _stallTimer, _coverTimer, _headTimer, _barTimer, _rememberTimer, _infoTimer }) timer?.Dispose();
         if (_load is { } load)
         {
             _load = null;
@@ -1414,6 +1416,8 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             ["favorite"] = Known is { } known ? _favoriting.GetValueOrDefault(known.Id, known.Favorite) ? "on" : "off" : "",
             ["guide"] = _deps.OpenGuide != null,
             ["channels"] = _deps.Tray != null,
+            // Playback information is of a session that plays; it closes when this changes.
+            ["info"] = (Mine as LivePlaying)?.LoadKey ?? "",
             ["live"] = AppStrings.Get("web.tv.player.live", null, "Live"),
             ["live_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.live", null, "Live")),
             ["golive_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.goLive", null, "Go to live")),

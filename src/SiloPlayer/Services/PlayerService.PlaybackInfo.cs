@@ -42,7 +42,7 @@ public partial class PlayerService
             _playbackInfoSpoken = rows.ToDictionary(row => row.Id, row => row.Value, StringComparer.Ordinal);
             _playbackInfoLiveSpokenAt = Environment.TickCount64;
             text = HudText("web.player.info.heading", "Playback info") + ". " + string.Join(" ", rows.GroupBy(row => row.Section).Select(section =>
-                section.Key + ": " + string.Join("; ", section.Select(row => row.Label + ", " + row.Value)) + "."));
+                section.Key + ": " + string.Join("; ", section.Select(Spoken)) + "."));
         }
         else
         {
@@ -52,7 +52,7 @@ public partial class PlayerService
             var changed = PlaybackStatsSnapshot.ChangedRows(rows, spoken, liveDue);
             if (changed.Count == 0) return;
             if (changed.Any(row => PlaybackStatsSnapshot.IsLiveCounter(row.Id))) _playbackInfoLiveSpokenAt = now;
-            text = "Playback info updated. " + string.Join("; ", changed.Select(row => row.Label + ", " + row.Value)) + ".";
+            text = "Playback info updated. " + string.Join("; ", changed.Select(Spoken)) + ".";
             // Queue behind the opening read instead of cutting it off.
             processing = AutomationNotificationProcessing.ImportantAll;
         }
@@ -65,6 +65,9 @@ public partial class PlayerService
         }
         catch (Exception ex) { LogToFile("state_trace.txt", $"Playback info announcement: {ex.GetType().Name}"); }
     }
+
+    // A row without a label goes on from the one above, as the reasons of a live channel do.
+    private static string Spoken(PlaybackMenus.PlaybackStatsRow row) => row.Label.Length == 0 ? row.Value : row.Label + ", " + row.Value;
 
     /// <summary>
     /// The main window's root is a Grid, and panels have no automation peer,

@@ -440,6 +440,7 @@ public partial class PlayerService
             case "silo-live-button" when args.Length > 1: live.PressExtra(args[1]); break;
             case "silo-live-controls" when args.Length > 1: live.SetControlsShown(args[1] == "true"); break;
             case "silo-live-layout": _liveSurface?.SetLayout(args); break;
+            case "silo-live-info" when args.Length > 1: live.SetInfoShown(args[1] == "true"); break;
         }
     }
 }

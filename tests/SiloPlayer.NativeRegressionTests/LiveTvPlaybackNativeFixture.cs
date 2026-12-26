@@ -560,6 +560,7 @@ internal static partial class LiveTvPlaybackNativeFixture
                     for name, r in pairs(state.layout) do
                         if type(r) == 'table' and r.w and r.h then rects[name] = { x = r.x or 0, y = r.y or 0, w = r.w, h = r.h } end
                     end
+                    if state.stats_panel_rect then rects.stats_panel, rects.stats_close = state.stats_panel_rect, state.stats_close_rect end
                     local column = live.column or {}
                     mp.commandv('script-message', 'silo-fixture-live', request, require('mp.utils').format_json({
                         on = live.on == true, cover = live.cover.on == true, alpha = live.cover_alpha, title = live.cover.title or '', detail = live.cover.detail or '',

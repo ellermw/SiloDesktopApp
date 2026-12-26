@@ -50,6 +50,8 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         internal double? Held { get; init; }
         /// <summary>How long its source takes to open.</summary>
         internal double OpensIn { get; set; }
+        /// <summary>The session's playback member: what the server says it does with the stream. Absent until set.</summary>
+        internal object? Playback { get; set; }
         /// <summary>The problem every start is answered with: its status, type and code.</summary>
         internal (int Status, string Type, string? Code)? Refusal { get; set; }
     }
@@ -364,6 +366,7 @@ internal sealed partial class LiveTvPlaybackServer : IDisposable
         heartbeat_interval_seconds = 1,
         timeshift_window_seconds = this[session.ChannelId].Rewind,
         inventory = new { captions = Array.Empty<string>() },
+        playback = this[session.ChannelId].Playback,
         end_reason = session.EndReason,
     };
 

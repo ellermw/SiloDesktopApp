@@ -63,6 +63,10 @@ internal sealed class ChannelKit
         public void Toast(string message, bool isError, int milliseconds) => Toasts.Add((message, isError, milliseconds));
         public void SetTitle(string title) => Title = title;
         public void SetRunning(bool running) => Running = running;
+        /// <summary>What the player measures of itself, and how often it was asked.</summary>
+        public LivePlayerReading Reading { get; set; } = new();
+        public int Measured { get; private set; }
+        public Task<LivePlayerReading> ReadPlayerAsync() { Measured++; return Task.FromResult(Reading); }
         public void Close() => Closed = true;
     }
 

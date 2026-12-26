@@ -3471,23 +3471,17 @@ local function render_stats()
             state.stats_overlay.data = ""
             state.stats_overlay:update()
         end
+        -- A channel's panel is fed by the host while it is open.
+        if state.live_tv.info_told then state.live_tv.tell_info(false) end
         return
     end
 
+    -- A channel has rows of its own, which the host builds.
+    if state.live_tv.on then return state.live_tv.render_info() end
+
     update_osd_dimensions()
-    local ass = assdraw.ass_new()
     local W = state.osd_width
     local H = state.osd_height
-
-    local sc = ui_scale()
-    local fs = math.floor(14 * sc)
-    local fs_small = math.max(math.floor(12 * sc), 10)
-    local padding = math.floor(16 * sc)
-    local line_h = math.floor(20 * sc)
-    local section_gap = 12
-    local header_h = line_h + 4
-    local box_x = math.floor(16 * sc)
-    local box_y = math.floor(48 * sc)
 
     local fallback = "\xe2\x80\x94"
     local function shown(value)
@@ -3642,6 +3636,26 @@ local function render_stats()
     end
     table.insert(sections, s4)
 
+    state.draw_stats_panel(sections)
+end
+
+-- The panel's frame and rows: the library player's sections in the top-left corner, or, with a place, a live
+-- channel's, whose values are sentences as often as figures and wrap at the right as the WebUI's do.
+function state.draw_stats_panel(sections, place)
+    local ass = assdraw.ass_new()
+    local W = state.osd_width
+    local H = state.osd_height
+
+    local sc = ui_scale()
+    local fs = math.floor(14 * sc)
+    local fs_small = math.max(math.floor(12 * sc), 10)
+    local padding = math.floor(16 * sc)
+    local line_h = math.floor(20 * sc)
+    local section_gap = 12
+    local header_h = line_h + 4
+    local box_x = place and place.x or math.floor(16 * sc)
+    local box_y = place and place.y or math.floor(48 * sc)
+
     -- The ASS panel has no UI Automation peers. Hand the host its displayed
     -- sections when the panel opens and again whenever a displayed value
     -- changes, so the spoken text follows the live panel instead of freezing
@@ -3665,10 +3679,18 @@ local function render_stats()
         for index, sec in ipairs(sections) do
             local height = section_gap + header_h
             for _, row in ipairs(sec.rows) do
-                row.label_lines = stats_text_lines(row.label, capacity)
-                row.value_lines = stats_text_lines(row.value, capacity)
-                row.stacked = #row.label + #row.value + label_gap > capacity
-                row.height = line_h * (row.stacked and (#row.label_lines + #row.value_lines) or 1)
+                if place then
+                    local label_w = row.label ~= "" and state.live_tv.measure(row.label, fs) + math.floor(16 * sc) or 0
+                    row.stacked = label_w > content_width * 0.6
+                    row.label_lines = { row.label }
+                    row.value_lines = state.live_tv.wrap(row.value, content_width - (row.stacked and 0 or label_w), fs)
+                    row.height = line_h * (row.stacked and (1 + #row.value_lines) or math.max(1, #row.value_lines))
+                else
+                    row.label_lines = stats_text_lines(row.label, capacity)
+                    row.value_lines = stats_text_lines(row.value, capacity)
+                    row.stacked = #row.label + #row.value + label_gap > capacity
+                    row.height = line_h * (row.stacked and (#row.label_lines + #row.value_lines) or 1)
+                end
                 height = height + row.height
             end
             heights[index] = height
@@ -3684,7 +3706,7 @@ local function render_stats()
     -- Match the WebUI's max-h-[calc(100%-6rem)] behavior. ASS overlays do not
     -- provide a native scroll view, so render a bounded viewport and let the
     -- mouse wheel move its content instead of drawing beyond a short window.
-    local max_box_h = math.max(math.floor(180 * sc), H - math.floor(96 * sc))
+    local max_box_h = place and place.max_h or math.max(math.floor(180 * sc), H - math.floor(96 * sc))
     -- Top padding, header row ("Playback Info" + close X), bottom padding.
     local chrome_h = padding + line_h + 8 + padding
 
@@ -3692,12 +3714,12 @@ local function render_stats()
     -- would need scrolling, the same panel grows a second column to the right
     -- so common window sizes show every row at once. Scrolling remains only
     -- for windows too small for both columns.
-    local column_w = math.max(1, math.min(math.floor(380 * sc), W - box_x * 2) - padding * 2)
+    local column_w = math.max(1, (place and place.w or math.min(math.floor(380 * sc), W - box_x * 2)) - padding * 2)
     local column_gap = math.floor(24 * sc)
     local heights = measure_sections(column_w)
     local columns = { { first = 1, last = #sections } }
     local two_column_w = math.floor(348 * sc)
-    if chrome_h + height_of(heights, 1, #sections) > max_box_h and #sections > 1 and
+    if not place and chrome_h + height_of(heights, 1, #sections) > max_box_h and #sections > 1 and
         padding * 2 + two_column_w * 2 + column_gap <= W - box_x * 2 then
         column_w = two_column_w
         heights = measure_sections(column_w)
@@ -3734,7 +3756,7 @@ local function render_stats()
     local cy = box_y + padding
 
     -- Header: "Playback Info"
-    draw_text(ass, box_x + padding, cy + line_h / 2, ass_escape_text(T("web.player.info.title")),
+    draw_text(ass, box_x + padding, cy + line_h / 2, ass_escape_text(place and place.title or T("web.player.info.title")),
         fs + 1, config.text_color, "00", 1.0, 4, nil, true, bolder_weight.emphasis)
     -- Close X button (top-right)
     draw_text(ass, box_x + box_w - padding - 10, cy + line_h / 2, "✕",
@@ -3781,6 +3803,12 @@ local function render_stats()
                     end
                     for _, value in ipairs(row.value_lines) do
                         draw_stats_text(column.left, cy + line_h / 2, value, config.text_color, 4)
+                        cy = cy + line_h
+                    end
+                elseif place then
+                    draw_stats_text(column.left, cy + line_h / 2, row.label, config.dim_text_color, 4)
+                    for _, value in ipairs(row.value_lines) do
+                        draw_stats_text(column.right, cy + line_h / 2, value, config.text_color, 6)
                         cy = cy + line_h
                     end
                 else
@@ -3885,6 +3913,7 @@ hide_osc = function()
     if state.native_menu_request or native_dialog_active() then return end
     if state.dragging_seek or state.dragging_volume then return end
     if state.pause then return end  -- Stay visible when paused
+    if state.live_tv.info_told then return end  -- and while a channel's playback information is open
     -- A transport menu is part of the OSC lifecycle, not an independent
     -- always-on surface. Closing it here prevents a subtitle/audio/quality
     -- popup from remaining interactive after the controls have faded.
@@ -6296,7 +6325,7 @@ end
 -- while the host has disabled the OSC: the surface that owns input then
 -- (Playing Next, minimized) has no pointer route to the panel's close button.
 local function toggle_stats()
-    if state.native_menu_request or state.live_tv.on then return end
+    if state.native_menu_request or (state.live_tv.on and not state.stats_visible and not state.live_tv.info_offered()) then return end
     if state.osc_disabled and not state.stats_visible then return end
     state.stats_visible = not state.stats_visible
     if state.stats_visible then state.stats_scroll_offset = 0; state.stats_rows_sent = nil end
@@ -8733,6 +8762,7 @@ function state.define_live_tv()
         local signature = table.concat({ W, H, RW, RH, tostring(live.browsing), tostring(hud.guide), tostring(hud.channels), tostring(hud.guide_text), tostring(hud.channels_text),
             tostring(hud.live_text), tostring(hud.golive_text), tostring(live.bar.seekable), #(hud.buttons or {}), tostring(hud.program ~= ""), tostring(cover.on), tostring(cover.busy), tostring(cover.title),
             tostring(cover.detail), tostring(cover.status ~= ""), tostring(cover.retry), T("web.player.exit"), tostring(state.strong_text) }, "\0")
+        signature = signature .. "\0" .. tostring((hud.info or "") ~= "") .. live.info_hole()
         if live.signature == signature and state.layout == live.rects then return end
         remeasure(W, H)
         live.signature = signature
@@ -8741,6 +8771,8 @@ function state.define_live_tv()
         local roomy = W >= 640 * sc
         local px = function(value) return math.floor(value * sc) end
         local card = layout_top(L, W, sc)
+        -- Under the card, as the WebUI has it: playback information, for a session that plays.
+        if live.info_offered() then L.btn_live_info = rect(W - px(roomy and 32 or 16) - px(44), px(80), px(44), px(44)) end
 
         -- Bottom, from the edge up: the buttons, the bar with the way to live at its end, the head.
         local side, row_y = px(roomy and 32 or 16), H - px(roomy and 32 or 12) - px(22)
@@ -8780,6 +8812,7 @@ function state.define_live_tv()
         L.bar_hit = { x = 0, y = bar_y - px(130), w = W, h = H - bar_y + px(130) }
         live.names = { "btn_live_retry" }
         for _, name in ipairs(card) do live.names[#live.names + 1] = name end
+        live.names[#live.names + 1] = "btn_live_info"
         for _, name in ipairs({ "btn_play", "btn_live_back", "btn_live_forward", "btn_live", "btn_volume", "volume_slider" }) do live.names[#live.names + 1] = name end
         for _, name in ipairs(live.extra_buttons) do live.names[#live.names + 1] = name end
         live.names[#live.names + 1] = "btn_fullscreen"
@@ -8789,6 +8822,8 @@ function state.define_live_tv()
         local told = { RW, RH, string.format("%.4f", sc), live.head_tile(sc, roomy), live.column.tile }
         local holes = live.browsing and {} or { { L.btn_exit, L.btn_exit.h / 2 }, { L.live_card, 16 * sc } }
         if L.btn_live_retry then holes[#holes + 1] = { L.btn_live_retry, L.btn_live_retry.h / 2 } end
+        if L.btn_live_info then holes[#holes + 1] = { L.btn_live_info, L.btn_live_info.h / 2 } end
+        if live.info_hole() ~= "" then holes[#holes + 1] = { state.stats_panel_rect, 16 * sc } end
         for _, hole in ipairs(holes) do
             for _, value in ipairs({ hole[1].x, hole[1].y, hole[1].w, hole[1].h, hole[2] }) do told[#told + 1] = string.format("%.1f", value) end
         end
@@ -8802,6 +8837,11 @@ function state.define_live_tv()
 
     function live.head_tile(sc, roomy) return math.floor((roomy and 48 or 40) * sc) end
 
+    function live.head_lines(sc)
+        local hud = live.hud
+        return tostring(hud.program or "") ~= "" and (64.5 + (hud.next_room and 22 or 0)) * sc or 45.5 * sc
+    end
+
     ---------------------------------------------------------------- what can be pressed
 
     -- The list belongs to the channel, even when its program uses the library's controls.
@@ -8814,6 +8854,7 @@ function state.define_live_tv()
         if name == "btn_live_down" then return hud.down == true end
         if name == "btn_live_retry" then return covered and (live.cover.retry or "") ~= "" end
         if name == "btn_exit" or name == "btn_live_guide" or name == "btn_live_list" then return true end
+        if name == "btn_live_info" then return live.info_offered() end
         -- There is nothing to work before there is a picture.
         if covered then return false end
         if name == "btn_live" and live.program then return live.program.at_live ~= true end
@@ -8834,6 +8875,7 @@ function state.define_live_tv()
         if L.live_card and point_in_rect(mx, my, L.live_card) then return true end
         if L.btn_exit and point_in_rect(mx, my, L.btn_exit) then return true end
         if L.btn_live_retry and point_in_rect(mx, my, L.btn_live_retry) then return true end
+        if live.on_info(mx, my) then return true end
         if live.cover.on then return false end
         for _, name in ipairs(live.names) do
             local target = name == "volume_slider" and L.volume_slider or L[name]
@@ -8861,6 +8903,7 @@ function state.define_live_tv()
         elseif name == "btn_live_list" then send("silo-live-list")
         elseif name == "btn_live" then send("silo-live-golive")
         elseif name == "btn_live_retry" then send("silo-live-retry")
+        elseif name == "btn_live_info" then live.toggle_info()
         elseif name == "btn_live_back" then send("silo-live-skip", "back")
         elseif name == "btn_live_forward" then send("silo-live-skip", "forward")
         elseif name == "btn_play" then send("silo-pause-toggle")
@@ -8929,6 +8972,7 @@ function state.define_live_tv()
         compute_layout()
         local L = state.layout
         if live.browsing or state.current_alpha < 0.1 then return end
+        if live.press_info(mx, my) then return end
         if L.btn_exit and point_in_rect(mx, my, L.btn_exit) then
             -- Held until the same button's release, as in the library player.
             state.pressed_control = "btn_exit"
@@ -9008,7 +9052,10 @@ function state.define_live_tv()
         if arrived < 1 and (hud.monogram or "") ~= "" then
             draw_text(ass, x + size / 2, y + size / 2, ass_escape_text(hud.monogram), math.floor(font * sc), "FFFFFF", "00", alpha, 5, nil, true, bolder_weight.badge)
         end
-        show_bitmap(kind, tile, x, y, size, size, alpha * arrived)
+        -- mpv draws bitmaps above every text: under the playback information the logo has to go.
+        local panel = state.stats_panel_rect
+        local under = panel and x < panel.x + panel.w and x + size > panel.x and y < panel.y + panel.h and y + size > panel.y
+        show_bitmap(kind, tile, x, y, size, size, under and 0 or alpha * arrived)
     end
 
     -- "5.1 Harbour One": the number in paper before a name in ash.
@@ -9172,6 +9219,11 @@ function state.define_live_tv()
         draw_rounded_rect(ass, card.x - 1, card.y - 1, card.x + card.w + 1, card.y + card.h + 1, math.floor(16 * sc) + 1, "FFFFFF", "E1", ma)
         draw_rounded_rect(ass, card.x, card.y, card.x + card.w, card.y + card.h, math.floor(16 * sc), "131010", "12", ma)
         local size = math.floor(22 * sc)
+        local info = L.btn_live_info
+        if info then
+            draw_hud_surface(ass, "btn_live_info", info, ma, false)
+            draw_info_icon(ass, info.cx, info.cy, size, paper, "00", ma)
+        end
         for name, icon in pairs({ btn_live_star = icons.star, btn_live_guide = icons.guide, btn_live_list = icons.list,
             btn_live_down = function(a, x, y, s, alpha, m) chevron(a, x, y, s, alpha, m, false) end,
             btn_live_up = function(a, x, y, s, alpha, m) chevron(a, x, y, s, alpha, m, true) end }) do
@@ -9190,13 +9242,15 @@ function state.define_live_tv()
         local hud, roomy = live.hud, W >= 640 * sc
         local tile = live.head_tile(sc, roomy)
         local program = tostring(hud.program or "")
-        local lines = program ~= "" and (64.5 + (hud.next_room and 22 or 0)) * sc or 45.5 * sc
+        local lines = live.head_lines(sc)
         local height = math.max(tile, lines)
         local top = L.live_head.bottom - height
         local x = L.live_head.x
         draw_tile(ass, "head", math.floor(x), math.floor(top + (height - tile) / 2), tile, roomy and 14 or 12, ma)
         x = x + tile + math.floor((roomy and 16 or 12) * sc)
         local room = L.live_head.right - x
+        -- On a low window the playback information stands beside the channel's lines, which give way to it.
+        if live.on and state.stats_panel_rect and live.info_low() then room = math.min(room, math.floor(W * 0.48) - (x - L.live_head.x)) end
         local y = top + (height - lines) / 2
         local small, title_font = math.floor(13 * sc), math.floor(20 * sc)
         draw_text(ass, x, y + 9.75 * sc, channel_line(room, small, true, ash, paper), small, ash, "00", ma, 4, nil, true, bolder_weight.label)
@@ -9374,6 +9428,7 @@ function state.define_live_tv()
         else live.cover_alpha = math.max(0, live.cover_alpha - dt / config.fade_duration) end
         draw_cover(now)
         draw_stall(now, dt)
+        if state.stats_visible then live.tend_info() end
 
         tell_shown()
         local ma = live.browsing and 0 or state.current_alpha
@@ -9537,6 +9592,7 @@ function state.define_live_tv()
         local entering = live.program == nil
         live.program = program
         if not entering then return end
+        live.close_info()
         live.on = false
         state.layout, live.rects, live.stall, live.stall_alpha = {}, nil, {}, 0
         state.pressed_control, state.dragging_volume, state.dragging_seek = nil, false, false
@@ -9570,6 +9626,7 @@ function state.define_live_tv()
 
     function live.finish()
         if not live.on and not live.program then return end
+        live.close_info()
         live.hide()
         live.on, live.program = false, nil
         live.list_focus = nil
@@ -9618,6 +9675,8 @@ function state.define_live_tv()
         end
         mp.register_script_message("osc-live-set", parsed(function(data)
             if data.channel_sequence ~= live.hud.channel_sequence then live.list_focus = nil end
+            -- Another session, or none to tell about: the playback information was of the one before.
+            if data.info ~= live.hud.info then live.close_info() end
             live.hud = data
         end))
         mp.register_script_message("osc-live-bar", parsed(function(data)
@@ -9688,6 +9747,127 @@ function state.define_live_tv()
     end
 end
 state.define_live_tv()
+
+-- A live channel's playback information: the button under the card, and the library player's panel with the
+-- channel's rows. The host builds the rows and says them for as long as it is told that the panel is open.
+function state.define_live_info()
+    local live = state.live_tv
+
+    -- Whether there is a session to tell about.
+    function live.info_offered() return live.on and not live.browsing and (live.hud.info or "") ~= "" end
+
+    function live.tell_info(open)
+        if (live.info_told or false) == open then return end
+        live.info_told = open
+        live.info, live.info_placed = nil, nil
+        mp.commandv("script-message", "silo-live-info", open and "true" or "false")
+        -- The controls were held for it: their clock starts again.
+        if not open then show_osc() end
+    end
+
+    function live.toggle_info() toggle_stats() end
+
+    function live.close_info()
+        if not live.info_told then return end
+        state.stats_visible = false
+        render_stats()
+    end
+
+    function live.info_low()
+        local sc = ui_scale()
+        return state.osd_height < 512 * sc and state.osd_width >= 608 * sc
+    end
+
+    -- Top left, down to above the channel's head; on a low window beside it, at the right.
+    local function place()
+        local W, H, sc = state.osd_width, state.osd_height, ui_scale()
+        local roomy, head = W >= 640 * sc, state.layout.live_head
+        local px = math.floor
+        local where = { x = px((roomy and 32 or 16) * sc), y = px(80 * sc), w = math.min(px(352 * sc), W - px(32 * sc)) }
+        local top = head and head.bottom - math.max(live.head_tile(sc, roomy), live.head_lines(sc)) or H - 224 * sc
+        where.max_h = px(math.max(160 * sc, top - 32 * sc - where.y))
+        if live.info_low() then
+            where.w = px(W * 0.5 - 80 * sc)
+            where.x = px(W - 80 * sc) - where.w
+            where.max_h = px(math.max(96 * sc, H - 224 * sc))
+        end
+        return where
+    end
+
+    local function placed_as(where)
+        return table.concat({ state.osd_width, state.osd_height, tostring(live.browsing), where.x, where.y, where.w, where.max_h }, " ")
+    end
+
+    -- The cover's bitmap is above every text: while both are up it leaves the panel its own ground.
+    function live.info_hole()
+        local panel = state.stats_panel_rect
+        if not live.info_told or not live.cover.on or not panel then return "" end
+        return table.concat({ panel.x, panel.y, panel.w, panel.h }, " ")
+    end
+
+    function live.on_info(mx, my)
+        local button = state.layout.btn_live_info
+        if button and point_in_rect(mx, my, button) then return true end
+        local panel = live.info_told and state.stats_panel_rect
+        return panel and point_in_rect(mx, my, panel) or false
+    end
+
+    -- The panel takes its own presses: its Close, and nothing under it.
+    function live.press_info(mx, my)
+        local panel = live.info_told and state.stats_panel_rect
+        if not panel then return false end
+        if state.stats_close_rect and point_in_rect(mx, my, state.stats_close_rect) then
+            consume_video_click()
+            state.stats_visible = false
+            render_stats()
+            return true
+        end
+        if not point_in_rect(mx, my, panel) then return false end
+        consume_video_click()
+        return true
+    end
+
+    -- render_stats hands over while a channel is on. Nothing is drawn before the first rows are here.
+    function live.render_info()
+        live.tell_info(true)
+        update_osd_dimensions()
+        compute_layout()
+        local where = place()
+        live.info_placed = placed_as(where)
+        if live.browsing or not live.info then
+            state.stats_panel_rect, state.stats_scroll_max = nil, 0
+            if state.stats_overlay then
+                state.stats_overlay.data = ""
+                state.stats_overlay:update()
+            end
+            return
+        end
+        where.title = live.info.title
+        local sections = {}
+        for _, section in ipairs(live.info.sections or {}) do
+            local rows = {}
+            for _, row in ipairs(section.rows or {}) do
+                rows[#rows + 1] = { id = row.id, label = tostring(row.label or ""), value = tostring(row.value or "") }
+            end
+            sections[#sections + 1] = { header = section.header, rows = rows }
+        end
+        state.draw_stats_panel(sections, where)
+        request_tick()
+    end
+
+    -- A window that changed its size, or a head that changed its height, moves the panel with it.
+    function live.tend_info()
+        if live.info_told and live.info_placed ~= placed_as(place()) then render_stats() end
+    end
+
+    mp.register_script_message("osc-live-info", function(json)
+        if not live.info_told then return end
+        local ok, data = pcall(require("mp.utils").parse_json, json)
+        if not ok or type(data) ~= "table" then return end
+        live.info = data
+        render_stats()
+    end)
+end
 
 --------------------------------------------------------------------------------
 -- Script Messages (for host app communication)
@@ -10039,6 +10219,7 @@ local function init()
     -- Set up script messages for host app communication
     setup_script_messages()
     state.live_tv.setup()
+    state.define_live_info()
 
     -- Create overlays
     state.osc_overlay = mp.create_osd_overlay("ass-events")

@@ -1,0 +1,256 @@
+using System.Text.Json;
+using SiloPlayer.Core.Models.LiveTv;
+using SiloPlayer.Core.Services.LiveTv;
+using SiloPlayer.Services.PlaybackMenus;
+
+namespace SiloPlayer.Tests.LiveTv;
+
+/// <summary>A live channel's playback information: the WebUI's sections, rows and words (<c>liveInfoSections.ts</c>).</summary>
+public sealed class LiveInfoSectionsTests
+{
+    private const string Transcoded = """
+        {"method":"transcode",
+         "source":{"input":"ts","video_codec":"mpeg2video","video_profile":"main","video_level":40,"width":1920,"height":1080,
+                   "frame_rate":29.97,"interlaced":true,"bit_depth":8,"chroma":"4:2:0","audio_codec":"ac3","audio_channels":6,
+                   "audio_sample_rate":48000,"bitrate_kbps":12500},
+         "video":{"action":"transcode","codec":"h264","width":1280,"height":720,"deinterlaced":true,"scaled":true},
+         "audio":{"action":"transcode","codec":"aac","channels":2},
+         "reasons":[{"code":"video_codec_not_h264","value":"mpeg2video"},{"code":"interlaced"},{"code":"audio_codec","value":"ac3"}],
+         "health":{"restarts":1,"reconnects":2,"speed":1.004,"encoder_fps":59.94,"output_bitrate_kbps":4210},
+         "replanned":{"from":"copy","reason":"copy_unsafe","at":"2026-01-02T09:00:00.000Z"},
+         "measured_at":"2026-01-02T09:00:00.000Z"}
+        """;
+
+    private static JsonElement Json(string text) => JsonDocument.Parse(text).RootElement.Clone();
+
+    private static string[] Lines(LiveInfoSection section) => [.. section.Rows.Select(row => row.Label + "|" + row.Value)];
+
+    [Fact]
+    public void WhatTheServerSaysFillsTheFiveSectionsInTheWebsOrder()
+    {
+        var sections = LiveInfoSections.Build("s-1", Json(Transcoded), new(1440, 900, 1280, 720, 3, 5.25, 7.5), new(2, 2400));
+
+        Assert.Equal(["PLAYBACK STREAM INFO", "CHANNEL STREAM", "CHANNEL HEALTH", "PLAYER", "FOR SUPPORT"], sections.Select(section => section.Header));
+        Assert.Equal(
+        [
+            "Play method|Transcode", "Video codec|H.264 (transcoded)", "Video resolution|1280×720, deinterlaced, scaled down",
+            "Audio codec|AAC (transcoded)", "Audio channels|stereo", "Bitrate|4,210 kbps",
+            "Why|The video is MPEG-2, not H.264", "|The video is interlaced, so it is deinterlaced", "|The audio is AC-3, which not every player plays",
+            "Changed while playing|Was Direct Play",
+        ], Lines(sections[0]));
+        Assert.Equal(
+        [
+            "Arrives as|Transport stream", "Video codec|MPEG-2 Main 4.0", "Video resolution|1920×1080", "Frame rate|29.97 fps", "Scan|Interlaced",
+            "Pixel format|8-bit 4:2:0", "Audio codec|AC-3", "Audio channels|5.1", "Audio sample rate|48,000 Hz", "Bitrate|12,500 kbps",
+        ], Lines(sections[1]));
+        Assert.Equal(["Stream restarts|1", "Source reconnects|2", "Packager speed|1.00×", "Encoder speed|59.9 fps"], Lines(sections[2]));
+        Assert.Equal(
+        [
+            "Player dimensions|1440×900", "Video resolution|1280×720", "Buffer ahead|5.3 s", "Behind live|7.5 s",
+            "Playback stalls|2 times (2 s)", "Dropped frames|3",
+        ], Lines(sections[3]));
+        Assert.Equal(["Session|s-1"], Lines(sections[4]));
+        var ids = sections.SelectMany(section => section.Rows).Select(row => row.Id).ToList();
+        Assert.Equal(ids.Count, ids.Distinct().Count());
+    }
+
+    [Fact]
+    public void ACopyHasNoEncoderAndSaysThatNothingIsChanged()
+    {
+        var sections = LiveInfoSections.Build("s-1", Json("""
+            {"method":"copy","source":{"input":"hls","video_codec":"h264","interlaced":false},
+             "video":{"action":"copy","codec":"h264","deinterlaced":false,"scaled":false},"audio":{"action":"none"},
+             "reasons":[],"health":{"restarts":0,"reconnects":0}}
+            """), new(), default);
+
+        Assert.Equal(
+        [
+            "Play method|Direct Play", "Video codec|H.264 (copy)", "Video resolution|—", "Audio codec|—", "Audio channels|—", "Bitrate|—",
+            "Why|Nothing to change: the stream plays as it comes",
+        ], Lines(sections[0]));
+        Assert.Equal(
+        [
+            "Arrives as|HLS segments", "Video codec|H.264", "Video resolution|—", "Frame rate|—", "Scan|Progressive", "Pixel format|—",
+            "Audio codec|—", "Audio channels|—", "Audio sample rate|—", "Bitrate|—",
+        ], Lines(sections[1]));
+        Assert.Equal(["Stream restarts|0", "Source reconnects|0", "Packager speed|—"], Lines(sections[2]));
+        Assert.All(sections[3].Rows.Where(row => row.Id != "live.player.stalls"), row => Assert.Equal("—", row.Value));
+        Assert.Equal("0", sections[3].Rows.Single(row => row.Id == "live.player.stalls").Value);
+    }
+
+    [Fact]
+    public void WithoutThePlaybackMemberTheStreamIsNotKnownYet()
+    {
+        foreach (var playback in new JsonElement?[] { null, Json("null") })
+        {
+            var sections = LiveInfoSections.Build("s-9", playback, new(), new(1, 400));
+            Assert.Equal(["PLAYBACK STREAM INFO", "PLAYER", "FOR SUPPORT"], sections.Select(section => section.Header));
+            Assert.Equal(["Play method|Not known yet"], Lines(sections[0]));
+            Assert.Equal("1 time (0 s)", sections[1].Rows.Single(row => row.Id == "live.player.stalls").Value);
+            Assert.Equal("s-9", sections[2].Rows[0].Value);
+        }
+    }
+
+    [Fact]
+    public void AnAnswerWithPartsMissingOrOfAnotherKindStillReads()
+    {
+        var sections = LiveInfoSections.Build("s", Json("""{"method":"something_new","reasons":[{"code":"brand_new"},{}],"video":7}"""), new(), default);
+        Assert.Equal("something_new", sections[0].Rows[0].Value);
+        Assert.Equal("Another reason (brand_new)", sections[0].Rows.Single(row => row.Id == "live.stream.why.0").Value);
+        Assert.DoesNotContain(sections[0].Rows, row => row.Id == "live.stream.why.1");
+    }
+
+    [Fact]
+    public void TheCountersThatMoveEverySecondAreSpokenNowAndThenOnly()
+    {
+        var rows = LiveInfoSections.Build("s", Json(Transcoded), new(1440, 900, 1280, 720, 3, 5, 7), default).SelectMany(section => section.Rows);
+        Assert.Equal(
+            ["live.stream.bitrate", "live.health.speed", "live.health.encoder", "live.player.bufferAhead", "live.player.behindLive", "live.player.dropped"],
+            rows.Where(row => PlaybackStatsSnapshot.IsLiveCounter(row.Id)).Select(row => row.Id));
+    }
+
+    [Fact]
+    public void TheRowsAreSaidInTheFormTheHostReadsThemBack()
+    {
+        var json = JsonSerializer.Serialize(LiveInfoSections.Build("s", Json(Transcoded), new(), default));
+        var rows = PlaybackStatsSnapshot.Parse(json)!;
+        Assert.Contains(rows, row => row is { Id: "live.stream.why.1", Label: "", Section: "PLAYBACK STREAM INFO" });
+    }
+}
+
+/// <summary>The words for what the server does with a channel (<c>livePlaybackText.ts</c>).</summary>
+public sealed class LivePlaybackTextTests
+{
+    [Theory]
+    [InlineData("hevc_not_given", "not_declared", "The channel is HEVC, and this player didn’t say it can play HEVC")]
+    [InlineData("hevc_not_given", "not_hdr", "The channel is in HDR, and this player didn’t say it can show HDR on this screen")]
+    [InlineData("hevc_not_given", "too_large", "The channel is HEVC, and its picture is larger than this player supports")]
+    [InlineData("hevc_not_given", "too_fast", "The channel is HEVC, and its bitrate is above the limit set for this player")]
+    [InlineData("hevc_not_given", "new_one", "Another reason (hevc_not_given)")]
+    [InlineData("hdr", "hdr10", "The video is HDR (HDR10), so its colors are converted to SDR")]
+    [InlineData("hdr", "hlg", "The video is HDR (HLG), so its colors are converted to SDR")]
+    [InlineData("reduced", null, "Converting 4K puts a heavy load on the server, so the picture is 720p at up to 30 frames a second")]
+    [InlineData("video_codec_not_h264", "hevc", "The video is HEVC, not H.264")]
+    [InlineData("interlaced", null, "The video is interlaced, so it is deinterlaced")]
+    [InlineData("bit_depth", "10", "The video is 10-bit, not 8-bit")]
+    [InlineData("bit_depth", "unknown", "The stream doesn’t say the video’s bit depth")]
+    [InlineData("chroma", "4:2:2", "The video’s color format is 4:2:2, not 4:2:0")]
+    [InlineData("chroma", "unknown", "The stream doesn’t say the video’s color format")]
+    [InlineData("too_large", "3840x2160", "The picture (3840x2160) is larger than 1080p")]
+    [InlineData("copy_unsafe", "open_gop", "Passing this stream through failed in the last hour: its video has no clean start points, which some players can’t begin on")]
+    [InlineData("copy_unsafe", "field_coding", "Passing this stream through failed in the last hour: its video may be coded in fields")]
+    [InlineData("copy_unsafe", "not_8bit_420", "Passing this stream through failed in the last hour: its video isn’t 8-bit 4:2:0")]
+    [InlineData("copy_unsafe", "keyframes_too_far", "Passing this stream through failed in the last hour: its keyframes are too far apart for live segments")]
+    [InlineData("copy_unsafe", "parameter_sets", "Passing this stream through failed in the last hour: its video settings keep changing")]
+    [InlineData("copy_unsafe", null, "Passing this stream through failed in the last hour")]
+    [InlineData("audio_codec", "eac3", "The audio is E-AC-3, which not every player plays")]
+    [InlineData("audio_profile", "he_v2", "The audio is AAC HE v2, not AAC-LC")]
+    [InlineData("audio_profile", "may_be_he", "The audio may be HE-AAC (its sample rate is low), which not every player plays")]
+    [InlineData("audio_profile", "unknown", "The stream doesn’t say which kind of AAC its audio is")]
+    [InlineData("audio_gaps", null, "The audio is converted so playback keeps going if live audio briefly drops out")]
+    [InlineData("audio_channels", "6", "The audio has 6 channels; players get stereo")]
+    [InlineData("audio_channels", "unknown", "The stream doesn’t say how many audio channels it has")]
+    [InlineData("too_slow", null, "Another reason (too_slow)")]
+    public void EachReasonIsASentenceAsTheWebSaysIt(string code, string? value, string text)
+        => Assert.Equal(text, LivePlaybackText.Reason(code, value));
+
+    [Fact]
+    public void MethodsAndCodecsAreWrittenAsPeopleWriteThem()
+    {
+        Assert.Equal(["Direct Play", "Direct Streaming", "Transcode", "other", ""],
+            new[] { "copy", "direct_stream", "transcode", "other", null }.Select(LivePlaybackText.Method));
+        Assert.Equal(["H.264", "MPEG-2", "AAC (LATM)", "AC-3", "E-AC-3", "VC1", ""],
+            new[] { "h264", "mpeg2video", "aac_latm", "ac3", "eac3", "vc1", "" }.Select(LivePlaybackText.Codec));
+    }
+}
+
+/// <summary>The player of channels while the playback information is open.</summary>
+public sealed class LiveInfoPlaybackTests
+{
+    private static JsonElement[] Sections(ChannelKit kit) => [.. kit.Screen.Said["osc-live-info"].GetProperty("sections").EnumerateArray()];
+
+    private static string Value(ChannelKit kit, string id) => Sections(kit).SelectMany(section => section.GetProperty("rows").EnumerateArray())
+        .Single(row => row.GetProperty("id").GetString() == id).GetProperty("value").GetString()!;
+
+    private static int Said(ChannelKit kit) => kit.Screen.Messages.Count(message => message == "osc-live-info");
+
+    [Fact]
+    public void TheControlsAreToldOfASessionThatPlaysAndOfNothingElse()
+    {
+        var kit = new ChannelKit();
+        var answer = new TaskCompletionSource<TvPlaySession>();
+        kit.OnStart = (_, _) => answer.Task;
+        kit.Player.Start("a");
+        kit.Clock.Flush();
+        Assert.Equal("", kit.Hud.GetProperty("info").GetString());
+        answer.SetResult(kit.Session("s1", "a"));
+        kit.Clock.Flush();
+        var first = kit.Hud.GetProperty("info").GetString();
+        Assert.StartsWith("s1", first);
+        kit.Show();
+        Assert.Equal(first, kit.Hud.GetProperty("info").GetString());
+
+        kit.OnStart = (_, _) => new TaskCompletionSource<TvPlaySession>().Task;
+        kit.Player.Step(ChannelStep.Up);
+        kit.Clock.Flush();
+        Assert.Equal("", kit.Hud.GetProperty("info").GetString());
+    }
+
+    [Fact]
+    public void TheRowsAreBuiltWhileThePanelIsOpenAndSaidWhenTheyChange()
+    {
+        var kit = new ChannelKit().On("a");
+        kit.Screen.Reading = new(1440, 900, 1280, 720, 0, 4);
+        kit.Play(2);
+        Assert.Equal(0, kit.Screen.Measured);
+        Assert.Equal(0, Said(kit));
+
+        kit.Player.SetInfoShown(true);
+        kit.Clock.Flush();
+        Assert.Equal("Playback info", kit.Screen.Said["osc-live-info"].GetProperty("title").GetString());
+        Assert.Equal("Not known yet", Value(kit, "live.stream.method"));
+        Assert.Equal("1440×900", Value(kit, "live.player.size"));
+        Assert.Equal("1280×720", Value(kit, "live.player.video"));
+        Assert.Equal("4.0 s", Value(kit, "live.player.bufferAhead"));
+        Assert.EndsWith(" s", Value(kit, "live.player.behindLive"));
+        Assert.Equal("s1", Value(kit, "live.support.session"));
+
+        // Read once a second; nothing is said twice.
+        var (said, measured) = (Said(kit), kit.Screen.Measured);
+        kit.Clock.Advance(1_000);
+        Assert.Equal(measured + 1, kit.Screen.Measured);
+        Assert.Equal(said, Said(kit));
+        kit.Screen.Reading = kit.Screen.Reading with { DroppedFrames = 12 };
+        kit.Clock.Advance(1_000);
+        Assert.Equal("12", Value(kit, "live.player.dropped"));
+
+        // A heartbeat brings what the server does now.
+        var playback = JsonDocument.Parse("""{"method":"copy","reasons":[],"health":{"restarts":0,"reconnects":0}}""").RootElement.Clone();
+        kit.OnBeat = id => Task.FromResult(kit.Session(id, "a") with { Playback = playback });
+        kit.Play(16);
+        Assert.Equal("Direct Play", Value(kit, "live.stream.method"));
+
+        kit.Player.SetInfoShown(false);
+        (said, measured) = (Said(kit), kit.Screen.Measured);
+        kit.Play(3);
+        Assert.Equal((said, measured), (Said(kit), kit.Screen.Measured));
+
+        // Opened again, the panel has nothing: it is told everything anew.
+        kit.Player.SetInfoShown(true);
+        kit.Clock.Flush();
+        Assert.Equal(said + 1, Said(kit));
+    }
+
+    [Fact]
+    public async Task LeavingTheChannelStopsTheReadings()
+    {
+        var kit = new ChannelKit().On("a");
+        kit.Player.SetInfoShown(true);
+        kit.Clock.Flush();
+        var stopping = kit.Player.StopAsync();
+        var measured = kit.Screen.Measured;
+        kit.Clock.Advance(5_000);
+        Assert.Equal(measured, kit.Screen.Measured);
+        await stopping;
+    }
+}
