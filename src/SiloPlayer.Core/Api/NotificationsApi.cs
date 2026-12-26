@@ -96,12 +96,22 @@ public sealed partial class NotificationsApi(SiloApiClient client)
             // the rest is written one notification at a time.
             catch (ApiException error) when (error.StatusCode is 404 or 405 or 501) { }
         }
+        // Report a missing delivery only after attempting the remaining selections.
+        ApiException? missing = null;
         foreach (var batch in ids.Skip(marked).Chunk(6))
         {
             RequireSeriesContext(context, ct);
-            await Task.WhenAll(batch.Select(id => MarkReadAsync(context, id, ct)));
+            await Task.WhenAll(batch.Select(async id =>
+            {
+                try { await MarkReadAsync(context, id, ct); }
+                catch (ApiException error) when (error.StatusCode == 404)
+                {
+                    Interlocked.CompareExchange(ref missing, error, null);
+                }
+            }));
         }
         RequireSeriesContext(context, ct);
+        if (missing != null) throw missing;
     }
 
     public async Task MarkAllReadAsync(CancellationToken ct = default)

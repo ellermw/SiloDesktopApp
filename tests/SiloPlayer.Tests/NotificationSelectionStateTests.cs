@@ -224,6 +224,35 @@ public sealed class NotificationSelectionStateTests
     }
 
     [Theory]
+    [InlineData(7, 1, 0)]
+    [InlineData(108, 103, 100)]
+    public async Task MissingDeliveryDoesNotStopLaterFallbackGroups(int count, int missing, int alreadyMarked)
+    {
+        var paths = new List<string>(); var batches = 0;
+        using var http = new HttpClient(new Wire(request =>
+        {
+            if (request.Method == HttpMethod.Get) return Task.FromResult(Json(new { batch_read = true }));
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v2/notifications/read")
+                return Task.FromResult(++batches == 1 && alreadyMarked > 0
+                    ? Json(new { marked = alreadyMarked }) : new HttpResponseMessage(HttpStatusCode.NotFound));
+            lock (paths) paths.Add(path);
+            return Task.FromResult(new HttpResponseMessage(path == $"/api/v2/notifications/{missing}/read"
+                ? HttpStatusCode.NotFound : HttpStatusCode.NoContent));
+        }));
+        var api = new NotificationsApi(Client(http));
+        await api.GetCapabilityAsync(api.RequestContext);
+        var ids = Enumerable.Range(1, count).Select(index => index.ToString()).ToArray();
+
+        var error = await Assert.ThrowsAsync<ApiException>(() => api.MarkManyReadAsync(api.RequestContext, ids));
+
+        Assert.Equal(404, error.StatusCode);
+        Assert.Equal(alreadyMarked > 0 ? 2 : 1, batches);
+        Assert.Equal(ids.Skip(alreadyMarked).Select(id => $"/api/v2/notifications/{id}/read").OrderBy(path => path),
+            paths.OrderBy(path => path));
+    }
+
+    [Theory]
     [InlineData(HttpStatusCode.NotFound)]
     [InlineData(HttpStatusCode.MethodNotAllowed)]
     [InlineData(HttpStatusCode.NotImplemented)]
@@ -299,6 +328,62 @@ public sealed class NotificationSelectionStateTests
         Assert.Equal(2, vm.SelectedInboxEntries.Length);
         Assert.NotNull(await vm.SetInboxSeriesMutedAsync(["one"], true, api.RequestContext));
         Assert.Equal("request", Assert.Single(vm.SelectedInboxEntries).Latest.Id);
+    }
+
+    [Fact]
+    public async Task DelayedBatchReadEventsDoNotDecrementTheReloadedUnreadCount()
+    {
+        var unread = new[] { "one", "two", "three" };
+        using var http = new HttpClient(new Wire(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/capabilities")) return Task.FromResult(Json(new { batch_read = true }));
+            if (path == "/api/v2/notifications/read")
+            {
+                unread = ["three"];
+                return Task.FromResult(Json(new { marked = 2 }));
+            }
+            return Task.FromResult(path.EndsWith("/notifications")
+                ? Json(new { items = unread.Select(id => new { id }), page = new { has_more = false } })
+                : path.EndsWith("/unread-count") ? Json(new { count = unread.Length }) : Response(request, true));
+        }));
+        var api = new NotificationsApi(Client(http));
+        await api.GetCapabilityAsync(api.RequestContext);
+        var vm = new NotificationsViewModel(api);
+        await vm.SetFilterCommand.ExecuteAsync("unread");
+        Assert.Equal(3, vm.UnreadCount);
+
+        await vm.MarkInboxReadAsync(vm.Notifications.Take(2));
+        Assert.Null(vm.SelectionErrorMessage);
+        Assert.Equal("three", Assert.Single(vm.Notifications).Id);
+        Assert.Equal(1, vm.UnreadCount);
+
+        vm.ApplyRead("one"); vm.ApplyRead("two");
+        Assert.Equal(1, vm.UnreadCount);
+        vm.ApplyRead("three");
+        Assert.Equal(0, vm.UnreadCount);
+        Assert.Empty(vm.Notifications);
+    }
+
+    [Fact]
+    public async Task FailedSelectedReadCanBeAppliedAgainAfterReconciliation()
+    {
+        using var http = new HttpClient(new Wire(request => Task.FromResult(request.Method == HttpMethod.Post
+            ? new HttpResponseMessage(HttpStatusCode.UnprocessableEntity)
+            : request.RequestUri!.AbsolutePath.EndsWith("/notifications")
+                ? Json(new { items = new[] { new { id = "one" } }, page = new { has_more = false } })
+                : request.RequestUri!.AbsolutePath.EndsWith("/unread-count") ? Json(new { count = 1 }) : Response(request, true))));
+        var vm = new NotificationsViewModel(new NotificationsApi(Client(http)));
+        await vm.SetFilterCommand.ExecuteAsync("unread");
+
+        await vm.MarkInboxReadAsync(vm.Notifications);
+        Assert.NotNull(vm.SelectionErrorMessage);
+        Assert.True(Assert.Single(vm.Notifications).IsUnread);
+        Assert.Equal(1, vm.UnreadCount);
+
+        vm.ApplyRead("one");
+        Assert.Empty(vm.Notifications);
+        Assert.Equal(0, vm.UnreadCount);
     }
 
     [Fact]

@@ -231,7 +231,7 @@ public partial class NotificationsViewModel : ObservableObject
 
         try
         {
-            if (reset) { _nextCursor = null; _pageCursors.Clear(); _readNotificationIds.Clear(); }
+            if (reset) { _nextCursor = null; _pageCursors.Clear(); }
             // These requests are independent in the WebUI. The inbox is the
             // only page-critical request; an older server or a temporary
             // preferences/count failure must not replace a valid notification
@@ -253,7 +253,12 @@ public partial class NotificationsViewModel : ObservableObject
             {
                 if (reset) Notifications.Clear();
                 foreach (var notification in inbox.Notifications)
-                    if (!Notifications.Any(existing => existing.Id == notification.Id)) Notifications.Add(notification);
+                {
+                    if (Notifications.Any(existing => existing.Id == notification.Id)) continue;
+                    // Keep delayed read events deduplicated across reloads, but allow retries of failed writes.
+                    if (notification.IsUnread) _readNotificationIds.Remove(notification.Id);
+                    Notifications.Add(notification);
+                }
             }
             finally { _updatingInbox = false; OnPropertyChanged(nameof(InboxSections)); }
 
@@ -322,6 +327,7 @@ public partial class NotificationsViewModel : ObservableObject
 
     public void CancelPendingLoad()
     {
+        _readNotificationIds.Clear();
         _mutationLifetime?.Cancel(); _mutationLifetime?.Dispose(); _mutationLifetime = null;
         SelectionErrorMessage = null;
         IsMarkingSelectedRead = IsMutingSelectedSeries = false; SetInboxSelecting(false);
