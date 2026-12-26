@@ -385,6 +385,8 @@ public partial class App : Application
         services.AddSingleton<IssuesApi>(sp => new IssuesApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton(sp => new SiloPlayer.Core.Services.IssueStatusStore(sp.GetRequiredService<IssuesApi>(),
             sp.GetRequiredService<SiloApiClient>(), sp.GetRequiredService<AuthService>()));
+        // Live TV: the viewer's reads, whether the profile has it, and the page. The player registers ILiveChannelPlayer.
+        services.AddLiveTv();
         services.AddSingleton<NotificationsApi>(sp => new NotificationsApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<HistoryImportApi>(sp => new HistoryImportApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<RecommendationsApi>(sp => new RecommendationsApi(sp.GetRequiredService<SiloApiClient>()));

@@ -249,6 +249,12 @@
                         <FontIcon Glyph="&#xE787;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <!-- AppSidebar.tsx: Live (Tv) after Calendar, only while the profile has live TV. -->
+                <NavigationViewItem x:Name="LiveNavItem" Content="Live" loc:Localized.Content="web.tv.title" Tag="Live" Visibility="Collapsed">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE7F4;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem x:Name="NotificationsNavItem" Content="Notifications" loc:Localized.Content="web.shell.sidebar.notifications" Tag="Notifications">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE7F4;" />
@@ -614,6 +620,17 @@
                             Orientation="Horizontal"
                             Spacing="4"
                             VerticalAlignment="Center">
+                            <Button
+                                x:Name="MobileLiveButton"
+                                Width="40"
+                                Height="40"
+                                Padding="0"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                CornerRadius="12"
+                                Visibility="Collapsed"
+                                Click="MobileLive_Click"
+                                AutomationProperties.Name="Live" loc:Localized.Name="web.tv.title" />
                             <Button
                                 Width="40"
                                 Height="40"

@@ -625,9 +625,11 @@ public class ImageService : IDisposable
         var builder = new UriBuilder(uri)
         {
             Fragment = "",
-            // A signed preset picture's path names its content, so its expiry (and signature) are only the
-            // permission to read it: a renewed link is the same picture.
-            Query = BuildStableQuery(uri.Query, alsoVolatile: FarmAvatars.SignedPresetId(uri, serverBaseUrl) is null ? null : "exp")
+            // The path of a signed preset picture, and of a live channel's logo or a program's image, names its
+            // content, so its expiry (and signature) are only the permission to read it: a renewed link is the same
+            // picture. TV links are signed again with every read of the channels.
+            Query = BuildStableQuery(uri.Query, alsoVolatile: FarmAvatars.SignedPresetId(uri, serverBaseUrl) is null
+                && !Tv.TvImages.IsServed(uri.AbsolutePath) ? null : "exp")
         };
 
         return builder.Uri.GetComponents(
