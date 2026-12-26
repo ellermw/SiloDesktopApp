@@ -6626,6 +6626,8 @@ _webhookPlexAuthCts?.Cancel();
         return string.Join(" · ", new[] { rating, age, libraries, quality, profile.RequestsAllowed ? null : L("web.profiles.helpers.access.noRequests", "No requests") }.Where(value => value != null));
     }
 
+    private int _profileUseRevision;
+
     private async Task UseProfileAsync(SiloPlayer.Core.Models.Auth.Profile profile)
     {
         string? profileToken = null;
@@ -6717,7 +6719,13 @@ _webhookPlexAuthCts?.Cancel();
         }
 
         var auth = App.Services.GetRequiredService<SiloPlayer.Core.Services.AuthService>();
-        auth.SelectProfile(profile.Id, profileToken, profile);
+        var client = App.Services.GetRequiredService<SiloApiClient>();
+        var chosen = ++_profileUseRevision;
+        var current = client.CaptureIdentityContext();
+        if (App.Services.GetService<PlayerService>() is { } player) await player.CloseBeforeProfileSwitchAsync(profile.Id);
+        // Signed out, or another profile was chosen, while playback ended.
+        if (chosen != _profileUseRevision || !client.IsCurrentIdentityContext(current)) return;
+        auth.SelectProfile(profile.Id, profileToken, profile, keepIdentity: true);
         App.Services.GetRequiredService<CatalogApi>().InvalidateLibraryCache();
         var settingsService = App.Services.GetRequiredService<SiloPlayer.Core.Services.SettingsService>();
         var settings = settingsService.Load();

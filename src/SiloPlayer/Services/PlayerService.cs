@@ -2753,7 +2753,9 @@ public partial class PlayerService : IDisposable
         Interlocked.Exchange(ref _lastAudiobookProgressReportTicks, now);
         try
         {
-            await _catalogApi.SyncProgressAsync(AudiobookProgressSync.Create(
+            // The book belongs to the profile that started it. A report left over after a switch is dropped, not saved to the next one.
+            var owner = ProgressIdentityFor(_playbackManager) ?? _apiClient.CaptureIdentityContext();
+            await _catalogApi.SyncProgressAsync(owner, AudiobookProgressSync.Create(
                 ContentId, _completedAudiobook?.Position ?? position, _audiobookTotalDurationSeconds)).ConfigureAwait(false);
         }
         catch (Exception ex)
