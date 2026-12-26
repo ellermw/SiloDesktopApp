@@ -15,8 +15,8 @@ namespace SiloPlayer.Controls.Live;
 // The page's controls: the header, the filters, and the dialogs they open.
 internal sealed partial class LiveBrowserView
 {
-    // The views there are to switch between. The switch shows once there are two.
-    private static readonly LiveView[] Views = [LiveView.OnNow];
+    // The views there are to switch between.
+    private static readonly LiveView[] Views = [LiveView.OnNow, LiveView.Guide];
 
     private readonly PageHeaderPanel _header = new();
     private readonly LiveFilterRow _filters = new();
@@ -37,14 +37,16 @@ internal sealed partial class LiveBrowserView
     private StackPanel _picked = null!;
     private Button _pickedName = null!, _pickedRemove = null!;
     private TextBlock _pickedText = null!;
+    private Chip _narrowed = null!;
     private double _width = 1200;
+    private bool _low, _filtersShown;
     private Action? _dialogClose;
 
     // The room of a count that is not known yet: a lineup of some hundred channels, on a profile's very first visit.
     private const string Uncounted = "000";
 
     /// <summary>A pill of the page's toolbars: an icon, a label and a count, filled with the accent while it is the one in use.</summary>
-    private sealed class Chip
+    internal sealed class Chip
     {
         private readonly Canvas? _icon;
         private readonly bool _fillsIcon;
@@ -157,24 +159,41 @@ internal sealed partial class LiveBrowserView
         _viewSwitchEdge = new Border
         {
             Background = LiveUi.Resource("SurfaceBrush"), BorderBrush = LiveUi.Resource("BorderBrush"), BorderThickness = new(1), CornerRadius = new(21), Padding = new(4), Child = _viewSwitch,
-            Visibility = Views.Length > 1 ? Visibility.Visible : Visibility.Collapsed,
         };
+        // A low window gives the guide the filters' line; this opens them.
+        _narrowed = new Chip("funnel", "SecondaryButtonStyle", 36, () =>
+        {
+            _filtersShown = !_filtersShown;
+            _filters.Show(_filtersShown);
+        });
+        _narrowed.Label.MaxWidth = 200;
+        _narrowed.Button.Show(false);
         _actions.Children.Add(_searchField);
         _actions.Children.Add(_viewSwitchEdge);
+        _actions.Children.Add(_narrowed.Button);
         _header.Children.Add(_heading);
         _header.Children.Add(_actions);
     }
 
-    private void FitHeader(double width, double viewport)
+    /// <param name="low">The guide in a window too low for its controls: the title and the filters give way to rows.</param>
+    private void FitHeader(double width, double viewport, bool low)
     {
         _width = width;
+        if (_low != low)
+        {
+            _low = low;
+            _filtersShown = false;
+        }
+        _title.Show(!low);
+        _narrowed.Button.Show(low);
+        _filters.Show(!low || _filtersShown);
         var wide = width >= 768;
         // Under the title from a tablet's width, beside it before.
         Grid.SetRow(_facts, wide ? 1 : 0);
         Grid.SetColumn(_facts, wide ? 0 : 1);
         Grid.SetColumnSpan(_facts, wide ? 2 : 1);
         _facts.Margin = new(0, wide ? 4 : 0, 0, 0);
-        _moment.Show(width >= 576);
+        _moment.Show(width >= 576 && !low);
         var size = viewport >= 640 ? 30d : 24;
         if (App.Services.GetService<AccessibilityService>() is { } readability) readability.SetLayoutTextSize(_title, size, size * 1.2);
         else _title.FontSize = size;
@@ -201,6 +220,11 @@ internal sealed partial class LiveBrowserView
             chip.Say(view == LiveView.OnNow ? LiveStrings.Get("web.tv.view.onNow", "On Now") : LiveStrings.Get("web.tv.view.fullGuide", "Full Guide"), labelled: true);
             chip.Set(_model.View == view);
         }
+        var browse = _model.Browse;
+        var narrowed = string.Join(LiveProgramText.Separator, new[] { _model.PickName ?? (browse.Favorites ? LiveStrings.Get("web.tv.guide.favorites", "Favorites") : null), browse.Kind is { } kind ? LiveStrings.Kind(kind) : null }.OfType<string>());
+        _narrowed.Say(narrowed.Length > 0 ? narrowed : LiveStrings.Get("web.tv.guide.all", "All"), true);
+        _narrowed.Set(narrowed.Length > 0);
+        _narrowed.Button.Named(LiveStrings.Get("web.tv.guide.filterLabel", "Channels shown"), tip: true);
     }
 
     private void DrawClock()
@@ -288,6 +312,7 @@ internal sealed partial class LiveBrowserView
         _hide.Button.IsEnabled = !_model.IsWritingCollection;
         _hide.Say(LiveStrings.Get("web.tv.guide.hideCollection", "Hide collection"), wide);
         _manage.Say(LiveStrings.Get("web.tv.collections.manage", "Manage collections"), wide);
+        _layoutSwitch.Show(_model.View == LiveView.OnNow);
         AutomationProperties.SetName(_layoutSwitch, LiveStrings.Get("web.tv.onNow.layout.label", "Layout"));
         foreach (var (layout, chip) in _layouts)
         {
@@ -310,10 +335,7 @@ internal sealed partial class LiveBrowserView
         {
             var item = new RadioMenuFlyoutItem { Text = text, GroupName = "live-kind", IsChecked = _model.Browse.Kind == kind, MinWidth = 192 };
             if (ChannelColors.OfKind(kind) is { } color)
-                item.Icon = new PathIcon
-                {
-                    Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), "M6 3h4a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3z"), Foreground = LiveUi.Solid(color.Accent),
-                };
+                item.Icon = Swatch(color.Accent);
             item.Click += (_, _) => _model.PickKind(kind);
             menu.Items.Add(item);
         }
@@ -322,6 +344,12 @@ internal sealed partial class LiveBrowserView
         foreach (var kind in LiveProgramText.Kinds) Add(LiveStrings.Kind(kind), kind);
         menu.ShowAt(_kind.Button);
     }
+
+    /// <summary>A color beside its name in a menu.</summary>
+    internal static PathIcon Swatch(uint color) => new()
+    {
+        Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), "M6 3h4a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3z"), Foreground = LiveUi.Solid(color),
+    };
 
     /// <summary>One dialog at a time, closed with the page.</summary>
     private void Hold(LiveOverlay overlay)

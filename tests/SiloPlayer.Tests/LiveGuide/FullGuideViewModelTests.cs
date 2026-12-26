@@ -1,0 +1,495 @@
+using System.Globalization;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services.Tv;
+using SiloPlayer.ViewModels;
+
+namespace SiloPlayer.Tests.LiveGuide;
+
+/// <summary>
+/// The Full Guide's rules (WebUI <c>LiveTV.guide.test.tsx</c>, <c>LiveTV.timeline.test.tsx</c>, <c>LiveTV.blocks.test.tsx</c>), driven as the grid
+/// drives them. Times are hours from 18:00, which is now.
+/// </summary>
+public sealed class FullGuideViewModelTests
+{
+    private const long Minute = 60_000, Hour = 60 * Minute;
+    private static readonly long T0 = TvTestClock.Start.ToUnixTimeMilliseconds();
+
+    /// <summary>A lineup whose channels show a program an hour, and channel <see cref="Blocks"/> a run of short ones.</summary>
+    private sealed class Guide : IDisposable
+    {
+        public readonly TvHarness H = new() { Revision = "rev" };
+        public readonly List<string> Asked = [];
+        public int Total = 200;
+        public string Blocks = "ch-3";
+        public Func<int, bool> Finds = row => row is 4 or 7;
+        public string? Matched;
+        public Func<string, bool> Fails = _ => false;
+        public string Kept = "";
+        public readonly FullGuideViewModel View;
+        public FullGuideRequest Request = new() { ChannelId = "ch-70", Ready = true };
+        public int Changes;
+
+        public Guide()
+        {
+            H.Respond = request => Task.FromResult(Answer(request));
+            H.Snapshot("rev");
+            View = new(H.Reads, H.Post);
+            View.Changed += () => Changes++;
+        }
+
+        private HttpResponseMessage Answer(TvRequest request)
+        {
+            string? Value(string name) => request.Query.GetValueOrDefault(name);
+            if (request.Path.EndsWith("/channels"))
+            {
+                Asked.Add("place " + Value("around"));
+                var at = int.Parse(Value("around")![3..], CultureInfo.InvariantCulture);
+                if (at >= Total) return TvHarness.Problem(404, "not_found");
+                return TvHarness.Json($$"""{"items":[{{TvJson.Channel("ch-" + at)}}],"page":{"has_more":false},"position":{"offset":{{at}},"total":{{Total}}},"lineup_revision":"rev"}""");
+            }
+            if (request.Path.Contains("/programs/"))
+            {
+                var id = request.Path[(request.Path.LastIndexOf('/') + 1)..];
+                Asked.Add("program " + Uri.UnescapeDataString(id));
+                return TvHarness.Json($$"""{"id":{{TvJson.Text(Uri.UnescapeDataString(id))}},"channel_id":"ch","title":"T","start_at":"{{TvJson.At(TvTestClock.Start)}}","end_at":"{{TvJson.At(TvTestClock.Start.AddHours(1))}}","categories":[],"is_live":false,"is_new":false,"description":"What it is about."}""");
+            }
+            if (request.Path.EndsWith("/on-now"))
+            {
+                Asked.Add("now on " + Value("channel_id"));
+                var now = H.Time.GetUtcNow();
+                return TvHarness.Json(TvJson.OnNow("rev", now, [TvJson.Item(Value("channel_id")!, "\"now\":" + TvJson.Slot("clip", now, now.AddMinutes(1), channel: Value("channel_id")!))]));
+            }
+            if (!request.Path.EndsWith("/guide")) return TvHarness.Json("""{"state":"available","allowed":true}""");
+            var (start, end) = (DateTimeOffset.Parse(Value("start")!, CultureInfo.InvariantCulture), DateTimeOffset.Parse(Value("end")!, CultureInfo.InvariantCulture));
+            var narrowed = Value("q") != null || Value("program_kind") != null;
+            var hours = (start - TvTestClock.Start).TotalHours.ToString(CultureInfo.InvariantCulture);
+            var asked = $"{hours} {request.Offset}{(Value("q") is { } q ? " q=" + q : "")}{(Value("program_kind") is { } kind ? " kind=" + kind : "")}{(Value("collection_id") is { } c ? " in=" + c : "")}";
+            Asked.Add(asked);
+            if (Fails(asked)) return TvHarness.Problem(422, "validation_failed");
+            var rows = narrowed ? Enumerable.Range(0, Total).Where(Finds).ToList() : [.. Enumerable.Range(0, Total)];
+            var items = rows.Skip(request.Offset).Take(50).Select(row => $$"""{"channel":{{TvJson.Channel("ch-" + row, extra: narrowed ? Matched ?? "" : "")}},"cells":[{{string.Join(',', Cells("ch-" + row, start, end))}}]}""");
+            return TvHarness.Json($$"""
+                {"items":[{{string.Join(',', items)}}],"page":{"has_more":false},"position":{"offset":{{request.Offset}},"total":{{rows.Count}}},"lineup_revision":"rev",
+                 "start":"{{Value("start")}}","end":"{{Value("end")}}","server_time":"{{TvJson.At(H.Time.GetUtcNow())}}","timezone":"UTC","utc_offsets":[]{{(Value("q") == null ? "" : ",\"search_revision\":\"s\"")}}}
+                """);
+        }
+
+        private IEnumerable<string> Cells(string channel, DateTimeOffset start, DateTimeOffset end)
+        {
+            for (var at = new DateTimeOffset(start.UtcTicks / TimeSpan.TicksPerHour * TimeSpan.TicksPerHour, TimeSpan.Zero); at < end; at = at.AddHours(1))
+            {
+                var (from, to) = (at < start ? start : at, at.AddHours(1) > end ? end : at.AddHours(1));
+                if (from >= to) continue;
+                var id = channel + Kept + "@" + (at - TvTestClock.Start).TotalHours.ToString(CultureInfo.InvariantCulture);
+                var what = channel == Blocks ? "\"status\":\"block\",\"block\":{\"start_at\":\"" + TvJson.At(at) + "\",\"end_at\":\"" + TvJson.At(at.AddHours(1)) + "\",\"program_count\":20}"
+                    : "\"status\":\"program\"," + TvJson.Slot(id, at, at.AddHours(1), channel: channel)[1..^1];
+                yield return $$"""{"start_at":"{{TvJson.At(from)}}","end_at":"{{TvJson.At(to)}}",{{what}}}""";
+            }
+        }
+
+        public Guide Show(FullGuideRequest? request = null)
+        {
+            View.Show(Request = request ?? Request);
+            H.Pump();
+            return this;
+        }
+
+        /// <summary>The page is open and the grid has its size: two hours of lanes, and where it was sent.</summary>
+        public Guide Open(FullGuideRequest? request = null)
+        {
+            View.Activate();
+            Show(request);
+            View.SetSpan(2 * Hour);
+            H.Pump();
+            Arrive();
+            return this;
+        }
+
+        /// <summary>The grid is where it was sent, as it tells.</summary>
+        public void Arrive() => See((View.Go.ToMs ?? H.Time.GetUtcNow().ToUnixTimeMilliseconds() - View.NowLeadMs) - T0);
+
+        public void See(long from)
+        {
+            View.See(new(T0 + from, T0 + from + 2 * Hour));
+            H.Pump();
+        }
+
+        public void Rest() => H.Advance(2);
+        public string? Title => View.Selected?.Cell.Program?.Title;
+
+        public void Dispose()
+        {
+            View.Dispose();
+            H.Dispose();
+        }
+    }
+
+    // ---- opening ---------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void NothingIsReadUntilTheWidthAndTheChannelWatchedLastAreKnownAndThenTheGuideOpensThere()
+    {
+        using var g = new Guide();
+        g.View.Activate();
+        g.Show(new() { Ready = false });
+        g.View.SetSpan(2 * Hour);
+        g.H.Pump();
+        Assert.Empty(g.Asked);
+        Assert.Null(g.View.State.Sheet);
+
+        g.Show(new() { ChannelId = "ch-70", Ready = true });
+        // Its place, one small read, and then only the blocks around it.
+        Assert.Equal(["place ch-70", "-1 50"], g.Asked);
+        Assert.Equal(((int?)70, "Title ch-70@0"), (g.View.OpeningRow, g.Title));
+        Assert.Equal("Title ch-70@0", g.View.Details.Panel!.Heading);
+        Assert.Equal(GuideMode.Now, g.View.Mode);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("ch-900")]
+    public void WithoutAChannelOrWithOneThatIsGoneItOpensAtTheFirst(string? channel)
+    {
+        using var g = new Guide().Open(new() { ChannelId = channel, Ready = true });
+        Assert.Null(g.View.OpeningRow);
+        Assert.Contains("-1 0", g.Asked);
+        Assert.Equal("Title ch-0@0", g.Title);
+    }
+
+    [Fact]
+    public void AnotherListOpensAtItsStartWithItsOwnReads()
+    {
+        using var g = new Guide().Open();
+        g.Asked.Clear();
+        g.Show(g.Request with { List = new() { CollectionId = "kids" } });
+        Assert.Equal(["-1 0 in=kids"], g.Asked);
+        Assert.Equal(0, g.View.FirstRow);
+    }
+
+    // ---- what is selected --------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void TheSelectionFollowsWhatIsOnUntilTheViewerPicks()
+    {
+        using var g = new Guide().Open();
+        g.H.Advance(TimeSpan.FromMinutes(61));
+        g.View.Tick();
+        Assert.Equal("Title ch-70@1", g.Title);
+        var row = g.View.State.Sheet!.RowOf("ch-71")!;
+        g.View.Select(row, row.CellAt(T0 + 2 * Hour)!);
+        Assert.Equal("Title ch-71@2", g.Title);
+        g.H.Advance(TimeSpan.FromMinutes(180));
+        g.View.Tick();
+        Assert.Equal("Title ch-71@2", g.Title);
+    }
+
+    [Fact]
+    public void APickStaysWhileItsTimeIsNotHeldAndIsItselfAgainWhenItIsBack()
+    {
+        using var g = new Guide().Open();
+        var row = g.View.State.Sheet!.RowOf("ch-70")!;
+        var picked = row.CellAt(T0 + Hour)!;
+        g.View.Select(row, picked);
+        // Days on: other time is held, and the details still tell of the pick.
+        g.See(72 * Hour);
+        g.Rest();
+        Assert.False(g.View.State.Sheet!.BlockAt(70)!.Held.Contains(picked.StartMs));
+        Assert.Equal("Title ch-70@1", g.Title);
+        Assert.Equal("Title ch-70@1", g.View.Details.Panel!.Heading);
+        g.See(0);
+        g.Rest();
+        Assert.Same(g.View.State.Sheet!.RowOf("ch-70"), g.View.Selected!.Row);
+    }
+
+    [Fact]
+    public void WithNothingPickedTheDetailsKeepWhatIsOnWhileTheViewerLooksDaysAhead()
+    {
+        using var g = new Guide().Open();
+        g.See(72 * Hour);
+        g.Rest();
+        Assert.Equal("Title ch-70@0", g.Title);
+    }
+
+    [Fact]
+    public void WhenTheScheduleChangesUnderAPickWhatIsOnAtItsTimeTakesItsPlace()
+    {
+        using var g = new Guide().Open();
+        var row = g.View.State.Sheet!.RowOf("ch-70")!;
+        g.View.Select(row, row.CellAt(T0 + Hour)!);
+        g.Kept = "-new";
+        g.H.Event("tv.guide_changed", "rev");
+        g.H.Pump();
+        g.Rest();
+        Assert.Equal("Title ch-70-new@1", g.Title);
+    }
+
+    [Fact]
+    public void AFilterThatLeavesThePickOutShowsAnotherChannelAndKeepsThePickForItsEnd()
+    {
+        using var g = new Guide().Open();
+        var row = g.View.State.Sheet!.RowOf("ch-70")!;
+        g.View.Select(row, row.CellAt(T0 + Hour)!);
+        g.Show(g.Request with { Kind = "news" });
+        Assert.True(g.View.IsNarrowed);
+        Assert.Equal((2, "Title ch-4@1"), (g.View.State.Sheet!.Total, g.Title));
+        g.Show(g.Request with { Kind = null });
+        Assert.Equal("Title ch-70@1", g.Title);
+    }
+
+    // ---- where the view is ---------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void AJumpMovesTheSelectionToThatTimeOnItsChannel()
+    {
+        using var g = new Guide().Open();
+        var jump = g.View.Jumps[1];
+        Assert.Equal(T0 + 3 * Hour, jump.StartMs);
+        g.View.JumpTo(jump.StartMs);
+        g.H.Pump();
+        g.Arrive();
+        Assert.Equal((GuideMode.Jump, (long?)jump.StartMs, (long?)jump.StartMs), (g.View.Mode, g.View.JumpedTo, g.View.Go.ToMs));
+        Assert.Equal("Title ch-70@3", g.Title);
+        Assert.Equal("ch-70", g.View.Reveal!.Value.ChannelId);
+
+        // A pixel or two off is still there. Scrolled on it is nowhere in particular, and the selection stays.
+        g.See(3 * Hour + 20_000);
+        Assert.Equal(GuideMode.Jump, g.View.Mode);
+        g.See(5 * Hour);
+        Assert.Equal((GuideMode.Free, null), (g.View.Mode, g.View.JumpedTo));
+        Assert.Equal("Title ch-70@3", g.Title);
+        // Back where Now would put it, it follows the clock again.
+        g.See(-20 * Minute);
+        Assert.Equal(GuideMode.Now, g.View.Mode);
+    }
+
+    [Fact]
+    public void AJumpFarAheadPicksItsProgramOnceItIsReadAndKeepsTheDetailsMeanwhile()
+    {
+        using var g = new Guide().Open();
+        g.Fails = asked => asked.StartsWith("47 ", StringComparison.Ordinal);
+        g.View.JumpTo(T0 + 48 * Hour);
+        g.H.Pump();
+        g.Arrive();
+        Assert.Equal("Title ch-70@0", g.View.Details.Panel!.Heading);
+        // It never came: the details go back to the guide's own choice.
+        g.H.Advance(11);
+        Assert.Equal("Title ch-70@0", g.Title);
+
+        g.Fails = _ => false;
+        g.View.JumpTo(T0 + 72 * Hour);
+        g.H.Pump();
+        g.Arrive();
+        g.Rest();
+        Assert.Equal("Title ch-70@72", g.Title);
+        Assert.Equal("Title ch-70@72", g.View.Details.Panel!.Heading);
+    }
+
+    [Fact]
+    public void EarlierAndLaterMoveThreeHoursAndStopAtTheEndsOfTheSchedule()
+    {
+        using var g = new Guide().Open();
+        g.View.Shift(1);
+        Assert.Equal(T0 + 150 * Minute, g.View.Go.ToMs);
+        g.Arrive();
+        Assert.False(g.View.AtEarliest || g.View.AtLatest);
+        g.View.JumpTo(g.View.Frame.MinMs - Hour);
+        g.Arrive();
+        Assert.True(g.View.AtEarliest);
+        Assert.Equal(g.View.Frame.MinMs, g.View.Go.ToMs);
+        g.View.JumpTo(long.MaxValue / 2);
+        g.Arrive();
+        Assert.True(g.View.AtLatest);
+        Assert.Equal(g.View.Frame.MaxMs - 2 * Hour, g.View.Go.ToMs);
+    }
+
+    [Fact]
+    public void LeftOpenTheGuideStaysWithTheClockUnlessTheViewerScrolledAway()
+    {
+        using var g = new Guide().Open();
+        var went = g.View.Go.Number;
+        g.H.Advance(TimeSpan.FromMinutes(80));
+        g.View.Tick();
+        Assert.Equal(went, g.View.Go.Number);
+        // Now ran off the right edge.
+        g.H.Advance(TimeSpan.FromMinutes(11));
+        g.View.Tick();
+        Assert.Equal((went + 1, null, GuideMode.Now), (g.View.Go.Number, g.View.Go.ToMs, g.View.Mode));
+        g.Arrive();
+
+        g.See(6 * Hour);
+        g.H.Advance(TimeSpan.FromHours(9));
+        g.View.Tick();
+        Assert.Equal((went + 1, GuideMode.Free), (g.View.Go.Number, g.View.Mode));
+    }
+
+    [Fact]
+    public void TheDayIsTodayWhileNowIsOnScreenAndElseTheOneTheViewIsOn()
+    {
+        using var g = new Guide().Open();
+        Assert.Equal(g.View.Now, g.View.Day);
+        var tomorrow = g.View.Jumps.Single(jump => jump.IsTomorrow);
+        g.View.JumpTo(tomorrow.StartMs);
+        g.Arrive();
+        Assert.Equal(TvTestClock.Start.Date.AddDays(1), g.View.Day.UtcDateTime);
+        g.See(48 * Hour);
+        Assert.Equal(TvTestClock.Start.AddHours(49), g.View.Day);
+    }
+
+    // ---- searches ------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void ASearchIsSentOnceTypingPausesAndTheListIsWhereItWasWhenItEnds()
+    {
+        using var g = new Guide().Open();
+        g.View.SeeRows(64, 74);
+        g.Rest();
+        g.Asked.Clear();
+        foreach (var typed in new[] { "n", "ne", "news " })
+        {
+            g.Show(g.Request with { Search = typed });
+            g.H.Advance(.1);
+        }
+        Assert.False(g.View.IsNarrowed);
+        g.H.Advance(.2);
+        Assert.Equal(["-1 0 q=news"], g.Asked);
+        Assert.Equal((true, 2, 0), (g.View.IsSearching, g.View.State.Sheet!.Total, g.View.FirstRow));
+        g.View.SeeRows(0, 1);
+        g.Asked.Clear();
+        // Emptied it is gone at once, and the rows are those the viewer was at.
+        g.Show(g.Request with { Search = "" });
+        Assert.Equal((false, 200, 64), (g.View.IsNarrowed, g.View.State.Sheet!.Total, g.View.FirstRow));
+        Assert.Empty(g.Asked);
+    }
+
+    [Fact]
+    public void WhatASearchFindsFurtherOnIsOfferedAndGoneTo()
+    {
+        using var g = new Guide { Finds = row => row == 7, Matched = $$""","matched":{"by":"upcoming","program_title":"Late news","program_id":"p","program_start_at":"{{TvJson.At(TvTestClock.Start.AddHours(30))}}","program_end_at":"{{TvJson.At(TvTestClock.Start.AddHours(31))}}"}""" };
+        g.Open(new() { Ready = true, Search = "news" });
+        var match = Assert.Single(g.View.Matches);
+        Assert.Equal(("Late news", "ch-7"), (match.Title, match.Channel.Id));
+        g.View.Show(match);
+        g.H.Pump();
+        Assert.Equal(((long?)(T0 + 30 * Hour), "ch-7"), (g.View.Go.ToMs, g.View.Reveal!.Value.ChannelId));
+        g.Arrive();
+        g.Rest();
+        Assert.Equal("Title ch-7@30", g.Title);
+    }
+
+    [Fact]
+    public void ASearchTheServerRefusesIsTheGuidesFailure()
+    {
+        using var g = new Guide { Fails = asked => asked.Contains("q=", StringComparison.Ordinal) };
+        g.Open(new() { Ready = true, Search = "%%" });
+        Assert.True(TvProblems.IsSearchRefused(g.View.State.Error));
+        g.Show(g.Request with { Search = "" });
+        Assert.Null(g.View.State.Error);
+        Assert.Equal(200, g.View.State.Sheet!.Total);
+    }
+
+    // ---- an address with a program ---------------------------------------------------------------------------------------
+
+    [Fact]
+    public void AnAddressWithAProgramOpensAtItOnceAndIsLeftByTheNextJump()
+    {
+        using var g = new Guide();
+        var left = 0;
+        g.View.TargetLeft += () =>
+        {
+            left++;
+            g.View.Show(g.Request = g.Request with { TargetChannelId = null, TargetAt = null });
+        };
+        g.Open(new() { ChannelId = "ch-70", TargetChannelId = "ch-120", TargetAt = TvTestClock.Start.AddHours(26) });
+        g.Rest();
+        Assert.Equal(((int?)120, "Title ch-120@26"), (g.View.OpeningRow, g.Title));
+        Assert.DoesNotContain("place ch-70", g.Asked);
+        var went = g.View.Go;
+        Assert.Equal(T0 + 26 * Hour, went.ToMs);
+        // Shown once: the page drawing again does not take the viewer back.
+        g.See(30 * Hour);
+        g.Show();
+        Assert.Equal(went, g.View.Go);
+        g.View.JumpTo(null);
+        g.H.Pump();
+        g.Arrive();
+        g.Rest();
+        Assert.Equal((1, GuideMode.Now, "Title ch-120@0"), (left, g.View.Mode, g.Title));
+    }
+
+    // ---- the details ---------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void TheDetailsAskOnlyWhileTheyAreShownAndForWhatTheyComeToRestOn()
+    {
+        using var g = new Guide().Open();
+        g.Rest();
+        Assert.DoesNotContain(g.Asked, asked => asked.StartsWith("program ", StringComparison.Ordinal));
+        g.View.Details.IsShown = true;
+        g.H.Pump();
+        Assert.Contains("program ch-70@0", g.Asked);
+        Assert.Equal("What it is about.", g.View.Details.About);
+
+        var row = g.View.State.Sheet!.RowOf("ch-70")!;
+        for (var hour = 1; hour <= 3; hour++)
+        {
+            g.View.Select(row, row.CellAt(T0 + hour * Hour)!);
+            g.H.Advance(.1);
+        }
+        g.H.Advance(.2);
+        Assert.Equal(["program ch-70@0", "program ch-70@3"], g.Asked.Where(asked => asked.StartsWith("program ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void ARunOfShortProgramsNamesWhatPlaysWhileItIsOnAir()
+    {
+        using var g = new Guide().Open(new() { ChannelId = "ch-3", Ready = true });
+        Assert.Equal(20, g.View.Details.Panel!.BlockCount);
+        Assert.DoesNotContain("now on ch-3", g.Asked);
+        g.View.Details.IsShown = true;
+        g.H.Pump();
+        Assert.Contains("now on ch-3", g.Asked);
+        Assert.Equal("Title clip", g.View.Details.Panel!.Playing!.Program.Title);
+        // A later run is not asked about.
+        var row = g.View.State.Sheet!.RowOf("ch-3")!;
+        g.View.Select(row, row.CellAt(T0 + 2 * Hour)!);
+        g.H.Pump();
+        Assert.Null(g.View.Details.Panel!.Playing);
+    }
+
+    // ---- coming and going ----------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void AGuideNobodySeesReadsNothingAndGoesOnWhereItWas()
+    {
+        using var g = new Guide().Open();
+        g.Rest();
+        var sheet = g.View.State.Sheet;
+        g.View.Deactivate();
+        g.Asked.Clear();
+        g.H.Event("tv.guide_changed", "rev");
+        g.H.Advance(400);
+        Assert.Empty(g.Asked);
+        Assert.Same(sheet, g.View.State.Sheet);
+        Assert.False(g.View.IsOutdated);
+        g.View.Activate();
+        g.H.Pump();
+        Assert.Contains("-1 50", g.Asked);
+        g.View.Deactivate();
+        g.H.Advance(TimeSpan.FromHours(7));
+        Assert.True(g.View.IsOutdated);
+    }
+
+    [Fact]
+    public void ManyAnswersInOneCallAreOneChange()
+    {
+        using var g = new Guide().Open();
+        var changes = g.Changes;
+        g.View.JumpTo(T0 + 2 * Hour);
+        Assert.Equal(changes + 1, g.Changes);
+        // A scroll that crosses no half hour changes nothing the page draws.
+        g.See(2 * Hour + 1_000);
+        changes = g.Changes;
+        g.See(2 * Hour + 2_000);
+        Assert.Equal(changes, g.Changes);
+    }
+}

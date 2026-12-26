@@ -43,7 +43,7 @@ internal sealed class LivePageHost(NavigationService navigation, LivePageSetting
         catch (Exception) { }
     }
 
-    /// <summary>The page beside the picture. It opens on what the address says, and reads while it is in a window.</summary>
+    /// <summary>The page beside the picture, as the Full Guide unless the address names a view. It reads while it is in a window.</summary>
     private sealed class Dock : ILiveDock
     {
         private readonly Border _frame = new();
@@ -53,7 +53,8 @@ internal sealed class LivePageHost(NavigationService navigation, LivePageSetting
         internal Dock(string channelId, string? browse)
         {
             _channelId = channelId;
-            _view = new LiveBrowserView(LiveBrowse.Parse(browse), channelId);
+            var address = LiveBrowse.Parse(browse);
+            _view = new LiveBrowserView(address with { View = address.View ?? LiveView.Guide }, channelId);
             _frame.Child = _view;
             _frame.Loaded += (_, _) => _view.Activate();
             _frame.Unloaded += (_, _) => { if (!_frame.IsLoaded) _view.Deactivate(); };

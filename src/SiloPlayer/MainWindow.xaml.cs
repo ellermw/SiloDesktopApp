@@ -2890,7 +2890,8 @@ public sealed partial class MainWindow : Window
         _sidebarPresentation.Navigate(e.SourcePageType == typeof(ItemDetailPage)
             || e.SourcePageType == typeof(BoxSetPage)
             || e.SourcePageType == typeof(PersonDetailPage)
-            || e.SourcePageType == typeof(RequestDetailPage));
+            || e.SourcePageType == typeof(RequestDetailPage)
+            || e.Content is LivePage live && live.OpensOnGuide(e));
         _lastShellPageType = e.SourcePageType;
         _lastShellParameter = e.Parameter;
         UpdateLiveNavItem();

@@ -16,6 +16,12 @@ internal interface ILiveView : IDisposable
     FrameworkElement Notice { get; }
     /// <summary>The view scrolls by itself inside the room the page has left. On Now scrolls with the page.</summary>
     bool FillsPage { get; }
+    /// <summary>The least height such a view needs; in a lower window the page scrolls.</summary>
+    double LeastHeight => 0;
+    /// <summary>The page's own width, and the width and height the layout is chosen by.</summary>
+    void Fit(double width, double viewport, double tall) { }
+    /// <summary>Scrolls by a page for a key pressed beside the view. False where the page scrolls instead.</summary>
+    bool Page(int direction) => false;
     /// <summary>The page is somewhere else, or knows more: draws what differs.</summary>
     void Show(LiveViewModel page);
     /// <summary>The page's clock moved on.</summary>
@@ -150,7 +156,7 @@ internal sealed class OnNowView : StackPanel, ILiveView
         _checking.Show(model.SearchPartial);
         if (model.SearchPartial) _checking.Set(LiveStrings.Get("web.tv.search.checkingPrograms", "Checking program titles\u2026"));
         _message.Show(model.Status is OnNowStatus.Empty or OnNowStatus.Failed);
-        if (model.Status == OnNowStatus.Empty) DrawEmpty();
+        if (model.Status == OnNowStatus.Empty) ShowEmpty(_message, _page);
         else if (model.Status == OnNowStatus.Failed) DrawFailure(_message);
         _notice.Show(model.Status == OnNowStatus.Rows && model.HasFailure);
         if (_notice.Visibility == Visibility.Visible) DrawFailure(_notice);
@@ -246,25 +252,25 @@ internal sealed class OnNowView : StackPanel, ILiveView
     }
 
     /// <summary>A view with no channel to show, and why, with its way out.</summary>
-    private void DrawEmpty()
+    internal static void ShowEmpty(LiveMessage message, LiveViewModel page)
     {
-        var browse = _page.Browse;
+        var browse = page.Browse;
         void Say(string titleKey, string title, string bodyKey, string body, string? action = null, Action? press = null)
-            => _message.Show("tv", LiveStrings.Get(titleKey, title), LiveStrings.Get(bodyKey, body), action, press);
+            => message.Show("tv", LiveStrings.Get(titleKey, title), LiveStrings.Get(bodyKey, body), action, press);
 
         if (browse.Search.Trim().Length > 0)
             Say("web.tv.search.empty.title", "No channels match your search", "web.tv.search.empty.body", "Try a channel name, a channel number, or a show on now or in the next 24 hours.",
-                LiveStrings.Get("web.tv.search.clear", "Clear search"), () => _page.SetSearch(""));
+                LiveStrings.Get("web.tv.search.clear", "Clear search"), () => page.SetSearch(""));
         else if (browse.Kind != null)
             Say("web.tv.typeFilter.empty.title", "Nothing of this type is on now", "web.tv.typeFilter.empty.body",
-                "Channels appear here while they show a program of this type. Choose another type or show them all.", LiveStrings.Get("web.tv.typeFilter.all", "All types"), () => _page.PickKind(null));
+                "Channels appear here while they show a program of this type. Choose another type or show them all.", LiveStrings.Get("web.tv.typeFilter.all", "All types"), () => page.PickKind(null));
         else if (browse.Group != null && browse.Favorites)
             // The group may be full of channels: none of them is in the other choice.
             Say("web.tv.groups.emptyWith.title", "No channels match", "web.tv.groups.emptyWith.body", "No channel in this group is also in your favorites or the collection you chose.",
-                LiveStrings.Get("web.tv.groups.all", "All groups"), _page.ShowEveryGroup);
+                LiveStrings.Get("web.tv.groups.all", "All groups"), page.ShowEveryGroup);
         else if (browse.Group != null)
             Say("web.tv.groups.empty.title", "No channels in this group", "web.tv.groups.empty.body", "Its channels may have moved to another group. Pick another group, or show all groups.",
-                LiveStrings.Get("web.tv.groups.all", "All groups"), _page.ShowEveryGroup);
+                LiveStrings.Get("web.tv.groups.all", "All groups"), page.ShowEveryGroup);
         else if (browse.Favorites)
             Say("web.tv.guide.emptyFavorites.title", "No favorite channels", "web.tv.guide.emptyFavorites.body", "Mark a channel with the star and it shows here.");
         else if (browse.CollectionId != null)
@@ -272,13 +278,16 @@ internal sealed class OnNowView : StackPanel, ILiveView
         else Say("web.tv.guide.empty.title", "No channels yet", "web.tv.guide.empty.body", "Channels an administrator sets up show here.");
     }
 
+    /// <summary>A search the server refused cannot be asked again: it offers to clear it.</summary>
+    internal static void ShowRefused(LiveMessage message, LiveViewModel page)
+        => message.Show(null, LiveStrings.Get("web.tv.search.refused.title", "Silo can\u2019t search for that"), LiveStrings.Get("web.tv.search.refused.body", "Try a shorter name, or fewer words."),
+            LiveStrings.Get("web.tv.search.clear", "Clear search"), () => page.SetSearch(""));
+
     private void DrawFailure(LiveMessage message)
     {
-        // A search the server refused cannot be asked again: it offers to clear it.
         if (_model.SearchRefused)
         {
-            message.Show(null, LiveStrings.Get("web.tv.search.refused.title", "Silo can\u2019t search for that"), LiveStrings.Get("web.tv.search.refused.body", "Try a shorter name, or fewer words."),
-                LiveStrings.Get("web.tv.search.clear", "Clear search"), () => _page.SetSearch(""));
+            ShowRefused(message, _page);
             return;
         }
         message.Show(null, LiveStrings.Failure(_model.Error, LiveStrings.Get("web.tv.onNow.loadFailed", "Couldn\u2019t load what\u2019s on.")), null, LiveStrings.Get("common.tryAgain", "Try again"),

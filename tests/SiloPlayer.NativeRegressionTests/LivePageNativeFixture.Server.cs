@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using SiloPlayer.Core.Services.Tv;
 using Windows.Graphics.Imaging;
@@ -27,6 +28,8 @@ internal static partial class LivePageNativeFixture
         internal static string? LastChannel = "ch-0";
         internal static string? ChosenZone = Zone;
         internal static bool FailOnNow, RefuseSearch, NoChannels, FailWrites;
+        /// <summary>The guide's blocks that fail, by where they start in the list and in time (hours from the evening).</summary>
+        internal static Func<int, double, bool> FailGuide = static (_, _) => false;
         /// <summary>While set, every live TV answer but the capability waits for it.</summary>
         internal static TaskCompletionSource? Hold;
         internal static readonly HashSet<int> Favorites = [0, 2, 9, 11, 17, 24, 31, 40, 52, 63, 77, 90];
@@ -96,6 +99,39 @@ internal static partial class LivePageNativeFixture
                 backdrop_url = index % 12 == 6 ? null : $"/art/backdrop-{index}.png", backdrop_thumbhash = index % 12 == 2 ? "1QcSHQRnh493V4dIh4eXh1h4kJUI" : null, poster_url = $"/art/poster-{index}.png",
             },
         };
+    }
+
+    /// <summary>What a channel shows over a window of the guide, cut to it. Short clips are one entry for each half hour.</summary>
+    private static List<object> GuideCells(int index, DateTimeOffset from, DateTimeOffset to, JsonObject summaries)
+    {
+        var cells = new List<object>();
+        if (index == 10)
+        {
+            for (var at = from; at < to; at = at.AddMinutes(30))
+                cells.Add(new { start_at = At(at), end_at = At(at.AddMinutes(30)), status = "block", block = new { start_at = At(at), end_at = At(at.AddMinutes(30)), program_count = 10 } });
+            return cells;
+        }
+        var length = (index % 4 + 1) * 30;
+        var first = Evening.AddMinutes(-(index * 7 % (length - 5) + 2));
+        for (var step = (int)Math.Floor((from - first).TotalMinutes / length); first.AddMinutes(length * step) is var start && start < to; step++)
+        {
+            var (cutFrom, cutTo) = (start < from ? from : start, start.AddMinutes(length) > to ? to : start.AddMinutes(length));
+            if (Slot(index, step) is not { } slot)
+            {
+                cells.Add(new { start_at = At(cutFrom), end_at = At(cutTo), status = "unavailable", reason = "no_program" });
+                continue;
+            }
+            var made = JsonSerializer.SerializeToNode(slot, Wire)!.AsObject();
+            var program = made["program"]!.DeepClone();
+            if (made["summary"]?.DeepClone() is { } summary)
+            {
+                var item = $"item-{index}-{step}";
+                (program["media_item_id"], summary["media_item_id"]) = (item, item);
+                summaries[item] = summary;
+            }
+            cells.Add(new { start_at = At(cutFrom), end_at = At(cutTo), status = "program", program });
+        }
+        return cells;
     }
 
     private static object Item(int index, bool upcoming, object? matched = null) => new
@@ -175,7 +211,7 @@ internal static partial class LivePageNativeFixture
             read["credits"] = JsonSerializer.SerializeToNode(new[] { new { role = "director", name = "Mara Ellison" }, new { role = "actor", name = "Jonah Reyes" }, new { role = "actor", name = "Ada Lindqvist" }, new { role = "writer", name = "Theo Barnes" } });
             return Json(read);
         }
-        if (route is not ("channels" or "on-now")) return Problem(HttpStatusCode.NotFound, "not_found", "Not found.");
+        if (route is not ("channels" or "on-now" or "guide")) return Problem(HttpStatusCode.NotFound, "not_found", "Not found.");
 
         if (Asked("channel_id") is { } one)
         {
@@ -194,13 +230,32 @@ internal static partial class LivePageNativeFixture
         // The last channel a search finds is found by what comes on later.
         if (search != null) found = found.Where(index => NameOf(index).Contains(search, StringComparison.OrdinalIgnoreCase) || search == "news" && index == 30);
         var list = found.ToList();
+        if (Asked("around") is { } around)
+        {
+            var place = list.IndexOf(int.Parse(around["ch-".Length..], CultureInfo.InvariantCulture));
+            return place < 0 ? Problem(HttpStatusCode.NotFound, "not_found", "Not found.")
+                : Json(new { items = new[] { ChannelOf(list[place]) }, page = new { has_more = false }, position = new { offset = place, total = list.Count }, lineup_revision = Server.Revision });
+        }
         var offset = Asked("cursor") is { } cursor ? int.Parse(cursor["at-".Length..], CultureInfo.InvariantCulture) : int.Parse(Asked("offset") ?? "0", CultureInfo.InvariantCulture);
         var page = list.Skip(offset).Take(int.Parse(Asked("limit") ?? "50", CultureInfo.InvariantCulture)).ToList();
         var end = offset + page.Count;
+        object? MatchOf(int index) => search == null || index != 30 ? null
+            : new { by = "upcoming", program_title = "Harbor News Special: The Night the Lights Went Out", program_id = "p-30-2", program_start_at = At(Evening.AddHours(3)), program_end_at = At(Evening.AddHours(4)) };
+        if (route == "guide")
+        {
+            var (from, to) = (DateTimeOffset.Parse(Asked("start")!, CultureInfo.InvariantCulture), DateTimeOffset.Parse(Asked("end")!, CultureInfo.InvariantCulture));
+            if (Server.FailGuide(offset, (from - Evening).TotalHours)) return Problem(HttpStatusCode.InternalServerError, "internal", "The server could not read its guide.");
+            var summaries = new JsonObject();
+            var rows = page.Select(index => new { channel = ChannelOf(index, MatchOf(index)), cells = GuideCells(index, from, to, summaries) }).ToList();
+            return Json(new
+            {
+                items = rows, page = new { has_more = end < list.Count, next_cursor = end < list.Count ? "at-" + end : null }, position = new { offset, total = list.Count }, summaries,
+                lineup_revision = Server.Revision, start = At(from), end = At(to), server_time = At(ServerNow), timezone = Zone, utc_offsets = Array.Empty<object>(), search_revision = search == null ? null : "s-1",
+            });
+        }
         return Json(new
         {
-            items = page.Select(index => route == "channels" ? ChannelOf(index) : Item(index, upcoming: false, matched: search != null && index == 30
-                ? new { by = "upcoming", program_title = "Harbor News Special: The Night the Lights Went Out", program_id = "p-30-2", program_start_at = At(Evening.AddHours(3)), program_end_at = At(Evening.AddHours(4)) } : null)),
+            items = page.Select(index => route == "channels" ? ChannelOf(index) : Item(index, upcoming: false, matched: MatchOf(index))),
             page = new { has_more = end < list.Count, next_cursor = end < list.Count ? "at-" + end : null }, position = new { offset, total = list.Count },
             lineup_revision = Server.Revision, server_time = At(ServerNow), search_revision = search == null ? null : "s-1",
         });

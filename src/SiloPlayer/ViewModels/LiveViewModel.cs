@@ -76,6 +76,8 @@ public sealed class LiveViewModel : IDisposable
     /// <summary>The profile's zone and last channel; null until they have been asked for once.</summary>
     public LivePageSettingsValues? Settings { get; private set; }
     public string Zone => Settings?.Zone ?? TvTimeZones.DeviceZone;
+    /// <summary>The page stands beside a picture.</summary>
+    public bool IsDocked => _dockedChannelId != null;
     /// <summary>The channel "Continue watching" offers: the one on the picture while docked, else the last one watched on this PC.</summary>
     public string? FollowedChannelId => _dockedChannelId ?? Settings?.LastChannelId;
 
@@ -186,6 +188,34 @@ public sealed class LiveViewModel : IDisposable
         if (Choices.View == view && Browse.View == null) return;
         Browse = Browse with { View = null, TargetChannelId = null, TargetAt = null };
         Choices = Choices with { View = view };
+        Save();
+        Changed?.Invoke();
+    }
+
+    /// <summary>The Full Guide at a program that was found for a later time. The view is the address's: it is not a choice of view.</summary>
+    public void ShowInGuide(string channelId, DateTimeOffset at)
+    {
+        Browse = Browse.ShowInGuide(channelId, at);
+        Changed?.Invoke();
+    }
+
+    /// <summary>The viewer went to another time in the guide: the address no longer says where it is.</summary>
+    public void LeaveTarget()
+    {
+        if (Browse.TargetChannelId == null) return;
+        Browse = Browse with { TargetChannelId = null, TargetAt = null };
+        Changed?.Invoke();
+    }
+
+    /// <summary>How the Full Guide is drawn. Each is remembered for the profile on this PC.</summary>
+    public void SetCompactRows(bool compact) => Remember(Choices with { CompactRows = compact });
+    public void SetDetailsPanel(bool open) => Remember(Choices with { DetailsPanel = open });
+    public void SetColorBy(GuideColorBy colorBy) => Remember(Choices with { ColorBy = colorBy });
+
+    private void Remember(LiveGuideChoices choices)
+    {
+        if (Choices == choices) return;
+        Choices = choices;
         Save();
         Changed?.Invoke();
     }

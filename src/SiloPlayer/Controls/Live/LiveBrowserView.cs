@@ -30,11 +30,12 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     private readonly DispatcherTimer _clock = new() { Interval = ClockStep };
     private readonly ScrollViewer _page;
     private readonly StackPanel _column = new() { Spacing = 12 };
-    private readonly Border _viewHost = new() { Margin = new(0, 4, 0, 0) };
+    private readonly Border _viewHost = new();
     private readonly Border _noticeHost = new() { VerticalAlignment = VerticalAlignment.Bottom, Margin = new(16, 0, 16, 24) };
     private readonly LiveContext _context;
     private LiveViewModel _model;
     private ILiveView _view;
+    private LiveView _shownView;
     private string? _timeFormat;
     private string _shownFilter = "";
     private bool _active, _disposed;
@@ -51,6 +52,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         _context = new()
         {
             Time = new(TvTimeZones.DeviceZone, null), Clock = _reads.Clock, Watch = Watch, Details = item => _view!.OpenDetails(item), ToggleFavorite = ToggleFavorite,
+            ShowInGuide = (channel, at) => _model!.ShowInGuide(channel.Id, at),
         };
         BuildHeader();
         BuildFilters();
@@ -65,6 +67,9 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
 
         _clock.Tick += (_, _) => Tick();
         SizeChanged += (_, args) => Fit(args.NewSize.Width);
+        // What stands over the guide decides how much of the window is left for it.
+        _header.SizeChanged += (_, _) => FillPage();
+        _filters.SizeChanged += (_, _) => FillPage();
         AppLocalization.Register(this, () =>
         {
             AppLocalization.ApplyDirection(this);
@@ -79,6 +84,9 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     internal string Browse => _model.Browse.ToString();
     internal string? ProfileId => _model.ProfileId;
     internal ScrollViewer PageScroller => _page;
+    internal LiveView View => _model.View;
+    /// <summary>The page went from one view to the other: the guide takes the sidebar's room.</summary>
+    internal event Action? ViewSwitched;
 
     private void Post(Action action) => DispatcherQueue.TryEnqueue(() => action());
 
@@ -89,12 +97,35 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         _context.TextScale = App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1;
         var model = new LiveViewModel(_reads, _pageSettings, _settings, Post, _client.BaseUrl, profile, _host.KnownSettings, _dockedChannelId);
         model.Open(browse);
-        // The one view there is. The Full Guide is made here for LiveView.Guide.
-        ILiveView view = new OnNowView(_context, model, _reads, Post, OpenTitle);
+        // The guide's artwork is asked for before its first read.
+        AskForArtwork();
+        var view = MakeView(model);
         model.Changed += Draw;
+        return (model, view);
+    }
+
+    private ILiveView MakeView(LiveViewModel model)
+    {
+        _shownView = model.View;
+        ILiveView view = _shownView == LiveView.Guide ? new GuideView(_context, model, _reads, Post, OpenTitle) : new OnNowView(_context, model, _reads, Post, OpenTitle);
+        _viewHost.Margin = new(0, view.FillsPage ? 0 : 4, 0, 0);
+        // Any height until the window's is known: one that scrolls has none of its own.
+        _viewHost.Height = view.FillsPage ? 480 : double.NaN;
         _viewHost.Child = view.Element;
         _noticeHost.Child = view.Notice;
-        return (model, view);
+        return view;
+    }
+
+    /// <summary>The other view takes this one's place, or a guide opened long ago another guide's.</summary>
+    private void SwitchView()
+    {
+        if (_active) _view.Deactivate();
+        _view.Dispose();
+        var switched = _shownView != _model.View;
+        _view = MakeView(_model);
+        if (ActualWidth > 0) Fit(ActualWidth);
+        if (_active) _view.Activate();
+        if (switched) ViewSwitched?.Invoke();
     }
 
     /// <summary>Another profile, or another size of text: everything is made again, for whoever is here now.</summary>
@@ -106,6 +137,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         _view.Dispose();
         _model.Dispose();
         (_model, _view) = Make(browse);
+        if (ActualWidth > 0) Fit(ActualWidth);
         if (active) Activate();
         else Draw();
     }
@@ -140,6 +172,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         _reads.Clock.Changed += OnMoment;
         _context.Now = _reads.Clock.Now;
         TellTime(force: false);
+        if (_view is GuideView { IsOutdated: true }) SwitchView();
         _model.Activate();
         _view.Activate();
         _clock.Start();
@@ -198,6 +231,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
 
     private void Draw()
     {
+        if (_shownView != _model.View) SwitchView();
         TellTime(force: false);
         DrawHeader();
         DrawFilters();
@@ -217,12 +251,30 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         var viewport = _dockedChannelId == null ? WebUiViewport.Width(this, width) : width;
         var gutter = PageHeaderMetrics.Gutter(viewport);
         var top = viewport >= 1024 ? 32 : 16;
-        _column.Padding = new(gutter, top, gutter, top + 24);
-        FitHeader(width - 2 * gutter, viewport);
+        var tall = XamlRoot?.Size.Height ?? ActualHeight;
+        var low = _view.FillsPage && tall < 501 && viewport >= 568;
+        if (low) top = 8;
+        _column.Padding = new(gutter, top, gutter, _view.FillsPage ? top : top + 24);
+        _column.Spacing = low ? 4 : 12;
+        FitHeader(width - 2 * gutter, viewport, low);
         FitFilters(width - 2 * gutter);
+        _view.Fit(width - 2 * gutter, viewport, tall);
+        FillPage();
     }
 
-    /// <summary>How large On Now draws artwork, in device pixels, for the server to give that size.</summary>
+    /// <summary>
+    /// Gives the guide what is left of the window under the page's controls, so that it scrolls and the page does not. A window too
+    /// low for it scrolls the page.
+    /// </summary>
+    private void FillPage()
+    {
+        if (!_view.FillsPage || ActualHeight <= 0 || _header.ActualHeight <= 0) return;
+        var over = _column.Padding.Top + _header.ActualHeight + _column.Spacing + (_filters.Visibility == Visibility.Visible ? _filters.ActualHeight + _column.Spacing : 0);
+        var height = Math.Max(_view.LeastHeight, Math.Floor(ActualHeight - over - _column.Padding.Bottom));
+        if (_viewHost.Height != height) _viewHost.Height = height;
+    }
+
+    /// <summary>How large the views draw artwork, in device pixels, for the server to give that size.</summary>
     private void AskForArtwork()
     {
         // Asked before the page is in the window, for its very first read.
@@ -230,6 +282,8 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         // As many cards of 232 and more stand in a row as fit: few pages draw one wider than this.
         const double card = 360;
         _reads.OnNowArtwork = new((int)Math.Ceiling(card * scale), (int)Math.Ceiling(card * 9 / 16 / 1.5 * scale), 300);
+        // The guide draws its programs' pictures in the details beside it.
+        _reads.GuideArtwork = new((int)Math.Ceiling(420 * scale), (int)Math.Ceiling(160 * scale), 360);
     }
 
     // ---- what the channels' controls do -----------------------------------------------------------------------
@@ -267,6 +321,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         var key = (VirtualKey)virtualKey;
         if (key is VirtualKey.PageUp or VirtualKey.PageDown)
         {
+            if (_view.Page(key == VirtualKey.PageDown ? 1 : -1)) return true;
             var step = Math.Max(120, _page.ViewportHeight * .9);
             _page.ChangeView(null, Math.Clamp(_page.VerticalOffset + (key == VirtualKey.PageDown ? step : -step), 0, _page.ScrollableHeight), null, !SystemMotion.AnimationsEnabled);
             return true;
@@ -278,7 +333,8 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
             _ => -1,
         };
         if (digit < 0) return false;
-        _search.Text += digit.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        // It starts a search anew: the ones after it are typed into the box, which has the focus by then.
+        _search.Text = digit.ToString(System.Globalization.CultureInfo.InvariantCulture);
         _search.SelectionStart = _search.Text.Length;
         _search.Focus(FocusState.Keyboard);
         return true;
