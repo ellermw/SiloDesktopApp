@@ -27,6 +27,7 @@ public sealed record AdminLibraryEditorState
     public IReadOnlyList<string> TrailerKinds { get; init; } = AdminLibraryPresentation.ProviderTrailerKinds;
     public bool RealtimeMonitoring { get; init; } = true;
     public string EpisodeOrderChoice { get; init; } = "";
+    public bool DialogueEnabled { get; init; }
 
     public AdminProviderChains? CurrentChain { get; init; }
     public bool CurrentChainFailed { get; init; }
@@ -48,6 +49,7 @@ public sealed record AdminLibraryEditorState
 
     // Baselines for the members sent only when they change.
     internal bool SavedTrickplay { get; init; }
+    internal bool SavedDialogue { get; init; }
     internal bool SavedTrickplayGenerate { get; init; } = true;
     internal bool SavedBoxSets { get; init; }
     internal int SavedBoxSetMinMovies { get; init; } = AdminLibraryPresentation.DefaultBoxSetMinMovies;
@@ -122,7 +124,7 @@ public sealed record AdminLibraryEditorState
             var b = Baseline;
             return ChainDirty || Name != b.Name || !Paths.Where(p => p.Trim().Length > 0).SequenceEqual(b.Paths.Where(p => p.Trim().Length > 0)) || Type != b.Type
                    || Enabled != b.Enabled || MetadataLanguage != b.MetadataLanguage || AutoTranslateMetadata != b.AutoTranslateMetadata
-                   || ChapterThumbnailsEnabled != b.ChapterThumbnailsEnabled || TrickplayEnabled != b.TrickplayEnabled || TrickplayGenerate != b.TrickplayGenerate || BoxSetsEnabled != b.BoxSetsEnabled
+                   || ChapterThumbnailsEnabled != b.ChapterThumbnailsEnabled || TrickplayEnabled != b.TrickplayEnabled || TrickplayGenerate != b.TrickplayGenerate || DialogueEnabled != b.DialogueEnabled || BoxSetsEnabled != b.BoxSetsEnabled
                    || BoxSetMinMovies != b.BoxSetMinMovies || BoxSetsInSearch != b.BoxSetsInSearch || IntroDetectionChoice != b.IntroDetectionChoice
                    || !TrailerKinds.SequenceEqual(b.TrailerKinds) || RealtimeMonitoring != b.RealtimeMonitoring || EpisodeOrderChanged;
         }
@@ -205,6 +207,8 @@ public sealed class AdminLibraryEditorSession : IDisposable
             TrailerKinds = library.TrailerKinds.ToArray(),
             RealtimeMonitoring = library.RealtimeMonitoring,
             EpisodeOrderChoice = library.EpisodeOrderProvider ?? "",
+            DialogueEnabled = library.DialogueProcessingEnabled ?? false,
+            SavedDialogue = library.DialogueProcessingEnabled ?? false,
             SavedTrickplay = library.TrickplayEnabled,
             SavedTrickplayGenerate = library.TrickplayGenerate ?? true,
             SavedBoxSets = library.BoxSetsEnabled,
@@ -269,6 +273,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
     public void SetChapterThumbnails(bool value) => Edit(state => state with { ChapterThumbnailsEnabled = value });
     public void SetTrickplay(bool value) => Edit(state => state with { TrickplayEnabled = value });
     public void SetTrickplayGenerate(bool value) => Edit(state => state with { TrickplayGenerate = value });
+    public void SetDialogue(bool value) => Edit(state => state with { DialogueEnabled = value });
     public void SetBoxSets(bool value) => Edit(state => state with { BoxSetsEnabled = value });
     public void SetBoxSetMinMovies(int value) { if (value is >= 2 and <= 10) Edit(state => state with { BoxSetMinMovies = value }); }
     public void SetBoxSetsInSearch(bool value) => Edit(state => state with { BoxSetsInSearch = value });
@@ -359,9 +364,12 @@ public sealed class AdminLibraryEditorSession : IDisposable
     // ── Save ─────────────────────────────────────────────────────────────
 
     /// <summary>The body the WebUI builds (members gated by support; change-only members compared with the saved values).</summary>
-    public static AdminLibraryWrite BuildBody(AdminLibraryEditorState state)
+    /// <param name="offersDialogue">The server offers dialogue processing, so its consent switch may have been shown.</param>
+    public static AdminLibraryWrite BuildBody(AdminLibraryEditorState state, bool offersDialogue = false)
     {
         var support = state.Support;
+        // A type without recaps turns consent off; without the card the saved value is left alone.
+        var dialogue = support.Dialogue && state.DialogueEnabled;
         var trickplay = support.Trickplay && state.TrickplayEnabled;
         var boxSets = support.BoxSets && state.BoxSetsEnabled;
         return new AdminLibraryWrite
@@ -383,6 +391,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
             BoxSetMinMovies = boxSets && state.BoxSetMinMovies != state.SavedBoxSetMinMovies ? state.BoxSetMinMovies : null,
             BoxSetsInSearch = boxSets && state.BoxSetsInSearch != state.SavedBoxSetsInSearch ? state.BoxSetsInSearch : null,
             EpisodeOrderProvider = state.EpisodeOrderChanged ? state.EpisodeOrderChoice : null,
+            DialogueProcessingEnabled = offersDialogue && dialogue != state.SavedDialogue ? dialogue : null,
         };
     }
 
@@ -405,7 +414,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
             return state.NameError != null ? AdminLibraryEditorSection.General : AdminLibraryEditorSection.Folders;
         }
         if (!IsCurrent) { Update(s => s with { Retired = true }); return null; }
-        var body = BuildBody(state);
+        var body = BuildBody(state, _owner.State.Dialogue != null);
         var chains = state.ChainDirty ? state.ActiveChains : null;
         Update(s => s with { Saving = true });
         AdminLibrary saved;
@@ -436,7 +445,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
             try
             {
                 // LibraryCreate does not accept these two fields. Apply the draft only after adopting the created id.
-                saved = await _api.UpdateAsync(_lease, saved.Id, BuildBody(State), _lease.Token).ConfigureAwait(false);
+                saved = await _api.UpdateAsync(_lease, saved.Id, BuildBody(State, _owner.State.Dialogue != null), _lease.Token).ConfigureAwait(false);
             }
             catch (Exception error)
             {
@@ -480,7 +489,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
     private void RecordSavedLibrary(AdminLibrary saved, AdminProviderChains? createdChain = null) => Update(s => s with
     {
         CurrentChain = createdChain ?? s.CurrentChain, ChainDirty = createdChain == null && s.ChainDirty,
-        Library = saved, SavedTrickplay = saved.TrickplayEnabled, SavedTrickplayGenerate = saved.TrickplayGenerate ?? true, SavedBoxSets = saved.BoxSetsEnabled,
+        Library = saved, SavedDialogue = saved.DialogueProcessingEnabled ?? false, SavedTrickplay = saved.TrickplayEnabled, SavedTrickplayGenerate = saved.TrickplayGenerate ?? true, SavedBoxSets = saved.BoxSetsEnabled,
         SavedBoxSetMinMovies = saved.BoxSetMinMovies is >= 2 and <= 10 ? saved.BoxSetMinMovies : s.SavedBoxSetMinMovies, SavedBoxSetsInSearch = saved.BoxSetsInSearch,
         EpisodeOrderChoice = saved.EpisodeOrderProvider ?? "", SavedEpisodeOrderProvider = saved.EpisodeOrderProvider ?? "",
     });
@@ -560,6 +569,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
         ChapterThumbnailsSupported = library.ChapterThumbnailsSupported, IntroDetectionEnabled = library.IntroDetectionEnabled,
         TrickplayEnabled = library.TrickplayEnabled, TrickplaySupported = library.TrickplaySupported, TrickplayGenerate = library.TrickplayGenerate, BoxSetsEnabled = library.BoxSetsEnabled,
         BoxSetMinMovies = library.BoxSetMinMovies, BoxSetsInSearch = library.BoxSetsInSearch, TrailerKinds = library.TrailerKinds,
+        DialogueProcessingEnabled = library.DialogueProcessingEnabled,
         RealtimeMonitoring = library.RealtimeMonitoring, SortOrder = library.SortOrder, PosterUrl = poster, LastScannedAt = library.LastScannedAt,
         ScanWarningCode = library.ScanWarningCode, ScanWarningMessage = library.ScanWarningMessage, ScanWarningAt = library.ScanWarningAt,
     };

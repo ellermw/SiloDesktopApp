@@ -162,7 +162,8 @@ public sealed partial class AdminIntegrationsPage
         var login = _login; if (login == null) return null;
         if (status.AttemptId == login.AttemptId && status.LoginResult == "connected")
         {
-            AdminSettingsUi.UpdateLiveText(_domainStatus, status.FirstConnection ? "ChatGPT connected. The server's initial text model settings have been enabled; reload and review them." : "ChatGPT account connected.");
+            _writesRecaps = null; // A new account can change what the text model does.
+            AdminSettingsUi.UpdateLiveText(_domainStatus, status.FirstConnection ? AdminText.T("web.admin.settings.ai.chatgptConnection.welcomeTitle") + ". " + AdminText.T("web.admin.settings.ai.chatgptConnection.welcomeDescription") : "ChatGPT account connected.");
             _loginDialog?.Hide(); ClearLogin();
         }
         else if ((status.AttemptId == login.AttemptId && status.LoginResult is "failed" or "expired") || DateTimeOffset.UtcNow >= login.ExpiresAt)

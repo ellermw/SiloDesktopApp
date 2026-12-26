@@ -90,6 +90,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
     {
         if (_active || _location == null) return;
         _active = true; _retired = false;
+        _writesRecaps = null; _writesRecapsShown = false;
         _authority.AvailabilityChanged -= OnAuthorityChanged; _authority.AvailabilityChanged += OnAuthorityChanged;
         var keys = _route switch { AdminRoute.AiSettings => AdminIntegrationsSettings.AiKeys, AdminRoute.Recommendations => AdminIntegrationsSettings.RecommendationKeys, _ => AdminIntegrationsSettings.CompatibilityKeys };
         _controller = ActivatorUtilities.CreateInstance<AdminIntegrationSettingsController>(App.Services, keys);
@@ -98,6 +99,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         // Recommendations saves a field as focus leaves it, so its follow-up read is quiet: a foreground read would disable the control focus has just moved to.
         _controller.Saved += changedKeys => { DispatcherQueue.TryEnqueue(async () =>
         {
+            if (changedKeys.Any(key => key.StartsWith("ai.", StringComparison.Ordinal))) _writesRecaps = null;
             var quiet = _route == AdminRoute.Recommendations; _models.Clear();
             // A read already in flight may predate the save; read once more after it.
             if (_active && _domainReading) RepeatRead(quiet);
@@ -185,8 +187,12 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
             using var lease = controller.CaptureAction();
             if (_route is AdminRoute.AiSettings or AdminRoute.Recommendations)
             {
+                // Read beside the providers, so the text model's sentence is right when the form first shows.
+                var recaps = _route == AdminRoute.AiSettings ? ReadWritesRecapsAsync(lease) : Task.CompletedTask;
                 var providers = await _api.GetProvidersAsync(lease);
+                await recaps;
                 if (!Current(controller)) return;
+                ShowTextModelDescription();
                 _providers = providers.Providers; _providerTypes = providers.Types; _providersRead = true; _providersFailed = false; ReconcileProviderEditor();
                 if (_route == AdminRoute.AiSettings)
                 {
@@ -340,6 +346,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
                 if (Current(controller))
                 {
                     _busy = false;
+                    _writesRecaps = null; // A command can change the account or provider behind the text model.
                     // A read that began before the command settled may predate its effect; read once more after it.
                     if (!_commandUnknown) { if (_domainReading) RepeatRead(quiet: false); await RefreshDomainAsync(); }
                     if (failure != null) _domainError = failure;
