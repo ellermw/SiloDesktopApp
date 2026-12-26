@@ -59,6 +59,8 @@ public sealed class AdminActivitySession
     public string? DeviceId { get; set; }
     public string? DevicePlatform { get; set; }
     public bool? IsJellyfinClient { get; set; }
+    /// <summary><c>tv</c> for a play started from a Live channel, else <c>library</c> (official #7062); absent on older servers.</summary>
+    public string? Origin { get; set; }
     public long? LifecycleSeq { get; set; }
 
     // A pause or resume can keep an event's position while clearing its observation time.
