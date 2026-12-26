@@ -59,7 +59,7 @@ internal sealed class GuideView : Grid, ILiveView
     private Control? _opener;
     private double _width = 1200;
     private bool _roomy = true, _wide = true, _short;
-    private bool _drawingNow, _drawAgain;
+    private bool _drawingNow, _drawAgain, _active;
     private uint _palette;
     // A held arrow key passes more programs than can be read: the details beside the grid follow it a few times a second.
     private static readonly TimeSpan PanelPace = TimeSpan.FromMilliseconds(160);
@@ -80,7 +80,7 @@ internal sealed class GuideView : Grid, ILiveView
         _earlier = Arrow("chevron-left", () => _model.Shift(-1));
         _later = Arrow("chevron-right", () => _model.Shift(1));
         _nowChip = JumpChip(() => _model.JumpTo(null));
-        _jumps = [.. Enumerable.Range(0, 3).Select(at => JumpChip(() => { if (at < _model.Jumps.Count) _model.JumpTo(_model.Jumps[at].StartMs); }))];
+        _jumps = [.. Enumerable.Range(0, 3).Select(at => JumpChip(() => { if (at < _model.Jumps.Count) _model.JumpTo(_model.Jumps[at]); }))];
         _jumpMenu = LiveUi.Pill("SecondaryButtonStyle", 32, new(10, 0, 10, 0), LiveUi.IconLabel(LiveIcon.Create("clock", 16, LiveUi.Resource("SecondaryForegroundBrush")), _jumpText));
         _jumpMenu.Click += (_, _) => OpenJumps();
         _day.VerticalAlignment = VerticalAlignment.Center;
@@ -245,6 +245,8 @@ internal sealed class GuideView : Grid, ILiveView
 
     void ILiveView.Activate()
     {
+        if (_active) return;
+        _active = true;
         LiveChannelFindings.Changed += OnFinding;
         // The theme may be another one by now: mixed colors are made of it.
         if (GuidePaint.Rgb("SurfaceBrush") is var palette && palette != _palette)
@@ -257,6 +259,7 @@ internal sealed class GuideView : Grid, ILiveView
 
     void ILiveView.Deactivate()
     {
+        _active = false;
         LiveChannelFindings.Changed -= OnFinding;
         _sheet?.Close();
         _grid.CloseCard();
@@ -292,6 +295,7 @@ internal sealed class GuideView : Grid, ILiveView
     // What this session learned by trying a channel overrides the server's word.
     private void OnFinding(string channelId) => DispatcherQueue.TryEnqueue(() =>
     {
+        if (!_active) return;
         _context.Version++;
         ((ILiveView)this).Redraw();
     });
@@ -360,14 +364,14 @@ internal sealed class GuideView : Grid, ILiveView
             // In a small window only Tomorrow has a chip of its own; the hours are in the menu.
             var there = at < jumps.Count && (!few || jumps[at].IsTomorrow);
             _jumps[at].Button.Show(there);
-            var active = at < jumps.Count && _model.JumpedTo == jumps[at].StartMs;
+            var active = at < jumps.Count && _model.JumpedTo == jumps[at].AtMs;
             if (there)
             {
                 _jumps[at].Say(JumpText(jumps[at]), true);
                 _jumps[at].Set(active);
             }
         }
-        if (few && _model.JumpedTo is { } to && !jumps.Any(jump => jump.IsTomorrow && jump.StartMs == to)) menu = _context.Time.Time(DateTimeOffset.FromUnixTimeMilliseconds(to));
+        if (few && _model.JumpedTo is { } to && !jumps.Any(jump => jump.IsTomorrow && jump.AtMs == to)) menu = _context.Time.Time(DateTimeOffset.FromUnixTimeMilliseconds(to));
         _jumpMenu.Show(few);
         _jumpText.Set(menu ?? "");
         _jumpText.Show(menu != null);
@@ -392,7 +396,7 @@ internal sealed class GuideView : Grid, ILiveView
         foreach (var jump in _model.Jumps)
         {
             var item = new MenuFlyoutItem { Text = JumpText(jump) };
-            item.Click += (_, _) => _model.JumpTo(jump.StartMs);
+            item.Click += (_, _) => _model.JumpTo(jump);
             menu.Items.Add(item);
         }
         menu.ShowAt(_jumpMenu);

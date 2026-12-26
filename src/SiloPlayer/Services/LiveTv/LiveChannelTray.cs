@@ -6,7 +6,7 @@ namespace SiloPlayer.Services.LiveTv;
 
 /// <summary>
 /// The channel list of the player: opened by its button or by a digit typed while watching, closed by a pick, by its cross, by
-/// Escape and by a press on the picture. It belongs to the channel it was opened from: another one, or leaving, closes it.
+/// Escape and by a press on the picture. A channel change closes the list but leaves the guide docked beside the new picture.
 /// UI thread only.
 /// </summary>
 public sealed class LiveChannelTray(PlayerService player, TvReadCoordinator reads, SettingsService settings) : ITvChannelTray
@@ -24,11 +24,45 @@ public sealed class LiveChannelTray(PlayerService player, TvReadCoordinator read
 
     public void Type(LiveChannelPlayback channel, string digit)
     {
-        if (_open is { } open) open.Panel.Type(digit);
+        if (_open?.Dock is { } dock) dock.TryHandleKey(digit[0]);
+        else if (_open?.Panel is { } panel) panel.Type(digit);
         else Show(channel, digit);
     }
 
     public void Close() => _open?.Close();
+
+    public void ChannelChanged(string channelId)
+    {
+        if (_open?.Dock is { } dock) dock.SetChannel(channelId);
+        else Close();
+    }
+
+    internal bool TryOpenGuide(LiveChannelPlayback channel, ILivePage page, string browse)
+    {
+        if (player.LiveStage is not { } stage || channel.ChannelId is not { } current) return false;
+        Close();
+        ILiveDock? dock = null;
+        try
+        {
+            dock = page.CreateDock(current, browse);
+            Present(new(player, stage, channel, null, dock));
+        }
+        catch (NotSupportedException) when (dock == null) { return false; }
+        catch (Exception error)
+        {
+            LocalLog.AppendException("errors.txt", error, "live_guide_dock");
+            if (_open != null) Close();
+            else dock?.Dispose();
+        }
+        return true;
+    }
+
+    private void Present(ChannelTrayWindow window)
+    {
+        window.Closed += () => { if (ReferenceEquals(_open, window)) _open = null; };
+        _open = window;
+        window.Show();
+    }
 
     private void Show(LiveChannelPlayback channel, string? number)
     {
@@ -63,9 +97,7 @@ public sealed class LiveChannelTray(PlayerService player, TvReadCoordinator read
                 },
                 Close = Close,
             });
-            window.Closed += () => { if (ReferenceEquals(_open, window)) _open = null; };
-            _open = window;
-            window.Show();
+            Present(window);
         }
         catch (Exception error)
         {

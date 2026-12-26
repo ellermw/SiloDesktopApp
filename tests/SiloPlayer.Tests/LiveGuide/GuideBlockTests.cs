@@ -133,6 +133,16 @@ public sealed class GuideBlockReaderTests
     }
 
     [Fact]
+    public async Task ARepeatedIdAcrossAPartialResponseKeepsBothAirings()
+    {
+        var block = await Read(ask => ask.From == 0
+            ? new() { End = GuideMade.At(120), Items = [GuideMade.Row("a", 0, 120, GuideMade.Program("film", 0, 120))] }
+            : new() { Items = [GuideMade.Row("a", 120, 360, GuideMade.Program("film", 120, 360))] });
+        Assert.Equal("program:0-120 program:120-360", GuideMade.Cells(block.Rows[0]));
+        Assert.Equal(GuideMade.At(120), block.Rows[0].Cells[1].Program!.StartAt);
+    }
+
+    [Fact]
     public async Task ADifferentCellThatOverlapsStartsWhereTheRowEnds()
     {
         var block = await Read(ask => ask switch
@@ -218,6 +228,19 @@ public sealed class GuideJoinTests
 
     private static SheetBlock Join(SheetBlock? before, GuideBlock lead, params GuideBlock[] parts)
         => GuideJoin.Stretches(parts, lead, id => before?.Rows.FirstOrDefault(row => row.Channel.Id == id));
+
+    [Fact]
+    public void RepeatedIdsAtTheStretchBoundaryAreSeparateAirings()
+    {
+        foreach (var listing in new string?[] { null, "none" })
+        {
+            var first = Block(0, ("a", [GuideMade.Program("film", 0, 360, listing: listing)]));
+            var next = Block(6, ("a", [GuideMade.Program("film", 360, 720, listing: listing)]));
+            var row = Join(null, first, first, next).Rows[0];
+            Assert.Equal(2, row.Cells.Count);
+            Assert.Equal(next.Rows[0].Cells[0].Key, row.CellAt(GuideMade.Ms(360))!.Key);
+        }
+    }
 
     [Fact]
     public void WhatCrossesFromOneStretchIntoTheNextIsOneCell()

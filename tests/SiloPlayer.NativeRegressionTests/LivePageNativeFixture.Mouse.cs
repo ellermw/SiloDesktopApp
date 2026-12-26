@@ -18,13 +18,16 @@ internal static partial class LivePageNativeFixture
         var player = (FakePlayer)provider.GetRequiredService<ILiveChannelPlayer>();
         var settings = provider.GetRequiredService<SettingsService>();
         var guide = await OpenGuideAsync(provider);
-        if (!await Mouse.IsFreeAsync())
-        {
-            Program.Log("INFO: somebody uses this machine: the guide was not tried with its mouse.");
-            return;
-        }
+        if (!await Mouse.IsFreeAsync()) throw new InvalidOperationException("live-guide-mouse requires an interactive desktop with verifiable idle input for one minute. No mouse checks ran.");
         using var mouse = new Mouse();
         await Task.Delay(400);
+        // Unlike the other fixture parts, a failure must stop all further physical input, including after a failed drag.
+        async Task MousePart(string name, Func<Task> run)
+        {
+            Program.Log("INFO: " + name);
+            await run();
+            mouse.Verify();
+        }
         var card = guide.Grid.GetType().GetField("_card", Any)!.GetValue(guide.Grid)!;
         FrameworkElement? Card() => card.GetType().GetProperty("Surface", Any)!.GetValue(card) as FrameworkElement;
         var info = (FrameworkElement)guide.Grid.GetType().GetField("_info", Any)!.GetValue(guide.Grid)!;
@@ -41,15 +44,14 @@ internal static partial class LivePageNativeFixture
             await Task.Delay(300);
         }
 
-        // The first press can go to bringing the window to the front.
-        await Part("mouse arrives", async () =>
+        await MousePart("mouse arrives", async () =>
         {
             await mouse.GoAsync(Middle(Descendants(LivePageOf(provider)).OfType<TextBlock>().First(text => text.Text == "Live")));
             await mouse.ClickAsync();
             Check(mouse.IsOver, "the mouse is over the fixture's window");
         });
 
-        await Part("hover card", async () =>
+        await MousePart("hover card", async () =>
         {
             await ResetAsync();
             await mouse.GoAsync(guide.PointOf("ch-9001", wide));
@@ -83,7 +85,7 @@ internal static partial class LivePageNativeFixture
             await Until(() => Card() == null && guide.Scroller.VerticalOffset > top + 20, "it goes as the guide moves");
         });
 
-        await Part("tooltip", async () =>
+        await MousePart("tooltip", async () =>
         {
             await ResetAsync();
             // Half an hour long: too narrow for all it says.
@@ -96,7 +98,7 @@ internal static partial class LivePageNativeFixture
             await Until(() => !Popups().Any(popup => popup.Child is ToolTip { IsLoaded: true }), "one that is whole has none", 4);
         });
 
-        await Part("click", async () =>
+        await MousePart("click", async () =>
         {
             await ResetAsync();
             var chosen = OnNow("ch-9005");
@@ -129,7 +131,7 @@ internal static partial class LivePageNativeFixture
             await Task.Delay(700);
         });
 
-        await Part("drag", async () =>
+        await MousePart("drag", async () =>
         {
             await ResetAsync();
             var (left, top, selected, opened) = (guide.Scroller.HorizontalOffset, guide.Scroller.VerticalOffset, guide.Model.Selected!.Cell.Key, player.Opened.Count);
@@ -160,7 +162,7 @@ internal static partial class LivePageNativeFixture
             CheckTexts(guide, "after a pull");
         });
 
-        await Part("wheel", async () =>
+        await MousePart("wheel", async () =>
         {
             await ResetAsync();
             var (left, top) = (guide.Scroller.HorizontalOffset, guide.Scroller.VerticalOffset);
@@ -180,7 +182,7 @@ internal static partial class LivePageNativeFixture
             Check(guide.Scroller.VerticalOffset < top + step - 20, "and over the channel column the wheel scrolls as well");
         });
 
-        await Part("column handle", async () =>
+        await MousePart("column handle", async () =>
         {
             var handle = Descendants(guide.Grid).OfType<Control>().First(node => node.GetType().Name == "GuideColumnHandle");
             var at = Middle(handle);
@@ -208,11 +210,15 @@ internal static partial class LivePageNativeFixture
         private readonly OverlappedPresenter? _presenter = s_window.AppWindow.Presenter as OverlappedPresenter;
         private readonly Windows.Graphics.PointInt32 _position = s_window.AppWindow.Position;
         private readonly ScreenPoint _before;
-        private bool _down;
+        private ScreenPoint _expected;
+        private uint _lastInput;
+        private bool _down, _arrived;
 
         internal Mouse()
         {
-            GetCursorPos(out _before);
+            if (!GetCursorPos(out _before) || !Last(out _lastInput) || unchecked((uint)Environment.TickCount - _lastInput) < 60_000)
+                throw new InvalidOperationException("Cannot establish idle mouse ownership.");
+            _expected = _before;
             if (_presenter != null) _presenter.IsAlwaysOnTop = true;
             s_window.AppWindow.Move(new(8, 8));
             s_window.AppWindow.Show(true);
@@ -235,12 +241,30 @@ internal static partial class LivePageNativeFixture
 
         internal bool IsOver => GetCursorPos(out var at) && GetAncestor(WindowFromPoint(at), 2) == _handle;
 
+        private static bool Last(out uint time)
+        {
+            var input = new LastInput { Size = 8 };
+            var known = GetLastInputInfo(ref input);
+            time = input.Time;
+            return known;
+        }
+
+        private bool OwnsPointer(bool hitTest) => GetForegroundWindow() == _handle && Last(out var last) && last == _lastInput
+            && GetCursorPos(out var at) && at.X == _expected.X && at.Y == _expected.Y
+            && (!hitTest || GetAncestor(WindowFromPoint(at), 2) == _handle);
+
+        internal void Verify(bool hitTest = true)
+        {
+            if (!OwnsPointer(hitTest)) throw new InvalidOperationException("Mouse checks aborted: unexpected input, cursor movement or loss of the fixture window.");
+        }
+
         /// <summary>Moves to a place in the window in small steps, as a hand does.</summary>
         internal async Task GoAsync(Point to, int ms = 160)
         {
             var scale = s_root.XamlRoot.RasterizationScale;
             var end = new ScreenPoint { X = (int)Math.Round(to.X * scale), Y = (int)Math.Round(to.Y * scale) };
-            if (!ClientToScreen(_handle, ref end) || !GetCursorPos(out var start)) throw new InvalidOperationException("The mouse has no way to the window.");
+            if (!ClientToScreen(_handle, ref end) || GetAncestor(WindowFromPoint(end), 2) != _handle) throw new InvalidOperationException("The mouse has no way to the window.");
+            var start = _expected;
             var clock = Stopwatch.StartNew();
             for (double part = 0; part < 1;)
             {
@@ -250,28 +274,40 @@ internal static partial class LivePageNativeFixture
             }
             await Task.Delay(ms > 120 ? 60 : 4);
             // Nothing is pressed or turned anywhere but in this window.
-            if (!IsOver) throw new InvalidOperationException("Something else stands over the fixture's window.");
+            Verify();
+            _arrived = true;
         }
 
         /// <summary>As the mouse itself reports it: a window is not told of a pointer that is only put somewhere.</summary>
-        private static void Move(int x, int y)
+        private void Move(int x, int y)
         {
             // Over all screens, in 65,536ths of their width and height.
             var (left, top, width, height) = (GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79));
             static uint Part(int at, int whole) => (uint)((at * 65536L + 32768) / whole);
-            mouse_event(0x0001 | 0x8000 | 0x4000, Part(x - left, width), Part(y - top, height), 0, 0);
+            var next = new ScreenPoint { X = x, Y = y };
+            if (_arrived && GetAncestor(WindowFromPoint(next), 2) != _handle) throw new InvalidOperationException("Movement would leave the fixture window.");
+            Inject(0x0001 | 0x8000 | 0x4000, Part(x - left, width), Part(y - top, height), moving: true);
+            _expected = next;
         }
 
-        internal void Down() { _down = true; mouse_event(2, 0, 0, 0, 0); }
-        internal void Up() { _down = false; mouse_event(4, 0, 0, 0, 0); }
+        private void Inject(uint flags, uint x = 0, uint y = 0, uint data = 0, bool moving = false)
+        {
+            Verify(hitTest: !moving || _arrived);
+            mouse_event(flags, x, y, data, 0);
+            if (flags == 2 || flags == 4) _down = flags == 2;
+            if (!Last(out _lastInput)) throw new InvalidOperationException("Lost mouse input tracking.");
+        }
+
+        internal void Down() => Inject(2);
+        internal void Up() => Inject(4);
         internal async Task ClickAsync() { Down(); await Task.Delay(35); Up(); await Task.Delay(35); }
-        internal void Wheel(int notches) => mouse_event(0x0800, 0, 0, unchecked((uint)(notches * 120)), 0);
-        internal void WheelAcross(int notches) => mouse_event(0x1000, 0, 0, unchecked((uint)(notches * 120)), 0);
+        internal void Wheel(int notches) => Inject(0x0800, data: unchecked((uint)(notches * 120)));
+        internal void WheelAcross(int notches) => Inject(0x1000, data: unchecked((uint)(notches * 120)));
 
         public void Dispose()
         {
-            if (_down) Up();
-            SetCursorPos(_before.X, _before.Y);
+            if (_down) mouse_event(4, 0, 0, 0, 0);
+            else if (OwnsPointer(true)) SetCursorPos(_before.X, _before.Y);
             if (_presenter != null) _presenter.IsAlwaysOnTop = false;
             s_window.AppWindow.Move(_position);
         }
@@ -284,6 +320,7 @@ internal static partial class LivePageNativeFixture
         [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref ScreenPoint point);
         [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
+        [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
         [DllImport("user32.dll")] private static extern nint WindowFromPoint(ScreenPoint point);
         [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flag);
         [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, nuint extra);

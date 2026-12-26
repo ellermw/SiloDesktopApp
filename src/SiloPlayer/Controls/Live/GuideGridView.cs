@@ -264,7 +264,7 @@ internal sealed partial class GuideGridView : UserControl
             if (_listOpens)
             {
                 _listOpens = false;
-                if (_model.IsNarrowed) top = 0;
+                if (_model.IsNarrowed) top = _model.FirstRow * _layout.RowHeight;
                 else
                 {
                     var opening = _model.OpeningChannelId is { } id ? _sheet.IndexOf(id) ?? _model.OpeningRow : _model.OpeningRow;
@@ -278,7 +278,7 @@ internal sealed partial class GuideGridView : UserControl
                 _moved = moved.Number;
                 top = (top ?? Top) + moved.Shift * _layout.RowHeight;
             }
-            if (_model.Reveal is { } reveal && reveal.Number != _revealed && _sheet.IndexOf(reveal.ChannelId) is { } shown)
+            if (_model.Reveal is { } reveal && reveal.Number != _revealed && (_sheet.IndexOf(reveal.ChannelId) ?? reveal.Row) is { } shown)
             {
                 _revealed = reveal.Number;
                 top = _layout.TopFor(shown, top ?? Top);
@@ -365,6 +365,7 @@ internal sealed partial class GuideGridView : UserControl
         _card.Away();
         HideHover();
         Report();
+        PlaceFailed();
         DrawRuler();
         if (NeedsWork()) QueueWork();
     }

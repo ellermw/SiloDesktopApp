@@ -185,9 +185,10 @@ public partial class PlayerService
             SkipSeconds = () => (SeekIntervals.VideoBack, SeekIntervals.VideoForward),
             Times = LiveTimesNow,
             ZoneLabel = LiveZoneLabel,
-            OpenGuide = page == null ? null : () => _ = OpenGuideAsync(page, browse, owner.ProfileId),
+            OpenGuide = page == null ? null : () => _ = OpenGuideAsync(page, LiveBrowse.Parse(browse) with { View = LiveView.Guide }, owner.ProfileId),
+            // A search in the player is always of the whole lineup, not the list playback started in.
             ShowInGuide = page?.CanShowInGuide != true ? null
-                : (id, at) => _ = OpenGuideAsync(page, LiveBrowse.Parse(browse).ShowInGuide(id, at).ToString(), owner.ProfileId),
+                : (id, at) => _ = OpenGuideAsync(page, LiveBrowse.Everything.ShowInGuide(id, at), owner.ProfileId),
             Tray = App.Services.GetService<ITvChannelTray>(),
             Scheduled = App.Services.GetService<IScheduledChannelPlayer>(),
             Online = IsLiveOnline(owner.BaseUrl),
@@ -201,8 +202,12 @@ public partial class PlayerService
         LogToFile("state_trace.txt", "Live channel opened");
     }
 
-    private async Task OpenGuideAsync(ILivePage page, string? browse, string? profileId)
+    private async Task OpenGuideAsync(ILivePage page, LiveBrowse address, string? profileId)
     {
+        if (_live is not { IsStopped: false } live || _closing) return;
+        var browse = address.ToString();
+        if (App.Services.GetService<ITvChannelTray>() is LiveChannelTray tray && (LiveStage == null || tray.TryOpenGuide(live, page, browse))) return;
+        // A host without a dock can only show the full page after the player leaves.
         await CloseAsync();
         page.Open(browse, profileId);
     }

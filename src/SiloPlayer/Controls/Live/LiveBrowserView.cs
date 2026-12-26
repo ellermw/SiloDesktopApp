@@ -172,6 +172,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
             return;
         }
         if ((App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1) != _context.TextScale) Remake(_model.Browse);
+        if (_view is GuideView { IsOutdated: true }) SwitchView();
         _active = true;
         AskForArtwork();
         _reads.ViewerChanged += OnViewerChanged;
@@ -179,7 +180,6 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         _reads.Clock.Changed += OnMoment;
         _context.Now = _reads.Clock.Now;
         TellTime(force: false);
-        if (_view is GuideView { IsOutdated: true }) SwitchView();
         _model.Activate();
         _view.Activate();
         _clock.Start();

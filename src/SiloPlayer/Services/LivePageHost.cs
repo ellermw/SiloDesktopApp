@@ -31,6 +31,8 @@ internal sealed class LivePageHost(NavigationService navigation, LivePageSetting
     /// <summary>The acting profile's settings as last read; null when they have not been.</summary>
     internal LivePageSettingsValues? KnownSettings => settings.Known;
 
+    public bool CanShowInGuide => true;
+
     public void Open(string? browse, string? profileId) => navigation.Navigate<LivePage>(new LivePageArgs(browse, profileId));
 
     public ILiveDock CreateDock(string channelId, string? browse) => new Dock(channelId, browse);

@@ -172,7 +172,7 @@ internal static class GuideJoin
         var kind = GuideCell.KindOf(a);
         return kind == GuideCell.KindOf(b) && kind switch
         {
-            GuideCellKind.Program or GuideCellKind.Unlisted => a.Program!.Id == b.Program!.Id,
+            GuideCellKind.Program or GuideCellKind.Unlisted => a.Program!.Id == b.Program!.Id && a.Program.StartAt == b.Program.StartAt,
             GuideCellKind.Block => a.Block!.StartAt == b.Block!.StartAt,
             _ => true,
         };

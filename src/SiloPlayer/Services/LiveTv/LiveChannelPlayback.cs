@@ -57,6 +57,7 @@ public interface ITvChannelTray
     void Toggle(LiveChannelPlayback channel);
     /// <summary>A digit typed while watching: the list opens on that number, or goes on with the one being typed in it.</summary>
     void Type(LiveChannelPlayback channel, string digit);
+    void ChannelChanged(string channelId) => Close();
     void Close();
 }
 
@@ -348,7 +349,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
     {
         var go = ++_goes;
         // The list is of the channel it was opened from.
-        if (_channelId != null && _channelId != channelId) CloseList();
+        if (_channelId != null && _channelId != channelId) _deps.Tray?.ChannelChanged(channelId);
         _channelId = channelId;
         _picked = channel;
         _restored = _returning = _rejoining = _disabled = false;

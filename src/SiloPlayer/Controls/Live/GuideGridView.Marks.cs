@@ -171,7 +171,7 @@ internal sealed partial class GuideGridView
     private sealed class FailedBand
     {
         internal readonly Border Element = new() { Background = LiveUi.Resource("CardBackgroundBrush") };
-        private readonly StackPanel _said = new() { Orientation = Orientation.Horizontal, Spacing = 12, Padding = new(12), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        private readonly Grid _said = LiveUi.Columns(12, LiveUi.Star, LiveUi.Auto);
         private readonly TextBlock _text = LiveUi.Text(14, brush: "SecondaryTextBrush", lineHeight: 20);
         private readonly Button _again;
         internal Rect At;
@@ -182,15 +182,17 @@ internal sealed partial class GuideGridView
             _again.FontSize = 12;
             _again.FontWeight = FontWeights.SemiBold;
             _again.Click += (_, _) => retry();
+            _said.HorizontalAlignment = HorizontalAlignment.Left;
+            _said.VerticalAlignment = VerticalAlignment.Top;
             _text.VerticalAlignment = VerticalAlignment.Center;
             _said.Children.Add(_text);
-            _said.Children.Add(_again);
+            _said.Children.Add(_again.At(column: 1));
             Element.Child = _said;
             LiveMessage.LiveSetting(_text);
             drawing.Read(Element);
         }
 
-        internal void Show(Rect at, double left)
+        internal void Show(Rect at, Rect viewport)
         {
             _text.Set(LiveStrings.Get("web.tv.guide.loadFailed", "The guide couldn\u2019t be loaded."));
             if (_again.Content as string is var said && LiveStrings.Get("common.tryAgain", "Try again") is var again && said != again) _again.Content = again;
@@ -199,9 +201,16 @@ internal sealed partial class GuideGridView
                 At = at;
                 Put(Element, at);
             }
-            // Placed as the view stops, not by the compositor: it has a button to press.
-            var into = Math.Clamp(left - at.X, 0, Math.Max(0, at.Width - 280));
-            if (_said.Margin.Left != into) _said.Margin = new(into, 0, 0, 0);
+            // The band includes overscan. Only the part past the frozen column and below the ruler is reachable.
+            var visible = at;
+            visible.Intersect(viewport);
+            _said.Show(!visible.IsEmpty);
+            if (visible.IsEmpty) return;
+            var inset = Math.Clamp((visible.Height - 28) / 2, 0, 12);
+            _said.Margin = new(visible.X - at.X, visible.Y - at.Y + inset, 0, 0);
+            _said.MaxWidth = visible.Width;
+            _said.Padding = visible.Width >= 140 ? new(12, 0, 12, 0) : new(0);
+            _text.Show(visible.Width >= 180);
         }
     }
 
@@ -253,7 +262,7 @@ internal sealed partial class GuideGridView
                 if (_failedBands.Count == wrongs) _failedBands.Add(new(_drawing, () => _model.Retry()));
                 var band = _failedBands[wrongs++];
                 if (!_failed.Children.Contains(band.Element)) _failed.Children.Add(band.Element);
-                band.Show(at, Left);
+                band.Show(at, BandViewport);
             }
             else
             {
@@ -269,7 +278,9 @@ internal sealed partial class GuideGridView
         DrawPlaces();
     }
 
-    private void PlaceFailed() { foreach (var band in _failedBands) if (_failed.Children.Contains(band.Element)) band.Show(band.At, Left); }
+    private Rect BandViewport => new(Left, Top, _layout.LanesWidth, _layout.RowsHeight);
+
+    private void PlaceFailed() { foreach (var band in _failedBands) if (_failed.Children.Contains(band.Element)) band.Show(band.At, BandViewport); }
 
     /// <summary>Before the first answer each row has a bar where its programs will be.</summary>
     private void DrawPlaces()

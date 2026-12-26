@@ -123,8 +123,13 @@ internal sealed class GuideHoverCard
         _view = new ProgramPanelView(_context, OpenTitle, ProgramPanelLayout.Card);
         _surface = new Border
         {
-            Width = Math.Min(Width, _grid.XamlRoot.Size.Width - 2 * Margin), Background = LiveUi.Resource("PopoverBrush"), BorderBrush = LiveUi.Resource("BorderBrush"), BorderThickness = new(1),
-            CornerRadius = new(16), Child = _view, Opacity = 0,
+            Background = LiveUi.Resource("PopoverBrush"), BorderBrush = LiveUi.Resource("BorderBrush"), BorderThickness = new(1),
+            CornerRadius = new(16), Opacity = 0,
+            Child = new ScrollViewer
+            {
+                Content = _view, IsTabStop = false, HorizontalScrollMode = ScrollMode.Disabled,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            },
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_surface, LiveStrings.Get("web.tv.detail.title", "Program details"));
         _surface.PointerEntered += (_, _) => _timer.Stop();
@@ -132,6 +137,8 @@ internal sealed class GuideHoverCard
         // Its foot stands at the cell: what comes later is added upwards.
         _surface.SizeChanged += (_, _) => Place();
         _popup = new Popup { XamlRoot = _grid.XamlRoot, Child = _surface, IsLightDismissEnabled = false, ShouldConstrainToRootBounds = true };
+        _popup.XamlRoot.Changed += OnRootChanged;
+        Fit(_popup.XamlRoot);
         Localized.SetDirection(_surface, true);
         Draw();
         _details.IsShown = true;
@@ -162,11 +169,22 @@ internal sealed class GuideHoverCard
 
     internal void Refresh() => Draw();
 
+    private void OnRootChanged(XamlRoot root, XamlRootChangedEventArgs args) => Fit(root);
+
+    private void Fit(XamlRoot root)
+    {
+        if (_surface == null || _open == null) return;
+        _surface.Width = Math.Clamp(root.Size.Width - 2 * Margin, 0, Width);
+        _surface.MaxHeight = Math.Max(0, root.Size.Height - 2 * Margin);
+        _openAt = _grid.BoundsOf(_open.Row.Channel.Id, _open.Cell.Key) ?? _openAt;
+        Place();
+    }
+
     /// <summary>Over the cell at the mouse, or under it where there is no room, and always inside the window.</summary>
     private void Place()
     {
         if (_popup == null || _surface == null || _openAt is not { } at || _open == null || _surface.ActualHeight <= 0) return;
-        var window = _grid.XamlRoot.Size;
+        var window = _popup.XamlRoot.Size;
         var left = Math.Clamp(_grid.WindowX(_open.X) - _surface.ActualWidth / 2, Margin, Math.Max(Margin, window.Width - _surface.ActualWidth - Margin));
         var over = at.Top - Offset - _surface.ActualHeight;
         var under = at.Bottom + Offset;
@@ -180,6 +198,7 @@ internal sealed class GuideHoverCard
     {
         _timer.Stop();
         if (_popup == null) return;
+        _popup.XamlRoot.Changed -= OnRootChanged;
         _window?.RemoveHandler(UIElement.PointerPressedEvent, _pressedAway);
         _window?.RemoveHandler(UIElement.KeyDownEvent, _typed);
         _popup.IsOpen = false;

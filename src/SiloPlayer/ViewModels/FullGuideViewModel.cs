@@ -36,7 +36,7 @@ public enum GuideMode
 public readonly record struct GuideGo(long? ToMs, int Number);
 
 /// <summary>A channel to bring on screen. Each has its own number.</summary>
-public readonly record struct GuideShowChannel(string ChannelId, int Number);
+public readonly record struct GuideShowChannel(string ChannelId, int Number, int? Row = null);
 
 /// <summary>A cell and the row it is in.</summary>
 public sealed record GuidePlace(GuideRow Row, GuideCell Cell);
@@ -88,7 +88,9 @@ public sealed class FullGuideViewModel : IDisposable
     private Pick? _picked;
     private Waiting? _waiting;
     private GuidePlace? _lastDefault;
-    private (string ChannelId, DateTimeOffset At)? _shownTarget;
+    private string? _defaultList;
+    private (string ChannelId, DateTimeOffset At, string List)? _destination;
+    private bool _targetPending;
     private (GuideSheet Sheet, long Minute, IReadOnlyList<GuideMatch> Matches)? _matches;
     private (long Minute, TimeZoneInfo Zone, IReadOnlyList<GuideJump> Jumps)? _jumps;
 
@@ -126,7 +128,7 @@ public sealed class FullGuideViewModel : IDisposable
     private GuideSheetEngine Engine => IsNarrowed ? _found : _listed;
     public GuideSheetState State => Engine.Current;
     /// <summary>The row the list shown is at: where the viewer was in it.</summary>
-    public int FirstRow => IsNarrowed ? 0 : _listed.FirstRow;
+    public int FirstRow => Engine.FirstRow;
     /// <summary>The row of the channel the guide opens at; null when it has none, or that is not known yet.</summary>
     public int? OpeningRow { get; private set; }
     public string? OpeningChannelId => Request.TargetChannelId ?? Request.ChannelId;
@@ -167,9 +169,10 @@ public sealed class FullGuideViewModel : IDisposable
         get
         {
             var now = Now.ToUnixTimeMilliseconds();
-            if (_view is not { } view || view.ToMs <= view.FromMs) return Mode == GuideMode.Jump ? DateTimeOffset.FromUnixTimeMilliseconds(_jumpMs) : Now;
+            if (Mode == GuideMode.Jump) return DateTimeOffset.FromUnixTimeMilliseconds(_jumpMs);
+            if (_view is not { } view || view.ToMs <= view.FromMs) return Now;
             var shown = new GuideSpan(GuideFrame.StepStart(view.FromMs), GuideFrame.StepStart(view.ToMs) + GuideFrame.StepMs);
-            return shown.Contains(now) ? Now : DateTimeOffset.FromUnixTimeMilliseconds(Mode == GuideMode.Jump ? _jumpMs : (view.FromMs + view.ToMs) / 2);
+            return shown.Contains(now) ? Now : DateTimeOffset.FromUnixTimeMilliseconds((view.FromMs + view.ToMs) / 2);
         }
     }
 
@@ -196,7 +199,6 @@ public sealed class FullGuideViewModel : IDisposable
             }
             else _typing.Change(SearchSettle, Timeout.InfiniteTimeSpan);
         }
-        if (request.TargetChannelId == null) _shownTarget = null;
         Read();
         _dirty = true;
     }
@@ -270,11 +272,28 @@ public sealed class FullGuideViewModel : IDisposable
     private void Read()
     {
         if (!_active || _disposed || _spanMs <= 0) return;
+        (string, DateTimeOffset, string)? target = Request is { TargetChannelId: { } id, TargetAt: { } at } ? (id, at, FoundKey) : null;
+        if (target != _destination)
+        {
+            _destination = target;
+            _targetPending = target != null;
+            _opening?.Leave();
+            _opening = null;
+            if (_targetPending) _openingKnown = false;
+            OpeningRow = null;
+            Wait(null);
+        }
         FindOpening();
-        if (_openingKnown) _listed.Show(Request.List, _spanMs, OpeningRow);
-        if (IsNarrowed) _found.Show(FoundFilter, _spanMs);
+        if (_targetPending && !_openingKnown) return;
+        if (_openingKnown) _listed.Show(Request.List, _spanMs, IsNarrowed && _targetPending ? null : OpeningRow);
+        if (IsNarrowed) _found.Show(FoundFilter, _spanMs, _targetPending ? OpeningRow : null);
         else _found.PutAway();
-        ShowTarget();
+        if (_targetPending && _destination is { } destination)
+        {
+            _targetPending = false;
+            if (OpeningRow is { } row) Engine.SeeRows(row, row);
+            ShowProgram(destination.ChannelId, destination.At, onAir: false, row: OpeningRow);
+        }
     }
 
     /// <summary>Where the channel is that the guide opens at: it can be anywhere in a lineup of thousands.</summary>
@@ -287,7 +306,8 @@ public sealed class FullGuideViewModel : IDisposable
             _openingKnown = true;
             return;
         }
-        _opening ??= _reads.PlaceOf(Request.List, id).Watch(() => _post(() =>
+        var filter = _targetPending ? FoundFilter : Request.List;
+        _opening ??= _reads.PlaceOf(filter, id).Watch(() => _post(() =>
         {
             if (_disposed || _opening == null) return;
             using var _ = Quietly();
@@ -298,14 +318,6 @@ public sealed class FullGuideViewModel : IDisposable
         (_openingKnown, OpeningRow) = (true, state.Data?.Row);
         _opening.Leave();
         _opening = null;
-    }
-
-    /// <summary>The program the page was opened at, shown once: when the grid's width is known, which says how much time is read.</summary>
-    private void ShowTarget()
-    {
-        if (Request is not { TargetChannelId: { } id, TargetAt: { } at } || _shownTarget == (id, at)) return;
-        _shownTarget = (id, at);
-        ShowProgram(id, at, onAir: false);
     }
 
     // ---- where the viewer is --------------------------------------------------------------------------------------
@@ -323,7 +335,7 @@ public sealed class FullGuideViewModel : IDisposable
         _found.See(view);
         // The first word from the grid after it was sent to now is where following began.
         if (Mode == GuideMode.Now && _followFromMs == null) _followFromMs = view.FromMs;
-        else if (!(Mode == GuideMode.Now && Math.Abs(view.FromMs - _followFromMs!.Value) <= FollowToleranceMs || Mode == GuideMode.Jump && Math.Abs(view.FromMs - _jumpMs) <= ArrivedMs))
+        else if (!(Mode == GuideMode.Now && Math.Abs(view.FromMs - _followFromMs!.Value) <= FollowToleranceMs || Mode == GuideMode.Jump && Go.ToMs is { } start && Math.Abs(view.FromMs - start) <= ArrivedMs))
         {
             // Scrolled by hand. Back where Now would put the grid, it follows the clock again.
             if (Math.Abs(view.FromMs - (now - NowLeadMs)) <= FollowToleranceMs) (Mode, _followFromMs) = (GuideMode.Now, view.FromMs);
@@ -354,12 +366,17 @@ public sealed class FullGuideViewModel : IDisposable
     /// Goes to a time, or to now. It also moves the selection, unlike scrolling past a program to compare it with others: the
     /// same channel, at that time.
     /// </summary>
-    public void JumpTo(long? ms)
+    public void JumpTo(long? ms) => JumpTo(ms, null);
+
+    public void JumpTo(GuideJump jump) => JumpTo(jump.StartMs, jump.AtMs);
+
+    private void JumpTo(long? ms, long? destination)
     {
         if (_disposed) return;
         if (Request.TargetChannelId != null) TargetLeft?.Invoke();
         using var _ = Quietly();
         var at = GoTo(ms);
+        if (destination is { } instant) at = _jumpMs = instant;
         var row = RowOf(Selected?.Row.Channel.Id)?.Row ?? State.Sheet?.Rows.FirstOrDefault();
         Wait(row == null ? null : new(row.Channel.Id, at, FoundKey));
         if (row != null) Reveal = new(row.Channel.Id, (Reveal?.Number ?? 0) + 1);
@@ -373,12 +390,12 @@ public sealed class FullGuideViewModel : IDisposable
     /// Shows a program of a channel: the grid goes to its time (to now for one on air) unless that is on screen, its row is
     /// brought in view, and it is picked once its time is read.
     /// </summary>
-    public void ShowProgram(string channelId, DateTimeOffset startAt, bool onAir)
+    public void ShowProgram(string channelId, DateTimeOffset startAt, bool onAir, int? row = null)
     {
         using var _ = Quietly();
         var at = onAir ? Now.ToUnixTimeMilliseconds() : startAt.ToUnixTimeMilliseconds();
         if (_view?.Contains(at) != true) GoTo(onAir ? null : at);
-        Reveal = new(channelId, (Reveal?.Number ?? 0) + 1);
+        Reveal = new(channelId, (Reveal?.Number ?? 0) + 1, row);
         Wait(new(channelId, at, null));
         _dirty = true;
     }
@@ -439,6 +456,11 @@ public sealed class FullGuideViewModel : IDisposable
     private void Settle()
     {
         var sheet = State.Sheet;
+        if (_defaultList != State.ListKey || _lastDefault is { } last && sheet is { IsWhole: true } && sheet.IndexOf(last.Row.Channel.Id) == null)
+        {
+            _defaultList = State.ListKey;
+            _lastDefault = null;
+        }
         var now = Now.ToUnixTimeMilliseconds();
         // A jump never keeps another list's details waiting.
         if (_waiting is { ListKey: { } key } && key != FoundKey) Wait(null);

@@ -63,7 +63,7 @@ public sealed record LiveBrowse
 
     /// <summary>What the profile left the page on, on a plain visit; an address that names a filter stands as it is.</summary>
     public LiveBrowse Restore(LiveGuideChoices left)
-        => NamesFilter ? this : this with { CollectionId = left.CollectionId, Favorites = left.Favorites, Group = left.Group };
+        => NamesFilter || TargetChannelId != null ? this : this with { CollectionId = left.CollectionId, Favorites = left.Favorites, Group = left.Group };
 
     /// <summary>What to keep of this place for the next visit.</summary>
     public LiveGuideChoices Keep(LiveGuideChoices choices) => choices with { CollectionId = CollectionId, Favorites = Favorites, Group = Group };

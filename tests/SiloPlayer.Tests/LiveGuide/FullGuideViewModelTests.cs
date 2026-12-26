@@ -20,6 +20,7 @@ public sealed class FullGuideViewModelTests
         public readonly TvHarness H = new() { Revision = "rev" };
         public readonly List<string> Asked = [];
         public int Total = 200;
+        public int ProgramOffsetMinutes;
         public string Blocks = "ch-3";
         public Func<int, bool> Finds = row => row is 4 or 7;
         public string? Matched;
@@ -45,7 +46,10 @@ public sealed class FullGuideViewModelTests
                 Asked.Add("place " + Value("around"));
                 var at = int.Parse(Value("around")![3..], CultureInfo.InvariantCulture);
                 if (at >= Total) return TvHarness.Problem(404, "not_found");
-                return TvHarness.Json($$"""{"items":[{{TvJson.Channel("ch-" + at)}}],"page":{"has_more":false},"position":{"offset":{{at}},"total":{{Total}}},"lineup_revision":"rev"}""");
+                var lineup = Enumerable.Range(0, Total).Where(row => Value("program_kind") == null || Finds(row)).ToList();
+                var offset = lineup.IndexOf(at);
+                if (offset < 0) return TvHarness.Problem(404, "not_found");
+                return TvHarness.Json($$"""{"items":[{{TvJson.Channel("ch-" + at)}}],"page":{"has_more":false},"position":{"offset":{{offset}},"total":{{lineup.Count}}},"lineup_revision":"rev"}""");
             }
             if (request.Path.Contains("/programs/"))
             {
@@ -76,7 +80,8 @@ public sealed class FullGuideViewModelTests
 
         private IEnumerable<string> Cells(string channel, DateTimeOffset start, DateTimeOffset end)
         {
-            for (var at = new DateTimeOffset(start.UtcTicks / TimeSpan.TicksPerHour * TimeSpan.TicksPerHour, TimeSpan.Zero); at < end; at = at.AddHours(1))
+            var first = new DateTimeOffset(start.UtcTicks / TimeSpan.TicksPerHour * TimeSpan.TicksPerHour, TimeSpan.Zero).AddMinutes(ProgramOffsetMinutes);
+            for (var at = first > start ? first.AddHours(-1) : first; at < end; at = at.AddHours(1))
             {
                 var (from, to) = (at < start ? start : at, at.AddHours(1) > end ? end : at.AddHours(1));
                 if (from >= to) continue;
@@ -211,6 +216,21 @@ public sealed class FullGuideViewModelTests
     }
 
     [Fact]
+    public void ADefaultOutsideTheNewListDoesNotFollowTheViewerDaysAhead()
+    {
+        using var g = new Guide().Open();
+        g.See(72 * Hour);
+        g.Rest();
+        Assert.Equal("Title ch-70@0", g.Title);
+        g.Total = 20;
+        g.Show(g.Request with { List = new() { CollectionId = "kids" } });
+        g.Rest();
+        Assert.Equal(20, g.View.State.Sheet!.Total);
+        Assert.Null(g.View.Selected);
+        Assert.Null(g.View.Details.Panel);
+    }
+
+    [Fact]
     public void WhenTheScheduleChangesUnderAPickWhatIsOnAtItsTimeTakesItsPlace()
     {
         using var g = new Guide().Open();
@@ -260,6 +280,24 @@ public sealed class FullGuideViewModelTests
         // Back where Now would put it, it follows the clock again.
         g.See(-20 * Minute);
         Assert.Equal(GuideMode.Now, g.View.Mode);
+    }
+
+    [Fact]
+    public void QuickJumpsSelectTheAdvertisedInstantNotTheRulerStart()
+    {
+        var zone = TimeZoneInfo.CreateCustomTimeZone("Quarter", TimeSpan.FromMinutes(345), "Quarter", "Quarter");
+        using var g = new Guide { ProgramOffsetMinutes = 15 };
+        g.Open(g.Request with { Zone = zone });
+        foreach (var jump in g.View.Jumps)
+        {
+            g.View.JumpTo(jump);
+            g.Arrive();
+            g.Rest();
+            Assert.Equal(jump.AtMs - 15 * Minute, g.View.Go.ToMs);
+            Assert.Equal(jump.AtMs, g.View.JumpedTo);
+            Assert.Equal(jump.AtMs, g.View.Day.ToUnixTimeMilliseconds());
+            Assert.Equal(jump.AtMs, g.View.Selected!.Cell.Program!.StartAt.ToUnixTimeMilliseconds());
+        }
     }
 
     [Fact]
@@ -388,6 +426,41 @@ public sealed class FullGuideViewModelTests
     }
 
     // ---- an address with a program ---------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task ANewTargetOnARetainedGuideSupersedesAnUnfinishedLookup()
+    {
+        using var g = new Guide { Total = 16_000 };
+        g.Open();
+        g.View.Deactivate();
+        var respond = g.H.Respond;
+        var held = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        g.H.Respond = request => request.Query.GetValueOrDefault("around") == "ch-4000" ? held.Task : respond(request);
+        g.Show(g.Request with { TargetChannelId = "ch-4000", TargetAt = TvTestClock.Start.AddHours(12) });
+        g.View.Activate();
+        var delayed = Assert.Single(g.H.Requests, request => request.Query.GetValueOrDefault("around") == "ch-4000");
+        g.Show(g.Request with { TargetChannelId = "ch-8000", TargetAt = TvTestClock.Start.AddHours(26) });
+        g.Rest();
+        Assert.Equal("Title ch-8000@26", g.Title);
+        held.SetResult(await respond(delayed));
+        await g.H.Rest();
+        Assert.Equal(8000, g.View.OpeningRow);
+        Assert.Equal("Title ch-8000@26", g.Title);
+        g.Show(g.Request with { TargetChannelId = "ch-12000" });
+        g.Rest();
+        Assert.Equal("Title ch-12000@26", g.Title);
+    }
+
+    [Fact]
+    public void ATypeFilteredTargetOpensAtItsFilteredPosition()
+    {
+        using var g = new Guide { Total = 2000, Finds = row => row % 2 == 0 };
+        g.Open(new() { Ready = true, Kind = "news", TargetChannelId = "ch-1600", TargetAt = TvTestClock.Start.AddHours(12) });
+        g.Rest();
+        Assert.Equal(800, g.View.OpeningRow);
+        Assert.Equal(800, g.View.State.Sheet!.IndexOf("ch-1600"));
+        Assert.Equal("Title ch-1600@12", g.Title);
+    }
 
     [Fact]
     public void AnAddressWithAProgramOpensAtItOnceAndIsLeftByTheNextJump()

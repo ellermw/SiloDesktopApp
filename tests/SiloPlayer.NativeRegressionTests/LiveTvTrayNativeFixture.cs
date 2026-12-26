@@ -50,7 +50,8 @@ internal static partial class LiveTvPlaybackNativeFixture
     private sealed class Guide : ILivePage
     {
         internal bool Enabled { get; set; }
-        public bool CanShowInGuide => true;
+        internal bool UseHost { get; set; } = true;
+        public bool CanShowInGuide => Enabled;
         internal List<(string? Browse, string? ProfileId)> Opened { get; } = [];
         public void Open(string? browse, string? profileId) => Opened.Add((browse, profileId));
         public ILiveDock CreateDock(string channelId, string? browse) => throw new NotSupportedException();
@@ -89,9 +90,9 @@ internal static partial class LiveTvPlaybackNativeFixture
         await WatchAsync(server, viewer => viewer.RunTrayAsync(guide), services =>
         {
             typeof(App).Assembly.GetType("SiloPlayer.Services.LiveTvServices", throwOnError: true)!.GetMethod("AddLiveTv", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!.Invoke(null, [services]);
-            // Use the real On Now host until the step that supplies a target-aware guide.
+            // Exercise a page without targets, a full-page-only host and the registered guide.
             var host = services.Last(entry => entry.ServiceType == typeof(ILivePage)).ImplementationFactory!;
-            services.AddTransient<ILivePage>(sp => guide.Enabled ? guide : (ILivePage)host(sp)).AddSingleton<ITvChannelTray, LiveChannelTray>();
+            services.AddTransient<ILivePage>(sp => guide.UseHost ? (ILivePage)host(sp) : guide).AddSingleton<ITvChannelTray, LiveChannelTray>();
         });
     }
 
@@ -104,7 +105,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             _guide = guide;
             return StepsAsync(ChipsThatComeLaterMoveNoRow, TheListOpensBesideThePicture, TheRowsSayWhatIsOn, TheKeysMoveInTheWholeLineup, ASearchLooksInAll, TheGroupsNarrowTheList,
                 PagesComeInWithoutAJump, ALiveUpdateMovesNothing, AFailedReadIsSaid, ARowPicksItsChannel, DigitsAndPressesOnThePicture, TheListFollowsTheWindow,
-                ALaterProgramPlaysItsChannelWithoutAGuide, ALaterProgramOpensTheGuide,
+                ALaterProgramPlaysItsChannelWithoutAGuide, ALaterProgramOpensTheGuide, TheRegisteredGuideKeepsTheSession,
                 NothingOfTheLibraryWasAsked, NoAddressWasLogged);
         }
 
@@ -671,7 +672,11 @@ internal static partial class LiveTvPlaybackNativeFixture
 
         private async Task ALaterProgramPlaysItsChannelWithoutAGuide()
         {
-            await StillOpenAsync();
+            await service.CloseAsync();
+            _guide.UseHost = false;
+            await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new(Playing, auth.SelectedProfileId));
+            await Watching(Playing);
+            await OpenListAsync();
             Require(!provider.GetRequiredService<ILivePage>().CanShowInGuide, "On Now advertised a guide target.");
             await TouchScroll();
             SearchBox.Focus(FocusState.Keyboard);
@@ -700,6 +705,46 @@ internal static partial class LiveTvPlaybackNativeFixture
             Require(Tray == null && service.State == PlayerState.Idle && !service.IsLiveTv, "The player stayed over the guide.");
             await PictureLeaves(0, 0);
             Program.Log("PASS: a program that starts later closes the player and opens the guide at its channel and time.");
+        }
+
+        private async Task TheRegisteredGuideKeepsTheSession()
+        {
+            _guide.UseHost = true;
+            Require(provider.GetRequiredService<ILivePage>().CanShowInGuide, "The registered guide cannot take program targets.");
+            await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new("n3", auth.SelectedProfileId, "collection=c-movies"));
+            await Watching("n3");
+            var session = server.Latest;
+            ILiveDock? Dock() => Tray is { } window ? Prop(window, "Dock") as ILiveDock : null;
+            try
+            {
+                Call(service, "OnLiveScriptMessage", (object)new[] { "silo-live-guide" });
+                await Until(() => Revealed && Dock() != null, "The player command did not dock the guide.");
+                Require(LiveBrowse.Parse(Dock()!.Browse) is { View: LiveView.Guide, CollectionId: "c-movies" }, "The dock lost the starting collection.");
+                await Until(() => Mpv.GetPropertyDouble("video-margin-ratio-right") > 0, "The picture made no room for the guide.");
+                await Watching("n3");
+                service.LiveChannelForTests()!.CloseList();
+                await Gone("The dock did not close.");
+                Require(server.Latest == session && session.EndReason == null, "Opening or closing the guide replaced playback.");
+
+                await OpenListAsync();
+                SearchBox.Text = "harbor nights";
+                await Until(() => !Model.Busy && OnScreen().Any(row => row.Id == "n4"), "The upcoming match outside the collection is missing.");
+                Invoke(OnScreen().First(row => row.Id == "n4").Row);
+                await Until(() => Revealed && Dock() != null, "An upcoming match did not dock the guide.");
+                var address = LiveBrowse.Parse(Dock()!.Browse);
+                Require(address.ShowsAll && address.TargetChannelId == "n4" && address.TargetAt == Lists.LaterAt, "The whole-lineup match was filtered out or mistimed.");
+                await Until(() => Descendants((FrameworkElement)Dock()!.View).Any(node => node.GetType().Name == "GuideView" &&
+                    Prop(node, "Model") is SiloPlayer.ViewModels.FullGuideViewModel model && model.Selected?.Cell.Program?.Title == LaterTitle), "The guide did not select the upcoming program.");
+                await Watching("n3");
+                Require(server.Latest == session && session.EndReason == null, "The match tuned another channel.");
+                var dock = Dock()!;
+                service.LiveChannelForTests()!.Pick("n6");
+                await Watching("n6");
+                Require(ReferenceEquals(dock, Dock()) && Descendants((FrameworkElement)dock.View).Any(node => node.GetType().Name == "GuideView" &&
+                    Get(node, "_page") is SiloPlayer.ViewModels.LiveViewModel { FollowedChannelId: "n6" }), "The dock did not follow the new picture.");
+            }
+            finally { await service.CloseAsync(); }
+            Require(Tray == null, "The guide remained after playback ended.");
         }
     }
 

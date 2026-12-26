@@ -203,14 +203,22 @@ internal static partial class LivePageNativeFixture
             Press(Again()!);
             await Until(() => guide.IsFilled && Again() == null, "Try again reads them");
             // One stretch of time fails: the channels stay.
+            guide.GoTo(guide.Scroller.HorizontalOffset, 12_020 * guide.Layout.RowHeight);
+            await Until(() => guide.IsFilled, "the middle of the block fills");
             Server.FailGuide = static (_, hours) => hours is >= 40 and < 60;
             guide.GoTo(guide.Layout.X(guide.NowMs + 48L * 3_600_000), guide.Scroller.VerticalOffset);
             await Until(() => Again() != null, "time that could not be read says so in its place", 25);
             await Task.Delay(300);
             await CaptureAsync(s_root, "live-guide-failed-time-1440.png");
             Check(guide.Sheet.RowAt(12_000) != null, "beside its channels");
+            var retry = Again()!;
+            var button = Bounds(retry, guide.Root);
+            Check(button.Top >= GuideLayout.RulerHeight && button.Bottom <= guide.Root.ActualHeight && button.Left >= guide.Column && button.Right <= guide.Root.ActualWidth,
+                "the retry button is inside the visible lanes: " + Say(button));
+            var hit = retry.TransformToVisual(s_root).TransformPoint(new(retry.ActualWidth / 2, retry.ActualHeight / 2));
+            Check(VisualTreeHelper.FindElementsInHostCoordinates(hit, guide.Root).Contains(retry), "the retry button can be hit in the middle of the block");
             Server.FailGuide = static (_, _) => false;
-            Press(Again()!);
+            Press(retry);
             await Until(() => guide.IsFilled && Again() == null, "and is read again too");
             Press(Named<Button>(LivePageOf(provider), "Now"));
             await Task.Delay(600);
@@ -311,6 +319,38 @@ internal static partial class LivePageNativeFixture
             guide = await OpenGuideAsync(provider);
         });
 
+        await Part("expanded hover card in a low window", async () =>
+        {
+            var card = guide.Grid.GetType().GetField("_card", Any)!.GetValue(guide.Grid)!;
+            try
+            {
+                await ResizeAsync(1440, 460);
+                var index = Server.Added + Enumerable.Range(0, 9001).Count(Listed);
+                guide.GoTo(guide.Layout.X(guide.NowMs) - 150, index * guide.Layout.RowHeight);
+                await Until(() => guide.IsFilled && guide.Sheet.RowAt(index)?.Channel.Id == "ch-9001", "the news channel is in view");
+                await Task.Delay(300);
+                var row = guide.Sheet.RowAt(index)!;
+                card.GetType().GetMethod("Over", Any)!.Invoke(card, [row, row.CellAt(guide.NowMs), guide.Column + 150]);
+                Border? SurfaceOfCard() => card.GetType().GetProperty("Surface", Any)!.GetValue(card) as Border;
+                await Until(() => SurfaceOfCard() is { Opacity: 1 } surface && Descendants(surface).OfType<Button>().Any(b => b.Content as string == "More" && Visible(b)), "the card offers the long description");
+                var surface = SurfaceOfCard()!;
+                var scroll = (ScrollViewer)surface.Child;
+                var panel = scroll.Content;
+                Press((Button)panel.GetType().GetField("_more", Any)!.GetValue(panel)!);
+                Press((Button)panel.GetType().GetField("_credits", Any)!.GetValue(panel)!);
+                await Until(() => scroll.ScrollableHeight > 0 && Shows(surface, "Mara Ellison"), "expanded description and credits scroll");
+                scroll.ChangeView(null, scroll.ScrollableHeight, null, true);
+                await Until(() => scroll.VerticalOffset > 0 && scroll.VerticalOffset >= scroll.ScrollableHeight - 1, "the bottom of the card is reachable");
+                var bounds = Bounds(surface, s_root);
+                Check(bounds.Top >= 0 && bounds.Bottom <= s_root.ActualHeight, "the expanded card stays inside the window");
+            }
+            finally
+            {
+                card.GetType().GetMethod("Close", Any)!.Invoke(card, null);
+                await ResizeAsync(1440, 1000);
+            }
+        });
+
         await Part("guide in Arabic", async () =>
         {
             var before = LocaleService.Shared.Current;
@@ -351,6 +391,29 @@ internal static partial class LivePageNativeFixture
                 Check(docked.Undrawn == 0, "every row on screen is drawn");
                 island.Content = null;
             });
+
+        await Part("retained guide activation", async () =>
+        {
+            var page = LivePageOf(provider);
+            var navigation = provider.GetRequiredService<NavigationService>();
+            var clock = provider.GetRequiredService<TvServerClock>();
+            var previous = guide.View;
+            navigation.Navigate<Page>();
+            await Until(() => !page.IsLoaded, "the retained page is inactive");
+            clock.Note(ServerNow.AddHours(7) - DateTimeOffset.UtcNow);
+            provider.GetRequiredService<ILivePage>().Open(null, null);
+            await Until(() => page.IsLoaded && GuideProbe.Of(page) is { } next && next.View != previous, "the stale guide was replaced");
+            var replacement = GuideProbe.Of(page)!;
+            int Callbacks() => (typeof(LiveChannelFindings).GetField("Changed", Any)!.GetValue(null) as Delegate)?.GetInvocationList()
+                .Count(handler => ReferenceEquals(handler.Target, replacement.View)) ?? 0;
+            Check(Callbacks() == 1, "one playback finding callback on the replacement");
+            navigation.Navigate<Page>();
+            await Until(() => !page.IsLoaded, "the replacement is inactive");
+            Check(Callbacks() == 0, "no playback finding callbacks while inactive");
+            provider.GetRequiredService<ILivePage>().Open(null, null);
+            await Until(() => page.IsLoaded, "the page returns");
+            Check(Callbacks() == 1, "only one callback on reactivation");
+        });
     }
 
     /// <summary>The guide's main regions, by where each starts and how large it is.</summary>
