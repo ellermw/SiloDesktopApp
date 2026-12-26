@@ -40,6 +40,7 @@ public sealed partial class HomePage : Page
         _settings = App.Services.GetRequiredService<SettingsService>();
         _uiCustomization = App.Services.GetRequiredService<SiloPlayer.Services.UICustomizationService>();
         this.InitializeComponent();
+        InitializeOnNow();
         SiloPlayer.Services.AppLocalization.Register(this, () => { ViewModel.RefreshLocalization(); RefreshHeroLocale(); });
         ArtworkViewport.For(ContentScrollViewer);
         SmoothWheelScrolling.Attach(ContentScrollViewer);
@@ -66,6 +67,8 @@ public sealed partial class HomePage : Page
                 App.MainWindowInstance?.SyncHomeRealtimeActivity();
                 ViewModel.SetActive(true);
                 _isRefreshingLayout = true;
+                // Before the layout arrives, so held rows are placed with the first sections.
+                ActivateOnNow();
                 load = ViewModel.LoadCommand.ExecuteAsync(null);
                 // The load has already said whether it needs the skeleton.
                 ShowLoadingShape();
@@ -255,22 +258,19 @@ public sealed partial class HomePage : Page
         // merge items from multiple featured sections.
         RefreshHero();
 
-        // Non-featured sections as rows
+        // Non-featured sections as rows, with the On Now rows among them
+        RetireOnNowRows();
         SectionsPanel.Children.Clear();
-        foreach (var section in ViewModel.Sections)
+        foreach (var slot in HomeSlots())
         {
             // F12: sections with empty Items are still loading (skeleton shown
             // by SectionRow). Include them so skeletons render.
-            var row = CreateSectionRow(section);
-
-            SectionsPanel.Children.Add(row);
+            SectionsPanel.Children.Add(slot.Section != null ? (FrameworkElement)CreateSectionRow(slot.Section) : CreateOnNowRow(slot.Row!));
         }
 
         // Empty state matches the current WebUI and links to the per-profile
         // Home Screen editor.
-        EmptyHomeState.Visibility = ViewModel.HasConfiguredSections
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        UpdateEmptyHomeState();
     }
 
     private void SynchronizeContent(string operation)
@@ -288,40 +288,58 @@ public sealed partial class HomePage : Page
         }
         else
         {
-            var desired = ViewModel.Sections;
-            var ids = desired.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
-            for (var i = SectionsPanel.Children.Count - 1; i >= 0; i--)
-                if (SectionsPanel.Children[i] is not SectionRow row || row.Section == null || !ids.Contains(row.Section.Id))
-                    SectionsPanel.Children.RemoveAt(i);
-            for (var index = 0; index < desired.Count; index++)
-            {
-                var section = desired[index];
-                var row = SectionsPanel.Children.OfType<SectionRow>().FirstOrDefault(r => r.Section?.Id == section.Id);
-                if (row == null)
-                {
-                    row = CreateSectionRow(section);
-                    SectionsPanel.Children.Insert(index, row);
-                }
-                else
-                {
-                    var oldIndex = SectionsPanel.Children.IndexOf(row);
-                    if (oldIndex != index)
-                    {
-                        SectionsPanel.Children.RemoveAt(oldIndex);
-                        SectionsPanel.Children.Insert(index, row);
-                    }
-                    if (!ReferenceEquals(row.Section, section)) row.Section = section;
-                    else row.RefreshPresentation();
-                    ConfigureSectionNavigation(row, section);
-                }
-            }
+            ReconcileRows(refreshSections: true);
             RefreshHeroIfChanged();
-            EmptyHomeState.Visibility = ViewModel.HasConfiguredSections ? Visibility.Collapsed : Visibility.Visible;
+            UpdateEmptyHomeState();
         }
         _lastRenderedRevision = ViewModel.RenderRevision;
         RecordHeroBannerHint();
         UpdateUndoBanner();
         ObserveStartupHome();
+    }
+
+    /// <summary>
+    /// Keeps every row that stays in its control, inserts the new ones and moves what moved, section rows and On Now
+    /// rows alike. Section rows are refreshed only when the sections changed.
+    /// </summary>
+    private void ReconcileRows(bool refreshSections)
+    {
+        var slots = HomeSlots();
+        var ids = slots.Where(slot => slot.Section != null).Select(slot => slot.Section!.Id).ToHashSet(StringComparer.Ordinal);
+        var feeds = slots.Where(slot => slot.Row != null).Select(slot => slot.Row!).ToHashSet();
+        for (var i = SectionsPanel.Children.Count - 1; i >= 0; i--)
+        {
+            var child = SectionsPanel.Children[i];
+            if (child is SectionRow { Section: { } kept } && ids.Contains(kept.Id)) continue;
+            if (child is HomeOnNowRow onNow)
+            {
+                if (feeds.Contains(onNow.Feed)) continue;
+                onNow.Retire();
+            }
+            SectionsPanel.Children.RemoveAt(i);
+        }
+        for (var index = 0; index < slots.Count; index++)
+        {
+            var slot = slots[index];
+            var existing = slot.Section is { } wanted
+                ? (FrameworkElement?)SectionsPanel.Children.OfType<SectionRow>().FirstOrDefault(r => r.Section?.Id == wanted.Id)
+                : SectionsPanel.Children.OfType<HomeOnNowRow>().FirstOrDefault(r => ReferenceEquals(r.Feed, slot.Row));
+            var control = existing
+                ?? (slot.Section != null ? (FrameworkElement)CreateSectionRow(slot.Section) : CreateOnNowRow(slot.Row!));
+            var oldIndex = existing == null ? -1 : SectionsPanel.Children.IndexOf(control);
+            if (oldIndex != index)
+            {
+                if (oldIndex >= 0) SectionsPanel.Children.RemoveAt(oldIndex);
+                SectionsPanel.Children.Insert(index, control);
+            }
+            if (existing is HomeOnNowRow shownRow) shownRow.Render();
+            else if (refreshSections && existing is SectionRow row && slot.Section is { } section)
+            {
+                if (!ReferenceEquals(row.Section, section)) row.Section = section;
+                else row.RefreshPresentation();
+                ConfigureSectionNavigation(row, section);
+            }
+        }
     }
 
     private void ObserveStartupHome()
@@ -466,6 +484,8 @@ public sealed partial class HomePage : Page
         foreach (var child in SectionsPanel.Children)
             if (child is SectionRow row)
                 ApplySectionRowWidth(row, width);
+            else if (child is HomeOnNowRow onNow)
+                onNow.Resize(width);
     }
 
     private static void ApplySectionRowWidth(SectionRow row, double width)
@@ -499,7 +519,7 @@ public sealed partial class HomePage : Page
         {
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (IsCurrent()) EmptyHomeState.Visibility = ViewModel.HasConfiguredSections ? Visibility.Collapsed : Visibility.Visible;
+                if (IsCurrent()) UpdateEmptyHomeState();
             });
         }
         else if (e.PropertyName == nameof(ViewModel.RenderRevision))
@@ -540,6 +560,7 @@ public sealed partial class HomePage : Page
         _isRefreshingLayout = false;
         ViewModel.SetActive(false);
         DetachRealtimeEvents();
+        DeactivateOnNow();
 
         if (_eventsAttached)
         {
