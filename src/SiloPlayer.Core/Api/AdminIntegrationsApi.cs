@@ -17,6 +17,9 @@ public sealed record AdminAiProvider(string Id, string Type, string Name, string
     public string? EnvironmentNote => DeclaredByEnvironment ? SiloPlayer.Core.Services.Admin.AdminEnvManagedSettings.NoteFor(EnvironmentVariable) : null;
 }
 public sealed record AdminAiProviderType(string Type, string Label, string DefaultBaseUrl, IReadOnlyList<string> Capabilities, bool KeyRequired);
+/// <summary>What the Watch Companion capability tells an administrator: whether the server offers it, and whether its AI
+/// settings name no text provider, so nothing would be sent.</summary>
+public sealed record AdminWatchCompanion(bool Available, bool NoTextProvider);
 public sealed record AdminAiProviders(IReadOnlyList<AdminAiProvider> Providers, IReadOnlyList<AdminAiProviderType> Types);
 public sealed record AdminAiModel(string Id, string Kind);
 public sealed record AdminAiProviderCheck(bool Success, string Message, IReadOnlyList<AdminAiModel> Models);
@@ -112,6 +115,17 @@ public sealed partial class AdminIntegrationsApi(SiloApiClient client)
         catch (ApiException error) when (error.StatusCode is 408 or >= 500) { throw new AdminIntegrationsOutcomeUnknownException(); }
         catch (ApiException error) { throw Sanitize(error); }
         catch (Exception) { throw new AdminIntegrationsOutcomeUnknownException(); }
+    }
+
+    /// <summary>A server without the capability (404, 405, 501) offers no Watch Companion; any other failure is the caller's to handle.</summary>
+    public async Task<AdminWatchCompanion> GetWatchCompanionAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
+    {
+        try
+        {
+            var body = await ReadAsync<WatchCompanionWire>(lease, HttpMethod.Get, "/api/v2/capabilities/watch-companion", null, ReadDeadline, ct).ConfigureAwait(false);
+            return new(body.State == "available", body.TextProvider == "none");
+        }
+        catch (ApiException error) when (error.StatusCode is 404 or 405 or 501) { return new(false, false); }
     }
 
     public async Task<AdminRecommendationStatus> GetRecommendationsStatusAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
@@ -253,6 +267,7 @@ public sealed partial class AdminIntegrationsApi(SiloApiClient client)
     private sealed record ProviderWire { public string? Id { get; init; } public string? Type { get; init; } public string? Name { get; init; } public string? BaseUrl { get; init; } public bool? HasApiKey { get; init; } public string[]? Capabilities { get; init; } public string[]? UsedBy { get; init; } public string? ManagedByEnvVar { get; init; } }
     private sealed record ProviderTypeWire { public string? Type { get; init; } public string? Label { get; init; } public string? DefaultBaseUrl { get; init; } public string[]? Capabilities { get; init; } public bool? KeyRequired { get; init; } }
     private sealed record ProviderCheckWire { public bool? Success { get; init; } public string? Message { get; init; } public ModelWire?[]? Models { get; init; } }
+    private sealed record WatchCompanionWire { public string? State { get; init; } public string? TextProvider { get; init; } }
     private sealed record ModelWire { public string? Id { get; init; } public string? Kind { get; init; } }
     private sealed record RecommendationStatusWire { public JobWire? Embeddings { get; init; } public JobWire? TasteProfiles { get; init; } public JobWire? Cowatch { get; init; } public JobWire? Recommendations { get; init; } public string? LockConflict { get; init; } public string? LockConflictKey { get; init; } public Dictionary<string, string?>? LockConflictArgs { get; init; } public SweepWire? StaleSweep { get; init; } public string? CacheRefreshedAt { get; init; } }
     private sealed record JobWire { public bool? Running { get; init; } public long? Count { get; init; } public long? Total { get; init; } public RunWire? LastRun { get; init; } public RunWire? LastPartialRun { get; init; } }

@@ -127,6 +127,10 @@ internal static partial class AdminLibrariesNativeFixture
         ];
         /// <summary>The server ingests seek-preview sidecars (official #6098); off is an older server.</summary>
         public bool Sidecars;
+        /// <summary>The Watch Companion capability answer (official #6930); null is a server without it (404).</summary>
+        public string? Companion;
+        /// <summary>The Movies library already has dialogue processing turned on.</summary>
+        public bool DialogueSaved;
         public bool RefreshJobCanceling;
         public bool TranslationRunning;
         public bool MetadataAiReadFails;
@@ -180,6 +184,10 @@ internal static partial class AdminLibrariesNativeFixture
                     Libraries = order.Select(id => Libraries.First(library => library.Id == id)).ToList();
                     return new HttpResponseMessage(HttpStatusCode.NoContent);
                 }
+                case "/api/v2/capabilities/watch-companion":
+                    return Companion == null ? Json("{\"title\":\"Not found\",\"status\":404}", HttpStatusCode.NotFound) : Json(Companion);
+                case "/api/v2/admin/ai/providers":
+                    return Json("{\"providers\":[{\"id\":\"writer\",\"type\":\"openai\",\"name\":\"Synthetic Writer\",\"base_url\":\"https://example.invalid/v1\",\"has_api_key\":true,\"capabilities\":[\"chat\"],\"used_by\":[\"text\"]}],\"types\":[]}");
                 case "/api/v2/libraries/capabilities":
                     return Json("{\"allowed\":true,\"box_sets\":true,\"ignore_unmatched\":true,\"realtime_monitoring\":true,\"revision\":\"r1\",\"state\":\"available\",\"trickplay\":true,\"trickplay_supported\":true" +
                         (OmitEpisodeOrderingCapability ? "" : ",\"episode_ordering\":true") + (Sidecars ? ",\"trickplay_sidecars\":true" : "") + "}");
@@ -334,13 +342,14 @@ internal static partial class AdminLibrariesNativeFixture
                 "{\"plugin_installation_id\":\"11\",\"capability_id\":\"metadata\",\"provider_slug\":\"tmdb\",\"priority\":1,\"enabled\":true,\"local\":false}," +
                 "{\"plugin_installation_id\":\"12\",\"capability_id\":\"metadata\",\"provider_slug\":\"omdb\",\"priority\":2,\"enabled\":false,\"local\":false}]}")) + "]}";
 
-        private static string LibraryJson(Lib library) =>
+        private string LibraryJson(Lib library) =>
             "{\"id\":\"" + library.Id + "\",\"name\":\"" + library.Name + "\",\"type\":\"" + library.Type + "\",\"paths\":[" + string.Join(',', library.Paths.Select(path => "\"" + path + "\"")) +
             "],\"enabled\":" + (library.Id == "3" ? "false" : "true") + ",\"metadata_language\":\"en\",\"auto_translate_metadata\":false,\"chapter_thumbnails_enabled\":false,\"chapter_thumbnails_supported\":true," +
             "\"intro_detection_enabled\":true,\"trickplay_enabled\":false,\"trickplay_supported\":true,\"box_sets_enabled\":false,\"box_set_min_movies\":2,\"box_sets_in_search\":true," +
             "\"trailer_kinds\":[\"trailer\",\"teaser\"],\"realtime_monitoring\":true,\"sort_order\":" + library.Id + ",\"last_scanned_at\":\"2026-11-15T08:00:00Z\"" +
             ",\"episode_order_provider\":\"" + library.EpisodeOrderProvider + "\"" +
             (library.Generate is { } generate ? ",\"trickplay_generate\":" + (generate ? "true" : "false") : "") +
+            (DialogueSaved && library.Id == "1" ? ",\"dialogue_processing_enabled\":true" : "") +
             (library.Poster == null ? "" : ",\"poster_url\":\"" + library.Poster + "\"") +
             (library.Warning == null ? "" : ",\"scan_warning_code\":\"" + library.Warning + "\",\"scan_warning_at\":\"2026-11-15T07:00:00Z\"") + "}";
 
@@ -369,6 +378,7 @@ internal static partial class AdminLibrariesNativeFixture
             .AddSingleton(navigation).AddSingleton(new ToastService()).AddSingleton(new SettingsService(Program.ResultDirectory))
             .AddSingleton<SettingsApi>().AddSingleton<ThemeService>().AddSingleton<AccessibilityService>()
             .AddSingleton(new MediaMaintenanceApi(client))
+            .AddSingleton(new AdminIntegrationsApi(client))
             .AddSingleton(new AdminLibrariesRealtimeSource(realtime))
             .AddAdminLibraries();
         await using var provider = services.BuildServiceProvider();
@@ -775,6 +785,7 @@ internal static partial class AdminLibrariesNativeFixture
 
             // Last of the page checks: it re-opens the controller, which resets the diagnostics already read.
             await CheckSeekPreviewSidecarsAsync(window, outer, shell, page, server);
+            await CheckDialogueCardAsync(window, outer, shell, page, server);
 
             // ── Retirement ───────────────────────────────────────────────
             await Until(() => Find<Button>(shell, "LibrariesAdd") is { IsLoaded: true, IsEnabled: true });
@@ -936,6 +947,83 @@ internal static partial class AdminLibrariesNativeFixture
         server.Libraries = server.Libraries.Select(library => library with { Generate = null }).ToList();
         await page.Controller!.OpenAsync();
         await Until(() => !Badge("sidecars only") && Find<Button>(shell, "LibrariesEdit_1") is { IsLoaded: true, IsEnabled: true });
+    }
+
+    /// <summary>Official #6930/#6941: the "Process dialogue" consent card, its provider states and a server without it.</summary>
+    private static async Task CheckDialogueCardAsync(Window window, FrameworkElement outer, AdminShellPage shell, AdminLibrariesPage page, Server server)
+    {
+        ToggleSwitch? Consent() => Find<ToggleSwitch>(shell, "LibraryEditorDialogue");
+        // The next editor opening reads the capability again, as after its 60 seconds.
+        void Stale() => typeof(AdminLibrariesController).GetField("_dialogueReadAt", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(page.Controller, null);
+        async Task OpenAsync()
+        {
+            await Until(() => Find<Button>(shell, "LibrariesEdit_1") is { IsLoaded: true, IsEnabled: true });
+            await InvokeAsync(Find<Button>(shell, "LibrariesEdit_1"));
+            await Until(() => Find<Button>(shell, "LibraryEditorTab_Advanced") != null);
+            await InvokeAsync(Find<Button>(shell, "LibraryEditorTab_Advanced"));
+            await Until(() => Find<ToggleSwitch>(shell, "LibraryEditorIntroDetection") is { IsLoaded: true });
+        }
+        async Task CloseAsync()
+        {
+            await InvokeAsync(Find<Button>(shell, "LibraryEditorCancel"));
+            await Until(() => page.EditorSession == null);
+        }
+        async Task CaptureCardAsync(string name)
+        {
+            Consent()!.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.7 });
+            await Task.Delay(300);
+            await CaptureAsync(outer, name);
+        }
+        bool Says(string text) => Texts(shell).Any(value => value.Contains(text, StringComparison.Ordinal));
+        const string unavailable = "Set up a text provider in AI Services first.";
+        const string nothingSent = "No text provider is set, so nothing is sent. Set one up in AI Services.";
+
+        await OpenAsync();
+        Check(Consent() == null, "a server without the Watch Companion capability shows no Process dialogue card");
+        await CloseAsync();
+
+        server.Companion = "{\"state\":\"available\",\"text_provider\":\"set\"}";
+        Stale(); await OpenAsync();
+        await Until(() => Consent() is { IsLoaded: true });
+        Check(Says("Process dialogue") && Says("(now Synthetic Writer)") && Says("Just said works without this."), "the consent card states what is sent and names the text provider");
+        var intro = Find<ToggleSwitch>(shell, "LibraryEditorIntroDetection")!;
+        Check(Consent()!.TransformToVisual(outer).TransformPoint(default).Y > intro.TransformToVisual(outer).TransformPoint(default).Y, "the card is last in Advanced");
+        Check(Consent() is { IsOn: false, IsEnabled: true } && !Says(unavailable), "consent is off and can be turned on");
+        await CaptureCardAsync("admin-library-dialogue.png");
+        Consent()!.IsOn = true;
+        await Until(() => page.EditorSession?.State.DialogueEnabled == true);
+        await InvokeAsync(Find<Button>(shell, "LibraryEditorSave"));
+        await Until(() => page.EditorSession == null);
+        using (var patch = JsonDocument.Parse(server.Bodies["PATCH /api/v2/libraries/1"]))
+            Check(patch.RootElement.TryGetProperty("dialogue_processing_enabled", out var sent) && sent.GetBoolean(), "turning consent on saves it");
+
+        server.Companion = "{\"state\":\"available\",\"text_provider\":\"none\"}";
+        Stale(); await OpenAsync();
+        await Until(() => Consent() is { IsLoaded: true } && Says(unavailable));
+        Check(Consent() is { IsOn: false, IsEnabled: false } && !Says("(now "), "without a text provider consent cannot be turned on");
+        await CaptureCardAsync("admin-library-dialogue-no-provider.png");
+        await CloseAsync();
+
+        server.DialogueSaved = true;
+        await page.Controller!.OpenAsync();
+        Stale(); await OpenAsync();
+        await Until(() => Consent() is { IsLoaded: true, IsOn: true } && Says(nothingSent));
+        Check(Consent()!.IsEnabled, "a saved consent can still be turned off without a provider");
+        Resize(window, 560, 800);
+        await Task.Delay(400);
+        await CaptureCardAsync("admin-library-dialogue-560.png");
+        Resize(window, 1440, 900);
+        await Task.Delay(400);
+        Consent()!.IsOn = false;
+        await Until(() => Says(unavailable) && Consent() is { IsOn: false, IsEnabled: false });
+        await InvokeAsync(Find<Button>(shell, "LibraryEditorSave"));
+        await Until(() => page.EditorSession == null);
+        using (var patch = JsonDocument.Parse(server.Bodies["PATCH /api/v2/libraries/1"]))
+            Check(patch.RootElement.TryGetProperty("dialogue_processing_enabled", out var sent) && !sent.GetBoolean(), "turning consent off saves it");
+
+        server.DialogueSaved = false; server.Companion = null;
+        await page.Controller!.OpenAsync();
+        await Until(() => Find<Button>(shell, "LibrariesEdit_1") is { IsLoaded: true, IsEnabled: true });
     }
 
     private static void Resize(Window window, int width, int height)

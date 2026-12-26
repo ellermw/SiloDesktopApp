@@ -182,7 +182,8 @@ public sealed partial class AdminLibrariesPage : Page, IAdminNavigationGuard, IA
     private void Open()
     {
         Close();
-        var controller = new AdminLibrariesController(_api, _authority, _realtime, activity: _activity);
+        var controller = new AdminLibrariesController(_api, _authority, _realtime, activity: _activity,
+            integrations: App.Services.GetService<AdminIntegrationsApi>());
         _controller = controller;
         controller.Changed += QueueRender;
         controller.Retired += OnRetired;

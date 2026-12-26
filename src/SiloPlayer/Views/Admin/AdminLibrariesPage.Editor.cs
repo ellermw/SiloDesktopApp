@@ -42,6 +42,7 @@ public sealed partial class AdminLibrariesPage
         _scroll.IsEnabled = false;
         view.Show(opener);
         _ = session.LoadAsync();
+        _ = controller.RefreshDialogueAsync();
     }
 
     /// <summary>The shell's overlay root when the page is hosted in the Admin shell, else the page itself.</summary>

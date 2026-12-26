@@ -824,6 +824,9 @@ public static class AdminText
         ["configure.native.downloads.error.periodRequired"] = "Set a period longer than zero while Downloads per period is limited.",
         ["configure.native.downloads.error.relativePath"] = "Enter an absolute path, or leave blank for the default.",
         // Manage > Libraries > Settings: official silo-server 217ff25abc5b9d0d3dc359de63349b7dc3d1d2eb.
+        ["web.admin.settings.ai.text.taglineWithRecapsAndQuestions"] = "Translates subtitles and descriptions, writes recaps, and answers viewers' questions",
+        ["web.admin.settings.ai.chatgptConnection.welcomeTitle"] = "Your ChatGPT plan is connected",
+        ["web.admin.settings.ai.chatgptConnection.welcomeDescription"] = "To use your plan for eligible text AI requests, select ChatGPT plan as the Text model provider, choose a model, and save. You can manage Silo’s access and usage limits in ChatGPT settings.",
         ["web.admin.settings.libraryMetadata.title"] = "Library & Metadata",
         ["web.admin.settings.libraryMetadata.general.group"] = "General",
         ["web.admin.settings.libraryMetadata.general.allVersions.label"] = "Show versions from all libraries",
