@@ -57,14 +57,31 @@ public sealed class CurrentPlaybackQualityTests
     [InlineData(429)]
     [InlineData(500)]
     [InlineData(503)]
-    public async Task FailedContractProbeStartsWithMainSettings(int statusCode)
+    public async Task FailedStandaloneContractProbeStartsWithPreparedMainSettings(int statusCode)
     {
         using var scope = new Fixture(); scope.Wire.ContractStatus = (HttpStatusCode)statusCode;
         scope.Manager.IsMeteredConnection = () => true;
-        await scope.Manager.StartSessionAsync(42);
+        var preferences = await PlaybackQualityPreferences.ReadAsync(scope.Client, "2160p", CancellationToken.None, metered: true);
+        await scope.Manager.StartSessionAsync(42, preferences: preferences);
         Assert.Equal("1080p", scope.Wire.Start!.Value.GetProperty("quality_preference").GetString());
         Assert.Equal(3500, scope.Wire.Start.Value.GetProperty("bandwidth_cap_kbps").GetInt32());
         Assert.Equal(0, scope.Wire.CellularReads);
+    }
+
+    [Theory]
+    [InlineData(429, 0)]
+    [InlineData(500, 12.5)]
+    [InlineData(503, 57.5)]
+    public async Task FailedContractProbeDuringStartDoesNotBypassMeteredSettings(int statusCode, double waitSeconds)
+    {
+        var clock = new PlaybackStartRetryTests.StartClock();
+        using var scope = new Fixture(clock); scope.Wire.ContractStatus = (HttpStatusCode)statusCode;
+        scope.Manager.IsMeteredConnection = () => true;
+        var error = await Assert.ThrowsAsync<ApiException>(() => scope.Manager.StartSessionAsync(42));
+        Assert.Equal(statusCode, error.StatusCode);
+        Assert.Equal(waitSeconds, clock.WaitSeconds.Sum());
+        Assert.Equal(0, scope.Wire.SettingsReads);
+        Assert.Null(scope.Wire.Start);
     }
 
     [Theory]
@@ -278,13 +295,13 @@ public sealed class CurrentPlaybackQualityTests
         public readonly SiloApiClient Client;
         public readonly PlaybackManager Manager;
         private readonly AuthService _auth;
-        public Fixture()
+        public Fixture(TimeProvider? clock = null)
         {
             Client = new(new HttpClient(Wire)); Client.SetBaseUrl("https://quality-fixture.invalid");
             _auth = new(Client, new AuthApi(Client));
             _auth.SetCurrentUser(new() { Id = "fixture", Role = "user" });
             _auth.SelectProfile("fixture", profile: new() { Id = "fixture", QualityPreference = "720p" });
-            Manager = new(new PlaybackApi(Client), new CatalogApi(Client), _auth, Client);
+            Manager = new(new PlaybackApi(Client) { StartRetryClock = clock ?? TimeProvider.System }, new CatalogApi(Client), _auth, Client);
         }
         public void Dispose() { Manager.Dispose(); _auth.Dispose(); }
     }

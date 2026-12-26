@@ -1247,9 +1247,21 @@ public partial class SiloApiClient
             browseResponse == null ? null : $"{browseResponse}-body-and-json"))
         {
             if (allowNoContent && response.StatusCode == System.Net.HttpStatusCode.NoContent) return default!;
-            var value = await ReadJsonResponseAsync<T>(response, request, ct).ConfigureAwait(false);
-            localizedRead?.EnsureCurrent();
-            return value!;
+            try
+            {
+                var value = await ReadJsonResponseAsync<T>(response, request, ct).ConfigureAwait(false);
+                localizedRead?.EnsureCurrent();
+                return value!;
+            }
+            catch (Exception ex) when (!response.IsSuccessStatusCode &&
+                ex is IOException or HttpRequestException or TimeoutException or OperationCanceledException)
+            {
+                // Problem details are optional. Losing them does not undo a definitive response or Retry-After.
+                var status = new ApiException("unknown", $"HTTP {(int)response.StatusCode}", (int)response.StatusCode,
+                    retryAfterSeconds: ReadRetryAfterSeconds(response));
+                if (ct.IsCancellationRequested) throw new OperationCanceledException(ex.Message, status, ct);
+                throw status;
+            }
         }
     }
 
