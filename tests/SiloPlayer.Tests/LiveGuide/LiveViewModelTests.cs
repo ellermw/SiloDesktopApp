@@ -56,6 +56,8 @@ public sealed class LiveViewModelTests
         public void Dispose()
         {
             H.Dispose();
+            // The page saves in the background. A newer save makes any still on its way a stale one, which writes nothing.
+            Local.Save(Local.Load());
             try { Directory.Delete(_folder, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
