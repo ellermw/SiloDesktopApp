@@ -39,6 +39,8 @@ public sealed partial class HomePage
         {
             _onNowAttached = true;
             _onNow.RowsChanged += OnNowRowsChanged;
+            _onNow.Store.RowsWritten += OnNowRowsWritten;
+            _onNow.Api.Client.ContextInvalidated += OnNowContextInvalidated;
             _onNow.ItemsInvalidated += OnNowItemsInvalidated;
             _eventChannel.EventReceived += OnTvEvent;
             _eventChannel.SnapshotReceived += OnTvSnapshot;
@@ -53,6 +55,8 @@ public sealed partial class HomePage
         if (_onNow == null || !_onNowAttached) return;
         _onNowAttached = false;
         _onNow.RowsChanged -= OnNowRowsChanged;
+        _onNow.Store.RowsWritten -= OnNowRowsWritten;
+        _onNow.Api.Client.ContextInvalidated -= OnNowContextInvalidated;
         _onNow.ItemsInvalidated -= OnNowItemsInvalidated;
         _eventChannel.EventReceived -= OnTvEvent;
         _eventChannel.SnapshotReceived -= OnTvSnapshot;
@@ -62,13 +66,31 @@ public sealed partial class HomePage
         foreach (var row in SectionsPanel.Children.OfType<HomeOnNowRow>()) row.SetActive(false);
     }
 
+    private void OnNowRowsWritten() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (_onNowAttached && _onNow != null) _ = RunOnNowAsync(_onNow.ActivateAsync());
+    });
+
+    private void OnNowContextInvalidated() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (_onNowAttached && _onNow is { OwnerCurrent: false }) _ = RunOnNowAsync(_onNow.ActivateAsync());
+    });
+
+    private Task RefreshOnNowAsync() => _onNowAttached && _onNow != null
+        ? RunOnNowAsync(_onNow.ReloadAsync()) : Task.CompletedTask;
+
     private async Task RunOnNowAsync(Task work)
     {
         try
         {
             await work;
             // Only a profile that may watch Live TV listens for its changes.
-            if (_onNowAttached && _onNow is { Live: true }) _tvSubscription ??= _eventChannel.Subscribe("tv");
+            if (_onNowAttached && _onNow is { Live: true, OwnerCurrent: true }) _tvSubscription ??= _eventChannel.Subscribe("tv");
+            else
+            {
+                _tvSubscription?.Dispose();
+                _tvSubscription = null;
+            }
         }
         catch (Exception ex) { LocalLog.AppendException("home_error.txt", ex, "on_now"); }
     }

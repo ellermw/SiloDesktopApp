@@ -102,6 +102,11 @@ public sealed partial class TvReadCoordinator : IDisposable
     /// <summary>The lineup changed: what is kept by lineup is read under the new <see cref="LineupKey"/>.</summary>
     public event Action? LineupChanged;
 
+    // Home may have been unmounted while the app-wide TV subscription was receiving frames.
+    private long _frameRevision;
+    internal long FrameRevision => Interlocked.Read(ref _frameRevision);
+    internal event Action<ApiIdentityContext>? ListsWritten;
+
     /// <summary>Raised when <see cref="WindowShown"/> changes.</summary>
     public event Action? WindowShownChanged;
 
@@ -318,6 +323,9 @@ public sealed partial class TvReadCoordinator : IDisposable
     public void Apply(TvFrameKind kind, string? eventName, string? revision)
     {
         var viewer = Current();
+        // Home may hold an older lineup than Live, and may reopen before an own-write reload finishes.
+        if (kind == TvFrameKind.Event && eventName is "tv.guide_changed" or "tv.collections_changed")
+            Interlocked.Increment(ref _frameRevision);
         Task? own;
         lock (Gate) own = viewer.OwnReload;
         if (own is { IsCompleted: false })
@@ -346,6 +354,8 @@ public sealed partial class TvReadCoordinator : IDisposable
             ? !firstSnapshot && kind != TvFrameKind.Resubscribed
             : held != null && revision != held;
         var scheduleMayHaveChanged = kind == TvFrameKind.Snapshot && !firstSnapshot || kind == TvFrameKind.Event && eventName == "tv.guide_changed";
+        if (kind != TvFrameKind.Event && (scheduleMayHaveChanged || lineupChanged))
+            Interlocked.Increment(ref _frameRevision);
         // The blocks shown move to the new lineup as it is pushed, and are read there. Those kept under any lineup are
         // marked first: one the server came back to was read before this change of the schedule.
         var rekeyed = lineupChanged && revision != null;

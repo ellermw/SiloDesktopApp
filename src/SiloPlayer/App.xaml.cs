@@ -389,7 +389,8 @@ public partial class App : Application
         services.AddLiveTv();
         // Live TV's On Now rows on Home and in Customize Home; the store shares one capability read.
         services.AddSingleton(sp => new SiloPlayer.Core.Services.HomeOnNow.HomeOnNowStore(
-            new SiloPlayer.Core.Services.HomeOnNow.HomeOnNowApi(sp.GetRequiredService<SiloApiClient>())));
+            new SiloPlayer.Core.Services.HomeOnNow.HomeOnNowApi(sp.GetRequiredService<SiloApiClient>()),
+            tv: sp.GetRequiredService<SiloPlayer.Core.Services.Tv.TvReadCoordinator>()));
         services.AddSingleton<NotificationsApi>(sp => new NotificationsApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<HistoryImportApi>(sp => new HistoryImportApi(sp.GetRequiredService<SiloApiClient>()));
         services.AddSingleton<RecommendationsApi>(sp => new RecommendationsApi(sp.GetRequiredService<SiloApiClient>()));

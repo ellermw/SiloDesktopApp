@@ -133,8 +133,8 @@ public sealed partial class SettingsPage
             if (!ViewModel.CanEditHomeSections || !args.DataView.Contains(StandardDataFormats.Text)) return;
             var sourceId = await args.DataView.GetTextAsync();
             if (!api.IsCurrentContext(context) || sourceId == targetId) return;
-            var order = ViewModel.HomeRowOrder;
-            if (order.Contains(sourceId) && order.IndexOf(targetId) is var index && index >= 0)
+            var index = HomeOnNowEditing.BeforeIndex(ViewModel.HomeRowOrder, sourceId, targetId);
+            if (index >= 0)
                 await ViewModel.MoveHomeRowAsync(sourceId, index);
         };
     }

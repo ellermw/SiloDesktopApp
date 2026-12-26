@@ -89,7 +89,7 @@ public sealed partial class HomePage : Page
 
     public async Task CatchUpAfterReconnectAsync(SiloPlayer.Core.Api.ApiRequestContext context)
     {
-        try { await ViewModel.CatchUpAfterReconnectAsync(context); }
+        try { await Task.WhenAll(ViewModel.CatchUpAfterReconnectAsync(context), RefreshOnNowAsync()); }
         catch (Exception ex) { LocalLog.AppendException("home_error.txt", ex, "transport_catchup"); }
     }
 
@@ -444,7 +444,8 @@ public sealed partial class HomePage : Page
             App.RecordUiDiagnostic($"Home scrolled offset={ContentScrollViewer.VerticalOffset:F0} extent={ContentScrollViewer.ExtentHeight:F0} viewport={ContentScrollViewer.ViewportHeight:F0}");
     }
 
-    private async void RetryLayout_Click(object sender, RoutedEventArgs e) => await ViewModel.RetryLayoutAsync();
+    private async void RetryLayout_Click(object sender, RoutedEventArgs e)
+        => await Task.WhenAll(ViewModel.RetryLayoutAsync(), RefreshOnNowAsync());
 
     private void RetryHero_Click(object sender, RoutedEventArgs e)
     {

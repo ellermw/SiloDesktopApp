@@ -49,6 +49,14 @@ public sealed class HomeOnNowSourceTests
 
 public sealed class HomeOnNowEditTests
 {
+    [Theory]
+    [InlineData("on-now:r", "c", 2)]
+    [InlineData("on-now:r", "b", 1)]
+    [InlineData("c", "on-now:r", 1)]
+    [InlineData("a", "on-now:r", 0)]
+    public void DropTargetsThePlaceBeforeTheNamedRow(string source, string target, int expected)
+        => Assert.Equal(expected, HomeOnNowEditing.BeforeIndex(["a", "on-now:r", "b", "c"], source, target));
+
     private static HomeOnNowEditRow Row(string id, string? after, bool own = true)
         => new(id, id, id, new HomeOnNowSource(HomeOnNowSource.Favorites), 10, after, own, Shown: true, Available: true);
 
@@ -110,6 +118,39 @@ public sealed class HomeOnNowEditTests
 
 public sealed class HomeOnNowApiTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData("W/\"v1\"")]
+    [InlineData("*")]
+    public async Task EditingRequiresAStrongValidatorButViewingDoesNot(string? validator)
+    {
+        var wire = new HomeOnNowWire { Validator = validator };
+        var api = wire.Api();
+        var context = api.Client.CaptureContext();
+        Assert.Single((await api.GetRowsAsync(context, editing: false)).Items);
+        await Assert.ThrowsAsync<InvalidDataException>(() => api.GetRowsAsync(context, editing: true));
+    }
+
+    [Fact]
+    public async Task GroupPickerFollowsEveryAdvancingCursor()
+    {
+        var wire = new HomeOnNowWire();
+        var api = wire.Api();
+        var page = 0;
+        wire.Reply = path =>
+        {
+            Assert.Equal("/api/v2/tv/groups?limit=1000" + (page == 0 ? "" : "&cursor=" + page), path);
+            page++;
+            return JsonSerializer.Serialize(new
+            {
+                items = new[] { new { name = "Group " + page, channel_count = 1 } },
+                page = new { has_more = page < 51, next_cursor = page.ToString() }, lineup_revision = "1"
+            });
+        };
+        var groups = await api.GetGroupNamesAsync(api.Client.CaptureContext());
+        Assert.Equal("Group 51", groups[^1]);
+    }
+
     [Fact]
     public async Task AServerWithoutLiveTvIsNoCapabilityAndAsksOnce()
     {
@@ -260,6 +301,205 @@ public sealed class HomeOnNowRowsTests
         => new(new HomeOnNowStore(wire.Api()), () => settings, _ => { }, () => canPlay);
 
     [Fact]
+    public async Task FailedRefreshKeepsCardsOnlyForTheSameQuery()
+    {
+        var wire = new HomeOnNowWire();
+        var rows = Rows(wire, new AppSettings());
+        await rows.ActivateAsync();
+        var feed = Assert.Single(rows.Rows);
+        await rows.ReadItemsAsync(feed, 300);
+        var cards = feed.Items;
+        wire.RowList = """{"items":[{"id":"r1","title":"Renamed","after":"s1","source":"favorites","item_limit":12}]}""";
+        await rows.RefreshAsync();
+        wire.Reply = path => path.Contains("/on-now?") ? "null" : null;
+        await rows.ReadItemsAsync(feed, 300);
+        Assert.Same(cards, feed.Items);
+        Assert.False(feed.Failed);
+        wire.RowList = """{"items":[{"id":"r1","source":"group","group":"News","item_limit":12}]}""";
+        await rows.RefreshAsync();
+        await rows.ReadItemsAsync(feed, 300);
+        Assert.Null(feed.Items);
+        Assert.True(feed.Failed);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, true)]
+    [InlineData(HttpStatusCode.OK, false)]
+    [InlineData(HttpStatusCode.NotFound, false)]
+    [InlineData(HttpStatusCode.Conflict, false)]
+    [InlineData(HttpStatusCode.BadRequest, false)]
+    public async Task LateReadCannotReplaceAnEditedSource(HttpStatusCode status, bool empty)
+    {
+        var settings = new AppSettings();
+        var wire = new HomeOnNowWire();
+        var rows = Rows(wire, settings);
+        await rows.ActivateAsync();
+        var feed = Assert.Single(rows.Rows);
+        await rows.ReadItemsAsync(feed, 300);
+        var gate = wire.HoldNext("/api/v2/tv/on-now");
+        wire.OnNowStatus = status;
+        if (empty) wire.OnNow = """{"items":[]}""";
+        var old = rows.ReadItemsAsync(feed, 300);
+        await gate.Started.WaitAsync(TimeSpan.FromSeconds(5));
+        wire.RowList = """{"items":[{"id":"r1","title":"News","source":"collection","collection_id":"c1","item_limit":6}]}""";
+        rows.Store.NoteRowsWritten();
+        await rows.ActivateAsync();
+        Assert.Same(feed, Assert.Single(rows.Rows));
+        Assert.True(feed.Held);
+        Assert.Null(feed.Items);
+        Assert.Equal(0, feed.Total);
+        Assert.Single(HomeOnNowHint.Get(settings, "https://on-now.invalid", "p1"));
+        Assert.True(rows.NeedsRead(feed));
+        wire.OnNowStatus = HttpStatusCode.OK;
+        wire.OnNow = """{"items":[{"channel":{"id":"news"}}]}""";
+        await rows.ReadItemsAsync(feed, 300);
+        Assert.Contains("limit=6&collection_id=c1", wire.Requests[^1].Path);
+        gate.Release();
+        await old;
+        Assert.Equal("news", Assert.Single(feed.Items!).Channel.Id);
+        Assert.False(feed.Gone || feed.Failed || rows.NeedsRead(feed));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, true)]
+    [InlineData(HttpStatusCode.OK, false)]
+    [InlineData(HttpStatusCode.BadRequest, false)]
+    public async Task InvalidationDuringAReadGetsOneFollowUpEvenWithoutATimer(HttpStatusCode status, bool empty)
+    {
+        var wire = new HomeOnNowWire { OnNowStatus = status };
+        if (empty) wire.OnNow = """{"items":[]}""";
+        var rows = Rows(wire, new AppSettings());
+        await rows.ActivateAsync();
+        var feed = Assert.Single(rows.Rows);
+        Task? followUp = null;
+        rows.ItemsInvalidated += () => { if (rows.NeedsRead(feed)) followUp = rows.ReadItemsAsync(feed, 300); };
+        var gate = wire.HoldNext("/api/v2/tv/on-now");
+        var old = rows.ReadItemsAsync(feed, 300);
+        await gate.Started.WaitAsync(TimeSpan.FromSeconds(5));
+        await rows.ReloadAsync();
+        await rows.ReloadAsync();
+        Assert.Null(followUp);
+        wire.OnNowStatus = HttpStatusCode.OK;
+        wire.OnNow = """{"items":[{"channel":{"id":"new"}}]}""";
+        gate.Release();
+        await old;
+        Assert.NotNull(followUp);
+        await followUp!;
+        Assert.Equal("new", Assert.Single(feed.Items!).Channel.Id);
+        Assert.Equal(2, wire.Requests.Count(request => request.Path.Contains("/on-now?")));
+    }
+
+    [Fact]
+    public async Task AccessChangeRetiresCardsAndFlightsButTransportCatchUpDoesNot()
+    {
+        var wire = new HomeOnNowWire();
+        var rows = Rows(wire, new AppSettings());
+        await rows.ActivateAsync();
+        var feed = Assert.Single(rows.Rows);
+        await rows.ReadItemsAsync(feed, 300);
+        var client = rows.Api.Client;
+        Assert.True(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true));
+        await rows.ActivateAsync();
+        Assert.Same(feed, Assert.Single(rows.Rows));
+        var gate = wire.HoldNext("/api/v2/tv/on-now");
+        var old = rows.ReadItemsAsync(feed, 300);
+        await gate.Started.WaitAsync(TimeSpan.FromSeconds(5));
+        wire.Capabilities = """{"state":"available","allowed":false,"home_rows":false}""";
+        client.InvalidateAccessContext();
+        Assert.False(rows.OwnerCurrent);
+        await rows.ActivateAsync();
+        gate.Release();
+        await old;
+        Assert.Null(feed.Items);
+        Assert.False(rows.Live);
+        Assert.Empty(rows.Rows);
+    }
+
+    [Fact]
+    public async Task FirstSnapshotRecoversAFailedLoadAndZoneTimeoutKeepsTheRows()
+    {
+        var wire = new HomeOnNowWire { Reply = _ => "not json" };
+        var rows = Rows(wire, new AppSettings());
+        await rows.ActivateAsync();
+        Assert.Empty(rows.Rows);
+        wire.Reply = path => path.Contains("/settings/") ? throw new TaskCanceledException() : null;
+        await rows.HandleTvAsync(null, default);
+        Assert.Single(rows.Rows);
+        Assert.Equal(TimeZoneInfo.Local, rows.Zone);
+    }
+
+    [Fact]
+    public async Task CatchUpBetweenCapabilityAndRowsUsesANewRequestContext()
+    {
+        var wire = new HomeOnNowWire();
+        var rows = Rows(wire, new AppSettings());
+        var client = rows.Api.Client;
+        wire.Reply = path =>
+        {
+            if (path.EndsWith("/capabilities", StringComparison.Ordinal))
+            {
+                wire.Reply = null;
+                Assert.True(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true));
+            }
+            return null;
+        };
+        await rows.ActivateAsync();
+        Assert.Single(rows.Rows);
+    }
+
+    [Fact]
+    public async Task LiveWritesAndGuideFramesInvalidateACachedHome()
+    {
+        var wire = new HomeOnNowWire();
+        var rows = Rows(wire, new AppSettings());
+        await rows.ActivateAsync();
+        var feed = Assert.Single(rows.Rows);
+        await rows.ReadItemsAsync(feed, 300);
+        await rows.Store.Tv.SetFavoriteAsync("ch-1", true);
+        await rows.ActivateAsync();
+        Assert.True(rows.NeedsRead(feed));
+        await rows.ReadItemsAsync(feed, 300);
+        rows.Store.Tv.Apply(SiloPlayer.Core.Services.Tv.TvFrameKind.Event, "tv.guide_changed", "1");
+        await rows.ActivateAsync();
+        Assert.True(rows.NeedsRead(feed));
+    }
+
+    [Fact]
+    public async Task TimedOutFavoriteTurnsBackAndRequiresReconciliation()
+    {
+        var wire = new HomeOnNowWire { Reply = path => path.Contains("/favorites/") ? throw new TaskCanceledException() : null };
+        var rows = Rows(wire, new AppSettings());
+        await rows.ActivateAsync();
+        var feed = Assert.Single(rows.Rows);
+        await rows.ReadItemsAsync(feed, 300);
+        Assert.False(await rows.SetFavoriteAsync("ch-1", true));
+        Assert.False(Assert.Single(feed.Items!).Channel.Favorite);
+        Assert.True(rows.NeedsRead(feed));
+    }
+
+    [Fact]
+    public async Task RapidFavoriteClicksAreOrderedAndReadsKeepThePendingChoice()
+    {
+        var wire = new HomeOnNowWire();
+        var rows = Rows(wire, new AppSettings());
+        await rows.ActivateAsync();
+        var feed = Assert.Single(rows.Rows);
+        await rows.ReadItemsAsync(feed, 300);
+        var gate = wire.HoldNext("/api/v2/tv/favorites/");
+        var first = rows.SetFavoriteAsync("ch-1", true);
+        await gate.Started.WaitAsync(TimeSpan.FromSeconds(5));
+        await rows.ReadItemsAsync(feed, 300);
+        Assert.True(Assert.Single(feed.Items!).Channel.Favorite);
+        var second = rows.SetFavoriteAsync("ch-1", false);
+        Assert.False(Assert.Single(feed.Items!).Channel.Favorite);
+        Assert.DoesNotContain(wire.Requests, request => request.Method == "DELETE");
+        gate.Release();
+        await Task.WhenAll(first, second);
+        Assert.Equal(["PUT", "DELETE"], wire.Requests.Where(r => r.Path.Contains("/favorites/")).Select(r => r.Method));
+        Assert.False(Assert.Single(feed.Items!).Channel.Favorite);
+    }
+
+    [Fact]
     public async Task ABuildThatCannotPlayAChannelAsksNothing()
     {
         var wire = new HomeOnNowWire();
@@ -362,6 +602,25 @@ public sealed class HomeOnNowRowsTests
 
 internal sealed class HomeOnNowWire : HttpMessageHandler
 {
+    internal string? Validator = "\"v1\"";
+    internal string RowList = """{"items":[{"id":"r1","title":"Now","source":"favorites","item_limit":12,"after":null,"own":true,"hidden":false,"available":true}]}""";
+    internal Func<string, string?>? Reply;
+    private Func<string, Task>? _hold;
+
+    internal (Task Started, Action Release) HoldNext(string prefix)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _hold = path =>
+        {
+            if (!path.StartsWith(prefix, StringComparison.Ordinal)) return Task.CompletedTask;
+            _hold = null;
+            started.SetResult();
+            return release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        };
+        return (started.Task, release.SetResult);
+    }
+
     internal sealed record Request(string Method, string Path, string? Body, string? IfMatch);
     internal readonly List<Request> Requests = [];
     internal string? Capabilities = """{"state":"available","allowed":true,"home_rows":true}""";
@@ -386,17 +645,22 @@ internal sealed class HomeOnNowWire : HttpMessageHandler
         var path = request.RequestUri!.PathAndQuery;
         Requests.Add(new(request.Method.Method, path, request.Content == null ? null : await request.Content.ReadAsStringAsync(ct),
             request.Headers.TryGetValues("If-Match", out var match) ? match.First() : null));
+        if (Reply?.Invoke(path) is { } reply) return Json(reply);
         if (path == "/api/v2/tv/capabilities") return Capabilities == null ? new(HttpStatusCode.NotFound) : Json(Capabilities);
         if (path.StartsWith("/api/v2/tv/home-rows", StringComparison.Ordinal))
         {
             if (request.Method == HttpMethod.Put) return new(PutStatus);
-            var rows = Json("""{"items":[{"id":"r1","title":"Now","source":"favorites","item_limit":12,"after":null,"own":true,"hidden":false,"available":true}]}""");
-            rows.Headers.TryAddWithoutValidation("ETag", "\"v1\"");
+            var rows = Json(RowList);
+            if (Validator != null) rows.Headers.TryAddWithoutValidation("ETag", Validator);
             return rows;
         }
-        if (path.StartsWith("/api/v2/tv/on-now", StringComparison.Ordinal))
-            return OnNowStatus == HttpStatusCode.OK ? Json(OnNow) : new(OnNowStatus);
-        if (path.StartsWith("/api/v2/tv/favorites/", StringComparison.Ordinal)) return new(FavoriteStatus);
+        if (path.StartsWith("/api/v2/tv/on-now", StringComparison.Ordinal) || path.StartsWith("/api/v2/tv/favorites/", StringComparison.Ordinal))
+        {
+            var response = path.Contains("/favorites/") ? new HttpResponseMessage(FavoriteStatus)
+                : OnNowStatus == HttpStatusCode.OK ? Json(OnNow) : new HttpResponseMessage(OnNowStatus);
+            if (_hold != null) await _hold(path);
+            return response;
+        }
         if (path.StartsWith("/api/v2/settings/values/effective", StringComparison.Ordinal))
             return Json("""{"items":[{"key":"tv.timezone","value":"UTC","source":"default"}],"revision":39}""");
         return new(HttpStatusCode.NotFound);

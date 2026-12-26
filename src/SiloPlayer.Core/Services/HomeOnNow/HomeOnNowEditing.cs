@@ -45,6 +45,13 @@ public sealed record HomeOnNowEditRow(
 
 public static class HomeOnNowEditing
 {
+    /// <summary>The target's index after removing the dragged row, not its original index.</summary>
+    public static int BeforeIndex(IEnumerable<string> order, string source, string target)
+    {
+        var remaining = order.ToList();
+        return remaining.Remove(source) ? remaining.IndexOf(target) : -1;
+    }
+
     /// <summary>
     /// The rows as the list now orders them: in that order, each after the nearest section above it (the top when none
     /// is). Null when that changes nothing.

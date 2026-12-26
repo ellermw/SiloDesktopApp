@@ -25,6 +25,7 @@ public sealed class HomeOnNowFeed(string id, string? after)
     public TimeSpan ServerOffset { get; internal set; }
     public DateTimeOffset ReadAt { get; internal set; }
     internal long Generation { get; set; } = -1;
+    internal long QueryRevision { get; set; }
     internal Task? Reading { get; set; }
 
     public event Action? Changed;
@@ -44,6 +45,8 @@ public sealed class HomeOnNowHomeRows(HomeOnNowStore store, Func<AppSettings> se
     private readonly HomeOnNowApi _api = store.Api;
     private List<HomeOnNowFeed> _rows = [];
     private ApiIdentityContext? _owner;
+    private readonly Dictionary<string, object> _favoriteIntents = new(StringComparer.Ordinal);
+    private long _access;
     private long _generation;
     private long _rowsRevision;
     private DateTimeOffset _rowsReadAt;
@@ -65,7 +68,10 @@ public sealed class HomeOnNowHomeRows(HomeOnNowStore store, Func<AppSettings> se
     /// <summary>The rows' channels may be out of date: a row that is near reads them again.</summary>
     public event Action? ItemsInvalidated;
 
-    private bool IsOwner(ApiIdentityContext owner) => _owner == owner && _api.Client.CaptureIdentityContext() == owner;
+    public HomeOnNowStore Store => store;
+    public bool OwnerCurrent => _owner is { } owner && IsOwner(owner);
+    private bool IsOwner(ApiIdentityContext owner) => _owner == owner && _api.Client.CaptureIdentityContext() == owner
+        && _api.Client.CaptureContext().AccessGeneration == _access;
 
     /// <summary>
     /// Makes the rows the current viewer's. On a new viewer the places held for them are there at once, before any
@@ -74,10 +80,21 @@ public sealed class HomeOnNowHomeRows(HomeOnNowStore store, Func<AppSettings> se
     public void Open()
     {
         var owner = _api.Client.CaptureIdentityContext();
-        if (_owner == owner) return;
+        var access = _api.Client.CaptureContext().AccessGeneration;
+        if (_owner == owner && _access == access) return;
         _owner = owner;
+        _access = access;
+        _favoriteIntents.Clear();
         _cancellation.Cancel();
         _cancellation = new CancellationTokenSource();
+        // Clear mounted controls even when the section layout is still loading.
+        foreach (var feed in _rows)
+        {
+            feed.Info = null;
+            feed.Items = null;
+            feed.Total = 0;
+            feed.RaiseChanged();
+        }
         _refresh = null;
         _rowsReadAt = default;
         _tvSeen = false;
@@ -94,50 +111,59 @@ public sealed class HomeOnNowHomeRows(HomeOnNowStore store, Func<AppSettings> se
     public Task ActivateAsync()
     {
         Open();
-        if (_rowsRevision != store.RowsRevision)
-        {
-            store.Invalidate();
-            _generation++;
-            return RefreshAsync();
-        }
-        return Now - _rowsReadAt >= RowsStaleAfter ? RefreshAsync() : Task.CompletedTask;
+        if (_rowsRevision != store.RowsRevision) return ReloadAsync();
+        if (Now - _rowsReadAt < RowsStaleAfter) return Task.CompletedTask;
+        if (_rowsReadAt != default) _generation++;
+        return RefreshAsync();
     }
 
     /// <summary>Reads the capability and the rows. Asks made while a read is under way become one more pass.</summary>
     public Task RefreshAsync()
     {
-        if (_owner == null || !canPlay()) return Task.CompletedTask;
+        if (_owner is not { } owner || !IsOwner(owner) || !canPlay()) return Task.CompletedTask;
         if (_refresh is { IsCompleted: false })
         {
             _refreshAgain = true;
             return _refresh;
         }
-        return _refresh = PassesAsync(_owner.Value, _cancellation.Token);
+        return _refresh = PassesAsync(owner, _cancellation.Token);
     }
 
     private async Task PassesAsync(ApiIdentityContext owner, CancellationToken ct)
     {
+        var retries = 2;
         do
         {
             _refreshAgain = false;
-            try { await ReadRowsAsync(owner, ct); }
+            var context = _api.Client.CaptureContext();
+            try { await ReadRowsAsync(owner, context, ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-            catch (Exception ex) when (ex is ApiException or HttpRequestException or JsonException or OperationCanceledException)
+            catch (Exception ex) when (HomeOnNowApi.IsReadFailure(ex))
             {
-                if (!IsOwner(owner)) return;
+                if (ct.IsCancellationRequested || !IsOwner(owner)) return;
+                // A reconnect retires the request, not the viewer.
+                var retired = !_api.Client.IsCurrentContext(context);
+                if (retries > 0 && (retired || ex is OperationCanceledException || TvProblems.IsTransient(ex)))
+                {
+                    retries--;
+                    if (!retired) await Task.Delay(500);
+                    if (ct.IsCancellationRequested || !IsOwner(owner)) return;
+                    _refreshAgain = true;
+                    continue;
+                }
+                _rowsReadAt = default;
                 // A row already described stays; a place that was never confirmed is let go, keeping its record.
                 if (_rows.RemoveAll(row => row.Info == null) > 0) RowsChanged?.Invoke();
             }
         }
-        while (_refreshAgain && IsOwner(owner));
+        while (_refreshAgain && !ct.IsCancellationRequested && IsOwner(owner));
     }
 
-    private async Task ReadRowsAsync(ApiIdentityContext owner, CancellationToken ct)
+    private async Task ReadRowsAsync(ApiIdentityContext owner, ApiRequestContext context, CancellationToken ct)
     {
         var revision = store.RowsRevision;
-        var context = _api.Client.CaptureContext();
         var capabilities = await store.GetCapabilitiesAsync(context, ct);
-        if (!IsOwner(owner)) return;
+        if (ct.IsCancellationRequested || !IsOwner(owner)) return;
         Live = capabilities is { Available: true };
         IReadOnlyList<HomeOnNowRowInfo> rows = [];
         if (capabilities is { Available: true, HomeRows: true })
@@ -147,14 +173,15 @@ public sealed class HomeOnNowHomeRows(HomeOnNowStore store, Func<AppSettings> se
             {
                 if (ex.StatusCode == 409) store.Invalidate();
             }
-            if (!IsOwner(owner)) return;
+            if (ct.IsCancellationRequested || !IsOwner(owner)) return;
         }
         if (rows.Count > 0)
         {
             var zone = await ReadZoneAsync(context, ct);
-            if (!IsOwner(owner)) return;
+            if (ct.IsCancellationRequested || !IsOwner(owner)) return;
             Zone = zone;
         }
+        if (!_api.Client.IsCurrentContext(context)) throw new OperationCanceledException(ct);
         _rowsReadAt = Now;
         _rowsRevision = revision;
         Apply(rows.Where(row => !row.Hidden && row.Id.Length > 0).ToList());
@@ -166,7 +193,8 @@ public sealed class HomeOnNowHomeRows(HomeOnNowStore store, Func<AppSettings> se
         {
             return await _api.GetTimeZoneAsync(context, ct) is { Length: > 0 } id ? TimeZoneInfo.FindSystemTimeZoneById(id) : TimeZoneInfo.Local;
         }
-        catch (Exception ex) when (ex is ApiException or HttpRequestException or JsonException or TimeZoneNotFoundException or InvalidTimeZoneException)
+        catch (Exception ex) when (!ct.IsCancellationRequested && (HomeOnNowApi.IsReadFailure(ex)
+            || ex is TimeZoneNotFoundException or InvalidTimeZoneException))
         {
             return TimeZoneInfo.Local;
         }
@@ -188,7 +216,13 @@ public sealed class HomeOnNowHomeRows(HomeOnNowStore store, Func<AppSettings> se
             if (before != null && (before.ItemLimit != info.ItemLimit || before.Source != info.Source
                 || before.CollectionId != info.CollectionId || before.Group != info.Group))
             {
+                feed.QueryRevision++;
+                feed.Reading = null;
                 feed.Generation = -1;
+                if (feed.Items is { Count: > 0 }) feed.Held = true;
+                feed.Items = null;
+                feed.Total = 0;
+                feed.Failed = false;
                 feed.Gone = false;
                 itemsStale = true;
             }
@@ -227,23 +261,38 @@ public sealed class HomeOnNowHomeRows(HomeOnNowStore store, Func<AppSettings> se
     public Task ReadItemsAsync(HomeOnNowFeed feed, int backdropWidth)
     {
         if (feed.Reading is { IsCompleted: false }) return feed.Reading;
-        if (feed.Info == null || _owner is not { } owner || !canPlay()) return Task.CompletedTask;
+        if (feed.Info == null || _owner is not { } owner || !IsOwner(owner) || !_rows.Contains(feed) || !canPlay()) return Task.CompletedTask;
         return feed.Reading = ReadAsync(feed, feed.Info, owner, backdropWidth, _cancellation.Token);
     }
 
     private async Task ReadAsync(HomeOnNowFeed feed, HomeOnNowRowInfo info, ApiIdentityContext owner, int backdropWidth, CancellationToken ct)
     {
         var generation = _generation;
+        var revision = feed.QueryRevision;
+        bool Current()
+        {
+            if (ct.IsCancellationRequested || !IsOwner(owner) || feed.QueryRevision != revision || !_rows.Contains(feed)) return false;
+            if (generation == _generation) return true;
+            // Empty and failed rows have no timer. Release this flight before asking nearby rows to try again.
+            feed.Reading = null;
+            ItemsInvalidated?.Invoke();
+            return false;
+        }
         // Always later than the assignment of Reading, so a failure cannot leave a finished task looking new.
         await Task.Yield();
+        if (!Current()) return;
         try
         {
             var limit = Math.Clamp(info.ItemLimit, 1, HomeOnNowSource.MostShown);
             var page = await _api.GetOnNowAsync(_api.Client.CaptureContext(),
                 HomeOnNowSource.From(info.Source, info.CollectionId, info.Group), limit, backdropWidth, ct);
-            if (!IsOwner(owner)) return;
+            if (!Current()) return;
+            if (page?.Items == null || page.Items.Any(item => item?.Channel == null))
+                throw new InvalidDataException("Missing On Now channels.");
             feed.ServerOffset = page.ServerTime is { } server ? server - Now : TimeSpan.Zero;
             feed.Items = page.Items.Take(limit).ToList();
+            foreach (var item in feed.Items)
+                if (store.Tv.PendingFavorite(item.Channel.Id) is { } desired) item.Channel.Favorite = desired;
             feed.Total = page.Position?.Total ?? feed.Items.Count;
             feed.Failed = false;
             feed.Gone = feed.Items.Count == 0;
@@ -251,21 +300,22 @@ public sealed class HomeOnNowHomeRows(HomeOnNowStore store, Func<AppSettings> se
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (ApiException ex) when (ex.StatusCode is 404 or 409)
         {
-            if (!IsOwner(owner)) return;
+            if (!Current()) return;
             if (ex.StatusCode == 409) store.Invalidate();
             feed.Items = [];
             feed.Total = 0;
             feed.Failed = false;
             feed.Gone = true;
         }
-        catch (Exception ex) when (ex is ApiException or HttpRequestException or JsonException or OperationCanceledException)
+        catch (Exception ex) when (HomeOnNowApi.IsReadFailure(ex))
         {
-            if (!IsOwner(owner)) return;
+            if (!Current()) return;
             // Cards already drawn stay; the next due read tries again.
             feed.Failed = feed.Items == null;
         }
         feed.ReadAt = Now;
         feed.Generation = generation;
+        feed.Reading = null;
         Remember();
         feed.RaiseChanged();
     }
@@ -289,7 +339,7 @@ public sealed class HomeOnNowHomeRows(HomeOnNowStore store, Func<AppSettings> se
 
     /// <summary>
     /// A frame of the <c>tv</c> channel: a snapshot (<paramref name="eventName"/> null) or an event. The first snapshot
-    /// reloads nothing; a later one is a reconnect that may have missed something.
+    /// retries a failed initial read; a later one is a reconnect that may have missed something.
     /// </summary>
     public Task HandleTvAsync(string? eventName, JsonElement data)
     {
@@ -297,7 +347,7 @@ public sealed class HomeOnNowHomeRows(HomeOnNowStore store, Func<AppSettings> se
             && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
         var reload = eventName switch
         {
-            null => _tvSeen,
+            null => _tvSeen || _rowsReadAt == default,
             "tv.guide_changed" => true,
             "tv.collections_changed" => lineup == null || lineup != _lineup,
             _ => false,
@@ -310,26 +360,24 @@ public sealed class HomeOnNowHomeRows(HomeOnNowStore store, Func<AppSettings> se
     /// <summary>The star turns at once, and turns back if the server refuses.</summary>
     public async Task<bool> SetFavoriteAsync(string channelId, bool favorite)
     {
-        if (_owner is not { } owner) return false;
+        if (_owner is not { } owner || !IsOwner(owner)) return false;
+        var intent = _favoriteIntents[channelId] = new object();
+        var ct = _cancellation.Token;
+        var confirmed = !favorite;
+        var saved = true;
         Patch(channelId, favorite);
         try
         {
-            await _api.SetFavoriteAsync(_api.Client.CaptureContext(), channelId, favorite, _cancellation.Token);
+            await store.Tv.SetFavoriteAsync(owner, channelId, favorite, value => confirmed = value);
         }
-        catch (OperationCanceledException) { return true; }
-        catch (Exception ex) when (ex is ApiException or HttpRequestException)
-        {
-            if (IsOwner(owner)) Patch(channelId, !favorite);
-            return false;
-        }
-        if (!IsOwner(owner)) return true;
-        // A row of favorites gains or loses the channel.
-        if (_rows.Any(row => row.Info?.Source == HomeOnNowSource.Favorites))
-        {
-            _generation++;
-            ItemsInvalidated?.Invoke();
-        }
-        return true;
+        catch (Exception ex) when (HomeOnNowApi.IsReadFailure(ex)) { saved = false; }
+        if (ct.IsCancellationRequested || !IsOwner(owner) || _favoriteIntents.GetValueOrDefault(channelId) != intent) return true;
+        _favoriteIntents.Remove(channelId);
+        if (!saved) Patch(channelId, store.Tv.PendingFavorite(channelId) ?? confirmed);
+        // A lost reply may still have committed. Reconcile even when this isn't a favorites row.
+        _generation++;
+        ItemsInvalidated?.Invoke();
+        return saved;
     }
 
     private void Patch(string channelId, bool favorite)

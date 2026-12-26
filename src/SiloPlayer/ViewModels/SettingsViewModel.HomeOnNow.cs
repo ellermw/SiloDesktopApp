@@ -12,6 +12,7 @@ public partial class SettingsViewModel
     private List<HomeOnNowEditRow> _onNowRows = [];
     private string? _onNowETag;
     private Task _onNowWrite = Task.CompletedTask;
+    private Task _homeMove = Task.CompletedTask;
     private bool _lastHomeSaveFailed;
 
     public IReadOnlyList<HomeOnNowEditRow> HomeOnNowRows => _onNowRows;
@@ -23,7 +24,7 @@ public partial class SettingsViewModel
 
     private sealed record OnNowRead(bool Offered, List<HomeOnNowEditRow> Rows, string? ETag, bool Failed);
 
-    // Home only. A server without Live TV, or one that cannot say, leaves the editor as it was before the rows existed.
+    // Home only. A server without Live TV leaves the ordinary sections editable.
     private static async Task<OnNowRead> ReadHomeOnNowAsync(string scope, ApiRequestContext context)
     {
         var none = new OnNowRead(false, [], null, false);
@@ -31,18 +32,11 @@ public partial class SettingsViewModel
         try
         {
             if (await store.GetCapabilitiesAsync(context) is not { Available: true }) return none;
-        }
-        catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
-        {
-            return none;
-        }
-        try
-        {
             var read = await store.Api.GetRowsAsync(context, editing: true);
             return new(true, read.Items.Select(HomeOnNowEditRow.From).ToList(), read.ETag, false);
         }
         catch (ApiException ex) when (HomeOnNowApi.IsMissing(ex) || ex.StatusCode == 409) { return none; }
-        catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        catch (Exception ex) when (HomeOnNowApi.IsReadFailure(ex))
         {
             // Nothing may change until the rows are read: a save sends the whole list.
             return new(true, [], null, true);
@@ -67,9 +61,14 @@ public partial class SettingsViewModel
     /// Moves a row or a section to a place in the list. The On Now rows are saved first and the sections after: when
     /// the rows cannot be placed, the sections stay where they are too.
     /// </summary>
-    public async Task MoveHomeRowAsync(string movedId, int targetIndex)
+    public Task MoveHomeRowAsync(string movedId, int targetIndex)
     {
-        if (!CanEditHomeSections) return;
+        if (!HomeRowsLoadedForCurrentScope || IsSavingHomeSections || !_homeMove.IsCompleted) return Task.CompletedTask;
+        return _homeMove = MoveAndSaveAsync(movedId, targetIndex);
+    }
+
+    private async Task MoveAndSaveAsync(string movedId, int targetIndex)
+    {
         var order = HomeRowOrder;
         if (!order.Remove(movedId)) return;
         order.Insert(Math.Clamp(targetIndex, 0, order.Count), movedId);
@@ -104,8 +103,13 @@ public partial class SettingsViewModel
     /// <summary>Replaces the rows over the ones read, then reads them again, saved or not.</summary>
     private Task<bool> WriteHomeOnNowAsync(List<HomeOnNowEditRow> next)
     {
-        if (!CanEditHomeSections || !HomeRowsLoadedForCurrentScope || !HomeOnNowOffered || _onNowETag is not { } etag || OnNowStore is not { } store)
+        if (IsSavingHomeSections || _homeWriteCompletion != null || !HomeRowsLoadedForCurrentScope || !HomeOnNowOffered
+            || _onNowETag is not { } etag || OnNowStore is not { } store)
+        {
+            ErrorMessage = IsSavingHomeSections ? "Wait for your rows to finish saving." : "Reload this layout before saving.";
+            HomeOnNowRowsChanged?.Invoke();
             return Task.FromResult(false);
+        }
         var write = SendHomeOnNowAsync(store, next, etag, _homeSectionsContext!.Value);
         _onNowWrite = write;
         return write;
@@ -114,7 +118,8 @@ public partial class SettingsViewModel
     private async Task<bool> SendHomeOnNowAsync(HomeOnNowStore store, List<HomeOnNowEditRow> next, string etag, ApiRequestContext context)
     {
         var scope = _loadedHomeScope;
-        bool Current() => _settingsApi.IsCurrentContext(context) && GetSectionScope() == scope;
+        var generation = ++_homeLoadGeneration;
+        bool Current() => generation == _homeLoadGeneration && _settingsApi.IsCurrentContext(context) && GetSectionScope() == scope;
         IsSavingHomeSections = true;
         CanEditHomeSections = false;
         ErrorMessage = null;
@@ -127,23 +132,28 @@ public partial class SettingsViewModel
             await store.Api.ReplaceRowsAsync(context, next.Select(row => row.ToWrite()).ToList(), etag);
             saved = true;
         }
-        catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException)
+        catch (Exception ex) when (HomeOnNowApi.IsReadFailure(ex))
         {
             if (Current()) ErrorMessage = SiloPlayer.Core.Localization.AppStrings.Get("web.settings.homeScreen.saveFailed", null, "Could not save your rows");
         }
         finally
         {
-            store.NoteRowsWritten();
-            var failure = ErrorMessage;
-            var read = Current() ? await ReadHomeOnNowAsync(scope.Scope, context) : null;
-            IsSavingHomeSections = false;
-            if (Current())
+            OnNowRead? read = null;
+            try
             {
-                CanEditHomeSections = read is not { Failed: true };
-                if (read is { Failed: true }) HomeSectionsEditStateMessage = "Saved section state failed to load. Editing is disabled.";
-                ApplyHomeOnNow(read);
-                ErrorMessage = failure;
-                if (saved) ShowStatus("Home rows saved");
+                store.NoteRowsWritten(context);
+                if (Current()) read = await ReadHomeOnNowAsync(scope.Scope, context);
+            }
+            finally
+            {
+                IsSavingHomeSections = false;
+                if (generation == _homeLoadGeneration)
+                {
+                    CanEditHomeSections = Current() && read is { Failed: false };
+                    HomeSectionsEditStateMessage = CanEditHomeSections ? null : "Saved section state failed to load. Editing is disabled.";
+                    ApplyHomeOnNow(Current() ? read : null);
+                    if (saved && CanEditHomeSections) ShowStatus("Home rows saved");
+                }
             }
         }
         return saved;

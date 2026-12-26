@@ -94,7 +94,7 @@ internal sealed class HomeOnNowSourcePicker : StackPanel
     {
         if (_store == null) return;
         try { _available = await _store.GetCapabilitiesAsync(_store.Api.Client.CaptureContext()) is { Available: true }; }
-        catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        catch (Exception ex) when (HomeOnNowApi.IsReadFailure(ex))
         {
             _available = null;
         }
@@ -115,7 +115,7 @@ internal sealed class HomeOnNowSourcePicker : StackPanel
                 ? (await _store.Api.GetCollectionsAsync(context)).Select(item => (item.Id, item.Name)).ToList()
                 : (await _store.Api.GetGroupNamesAsync(context)).Select(name => (name, name)).ToList();
         }
-        catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        catch (Exception ex) when (HomeOnNowApi.IsReadFailure(ex))
         {
             _failed.Add(kind);
         }

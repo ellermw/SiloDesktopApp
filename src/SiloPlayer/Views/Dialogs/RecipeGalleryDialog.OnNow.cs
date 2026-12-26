@@ -12,7 +12,7 @@ public sealed record HomeOnNowForm(string Title, HomeOnNowSource Source, int Ite
 // The On Now kind of the Add row gallery and its form (official OnNowSourcePicker and RowForm).
 public static partial class RecipeGalleryDialog
 {
-    private const string OnNowName = "On Now";
+    private static string OnNowName => HomeOnNowText.T("web.home.rows.kinds.tvOnNow", "On Now");
 
     /// <summary>
     /// The catalog with the On Now kind. On Now rows are not sections, so the server's catalog never names it. A copy:
@@ -65,7 +65,7 @@ public static partial class RecipeGalleryDialog
 
     private static async Task<ConfigurationDialogResult> ShowOnNowConfigurationAsync(XamlRoot xamlRoot, RecipeChoice choice, string pageLabel)
     {
-        var form = new OnNowFields(OnNowName, new HomeOnNowSource(HomeOnNowSource.Favorites), 20);
+        var form = new OnNowFields("", new HomeOnNowSource(HomeOnNowSource.Favorites), 20);
         using var backCancellation = new CancellationTokenSource();
         var backRequested = false;
         var root = new StackPanel { Spacing = 14 };
@@ -121,7 +121,7 @@ public static partial class RecipeGalleryDialog
         }
 
         internal HomeOnNowForm Result => new(
-            string.IsNullOrWhiteSpace(_title.Text) ? OnNowName : _title.Text.Trim(), _source.Source,
+            _title.Text.Trim(), _source.Source,
             double.IsNaN(_limit.Value) ? 20 : (int)_limit.Value);
 
         // The official form's Save stays off until the source names what it needs.
@@ -142,7 +142,7 @@ public static partial class RecipeGalleryDialog
 
         internal void AddTo(StackPanel root)
         {
-            var heading = new TextBlock { Text = _title.Text, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+            var heading = new TextBlock { Text = string.IsNullOrWhiteSpace(_title.Text) ? OnNowName : _title.Text, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
             _title.TextChanged += (_, _) => heading.Text = string.IsNullOrWhiteSpace(_title.Text) ? OnNowName : _title.Text;
             var body = new Grid { ColumnSpacing = 12 };
             body.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

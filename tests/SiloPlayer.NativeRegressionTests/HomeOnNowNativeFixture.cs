@@ -258,10 +258,68 @@ internal static class HomeOnNowNativeFixture
             await Task.Delay(300);
             Check(save.IsEnabled, "picking a collection did not enable Add row.");
             await MediaParityNativeFixture.CaptureAsync(form, "home-on-now-form.png");
+            var name = All<TextBox>(form).Single(box => box.PlaceholderText == "On Now");
+            Check(name.Text.Length == 0, "The default name was entered as a literal title.");
+            name.Text = "On Now";
             Invoke(save);
             await add.WaitAsync(TimeSpan.FromSeconds(10));
             await Until(() => vm.CanEditHomeSections && wire.Writes.Count == 3, "the added row");
             Check(wire.Writes[2].Body.Contains("\"own\":true,\"title\":\"On Now\",\"source\":\"collection\",\"collection_id\":\"c-sports\",\"item_limit\":20,\"after\":\"s2\",\"hidden\":false"), "adding wrote " + wire.Writes[2].Body);
+            var added = vm.HomeOnNowRows.Single(row => row.Id!.StartsWith("added-", StringComparison.Ordinal));
+            foreach (var title in new[] { added.Title, "" })
+            {
+                var editing = RecipeGalleryDialog.ShowOnNowEditorAsync(parent.XamlRoot, added with { Title = title });
+                FrameworkElement? editor = null;
+                await Until(() => (editor = Popups(parent.XamlRoot).FirstOrDefault(popup => All<Button>(popup).Any(button => button.Content as string == "Save"))) != null, "the edit form");
+                await Until(() => All<TextBox>(editor!).Any(box => box.PlaceholderText == "On Now"), "the row name");
+                var fieldBox = All<TextBox>(editor!).Single(box => box.PlaceholderText == "On Now");
+                Check(fieldBox.Text == title, "The edit form replaced the saved name.");
+                fieldBox.Text = "";
+                Invoke(All<Button>(editor!).Single(button => button.Content as string == "Save"));
+                Check((await editing)?.Title == "", "An empty title did not retain the localized default.");
+            }
+
+            // A held PUT finishes after Home has already reactivated on the previous revision.
+            var store = (HomeOnNowStore)overrides[typeof(HomeOnNowStore)];
+            var home = new HomeOnNowHomeRows(store, () => local.Load(), _ => { }, () => true);
+            wire.PutGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pending = vm.ChangeHomeOnNowRowAsync(added.EditorId, row => row with { Title = "" });
+            await home.ActivateAsync();
+            var reads = wire.RowReads;
+            Task? refresh = null;
+            void Written() => refresh = home.ActivateAsync();
+            store.RowsWritten += Written;
+            wire.PutGate.SetResult();
+            Check(await pending, "The held replacement failed.");
+            store.RowsWritten -= Written;
+            Check(refresh != null, "The reopened Home missed the completed write.");
+            await refresh!;
+            Check(wire.RowReads >= reads + 2, "The save did not refresh both the editor and Home.");
+
+            wire.RejectPut = true;
+            Check(!await vm.RemoveHomeOnNowRowAsync(added.EditorId), "A rejected replacement was accepted.");
+            Check(vm.CanEditHomeSections && vm.HomeOnNowRows.Any(row => row.EditorId == added.EditorId), "The refused edit was not restored.");
+            await Until(() => vm.ErrorMessage is { Length: > 0 } error && Texts(content).Contains(error), "the standalone save error");
+            wire.RejectPut = false;
+            wire.NullEditingRead = true;
+            await vm.ChangeHomeOnNowRowAsync(added.EditorId, row => row with { ItemLimit = 9 });
+            Check(!vm.IsSavingHomeSections && !vm.CanEditHomeSections && vm.HomeSectionsEditStateMessage != null, "Interrupted reconciliation did not offer reload.");
+            wire.NullEditingRead = false;
+            await vm.LoadHomeSectionsCommand.ExecuteAsync(null);
+            Check(vm.CanEditHomeSections, "A valid baseline did not re-enable editing.");
+
+            wire.SectionGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.PutGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var move = vm.MoveHomeRowAsync("s2", 0);
+            var navigation = vm.WaitForHomeRowsWritesAsync();
+            wire.PutGate.SetResult();
+            await Until(() => wire.SectionWrites > 0, "the section half of a mixed move");
+            Check(!navigation.IsCompleted && !vm.CanEditHomeSections, "The editor released a pending mixed move.");
+            wire.SectionGate.SetResult();
+            await Task.WhenAll(move, navigation);
+            await Until(() => vm.ErrorMessage is { } error && error.Contains("moved") && Texts(content).Contains(error), "the partial move warning");
+            await vm.ResetHomeSectionsCommand.ExecuteAsync(null);
+            await Until(() => vm.ErrorMessage is { } error && error.Contains("reset") && Texts(content).Contains(error), "the partial reset warning");
             Program.Log("PASS: HOME_ON_NOW_EDITOR server and own rows, move, removal, gallery kind and form.");
         }
         finally
@@ -398,6 +456,8 @@ internal static class HomeOnNowNativeFixture
     {
         internal string? Capabilities = """{"state":"available","allowed":true,"home_rows":true,"supported_modes":["scheduled"],"revision":"1"}""";
         internal TaskCompletionSource? RowsGate, OnNowGate;
+        internal TaskCompletionSource? PutGate, SectionGate;
+        internal bool RejectPut, NullEditingRead;
         internal int CapabilityReads, RowReads, SectionWrites;
         internal readonly List<string> Favorites = [];
         internal readonly List<(string? IfMatch, string Body)> Writes = [];
@@ -417,8 +477,11 @@ internal static class HomeOnNowNativeFixture
             }
             if (path == "/api/v2/tv/home-rows")
             {
+                if (request.Method == HttpMethod.Delete) return new(HttpStatusCode.Forbidden);
                 if (request.Method == HttpMethod.Put)
                 {
+                    if (PutGate != null) await PutGate.Task.WaitAsync(ct);
+                    if (RejectPut) return new(HttpStatusCode.PreconditionFailed);
                     Writes.Add((request.Headers.TryGetValues("If-Match", out var match) ? match.First() : null, await request.Content!.ReadAsStringAsync(ct)));
                     _version++;
                     return new(HttpStatusCode.NoContent);
@@ -426,6 +489,7 @@ internal static class HomeOnNowNativeFixture
                 RowReads++;
                 if (RowsGate is { } gate) await gate.Task.WaitAsync(ct);
                 var editing = uri.Query.Contains("editing=true", StringComparison.Ordinal);
+                if (editing && NullEditingRead) return Json("null");
                 var answer = Json(editing ? EditorRows() : """
                     {"items":[
                     {"id":"live-favorites","title":"Evening channels","source":"favorites","item_limit":12,"after":"continue","own":false,"hidden":false,"available":true},
@@ -473,6 +537,12 @@ internal static class HomeOnNowNativeFixture
                     """);
             if (path == "/api/v2/profile/sections")
             {
+                if (request.Method == HttpMethod.Put && SectionGate != null)
+                {
+                    SectionWrites++;
+                    await SectionGate.Task.WaitAsync(ct);
+                    return new(HttpStatusCode.Forbidden);
+                }
                 if (request.Method != HttpMethod.Get) { SectionWrites++; return new(HttpStatusCode.NoContent); }
                 return Json("""{"items":[]}""");
             }

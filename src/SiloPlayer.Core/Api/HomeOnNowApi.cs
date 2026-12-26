@@ -1,5 +1,7 @@
 using System.Text.Json;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Tv;
+using SiloPlayer.Core.Services.Tv;
 
 namespace SiloPlayer.Core.Services.HomeOnNow;
 
@@ -33,6 +35,7 @@ public sealed class HomeOnNowRowInfo
 
 public sealed class HomeOnNowRowList
 {
+    [System.Text.Json.Serialization.JsonRequired]
     public List<HomeOnNowRowInfo> Items { get; set; } = [];
 }
 
@@ -104,6 +107,7 @@ public sealed class HomeOnNowPosition
 
 public sealed class HomeOnNowPage
 {
+    [System.Text.Json.Serialization.JsonRequired]
     public List<HomeOnNowItem> Items { get; set; } = [];
     public HomeOnNowPosition? Position { get; set; }
     public DateTimeOffset? ServerTime { get; set; }
@@ -121,23 +125,6 @@ public sealed class HomeOnNowCollectionList
     public List<HomeOnNowCollection> Items { get; set; } = [];
 }
 
-public sealed class HomeOnNowGroup
-{
-    public string Name { get; set; } = "";
-}
-
-public sealed class HomeOnNowPageInfo
-{
-    public bool HasMore { get; set; }
-    public string? NextCursor { get; set; }
-}
-
-public sealed class HomeOnNowGroupList
-{
-    public List<HomeOnNowGroup> Items { get; set; } = [];
-    public HomeOnNowPageInfo? Page { get; set; }
-}
-
 /// <summary>The rows and the validator a replace is sent with.</summary>
 public sealed record HomeOnNowRowsRead(IReadOnlyList<HomeOnNowRowInfo> Items, string? ETag);
 
@@ -147,13 +134,23 @@ public sealed class HomeOnNowApi(SiloApiClient client)
 
     public SiloApiClient Client => client;
 
+    public static bool IsReadFailure(Exception error) => error is ApiException or HttpRequestException or IOException
+        or InvalidDataException or JsonException or OperationCanceledException or TimeoutException;
+
+    private static bool StrongValidator(string? value) => System.Net.Http.Headers.EntityTagHeaderValue.TryParse(value, out var tag)
+        && !tag.IsWeak && tag.Tag.Length > 2 && tag.Tag[0] == '"';
+
     /// <summary>The answer of a server that has no Live TV.</summary>
     public static bool IsMissing(ApiException error) => error.StatusCode is 404 or 405 or 501;
 
     /// <summary>Null when the server has no Live TV.</summary>
     public async Task<HomeOnNowCapabilities?> GetCapabilitiesAsync(ApiRequestContext context, CancellationToken ct = default)
     {
-        try { return await client.SendRequestAsync<HomeOnNowCapabilities>(context, HttpMethod.Get, Root + "/capabilities", null, ct).ConfigureAwait(false); }
+        try
+        {
+            return await client.SendRequestAsync<HomeOnNowCapabilities>(context, HttpMethod.Get, Root + "/capabilities", null, ct).ConfigureAwait(false)
+                ?? throw new InvalidDataException("Missing TV capabilities.");
+        }
         catch (ApiException ex) when (IsMissing(ex)) { return null; }
     }
 
@@ -161,13 +158,16 @@ public sealed class HomeOnNowApi(SiloApiClient client)
     public async Task<HomeOnNowRowsRead> GetRowsAsync(ApiRequestContext context, bool editing, CancellationToken ct = default)
     {
         var response = await client.GetWithETagAsync<HomeOnNowRowList>(context, Root + "/home-rows" + (editing ? "?editing=true" : ""), ct).ConfigureAwait(false);
-        return new(response.Body.Items ?? [], response.ETag);
+        if (editing && !StrongValidator(response.ETag)) throw new InvalidDataException("Missing or weak Home rows validator.");
+        if (response.Body.Items == null || response.Body.Items.Any(row => row == null || row.Id == null || row.Title == null))
+            throw new InvalidDataException("Invalid Home rows.");
+        return new(response.Body.Items, response.ETag);
     }
 
     /// <summary>Replaces the profile's rows over the ones read under <paramref name="etag"/>. Answers 204; 412 when they changed.</summary>
     public async Task ReplaceRowsAsync(ApiRequestContext context, IReadOnlyList<Dictionary<string, object?>> items, string etag, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(etag)) throw new ArgumentException("A validator is required.", nameof(etag));
+        if (!StrongValidator(etag)) throw new ArgumentException("A strong validator is required.", nameof(etag));
         await client.SendRequestWithoutRefreshAsync<JsonElement?>(context, HttpMethod.Put, Root + "/home-rows",
             new Dictionary<string, object?> { ["items"] = items }, ct, allowNoContent: true,
             headers: new Dictionary<string, string> { ["If-Match"] = etag }).ConfigureAwait(false);
@@ -189,18 +189,12 @@ public sealed class HomeOnNowApi(SiloApiClient client)
 
     public async Task<IReadOnlyList<string>> GetGroupNamesAsync(ApiRequestContext context, CancellationToken ct = default)
     {
-        var names = new List<string>();
-        string? cursor = null;
-        // Bounded: a server that keeps answering another page cannot make this run on.
-        for (var page = 0; page < 50; page++)
+        var list = await TvGroups.LoadAsync((cursor, token) =>
         {
-            var path = Root + "/groups?limit=100" + (cursor == null ? "" : "&cursor=" + Uri.EscapeDataString(cursor));
-            var list = await client.SendRequestAsync<HomeOnNowGroupList>(context, HttpMethod.Get, path, null, ct).ConfigureAwait(false);
-            names.AddRange(list.Items.Select(group => group.Name));
-            if (list.Page is not { HasMore: true, NextCursor: { Length: > 0 } next } || next == cursor) break;
-            cursor = next;
-        }
-        return names;
+            var path = Root + $"/groups?limit={TvGroups.PageLimit}" + (cursor == null ? "" : "&cursor=" + Uri.EscapeDataString(cursor));
+            return client.SendRequestAsync<TvGroupList>(context, HttpMethod.Get, path, null, token);
+        }, ct).ConfigureAwait(false);
+        return list.Items.Select(group => group.Name).ToList();
     }
 
     /// <summary>The profile's Live TV time zone; null when it is the default, which means the device's own.</summary>
@@ -208,7 +202,7 @@ public sealed class HomeOnNowApi(SiloApiClient client)
     {
         var read = await client.SendRequestAsync<ContractEffectiveSettingsResponse>(context, HttpMethod.Get,
             "/api/v2/settings/values/effective?keys=tv.timezone", null, ct).ConfigureAwait(false);
-        var entry = read.Settings.FirstOrDefault(setting => setting.Key == "tv.timezone");
+        var entry = read?.Settings?.FirstOrDefault(setting => setting?.Key == "tv.timezone");
         return entry is { Source: not "default", Value.ValueKind: JsonValueKind.String } ? entry.Value.GetString() : null;
     }
 
