@@ -76,6 +76,7 @@ internal static class LiveTvPlaybackNativeFixture
         {
             window = new MainWindow();
             mainProperty.SetValue(null, window);
+            Require(((NavigationViewItem)Get(window, "_liveChannelNavItem")!).Visibility == Visibility.Collapsed, "The Live row was there before the server said that there are channels.");
             var nav = (NavigationView)((FrameworkElement)window.Content).FindName("NavView");
             var loaded = (RoutedEventHandler)typeof(MainWindow).GetMethod("NavView_Loaded", Private)!.CreateDelegate(typeof(RoutedEventHandler), window);
             nav.Loaded -= loaded; // Never run the installed-account startup path in this fixture.
@@ -133,10 +134,6 @@ internal static class LiveTvPlaybackNativeFixture
         private async Task TheSidebarRowOpensTheLastChannel()
         {
             var row = (NavigationViewItem)Get(window, "_liveChannelNavItem")!;
-            Require(row.Visibility == Visibility.Collapsed, "The Live row was there before the server said that there are channels.");
-            var key = (string)Call(window, "GetAuthenticatedShellKey")!;
-            Set(window, "_hydratedShellKey", key);
-            await (Task)Call(window, "RefreshLiveChannelEntryAsync", key, CancellationToken.None)!;
             await Until(() => row.Visibility == Visibility.Visible, "The Live row did not come.");
             await CaptureAsync(nav, "live-row.png");
             // WinUI gives a navigation row no way to be pressed from code: this is what its press runs.
@@ -451,7 +448,6 @@ internal static class LiveTvPlaybackNativeFixture
             mpv.SetProperty("ao", "null");
             mpv.SetProperty("osd-fonts-dir", Path.Combine(Program.AppDirectory, "Assets", "Fonts"));
             mpv.SetProperty("osd-font", "Plus Jakarta Sans");
-            mpv.SetProperty("screenshot-png-compression", "1");
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             mpv.ScriptMessageReceived += message =>
             {
@@ -524,32 +520,60 @@ internal static class LiveTvPlaybackNativeFixture
             return await QueryAsync();
         }
 
-        internal Task CaptureAsync(string name) => Task.Run(() => Shot(Path.Combine(Program.ResultDirectory, name)));
+        internal async Task CaptureAsync(string name)
+        {
+            var (pixels, width, height) = await Task.Run(Shot);
+            var folder = await StorageFolder.GetFolderFromPathAsync(Path.GetFullPath(Program.ResultDirectory));
+            var file = await folder.CreateFileAsync(name, CreationCollisionOption.ReplaceExisting);
+            using var stream = await file.OpenAsync(FileAccessMode.ReadWrite);
+            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+            encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)width, (uint)height, 96, 96, pixels);
+            await encoder.FlushAsync();
+        }
 
-        private void Shot(string path)
-            => Require(Call(Mpv, "Command", (object)new[] { "screenshot-to-file", path, "window" }) is true, "There was nothing to capture for " + Path.GetFileName(path) + ".");
+        /// <summary>What the window shows, as Windows has it on the screen: mpv's own screenshot needs a picture, and a cover has none.</summary>
+        private (byte[] Pixels, int Width, int Height) Shot()
+        {
+            Require(GetClientRect(Video.Hwnd, out var client) && client.Right > 0 && client.Bottom > 0, "The video window has no size.");
+            var (width, height) = (client.Right, client.Bottom);
+            var context = CreateCompatibleDC(IntPtr.Zero);
+            var bitmap = CreateDIBSection(context, [40, width, -height, 1 | 32 << 16, 0, 0, 0, 0, 0, 0], 0, out var bits, IntPtr.Zero, 0);
+            var before = SelectObject(context, bitmap);
+            try
+            {
+                const uint clientOnly = 1, asComposed = 2;
+                Require(PrintWindow(Video.Hwnd, context, clientOnly | asComposed), "Windows could not copy the video window.");
+                var pixels = new byte[width * height * 4];
+                Marshal.Copy(bits, pixels, 0, pixels.Length);
+                return (pixels, width, height);
+            }
+            finally
+            {
+                SelectObject(context, before);
+                DeleteObject(bitmap);
+                DeleteDC(context);
+            }
+        }
 
         /// <summary>Takes what the window shows, again and again, until it is stopped.</summary>
         internal Filming Film() => new(this);
 
         internal sealed class Filming : IAsyncDisposable
         {
-            private readonly string _directory = Directory.CreateDirectory(Path.Combine(Program.ResultDirectory, "film")).FullName;
             private readonly CancellationTokenSource _stop = new();
-            private readonly List<(string Path, long At)> _taken = [];
+            private readonly List<(long At, double Light)> _frames = [];
             private readonly Task _taking;
 
             internal Filming(Screen screen)
             {
                 var clock = Stopwatch.StartNew();
-                _taking = Task.Run(() =>
+                _taking = Task.Run(async () =>
                 {
                     while (!_stop.IsCancellationRequested)
                     {
-                        var path = Path.Combine(_directory, $"{_taken.Count:0000}.jpg");
                         var at = clock.ElapsedMilliseconds;
-                        screen.Shot(path);
-                        _taken.Add((path, at));
+                        _frames.Add((at, Light(screen.Shot())));
+                        await Task.Delay(5);
                     }
                 });
             }
@@ -559,27 +583,19 @@ internal static class LiveTvPlaybackNativeFixture
             {
                 _stop.Cancel();
                 await _taking;
-                var frames = new List<(long, double)>();
-                foreach (var (path, at) in _taken) frames.Add((at, await LightAsync(path)));
-                return frames;
+                return _frames;
             }
 
-            private static async Task<double> LightAsync(string path)
+            // Beside the middle column and below the buttons: both pictures reach there.
+            private static double Light((byte[] Pixels, int Width, int Height) frame)
             {
-                var file = await StorageFile.GetFileFromPathAsync(path);
-                using var stream = await file.OpenReadAsync();
-                var decoder = await BitmapDecoder.CreateAsync(stream);
-                var (width, height) = ((int)decoder.PixelWidth, (int)decoder.PixelHeight);
-                var pixels = (await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, new(), ExifOrientationMode.IgnoreExifOrientation,
-                    ColorManagementMode.DoNotColorManage)).DetachPixelData();
-                // Beside the middle column, below the buttons: both pictures reach there.
                 double sum = 0;
                 var count = 0;
-                for (var y = height * 25 / 100; y < height * 60 / 100; y += 4)
-                    for (var x = width * 18 / 100; x < width * 30 / 100; x += 4)
+                for (var y = frame.Height * 25 / 100; y < frame.Height * 60 / 100; y += 4)
+                    for (var x = frame.Width * 18 / 100; x < frame.Width * 30 / 100; x += 4)
                     {
-                        var i = (y * width + x) * 4;
-                        sum += (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3d;
+                        var i = (y * frame.Width + x) * 4;
+                        sum += (frame.Pixels[i] + frame.Pixels[i + 1] + frame.Pixels[i + 2]) / 3d;
                         count++;
                     }
                 return sum / count;
@@ -589,7 +605,6 @@ internal static class LiveTvPlaybackNativeFixture
             {
                 _stop.Cancel();
                 try { await _taking; } catch (InvalidOperationException) { }
-                try { Directory.Delete(_directory, recursive: true); } catch (IOException) { }
             }
         }
 
@@ -672,4 +687,15 @@ internal static class LiveTvPlaybackNativeFixture
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessageW(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out NativeRect rect);
+    [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr context, uint flags);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr context);
+    [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr context, IntPtr item);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr item);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr context);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr context, int[] header, uint usage, out IntPtr bits, IntPtr section, uint offset);
 }

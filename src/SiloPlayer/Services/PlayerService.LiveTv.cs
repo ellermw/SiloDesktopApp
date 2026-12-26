@@ -23,6 +23,7 @@ public partial class PlayerService
     private LiveSurface? _liveSurface;
     private IDisposable? _liveEvents;
     private Task _liveStopping = Task.CompletedTask;
+    private Task _liveOutput = Task.CompletedTask;
     private ApiIdentityContext _liveOwner;
     private TimeZoneInfo _liveZone = TimeZoneInfo.Local;
     private (string Zone, long HalfHour, string Language, string Label)? _liveZoneLabel;
@@ -135,6 +136,7 @@ public partial class PlayerService
         mpv.SetSubtitleTrack(0);
         mpv.SetProperty("speed", "1");
 
+        KeepVideoOutput(mpv, true);
         _liveOwner = owner;
         _liveSnapshotSeen = false;
         var clock = new SynchronizationContextLiveClock(new DispatcherQueueSynchronizationContext(dispatcher));
@@ -206,10 +208,26 @@ public partial class PlayerService
         _liveSurface?.Retire();
         _liveSurface = null;
         // The outgoing file's end is still the channel's to ignore; the next title is not.
-        _mpv?.Stop();
+        if (_mpv is { } mpv)
+        {
+            mpv.Stop();
+            KeepVideoOutput(mpv, false);
+        }
         _live = null;
         LogToFile("state_trace.txt", "Live channel left");
     }
+
+    /// <summary>
+    /// mpv draws nothing without a video output, and by itself it has none before a first picture: the
+    /// cover of a channel that opens, or that is refused, would be a black window without an Exit.
+    /// Making one takes mpv a moment, so it is told in turn and off the UI thread.
+    /// </summary>
+    private void KeepVideoOutput(MpvPlayer mpv, bool keep)
+        => _liveOutput = _liveOutput.ContinueWith(_ =>
+        {
+            try { mpv.SetProperty("force-window", keep ? "yes" : "no"); }
+            catch (ObjectDisposedException) { }
+        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
 
     private async Task RememberChannelAsync(SettingsApi settings, ApiRequestContext owner, string channelId)
     {

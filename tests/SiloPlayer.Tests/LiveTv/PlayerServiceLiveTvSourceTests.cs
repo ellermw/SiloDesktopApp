@@ -52,7 +52,11 @@ public sealed class PlayerServiceLiveTvSourceTests
 
         var stop = Read("Services", "PlayerService.LiveTv.cs");
         var stopping = stop[stop.IndexOf("private void StopLiveChannel(", StringComparison.Ordinal)..];
-        Assert.InRange(stopping.IndexOf("live.StopAsync()", StringComparison.Ordinal), 0, stopping.IndexOf("_mpv?.Stop();", StringComparison.Ordinal));
+        Assert.InRange(stopping.IndexOf("live.StopAsync()", StringComparison.Ordinal), 0, stopping.IndexOf("mpv.Stop();", StringComparison.Ordinal));
+        // Without a video output mpv would draw no cover before the first picture. It goes with the channel.
+        Assert.InRange(stopping.IndexOf("KeepVideoOutput(mpv, false);", StringComparison.Ordinal), stopping.IndexOf("mpv.Stop();", StringComparison.Ordinal), stopping.IndexOf("_live = null;", StringComparison.Ordinal));
+        var opening = stop[stop.IndexOf("private void BeginLiveChannel(", StringComparison.Ordinal)..];
+        Assert.InRange(opening.IndexOf("KeepVideoOutput(mpv, true);", StringComparison.Ordinal), 0, opening.IndexOf("SetState(PlayerState.Expanded);", StringComparison.Ordinal));
         Assert.Contains("Volatile.Read(ref _liveStopping)", Service);
     }
 
