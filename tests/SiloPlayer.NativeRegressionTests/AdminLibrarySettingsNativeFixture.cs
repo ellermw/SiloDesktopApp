@@ -478,12 +478,16 @@ internal static class AdminLibrarySettingsNativeFixture
         while (presenter is not FlyoutPresenter) presenter = VisualTreeHelper.GetParent(presenter);
         await CapturePickerAsync((FrameworkElement)presenter, (FrameworkElement)Field(picker, "_panel")!, "library-settings-languages-picker.png");
         var search = (TextBox)Field(picker, "_search")!;
+        // TextChanged arrives later, so each step waits for the very row it is about to press.
+        bool Row(int index, string name) => list.Items.Count > index
+            && list.Items[index].GetType().GetProperty("Label")!.GetValue(list.Items[index]) as string == name
+            && list.ContainerFromIndex(index) is ListViewItem container && AutomationProperties.GetName(container) == name;
         search.Text = "ital";
-        await Until(() => list.Items.Count == 2 && list.ContainerFromIndex(1) != null, "language search");
+        await Until(() => list.Items.Count == 2 && Row(1, "Italian"), "language search");
         Choose(picker, list, 1);
         await Until(() => controller.State.Values[R.SavedLanguages] == "de,fr,it", "language added");
         search.Text = "Japan";
-        await Until(() => list.Items.Count == 2 && list.ContainerFromIndex(1) != null, "second language search");
+        await Until(() => list.Items.Count == 2 && Row(1, "Japanese"), "second language search");
         Choose(picker, list, 1);
         await Until(() => controller.State.Values[R.SavedLanguages] == "de,fr,it,ja", "second language added");
         await Eventually(() => AutomationProperties.GetName(picker) == "4 selected", "more than three choices are counted");
@@ -491,7 +495,7 @@ internal static class AdminLibrarySettingsNativeFixture
         await Eventually(() => Descendants(presenter).OfType<TextBlock>().Any(block => block.Text == "No results found" && IsEffectivelyVisible(block)),
             "a search without matches says so");
         search.Text = "";
-        await Until(() => list.Items.Count == 47 && list.ContainerFromIndex(0) != null, "full list restored");
+        await Until(() => list.Items.Count == 47 && Row(0, "Clear all"), "full list restored");
         Choose(picker, list, 0);
         await Until(() => controller.State.Values[R.SavedLanguages] == "", "cleared");
         await Eventually(() => IsEffectivelyVisible(picker) && Shown("Choose at least one language. Until you do, the setting stays off.")
