@@ -37,6 +37,7 @@ public sealed class AdminTvSourcesStreamsPanel : IDisposable
     private readonly MonitorAuthorityLease _owner;
     private readonly AdminTvSourcesWatching _watching;
     private readonly HashSet<string> _stopping = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _failedStops = new(StringComparer.Ordinal);
     /// <summary>Names read one by one. Null for one that is being read, or could not be; empty for a channel that is gone.</summary>
     private readonly Dictionary<string, string?> _names = new(StringComparer.Ordinal);
     private int _naming;
@@ -44,7 +45,7 @@ public sealed class AdminTvSourcesStreamsPanel : IDisposable
     private bool _usersAnswered;
     private bool _ready;
     private bool _disposed;
-    private (string Id, string Channel, int Viewers)? _asked;
+    private (string Id, string Channel, (string Session, string User)[] Audience)? _asked;
 
     internal AdminTvSourcesStreamsPanel(AdminTvSourcesController page, MonitorAuthorityLease owner, AdminTvSourcesWatching watching)
     {
@@ -62,10 +63,11 @@ public sealed class AdminTvSourcesStreamsPanel : IDisposable
     /// <summary>The streams could not be read. The rows of the read before stay, and nothing can be stopped.</summary>
     public bool Failed => _watching.IsError;
     public Task RetryAsync() => _watching.ReadAgainAsync();
-    public bool StopFailed { get; private set; }
+    // A failed verification read leaves the outcome unknown until a successful poll.
+    public bool StopFailed => !Failed && _failedStops.Count > 0;
     /// <summary>A stop is on its way.</summary>
     public bool IsStopping => _stopping.Count > 0;
-    public AdminTvSourcesStopQuestion? Asking => _asked is { } asked ? new(asked.Id, asked.Channel, asked.Viewers, _stopping.Contains(asked.Id)) : null;
+    public AdminTvSourcesStopQuestion? Asking => _asked is { } asked ? new(asked.Id, asked.Channel, asked.Audience.Length, _stopping.Contains(asked.Id)) : null;
 
     /// <summary>The line under the title, once there is something to count.</summary>
     public string? Summary => _watching.Data == null ? null
@@ -152,6 +154,7 @@ public sealed class AdminTvSourcesStreamsPanel : IDisposable
     internal void Follow()
     {
         if (_disposed) return;
+        ReconcileStops();
         foreach (var id in _watching.Ingests.Select(ingest => ingest.ChannelId).Concat((_watching.Data?.Resting ?? []).Select(channel => channel.ChannelId)).ToArray())
             if (id.Length > 0 && WatchedName(id) == null && _names.TryAdd(id, null)) _ = ReadNameAsync(id);
         Settle();
@@ -178,17 +181,37 @@ public sealed class AdminTvSourcesStreamsPanel : IDisposable
 
     // --- Stopping -----------------------------------------------------------------------
 
+    private (string Session, string User)[] Audience(AdminTvSourcesIngest ingest) =>
+        [.. _watching.Viewers.Where(viewer => Watches(viewer, ingest)).Select(viewer => (viewer.SessionId, viewer.UserId)).Order()];
+
+    private void ReconcileStops()
+    {
+        var active = _watching.Ingests;
+        if (!Failed && _failedStops.Count > 0) _failedStops.IntersectWith(active.Select(ingest => ingest.Id));
+        if (_asked is not { } asked || _stopping.Contains(asked.Id)) return;
+        if (Failed || active.FirstOrDefault(ingest => ingest.Id == asked.Id) is not { } current
+            || NameOf(current.ChannelId) != asked.Channel || !asked.Audience.SequenceEqual(Audience(current))) _asked = null;
+    }
+
     /// <summary>Stops a stream at once when at most one person watches it; asks first otherwise.</summary>
     public Task StopAsync(string id)
     {
-        if (Failed || _stopping.Contains(id) || Rows.FirstOrDefault(row => row.Id == id) is not { } row) return Task.CompletedTask;
-        if (row.Viewers <= 1) return RunStopAsync(id);
-        _asked = (row.Id, row.Channel, row.Viewers);
+        if (_disposed || Failed || !_watching.IsAnswered || _stopping.Contains(id) || _watching.Ingests.FirstOrDefault(row => row.Id == id) is not { } ingest) return Task.CompletedTask;
+        var audience = Audience(ingest);
+        if (audience.Length <= 1) return RunStopAsync(id);
+        _asked = (id, NameOf(ingest.ChannelId), audience);
         Changed();
         return Task.CompletedTask;
     }
 
-    public Task ConfirmStopAsync() => _asked is { } asked ? RunStopAsync(asked.Id) : Task.CompletedTask;
+    public Task ConfirmStopAsync()
+    {
+        if (_disposed || _asked == null) return Task.CompletedTask;
+        ReconcileStops();
+        if (_asked is { } asked) return RunStopAsync(asked.Id);
+        Changed();
+        return Task.CompletedTask;
+    }
 
     /// <summary>The question is not closed while its stop is on its way.</summary>
     public void CloseStop()
@@ -202,7 +225,7 @@ public sealed class AdminTvSourcesStreamsPanel : IDisposable
     private async Task RunStopAsync(string id)
     {
         if (!_stopping.Add(id)) return;
-        StopFailed = false;
+        _failedStops.Remove(id);
         Changed();
         var failed = false;
         try { await _page.Api.StopStreamAsync(_owner, id, _owner.Token); }
@@ -210,8 +233,9 @@ public sealed class AdminTvSourcesStreamsPanel : IDisposable
         if (_disposed) return;
         await _watching.ReadAgainAsync();
         _stopping.Remove(id);
-        StopFailed = failed && (_watching.Data?.Ingests.Any(ingest => ingest.Id == id) ?? true);
+        if (failed) _failedStops.Add(id);
         if (_asked?.Id == id) _asked = null;
+        ReconcileStops();
         Changed();
     }
 
@@ -237,7 +261,6 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
     private readonly AdminTvSourcesTurn _read = new();
     private readonly HashSet<string> _saving = new(StringComparer.Ordinal);
     private AdminTvSourcesPerformance? _performance;
-    private bool _failed;
     private bool _disposed;
 
     internal AdminTvSourcesPlaybackPanel(AdminTvSourcesController page, MonitorAuthorityLease owner)
@@ -249,8 +272,8 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
 
     /// <summary>Null before the first answer.</summary>
     public IReadOnlyList<AdminTvSourcesPlayedRow>? Rows => _performance?.Channels.Select(Row).ToArray();
-    /// <summary>It could not be read, and there is nothing from before to show.</summary>
-    public bool Failed => _failed && _performance == null;
+    /// <summary>The last read failed. Any rows still shown may be stale.</summary>
+    public bool Failed { get; private set; }
     /// <summary>A delay is being saved.</summary>
     public bool IsSaving => _saving.Count > 0;
     public string Help => Text.T("live.performance.help") + " " + Text.T("live.performance.hint");
@@ -263,7 +286,7 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
         try { performance = await _page.Api.PerformanceAsync(_owner, turn.Token); }
         catch (Exception) { }
         if (!_read.End(turn) || _disposed) return;
-        _failed = performance == null;
+        Failed = performance == null;
         _performance = performance ?? _performance;
         _page.Raise();
     }
@@ -286,7 +309,7 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
 
     private static string Seconds(string seconds) => AppStrings.Get("web.tv.live.info.seconds", new Dictionary<string, object?> { ["seconds"] = seconds }, seconds + " s");
 
-    /// <summary>Saves a channel's delay at once. The row shows the stored one until it is read again.</summary>
+    /// <summary>Saves a channel's delay at once. A failed reread must not undo an acknowledged change.</summary>
     public async Task SetDelayAsync(string channelId, long? seconds)
     {
         if (_disposed || _performance?.Channels.FirstOrDefault(row => row.ChannelId == channelId) is not { } channel || channel.FixedDelaySeconds == seconds || !_saving.Add(channelId)) return;
@@ -294,15 +317,17 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
         try
         {
             await _page.Api.SetDelayAsync(_owner, channelId, seconds, _owner.Token);
-            await ReadAsync();
+            var index = _performance.Channels.FindIndex(row => row.ChannelId == channelId);
+            if (index >= 0) _performance.Channels[index] = _performance.Channels[index] with { FixedDelaySeconds = seconds };
             _page.Say(AdminTvSourcesToastKind.Success, Text.T("live.performance.saved", ("channel", channel.ChannelName)));
+            await ReadAsync();
         }
         catch (Exception error)
         {
             if (_owner.IsCurrent) _page.Say(AdminTvSourcesToastKind.Error, Text.Failure(error));
         }
         _saving.Remove(channelId);
-        if (!_disposed) _page.Raise();
+        if (!_disposed) _page.DelaySettled();
     }
 
     public void Dispose()

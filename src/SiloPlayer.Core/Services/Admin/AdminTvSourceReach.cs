@@ -44,7 +44,8 @@ public sealed class AdminTvSourceReach : IDisposable
     public string MoreLabel => Text.T(MoreFailed ? "common.tryAgain" : "access.reach.more");
 
     /// <summary>What is said beside the title while the section is closed.</summary>
-    public string? Summary => First is not { } first ? null : string.Join(Text.Separator, new[]
+    public string? Summary => Failed ? Text.T("access.reach.loadFailed") + Text.Separator + Text.T("common.tryAgain")
+        : First is not { } first ? null : string.Join(Text.Separator, new[]
     {
         Text.T(first.Mode == "everyone" ? "access.reach.summary.everyone" : Items.Any() ? "access.reach.summary.selected" : "access.reach.summary.admins"),
         ChannelsText,

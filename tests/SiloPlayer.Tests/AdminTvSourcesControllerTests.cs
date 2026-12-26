@@ -171,6 +171,71 @@ public sealed class AdminTvSourcesControllerTests
 
     // --- Active streams ----------------------------------------------------------------
 
+    [Theory]
+    [InlineData("failed")]
+    [InlineData("gone")]
+    [InlineData("joined")]
+    public void AStopConfirmationRequiresTheSameActiveStreamAndAudience(string change) => Run(async () =>
+    {
+        using var bench = new AdminTvSourcesBench();
+        bench.Server.Streams = AdminTvSourcesServer.Watching(2);
+        var panel = (await bench.OpenAsync(AdminTvSourcesTab.Watching)).Streams!;
+        await UntilAsync(() => panel.IsReady, "the stream");
+        await panel.StopAsync("in-1");
+        Assert.Equal(2, panel.Asking!.Viewers);
+        if (change == "failed") bench.Server.On("GET /streams", _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
+        else if (change == "gone") bench.Server.Streams["ingests"] = new JsonArray();
+        else bench.Server.Streams = AdminTvSourcesServer.Watching(3);
+        await panel.RetryAsync();
+        await UntilAsync(() => panel.Asking == null, "the stale question to close");
+        await panel.ConfirmStopAsync();
+        Assert.Empty(bench.Server.Writes);
+        if (change == "joined")
+        {
+            await panel.StopAsync("in-1");
+            Assert.Equal(3, panel.Asking!.Viewers);
+        }
+    });
+
+    [Fact]
+    public void IndependentStopsKeepFailuresOnlyForActiveStreams() => Run(async () =>
+    {
+        using var bench = new AdminTvSourcesBench();
+        bench.Server.Streams = AdminTvSourcesServer.Watching(1);
+        bench.Server.Streams["ingests"]!.AsArray().Add((JsonNode)AdminTvSourcesServer.Parse("""{"id":"in-2","channel_id":"ch-2","state":"ready"}"""));
+        var panel = (await bench.OpenAsync(AdminTvSourcesTab.Watching)).Streams!;
+        await UntilAsync(() => panel.IsReady, "both streams");
+        bench.Server.On("POST /streams/in-1/stop", _ => AdminTvSourcesServer.Problem(500, "internal", "No."));
+        var held = bench.Server.Hold("POST /streams/in-2/stop");
+        var second = panel.StopAsync("in-2");
+        await panel.StopAsync("in-1");
+        Assert.True(panel.StopFailed);
+        held.SetResult(new(HttpStatusCode.NoContent));
+        await second;
+        Assert.True(panel.StopFailed);
+        bench.Server.Streams["ingests"]![0]!["state"] = "ended";
+        await panel.StopAsync("in-1");
+        Assert.False(panel.StopFailed);
+        Assert.Equal("in-2", Assert.Single(panel.Rows).Id);
+    });
+
+    [Fact]
+    public void AFailedVerificationLeavesTheStopUnknownUntilTheNextPoll() => Run(async () =>
+    {
+        using var bench = new AdminTvSourcesBench();
+        bench.Server.Streams = AdminTvSourcesServer.Watching(1);
+        var panel = (await bench.OpenAsync(AdminTvSourcesTab.Watching)).Streams!;
+        await UntilAsync(() => panel.IsReady, "the stream");
+        bench.Server.On("POST /streams/in-1/stop", _ => AdminTvSourcesServer.Problem(500, "internal", "No."));
+        bench.Server.On("GET /streams", _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
+        await panel.StopAsync("in-1");
+        Assert.True(panel.Failed);
+        Assert.False(panel.StopFailed);
+        bench.Server.Routes.TryRemove("GET /streams", out _);
+        await panel.RetryAsync();
+        Assert.True(panel.StopFailed);
+    });
+
     [Fact]
     public void AStreamIsOneRowWithWhoWatchesIt() => Run(async () =>
     {
@@ -264,6 +329,40 @@ public sealed class AdminTvSourcesControllerTests
     // --- Playback --------------------------------------------------------------------------
 
     [Fact]
+    public void PendingDelaySurvivesTabChangesAndAFailedReloadKeepsTheAcknowledgedValue() => Run(async () =>
+    {
+        const string get = "GET /live/performance", put = "PUT /channels/ch-1/delay";
+        using var bench = new AdminTvSourcesBench();
+        var performance = AdminTvSourcesServer.Parse("""{"channels":[{"channel_id":"ch-1","channel_name":"News One","fixed_delay_seconds":12}]}""");
+        bench.Server.On(get, performance);
+        var held = bench.Server.Hold(put);
+        var page = await bench.OpenAsync(AdminTvSourcesTab.Playback);
+        var panel = page.Playback!;
+        await UntilAsync(() => panel.Rows != null, "the delay");
+        var saving = panel.SetDelayAsync("ch-1", null);
+        page.SetTab(AdminTvSourcesTab.Guides);
+        Assert.True(page.IsWriting);
+        page.SetTab(AdminTvSourcesTab.Playback);
+        Assert.Same(panel, page.Playback);
+        Assert.True(panel.Rows![0].Saving);
+        await panel.SetDelayAsync("ch-1", 30);
+        bench.Server.On(get, _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
+        held.SetResult(AdminTvSourcesServer.Json(new() { ["fixed_delay_seconds"] = null }));
+        await saving;
+        Assert.Single(bench.Server.Calls(put));
+        Assert.False(page.IsWriting);
+        Assert.True(panel.Failed);
+        Assert.Null(panel.Rows[0].Delay);
+        bench.Server.On(put, new JsonObject { ["fixed_delay_seconds"] = 12 });
+        await panel.SetDelayAsync("ch-1", 12);
+        Assert.Equal(2, bench.Server.Calls(put).Count);
+        Assert.Equal(12, panel.Rows[0].Delay);
+        bench.Server.On(get, performance);
+        await panel.ReadAsync();
+        Assert.False(panel.Failed);
+    });
+
+    [Fact]
     public void ADelayIsSavedAtOnceAndReadAgain() => Run(async () =>
     {
         using var bench = new AdminTvSourcesBench();
@@ -308,6 +407,38 @@ public sealed class AdminTvSourcesControllerTests
     });
 
     // --- Adding -----------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RescanningDropsAnUnavailableTunerAndItsTest(bool addedElsewhere) => Run(async () =>
+    {
+        using var bench = new AdminTvSourcesBench();
+        const string scan = "POST /sources/tuner/discover";
+        var tuner = AdminTvSourcesServer.Parse("""{"device_id":"20EF34AB","model":"Roof","tuner_count":2}""");
+        bench.Server.On(scan, _ => AdminTvSourcesServer.Items([tuner]));
+        bench.Server.On("POST /sources/test", new JsonObject { ["ok"] = true });
+        var page = await bench.OpenAsync();
+        page.StartAdding(AdminTvNewSourceKind.Tuner);
+        var adding = page.Adding!;
+        await UntilAsync(() => !adding.IsScanning, "the scan");
+        adding.PickDevice("20EF34AB");
+        await adding.TestAsync();
+        Assert.NotNull(adding.Tested);
+        if (addedElsewhere) tuner["source_id"] = "s1";
+        else bench.Server.On(scan, _ => AdminTvSourcesServer.Items([]));
+        await adding.ScanAsync();
+        Assert.Empty(adding.Device);
+        Assert.Null(adding.Tested);
+        Assert.False(adding.HasUsableDevice);
+        await adding.TestAsync();
+        await adding.SubmitAsync();
+        Assert.Single(bench.Server.Calls("POST /sources/test"));
+        Assert.Empty(bench.Server.Calls("POST /sources"));
+        adding.PickDevice(AdminTvNewSource.Manual);
+        await adding.ScanAsync();
+        Assert.Equal(AdminTvNewSource.Manual, adding.Device);
+    });
 
     [Fact]
     public void ThePageOpensItsDialogFromItsAddress() => Run(async () =>

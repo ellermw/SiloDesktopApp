@@ -221,11 +221,11 @@ public sealed class AdminTvSourceEditorTests
         await page.ReloadAsync();
         Assert.False(page.HasConflict);
         Assert.Equal(("Mine", "5"), (page.Draft!.Name, page.Draft.StreamLimit));
-        // There is nothing to compare an address with: it stays.
+        // The address stays, but the new validator means it may overwrite someone else's replacement.
         Assert.True(page.Address.Replaces);
         Assert.Equal(["Concurrent streams"], page.Reloaded!.Updated);
-        Assert.Equal(["Name"], page.Reloaded.Kept);
-        Assert.Equal(["Name"], page.Reloaded.Overwrites);
+        Assert.Equal(["Name", "Address"], page.Reloaded.Kept);
+        Assert.Equal(["Name", "Address"], page.Reloaded.Overwrites);
         await page.SaveAsync();
         Assert.Equal("""{"name":"Mine","playlist":{"url":"https://example.test/new"}}""", Sent(bench, 1));
         Assert.Equal("\"s1-9\"", bench.Server.Calls(Patch)[1].IfMatch);
@@ -233,6 +233,61 @@ public sealed class AdminTvSourceEditorTests
     });
 
     // --- Refreshing --------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RefreshesKeepOverwriteWarningsUntilDiscard(bool conflict) => Run(async () =>
+    {
+        using var bench = Bench();
+        bench.Server.On(Refresh, AdminTvSourcesServer.Job("succeeded"));
+        var page = await bench.OpenSourceAsync();
+        page.SetName("Mine");
+        bench.Server.Sources = [AdminTvSourcesServer.Source("s1", ("etag", "\"s1-2\""), ("name", "Theirs"))];
+        if (conflict)
+        {
+            bench.Server.On(Patch, _ => AdminTvSourcesServer.Problem(412, "precondition_failed", "Changed."));
+            await page.SaveAsync();
+            Assert.True(page.HasConflict);
+            page.AskDelete();
+            Assert.Null(page.AskingDelete);
+        }
+        await page.RefreshAsync();
+        if (conflict) await page.ReloadAsync();
+        Assert.Equal(["Name"], page.Reloaded!.Overwrites);
+        bench.Server.Sources = [AdminTvSourcesServer.Source("s1", ("etag", "\"s1-3\""), ("name", "Theirs"), ("stream_limit", 4))];
+        await page.RefreshAsync();
+        Assert.Equal(["Name"], page.Reloaded.Overwrites);
+        Assert.Equal(["Concurrent streams"], page.Reloaded.Updated);
+        Assert.Equal("Mine", page.Draft!.Name);
+        page.Discard();
+        Assert.Null(page.Reloaded);
+        Assert.Equal("Theirs", page.Draft.Name);
+    });
+
+    [Fact]
+    public void ADelayedRefreshCannotMoveAReplacementAddressToAnotherValidator() => Run(async () =>
+    {
+        using var bench = Bench();
+        bench.Server.On(Refresh, AdminTvSourcesServer.Job("succeeded"));
+        var page = await bench.OpenSourceAsync();
+        var held = bench.Server.Hold(Get);
+        var refresh = page.RefreshAsync();
+        await UntilAsync(() => bench.Server.Calls(Get).Count == 2, "the status read");
+        page.SetAddress(new(AdminTvAddressMode.Url, "https://example.test/mine"));
+        var changed = AdminTvSourcesServer.Source("s1", ("etag", "\"s1-2\""), ("address_origin", "https://other.test"));
+        held.SetResult(AdminTvSourcesServer.Json(changed));
+        await refresh;
+        Assert.True(page.HasConflict);
+        Assert.False(page.CanSave);
+        await page.SaveAsync();
+        Assert.Empty(bench.Server.Calls(Patch));
+        bench.Server.On(Get, changed);
+        await page.ReloadAsync();
+        Assert.True(page.CanSave);
+        Assert.Equal(["Address"], page.Reloaded!.Overwrites);
+        Assert.Equal("https://example.test/mine", page.Address.Value);
+    });
 
     [Fact]
     public void ARefreshCarriesTheFormOverToWhatItBrought() => Run(async () =>
@@ -403,6 +458,56 @@ public sealed class AdminTvSourceEditorTests
     });
 
     [Fact]
+    public void StoredAddressTestResultsDoNotSurviveAReplacementOrRemoteEdit() => Run(async () =>
+    {
+        using var bench = Bench();
+        TakesWrites(bench);
+        const string test = "POST /sources/s1/test";
+        var page = await bench.OpenSourceAsync();
+        bench.Server.On(test, _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
+        await page.TestAsync();
+        Assert.NotNull(page.TestError);
+        page.SetAddress(new(AdminTvAddressMode.Url, "https://example.test/new"));
+        await page.SaveAsync();
+        Assert.Null(page.TestError);
+        var held = bench.Server.Hold(test);
+        var pending = page.TestAsync();
+        bench.Server.Sources = [AdminTvSourcesServer.Source("s1", ("etag", "\"s1-3\""))];
+        await page.ReloadAsync();
+        held.SetResult(AdminTvSourcesServer.Json(new() { ["ok"] = true }));
+        await pending;
+        Assert.Null(page.Tested);
+        Assert.Null(page.TestError);
+    });
+
+    [Fact]
+    public void DeleteCannotFollowARefreshToANewerRecordOrOverlapASave() => Run(async () =>
+    {
+        using var bench = Bench();
+        var page = await bench.OpenSourceAsync();
+        bench.Server.On(Refresh, AdminTvSourcesServer.Job("succeeded"));
+        var held = bench.Server.Hold(Get);
+        var refresh = page.RefreshAsync();
+        await UntilAsync(() => bench.Server.Calls(Get).Count == 2, "the status read");
+        page.AskDelete();
+        Assert.NotNull(page.AskingDelete);
+        held.SetResult(AdminTvSourcesServer.Json(AdminTvSourcesServer.Source("s1", ("etag", "\"s1-2\""), ("name", "Renamed"))));
+        await refresh;
+        Assert.Null(page.AskingDelete);
+        await page.ConfirmDeleteAsync();
+        var write = bench.Server.Hold(Patch);
+        page.SetName("Mine");
+        var save = page.SaveAsync();
+        Assert.False(page.CanDelete);
+        page.AskDelete();
+        Assert.Null(page.AskingDelete);
+        await page.ConfirmDeleteAsync();
+        write.SetResult(AdminTvSourcesServer.Json(AdminTvSourcesServer.Source("s1", ("name", "Mine"))));
+        await save;
+        Assert.Empty(bench.Server.Calls("DELETE /sources/s1"));
+    });
+
+    [Fact]
     public void DeletingAsksAndAChangeElsewhereIsAConflict() => Run(async () =>
     {
         using var bench = Bench();
@@ -467,6 +572,21 @@ public sealed class AdminTvSourceEditorTests
     // --- Who has access ---------------------------------------------------------------------------------
 
     [Fact]
+    public void FailedAccessRefreshReplacesTheCollapsedPermissionSummary() => Run(async () =>
+    {
+        using var bench = Bench();
+        var page = await bench.OpenSourceAsync();
+        var reach = page.Reach!;
+        await UntilAsync(() => !reach.IsLoading, "the access summary");
+        Assert.StartsWith("Open to everyone", reach.Summary);
+        bench.Server.On("GET /access/reach", _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
+        await page.SectionWroteAsync();
+        await UntilAsync(() => reach.Failed, "the failed access refresh");
+        Assert.DoesNotContain("Open to everyone", reach.Summary);
+        Assert.Contains("Try again", reach.Summary);
+    });
+
+    [Fact]
     public void WhoHasAccessIsNamedWithTheirPermissions() => Run(async () =>
     {
         using var bench = Bench();
@@ -511,6 +631,22 @@ public sealed class AdminTvSourceEditorTests
     // --- A guide source -----------------------------------------------------------------------------------
 
     [Fact]
+    public void GuideAddressReplacementAlsoRequiresAnExplicitReload() => Run(async () =>
+    {
+        using var bench = Bench();
+        var page = await bench.OpenGuideAsync();
+        page.SetAddress(new(AdminTvAddressMode.File, "guide.xml"));
+        bench.Server.Guides = [AdminTvSourcesServer.Guide("g1", ("etag", "\"g1-2\""))];
+        await page.SectionWroteAsync();
+        Assert.True(page.HasConflict);
+        await page.SaveAsync();
+        Assert.Empty(bench.Server.Calls("PATCH /guide-sources/g1"));
+        await page.ReloadAsync();
+        Assert.True(page.CanSave);
+        Assert.Equal(["Address"], page.Reloaded!.Overwrites);
+    });
+
+    [Fact]
     public void AGuideSourceIsSwitchedAtOnceAndSaysWhatItLost() => Run(async () =>
     {
         using var bench = Bench();
@@ -528,6 +664,38 @@ public sealed class AdminTvSourceEditorTests
         Assert.Equal("Source saved", bench.Toasts[1].Message);
         page.AskDelete();
         Assert.StartsWith("Removes its guide data.", page.AskingDelete!.Description);
+    });
+
+    [Fact]
+    public void AnEmptyGuideDropsPendingPagesAndSearchesAndStartsFreshWhenRepopulated() => Run(async () =>
+    {
+        const string channels = "GET /guide-sources/g1/channels";
+        using var bench = Bench();
+        bench.Server.On(channels, _ => AdminTvSourcesServer.Items([new() { ["key"] = "old" }], "two"));
+        var page = await bench.OpenGuideAsync();
+        var list = page.Channels!;
+        await UntilAsync(() => list.HasMore, "the first page");
+        var held = bench.Server.Hold(channels);
+        var more = list.ReadMoreAsync();
+        await UntilAsync(() => bench.Server.Calls(channels).Count == 2, "the next page");
+        list.SetTyped("old");
+        bench.Server.Guides = [AdminTvSourcesServer.Guide("g1", ("channel_count", 0), ("last_refresh_at", "2026-11-14T11:00:00Z"))];
+        await bench.Store.Guides.ReadAgainAsync();
+        await UntilAsync(() => list.IsEmpty && !list.IsLoadingMore, "the empty guide");
+        held.SetResult(AdminTvSourcesServer.Items([new() { ["key"] = "late" }]));
+        await more;
+        bench.Time.Advance(TimeSpan.FromSeconds(1));
+        await list.ReadMoreAsync();
+        await list.RetryAsync();
+        Assert.Empty(list.Rows);
+        Assert.False(list.HasMore || list.Failed || list.IsSearching);
+        Assert.Equal(2, bench.Server.Calls(channels).Count);
+        bench.Server.On(channels, _ => AdminTvSourcesServer.Items([new() { ["key"] = "new" }]));
+        bench.Server.Guides = [AdminTvSourcesServer.Guide("g1", ("last_refresh_at", "2026-11-14T12:00:00Z"))];
+        await bench.Store.Guides.ReadAgainAsync();
+        await UntilAsync(() => list.Rows.Count == 1, "the fresh page");
+        Assert.Equal("new", list.Rows[0].Key);
+        Assert.Equal("limit=100", bench.Server.Calls(channels)[2].Query);
     });
 
     [Fact]
@@ -583,6 +751,10 @@ public sealed class AdminTvSourceEditorTests
         page.AskDelete();
         var deleted = page.ConfirmDeleteAsync();
         Assert.True(page.IsWriting);
+        page.SetName("Too late");
+        Assert.False(page.CanSave);
+        await page.SaveAsync();
+        Assert.Single(bench.Server.Calls(Patch));
         held.SetResult(new(System.Net.HttpStatusCode.NoContent));
         await deleted;
         Assert.True(page.IsDeleted);

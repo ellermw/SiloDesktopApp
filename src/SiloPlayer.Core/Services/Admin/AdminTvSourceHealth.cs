@@ -324,7 +324,9 @@ public static class AdminTvSourceHealth
             case AdminTvRefreshPhase.StillRunning when !refresh.ReadFailed:
                 return [new(Text.T("live.refresh.stillRunning", ("minutes", Text.Digits((long)AdminTvRefreshJob.GiveUpAfter.TotalMinutes))))];
             case AdminTvRefreshPhase.Failed when refresh.Error is { } error: return [new(Text.Failure(error), AdminTvSourceTone.Failure)];
-            case AdminTvRefreshPhase.Done when refresh.Job is { } job && !(job.State == "failed" && source.IsFailed && !job.Forced): return Outcome(job);
+            case AdminTvRefreshPhase.Done when refresh.Job is { } job:
+                if (!refresh.ReadFailed && job.State == "failed" && !job.Forced && job.Failure is { Length: > 0 } && source.IsFailed && source.StatusCode == job.Failure) return [];
+                return Outcome(job);
             default: return [];
         }
     }

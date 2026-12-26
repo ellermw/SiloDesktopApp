@@ -338,7 +338,7 @@ internal abstract class AdminTvSourcesRecordView<TRecord, TDraft> : AdminTvSourc
         Turn(record.Enabled);
         _state.Say(Text.T(record.Enabled ? "channels.state.on" : "channels.state.off"));
         _switch.IsEnabled = Editor.CanSwitch;
-        _delete.IsEnabled = !Editor.IsDeleting;
+        _delete.IsEnabled = Editor.CanDelete;
     }
 
     private void Turn(bool on, bool back = false)

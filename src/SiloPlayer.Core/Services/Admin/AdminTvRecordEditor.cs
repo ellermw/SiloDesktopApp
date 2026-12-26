@@ -42,6 +42,8 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     private protected virtual long? RemoveAfterDays => null;
     /// <summary>The record or its lists moved: what the page reads beside them is read again.</summary>
     private protected virtual void ListsChanged() { }
+    /// <summary>A replacement was saved or the stored configuration may have changed elsewhere.</summary>
+    private protected virtual void ConfigurationChanged() { }
 
     public abstract AdminTvAddressKind AddressKind { get; }
 
@@ -232,7 +234,8 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     /// <summary>Runs one write; true when it landed. A write may answer no record when it turned out to be a question.</summary>
     private protected async Task<bool> AttemptAsync(Func<MonitorAuthorityLease, TRecord, Task<TRecord?>> write, bool ofEdits)
     {
-        if (HasConflict || IsBusy || Record is not { } record || Owner is not { IsCurrent: true } owner) return false;
+        if (HasConflict || IsBusy || IsDeleted || Record is not { } record || Owner is not { IsCurrent: true } owner) return false;
+        CloseDelete();
         IsBusy = true;
         ClearError();
         Raise();
@@ -270,6 +273,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
         if (!IsMine(owner)) return written;
         Record = written;
         Draft = DraftOf(written);
+        if (Address.Replaces) ConfigurationChanged();
         Address = AdminTvAddressDraft.Keep;
         return written;
     }
@@ -277,7 +281,8 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     /// <summary>Reads the newest record and carries the form over to it. An address typed here is kept: there is nothing to compare it with.</summary>
     public async Task ReloadAsync()
     {
-        if (IsBusy || Record is not { } record || Owner is not { IsCurrent: true } owner) return;
+        if (IsBusy || IsDeleted || Record is not { } record || Owner is not { IsCurrent: true } owner) return;
+        CloseDelete();
         IsBusy = true;
         Raise();
         try
@@ -286,7 +291,6 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
             if (!IsMine(owner)) return;
             HasConflict = false;
             ClearError();
-            Record = latest;
             Carry(record, latest, say: true);
         }
         catch (Exception error)
@@ -305,9 +309,24 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     /// </summary>
     private void Carry(TRecord previous, TRecord latest, bool say)
     {
+        if (previous.Etag != latest.Etag) ConfigurationChanged();
+        Record = latest;
         var (next, outcome) = AdminTvReloadOutcome.Rebase(Fields, Draft!, DraftOf(previous), DraftOf(latest));
         Draft = next;
-        if (say || outcome.Updated.Count > 0 || outcome.Overwrites.Count > 0) Reloaded = outcome;
+        if (Address.Replaces)
+        {
+            var address = Text.T("live.address.label");
+            outcome = outcome with { Kept = [.. outcome.Kept, address] };
+            if (previous.Etag != latest.Etag) outcome = outcome with { Overwrites = [.. outcome.Overwrites, address] };
+        }
+        // A later read of the same value must not erase a warning about an edit still on the form.
+        if (Reloaded is { } prior)
+            outcome = outcome with
+            {
+                Updated = [.. prior.Updated.Union(outcome.Updated)],
+                Overwrites = [.. prior.Overwrites.Intersect(outcome.Kept).Union(outcome.Overwrites)],
+            };
+        if (say || Reloaded != null || outcome.Updated.Count > 0 || outcome.Overwrites.Count > 0) Reloaded = outcome;
         Settle();
     }
 
@@ -319,9 +338,16 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
         {
             var latest = await ReadAsync(owner, Id, owner.Token);
             // A write that landed meanwhile is newer than this read: the read is dropped. The form is as it is now, not as it was when this was asked.
-            if (!IsMine(owner) || Record.Etag != asked.Etag) return;
+            if (!IsMine(owner) || Record.Etag != asked.Etag || HasConflict || IsDeleting || IsDeleted) return;
             var previous = Record;
-            Record = latest;
+            if (previous.Etag != latest.Etag || previous.Id != latest.Id || previous.Name != latest.Name) CloseDelete();
+            // A write-only address cannot be compared. Only an explicit reload may move its precondition.
+            if (Address.Replaces && previous.Etag != latest.Etag)
+            {
+                ConfigurationChanged();
+                if (!IsBusy) HasConflict = true;
+                return;
+            }
             Carry(previous, latest, say: false);
         }
         finally
@@ -377,7 +403,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     public AdminTvRefreshState Refresh => _refresh?.State ?? AdminTvRefreshState.Idle;
     public bool IsRefreshing => Refresh.IsRunning;
     /// <summary>False while there is nothing to read: no address is stored.</summary>
-    public bool CanRefresh => Record is { ConfigPresent: true } && !IsRefreshing;
+    public bool CanRefresh => Record is { ConfigPresent: true } && !IsRefreshing && !IsAskingDelete && !IsDeleted;
     public IReadOnlyList<AdminTvSourceFact> StatusFacts => Status is { } status ? Health.StatusFacts(status, ImportDir, Time.GetUtcNow()) : [];
     public IReadOnlyList<AdminTvSourceLine> RefreshLines => Status is { } status ? Health.RefreshLines(Refresh, status) : [];
     /// <summary>A warning that stands while the source is as it is.</summary>
@@ -430,35 +456,42 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
 
     // --- Deleting -----------------------------------------------------------------------------------------
 
-    public bool IsAskingDelete { get; private set; }
+    private TRecord? _deleteRecord;
+    public bool IsAskingDelete => _deleteRecord != null;
+    public bool CanDelete => Record != null && !IsWriting && !HasConflict && !IsDeleted;
     public bool IsDeleting { get; private set; }
     /// <summary>Why it was not deleted, said in the question.</summary>
     public string? DeleteError { get; private set; }
     /// <summary>It is gone: the page goes back to its list.</summary>
     public bool IsDeleted { get; private set; }
     private protected abstract string DeleteText { get; }
-    public AdminTvSourceQuestion? AskingDelete => IsAskingDelete && Record is { } record
+    public AdminTvSourceQuestion? AskingDelete => _deleteRecord is { } record
         ? new(Text.T("live.detail.deleteTitle", ("name", record.Name)), DeleteText, Text.T("live.detail.delete"), true) : null;
 
     public void AskDelete()
     {
-        if (Record == null || IsAskingDelete || IsDeleted) return;
-        IsAskingDelete = true;
+        if (!CanDelete || IsAskingDelete) return;
+        _deleteRecord = Record;
         Raise();
     }
 
     public void CloseDelete()
     {
         if (!IsAskingDelete || IsDeleting) return;
-        IsAskingDelete = false;
+        _deleteRecord = null;
         DeleteError = null;
         Raise();
     }
 
     public async Task ConfirmDeleteAsync()
     {
-        if (!IsAskingDelete || IsDeleting || IsDeleted || Record is not { } record || Owner is not { IsCurrent: true } owner) return;
-        IsDeleting = true;
+        if (!CanDelete || _deleteRecord is not { } record || Owner is not { IsCurrent: true } owner) return;
+        if (Record!.Id != record.Id || Record.Etag != record.Etag || Record.Name != record.Name)
+        {
+            CloseDelete();
+            return;
+        }
+        IsBusy = IsDeleting = true;
         DeleteError = null;
         Raise();
         try
@@ -466,7 +499,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
             await DeleteAsync(owner, record, owner.Token);
             if (!IsMine(owner)) return;
             IsDeleted = true;
-            IsAskingDelete = false;
+            _deleteRecord = null;
             // The source itself is not read again: it is gone.
             Store.Invalidate();
             Say(AdminTvSourcesToastKind.Success, Text.T("live.detail.deleted", ("name", record.Name)));
@@ -476,12 +509,12 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
             if (!IsMine(owner)) return;
             if (error is ApiException { StatusCode: 412 })
             {
-                IsAskingDelete = false;
+                _deleteRecord = null;
                 HasConflict = true;
             }
             else DeleteError = Text.Failure(error);
         }
-        IsDeleting = false;
+        IsBusy = IsDeleting = false;
         Raise();
     }
 
@@ -495,7 +528,8 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
         Problem = null;
         Reloaded = null;
         LoadError = DeleteError = null;
-        NameMissing = NotFound = IsBusy = HasConflict = IsSwitching = IsAskingDelete = IsDeleting = IsDeleted = _askingHeld = false;
+        _deleteRecord = null;
+        NameMissing = NotFound = IsBusy = HasConflict = IsSwitching = IsDeleting = IsDeleted = _askingHeld = false;
         ClearError();
     }
 }

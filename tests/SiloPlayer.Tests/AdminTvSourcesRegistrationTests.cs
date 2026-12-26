@@ -48,6 +48,32 @@ public sealed class AdminTvSourcesRegistrationTests
     }
 
     [Fact]
+    public void EveryAdminPageIsInThePublishedResourceAllowList()
+    {
+        var app = Path.Combine(TestRepository.Root, "src", "SiloPlayer");
+        var approved = Regex.Match(Read("installer/build.ps1"), @"\$ApprovedMonitorPublishedResources = @\(([^)]*)\)").Groups[1].Value;
+        foreach (var page in Directory.EnumerateFiles(Path.Combine(app, "Views", "Admin"), "*.xaml", SearchOption.AllDirectories))
+        {
+            var resource = Path.ChangeExtension(Path.GetRelativePath(app, page), ".xbf").Replace('\\', '/');
+            Assert.Contains("'" + resource + "'", approved);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void SourceManagementIncludesDisabledChannels(int enabled)
+    {
+        var source = AdminTvSourcesServer.Record(("enabled_count", enabled), ("present_enabled_count", enabled));
+        Assert.True(source.Enabled && source.ChannelCount > enabled);
+        Assert.True(AdminRouteCatalog.TryResolve(AdminTvSourcesLinks.ChannelsOf(source.Id), out var route));
+        var choice = AdminTvChannelChoice.FromRoute(route.Request).Choice;
+        Assert.Equal(AdminTvChannelState.All, choice.State);
+        var filter = AdminTvChannelFilter.From(choice);
+        Assert.Equal("source_id=s1", string.Join('&', filter.ToQuery().Select(pair => pair.Key + "=" + pair.Value)));
+    }
+
+    [Fact]
     public void WhatBelongsToAnotherPartOfTheAppIsAskedForAndNotAssumed()
     {
         var source = Read(Folder + "AdminTvSourceDetailView.cs");

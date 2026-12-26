@@ -197,7 +197,6 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
             var sent = draft.Patch(current, Address);
             var written = await WriteEditsAsync(lease, current, sent);
             turnedOn = written.TurnedOn ?? 0;
-            if (sent.ContainsKey("playlist") || sent.ContainsKey("tuner")) _addressVersion++;
             return written;
         }, ofEdits: true);
         if (AskingSave != null || !IsMine(owner)) return;
@@ -223,6 +222,13 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     public string TestLabel => Text.T(IsTesting ? "live.test.running" : "live.test.run");
     public AdminTvSourceTestText? Tested => _tested == null ? null : Health.TestText(_tested);
     public string? TestError { get; private set; }
+
+    private protected override void ConfigurationChanged()
+    {
+        _addressVersion++;
+        _tested = null;
+        TestError = null;
+    }
 
     public async Task TestAsync()
     {

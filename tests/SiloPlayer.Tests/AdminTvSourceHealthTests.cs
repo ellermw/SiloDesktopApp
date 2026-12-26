@@ -164,6 +164,10 @@ public sealed class AdminTvSourceHealthTests
         AdminTvRefreshState Fails(bool forced) => new(AdminTvRefreshPhase.Done, Parse<AdminTvSourcesJob>(AdminTvSourcesServer.Job("failed", ("failure", "denied"), ("forced", forced))));
         var failing = Source(("status", "failed"), ("status_code", "denied"));
         Assert.Empty(Said(Fails(false), failing));
+        Assert.Equal(Said(Fails(false)), Said(Fails(false) with { ReadFailed = true }, failing));
+        var timedOut = Done(("state", "failed"), ("failure", "timed_out"));
+        Assert.Contains(AdminTvSourceHealth.FailureText("timed_out"), Assert.Single(Said(timedOut, failing)));
+        Assert.Equal(Said(timedOut), Said(timedOut with { ReadFailed = true }, failing));
         Assert.Equal("Refresh failed. Source refused the request. Check the address and credentials.", Assert.Single(Said(Fails(false))));
         Assert.Equal(2, Said(Fails(true), failing).Count);
     }

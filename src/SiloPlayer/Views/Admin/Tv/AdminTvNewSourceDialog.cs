@@ -186,7 +186,8 @@ internal sealed class AdminTvNewSourceDialog
         Kit.Show(_test, _adding.OffersTest);
         Kit.Relabel(_test, _adding.TestLabel);
         Kit.Relabel(_submit, _adding.SubmitLabel);
-        _leave.IsEnabled = _test.IsEnabled = _submit.IsEnabled = !_adding.IsWorking;
+        _leave.IsEnabled = !_adding.IsWorking;
+        _test.IsEnabled = _submit.IsEnabled = !_adding.IsWorking && _adding.HasUsableDevice;
     }
 
     private void DrawTuners()

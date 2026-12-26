@@ -86,7 +86,7 @@ public sealed class AdminTvSourcesController(AdminTvSourcesApi api, AdminTvSourc
 
     /// <summary>What is being watched, while its tab is shown.</summary>
     public AdminTvSourcesStreamsPanel? Streams { get; private set; }
-    /// <summary>How channels have played, while its tab is shown.</summary>
+    /// <summary>How channels have played, while its tab is shown or a delay is being saved.</summary>
     public AdminTvSourcesPlaybackPanel? Playback { get; private set; }
 
     private void SyncPanels()
@@ -98,8 +98,14 @@ public sealed class AdminTvSourcesController(AdminTvSourcesApi api, AdminTvSourc
         }
         if (Tab != AdminTvSourcesTab.Watching) { Streams?.Dispose(); Streams = null; }
         else Streams ??= new(this, owner, _watching!);
-        if (Tab != AdminTvSourcesTab.Playback) { Playback?.Dispose(); Playback = null; }
-        else Playback ??= new(this, owner);
+        if (Tab == AdminTvSourcesTab.Playback) Playback ??= new(this, owner);
+        else if (Playback is { IsSaving: false }) { Playback.Dispose(); Playback = null; }
+    }
+
+    internal void DelaySettled()
+    {
+        SyncPanels();
+        Raise();
     }
 
     private void ClosePanels()

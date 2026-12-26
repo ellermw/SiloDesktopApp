@@ -110,6 +110,38 @@ public sealed class AdminTvSourcesStoreTests
     private static JsonObject Failing(string id) => AdminTvSourcesServer.Source(id, ("status", "failed"), ("status_code", "denied"), ("consecutive_failures", 3), ("failing_since", "2026-11-13T09:00:00Z"));
 
     [Fact]
+    public void SavingLiveSettingsUpdatesAnExistingAttentionSubscriber() => Run(async () =>
+    {
+        using var bench = new AdminTvSourcesBench();
+        bench.Server.Sources = [Failing("s1")];
+        HttpResponseMessage Settings()
+        {
+            var response = AdminTvSourcesServer.Json(bench.Server.Settings);
+            response.Headers.TryAddWithoutValidation("ETag", bench.Server.Settings["live_enabled"]!.GetValue<bool>() ? "\"on\"" : "\"off\"");
+            return response;
+        }
+        bench.Server.On("GET /settings", _ => Settings());
+        bench.Server.On("PATCH /settings", call =>
+        {
+            bench.Server.Settings["live_enabled"] = call.Body!["live_enabled"]!.DeepClone();
+            return Settings();
+        });
+        using var attention = new AdminTvSourceAttention(bench.Store);
+        attention.Changed += () => { };
+        await UntilAsync(() => attention.Current != null, "the mark");
+        using var settings = new AdminLiveTvSettingsController(new(bench.Kit.Client), new(bench.Kit.Client), new(), bench.Authority,
+            sourcesChanged: bench.Store.Settings.Invalidate);
+        await settings.OpenAsync();
+        settings.SetLiveEnabled(false);
+        await settings.SaveAsync();
+        await UntilAsync(() => bench.Store.LiveOn == false && attention.Current == null, "the mark to clear");
+        Assert.Empty(attention.Items);
+        settings.SetLiveEnabled(true);
+        await settings.SaveAsync();
+        await UntilAsync(() => attention.Current != null, "the mark to return without a timer or another subscriber");
+    });
+
+    [Fact]
     public void TheMarkCountsWhatNeedsTheAdministratorAndTheNoticeNamesIt() => Run(async () =>
     {
         using var bench = new AdminTvSourcesBench();

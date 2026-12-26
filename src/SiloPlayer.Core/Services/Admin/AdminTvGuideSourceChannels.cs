@@ -43,15 +43,15 @@ public sealed class AdminTvGuideSourceChannels : IDisposable
     /// <summary>Nothing was answered yet.</summary>
     public bool IsLoading => !IsEmpty && _shown == null && !Failed;
     /// <summary>The rows shown are of the search before.</summary>
-    public bool IsSearching => _shownFor != Typed.Trim();
+    public bool IsSearching => !IsEmpty && _shownFor != Typed.Trim();
     public bool Failed { get; private set; }
-    public bool HasMore => !Failed && _shown?.NextCursor != null;
+    public bool HasMore => !IsEmpty && !Failed && _shown?.NextCursor != null;
     public bool IsLoadingMore { get; private set; }
     public bool HasNoMatches => !IsEmpty && !Failed && _shown is { Rows.Count: 0 };
 
     public void SetTyped(string text)
     {
-        if (text == Typed) return;
+        if (_disposed || IsEmpty || text == Typed) return;
         Typed = text;
         _ = SearchWhenRestedAsync();
     }
@@ -67,7 +67,19 @@ public sealed class AdminTvGuideSourceChannels : IDisposable
     /// <summary>Reads what the source brings: at first, and again once it was refreshed since.</summary>
     internal void Follow()
     {
-        if (_disposed || _page.Status is not { ChannelCount: > 0 } status) return;
+        if (_disposed || _page.Status is not { } status) return;
+        if (status.ChannelCount == 0)
+        {
+            _typing.Dispose();
+            _turn.Dispose();
+            _searches.Clear();
+            _shown = null;
+            _shownFor = _asked = null;
+            _refreshedAt = null;
+            Typed = "";
+            IsLoadingMore = Failed = false;
+            return;
+        }
         if (_asked == null)
         {
             _refreshedAt = status.LastRefreshAt;
@@ -83,7 +95,7 @@ public sealed class AdminTvGuideSourceChannels : IDisposable
 
     private void Ask(string search)
     {
-        if (search == _asked) return;
+        if (IsEmpty || search == _asked) return;
         _asked = search;
         if (_searches.TryGetValue(search, out var known) && _page.Time.GetUtcNow() - known.ReadAt < Fresh)
         {
@@ -100,7 +112,7 @@ public sealed class AdminTvGuideSourceChannels : IDisposable
     /// <summary>Reads the first pages of a search. The rows shown stay until all of them are in.</summary>
     private async Task ReadAsync(string search, int pages)
     {
-        if (_disposed || !_owner.IsCurrent) return;
+        if (_disposed || IsEmpty || !_owner.IsCurrent) return;
         var turn = _turn.Begin(_owner);
         IsLoadingMore = false;
         var rows = new List<AdminTvGuideChannelRow>();
@@ -128,7 +140,7 @@ public sealed class AdminTvGuideSourceChannels : IDisposable
     /// <summary>Reads the next page and adds it to the end of the rows.</summary>
     public async Task ReadMoreAsync()
     {
-        if (_turn.IsRunning || Failed || _asked is not { } search || _shownFor != search || _shown is not { NextCursor: { } cursor } shown || !_owner.IsCurrent) return;
+        if (_disposed || _turn.IsRunning || !HasMore || _asked is not { } search || _shownFor != search || _shown is not { NextCursor: { } cursor } shown || !_owner.IsCurrent) return;
         var turn = _turn.Begin(_owner);
         IsLoadingMore = true;
         _page.Raise();

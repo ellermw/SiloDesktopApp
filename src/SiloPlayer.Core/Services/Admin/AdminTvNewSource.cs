@@ -178,6 +178,7 @@ public sealed class AdminTvNewSource : IDisposable
 
     public IReadOnlyList<AdminTvSourcesTuner> Tuners { get; private set; } = [];
     public bool IsScanning { get; private set; }
+    public bool HasUsableDevice => NeedsAddress || (!IsScanning && Device.Length > 0 && Tuners.Any(tuner => tuner.DeviceId == Device && string.IsNullOrEmpty(tuner.SourceId)));
     /// <summary>Why the scan failed.</summary>
     public string? ScanError { get; private set; }
 
@@ -192,7 +193,7 @@ public sealed class AdminTvNewSource : IDisposable
     /// <summary>Searches the server's network. It starts by itself once, and again only when it is asked to.</summary>
     public async Task ScanAsync()
     {
-        if (IsScanning || _disposed) return;
+        if (IsScanning || IsWorking || _disposed) return;
         _scanned = true;
         IsScanning = true;
         _page.Raise();
@@ -204,6 +205,11 @@ public sealed class AdminTvNewSource : IDisposable
         IsScanning = false;
         ScanError = failed == null ? null : Text.Failure(failed);
         Tuners = found ?? Tuners;
+        if (found != null && Device.Length > 0 && !HasUsableDevice)
+        {
+            Device = "";
+            Forget();
+        }
         _page.Raise();
     }
 
@@ -268,7 +274,7 @@ public sealed class AdminTvNewSource : IDisposable
         _problem = NeedsAddress ? Address.Problem() : null;
         _nameMissing = create && Name.Trim().Length == 0;
         _limitWrong = OffersLimit && AdminTvSourceDraft.ParseStreamLimit(Limit) == null;
-        if (Kind == AdminTvNewSourceKind.Tuner && Device.Length == 0)
+        if (!HasUsableDevice)
         {
             _error = Text.T("live.new.pickTuner");
             return null;

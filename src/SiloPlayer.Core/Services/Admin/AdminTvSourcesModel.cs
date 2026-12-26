@@ -16,7 +16,7 @@ public static class AdminTvSourcesLinks
     public static string Source(string id) => Sources + "/" + Uri.EscapeDataString(id);
     public static string Guide(string id) => "/admin/tv/guide-sources/" + Uri.EscapeDataString(id);
     public static string Channel(string id) => Channels + "/" + Uri.EscapeDataString(id);
-    public static string ChannelsOf(string sourceId) => Channels + "?source=" + Uri.EscapeDataString(sourceId);
+    public static string ChannelsOf(string sourceId) => Channels + "?source=" + Uri.EscapeDataString(sourceId) + "&show=all";
 }
 
 public enum AdminTvSourcesToastKind { Success, Warning, Error }
