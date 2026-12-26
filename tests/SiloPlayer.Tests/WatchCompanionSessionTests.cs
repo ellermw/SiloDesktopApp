@@ -130,7 +130,8 @@ public sealed class WatchCompanionSessionTests : IDisposable
         Api.OnCapability = () => reply.Task;
         var both = Task.WhenAll(Player.Capabilities.GetAsync(CompanionHarness.Owner), Player.Capabilities.GetAsync(CompanionHarness.Owner));
         reply.SetResult(Capability());
-        Assert.True(both.IsCompletedSuccessfully);
+        // Of two callers waiting for one task, .NET resumes the second on the thread pool.
+        Assert.True(SpinWait.SpinUntil(() => both.IsCompletedSuccessfully, TimeSpan.FromSeconds(10)));
         Player.Start();
         Assert.Equal(1, Api.CapabilityReads);
 
