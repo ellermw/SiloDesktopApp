@@ -6,8 +6,8 @@ namespace SiloPlayer.Core.Api;
 
 /// <summary>
 /// The operations of the Live settings page (official Silo Server cd3a4e46d, <c>web/src/api/v2/adminTv.ts</c>,
-/// <c>adminTvAccess.ts</c>, <c>adminTvLive.ts</c>, <c>adminUsers.ts</c>). Every call runs under a captured lease. Reads have a
-/// deadline; the one write has none, as the official client's, and is sent once.
+/// <c>adminTvAccess.ts</c>, <c>adminTvLive.ts</c>, <c>adminUsers.ts</c>). Every call runs under a captured lease with a
+/// deadline through the response body. The write is sent once.
 /// </summary>
 public sealed class AdminLiveTvSettingsApi(SiloApiClient client)
 {
@@ -15,6 +15,7 @@ public sealed class AdminLiveTvSettingsApi(SiloApiClient client)
     private const int AccountPage = 200;
     private const int MaxAccountPages = 500;
     private static readonly TimeSpan ReadDeadline = TimeSpan.FromSeconds(30);
+    internal TimeSpan WriteDeadline { get; init; } = TimeSpan.FromSeconds(30);
 
     public async Task<AdminLiveTvSettingsRead> ReadAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
     {
@@ -27,15 +28,24 @@ public sealed class AdminLiveTvSettingsApi(SiloApiClient client)
         CancellationToken ct = default)
     {
         if (body.Count == 0) throw new ArgumentException("Nothing to save.", nameof(body));
-        var response = await client.MonitorLogsSendAsync<AdminLiveTvSettings>(lease, HttpMethod.Patch, AdminTvAvailability.SettingsPath,
-            body, etag, ct).ConfigureAwait(false);
-        return Guarded(response);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lease.Token, ct);
+        timeout.CancelAfter(WriteDeadline);
+        try
+        {
+            var response = await client.MonitorLogsSendAsync<AdminLiveTvSettings>(lease, HttpMethod.Patch, AdminTvAvailability.SettingsPath,
+                body, etag, timeout.Token).ConfigureAwait(false);
+            return Guarded(response);
+        }
+        catch (OperationCanceledException) when (lease.IsCurrent && !ct.IsCancellationRequested)
+        {
+            throw new AdminSettingsOutcomeUnknownException();
+        }
     }
 
-    /// <summary>How many accounts can sign in: the enabled ones, over every page.</summary>
-    public async Task<int> EnabledAccountsAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
+    /// <summary>The enabled accounts over every page, for both the count and its in-dialog review.</summary>
+    public async Task<IReadOnlyList<string>> EnabledAccountsAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
     {
-        var enabled = 0;
+        var enabled = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         string? cursor = null;
         for (var page = 0; page < MaxAccountPages; page++)
@@ -43,7 +53,11 @@ public sealed class AdminLiveTvSettingsApi(SiloApiClient client)
             var path = "/api/v2/admin/users?limit=" + AccountPage + (cursor == null ? "" : "&cursor=" + Uri.EscapeDataString(cursor));
             var body = (await GetAsync<AdminLiveTvAccountList>(lease, path, ct).ConfigureAwait(false)).Body;
             if (body.Items == null || body.Page?.HasMore is not { } more) throw new InvalidDataException("Invalid account list.");
-            enabled += body.Items.Count(account => account.Enabled);
+            foreach (var account in body.Items.Where(account => account.Enabled))
+            {
+                var name = account.Username ?? account.Id;
+                enabled.Add(string.IsNullOrEmpty(account.Role) ? name : $"{name} · {account.Role}");
+            }
             var next = body.Page.NextCursor;
             if (!more) return string.IsNullOrEmpty(next) ? enabled : throw new InvalidDataException("Invalid account list.");
             if (string.IsNullOrEmpty(next) || !seen.Add(next)) throw new InvalidDataException("Invalid account list.");

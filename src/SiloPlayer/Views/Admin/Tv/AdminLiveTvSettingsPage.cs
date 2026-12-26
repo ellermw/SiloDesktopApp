@@ -58,6 +58,7 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
     private readonly AdminSettingsRow _timeshiftRow;
     private readonly AdminSettingsRow _minutesRow;
     private readonly AdminSettingsRow _bufferRow;
+    private readonly StackPanel _bufferError = new() { Spacing = 4 };
     private readonly AdminSettingsRow _tieRow;
     private readonly TextBlock _minutesError = U.Text("", 12);
     private readonly TextBlock _unratedText = U.Text("", 13, true);
@@ -85,13 +86,13 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
     private ContentDialog? _dialog;
     private Grid? _dialogContent;
     private AdminLiveTvRestrictCounts? _dialogCounts;
-    private bool _viewAccounts;
     private bool _renderQueued;
     private bool _sync;
 
     public FrameworkElement ScrollContent => _scrollContent;
     public AdminLiveTvSettingsController? Controller => _controller;
-    public bool RequiresLeaveConfirmation => _dialog != null || _controller?.State.Saving == true || _leave?.RequiresConfirmation == true;
+    private bool LeaveBlocked => _dialog != null || _controller?.State.Busy == true;
+    public bool RequiresLeaveConfirmation => LeaveBlocked || _leave?.RequiresConfirmation == true;
 
     private static string Label => AdminLiveTvSettingsText.Label;
     private static string TryAgain => AppStrings.Get("common.tryAgain", fallback: "Try again");
@@ -168,6 +169,12 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
         AutomationProperties.SetLiveSetting(_minutesError, AutomationLiveSetting.Assertive);
         _minutesRow.AddStatus(_minutesError);
         _bufferRow = Row(T("liveBuffer.label"), T("liveBuffer.help"), _buffer, _buffer);
+        var bufferRetry = U.Action(TryAgain, "LiveTvBufferRetry");
+        bufferRetry.HorizontalAlignment = HorizontalAlignment.Left;
+        bufferRetry.Click += async (_, _) => { if (_controller is { } controller) await controller.RetryBufferAsync(); };
+        _bufferError.Children.Add(ErrorText(U.Text(T("access.settings.reloadFailed"), 13)));
+        _bufferError.Children.Add(bufferRetry);
+        _bufferRow.AddStatus(_bufferError);
         _playback.Add(_timeshiftRow);
         _playback.Add(_minutesRow);
         _playback.Add(_bufferRow);
@@ -395,7 +402,8 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
         // The chosen amount stays shown while it is being saved.
         if (!state.BufferSaving)
             _buffer.SelectedItem = stored == null ? null : _buffer.Items.Cast<ComboBoxItem>().First(item => (int)item.Tag == stored);
-        var enabled = stored != null && !state.BufferSaving;
+        _bufferError.Visibility = Visible(state.BufferLoadFailed && !state.BufferSaving);
+        var enabled = stored != null && !state.BufferSaving && !state.BufferLoading;
         if (_buffer.IsEnabled != enabled) _buffer.IsEnabled = enabled;
     }
 
@@ -413,7 +421,7 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
 
     private void RenderPreview(AdminLiveTvSettingsState state, string rule)
     {
-        var tie = AdminLiveTvTiePreview.TiedNow(state.Streams, state.Sources) ?? AdminLiveTvTiePreview.Example();
+        var tie = AdminLiveTvTiePreview.TiedNow(state.LiveOn ? state.Streams : null, state.Sources) ?? AdminLiveTvTiePreview.Example();
         U.UpdateLiveText(_previewTitle, tie.Source == null ? T("tieBreak.example") : T("tieBreak.preview", ("source", tie.Source)));
         // Cards are kept and rewritten: a live update changes their words, not the list.
         while (_tieCards.Count > tie.Channels.Count)
@@ -469,7 +477,6 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
     private async Task AskRestrictAsync(AdminLiveTvSettingsController controller)
     {
         if (_dialog != null || XamlRoot == null || !controller.State.CanSave) return;
-        _viewAccounts = false;
         // The size of the answered question is reserved from the start, so the dialog does not grow when the counts arrive.
         var sizer = RestrictContent(new(AdminLiveTvCountState.Ready, 8888, 88, 8), live: false);
         sizer.Opacity = 0;
@@ -497,10 +504,9 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
         ContentDialogResult answer = ContentDialogResult.None;
         try { answer = await dialog.ShowAsync(); }
         catch (System.Runtime.InteropServices.COMException) { }
-        finally { if (ReferenceEquals(_dialog, dialog)) { _dialog = null; _dialogContent = null; } }
+        finally { if (ReferenceEquals(_dialog, dialog)) { _dialog = null; _dialogContent = null; _dialogCounts = null; } }
         if (!ReferenceEquals(controller, _controller)) return;
         if (answer == ContentDialogResult.Primary) await controller.SaveAsync();
-        else if (_viewAccounts) AdminShellPage.Open(new(AdminRoute.Users));
     }
 
     private void RenderDialog(AdminLiveTvRestrictCounts? counts)
@@ -538,11 +544,19 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
                     ("total_text", AdminText.FormatNumber(counts.Total)), ("label", Label)) + " ",
             });
             var see = AdminLiveTvSettingsText.Rich("access.settings.loseSee")[0].Text;
-            if (live && AdminShellPage.CanOpen(new AdminRouteRequest(AdminRoute.Users)))
+            if (live && counts.EnabledAccounts.Count > 0)
             {
                 var link = new Hyperlink { Foreground = U.Brush("PrimaryTextBrush") };
                 link.Inlines.Add(new Run { Text = see });
-                link.Click += (_, _) => { _viewAccounts = true; _dialog?.Hide(); };
+                // Inspect the same enabled accounts that were counted, without navigating away from the draft.
+                var accounts = new ListView { MaxHeight = 200, SelectionMode = ListViewSelectionMode.None, ItemsSource = counts.EnabledAccounts };
+                AutomationProperties.SetAutomationId(accounts, "LiveTvEnabledAccounts");
+                AutomationProperties.SetName(accounts, T("web.admin.shell.nav.page.users.label"));
+                link.Click += (_, _) =>
+                {
+                    if (content.Children.Contains(accounts)) content.Children.Remove(accounts);
+                    else content.Children.Insert(1, accounts);
+                };
                 description.Inlines.Add(link);
             }
             else description.Inlines.Add(new Run { Text = see });
@@ -574,7 +588,7 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
         return row;
     }
 
-    public Task<bool> CanLeaveAsync() => _dialog != null || _controller?.State.Saving == true
+    public Task<bool> CanLeaveAsync() => LeaveBlocked
         ? Task.FromResult(false)
         : _leave?.CanLeaveAsync(owner => U.ConfirmDiscardAsync(this, owner, () => _dialog, dialog => _dialog = dialog)) ?? Task.FromResult(true);
 
@@ -589,6 +603,7 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
         _dialog?.Hide();
         _dialog = null;
         _dialogContent = null;
+        _dialogCounts = null;
         if (_timer != null)
         {
             _timer.Stop();

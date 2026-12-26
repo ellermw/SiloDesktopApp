@@ -79,6 +79,9 @@ internal sealed record AdminLiveTvAccountList
 
 internal sealed record AdminLiveTvAccount
 {
+    public string Id { get; init; } = "";
+    public string? Username { get; init; }
+    public string? Role { get; init; }
     public bool Enabled { get; init; }
 }
 

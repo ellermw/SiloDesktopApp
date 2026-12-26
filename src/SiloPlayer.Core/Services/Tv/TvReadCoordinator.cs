@@ -211,6 +211,13 @@ public sealed partial class TvReadCoordinator : IDisposable
 
     // ---- reloads ----------------------------------------------------------------------------------------------
 
+    /// <summary>Invalidate the current viewer's lists after a settings write, never a subsequent viewer's.</summary>
+    public Action CaptureLineupInvalidation()
+    {
+        var viewer = Current();
+        return () => _ = ReloadLineupAsync(viewer);
+    }
+
     /// <summary>Marks the lists stale and reads the ones on screen again. Ends when they have answered.</summary>
     private Task ReloadLineupAsync(Viewer viewer, CancellationToken sourceFlight = default)
     {

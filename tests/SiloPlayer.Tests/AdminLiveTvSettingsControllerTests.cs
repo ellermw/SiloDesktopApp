@@ -4,6 +4,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Core.Services.Tv;
 
 namespace SiloPlayer.Tests;
 
@@ -150,6 +151,63 @@ public sealed class AdminLiveTvSettingsControllerTests
     }
 
     [Fact]
+    public async Task AStalledPatchBodyReconcilesWithoutResendingOrLosingTheDraft()
+    {
+        using var h = new Harness();
+        using var controller = new AdminLiveTvSettingsController(
+            new AdminLiveTvSettingsApi(h.Kit.Client) { WriteDeadline = TimeSpan.FromMilliseconds(250) },
+            new AdminServerSettingsApi(h.Kit.Client), h.Cache, h.Authority);
+        await controller.OpenAsync();
+        var stalled = new StalledBody();
+        h.Kit.Http.Respond = (request, ct) => request.Method == HttpMethod.Patch
+            ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stalled) })
+            : h.Server.RespondAsync(request, ct);
+        controller.SetMinutes("12");
+        await controller.SaveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(stalled.Started);
+        Assert.False(controller.State.Saving);
+        Assert.NotNull(controller.State.Error);
+        Assert.True(controller.State.CanSave);
+        Assert.Equal("12", controller.State.MinutesText);
+        Assert.Equal(2, h.Server.SettingsReads);
+        Assert.Single(h.Kit.Http.Requests, request => request == "PATCH " + Settings);
+    }
+
+    private sealed class StalledBody : MemoryStream
+    {
+        public bool Started { get; private set; }
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Started = true;
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SourceGroupChangesInvalidateAWarmViewerLineupEvenWithoutAnEvent(bool conflict)
+    {
+        using var h = new Harness();
+        var tv = new TvApi(h.Kit.Client);
+        using var capabilities = new LiveTvCapabilityStore(tv, h.Kit.Client);
+        using var viewer = new TvReadCoordinator(tv, h.Kit.Client, capabilities, new TvServerClock());
+        using var controller = new AdminLiveTvSettingsController(new AdminLiveTvSettingsApi(h.Kit.Client),
+            new AdminServerSettingsApi(h.Kit.Client), h.Cache, h.Authority, lineupChanged: viewer.CaptureLineupInvalidation());
+        h.Server.Settings["show_source_groups"] = true;
+        Assert.Single((await viewer.Groups().GetAsync()).Items);
+        await controller.OpenAsync();
+        controller.SetShowSourceGroups(false);
+        if (conflict) h.Server.Change("show_source_groups", false);
+        await controller.SaveAsync();
+
+        Assert.True(viewer.Groups().State.IsInvalidated);
+        Assert.Empty((await viewer.Groups().GetAsync()).Items);
+    }
+
+    [Fact]
     public async Task ARefusedSaveShowsTheReasonAndKeepsTheEdit()
     {
         using var h = new Harness();
@@ -238,6 +296,28 @@ public sealed class AdminLiveTvSettingsControllerTests
     }
 
     [Fact]
+    public async Task FailedBufferReadRetriesWithoutReloadingTvSettings()
+    {
+        using var h = new Harness();
+        h.Server.BufferStatus = 503;
+        await h.OpenAsync();
+        Assert.True(h.State.BufferLoadFailed);
+        Assert.False(h.State.LoadFailed);
+        Assert.Null(h.State.BufferETag);
+        h.Controller.SetMinutes("12");
+        h.Server.BufferStatus = 200;
+        h.Server.Buffer = "5";
+        await h.Controller.RetryBufferAsync();
+        Assert.False(h.State.BufferLoadFailed);
+        Assert.False(h.State.BufferLoading);
+        Assert.Equal(5, h.State.BufferSeconds);
+        Assert.Equal(1, h.Server.SettingsReads);
+        Assert.Equal("12", h.State.MinutesText);
+        await h.Controller.SetBufferAsync(10);
+        Assert.Equal("\"g1\"", Assert.Single(h.Server.Puts).IfMatch);
+    }
+
+    [Fact]
     public async Task TheDefaultBufferSavesAsSoonAsItChanges()
     {
         using var h = new Harness();
@@ -283,6 +363,23 @@ public sealed class AdminLiveTvSettingsControllerTests
         h.Clock.Advance(TimeSpan.FromMinutes(5));
         await h.Controller.TickAsync();
         Assert.Equal(asked, h.Server.SettingsReads);
+    }
+
+    [Fact]
+    public async Task DefinitivePageAnswerReplacesTransientShellProbe()
+    {
+        using var h = new Harness();
+        using var owner = h.Authority.Capture();
+        h.Server.SettingsStatus = 500;
+        await h.Availability.ProbeAsync(owner);
+        Assert.True(h.Availability.Current);
+        var changes = 0;
+        h.Availability.Changed += () => changes++;
+        h.Server.SettingsStatus = 404;
+        await h.OpenAsync();
+        Assert.True(h.State.Unsupported);
+        Assert.False(h.Availability.Current);
+        Assert.Equal(1, changes);
     }
 
     [Fact]
@@ -368,12 +465,60 @@ public sealed class AdminLiveTvSettingsControllerTests
         await open;
     }
 
+    [Theory]
+    [InlineData(200)]
+    [InlineData(404)]
+    [InlineData(500)]
+    public async Task AnOlderReadCannotReplaceASaveOrItsCachedValidator(int status)
+    {
+        using var h = new Harness();
+        await h.OpenAsync();
+        using var again = new Harness(h.Server, h);
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Server.HoldSettings = hold.Task;
+        h.Server.SettingsStatus = status;
+        var open = again.OpenAsync();
+        Assert.Equal(2, h.Server.SettingsReads);
+        again.Controller.SetMinutes("12");
+        await again.Controller.SaveAsync();
+        hold.SetResult();
+        await open;
+
+        Assert.False(again.State.Unsupported);
+        Assert.Null(again.Availability.Current);
+        Assert.Equal("12", again.State.MinutesText);
+        Assert.Equal("\"s2\"", again.State.Latest!.ETag);
+        Assert.Equal(again.State.Latest, h.Cache.Get(h.Authority.Epoch));
+    }
+
+    [Fact]
+    public async Task MissingRouteDuringCachedEditDoesNotDiscardOrRedirect()
+    {
+        using var h = new Harness();
+        await h.OpenAsync();
+        using var again = new Harness(h.Server, h);
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Server.HoldSettings = hold.Task;
+        h.Server.SettingsStatus = 404;
+        var open = again.OpenAsync();
+        again.Controller.SetMinutes("12");
+        hold.SetResult();
+        await open;
+
+        Assert.Null(again.Availability.Current);
+        Assert.False(again.State.Unsupported);
+        Assert.True(again.State.CanSave);
+        Assert.Equal("12", again.State.MinutesText);
+        Assert.Equal("\"s1\"", again.State.Base!.ETag);
+    }
+
     private sealed class Harness : IDisposable
     {
         public AdminMonitorKit Kit { get; }
         public Server Server { get; }
         public Clock Clock { get; }
         public AdminMonitorAuthority Authority { get; }
+        public AdminTvAvailability Availability { get; }
         public AdminLiveTvSettingsCache Cache { get; }
         public AdminLiveTvSettingsController Controller { get; }
         public List<string> Notices { get; } = [];
@@ -388,9 +533,11 @@ public sealed class AdminLiveTvSettingsControllerTests
             Kit = shared?.Kit ?? AdminMonitorKit.Create();
             Clock = shared?.Clock ?? new Clock();
             Authority = shared?.Authority ?? new AdminMonitorAuthority(Kit.Client, Kit.Auth);
+            Availability = shared?.Availability ?? new AdminTvAvailability(Kit.Client, Authority);
             Cache = shared?.Cache ?? new AdminLiveTvSettingsCache(Clock);
             Kit.Http.Respond = Server.RespondAsync;
-            Controller = new(new AdminLiveTvSettingsApi(Kit.Client), new AdminServerSettingsApi(Kit.Client), Cache, Authority, () => ViewerChanges++, Clock);
+            Controller = new(new AdminLiveTvSettingsApi(Kit.Client), new AdminServerSettingsApi(Kit.Client), Cache, Authority,
+                () => ViewerChanges++, Clock, availability: Availability);
             Controller.Notice += notice => Notices.Add(notice.Text);
         }
 
@@ -425,6 +572,7 @@ public sealed class AdminLiveTvSettingsControllerTests
         public bool[][] AccountPages { get; set; } = [[true, true]];
         public string Buffer { get; set; } = "0";
         public int SettingsStatus { get; set; } = 200;
+        public int BufferStatus { get; set; } = 200;
         public int PatchStatus { get; set; } = 200;
         public int PutStatus { get; set; } = 200;
         public int AccountStatus { get; set; } = 200;
@@ -450,8 +598,9 @@ public sealed class AdminLiveTvSettingsControllerTests
             if (path == AdminLiveTvSettingsControllerTests.Settings && request.Method == HttpMethod.Get)
             {
                 SettingsReads++;
+                var answer = SettingsStatus == 200 ? Tagged(Settings.ToJsonString(), $"\"s{_version}\"") : Problem(SettingsStatus);
                 if (HoldSettings is { } held) await held.WaitAsync(ct);
-                return SettingsStatus == 200 ? Tagged(Settings.ToJsonString(), $"\"s{_version}\"") : Problem(SettingsStatus);
+                return answer;
             }
             if (path == AdminLiveTvSettingsControllerTests.Settings && request.Method == HttpMethod.Patch)
             {
@@ -476,7 +625,7 @@ public sealed class AdminLiveTvSettingsControllerTests
                 return Tagged(new JsonObject { ["items"] = items, ["page"] = page }.ToJsonString(), null);
             }
             if (path == "/api/v2/admin/settings/effective")
-                return Tagged(new JsonObject { [AdminLiveTvSettingsController.BufferKey] = Buffer }.ToJsonString(), $"\"g{_generalVersion}\"");
+                return BufferStatus == 200 ? Tagged(new JsonObject { [AdminLiveTvSettingsController.BufferKey] = Buffer }.ToJsonString(), $"\"g{_generalVersion}\"") : Problem(BufferStatus);
             if (path == "/api/v2/admin/settings" && request.Method == HttpMethod.Put)
             {
                 Puts.Add((body, ifMatch));
@@ -485,6 +634,9 @@ public sealed class AdminLiveTvSettingsControllerTests
                 var sent = JsonNode.Parse(body)!["values"]!.DeepClone();
                 return Tagged(new JsonObject { ["values"] = sent, ["restart_required"] = false }.ToJsonString(), $"\"g{_generalVersion}\"");
             }
+            if (path == "/api/v2/tv/groups") return Tagged(Settings["show_source_groups"]!.GetValue<bool>()
+                ? """{"items":[{"name":"News","channel_count":1}],"page":{"has_more":false},"lineup_revision":"one"}"""
+                : """{"items":[],"page":{"has_more":false},"lineup_revision":"two"}""", null);
             if (path == "/api/v2/admin/tv/sources") return Tagged("""{"items":[{"id":"src-1","name":"Antenna"}]}""", null);
             if (path == "/api/v2/admin/tv/streams")
             {

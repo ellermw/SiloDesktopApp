@@ -49,7 +49,7 @@ internal static class AdminLiveTvSettingsNativeFixture
         public int Version = 1, SettingsStatus = 200, AccountStatus = 200;
         public bool Tied;
         public string Buffer = "0";
-        public TaskCompletionSource? LoadGate, AccountGate;
+        public TaskCompletionSource? LoadGate, AccountGate, BufferGate;
         public readonly ConcurrentQueue<string> Writes = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -75,7 +75,7 @@ internal static class AdminLiveTvSettingsNativeFixture
             {
                 if (AccountGate is { } gate) await gate.Task.WaitAsync(ct);
                 if (AccountStatus != 200) return Problem(AccountStatus);
-                var accounts = string.Join(",", Enumerable.Range(1, 11).Select(id => $$"""{"id":"{{id}}","enabled":true}"""));
+                var accounts = string.Join(",", Enumerable.Range(1, 11).Select(id => $$"""{"id":"{{id}}","username":"viewer-{{id}}","enabled":true}"""));
                 return Json("{\"items\":[" + accounts + ",{\"id\":\"12\",\"enabled\":false}],\"page\":{\"has_more\":false}}");
             }
             if (path == "/api/v2/admin/settings/effective")
@@ -83,6 +83,7 @@ internal static class AdminLiveTvSettingsNativeFixture
             if (path == "/api/v2/admin/settings" && request.Method == HttpMethod.Put)
             {
                 Writes.Enqueue("PUT " + body);
+                if (BufferGate is { } gate) await gate.Task.WaitAsync(ct);
                 Buffer = JsonNode.Parse(body)!["values"]!["defaults.tv.live_buffer_seconds"]!.GetValue<string>();
                 return Json($$"""{"values":{"defaults.tv.live_buffer_seconds":"{{Buffer}}"},"restart_required":false}""", "\"general-2\"");
             }
@@ -224,7 +225,14 @@ internal static class AdminLiveTvSettingsNativeFixture
                 Text(page, "LiveTvWhy") == "Channel B stops because it has the fewest viewers.", "the example shows while nothing is tied");
 
             // The default buffer is a general setting and saves at once.
+            server.BufferGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Find<ComboBox>(page, "LiveTvBuffer")!.SelectedIndex = 1;
+            await Until(() => server.Writes.Any(write => write.StartsWith("PUT ", StringComparison.Ordinal)), "pending buffer write");
+            Check(page.RequiresLeaveConfirmation && !await page.CanLeaveAsync(), "both departure checks hold the pending buffer write");
+            AdminShellPage.Open(new(AdminRoute.Dashboard));
+            await Task.Yield();
+            Check(inner.Content == page && page.Controller?.State.Owner?.IsCurrent == true, "navigation did not cancel the buffer write");
+            server.BufferGate.SetResult();
             await Until(() => page.Controller!.State is { BufferSeconds: 5, BufferSaving: false } && HasText(toasts, "Saved the default for profiles"), "buffer saved");
             Check(server.Writes.Contains("""PUT {"values":{"defaults.tv.live_buffer_seconds":"5"}}""") && !Shown(page, "LiveTvSave"),
                 "the buffer is written by itself and is not part of the save bar");
@@ -249,6 +257,7 @@ internal static class AdminLiveTvSettingsNativeFixture
             var accountGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             server.AccountGate = accountGate;
             server.AccountStatus = 503;
+            Find<TextBox>(page, "LiveTvRewind")!.Text = "15";
             Find<ComboBox>(page, "LiveTvAccess")!.SelectedIndex = 1;
             await Until(() => Shown(page, "LiveTvSave"), "restriction staged");
             Click(page, "LiveTvSave");
@@ -279,10 +288,20 @@ internal static class AdminLiveTvSettingsNativeFixture
             await Task.Delay(200);
             await CaptureAsync(dialog, "admin-live-settings-restrict-560.png");
             await ResizeAsync(window, host, 1440);
+            var review = Find<TextBlock>(dialog, "LiveTvRestrictText")!;
+            var peer = FrameworkElementAutomationPeer.FromElement(review) ?? FrameworkElementAutomationPeer.CreatePeerForElement(review);
+            peer.GetChildren().Select(child => child.GetPattern(PatternInterface.Invoke)).OfType<IInvokeProvider>().Single().Invoke();
+            await Until(() => Shown(dialog, "LiveTvEnabledAccounts"), "account review");
+            var accounts = Find<ListView>(dialog, "LiveTvEnabledAccounts")!;
+            Check(accounts.Items.Count == 11 && accounts.Items[0].ToString() == "viewer-1", "review shows the enabled accounts counted");
             Invoke(DialogButton(dialog, "Cancel"));
             // The popup leaves before the page has its answer; a press in between would be dropped.
             await Until(() => Dialog(host) == null && Released(Page()), "cancelled");
             Check(!server.Writes.Any(write => write.StartsWith("PATCH", StringComparison.Ordinal)), "Cancel saves nothing");
+            Check(inner.Content == page && page.Controller!.State is { Changes: 2, NeedsConfirmation: true, MinutesText: "15" },
+                "reviewing accounts preserves the restriction and rewind draft");
+            Find<TextBox>(page, "LiveTvRewind")!.Text = "30";
+            server.Tied = true;
             Click(page, "LiveTvSave");
             await Until(() => Dialog(host) is { IsLoaded: true } open && DialogButton(open, "Restrict access") is { IsEnabled: true }, "asked again");
             await Task.Delay(400);
@@ -291,6 +310,7 @@ internal static class AdminLiveTvSettingsNativeFixture
             Check(server.Writes.Contains("""PATCH "s1" {"access_mode":"restricted"}"""), "only the access mode is saved, against the read validator");
 
             // Another administrator wrote meanwhile.
+            await Until(() => Text(page, "LiveTvPreviewTitle").Contains("Rooftop antenna"), "tie before conflict");
             server.Stored["live_enabled"] = false;
             server.Version++;
             Find<TextBox>(page, "LiveTvRewind")!.Text = "12";
@@ -298,6 +318,7 @@ internal static class AdminLiveTvSettingsNativeFixture
             Click(page, "LiveTvSave");
             await Until(() => Shown(page, "LiveTvReloaded") && Find<ToggleSwitch>(page, "LiveTvSources")?.IsOn == false, "reapplied");
             Check(Find<TextBox>(page, "LiveTvRewind")!.Text == "12" && Shown(page, "LiveTvSave"), "the edit stays on the newer settings, to be saved again");
+            Check(page.Controller!.State.Streams == null && Text(page, "LiveTvTieName_0") == "Channel A", "disabling live in a conflict clears the real tie");
             Find<ScrollViewer>(page, "LiveTvScroll")!.ChangeView(null, 100000, null, true);
             await Task.Delay(200);
             await CaptureAsync(host, "admin-live-settings-conflict-1440.png");
@@ -392,6 +413,7 @@ internal static class AdminLiveTvSettingsNativeFixture
         {
             server.LoadGate?.TrySetResult();
             server.AccountGate?.TrySetResult();
+            server.BufferGate?.TrySetResult();
             toast.Unregister();
             outer.Content = null;
             window.Content = previousContent;

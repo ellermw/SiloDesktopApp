@@ -21,7 +21,9 @@ public static class AdminLiveTvSettingsRegistration
             provider.GetRequiredService<AdminLiveTvSettingsApi>(), provider.GetRequiredService<AdminServerSettingsApi>(),
             provider.GetRequiredService<AdminLiveTvSettingsCache>(), provider.GetRequiredService<AdminMonitorAuthority>(),
             // The viewer's own Live answer follows a change made here without waiting for its five minutes.
-            provider.GetService<LiveTvCapabilityStore>() is { } viewer ? viewer.Refresh : null));
+            provider.GetService<LiveTvCapabilityStore>() is { } viewer ? viewer.Refresh : null,
+            lineupChanged: provider.GetService<TvReadCoordinator>()?.CaptureLineupInvalidation(),
+            availability: provider.GetRequiredService<AdminTvAvailability>()));
         services.AddSingleton(provider =>
         {
             var availability = provider.GetRequiredService<AdminTvAvailability>();
