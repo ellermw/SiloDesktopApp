@@ -180,7 +180,7 @@ internal abstract class LiveChannelCell : UserControl
 
         internal NextLine(double size, double lineHeight)
         {
-            Text = LiveUi.Text(size, brush: "SecondaryForegroundBrush", lineHeight: lineHeight);
+            Text = LiveUi.Text(size, brush: "SecondaryForegroundBrush", lineHeight: lineHeight).Tabular();
             Text.Inlines.Add(_said);
             Text.Inlines.Add(_title);
         }

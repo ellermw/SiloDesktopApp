@@ -166,7 +166,7 @@ internal sealed class LivePickList : Grid
         private readonly LivePickList _owner;
         private readonly Button _button;
         private readonly Canvas _check = LiveIcon.Create("check");
-        private readonly TextBlock _name = LiveUi.Text(14).Foreign(), _count = LiveUi.Text(12, brush: "SecondaryTextBrush");
+        private readonly TextBlock _name = LiveUi.Text(14).Foreign(), _count = LiveUi.Text(12, brush: "SecondaryTextBrush").Tabular();
         private readonly TextBlock _heading = LiveUi.Text(12, FontWeights.SemiBold, "SecondaryTextBrush");
         private int _index;
 

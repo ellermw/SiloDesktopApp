@@ -23,7 +23,7 @@ internal sealed partial class LiveBrowserView
     private readonly TextBlock _title = LiveUi.Text(30, FontWeights.Bold);
     private readonly Grid _heading = LiveUi.Columns(12, LiveUi.Auto, LiveUi.Star);
     private readonly StackPanel _facts = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
-    private readonly TextBlock _moment = LiveUi.Text(14, brush: "SecondaryTextBrush");
+    private readonly TextBlock _moment = LiveUi.Text(14, brush: "SecondaryTextBrush").Tabular();
     private readonly Run _momentNow = new() { FontWeight = FontWeights.Medium, Foreground = LiveUi.Resource("PrimaryTextBrush") }, _momentCount = new();
     private readonly TextBlock _zoneText = LiveUi.Text(12, FontWeights.SemiBold);
     private readonly StackPanel _actions = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -56,7 +56,7 @@ internal sealed partial class LiveBrowserView
         {
             (_idleStyle, _idleInk, _idleGround, _fillsIcon) = (idleStyle, idleInk, idleGround, fillsIcon);
             Label = LiveUi.Text(textSize, FontWeights.SemiBold);
-            Count = LiveUi.Text(12, FontWeights.Medium);
+            Count = LiveUi.Text(12, FontWeights.Medium).Tabular();
             Label.VerticalAlignment = Count.VerticalAlignment = VerticalAlignment.Center;
             var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
             if (icon != null)

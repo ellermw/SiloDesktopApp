@@ -13,7 +13,7 @@ internal static class LiveUi
 {
     private static readonly Dictionary<(uint Color, byte Alpha), SolidColorBrush> Solids = new();
     private static readonly Dictionary<uint, RadialGradientBrush> Glows = new();
-    private static LinearGradientBrush? s_hatch;
+    private static string? s_hatch;
 
     internal static Brush Resource(string key) => (Brush)Application.Current.Resources[key];
     internal static Style StyleOf(string key) => (Style)Application.Current.Resources[key];
@@ -43,22 +43,22 @@ internal static class LiveUi
         };
     }
 
-    /// <summary>The plate of a channel with nothing on: thin slanted lines, one brush for every card.</summary>
-    internal static Brush Hatch
+    /// <summary>
+    /// The plate of a channel with nothing on: thin slanted lines, ten pixels apart, for a picture of up to 640 by 360. They are
+    /// drawn as lines: a gradient brush that repeats makes WinUI draw other things on the page faint.
+    /// </summary>
+    internal static Canvas Hatch()
     {
-        get
+        const double wide = 640, tall = 360, apart = 14.1421;
+        if (s_hatch == null)
         {
-            if (s_hatch != null) return s_hatch;
-            var line = ((SolidColorBrush)Resource("BorderBrush")).Color;
-            var none = Color.FromArgb(0, line.R, line.G, line.B);
-            // Ten pixels across the lines, along the slope.
-            const double step = 7.0711;
-            return s_hatch = new LinearGradientBrush
-            {
-                MappingMode = BrushMappingMode.Absolute, SpreadMethod = GradientSpreadMethod.Repeat, StartPoint = new(0, 0), EndPoint = new(step, step),
-                GradientStops = { new() { Color = none, Offset = 0 }, new() { Color = none, Offset = .9 }, new() { Color = line, Offset = .9 }, new() { Color = line, Offset = 1 } },
-            };
+            var lines = new System.Text.StringBuilder();
+            for (var x = apart; x < wide + tall; x += apart) lines.Append(FormattableString.Invariant($"M{x - .7:0.##} 0L{x - .7 - tall:0.##} {tall}"));
+            s_hatch = lines.ToString();
         }
+        var path = WebUiIcon.CreatePath(s_hatch);
+        (path.Stroke, path.StrokeThickness) = (Resource("BorderBrush"), 1);
+        return new Canvas { Children = { path } };
     }
 
     internal static TextBlock Text(double size, FontWeight? weight = null, string brush = "PrimaryTextBrush", double lineHeight = 0, int lines = 1)
@@ -76,6 +76,13 @@ internal static class LiveUi
     internal static TextBlock Foreign(this TextBlock text)
     {
         text.TextReadingOrder = TextReadingOrder.DetectFromContent;
+        return text;
+    }
+
+    /// <summary>Digits of one width: a count or a time that changes moves nothing beside it.</summary>
+    internal static TextBlock Tabular(this TextBlock text)
+    {
+        Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(text, FontNumeralAlignment.Tabular);
         return text;
     }
 
@@ -153,7 +160,7 @@ internal static class LiveUi
     /// <summary>The label on a chip over a picture: "37m left", "Off air".</summary>
     internal static (Border Chip, TextBlock Label) PictureChip()
     {
-        var label = Text(12, FontWeights.Bold, lineHeight: 14);
+        var label = Text(12, FontWeights.Bold, lineHeight: 14).Tabular();
         label.Foreground = White;
         return (new Border { Background = OverPicture, CornerRadius = new(11), Padding = new(10, 4, 10, 4), Child = label, IsHitTestVisible = false }, label);
     }
@@ -341,7 +348,7 @@ internal sealed class LiveTimeLeft
     internal LiveTimeLeft(TvServerClock clock, double size)
     {
         _clock = clock;
-        Text = LiveUi.Text(size, FontWeights.Medium, "SecondaryTextBrush");
+        Text = LiveUi.Text(size, FontWeights.Medium, "SecondaryTextBrush").Tabular();
         Text.VerticalAlignment = VerticalAlignment.Center;
         Text.Loaded += (_, _) => Draw();
         Text.Unloaded += (_, _) => { if (!Text.IsLoaded) _seconds?.Stop(); };

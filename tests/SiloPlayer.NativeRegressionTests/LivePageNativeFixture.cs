@@ -111,8 +111,8 @@ internal static partial class LivePageNativeFixture
             await Until(() => Pictures(page) >= 4, "pictures arrive");
             await Task.Delay(600);
             await CaptureAsync(s_root, "live-on-now-cards-1440.png");
-            await CaptureWindowAsync("window-cards-1440.png");
-            await CaptureAsync(CellOf(page, "ch-3"), "live-card-off-air.png");
+            var faint = await FaintAsync(page);
+            Check(faint.Length == 0, "what stands over the pictures is drawn in full" + (faint.Length == 0 ? "" : ", not faint as on " + string.Join(", ", faint)));
             Check(Unclipped(page), "no text of a card runs out of its card");
             Check(Server.Count("on-now?limit=50") == 1, "the first screen is one read of fifty channels");
             Check(Cells(page).Count < 60, $"only the cards near the screen are made: {Cells(page).Count} of {Lineup}");
@@ -203,7 +203,7 @@ internal static partial class LivePageNativeFixture
             await Until(() => Shows(page, "Other channels") && OnScreen(page).Count >= 6 && OnScreen(page).All(cell => ItemOf(cell) != null), "the channels in no collection are the grid at the foot");
             await Task.Delay(900);
             await CaptureAsync(s_root, "live-on-now-shelves-foot-1440.png");
-            await CaptureWindowAsync("window-shelves-foot-1440.png");
+            Check((await FaintAsync(page)).Length == 0, "and drawn in full there too");
             scroller.ChangeView(null, 0, null, true);
             await Task.Delay(200);
             Press(Descendants(page).OfType<Button>().First(button => button.Content as string == "See all 12"));
@@ -302,7 +302,6 @@ internal static partial class LivePageNativeFixture
             await Until(() => Descendants(toasts).OfType<TextBlock>().Any(text => text.Text.StartsWith("Movies tonight is hidden from your guide.", StringComparison.Ordinal)), "and said, with Undo");
             await Task.Delay(500);
             await CaptureAsync(s_root, "live-hidden-toast-1440.png");
-            await CaptureWindowAsync("window-hidden-toast-1440.png");
             Press(Descendants(toasts).OfType<Button>().First(button => button.Content as string == "Undo" || Shows(button, "Undo")));
             await Until(() => !Server.Hidden.Contains("c-movies"), "Undo shows it again");
         });
@@ -597,17 +596,25 @@ internal static partial class LivePageNativeFixture
         await Task.Delay(400);
     }
 
-    /// <summary>What Windows itself shows of the window, to judge a capture of the elements by.</summary>
-    private static async Task CaptureWindowAsync(string name)
+    /// <summary>
+    /// The channels on screen whose chip over the picture is not drawn in full white. A brush that spoils what is drawn after it shows
+    /// only in the pixels: every element still says that it is opaque.
+    /// </summary>
+    private static async Task<string[]> FaintAsync(FrameworkElement root)
     {
-        var pixels = OfficialSmallChanges2NativeFixture.PrintWindow(WinRT.Interop.WindowNative.GetWindowHandle(s_window), out var width, out var height);
-        if (width <= 0 || pixels.Length < width * height * 4) return;
-        var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(Path.GetFullPath(Program.ResultDirectory));
-        var file = await folder.CreateFileAsync(name, Windows.Storage.CreationCollisionOption.ReplaceExisting);
-        using var stream = await file.OpenAsync(Windows.Storage.FileAccessMode.ReadWrite);
-        var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, stream);
-        encoder.SetPixelData(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Ignore, (uint)width, (uint)height, 96, 96, pixels);
-        await encoder.FlushAsync();
+        var faint = new List<string>();
+        foreach (var cell in OnScreen(root).Where(cell => Bounds(cell, Scroller(root)).Top >= 0))
+        {
+            if (Descendants(cell).OfType<TextBlock>().FirstOrDefault(text => Visible(text) && text.Foreground is SolidColorBrush { Color: { R: 255, G: 255, B: 255 } }) is not { } chip) continue;
+            var picture = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+            await picture.RenderAsync(cell);
+            var pixels = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(await picture.GetPixelsAsync());
+            var (scale, at, brightest) = (picture.PixelWidth / cell.ActualWidth, Bounds(chip, cell), 0);
+            for (var y = (int)(at.Top * scale); y < Math.Min(picture.PixelHeight, at.Bottom * scale); y++)
+                for (var x = (int)(at.Left * scale); x < Math.Min(picture.PixelWidth, at.Right * scale); x++) brightest = Math.Max(brightest, pixels[(y * picture.PixelWidth + x) * 4 + 1]);
+            if (brightest < 230) faint.Add($"{ItemOf(cell)?.Channel.Id} \"{chip.Text}\" {brightest}");
+        }
+        return [.. faint];
     }
 
     private static Task CaptureAsync(FrameworkElement element, string name) => MediaParityNativeFixture.CaptureAsync(element, name);

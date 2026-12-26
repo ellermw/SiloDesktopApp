@@ -11,7 +11,7 @@ namespace SiloPlayer.Controls.Live;
 internal sealed class LiveShelfTitle : Grid
 {
     private readonly TextBlock _name = LiveUi.Text(18, FontWeights.Bold, lineHeight: 28).Foreign();
-    private readonly TextBlock _count = LiveUi.Text(14, FontWeights.Medium, "SecondaryTextBrush", 28);
+    private readonly TextBlock _count = LiveUi.Text(14, FontWeights.Medium, "SecondaryTextBrush", 28).Tabular();
 
     internal LiveShelfTitle()
     {

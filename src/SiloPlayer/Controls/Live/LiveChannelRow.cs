@@ -55,7 +55,7 @@ internal sealed class LiveChannelRow : LiveChannelCell
     protected override FrameworkElement BuildContent()
     {
         _tile = new ChannelTile(28, 6, 10) { VerticalAlignment = VerticalAlignment.Center };
-        _number = LiveUi.Text(14, FontWeights.Bold);
+        _number = LiveUi.Text(14, FontWeights.Bold).Tabular();
         // Five figures wide, set to the end, so the names after it start on one line down the list.
         (_number.MinWidth, _number.TextAlignment, _number.FlowDirection) = (44 * Context.TextScale, TextAlignment.Right, FlowDirection.LeftToRight);
         _name = LiveUi.Text(13, FontWeights.SemiBold).Foreign();
@@ -82,7 +82,7 @@ internal sealed class LiveChannelRow : LiveChannelCell
         titleLine.Children.Add(_unplayable.At(column: 2));
         // An automatic column gives the title all the room it asks for: it is held to what the marks leave.
         titleLine.SizeChanged += (_, _) => FitTitle();
-        _left = LiveUi.Text(12, FontWeights.SemiBold, lineHeight: 16);
+        _left = LiveUi.Text(12, FontWeights.SemiBold, lineHeight: 16).Tabular();
         _left.Margin = new(0, 0, 6, 0);
         _second = LiveUi.Text(12, brush: "SecondaryForegroundBrush", lineHeight: 16).Foreign();
         _facts = LiveUi.Columns(0, LiveUi.Auto, LiveUi.Star);
@@ -95,15 +95,15 @@ internal sealed class LiveChannelRow : LiveChannelCell
         _words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { titleLine, _facts, _wordsProgress, _match } };
         _words.SizeChanged += (_, _) => FitTitle();
 
-        _span = LiveUi.Text(12, brush: "SecondaryForegroundBrush", lineHeight: 16);
-        _spanLeft = LiveUi.Text(12, FontWeights.SemiBold, lineHeight: 16);
+        _span = LiveUi.Text(12, brush: "SecondaryForegroundBrush", lineHeight: 16).Tabular();
+        _spanLeft = LiveUi.Text(12, FontWeights.SemiBold, lineHeight: 16).Tabular();
         _spanLine = LiveUi.Columns(8, LiveUi.Star, LiveUi.Auto);
         _spanLine.Children.Add(_span);
         _spanLine.Children.Add(_spanLeft.At(column: 1));
         _timesProgress = new LiveProgressBar(LiveUi.Solid(0xA4A4AE, 64)) { Margin = new(0, 6, 0, 0) };
         _times = new StackPanel { Width = 176, VerticalAlignment = VerticalAlignment.Center, Children = { _spanLine, _timesProgress } };
 
-        _nextSaid = LiveUi.Text(12, brush: "SecondaryForegroundBrush", lineHeight: 16);
+        _nextSaid = LiveUi.Text(12, brush: "SecondaryForegroundBrush", lineHeight: 16).Tabular();
         _nextTitle = LiveUi.Text(12, FontWeights.SemiBold, lineHeight: 16).Foreign();
         _nextUp = new StackPanel { Width = 208, VerticalAlignment = VerticalAlignment.Center, Children = { _nextSaid, _nextTitle } };
 

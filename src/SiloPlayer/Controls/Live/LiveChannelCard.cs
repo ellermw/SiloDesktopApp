@@ -55,6 +55,7 @@ internal sealed class LiveChannelCard : LiveChannelCell
         if (_skeletonPicture != null) _skeletonPicture.Height = _width * 9 / 16;
         if (_picture == null) return;
         _picture.Height = _width * 9 / 16;
+        _off.Clip = new() { Rect = new(0, 0, _width, _width * 9 / 16) };
         _detailsText.Show(_width >= 256);
         _details.MaxWidth = _width * .45;
     }
@@ -77,7 +78,7 @@ internal sealed class LiveChannelCard : LiveChannelCell
     protected override FrameworkElement BuildContent()
     {
         _art = new ProgramArtworkView();
-        _off = new Border { Background = LiveUi.Resource("SurfaceBrush"), Child = new Border { Background = LiveUi.Hatch, Child = Centered(LiveIcon.Create("circle-off", 28, LiveUi.Resource("SecondaryTextBrush"))) } }.Decorative();
+        _off = new Border { Background = LiveUi.Resource("SurfaceBrush"), Child = new Grid { Children = { LiveUi.Hatch(), Centered(LiveIcon.Create("circle-off", 28, LiveUi.Resource("SecondaryTextBrush"))) } } }.Decorative();
         _playIcon = LiveIcon.Create("play", 16, LiveUi.White, filled: true);
         _play = new Border { Width = 36, Height = 36, CornerRadius = new(18), Background = LiveUi.Solid(0, 153), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new(0, 0, 10, 14), Child = Centered(_playIcon) }.Decorative();
         // The picture watches the channel: the card's one way in.
@@ -100,7 +101,7 @@ internal sealed class LiveChannelCard : LiveChannelCell
         _picture = new Grid { Children = { new Border { CornerRadius = new(12), Child = new Grid { Children = { _off, _art, _play, _progress } } }, _watch, _chip, _star } };
 
         _tile = new ChannelTile(24, 6, 9) { VerticalAlignment = VerticalAlignment.Center };
-        _number = LiveUi.Text(13, FontWeights.Bold);
+        _number = LiveUi.Text(13, FontWeights.Bold).Tabular();
         _name = LiveUi.Text(13, FontWeights.SemiBold).Foreign();
         // Left to right in every language: "12-1" and "12A" read as they are written.
         _number.FlowDirection = FlowDirection.LeftToRight;

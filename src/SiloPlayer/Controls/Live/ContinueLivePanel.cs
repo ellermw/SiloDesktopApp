@@ -23,7 +23,7 @@ internal sealed class ContinueLivePanel : Grid
     private readonly TextBlock _label = LiveUi.Text(11, FontWeights.Bold, "SecondaryForegroundBrush", 14);
     private readonly ChannelTile _tile = new(24, 6, 9);
     private readonly TextBlock _name = LiveUi.Text(14, FontWeights.SemiBold).Foreign();
-    private readonly TextBlock _span = LiveUi.Text(14, brush: "SecondaryTextBrush");
+    private readonly TextBlock _span = LiveUi.Text(14, brush: "SecondaryTextBrush").Tabular();
     private readonly MarkedTitle _title = new(24, FontWeights.ExtraBold, 30, overPicture: true);
     private readonly TextBlock _second = LiveUi.Text(14, FontWeights.Medium, "SecondaryTextBrush", 20).Foreign();
     private readonly TextBlock _overview = LiveUi.Text(14, brush: "SecondaryForegroundBrush", lineHeight: 22, lines: 2).Foreign();

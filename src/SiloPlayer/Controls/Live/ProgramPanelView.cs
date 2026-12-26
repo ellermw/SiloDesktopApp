@@ -25,7 +25,7 @@ internal sealed class ProgramPanelView : UserControl
     private readonly TextBlock _name = LiveUi.Text(14, FontWeights.SemiBold).Foreign();
     private readonly Button _star;
     private readonly Canvas _starIcon = LiveIcon.Create("star");
-    private readonly TextBlock _when = LiveUi.Text(14, brush: "SecondaryTextBrush");
+    private readonly TextBlock _when = LiveUi.Text(14, brush: "SecondaryTextBrush").Tabular();
     private readonly TextBlock _title = LiveUi.Text(20, FontWeights.Bold, lineHeight: 28, lines: 6).Foreign();
     private readonly TextBlock _episode = LiveUi.Text(14, brush: "SecondaryTextBrush", lineHeight: 20, lines: 3).Foreign();
     private readonly Button _watch, _open;
@@ -183,7 +183,7 @@ internal sealed class ProgramPanelView : UserControl
         for (var at = 0; at < panel.UpNext.Count; at++)
         {
             _followingList.RowDefinitions.Add(new() { Height = LiveUi.Auto });
-            var time = LiveUi.Text(12, brush: "SecondaryTextBrush");
+            var time = LiveUi.Text(12, brush: "SecondaryTextBrush").Tabular();
             time.VerticalAlignment = VerticalAlignment.Center;
             time.Text = times[at];
             var title = LiveUi.Text(14, FontWeights.SemiBold).Foreign();
