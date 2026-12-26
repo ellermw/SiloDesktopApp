@@ -79,9 +79,12 @@ internal static class HomeRowsCollectionsNativeFixture
             var theme = new ThemeService(settings, settingsApi);
             var catalog = new CatalogApi(client);
             overrides[typeof(CatalogApi)] = catalog;
-            overrides[typeof(SettingsViewModel)] = new SettingsViewModel(settingsApi, catalog, new AuthApi(client),
+            SettingsViewModel CreateSettingsViewModel() => new(settingsApi, catalog, new AuthApi(client),
                 new HistoryImportApi(client), new WatchProvidersApi(client), auth, theme, settings, new AccessibilityService(settings, theme));
+            overrides[typeof(SettingsViewModel)] = CreateSettingsViewModel();
             await DelayedAddRowAsync(parent, settingsApi, catalog, wire);
+            overrides[typeof(SettingsViewModel)] = CreateSettingsViewModel();
+            await StandaloneLibraryRowsAsync(parent);
             Program.Log("PASS: row of collections on Home, Settings > Home Screen origin tags, the collections row editor and its library filter.");
         }
         finally
@@ -273,6 +276,31 @@ internal static class HomeRowsCollectionsNativeFixture
             }
         }
         finally { shared.Apply(shared.Create(before.Resolution)); }
+    }
+
+    private static async Task StandaloneLibraryRowsAsync(StackPanel parent)
+    {
+        var page = new SettingsPage();
+        var content = await page.CreateCustomizeHomeContentAsync(651, "Movies");
+        parent.Children.Add(content);
+        try
+        {
+            void CheckHiddenRow(string expected)
+            {
+                Check(page.ViewModel.LibraryCards.Count == 0, "standalone Customize unexpectedly loaded library cards");
+                var hidden = new SettingsSectionEntry { Id = "hidden", SectionType = "favorites", Title = "Kino", Hidden = true, Config = [] };
+                page.ViewModel.HomeSections.Add(hidden);
+                content.UpdateLayout();
+                Check(All<TextBlock>(content).Any(text => string.Concat(text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(run => run.Text))
+                    == hidden.DisplayTitle + " " + expected), $"standalone Customize did not show the hidden row status: {expected}");
+            }
+
+            CheckHiddenRow(SiloPlayer.Core.Localization.AppStrings.Get("web.home.rows.describe.collapsedProfile",
+                new Dictionary<string, object?> { ["page_kind"] = "library", ["page"] = "Movies" }));
+            await page.CreateCustomizeHomeContentAsync(652);
+            CheckHiddenRow("· " + SiloPlayer.Core.Localization.AppStrings.Get("web.home.rows.sections.hidden"));
+        }
+        finally { page.DeactivateCustomizeHome(); parent.Children.Remove(content); }
     }
 
     private static async Task RuleValueWidthAsync(StackPanel parent)

@@ -3453,9 +3453,10 @@ _webhookPlexAuthCts?.Cancel();
         var title = new WrapPanel { HorizontalSpacing = 6, VerticalSpacing = 4 };
         if (section.Hidden)
         {
-            var page = CurrentHomePageLabel();
+            var page = CurrentHomePageName();
             var pageKind = ViewModel.SelectedScope == "home" || page == "Home" ? "home" : "library";
-            var sentence = AppStrings.Get("web.home.rows.describe.collapsedProfile", Args(("page_kind", pageKind), ("page", page)));
+            var sentence = page == null ? "· " + L("web.home.rows.sections.hidden", "Hidden")
+                : AppStrings.Get("web.home.rows.describe.collapsedProfile", Args(("page_kind", pageKind), ("page", page)));
             var heading = new TextBlock { FontSize = 14, TextWrapping = TextWrapping.Wrap };
             heading.Inlines.Add(new Run { Text = section.DisplayTitle, FontWeight = FontWeights.SemiBold });
             heading.Inlines.Add(new Run { Text = " " + sentence, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
