@@ -368,8 +368,11 @@ public sealed class AdminLibraryEditorSession : IDisposable
     public static AdminLibraryWrite BuildBody(AdminLibraryEditorState state, bool offersDialogue = false)
     {
         var support = state.Support;
-        // A type without recaps turns consent off; without the card the saved value is left alone.
-        var dialogue = support.Dialogue && state.DialogueEnabled;
+        // Only opting in needs the card. Leaving a supported type revokes known consent even while the card loads.
+        var leavingDialogueType = !support.Dialogue && AdminLibraryPresentation.Support(state.Library?.Type).Dialogue;
+        bool? dialogue = null;
+        if (state.SavedDialogue && (!state.DialogueEnabled || leavingDialogueType)) dialogue = false;
+        else if (!state.SavedDialogue && offersDialogue && support.Dialogue && state.DialogueEnabled) dialogue = true;
         var trickplay = support.Trickplay && state.TrickplayEnabled;
         var boxSets = support.BoxSets && state.BoxSetsEnabled;
         return new AdminLibraryWrite
@@ -391,7 +394,7 @@ public sealed class AdminLibraryEditorSession : IDisposable
             BoxSetMinMovies = boxSets && state.BoxSetMinMovies != state.SavedBoxSetMinMovies ? state.BoxSetMinMovies : null,
             BoxSetsInSearch = boxSets && state.BoxSetsInSearch != state.SavedBoxSetsInSearch ? state.BoxSetsInSearch : null,
             EpisodeOrderProvider = state.EpisodeOrderChanged ? state.EpisodeOrderChoice : null,
-            DialogueProcessingEnabled = offersDialogue && dialogue != state.SavedDialogue ? dialogue : null,
+            DialogueProcessingEnabled = dialogue,
         };
     }
 
@@ -489,7 +492,9 @@ public sealed class AdminLibraryEditorSession : IDisposable
     private void RecordSavedLibrary(AdminLibrary saved, AdminProviderChains? createdChain = null) => Update(s => s with
     {
         CurrentChain = createdChain ?? s.CurrentChain, ChainDirty = createdChain == null && s.ChainDirty,
-        Library = saved, SavedDialogue = saved.DialogueProcessingEnabled ?? false, SavedTrickplay = saved.TrickplayEnabled, SavedTrickplayGenerate = saved.TrickplayGenerate ?? true, SavedBoxSets = saved.BoxSetsEnabled,
+        // A provider-chain retry must not replay stale consent over a concurrent change returned by the library save.
+        DialogueEnabled = saved.DialogueProcessingEnabled ?? false, SavedDialogue = saved.DialogueProcessingEnabled ?? false,
+        Library = saved, SavedTrickplay = saved.TrickplayEnabled, SavedTrickplayGenerate = saved.TrickplayGenerate ?? true, SavedBoxSets = saved.BoxSetsEnabled,
         SavedBoxSetMinMovies = saved.BoxSetMinMovies is >= 2 and <= 10 ? saved.BoxSetMinMovies : s.SavedBoxSetMinMovies, SavedBoxSetsInSearch = saved.BoxSetsInSearch,
         EpisodeOrderChoice = saved.EpisodeOrderProvider ?? "", SavedEpisodeOrderProvider = saved.EpisodeOrderProvider ?? "",
     });

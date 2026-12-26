@@ -26,7 +26,10 @@ public sealed class AdminLibraryDialogueTests
         internal readonly AdminLibrariesController Controller;
         internal string Companion = """{"state":"available","allowed":true,"just_said":true,"recaps":true,"text_provider":"set","revision":"r"}""";
         internal HttpStatusCode CompanionStatus = HttpStatusCode.OK;
+        internal Task CompanionReady = Task.CompletedTask;
         internal HttpStatusCode ProvidersStatus = HttpStatusCode.OK;
+        internal bool RejectChain;
+        internal string PatchResult = LibraryJson(",\"dialogue_processing_enabled\":true");
         internal string? Patch;
         internal long Now;
 
@@ -36,11 +39,15 @@ public sealed class AdminLibraryDialogueTests
             Kit.Http.Respond = async (request, _) =>
             {
                 var path = request.RequestUri!.AbsolutePath;
+                if (path == CompanionRoute) await CompanionReady;
                 if (request.Method == HttpMethod.Patch)
                 {
                     Patch = await request.Content!.ReadAsStringAsync();
-                    return AdminMonitorKit.Json(LibraryJson(",\"dialogue_processing_enabled\":true"));
+                    return AdminMonitorKit.Json(PatchResult);
                 }
+                if (request.Method == HttpMethod.Put && path == "/api/v2/libraries/1/providers")
+                    return RejectChain ? AdminMonitorKit.Json("""{"title":"Invalid chain","status":422}""", HttpStatusCode.UnprocessableEntity)
+                        : new HttpResponseMessage(HttpStatusCode.NoContent);
                 if (request.Method == HttpMethod.Delete) return new HttpResponseMessage(HttpStatusCode.NoContent);
                 return path switch
                 {
@@ -105,6 +112,54 @@ public sealed class AdminLibraryDialogueTests
         await session.SubmitAsync();
         using var sent = JsonDocument.Parse(h.Patch!);
         Assert.False(sent.RootElement.GetProperty("dialogue_processing_enabled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task RetryingARejectedProviderChainDoesNotRestoreRevokedConsent()
+    {
+        using var h = new Harness { RejectChain = true, PatchResult = LibraryJson(",\"dialogue_processing_enabled\":false") };
+        await h.Controller.OpenAsync();
+        using var session = AdminLibraryEditorSession.Begin(h.Controller, Library(",\"dialogue_processing_enabled\":true"));
+        session.ReorderLevel("movie", [new("11", "metadata", "tmdb", true, false)]);
+        await session.SubmitAsync();
+        using var first = JsonDocument.Parse(h.Patch!);
+        Assert.False(first.RootElement.TryGetProperty("dialogue_processing_enabled", out _));
+        Assert.Contains("PUT /api/v2/libraries/1/providers", h.Kit.Http.Requests);
+        Assert.True(session.State.CanSave);
+        Assert.False(session.State.DialogueEnabled);
+
+        h.RejectChain = false;
+        h.Patch = null;
+        await session.SubmitAsync();
+        Assert.True(session.State.Saved);
+        using var retry = JsonDocument.Parse(h.Patch!);
+        Assert.False(retry.RootElement.TryGetProperty("dialogue_processing_enabled", out _));
+    }
+
+    [Fact]
+    public async Task ChangingToEbooksClearsConsentWhileTheCompanionReadIsPending()
+    {
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var h = new Harness { CompanionReady = ready.Task, PatchResult = LibraryJson(",\"dialogue_processing_enabled\":false") };
+        var opening = h.Controller.OpenAsync();
+        try
+        {
+            using var session = AdminLibraryEditorSession.Begin(h.Controller, Library(",\"dialogue_processing_enabled\":true"));
+            Assert.Null(h.Controller.State.Dialogue);
+            Assert.Null(AdminLibraryEditorSession.BuildBody(session.State).DialogueProcessingEnabled);
+            session.SetType("ebooks");
+            await session.SubmitAsync();
+            Assert.False(opening.IsCompleted);
+            using var sent = JsonDocument.Parse(h.Patch!);
+            Assert.Equal("ebooks", sent.RootElement.GetProperty("type").GetString());
+            Assert.False(sent.RootElement.GetProperty("dialogue_processing_enabled").GetBoolean());
+        }
+        finally
+        {
+            ready.SetResult();
+            await opening;
+        }
+        Assert.NotNull(h.Controller.State.Dialogue);
     }
 
     [Fact]
