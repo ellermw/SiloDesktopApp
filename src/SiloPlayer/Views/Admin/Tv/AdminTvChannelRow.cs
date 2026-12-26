@@ -30,7 +30,8 @@ internal interface IAdminTvRowHost
     void GripPressed(AdminTvChannelRow row, PointerRoutedEventArgs args);
     void GripMoved(PointerRoutedEventArgs args);
     void GripReleased(PointerRoutedEventArgs args);
-    void GripLost();
+    /// <summary>The pointer was taken from the row, or the keyboard went elsewhere: only what was dragged by it ends.</summary>
+    void GripLost(AdminTvChannelRow row, bool byKeyboard);
     void GripKey(AdminTvChannelRow row, KeyRoutedEventArgs args);
 }
 
@@ -153,9 +154,9 @@ internal sealed class AdminTvChannelRow : AdminTvTableRow
         _grip.PointerPressed += (_, args) => host.GripPressed(this, args);
         _grip.PointerMoved += (_, args) => host.GripMoved(args);
         _grip.PointerReleased += (_, args) => host.GripReleased(args);
-        _grip.PointerCaptureLost += (_, _) => host.GripLost();
+        _grip.PointerCaptureLost += (_, _) => host.GripLost(this, byKeyboard: false);
         _grip.KeyDown += (_, args) => host.GripKey(this, args);
-        _grip.LostFocus += (_, _) => host.GripLost();
+        _grip.LostFocus += (_, _) => host.GripLost(this, byKeyboard: true);
     }
 
     internal static bool IsShiftDown() =>

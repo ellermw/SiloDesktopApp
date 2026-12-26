@@ -57,6 +57,8 @@ public sealed partial class AdminTvChannelsPage
     /// <summary>What the search box said last, by its own hand or by ours: it is written again only for something else.</summary>
     private string _typed = "";
     private bool _firstRowWide = true;
+    /// <summary>Whether the server last seen has live channels: the filters have the size for it before its sources are asked for again.</summary>
+    private static bool _hadLivePart = true;
 
     private void BuildFilters()
     {
@@ -185,6 +187,18 @@ public sealed partial class AdminTvChannelsPage
         _filterRows.Opacity = covered ? 0 : 1;
         _filterRows.IsHitTestVisible = !covered;
         AdminTvChannelsUi.Show(_filterCover, covered);
+        if (!covered) return;
+        ShowLivePart(_hadLivePart);
+        AdminTvChannelsUi.Show(_groupField, _hadLivePart);
+    }
+
+    /// <summary>What kind of channel and which source: nothing to choose on a server without live channels.</summary>
+    private void ShowLivePart(bool shown)
+    {
+        AdminTvChannelsUi.Show(_kindGroup, shown);
+        AdminTvChannelsUi.Show(_originField, shown);
+        // The space beside the kinds goes with them.
+        _firstRow.ColumnSpacing = _firstRow.RowSpacing = shown ? 8 : 0;
     }
 
     private void DrawFilters(AdminTvChannelsController controller)
@@ -202,8 +216,8 @@ public sealed partial class AdminTvChannelsPage
         AdminTvChannelsUi.Show(_sortField, controller.Placing == null);
         _sort.Set([.. Sorts.Select(sort => (sort.Value.ToString(), Text.T(sort.Key)))], controller.Sort.ToString());
 
-        AdminTvChannelsUi.Show(_kindGroup, controller.HasLivePart);
-        AdminTvChannelsUi.Show(_originField, controller.HasLivePart);
+        if (controller.Sources != null || !controller.HasLivePart) _hadLivePart = controller.HasLivePart;
+        ShowLivePart(_hadLivePart);
         var sources = controller.HasLivePart ? controller.Sources ?? [] : [];
         List<(string, string)> origins =
         [
@@ -221,7 +235,7 @@ public sealed partial class AdminTvChannelsPage
         _collection.Set(offered, choice.Collection.IsNone ? NoCollection : choice.Collection.Id ?? AllChoices);
 
         // Until the sources are read their groups have their place.
-        AdminTvChannelsUi.Show(_groupField, controller.Groups != null || controller is { IsOpening: true, HasLivePart: true } && choice.Origin != AdminTvChannelOrigin.Virtual);
+        AdminTvChannelsUi.Show(_groupField, controller.Groups != null || controller.IsOpening && _hadLivePart && choice.Origin != AdminTvChannelOrigin.Virtual);
         _group.IsEnabled = controller.Groups != null;
         AdminTvChannelsUi.SetText(_groupValue, choice.Group ?? Text.T("live.channels.allGroups"));
         AdminTvChannelsUi.SetTip(_groupValue, choice.Group);

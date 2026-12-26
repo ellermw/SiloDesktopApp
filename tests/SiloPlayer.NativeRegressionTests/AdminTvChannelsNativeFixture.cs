@@ -163,6 +163,8 @@ internal static partial class AdminTvChannelsNativeFixture
 
             Recover = async () =>
             {
+                (server.Failing, server.FailChannels, server.Enabled, server.LiveEnabled, server.HasLivePart) = (false, false, true, true, true);
+                if (server.Lineup.Count == 0) server.Lineup = Server.Fresh();
                 if (OpenDialog(root) is { } left) { Program.Log("INFO: left open: " + string.Join(" | ", Texts(left).Take(20))); left.Hide(); }
                 if (page?.Controller is { } controller) { controller.CloseNumbering(); controller.StopPlacing(); controller.ClearChosen(); await ClosePopupsAsync(page, root); }
                 await Task.Delay(500);
@@ -222,7 +224,7 @@ internal static partial class AdminTvChannelsNativeFixture
                     var add = Bounds(Find<Button>(page, "TvChannelsAdd")!, page);
                     Check(Math.Abs(add.X - addBefore.X) + Math.Abs(add.Y - addBefore.Y) < 1.5, $"{width}: Add channels keeps its place ({addBefore} -> {add})");
                     // One whose name, type and collections each fit a line; what wraps is the channel's own.
-                    var row = Rows(page).Min(view => view.ActualHeight);
+                    var row = Rows(page).Where(view => view.ActualHeight > 0).Min(view => view.ActualHeight);
                     if (width >= 1100) Check(Math.Abs(row - rowBefore) < 1.5, $"{width}: a plain row is as high as its placeholder ({rowBefore} -> {row})");
                     else Program.Log($"INFO: {width}: the lowest row is {row} high, its placeholder {rowBefore}.");
                     Check(IsShown(Find<Button>(page, "TvChannelsArrange")) && !IsShown(Find<Button>(page, "TvChannelsEnable")), width + ": the bar offers actions only for what is chosen");
@@ -419,12 +421,16 @@ internal static partial class AdminTvChannelsNativeFixture
             // --- Moving -----------------------------------------------------------------------------------------------------------
             await Step("moving a channel", async () =>
             {
+                await Until(() => !Tree(toastHost).OfType<Button>().Any(), "the toasts of before to go");
                 await Click(Find<Button>(page, "TvChannelMore_ch-3"));
                 await Until(() => PopupFind<MenuFlyoutItem>(root, "TvChannelMenuMove") != null, "the menu");
                 Invoke(PopupFind<MenuFlyoutItem>(root, "TvChannelMenuMove")!);
                 await Until(() => Drawn() && IsShown(Find<Border>(page, "TvChannelsPlacingBar")) && Find<Button>(page, "TvChannelPlace_ch-1") != null, "places to pick");
                 var bar = Find<Border>(page, "TvChannelsPlacingBar")!;
                 await Until(() => ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), Find<TextBox>(page, "TvChannelsAtNumber")), "the keyboard in the number");
+                ((ScrollViewer)Field(page, "_scroll")!).ChangeView(null, 0, null, true);
+                await Until(() => ((ScrollViewer)Field(page, "_scroll")!).VerticalOffset < 1, "the top");
+                await Task.Delay(100);
                 var space = Bounds((FrameworkElement)Field(page, "_placingSpace")!, page);
                 Check(Near(Bounds(bar, page), space), $"the bar stands at its place ({Bounds(bar, page)} / {space})");
                 Check(Texts(page).Contains("Moving Midnight Movies") && Texts(page).Contains("Moving"), "the bar and the row say what is moved");
@@ -440,7 +446,8 @@ internal static partial class AdminTvChannelsNativeFixture
                 Check(Texts(dialog).Contains("Move Midnight Movies") && Texts(dialog).Any(text => text.StartsWith("30 ")), "the dialog says what moves and how many make room");
                 await CaptureAsync(Ground(dialog), "admin-tv-channels-numbers.png");
                 await Click(Find<Button>(dialog, "TvChannelsPlaceBefore"), reveal: false);
-                await Until(() => Controller().Numbering is { Working: false, Place: AdminTvNumberPlace.Beside { After: false } } && Find<Button>(dialog, "TvChannelsNumbersSave")!.IsEnabled, "the other side");
+                await Until(() => Controller().Numbering is { Working: false, Place: AdminTvNumberPlace.Beside { After: false } }
+                    && Texts(dialog) is var lines && lines.IndexOf("Midnight Movies") is >= 0 and var moved && moved < lines.IndexOf("Lakeside Drama") && Find<Button>(dialog, "TvChannelsNumbersSave")!.IsEnabled, "the other side");
                 await Click(Find<Button>(dialog, "TvChannelsNumbersMore"), reveal: false);
                 await Until(() => !Texts(dialog).Any(text => text.StartsWith("Show ")), "all changes");
                 await Click(Find<Button>(dialog, "TvChannelsNumbersSave"), reveal: false);
@@ -452,91 +459,6 @@ internal static partial class AdminTvChannelsNativeFixture
                 Invoke(Tree(toastHost).OfType<Button>().First(button => Texts(button).Contains("Undo")));
                 await Until(() => server.Writes.Any(write => write.Body?["restore"] != null), "Undo");
                 Check(true, "Undo gives the numbers back");
-            });
-
-            await Step("arranging and dragging", async () =>
-            {
-                scroll().ChangeView(null, 0, null, true);
-                await Click(Find<Button>(page, "TvChannelsArrange"));
-                await Until(() => Drawn() && IsShown(Find<FrameworkElement>(page, "TvChannelGrip_ch-1")), "the grips");
-                await CaptureAsync(root, "admin-tv-channels-arrange-1440.png");
-
-                if (presenter != null) presenter.IsAlwaysOnTop = true;
-                window.AppWindow.Move(new Windows.Graphics.PointInt32(8, 8));
-                window.Activate();
-                await Task.Delay(400);
-                var hadPointer = GetCursorPos(out var pointer);
-                try
-                {
-                    // Real input reaches the window only when nothing of another program lies over it.
-                    MoveTo(Find<FrameworkElement>(page, "TvChannelGrip_ch-1")!);
-                    await Task.Delay(150);
-                    mouse_event(2, 0, 0, 0, 0);
-                    await Task.Delay(120);
-                    MoveTo(Find<FrameworkElement>(page, "TvChannelGrip_ch-2")!);
-                    await Task.Delay(120);
-                    MoveTo(Find<FrameworkElement>(page, "TvChannelGrip_ch-4")!);
-                    await Until(() => ((Panel)Field(page, "_dragLayer")!).Children.Count == 1, "a dragged row");
-                    await Until(() => Rows(page).First().Opacity < .5 && ((UIElement)Field(Field(page, "_table")!, "_drop")!).Visibility == Visibility.Visible, "where it was, and where it would go");
-                    await CaptureAsync(root, "admin-tv-channels-dragging-1440.png");
-                    mouse_event(4, 0, 0, 0, 0);
-                    var dialog = await DialogAsync(root, "TvChannelsNumbersDialog");
-                    Check(Controller().Numbering?.Place is AdminTvNumberPlace.Beside { After: true, Anchor.Id: "ch-4" }, "a drop asks about the place after the row it lands on");
-                    await Until(() => Find<Button>(dialog, "TvChannelsNumbersCancel") is { IsLoaded: true }, "the dialog's buttons");
-                    await Click(Find<Button>(dialog, "TvChannelsNumbersCancel"), reveal: false);
-                    await Until(() => OpenDialog(root) == null, "the question closed");
-                    Check(Rows(page).First().Opacity == 1 && Names(page)[0] == "Harbour News", "no row moved");
-
-                    await Until(() => OwnsForeground(), "the window in front");
-                    var grip = (Control)Find<FrameworkElement>(page, "TvChannelGrip_ch-7")!;
-                    grip.Focus(FocusState.Keyboard);
-                    await Until(() => ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), grip), "the grip has the keyboard");
-                    await KeyAsync(0x20);
-                    await Until(() => Field(page, "_drag") != null, "picked up by the keyboard");
-                    await KeyAsync(0x26);
-                    await KeyAsync(0x26);
-                    await Until(() => ((UIElement)Field(Field(page, "_table")!, "_drop")!).Visibility == Visibility.Visible, "the line follows the keyboard");
-                    await CaptureAsync(root, "admin-tv-channels-dragging-keyboard-1440.png");
-                    await KeyAsync(0x1B);
-                    await Until(() => Field(page, "_drag") == null, "Escape");
-                    Check(Controller().Numbering == null && OpenDialog(root) == null, "Escape asks nothing");
-                    await KeyAsync(0x20);
-                    await Until(() => Field(page, "_drag") != null, "picked up again");
-                    await KeyAsync(0x26);
-                    await KeyAsync(0x20);
-                    dialog = await DialogAsync(root, "TvChannelsNumbersDialog");
-                    Check(Controller().Numbering?.Place is AdminTvNumberPlace.Beside { After: false, Anchor.Id: "ch-6" }, "the keyboard drops it before the row above");
-                    await Click(Find<Button>(dialog, "TvChannelsNumbersCancel"), reveal: false);
-                    await Until(() => OpenDialog(root) == null, "the question closed");
-                }
-                finally
-                {
-                    mouse_event(4, 0, 0, 0, 0);
-                    if (hadPointer) SetCursorPos(pointer.X, pointer.Y);
-                    if (presenter != null) presenter.IsAlwaysOnTop = false;
-                    window.AppWindow.Move(new Windows.Graphics.PointInt32(-20000, -20000));
-                }
-                await Click(Find<Button>(page, "TvChannelsArrange"));
-
-                ScrollViewer scroll() => (ScrollViewer)Field(page, "_scroll")!;
-                void MoveTo(FrameworkElement target)
-                {
-                    var bounds = Bounds(target, root);
-                    var scale = root.XamlRoot.RasterizationScale;
-                    var point = new ScreenPoint { X = (int)Math.Round((bounds.X + bounds.Width / 2) * scale), Y = (int)Math.Round((bounds.Y + bounds.Height / 2) * scale) };
-                    if (!ClientToScreen(hwnd, ref point)) throw new InvalidOperationException("The window has no place on the screen.");
-                    var x = (uint)Math.Clamp(Math.Round((point.X - GetSystemMetrics(76)) * 65535d / (GetSystemMetrics(78) - 1)), 0, 65535);
-                    var y = (uint)Math.Clamp(Math.Round((point.Y - GetSystemMetrics(77)) * 65535d / (GetSystemMetrics(79) - 1)), 0, 65535);
-                    mouse_event(0xE001, x, y, 0, 0);
-                }
-                async Task KeyAsync(byte key)
-                {
-                    if (!OwnsForeground()) throw new InvalidOperationException("Another window took the keyboard.");
-                    keybd_event(key, 0, 0, 0);
-                    await Task.Delay(30);
-                    keybd_event(key, 0, 2, 0);
-                    await Task.Delay(120);
-                }
             });
 
             // --- Adding ---------------------------------------------------------------------------------------------------------------
@@ -603,6 +525,7 @@ internal static partial class AdminTvChannelsNativeFixture
                 await SizeAsync(1440);
                 server.HasLivePart = false;
                 await OpenAsync("/admin/tv/channels");
+                Check(Math.Abs(Bounds(Find<TextBox>(page, "TvChannelsSearch")!, page).X - Bounds((FrameworkElement)Field(page, "_tablePanel")!, page).X) < 1, "the search then starts where the list does");
                 Check(!IsShown(Find<ComboBox>(page, "TvChannelsSource")) && !IsShown(Find<Button>(page, "TvChannelsGroup")) && !IsShown(Find<Button>(page, "TvChannelsKindLive")), "a server without live channels has no source and no group to filter by");
                 await CaptureAsync(root, "admin-tv-channels-no-live-part-1440.png");
                 server.HasLivePart = true;
@@ -659,6 +582,101 @@ internal static partial class AdminTvChannelsNativeFixture
                 await Click(Find<Button>(page, "TvChannelOpen_ch-1"));
                 await Until(() => Inner().Content is not AdminTvChannelsPage, "the channel's page");
                 Check(page.Controller == null && realtime.Leases == 0, "the page left reads and follows nothing more");
+            });
+
+            // --- Dragging, last: it brings the window to the screen -----------------------------------------------------------------------------
+            await Step("arranging and dragging", async () =>
+            {
+                await SizeAsync(1440);
+                await OpenAsync("/admin/tv/channels?show=all");
+                await Click(Find<Button>(page, "TvChannelsArrange"));
+                await Until(() => Drawn() && IsShown(Find<FrameworkElement>(page, "TvChannelGrip_ch-1")), "the grips");
+                await CaptureAsync(root, "admin-tv-channels-arrange-1440.png");
+
+                if (presenter != null) presenter.IsAlwaysOnTop = true;
+                window.AppWindow.Move(new Windows.Graphics.PointInt32(8, 8));
+                window.Activate();
+                await Task.Delay(400);
+                var hadPointer = GetCursorPos(out var pointer);
+                try
+                {
+                    // A press on the title brings the window to the front; the drag is then what an administrator does.
+                    root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, args) => Program.Log("INFO: press at " + args.GetCurrentPoint(root).Position)), true);
+                    MoveTo(Find<TextBlock>(page, "TvChannelsSubtitle")!);
+                    await Task.Delay(100);
+                    mouse_event(2, 0, 0, 0, 0);
+                    mouse_event(4, 0, 0, 0, 0);
+                    await Until(() => OwnsForeground(), "the window in front");
+                    await Task.Delay(300);
+                    MoveTo(Find<FrameworkElement>(page, "TvChannelGrip_ch-1")!);
+                    await Task.Delay(150);
+                    mouse_event(2, 0, 0, 0, 0);
+                    await Task.Delay(120);
+                    MoveTo(Find<FrameworkElement>(page, "TvChannelGrip_ch-2")!);
+                    await Task.Delay(120);
+                    MoveTo(Find<FrameworkElement>(page, "TvChannelGrip_ch-4")!);
+                    await Until(() => ((Panel)Field(page, "_dragLayer")!).Children.Count == 1, "a dragged row");
+                    await Until(() => Rows(page).First().Opacity < .5 && ((UIElement)Field(Field(page, "_table")!, "_drop")!).Visibility == Visibility.Visible, "where it was, and where it would go");
+                    await CaptureAsync(root, "admin-tv-channels-dragging-1440.png");
+                    mouse_event(4, 0, 0, 0, 0);
+                    var dialog = await DialogAsync(root, "TvChannelsNumbersDialog");
+                    Check(Controller().Numbering?.Place is AdminTvNumberPlace.Beside { After: true, Anchor.Id: "ch-4" }, "a drop asks about the place after the row it lands on");
+                    await Until(() => Find<Button>(dialog, "TvChannelsNumbersCancel") is { IsLoaded: true }, "the dialog's buttons");
+                    await Click(Find<Button>(dialog, "TvChannelsNumbersCancel"), reveal: false);
+                    await Until(() => OpenDialog(root) == null, "the question closed");
+                    Check(Rows(page).First().Opacity == 1 && Names(page)[0] == "Harbour News", "no row moved");
+
+                    await Until(() => OwnsForeground(), "the window in front");
+                    var grip = (Control)Find<FrameworkElement>(page, "TvChannelGrip_ch-7")!;
+                    grip.Focus(FocusState.Keyboard);
+                    await Until(() => ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), grip), "the grip has the keyboard");
+                    await KeyAsync(0x20);
+                    await Until(() => Field(page, "_drag") != null, "picked up by the keyboard");
+                    await KeyAsync(0x26);
+                    await KeyAsync(0x26);
+                    await Until(() => ((UIElement)Field(Field(page, "_table")!, "_drop")!).Visibility == Visibility.Visible, "the line follows the keyboard");
+                    await CaptureAsync(root, "admin-tv-channels-dragging-keyboard-1440.png");
+                    await KeyAsync(0x1B);
+                    await Until(() => Field(page, "_drag") == null, "Escape");
+                    Check(Controller().Numbering == null && OpenDialog(root) == null, "Escape asks nothing");
+                    await KeyAsync(0x20);
+                    await Until(() => Field(page, "_drag") != null, "picked up again");
+                    await KeyAsync(0x26);
+                    await KeyAsync(0x20);
+                    dialog = await DialogAsync(root, "TvChannelsNumbersDialog");
+                    Check(Controller().Numbering?.Place is AdminTvNumberPlace.Beside { After: false, Anchor.Id: "ch-6" }, "the keyboard drops it before the row above");
+                    await Click(Find<Button>(dialog, "TvChannelsNumbersCancel"), reveal: false);
+                    await Until(() => OpenDialog(root) == null, "the question closed");
+                }
+                finally
+                {
+                    mouse_event(4, 0, 0, 0, 0);
+                    if (hadPointer) SetCursorPos(pointer.X, pointer.Y);
+                    if (presenter != null) presenter.IsAlwaysOnTop = false;
+                    window.AppWindow.Move(new Windows.Graphics.PointInt32(-20000, -20000));
+                }
+                await Click(Find<Button>(page, "TvChannelsArrange"));
+
+                void MoveTo(FrameworkElement target)
+                {
+                    var bounds = Bounds(target, root);
+                    var scale = root.XamlRoot.RasterizationScale;
+                    var point = new ScreenPoint { X = (int)Math.Round((bounds.X + bounds.Width / 2) * scale), Y = (int)Math.Round((bounds.Y + bounds.Height / 2) * scale) };
+                    if (!ClientToScreen(hwnd, ref point)) throw new InvalidOperationException("The window has no place on the screen.");
+                    GetWindowThreadProcessId(WindowFromPoint(point), out var under);
+                    if (under != (uint)Environment.ProcessId) throw new InvalidOperationException($"Something of another program lies over the window at {point.X},{point.Y}.");
+                    var x = (uint)Math.Clamp(Math.Round((point.X - GetSystemMetrics(76)) * 65535d / (GetSystemMetrics(78) - 1)), 0, 65535);
+                    var y = (uint)Math.Clamp(Math.Round((point.Y - GetSystemMetrics(77)) * 65535d / (GetSystemMetrics(79) - 1)), 0, 65535);
+                    mouse_event(0xE001, x, y, 0, 0);
+                }
+                async Task KeyAsync(byte key)
+                {
+                    if (!OwnsForeground()) throw new InvalidOperationException("Another window took the keyboard.");
+                    keybd_event(key, 0, 0, 0);
+                    await Task.Delay(30);
+                    keybd_event(key, 0, 2, 0);
+                    await Task.Delay(120);
+                }
             });
         }
         finally
@@ -819,6 +837,7 @@ internal static partial class AdminTvChannelsNativeFixture
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out ScreenPoint point);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref ScreenPoint point);
+    [DllImport("user32.dll")] private static extern nint WindowFromPoint(ScreenPoint point);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, nuint extra);
     [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, nuint extra);

@@ -239,6 +239,10 @@ public sealed partial class AdminTvChannelsPage : IAdminTvRowHost
     void IAdminTvRowHost.GripPressed(AdminTvChannelRow row, PointerRoutedEventArgs args) => PressGrip(row, args);
     void IAdminTvRowHost.GripMoved(PointerRoutedEventArgs args) => MoveGrip(args);
     void IAdminTvRowHost.GripReleased(PointerRoutedEventArgs args) => ReleaseGrip(args);
-    void IAdminTvRowHost.GripLost() => CancelDrag();
+    void IAdminTvRowHost.GripLost(AdminTvChannelRow row, bool byKeyboard)
+    {
+        // Another handle that loses the keyboard to the one just pressed must not end the new drag.
+        if (_drag is { } drag && drag.Keyboard == byKeyboard && _rows.IndexOf(row) == drag.From) CancelDrag();
+    }
     void IAdminTvRowHost.GripKey(AdminTvChannelRow row, KeyRoutedEventArgs args) => PressGripKey(row, args);
 }
