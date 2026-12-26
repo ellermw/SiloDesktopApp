@@ -116,12 +116,74 @@ public sealed class NextUpOffTests
         Assert.True(wire.Api.PendingNextUpSave.IsCompleted);
     }
 
+    [Fact]
+    public async Task AServerWithBatchWritesSavesOneChoiceInOneRequest()
+    {
+        var wire = new Wire { Batched = true };
+        await wire.Api.GetContractCapabilitiesAsync();
+        wire.Calls.Clear();
+        var owner = wire.Api.CaptureSettingsContext();
+        var overrides = new HashSet<string> { Seconds, Enabled };
+        var notices = new List<string>();
+        wire.Api.LocalProfileSettingChanged += notices.Add;
+
+        await wire.Api.SaveNextUpChoiceAsync(owner, true, "60", overrides);
+        await wire.Api.SaveNextUpChoiceAsync(owner, true, null, overrides, new UserDevice { DeviceId = "target", ProfileId = "other" });
+
+        Assert.Equal(["PUT batch", "PUT batch"], wire.Calls);
+        Assert.Equal(
+            [
+                $"{Seconds} profile viewer - 60",
+                $"{Seconds} profile_device viewer test-device delete",
+                $"{Enabled} profile viewer - true",
+                $"{Enabled} profile_device viewer test-device delete",
+            ], wire.Batches[0]);
+        Assert.Equal(
+            [$"{Seconds} profile_device other target delete", $"{Enabled} profile_device other target delete"], wire.Batches[1]);
+        // The other profile's device is not this player, so only the first save is announced.
+        Assert.Equal([Seconds], notices);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.MethodNotAllowed)]
+    public async Task AnUnservedBatchRouteFallsBackToTheSingleWrites(HttpStatusCode refusal)
+    {
+        var wire = new Wire { Batched = true, BatchStatus = refusal };
+        await wire.Api.GetContractCapabilitiesAsync();
+        wire.Calls.Clear();
+
+        await wire.Api.SaveNextUpChoiceAsync(wire.Api.CaptureSettingsContext(), true, "off", new HashSet<string> { Enabled });
+
+        Assert.Equal(["PUT batch", $"PUT {Enabled} false", $"DELETE {Enabled}"], wire.Calls);
+    }
+
+    [Fact]
+    public async Task ARefusedBatchSavesNothingAndAnnouncesNothing()
+    {
+        var wire = new Wire { Batched = true, BatchStatus = HttpStatusCode.UnprocessableEntity };
+        await wire.Api.GetContractCapabilitiesAsync();
+        wire.Calls.Clear();
+        var notices = new List<string>();
+        wire.Api.LocalProfileSettingChanged += notices.Add;
+
+        await Assert.ThrowsAsync<ApiException>(() =>
+            wire.Api.SaveNextUpChoiceAsync(wire.Api.CaptureSettingsContext(), true, "60", new HashSet<string>()));
+
+        Assert.Equal(["PUT batch"], wire.Calls);
+        Assert.Empty(notices);
+        Assert.True(wire.Api.PendingNextUpSave.IsCompleted);
+    }
+
     private sealed class Wire : HttpMessageHandler
     {
         public SiloApiClient Client { get; }
         public SettingsApi Api { get; }
         public List<string> Calls { get; } = [];
         public List<string> Queries { get; } = [];
+        public bool Batched;
+        public HttpStatusCode BatchStatus = HttpStatusCode.OK;
+        public List<string[]> Batches { get; } = [];
         public TaskCompletionSource? Hold;
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Wire()
@@ -136,6 +198,18 @@ public sealed class NextUpOffTests
         {
             var uri = request.RequestUri!;
             var line = request.Method.Method + " " + uri.Segments.Last();
+            if (uri.AbsolutePath.EndsWith("/capabilities"))
+                return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { supports_batched_writes = Batched }), Encoding.UTF8, "application/json") };
+            if (uri.AbsolutePath.EndsWith("/values/batch"))
+            {
+                using var batch = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                Batches.Add(batch.RootElement.GetProperty("entries").EnumerateArray().Select(entry => string.Join(" ",
+                    entry.GetProperty("key").GetString(), entry.GetProperty("scope").GetString(), entry.GetProperty("profile_id").GetString(),
+                    entry.TryGetProperty("device_id", out var device) ? device.GetString() : "-",
+                    entry.TryGetProperty("delete", out var clear) && clear.GetBoolean() ? "delete" : entry.GetProperty("value").GetRawText())).ToArray());
+                Calls.Add(line);
+                return new(BatchStatus) { Content = new StringContent("{\"items\":[]}", Encoding.UTF8, "application/json") };
+            }
             if (request.Content != null)
             {
                 using var doc = JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct));

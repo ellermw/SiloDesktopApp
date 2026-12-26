@@ -86,6 +86,7 @@ public sealed class SettingsContractCapabilities
     [JsonPropertyName("supports_atomic_shortcuts")] public bool SupportsAtomicShortcuts { get; set; }
     [JsonPropertyName("supports_device_rename")] public bool SupportsDeviceRename { get; set; }
     [JsonPropertyName("supports_overlay_images")] public bool SupportsOverlayImages { get; set; }
+    [JsonPropertyName("supports_batched_writes")] public bool SupportsBatchedWrites { get; set; }
 
     [JsonIgnore] public bool SupportsUnstartedEpisodeCounts =>
         ApiVersion == 1 && Revision >= 34 && SupportsBatchedEffective;
@@ -194,11 +195,23 @@ public partial class SettingsApi(SiloApiClient client)
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    // The sign-in whose capability read advertised PUT /settings/values/batch.
+    private ApiIdentityContext? _batchedWrites;
+
     public Task<SettingsContractCapabilities> GetContractCapabilitiesAsync(CancellationToken ct = default)
-        => client.GetAsync<SettingsContractCapabilities>("/api/v2/settings/contract/capabilities", ct);
+        => RememberCapabilitiesAsync(client.CaptureIdentityContext(),
+            client.GetAsync<SettingsContractCapabilities>("/api/v2/settings/contract/capabilities", ct));
 
     public Task<SettingsContractCapabilities> GetContractCapabilitiesAsync(ApiRequestContext context, CancellationToken ct = default)
-        => client.SendRequestAsync<SettingsContractCapabilities>(context, HttpMethod.Get, "/api/v2/settings/contract/capabilities", null, ct);
+        => RememberCapabilitiesAsync(client.CaptureIdentityContext(),
+            client.SendRequestAsync<SettingsContractCapabilities>(context, HttpMethod.Get, "/api/v2/settings/contract/capabilities", null, ct));
+
+    private async Task<SettingsContractCapabilities> RememberCapabilitiesAsync(ApiIdentityContext owner, Task<SettingsContractCapabilities> read)
+    {
+        var capabilities = await read.ConfigureAwait(false);
+        if (client.IsCurrentIdentityContext(owner)) _batchedWrites = capabilities is { SupportsBatchedWrites: true } ? owner : null;
+        return capabilities!;
+    }
 
     public Task<ServerBrandingResponse> GetServerBrandingAsync(CancellationToken ct = default)
         => client.GetUnauthenticatedAsync<ServerBrandingResponse>("/api/v2/theme/branding", ct);
