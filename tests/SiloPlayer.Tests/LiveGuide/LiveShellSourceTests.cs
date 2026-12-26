@@ -22,6 +22,14 @@ public sealed class LiveShellSourceTests
     }
 
     [Fact]
+    public void TheFrameCanMakeThePage()
+    {
+        // A frame makes only pages XAML knows. One of code alone ends the app as it is opened.
+        Assert.Contains("x:Class=\"SiloPlayer.Views.LivePage\"", Read("Views", "LivePage.xaml"));
+        Assert.Contains("InitializeComponent();", Read("Views", "LivePage.cs"));
+    }
+
+    [Fact]
     public void NothingOnThePageSlidesOrGrows()
     {
         foreach (var file in Directory.EnumerateFiles(Path.Combine(TestRepository.Root, "src", "SiloPlayer", "Controls", "Live"), "*.cs"))

@@ -181,7 +181,9 @@ internal sealed class ContinueLivePanel : Grid
         Grid.SetColumnSpan(_words, stacked ? 2 : 1);
         Grid.SetRowSpan(_words, stacked ? 1 : 2);
         Grid.SetRowSpan(_buttons, stacked ? 1 : 2);
-        var frame = (FrameworkElement)Children[0];
+        var frame = (Border)Children[0];
+        // Only the panel's own corners are round: its other edge dissolves into the panel.
+        frame.CornerRadius = narrow ? new(20) : new(0, 20, 20, 0);
         Grid.SetColumn(frame, narrow ? 0 : 1);
         Grid.SetColumnSpan(frame, narrow ? 2 : 1);
     }

@@ -19,7 +19,7 @@ internal sealed partial class LiveBrowserView
     private static readonly LiveView[] Views = [LiveView.OnNow];
 
     private readonly PageHeaderPanel _header = new();
-    private readonly LiveSplitRow _filters = new() { Children = { new WrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 }, new WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 8 } } };
+    private readonly LiveFilterRow _filters = new();
     private readonly TextBlock _title = LiveUi.Text(30, FontWeights.Bold);
     private readonly Grid _heading = LiveUi.Columns(12, LiveUi.Auto, LiveUi.Star);
     private readonly StackPanel _facts = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -221,9 +221,7 @@ internal sealed partial class LiveBrowserView
         var surface = LiveUi.Resource("SurfaceBrush");
         _all = new Chip(null, "SecondaryButtonStyle", 36, () => _model.ShowAll(), idleGround: surface);
         _favorites = new Chip("star", "SecondaryButtonStyle", 36, () => _model.PickFavorites(), idleGround: surface, fillsIcon: true);
-        var head = (WrapPanel)_filters.Children[0];
-        head.Children.Add(_all.Button);
-        head.Children.Add(_favorites.Button);
+        _filters.Children.Add(new WrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6, Children = { _all.Button, _favorites.Button } });
 
         _kind = new Chip("shapes", "SecondaryButtonStyle", 36, OpenKinds, idleGround: surface);
         _pick = new Chip("funnel", "SecondaryButtonStyle", 36, OpenPicker, idleGround: surface);
@@ -238,8 +236,7 @@ internal sealed partial class LiveBrowserView
         _pickedRemove.Click += (_, _) =>
         {
             _model.RemovePick();
-            // The control that takes the chip's place has to be laid out before it can have the focus.
-            DispatcherQueue.TryEnqueue(() => _pick.Button.Focus(FocusState.Programmatic));
+            LiveUi.FocusSoon(() => _pick.Button);
         };
         _picked = new StackPanel { Orientation = Orientation.Horizontal, Children = { _pickedName, _pickedRemove } };
         _hide = new Chip("eye-off", "GhostButtonStyle", 32, HideCollection, "PrimaryTextBrush", textSize: 14);
@@ -253,8 +250,7 @@ internal sealed partial class LiveBrowserView
             switches.Children.Add(chip.Button);
         }
         _layoutSwitch = new Border { Background = surface, BorderBrush = LiveUi.Resource("BorderBrush"), BorderThickness = new(1), CornerRadius = new(19), Padding = new(1), Child = switches };
-        var end = (WrapPanel)_filters.Children[1];
-        foreach (var control in new UIElement[] { _kind.Button, _pick.Button, _picked, _hide.Button, _manage.Button, _layoutSwitch }) end.Children.Add(control);
+        foreach (var control in new UIElement[] { _kind.Button, _pick.Button, _picked, _hide.Button, _manage.Button, _layoutSwitch }) _filters.Children.Add(control);
     }
 
     private void FitFilters(double width)

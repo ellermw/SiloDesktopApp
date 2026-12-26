@@ -294,33 +294,58 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     }
 }
 
-/// <summary>What stands at the head of a row and what stands at its end, on one line where both fit and on two where they do not.</summary>
-internal sealed class LiveSplitRow : Panel
+/// <summary>
+/// The page's filters on as many lines as they need: what is first stands at the head, the others at the end of its line, and
+/// what does not fit there goes on at the head of the next. Each line is centered on its own height.
+/// </summary>
+internal sealed class LiveFilterRow : Panel
 {
-    internal double Gap { get; init; } = 8;
-    private bool _stacked;
+    private const double Gap = 8;
+    private readonly List<(int Start, int End, double Width, double Height)> _lines = [];
 
     protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size availableSize)
     {
-        var (head, end) = (Children[0], Children[1]);
-        head.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
-        end.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
-        _stacked = head.DesiredSize.Width + Gap + end.DesiredSize.Width > availableSize.Width + LayoutTolerance.Fit;
-        if (_stacked)
+        _lines.Clear();
+        var (start, width, height) = (0, 0d, 0d);
+        for (var at = 0; at < Children.Count; at++)
         {
-            head.Measure(new(availableSize.Width, double.PositiveInfinity));
-            end.Measure(new(availableSize.Width, double.PositiveInfinity));
+            var child = Children[at];
+            child.Measure(new(availableSize.Width, double.PositiveInfinity));
+            var size = child.DesiredSize;
+            if (size.Width <= 0) continue;
+            var next = width > 0 ? width + Gap + size.Width : size.Width;
+            if (width > 0 && next > availableSize.Width + LayoutTolerance.Fit)
+            {
+                _lines.Add((start, at, width, height));
+                (start, next, height) = (at, size.Width, 0);
+            }
+            (width, height) = (next, Math.Max(height, size.Height));
         }
-        return new(double.IsInfinity(availableSize.Width) ? head.DesiredSize.Width + Gap + end.DesiredSize.Width : availableSize.Width,
-            _stacked ? head.DesiredSize.Height + Gap + end.DesiredSize.Height : Math.Max(head.DesiredSize.Height, end.DesiredSize.Height));
+        if (width > 0) _lines.Add((start, Children.Count, width, height));
+        return new(double.IsInfinity(availableSize.Width) ? _lines.Select(line => line.Width).DefaultIfEmpty().Max() : availableSize.Width,
+            _lines.Sum(line => line.Height) + Gap * Math.Max(0, _lines.Count - 1));
     }
 
     protected override Windows.Foundation.Size ArrangeOverride(Windows.Foundation.Size finalSize)
     {
-        var (head, end) = (Children[0].DesiredSize, Children[1].DesiredSize);
-        var line = Math.Max(head.Height, end.Height);
-        Children[0].Arrange(_stacked ? new(0, 0, finalSize.Width, head.Height) : new(0, (line - head.Height) / 2, head.Width, head.Height));
-        Children[1].Arrange(_stacked ? new(0, head.Height + Gap, finalSize.Width, end.Height) : new(Math.Max(0, finalSize.Width - end.Width), (line - end.Height) / 2, end.Width, end.Height));
+        var y = 0d;
+        foreach (var (start, end, width, height) in _lines)
+        {
+            var x = 0d;
+            for (var at = start; at < end; at++)
+            {
+                var size = Children[at].DesiredSize;
+                if (size.Width <= 0)
+                {
+                    Children[at].Arrange(new(0, y, 0, 0));
+                    continue;
+                }
+                Children[at].Arrange(new(x, y + (height - size.Height) / 2, size.Width, size.Height));
+                x += size.Width + Gap;
+                if (at == 0) x += Math.Max(0, finalSize.Width - width);
+            }
+            y += height + Gap;
+        }
         return finalSize;
     }
 }

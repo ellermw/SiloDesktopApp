@@ -135,6 +135,21 @@ internal static class LiveUi
         return new() { Orientation = Orientation.Horizontal, Spacing = spacing, Children = { icon, label } };
     }
 
+    /// <summary>
+    /// Gives the focus once what is happening now is done. A control that has just come, in place of the one that had the focus,
+    /// can take it only after it has been laid out.
+    /// </summary>
+    internal static void FocusSoon(Func<Control?> target) => Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().TryEnqueue(() =>
+    {
+        if (target() is not { IsLoaded: true } control || control.Focus(FocusState.Programmatic)) return;
+        void Settled(object? sender, object args)
+        {
+            control.LayoutUpdated -= Settled;
+            control.DispatcherQueue.TryEnqueue(() => control.Focus(FocusState.Programmatic));
+        }
+        control.LayoutUpdated += Settled;
+    });
+
     /// <summary>The label on a chip over a picture: "37m left", "Off air".</summary>
     internal static (Border Chip, TextBlock Label) PictureChip()
     {

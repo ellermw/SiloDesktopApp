@@ -1,4 +1,6 @@
 using Microsoft.UI.Text;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using SiloPlayer.Core.Services.Tv;
 using Windows.Foundation;
 
@@ -154,6 +156,9 @@ internal sealed class LiveChannelRow : LiveChannelCell
         Grid.SetColumn(_words, Narrow ? 0 : 2);
         Grid.SetColumnSpan(_words, Narrow ? 6 : 1);
         _columns.Margin = Narrow ? new(8, 8, 8, 9) : new(8, 0, 8, 1);
+        // The two lines stand together in the row's height, also where the second is short.
+        _columns.VerticalAlignment = Narrow ? VerticalAlignment.Center : VerticalAlignment.Stretch;
+        _columns.RowDefinitions[0].Height = Narrow ? LiveUi.Auto : LiveUi.Star;
         _picture.Show(!Narrow && _width >= 768);
         _times.Show(ShowsTimes);
         _nextUp.Show(ShowsNext);
@@ -185,13 +190,15 @@ internal sealed class LiveChannelRow : LiveChannelCell
         _art.Opacity = Unplayable ? .4 : 1;
         _title.Set(Said.Heading);
         _title.Foreground = LiveUi.Resource(Said.Unlisted || Unplayable ? "SecondaryTextBrush" : "PrimaryTextBrush");
-        _mark.Show(LiveMarks.Of(Said.Program, !Said.Ended));
         _unplayable.Show(Unplayable);
         if (Unplayable) ((TextBlock)_unplayable.Child).Set(LiveStrings.Get("web.tv.live.unplayable", "Can\u2019t be played"));
         _second.Set(Said.SecondLine);
         DrawStar(_star, _starIcon, channel, LiveUi.Resource("SecondaryForegroundBrush"));
-        _details.Show(Said.Program != null);
-        if (Said.Program != null) _details.Named(DetailsName);
+        // Its place is kept where there is nothing to say more of, so the columns stand in line down the list.
+        var details = Said.Program != null;
+        (_details.Opacity, _details.IsHitTestVisible, _details.IsTabStop) = (details ? 1 : 0, details, details);
+        AutomationProperties.SetAccessibilityView(_details, details ? AccessibilityView.Content : AccessibilityView.Raw);
+        if (details) _details.Named(DetailsName);
         ToolTipService.SetToolTip(_details, LiveStrings.Get("web.tv.onNow.details", "Details"));
         _playIcon.Show(Plays);
         _clockIcon.Show(!Plays);
@@ -216,6 +223,8 @@ internal sealed class LiveChannelRow : LiveChannelCell
     {
         var running = Said is { Program: not null, Ended: false };
         var color = ChannelColors.Of(Item!.Channel.Color);
+        // Beside the times the title has little room: that the channel can't be played matters more than that this is live.
+        _mark.Show(Unplayable && ShowsTimes && _width < 1300 ? LiveMark.None : LiveMarks.Of(Said.Program, !Said.Ended));
         // Narrower than the time column: how long is left leads the second line.
         _left.Set(Said.Left ?? "");
         _left.Show(!ShowsTimes && Said.Left != null);

@@ -29,7 +29,7 @@ internal sealed class LivePickList : Grid
     private readonly Func<string, IReadOnlyList<LivePickRow>> _rowsFor;
     private IReadOnlyList<LivePickRow> _rows = [];
     private int _active;
-    private bool _opened;
+    private bool _opened, _center;
 
     /// <param name="rowsFor">The rows the typing leaves. The first is there whatever is typed when <paramref name="firstStays"/>.</param>
     internal LivePickList(string find, string title, string none, Func<string, IReadOnlyList<LivePickRow>> rowsFor, bool firstStays)
@@ -45,7 +45,9 @@ internal sealed class LivePickList : Grid
         AutomationProperties.SetName(_list, title);
         _none.Text = none;
         (_none.TextAlignment, _none.Margin, _none.VerticalAlignment) = (TextAlignment.Center, new(12, RowHeight + 24, 12, 0), VerticalAlignment.Top);
-        _scroll = ScrollbarGutter.Reserve(new ScrollViewer { Content = _list, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, 12);
+        // The bar's room is always there: the rows keep their width as typing makes them few.
+        _list.Margin = new(0, 0, 12, 0);
+        _scroll = new ScrollViewer { Content = _list, HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         SmoothWheelScrolling.Attach(_scroll);
         Children.Add(_scroll.At(1));
         Children.Add(_none.At(1));
@@ -57,6 +59,7 @@ internal sealed class LivePickList : Grid
             _opened = true;
             CenterActive();
         };
+        _list.SizeChanged += (_, _) => { if (_center) CenterActive(); };
         Fill();
     }
 
@@ -70,7 +73,12 @@ internal sealed class LivePickList : Grid
         CenterActive();
     }
 
-    private void CenterActive() => DispatcherQueue.TryEnqueue(() => _scroll.ChangeView(null, Math.Max(0, _active * RowHeight - (_scroll.ViewportHeight - RowHeight) / 2), null, true));
+    /// <summary>Puts what is in use in the middle, once the list has the height of its rows: it cannot scroll further than it is long.</summary>
+    private void CenterActive()
+    {
+        _center = Math.Abs(_list.ActualHeight - _rows.Count * RowHeight) > 1;
+        if (!_center) DispatcherQueue.TryEnqueue(() => _scroll.ChangeView(null, Math.Max(0, _active * RowHeight - (_scroll.ViewportHeight - RowHeight) / 2), null, true));
+    }
 
     /// <summary>The rows changed under the same typing.</summary>
     internal void Refresh()

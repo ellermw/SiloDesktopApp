@@ -89,6 +89,8 @@ internal static partial class LivePageNativeFixture
         await Part("first drawing", async () =>
         {
             Leave(new() { Layout = OnNowLayout.Cards });
+            // The fixture's evening, as an earlier answer of the server would have told: the time does not jump as the page fills.
+            provider.GetRequiredService<TvServerClock>().Note(ServerNow - DateTimeOffset.UtcNow);
             await Task.Delay(300);
             Server.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
             live.Open(null, null);
@@ -100,7 +102,7 @@ internal static partial class LivePageNativeFixture
             var before = Regions(page);
             Server.Hold.SetResult();
             Server.Hold = null;
-            await Until(() => Items(page).Length >= 8 && Shows(page, "120 channels"), "the cards fill");
+            await Until(() => Items(page).Length >= 8 && Shows(page, "117 channels"), "the cards fill");
             await Task.Delay(500);
             var after = Regions(page);
             foreach (var (name, was) in before)
@@ -109,6 +111,8 @@ internal static partial class LivePageNativeFixture
             await Until(() => Pictures(page) >= 4, "pictures arrive");
             await Task.Delay(600);
             await CaptureAsync(s_root, "live-on-now-cards-1440.png");
+            await CaptureWindowAsync("window-cards-1440.png");
+            await CaptureAsync(CellOf(page, "ch-3"), "live-card-off-air.png");
             Check(Unclipped(page), "no text of a card runs out of its card");
             Check(Server.Count("on-now?limit=50") == 1, "the first screen is one read of fifty channels");
             Check(Cells(page).Count < 60, $"only the cards near the screen are made: {Cells(page).Count} of {Lineup}");
@@ -199,6 +203,7 @@ internal static partial class LivePageNativeFixture
             await Until(() => Shows(page, "Other channels") && OnScreen(page).Count >= 6 && OnScreen(page).All(cell => ItemOf(cell) != null), "the channels in no collection are the grid at the foot");
             await Task.Delay(900);
             await CaptureAsync(s_root, "live-on-now-shelves-foot-1440.png");
+            await CaptureWindowAsync("window-shelves-foot-1440.png");
             scroller.ChangeView(null, 0, null, true);
             await Task.Delay(200);
             Press(Descendants(page).OfType<Button>().First(button => button.Content as string == "See all 12"));
@@ -257,7 +262,7 @@ internal static partial class LivePageNativeFixture
             await CaptureAsync(menu, "live-type-menu.png");
             var shopping = Descendants(menu).OfType<MenuFlyoutItem>().Single(item => item.Text == "Shopping");
             Check(Descendants(menu).OfType<MenuFlyoutItem>().Count() == 9, "all types and eight of them");
-            ((IInvokeProvider)FrameworkElementAutomationPeer.CreatePeerForElement(shopping).GetPattern(PatternInterface.Invoke)).Invoke();
+            ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(shopping).GetPattern(PatternInterface.Invoke)).Invoke();
             await Until(() => Shows(page, "Nothing of this type is on now"), "a type nothing is on of says so");
             await Task.Delay(400);
             await CaptureAsync(s_root, "live-empty-type-1440.png");
@@ -269,6 +274,7 @@ internal static partial class LivePageNativeFixture
         await Part("picker", async () =>
         {
             var page = Page();
+            Named<Button>(page, "Collections and groups").Focus(FocusState.Keyboard);
             Press(Named<Button>(page, "Collections and groups"));
             await Until(() => Overlay() is { IsLoaded: true } open && Shows(open, "Movies tonight") && Shows(open, "GROUPS"), "the picker lists collections and groups");
             await Task.Delay(500);
@@ -286,8 +292,8 @@ internal static partial class LivePageNativeFixture
             await Task.Delay(100);
             Press(Descendants(Overlay()!).OfType<Button>().First(button => Shows(button, "Movies tonight")));
             await Until(() => Overlay() == null && Items(page).Length >= 8 && Items(page).All(item => item.Channel.Id is { } id && int.Parse(id[3..]) % 12 is 0 or 9), "picking the collection shows its channels alone");
+            await Until(() => Named<Button>(page, "Movies tonight") is { FocusState: not FocusState.Unfocused }, "the chip that took the picker's place has the focus");
             await Task.Delay(500);
-            Check(Named<Button>(page, "Movies tonight") is { FocusState: not FocusState.Unfocused }, "the chip that took the picker's place has the focus");
             await CaptureAsync(s_root, "live-collection-1440.png");
             // Hidden from here: the filter goes, and the toast offers the way back.
             Press(Named<Button>(page, "Hide collection"));
@@ -296,6 +302,7 @@ internal static partial class LivePageNativeFixture
             await Until(() => Descendants(toasts).OfType<TextBlock>().Any(text => text.Text.StartsWith("Movies tonight is hidden from your guide.", StringComparison.Ordinal)), "and said, with Undo");
             await Task.Delay(500);
             await CaptureAsync(s_root, "live-hidden-toast-1440.png");
+            await CaptureWindowAsync("window-hidden-toast-1440.png");
             Press(Descendants(toasts).OfType<Button>().First(button => button.Content as string == "Undo" || Shows(button, "Undo")));
             await Until(() => !Server.Hidden.Contains("c-movies"), "Undo shows it again");
         });
@@ -323,7 +330,8 @@ internal static partial class LivePageNativeFixture
             Check(Shows(page, "EST"), "the zone the profile chose is on its button");
             Press(ByStart(page, "Times in ")!);
             await Until(() => Overlay() is { IsLoaded: true } open && Descendants(open).OfType<RadioButton>().Count() == 2 && Descendants(open).OfType<TextBlock>().Any(text => text.Text.StartsWith("New York", StringComparison.Ordinal)), "the dialog opens on the zone in use");
-            await Task.Delay(1500);
+            await Until(() => Descendants(Overlay()!).OfType<TextBlock>().Any(text => text.Text.StartsWith("Nassau", StringComparison.Ordinal) || text.Text.StartsWith("Nicosia", StringComparison.Ordinal)), "with its neighbors around it");
+            await Task.Delay(300);
             await CaptureAsync(Overlay()!, "live-time-zone.png");
             var box = Descendants(Overlay()!).OfType<TextBox>().Single();
             box.Text = "berlin";
@@ -443,12 +451,12 @@ internal static partial class LivePageNativeFixture
         {
             using var dock = live.CreateDock("ch-6", "show=favorites");
             var host = (Page)navigation.Frame!.Content;
-            host.Content = new Border { Width = 900, Height = 600, Child = (FrameworkElement)dock.View, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+            host.Content = new Border { Width = 900, Height = 600, Child = (FrameworkElement)dock.View, Background = (Brush)Application.Current.Resources["AppBackgroundBrush"], HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
             var view = (FrameworkElement)dock.View;
             await Until(() => Items(view).Length > 0 && Shows(view, "Planet Docs") && Shows(view, "Rivers of the North"), "the dock shows the channels, and the one on the picture first");
             Check(dock.Browse == "show=favorites", "at the address it was given: " + dock.Browse);
             await Task.Delay(500);
-            await CaptureAsync(view, "live-dock-900.png");
+            await CaptureAsync((FrameworkElement)host.Content, "live-dock-900.png");
             Check(dock.TryHandleKey(0x22), "Page Down is the dock's");
             await Until(() => Scroller(view).VerticalOffset > 100, "and scrolls the channels");
             Check(dock.TryHandleKey(0x31) && Descendants(view).OfType<TextBox>().First().Text == "1", "a digit goes to the search");
@@ -587,6 +595,19 @@ internal static partial class LivePageNativeFixture
         s_window.AppWindow.ResizeClient(new((int)Math.Round(width * scale), (int)Math.Round(height * scale)));
         await Until(() => Math.Abs(s_root.ActualWidth - width) < 2, $"the window is {width} wide");
         await Task.Delay(400);
+    }
+
+    /// <summary>What Windows itself shows of the window, to judge a capture of the elements by.</summary>
+    private static async Task CaptureWindowAsync(string name)
+    {
+        var pixels = OfficialSmallChanges2NativeFixture.PrintWindow(WinRT.Interop.WindowNative.GetWindowHandle(s_window), out var width, out var height);
+        if (width <= 0 || pixels.Length < width * height * 4) return;
+        var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(Path.GetFullPath(Program.ResultDirectory));
+        var file = await folder.CreateFileAsync(name, Windows.Storage.CreationCollisionOption.ReplaceExisting);
+        using var stream = await file.OpenAsync(Windows.Storage.FileAccessMode.ReadWrite);
+        var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, stream);
+        encoder.SetPixelData(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Ignore, (uint)width, (uint)height, 96, 96, pixels);
+        await encoder.FlushAsync();
     }
 
     private static Task CaptureAsync(FrameworkElement element, string name) => MediaParityNativeFixture.CaptureAsync(element, name);

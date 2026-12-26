@@ -16,9 +16,10 @@ namespace SiloPlayer.Controls.Live;
 internal sealed class LiveChannelCard : LiveChannelCell
 {
     // Ten to the channel's line (32), four, the title's two lines (22 each), two, its second line, four, what follows (18 each).
-    private const double TextHeight = 132;
+    // Two more for what a line of text rounds up to on a screen of another scale.
+    private const double TextHeight = 134;
     // A search can say in two lines why it found the channel, where what follows is said.
-    private const double MatchTextHeight = 170;
+    private const double MatchTextHeight = 172;
 
     private Grid _picture = null!;
     private ProgramArtworkView _art = null!;
@@ -36,7 +37,7 @@ internal sealed class LiveChannelCard : LiveChannelCell
 
     internal LiveChannelCard(LiveContext context) : base(context) { }
 
-    internal static double HeightFor(double width, double textScale, bool searching) => Math.Round(width * 9 / 16 + (searching ? MatchTextHeight : TextHeight) * textScale);
+    internal static double HeightFor(double width, double textScale, bool searching) => Math.Ceiling(width * 9 / 16 + (searching ? MatchTextHeight : TextHeight) * textScale);
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -114,7 +115,7 @@ internal sealed class LiveChannelCard : LiveChannelCell
         channel.Children.Add(_number.At(column: 2));
         channel.Children.Add(_name.At(column: 3));
         channel.Children.Add(_details.At(column: 4));
-        if (Context.TextScale > 1) (channel.Height, channel.MinHeight, _details.Height) = (double.NaN, 32, 32 * Context.TextScale);
+        if (Context.TextScale > 1) (channel.Height, channel.MinHeight, _details.Height) = (double.NaN, 32 * Context.TextScale, 32 * Context.TextScale);
 
         _title = new MarkedTitle(16, FontWeights.SemiBold, 22) { Margin = new(0, 4, 0, 0) };
         _second = LiveUi.Text(13, brush: "SecondaryForegroundBrush", lineHeight: 18).Foreign();

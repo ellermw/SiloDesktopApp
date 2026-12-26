@@ -76,11 +76,7 @@ internal sealed class LiveOverlay
         _popup.Child = null;
         Closed?.Invoke();
         // Once the page has laid out what the dialog changed: the control that has the focus next may have just come.
-        _surface.DispatcherQueue.TryEnqueue(() =>
-        {
-            var target = _opener is Control { IsLoaded: true, IsEnabled: true, Visibility: Visibility.Visible } opener ? opener : ReturnFocus?.Invoke();
-            if (target?.IsLoaded == true && !target.Focus(FocusState.Programmatic)) ReturnFocus?.Invoke()?.Focus(FocusState.Programmatic);
-        });
+        LiveUi.FocusSoon(() => _opener is Control { IsLoaded: true, IsEnabled: true, Visibility: Visibility.Visible } opener ? opener : ReturnFocus?.Invoke());
     }
 
     private void OnRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => Fit();
@@ -135,17 +131,21 @@ internal sealed class LiveDialogHead : Grid
     {
         ColumnDefinitions.Add(new() { Width = LiveUi.Star });
         ColumnDefinitions.Add(new() { Width = LiveUi.Auto });
+        RowDefinitions.Add(new() { Height = LiveUi.Auto });
+        RowDefinitions.Add(new() { Height = LiveUi.Auto });
         var heading = LiveUi.Text(18, Microsoft.UI.Text.FontWeights.SemiBold, lineHeight: 24, lines: 2);
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
-        var words = new StackPanel { Spacing = 8, Children = { heading } };
         heading.Text = title;
+        Children.Add(heading);
         if (description != null)
         {
             var text = LiveUi.Text(14, brush: "SecondaryTextBrush", lineHeight: 20, lines: 5);
             text.Text = description;
-            words.Children.Add(text);
+            // Under the title the cross takes no room.
+            text.Margin = new(0, 8, 0, 0);
+            SetColumnSpan(text, 2);
+            Children.Add(text.At(1));
         }
-        Children.Add(words);
         var cross = new Button
         {
             Style = LiveUi.StyleOf("GhostButtonStyle"), Width = 28, Height = 28, MinWidth = 0, MinHeight = 0, Padding = new(0), CornerRadius = new(6), Margin = new(8, -6, -8, 0), VerticalAlignment = VerticalAlignment.Top,
