@@ -321,7 +321,7 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
             _page.Raise();
             await _page.Api.SetDelayAsync(_owner, channelId, seconds, _owner.Token);
             ApplyDelay(channelId, seconds);
-            _page.Store.AcknowledgeDelay(_owner, channelId, seconds);
+            _page.Store.AcknowledgeDelay(_owner);
             _page.Say(AdminTvSourcesToastKind.Success, Text.T("live.performance.saved", ("channel", channel.ChannelName)));
             await ReadAsync();
         }
@@ -344,18 +344,14 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
         if (index >= 0) channels[index] = channels[index] with { FixedDelaySeconds = seconds };
     }
 
-    private void OnDelayChanged(MonitorAuthorityLease writer, (string ChannelId, long? Seconds)? saved)
+    private void OnDelayChanged(MonitorAuthorityLease writer, bool reread)
     {
         if (ReferenceEquals(writer, _owner) || writer.Epoch != _owner.Epoch) return;
         _page.Post(() =>
         {
             if (_disposed || !_owner.IsCurrent) return;
-            if (saved is { } delay)
-            {
-                // Keep the acknowledgement if the read fails, but always reconcile with the server.
-                ApplyDelay(delay.ChannelId, delay.Seconds);
-                _ = ReadAsync();
-            }
+            // This panel may already have read a later change. Only a successful read can replace that snapshot.
+            if (reread) _ = ReadAsync();
             _page.Raise();
         });
     }

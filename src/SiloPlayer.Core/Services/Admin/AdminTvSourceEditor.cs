@@ -34,6 +34,7 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     /// <summary>Moves with every new address: a test answers for the one that was stored when it began.</summary>
     private int _addressVersion;
     private string? _testEtag;
+    private string? _invalidTestEtag;
 
     private protected override Task<AdminTvSourceRecord> ReadAsync(MonitorAuthorityLease owner, string id, CancellationToken ct) => Api.SourceAsync(owner, id, ct);
     private protected override Task<AdminTvSourceRecord> WriteAsync(MonitorAuthorityLease owner, AdminTvSourceRecord record, JsonObject patch, CancellationToken ct) =>
@@ -137,10 +138,12 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     // --- Saving ----------------------------------------------------------------------
 
     // The form owns the write validator, but a list poll can change the impact without changing that validator.
-    private sealed record SaveScope(AdminTvSourceRecord Record, AdminTvSourceDraft Draft, AdminTvAddressDraft Address,
+    // Compare the normalized edits (including group contents), not the objects parsed by each detail read.
+    private sealed record SaveScope(string Id, string Etag, string Details, AdminTvAddressDraft Address,
         string StatusEtag, DateTimeOffset? LastRefresh, long Channels, long Present, long Due);
     private SaveScope? CurrentSaveScope => Record is { } record && Draft is { } draft && Status is { } status
-        ? new(record, draft, Address, status.Etag, status.LastRefreshAt, status.ChannelCount, status.PresentCount, status.RemovalDueCount) : null;
+        ? new(record.Id, record.Etag, draft.Patch(record, AdminTvAddressDraft.Keep).ToJsonString(), Address,
+            status.Etag, status.LastRefreshAt, status.ChannelCount, status.PresentCount, status.RemovalDueCount) : null;
     private (SaveScope Scope, AdminTvSaveQuestion Question)? _askingSave;
 
     /// <summary>What the save asks first, while it does.</summary>
@@ -169,10 +172,13 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     /// </summary>
     private async Task SaveAsync((SaveScope Scope, AdminTvSaveQuestion Question)? approved)
     {
-        if (IsBusy || HasConflict || Owner is not { IsCurrent: true } owner || CurrentSaveScope is not { } scope) return;
-        if (approved is { } prior && prior.Scope != scope) return;
-        var record = scope.Record;
-        var draft = scope.Draft;
+        if (IsBusy || HasConflict || Owner is not { IsCurrent: true } owner || Record is not { } record || Draft is not { } draft || CurrentSaveScope is not { } scope) return;
+        if (approved is { } prior && prior.Scope != scope)
+        {
+            SavePreviewChanged();
+            Raise();
+            return;
+        }
         Problem = scope.Address.Problem();
         NameMissing = draft.Name.Trim().Length == 0;
         _limitWrong = !record.IsTuner && AdminTvSourceDraft.ParseStreamLimit(draft.StreamLimit) == null;
@@ -203,7 +209,12 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
             if (lowerTo is { } window)
             {
                 var due = await Api.RemovalDueAsync(lease, Id, window, lease.Token);
-                if (!IsMine(lease) || scope != CurrentSaveScope) return null;
+                if (!IsMine(lease)) return null;
+                if (scope != CurrentSaveScope)
+                {
+                    SavePreviewChanged();
+                    return null;
+                }
                 if (due > 0)
                 {
                     _askingSave = (scope, new(AdminTvSaveQuestionKind.Lower, due, window));
@@ -213,7 +224,7 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
             written = await WriteEditsAsync(lease, current, patch);
             return written;
         }, ofEdits: true);
-        if (!IsMine(owner) || saved && written == null) return;
+        if (!IsMine(owner) || AskingSave != null) return;
         // The lineup shows the source's name and its channels too.
         InvalidateLists();
         if (saved)
@@ -231,7 +242,9 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     // --- Trying the stored address --------------------------------------------------------
 
     // On a timestamp tie a cached list and a fresh detail read can disagree. Wait for the list to catch up.
-    private AdminTvSourceRecord? TestSource => Status is { ConfigPresent: true } status && status.Etag == SectionSource?.Etag ? status : null;
+    private AdminTvSourceRecord? TestSource => !IsDeleted && Status is { ConfigPresent: true } status
+        && !string.IsNullOrWhiteSpace(status.Etag) && !status.Etag.StartsWith("W/", StringComparison.Ordinal)
+        && status.Etag != _invalidTestEtag && status.Etag == SectionSource?.Etag ? status : null;
     private bool TestIsCurrent => _testEtag != null && _testEtag == TestSource?.Etag;
     private AdminTvSourcesTestResult? _tested;
     private string? _testError;
@@ -241,9 +254,10 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     public AdminTvSourceTestText? Tested => _tested != null && TestIsCurrent ? Health.TestText(_tested) : null;
     public string? TestError => _testError != null && TestIsCurrent ? _testError : null;
 
-    private protected override void ConfigurationChanged()
+    private protected override void ConfigurationChanged(string? invalidatedEtag = null)
     {
         if (HasConflict) _askingSave = null;
+        if (invalidatedEtag != null) _invalidTestEtag = invalidatedEtag;
         _addressVersion++;
         _testEtag = null;
         _tested = null;
@@ -264,12 +278,29 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
         try { result = await Api.TestSourceAsync(owner, Id, owner.Token); }
         catch (Exception error) { failed = error; }
         if (!IsMine(owner)) return;
+        // The test POST only names the source. Check the stored version again before attributing its answer to the displayed address.
+        AdminTvSourceRecord? verified = null;
+        if (_addressVersion == asked && TestIsCurrent)
+        {
+            try { verified = await Api.SourceAsync(owner, Id, owner.Token); }
+            catch (Exception) { }
+            if (!IsMine(owner)) return;
+        }
         IsTesting = false;
         // A shared read may have finished before its notification reaches the page thread.
         if (_addressVersion == asked && TestIsCurrent)
         {
-            _tested = result;
-            _testError = failed == null ? null : Text.Failure(failed);
+            if (verified == null) _testError = Text.T("live.test.unverified");
+            else if (verified.Id != source.Id || !verified.ConfigPresent || verified.Etag != source.Etag)
+            {
+                ConfigurationChanged(source.Etag);
+                Store.Sources.Invalidate();
+            }
+            else
+            {
+                _tested = result;
+                _testError = failed == null ? null : Text.Failure(failed);
+            }
         }
         Raise();
     }
@@ -354,7 +385,11 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
         if (_testEtag != null && !TestIsCurrent) ConfigurationChanged();
         // The result of the server's own refresh of a new address comes with the list, for the record this form still holds.
         if (IsReplacing && !IsRefreshing && Listed?.FirstOrDefault(row => row.Id == Id) is { IsNeverRefreshed: false } listed && listed.Etag == Record!.Etag) Record = listed;
-        if (_askingSave is { } asked && asked.Scope != CurrentSaveScope) _askingSave = null;
+        if (_askingSave is { } asked && asked.Scope != CurrentSaveScope)
+        {
+            _askingSave = null;
+            SavePreviewChanged();
+        }
         SyncGroups();
     }
 
@@ -383,6 +418,7 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
         Groups = null;
         Reach?.Dispose();
         Reach = null;
+        _invalidTestEtag = null;
         _testEtag = null;
         _tested = null;
         _testError = null;

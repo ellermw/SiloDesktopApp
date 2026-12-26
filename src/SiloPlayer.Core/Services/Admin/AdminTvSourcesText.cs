@@ -131,6 +131,7 @@ public static class AdminTvSourcesText
         ["live.detail.notFoundTitle"] = "Source not found",
         ["live.detail.offHelp"] = "Source is disabled. Its channels are hidden and can\u2019t be streamed.",
         ["live.detail.onHelp"] = "Source is enabled. Its enabled channels appear in the guide.",
+        ["live.detail.saveChanged"] = "The source changed before your edits were saved. Review your changes and save again.",
         ["live.detail.saveLabel"] = "Unsaved source changes",
         ["live.detail.saved"] = "Source saved",
         ["live.detail.savedTurnedOn"] = "{count, plural, one {Source saved. Enabled {count_text} channel.} other {Source saved. Enabled {count_text} channels.}}",
@@ -419,6 +420,7 @@ public static class AdminTvSourcesText
         ["live.test.ok"] = "{count, plural, one {Connected: {count_text} channel found.} other {Connected: {count_text} channels found.}}",
         ["live.test.run"] = "Test connection",
         ["live.test.running"] = "Testing",
+        ["live.test.unverified"] = "Could not verify which saved address was tested. Try again.",
 
         ["nav.channels"] = "Channels",
 

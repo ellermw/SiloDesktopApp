@@ -384,12 +384,48 @@ public sealed class AdminTvSourcesControllerTests
         await saving;
         Assert.Single(bench.Server.Calls(put));
         Assert.False(reopened.Rows[0].Saving);
+        // Both panels must read again; their responses can arrive in either order.
+        await UntilAsync(() => bench.Server.Calls(get).Count == 4 && reopened.Rows[0].Delay == 20, "the reopened panel's reconciliation");
         Assert.Equal(20, reopened.Rows[0].Delay);
         bench.Server.On(put, new JsonObject { ["fixed_delay_seconds"] = 30 });
         performance["channels"]![0]!["fixed_delay_seconds"] = 30;
         await reopened.SetDelayAsync("ch-1", 30);
         Assert.Equal(2, bench.Server.Calls(put).Count);
         Assert.Equal(30, reopened.Rows[0].Delay);
+    });
+
+    [Fact]
+    public void DelayedPutCannotReplaceANewerReadWhenReconciliationFails() => Run(async () =>
+    {
+        const string get = "GET /live/performance", put = "PUT /channels/ch-1/delay";
+        using var bench = new AdminTvSourcesBench();
+        var performance = AdminTvSourcesServer.Parse("""{"channels":[{"channel_id":"ch-1","channel_name":"News One","fixed_delay_seconds":12}]}""");
+        bench.Server.On(get, performance);
+        var held = bench.Server.Hold(put);
+        var leaving = await bench.OpenAsync(AdminTvSourcesTab.Playback);
+        await UntilAsync(() => leaving.Playback!.Rows != null, "the original delay");
+        var saving = leaving.Playback!.SetDelayAsync("ch-1", 20);
+        await UntilAsync(() => bench.Server.Calls(put).Count == 1, "the pending acknowledgement");
+        leaving.Shown = false;
+
+        performance["channels"]![0]!["fixed_delay_seconds"] = 30;
+        var reopened = (await bench.OpenAsync(AdminTvSourcesTab.Playback)).Playback!;
+        await UntilAsync(() => reopened.Rows?[0].Delay == 30, "the newer server value");
+        Assert.True(reopened.Rows![0].Saving);
+        bench.Server.On(get, _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
+        held.SetResult(AdminTvSourcesServer.Json(new() { ["fixed_delay_seconds"] = 20 }));
+        await saving;
+        await UntilAsync(() => reopened.Failed, "the failed reconciliation");
+        Assert.False(reopened.Rows[0].Saving);
+        Assert.Equal(30, reopened.Rows[0].Delay);
+
+        performance["channels"]![0]!["fixed_delay_seconds"] = 20;
+        bench.Server.On(get, performance);
+        bench.Server.On(put, new JsonObject { ["fixed_delay_seconds"] = 20 });
+        await reopened.SetDelayAsync("ch-1", 20);
+        Assert.Equal(2, bench.Server.Calls(put).Count);
+        Assert.Equal(20, reopened.Rows[0].Delay);
+        Assert.False(reopened.Failed);
     });
 
     [Fact]

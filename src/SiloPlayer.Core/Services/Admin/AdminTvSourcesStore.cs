@@ -40,7 +40,7 @@ public sealed class AdminTvSourcesStore : IDisposable
 
     // A page left during a PUT lives until it finishes. A new page under the same authority shares its guard.
     private readonly HashSet<(long Epoch, string ChannelId)> _delays = [];
-    internal event Action<MonitorAuthorityLease, (string ChannelId, long? Seconds)?>? DelayChanged;
+    internal event Action<MonitorAuthorityLease, bool>? DelayChanged;
 
     internal bool SavingDelay(MonitorAuthorityLease owner, string channelId)
     {
@@ -51,17 +51,17 @@ public sealed class AdminTvSourcesStore : IDisposable
     {
         lock (_delays)
             if (!_delays.Add((owner.Epoch, channelId))) return false;
-        DelayChanged?.Invoke(owner, null);
+        DelayChanged?.Invoke(owner, false);
         return true;
     }
 
-    internal void AcknowledgeDelay(MonitorAuthorityLease owner, string channelId, long? seconds) => DelayChanged?.Invoke(owner, (channelId, seconds));
+    internal void AcknowledgeDelay(MonitorAuthorityLease owner) => DelayChanged?.Invoke(owner, true);
 
     internal void EndDelay(MonitorAuthorityLease owner, string channelId)
     {
         lock (_delays) _delays.Remove((owner.Epoch, channelId));
         // Verification may finish after another page has read a newer value. Only release the guard here.
-        DelayChanged?.Invoke(owner, null);
+        DelayChanged?.Invoke(owner, false);
     }
 
     /// <summary>A write changed the sources: what is shown is read again, and what is not is read when it is.</summary>

@@ -43,7 +43,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     /// <summary>The record or its lists moved: what the page reads beside them is read again.</summary>
     private protected virtual void ListsChanged() { }
     /// <summary>A replacement was saved or the stored configuration may have changed elsewhere.</summary>
-    private protected virtual void ConfigurationChanged() { }
+    private protected virtual void ConfigurationChanged(string? invalidatedEtag = null) { }
 
     public abstract AdminTvAddressKind AddressKind { get; }
 
@@ -231,13 +231,19 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
 
     // --- Writing ---------------------------------------------------------------------------------
 
-    private void EnterConflict()
+    private void EnterConflict(string invalidatedEtag)
     {
         HasConflict = true;
-        ConfigurationChanged();
+        ConfigurationChanged(invalidatedEtag);
     }
 
-    /// <summary>Runs one write; true when it landed. A write may answer no record when it turned out to be a question.</summary>
+    private protected void SavePreviewChanged()
+    {
+        _error = Text.T("live.detail.saveChanged");
+        _saveFailed = true;
+    }
+
+    /// <summary>Runs one write; a question or an invalidated preview is not a completed write.</summary>
     private protected async Task<bool> AttemptAsync(Func<MonitorAuthorityLease, TRecord, Task<TRecord?>> write, bool ofEdits)
     {
         if (HasConflict || IsBusy || IsDeleted || Record is not { } record || Owner is not { IsCurrent: true } owner) return false;
@@ -250,13 +256,16 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
         {
             var next = await write(owner, record);
             if (!IsMine(owner)) return false;
-            if (next != null) Record = next;
-            landed = true;
+            if (next != null)
+            {
+                Record = next;
+                landed = true;
+            }
         }
         catch (Exception error)
         {
             if (!IsMine(owner)) return false;
-            if (error is ApiException { StatusCode: 412 }) EnterConflict();
+            if (error is ApiException { StatusCode: 412 }) EnterConflict(record.Etag);
             else
             {
                 _error = Text.Failure(error);
@@ -350,8 +359,8 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
             // A write-only address cannot be compared. Only an explicit reload may move its precondition.
             if (Address.Replaces && previous.Etag != latest.Etag)
             {
-                if (IsBusy) ConfigurationChanged();
-                else EnterConflict();
+                if (IsBusy) ConfigurationChanged(previous.Etag);
+                else EnterConflict(previous.Etag);
                 return;
             }
             Carry(previous, latest, say: false);
@@ -409,7 +418,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     public AdminTvRefreshState Refresh => _refresh?.State ?? AdminTvRefreshState.Idle;
     public bool IsRefreshing => Refresh.IsRunning;
     /// <summary>False while there is nothing to read: no address is stored.</summary>
-    public bool CanRefresh => Record is { ConfigPresent: true } && !IsRefreshing && !IsAskingDelete && !IsDeleted;
+    public bool CanRefresh => Status is { ConfigPresent: true } && !IsRefreshing && !IsAskingDelete && !IsDeleted;
     public IReadOnlyList<AdminTvSourceFact> StatusFacts => Status is { } status ? Health.StatusFacts(status, ImportDir, Time.GetUtcNow()) : [];
     public IReadOnlyList<AdminTvSourceLine> RefreshLines => Status is { } status ? Health.RefreshLines(Refresh, status) : [];
     /// <summary>A warning that stands while the source is as it is.</summary>
@@ -516,7 +525,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
             if (error is ApiException { StatusCode: 412 })
             {
                 _deleteRecord = null;
-                EnterConflict();
+                EnterConflict(record.Etag);
             }
             else DeleteError = Text.Failure(error);
         }
