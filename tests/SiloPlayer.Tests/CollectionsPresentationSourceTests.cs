@@ -110,7 +110,7 @@ public sealed class CollectionsPresentationSourceTests
         Assert.Contains("CollectionHeroActions.SyncFailure(result!)", actions);
         // Delete and Sync exist only on the owner's menu; a read-only viewer gets the library pages.
         Assert.Contains("plan.ShowSync", actions); Assert.Contains("plan.ShowDelete && access.Personal is { } own", actions);
-        Assert.Contains("CustomizeHomeNavigationArgs(scope.Args.CollectionId, scope.Args.Title, library.Id, ServerCollection: !scope.Args.IsUserCollection)", actions);
+        Assert.Contains("CustomizeHomeNavigationArgs(scope.Args.CollectionId, scope.Args.Title, library.Id, ServerCollection: !scope.Args.IsUserCollection, LibraryName: library.Name)", actions);
         Assert.Contains("NavigateReplacingCurrentEntry<CollectionsPage>()", actions);
         Assert.DoesNotContain("Open in", actions);   // an administrator-only entry; Desktop has no administrator access to collections
     }

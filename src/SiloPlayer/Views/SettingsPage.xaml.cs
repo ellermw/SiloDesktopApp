@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
@@ -3450,14 +3451,25 @@ _webhookPlexAuthCts?.Cancel();
         if (!section.Hidden) AttachHomeRowPeek(art, section);
         var info = new StackPanel { Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
         var title = new WrapPanel { HorizontalSpacing = 6, VerticalSpacing = 4 };
-        title.Children.Add(new TextBlock { Text = section.DisplayTitle, FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        if (section.Hidden)
+        {
+            var page = CurrentHomePageName();
+            var pageKind = ViewModel.SelectedScope == "home" || page == "Home" ? "home" : "library";
+            var sentence = page == null ? "· " + L("web.home.rows.sections.hidden", "Hidden")
+                : AppStrings.Get("web.home.rows.describe.collapsedProfile", Args(("page_kind", pageKind), ("page", page)));
+            var heading = new TextBlock { FontSize = 14, TextWrapping = TextWrapping.Wrap };
+            heading.Inlines.Add(new Run { Text = section.DisplayTitle, FontWeight = FontWeights.SemiBold });
+            heading.Inlines.Add(new Run { Text = " " + sentence, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
+            title.Children.Add(heading);
+        }
+        else title.Children.Add(new TextBlock { Text = section.DisplayTitle, FontSize = 14, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
         if (section.Featured) title.Children.Add(BuildHomeSectionBadge(L("web.home.rows.line.heroBanner", "Hero banner"), true));
         // Official #4702: every row says whose it is, the server's or this profile's own.
         title.Children.Add(SiloPlayer.Controls.RowOriginBadge.Create(SiloPlayer.Core.Services.HomeRowCollections.OriginOf(section.IsCustom)));
         info.Children.Add(title);
-        info.Children.Add(new TextBlock
+        if (!section.Hidden) info.Children.Add(new TextBlock
         {
-            Text = section.Hidden ? "Hidden from this page" : HomeSectionLineText(section),
+            Text = HomeSectionLineText(section),
             FontSize = 13, TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"]
         });
         var open = new Button { Content = info, HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -3533,32 +3545,9 @@ _webhookPlexAuthCts?.Cancel();
     /// <summary>The row line's description and title limit. A row of collections has no title limit: its description counts its collections.</summary>
     private string HomeSectionLineText(SettingsSectionEntry section)
     {
-        var description = HomeRecipePresentation.Describe(section, ViewModel.SelectedScope.StartsWith("library:"), HomeSectionTypeLabel(section.SectionType));
+        var description = HomeRecipePresentation.Describe(section, ViewModel.SelectedScope.StartsWith("library:"));
         return SiloPlayer.Core.Services.HomeRowCollections.ShowsTitleLimit(section.SectionType) ? $"{description} · {HomeRecipePresentation.TitleCount(section.ItemLimit)}" : description;
     }
-
-    private static string HomeSectionTypeLabel(string type) => type switch
-    {
-        "recently_added" => L("web.home.rows.kinds.recentlyAdded", "Recently Added"),
-        "recently_released" => L("web.home.rows.kinds.recentlyReleased", "Recently Released"),
-        "genre" => "Genre",
-        "custom_filter" => L("web.home.rows.kinds.customFilter", "Custom Filter"),
-        "random" => L("web.home.rows.kinds.random", "Random"),
-        "continue_watching" => L("web.home.rows.kinds.continueWatching", "Continue Watching"),
-        "recommended_for_you" => L("web.home.rows.kinds.recommendedForYou", "Recommended For You"),
-        "because_you_watched" => L("web.home.rows.kinds.becauseYouWatched", "Because You Watched"),
-        "similar_users_liked" => L("web.home.rows.kinds.similarUsersLiked", "Profiles Like You Enjoyed"),
-        "taste_match" => L("web.home.rows.kinds.tasteMatch", "Top Picks Today"),
-        "next_up" => L("web.home.rows.kinds.nextUp", "Next Up"),
-        "next_in_series" => L("web.home.rows.kinds.nextInSeries", "Next in Series"),
-        "watchlist" => L("web.home.rows.kinds.watchlist", "Watchlist"),
-        "favorites" => L("web.home.rows.kinds.favorites", "Favorites"),
-        "requested_by_you" => L("web.home.rows.kinds.requestedByYou", "Your requests"),
-        "recently_requested" => L("web.home.rows.kinds.recentlyRequested", "Recently requested"),
-        "collection" =>L("web.home.rows.kinds.collection", "Collection"),
-        "collection_posters" => SiloPlayer.Core.Services.HomeRowText.T("web.home.rows.kinds.collectionPosters"),
-        _ => type.Replace('_', ' '),
-    };
 
     private Func<bool>? _homeSectionAddOwner;
 
