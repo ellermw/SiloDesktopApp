@@ -35,7 +35,7 @@ public partial class PlayerService
     /// UI thread, so a pause, a copy of the picture and the next file keep their order and nobody waits
     /// for mpv. Bitmaps go to the controls as files, as the library's loading cover does.
     /// </summary>
-    private sealed class LiveSurface(PlayerService player) : ILivePlayerSurface
+    private sealed partial class LiveSurface(PlayerService player) : ILivePlayerSurface
     {
         // Wide enough for a picture that is blurred.
         private const int PictureWidth = 480;

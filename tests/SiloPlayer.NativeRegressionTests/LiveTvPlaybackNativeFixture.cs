@@ -521,6 +521,10 @@ internal static partial class LiveTvPlaybackNativeFixture
         internal double Edge { get; init; }
         internal double Length { get; init; }
         internal (double From, double To, double Y) Seek { get; init; }
+        /// <summary>The captions as they are drawn, and how high the controls reach.</summary>
+        internal string Captions { get; init; } = "";
+        internal double HeadTop { get; init; }
+        internal bool ControlsUp { get; init; }
     }
 
     /// <summary>The video window as the viewer sees it, and what the real controls script holds.</summary>
@@ -566,7 +570,7 @@ internal static partial class LiveTvPlaybackNativeFixture
                         status = live.cover.status or '', retry = (live.cover.retry or '') ~= '', name = live.hud.name or '', program = live.hud.program or '',
                         unlisted = live.hud.unlisted or '', at_live = (live.program or live.bar).at_live == true, ring = live.stall.ring == true, trouble = live.stall.text or '',
                         logo = live.tiles.cover ~= nil, copy = live.frame ~= nil, tile_x = column.tile_x or -1, tile_y = column.tile_y or -1,
-                        width = state.osd_width or 0, rects = rects,
+                        width = state.osd_width or 0, rects = rects, captions = (live.captions_overlay or {}).data or '', head_top = live.head_top or -1, controls_up = state.current_alpha > 0,
                         scheduled = live.program ~= nil, edge = live.program and live.program.edge or 0, length = state.duration or 0,
                         seek_from = (state.layout.seek_bar or {}).x1 or -1, seek_to = (state.layout.seek_bar or {}).x2 or -1, seek_y = (state.layout.seek_bar or {}).draw_y or -1,
                         bar = { seekable = live.bar.seekable == true, behind = live.bar.behind or 0, clock = live.bar.clock or '', back = live.bar.back == true,
@@ -613,6 +617,7 @@ internal static partial class LiveTvPlaybackNativeFixture
                 new(Has("seekable"), Of("behind"), bar.GetProperty("clock").GetString()!, Has("back"), Has("forward"), Of("from"), Of("to"), Of("y"), Of("thumb"), Has("held")), rects)
             {
                 Scheduled = Is("scheduled"), Edge = Number("edge"), Length = Number("length"), Seek = (Number("seek_from"), Number("seek_to"), Number("seek_y")),
+                Captions = Text("captions"), HeadTop = Number("head_top"), ControlsUp = Is("controls_up"),
             };
         }
 

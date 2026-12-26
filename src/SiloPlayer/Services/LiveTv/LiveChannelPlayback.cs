@@ -36,6 +36,8 @@ public interface ILivePlayerSurface
     void Send(string message, params string[] arguments);
     void Toast(string message, bool isError, int milliseconds = 4000);
     void SetTitle(string title);
+    /// <summary>Draws the captions inside the picture in the profile's subtitle look, or stops drawing them.</summary>
+    void ShowCaptions(bool shown) => Send("osc-live-captions", shown ? "true" : "false");
     /// <summary>A picture is running: the display stays awake.</summary>
     void SetRunning(bool running);
     /// <summary>Leaves the player, as the viewer's Exit does.</summary>
@@ -677,6 +679,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         if (_rejoining) SayRestarted();
         _rejoining = false;
         _surface.SetRunning(!_paused);
+        SettleCaptionsButton();
         Publish();
     }
 
@@ -1225,7 +1228,11 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
 
     /// <summary>One of <see cref="ExtraButtons"/> was pressed, by its id.</summary>
     public event Action<string>? ExtraPressed;
-    public void PressExtra(string id) => ExtraPressed?.Invoke(id);
+    public void PressExtra(string id)
+    {
+        if (id == CaptionsButton) ToggleCaptions();
+        else ExtraPressed?.Invoke(id);
+    }
 
     public void SetExtraButtons(IReadOnlyList<LiveExtraButton> buttons)
     {
@@ -1249,7 +1256,11 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
     {
         if (_controlsShown == shown) return;
         _controlsShown = shown;
-        if (shown) Publish();
+        if (shown)
+        {
+            SettleCaptionsButton();
+            Publish();
+        }
         else
         {
             _barTimer?.Dispose();
@@ -1365,6 +1376,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         // After the cover: under it the last channel's bar may go.
         PublishBar();
         PublishStall();
+        PublishCaptions();
         var browsing = _browsing ? FormattableString.Invariant($"true {_besideList.Right:0.####} {_besideList.Bottom:0.####}") : "false";
         if (browsing != _saidBrowsing) _surface.Send("osc-live-browsing", (_saidBrowsing = browsing).Split(' '));
     }
@@ -1419,7 +1431,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             ["golive_text"] = AppStrings.Uppercase(AppStrings.Get("web.tv.player.goLive", null, "Go to live")),
             ["guide_text"] = AppStrings.Get("web.tv.view.fullGuide", null, "Full Guide"),
             ["channels_text"] = AppStrings.Get("web.tv.player.channels", null, "Channels"),
-            ["buttons"] = ExtraButtons.Select(button => new Dictionary<string, object?>
+            ["buttons"] = Buttons().Select(button => new Dictionary<string, object?>
             {
                 ["id"] = button.Id, ["icon"] = button.Icon, ["on"] = button.On, ["enabled"] = button.Enabled,
             }).ToArray(),

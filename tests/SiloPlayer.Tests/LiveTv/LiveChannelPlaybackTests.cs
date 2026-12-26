@@ -890,10 +890,10 @@ public sealed class LiveChannelPlaybackTests
         Assert.Empty(Buttons(kit));
         string? pressed = null;
         kit.Player.ExtraPressed += id => pressed = id;
-        kit.Player.SetExtraButtons([new("captions", "captions", On: true)]);
-        Assert.Equal("captions", Assert.Single(Buttons(kit)).GetProperty("id").GetString());
-        kit.Player.PressExtra("captions");
-        Assert.Equal("captions", pressed);
+        kit.Player.SetExtraButtons([new("info", "info")]);
+        Assert.Equal("info", Assert.Single(Buttons(kit)).GetProperty("id").GetString());
+        kit.Player.PressExtra("info");
+        Assert.Equal("info", pressed);
     }
 
     [Fact]

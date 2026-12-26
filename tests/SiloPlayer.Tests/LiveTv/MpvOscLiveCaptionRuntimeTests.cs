@@ -1,0 +1,176 @@
+namespace SiloPlayer.Tests;
+
+/// <summary>A live channel's closed captions in the real script: what is read of the decoder's text, and where it stands.</summary>
+public sealed partial class MpvOscRuntimeTests
+{
+    private const string LiveCaptionSetup = """
+        local hear
+        local observe, unobserve = mp.observe_property, mp.unobserve_property
+        mp.observe_property = function(name, kind, fn)
+            if name == 'sub-text/ass-full' then hear = fn return end
+            return observe(name, kind, fn)
+        end
+        mp.unobserve_property = function(fn) if fn == hear then hear = nil return end return unobserve(fn) end
+        for name, value in pairs({['sub-font']='Sans', ['sub-font-size']='48', ['sub-color']='#FFFFFF00', ['sub-back-color']='#80102030', ['sub-border-size']='0',
+            ['sub-shadow-offset']='0', ['sub-align-y']='bottom', ['sub-margin-y']='22'}) do mp.set_property(name, value) end
+        hud({buttons={{id='captions', icon='captions', on=true, enabled=true}}}) cover({on=false}) live.cover_alpha = 0
+        -- Rows as the decoder writes them: the row of the screen, the column, the text.
+        local function event(from, to, ...)
+            local text = {}
+            for _, row in ipairs({...}) do
+                text[#text + 1] = string.format('{\\an7}{\\pos(%d,%d)}%s', math.floor(38.4 + 9.6 * row[2]), math.floor(28.8 + 15.36 * (row[1] - 1)), row[3])
+            end
+            return string.format('Dialogue: 0,%s,%s,Default,,0000,0000,0000,,', from, to) .. table.concat(text, '\\N')
+        end
+        local open = '596:31:23.24'
+        local function says(...) hear('sub-text/ass-full', select('#', ...) > 0 and event('0:00:00.24', open, ...) or '') end
+        local function hidden(seconds) now = now + (seconds or 0) s.current_alpha, s.target_alpha, s.visible = 0, 0, false osc_test_tick() end
+        local function drawn()
+            local rows = {}
+            for x, y, text in ((live.captions_overlay or {}).data or ''):gmatch('\\an4\\q2\\pos%(([%d%.%-]+),([%d%.%-]+)%)[^}]*}([^\n]*)') do
+                rows[#rows + 1] = {x=tonumber(x), y=tonumber(y), text=text}
+            end
+            return rows
+        end
+        local function near(a, b) return math.abs(a - b) < 0.6 end
+        """;
+
+    private static string LiveCaptions(string test, int width = 1440, int height = 900) => Live(LiveCaptionSetup + "\n" + test, width, height);
+
+    [Fact]
+    public void LiveCaptionsAreReadOnlyWhileTheyAreOn() => Assert.Equal("passed", LiveCaptions("""
+        hidden(1)
+        assert(not hear and #drawn() == 0, 'they were read before they were asked for')
+        handlers['osc-live-captions']('true')
+        says({15, 0, 'HELLO THERE.'}) hidden(1)
+        assert(#drawn() == 1 and drawn()[1].text == 'HELLO THERE.', 'they are not drawn')
+        cover({on=true, busy=true}) shown(1)
+        assert(#drawn() == 0, 'they stand over the cover')
+        cover({on=false}) shown(1) hidden(1)
+        assert(#drawn() == 1, 'they did not come back')
+        handlers['osc-live-captions']('false') hidden()
+        assert(not hear and #drawn() == 0, 'they stayed')
+        handlers['osc-live-captions']('true') says({15, 0, 'HELLO THERE.'}) hidden()
+        handlers['osc-live-clear']()
+        assert(not hear and live.captions_overlay.data == '', 'they outlived the channel')
+        """));
+
+    [Fact]
+    public void LiveCaptionsKeepTheirOrderAndWhereEachRowStarts() => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-captions']('true')
+        -- What is come upon may still be being typed: it stands where the whole screen of 32 columns is in the middle.
+        says({15, 0, 'A SCREEN BEFORE IT.'}) hidden(1)
+        assert(near(live.captions.origin, 720 - 16 * live.captions.look.column), 'the first screen')
+        -- In the order they are read, whatever order they come in, and without the broadcast's own styling.
+        says({15, 8, '{\\i1}It is a short walk.{\\i0}'}, {13, 0, '>> Is it far?'}, {14, 8, '\\h\\h- Not \\{at\\} all. '}) hidden(1)
+        local rows = drawn()
+        assert(#rows == 3 and rows[1].text == '>> Is it far?' and rows[3].text == 'It is a short walk.', 'the rows')
+        assert(rows[2].text == '- Not \\{at\\} all.', rows[2].text)
+        local column = (rows[3].x - rows[1].x) / 8
+        assert(column > 10 and near(rows[2].x - rows[3].x, 2 * column), 'a row lost its start')
+        assert(near(rows[2].y - rows[1].y, rows[3].y - rows[2].y) and rows[2].y > rows[1].y, 'the rows are not one under the other')
+        -- One block, in the middle.
+        local left, right = math.huge, 0
+        for _, line in ipairs(live.captions.lines) do left, right = math.min(left, line.x), math.max(right, line.x + line.width) end
+        assert(near(live.captions.origin + (left + right) / 2, 720), 'the block is not in the middle')
+        says() hidden()
+        assert(#drawn() == 0, 'they stayed after the screen was cleared')
+        """));
+
+    [Fact]
+    public void LiveCaptionsOfBeforeASeekDoNotStand() => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-captions']('true')
+        local number, at = mp.get_property_number, 3
+        mp.get_property_number = function(name, default) if name == 'time-pos' then return at end return number(name, default) end
+        local function text() hidden() return drawn()[1] and drawn()[1].text end
+        local function hears(...) hear('sub-text/ass-full', table.concat({...}, '\n')) return text() end
+        live.captions.restarted()
+        -- The newest screen counts, whatever is still said to be open.
+        assert(hears(event('0:00:02.84', open, {15, 0, 'FIRST.'}), event('0:00:04.24', open, {15, 0, 'SECOND.'}), event('0:00:03.24', open, {15, 0, 'FIRST AGAIN.'})) == 'SECOND.', tostring(text()))
+        -- Forward past what was never read: what stood before the seek is over.
+        at = 60
+        live.captions.restarted()
+        assert(text() == nil, 'the last screen from before the seek stands')
+        assert(hears(event('0:00:04.24', open, {15, 0, 'SECOND.'}), event('0:01:01.00', open, {15, 0, 'NEW.'})) == 'NEW.', 'the first screen after the seek')
+        -- Back to where a screen had its end: it is known.
+        at = 45
+        live.captions.restarted()
+        assert(hears(event('0:00:44.00', '0:00:46.00', {15, 0, 'KNOWN.'}), event('0:00:04.24', '0:01:00.00', {15, 0, 'SECOND.'})) == 'KNOWN.', 'a screen that is known')
+        """));
+
+    [Fact]
+    public void LiveCaptionsBeingTypedStayWhereTheyBegan() => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-captions']('true')
+        local x, foot
+        for _, text in ipairs({'>>', '>> GOOD EVEN', '>> GOOD EVENING, AND WELCOME.'}) do
+            says({15, 0, text}) hidden(0.2)
+            local row = drawn()[1]
+            x, foot = x or row.x, foot or row.y
+            assert(row.x == x and row.y == foot, 'the row moved as it was typed')
+        end
+        -- It moves up, and the row under it has no letters yet.
+        says({14, 0, '>> GOOD EVENING, AND WELCOME.'}) hidden(0.2)
+        local up = drawn()[1]
+        assert(up.x == x and up.y < foot, 'the row did not make room')
+        for _, text in ipairs({'TH', 'THE FERRY IS LATE AGAIN.'}) do
+            says({14, 0, '>> GOOD EVENING, AND WELCOME.'}, {15, 0, text}) hidden(0.2)
+            local rows = drawn()
+            assert(rows[1].x == x and rows[1].y == up.y and rows[2].x == x and rows[2].y == foot, 'the rows moved')
+        end
+        """));
+
+    [Theory]
+    [InlineData(1440, 900)]
+    [InlineData(620, 480)]
+    public void LiveCaptionsStandClearOfTheControls(int width, int height) => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-captions']('true')
+        says({14, 0, '>> GOOD EVENING.'}, {15, 0, 'THE FERRY IS LATE AGAIN.'}) hidden(1)
+        local step = drawn()[2].y - drawn()[1].y
+        local low = drawn()[2].y
+        assert(near(low + step / 2, s.osd_height - 22 * s.osd_height / 720), 'they are not at the foot of the window')
+        shown(0.1)
+        local between = drawn()[2].y
+        shown(0.2)
+        local high = drawn()[2].y
+        assert(high < between and between < low, 'they did not go there step by step')
+        assert(high + step / 2 < live.head_top, 'the controls stand over them')
+        assert(drawn()[1].x > 0, 'they left the window')
+        -- The controls fade: nothing is drawn over them.
+        now = now + 0.1 s.target_alpha, s.visible = 0, false osc_test_tick()
+        assert(s.current_alpha > 0 and drawn()[2].y == high, 'they came down over the controls')
+        hidden(0.1) hidden(0.2)
+        assert(near(drawn()[2].y, low), 'they did not come back down')
+        -- What was put at the top of the picture stays there.
+        says({1, 0, '[APPLAUSE]'}, {2, 4, 'Thank you.'}) hidden()
+        local top = drawn()[1].y
+        assert(top < s.osd_height / 4, 'they are not at the top')
+        shown(1)
+        assert(drawn()[1].y == top, 'they went away from the top')
+        """, width, height));
+
+    [Fact]
+    public void LiveCaptionsTakeTheProfilesLook() => Assert.Equal("passed", LiveCaptions("""
+        handlers['osc-live-captions']('true')
+        says({15, 0, 'HELLO THERE.'}) hidden(1)
+        local ass = live.captions_overlay.data
+        -- 48 of 720 lines, in the largest frame of 16 by 9 the window holds.
+        assert(has(ass, '\\fs54\\fnsans-serif') and has(ass, '\\1c&H00FFFF&\\1a&H00&'), 'the font: ' .. ass)
+        assert(has(ass, '302010') and has(ass, '\\p1'), 'the box: ' .. ass)
+        mp.set_property('sub-back-color', '#80000000') mp.set_property('sub-shadow-offset', '2') mp.set_property('sub-font', 'Monospace')
+        mp.set_property('sub-align-y', 'top')
+        -- Said again by the host when the look has changed.
+        handlers['osc-live-captions']('true') hidden()
+        ass = live.captions_overlay.data
+        assert(not has(ass, '\\p1') and has(ass, '\\shad2.25') and has(ass, '\\fnmonospace') and drawn()[1].y < 100, 'the new look: ' .. ass)
+        """));
+
+    [Fact]
+    public void LiveCaptionsWiderThanTheWindowGoOnUnderThemselves() => Assert.Equal("passed", LiveCaptions("""
+        mp.set_property('sub-font-size', '96')
+        handlers['osc-live-captions']('true')
+        says({14, 0, '>> GOOD EVENING, AND WELCOME ABOARD.'}, {15, 0, 'HELLO.'}) hidden(1)
+        local rows = drawn()
+        assert(#rows == 3 and rows[1].text .. ' ' .. rows[2].text == '>> GOOD EVENING, AND WELCOME ABOARD.' and rows[2].x == rows[1].x, 'the row was not broken')
+        for _, line in ipairs(live.captions.lines) do assert(live.captions.origin + line.x + line.width <= 1440, 'a row leaves the window') end
+        """));
+}
