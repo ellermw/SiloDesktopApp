@@ -19,6 +19,7 @@ public sealed class DirectConnectionPlaybackTests
         public bool ReplaceFirstStart, Multipart, ReplaceReplan;
         public Func<Task>? BeforeReplacementRequired;
         public int UnreachableReplans;
+        public Action? OnUnreachableReplan;
         private int _starts;
         public List<(string Path, JsonElement Body)> Requests { get; } = [];
 
@@ -29,9 +30,12 @@ public sealed class DirectConnectionPlaybackTests
             lock (Requests) Requests.Add((path, JsonDocument.Parse(text.Length == 0 ? "{}" : text).RootElement.Clone()));
             if (path.EndsWith("/replan") && UnreachableReplans > 0)
             {
+                OnUnreachableReplan?.Invoke();
                 UnreachableReplans--;
                 throw new HttpRequestException("Network unavailable");
             }
+            if (path.EndsWith("/progress") && UnreachableReplans > 0)
+                throw new HttpRequestException("Network unavailable");
             if (ReplaceFirstStart && path.EndsWith("/api/v2/playback/start") && Interlocked.Increment(ref _starts) == 1)
             {
                 if (BeforeReplacementRequired != null) await BeforeReplacementRequired();
@@ -59,6 +63,7 @@ public sealed class DirectConnectionPlaybackTests
                 path.EndsWith("/api/v2/playback/capabilities") ? "{\"allowed\":true,\"state\":\"available\",\"installation_id\":\"11111111-1111-4111-8111-111111111111\",\"protocol_versions\":[3],\"features\":[\"buffering_quality_v1\",\"connection_speed_v1\",\"playback_plan_summary_v1\"]}"
                 : path.EndsWith("/api/v2/playback/start") ? Answer(File.ReadAllText(PlaybackConnectionTests.Find("PlaybackV2", "playback_start_opaque_ids.json")), StartAnswer)
                 : path.EndsWith("/replan") ? Answer(File.ReadAllText(PlaybackConnectionTests.Find("PlaybackV2", "playback_replan_reanchored.json")), ReplanAnswer)
+                : path.EndsWith("/progress") ? File.ReadAllText(PlaybackConnectionTests.Find("PlaybackV2", "playback_progress_applied.json"))
                 : path.EndsWith("/api/v2/playback/connection") ? """{"connection":"local","learned_limit":{"kbps":5600,"observed_at":"2026-10-24T00:00:00Z","expires_at":"2026-10-25T00:00:00Z"}}"""
                 : path.EndsWith("/api/v2/settings/values/effective") ? """{"items":[{"key":"playback.buffering_quality_mode","value":"always","source":"default"}]}"""
                 : "{}";
@@ -100,11 +105,12 @@ public sealed class DirectConnectionPlaybackTests
         public AuthService Auth { get; }
         public PlaybackManager Manager { get; }
 
-        public Playback(DirectMediaRouting? routing)
+        public Playback(DirectMediaRouting? routing, TimeProvider? progressClock = null)
         {
             Client = DirectConnectionPlaybackTests.Client(Wire);
             Auth = new AuthService(Client, new AuthApi(Client));
-            Manager = new PlaybackManager(new PlaybackApi(Client), new CatalogApi(Client), Auth, Client) { DirectMedia = routing };
+            Manager = new PlaybackManager(new PlaybackApi(Client), new CatalogApi(Client), Auth, Client)
+                { DirectMedia = routing, ProgressTimerClock = progressClock ?? TimeProvider.System };
         }
 
         public Task<PlaybackStartResponse> StartAsync()
@@ -221,11 +227,15 @@ public sealed class DirectConnectionPlaybackTests
     {
         await using var rig = new DirectConnectionRoutingRig();
         await rig.EnrolledAsync();
-        using var playback = new Playback(rig.Routing);
+        var clock = new DirectConnectionTestClock();
+        using var playback = new Playback(rig.Routing, clock);
+        var failures = 0;
+        playback.Manager.ProgressReportingFailed += _ => failures++;
         playback.Wire.StartAnswer = "direct";
         var session = await playback.StartAsync();
         session.DirectTransport!.MarkUnavailable(DirectMediaPathClassifier.PathNotReady);
         playback.Wire.UnreachableReplans = 3; // Initial delivery and both fast retries.
+        playback.Wire.OnUnreachableReplan = () => clock.Advance(TimeSpan.FromSeconds(7));
 
         var regular = await playback.Manager.ReplanRegularAfterDirectLossAsync(30, session);
         var requests = playback.Wire.Bodies("/replan");
@@ -234,6 +244,15 @@ public sealed class DirectConnectionPlaybackTests
         Assert.All(requests, body => Assert.Equal(requests[0].GetRawText(), body.GetRawText()));
         Assert.Same(regular, playback.Manager.CurrentSession);
         Assert.Null(regular.DirectTransport);
+        Assert.Equal(session.SessionId, regular.SessionId);
+        Assert.Equal(1, failures);
+        var progress = $"/{session.SessionId}/progress";
+        Assert.Equal(3, playback.Wire.Bodies(progress).Count);
+        playback.Manager.UpdatePosition(37, isPaused: false);
+        clock.Advance(TimeSpan.FromSeconds(7));
+        var posts = playback.Wire.Bodies(progress);
+        Assert.Equal(4, posts.Count);
+        Assert.Equal(37d, posts[^1].GetProperty("position").GetDouble());
     }
 
     [Fact]

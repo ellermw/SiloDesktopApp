@@ -1093,6 +1093,13 @@ public partial class PlaybackManager : IDisposable
                 SessionRetirementPending = false;
                 StartProgressReporting();
             }
+            else if (pathFailure && accepted.SessionId == sessionId && !SessionRetirementPending &&
+                !CurrentSessionEnded && !CurrentSessionMissing)
+            {
+                // The fallback owns recovery, so a keepalive failure during its retries cannot start another one.
+                _consecutiveProgressFailures = 0;
+                if (_progressTimer == null) StartProgressReporting();
+            }
         }
         PlaybackStartResponse response;
         try
@@ -1847,21 +1854,26 @@ public partial class PlaybackManager : IDisposable
             }
             catch (Exception ex)
             {
-                _consecutiveProgressFailures++;
+                int failures;
+                // Serialize the third failure with fallback publication: either it restarts the stopped
+                // timer, or this failure belongs to a fresh count after the fallback succeeded.
+                lock (_trackIntentGate)
+                {
+                    if (stopToken.IsCancellationRequested || sessionId != _sessionId) return;
+                    failures = ++_consecutiveProgressFailures;
+                    if (failures >= 3) StopProgressReporting();
+                }
 
                 // Log progress failures so we can diagnose session reaping.
                 LocalLog.AppendLine(
                     "progress_error.txt",
-                    $"session={_sessionId} pos={_lastReportedPosition:F1} paused={_isPaused} consec={_consecutiveProgressFailures} err={ex.Message}");
+                    $"session={sessionId} pos={_lastReportedPosition:F1} paused={_isPaused} consec={failures} err={ex.Message}");
 
-                if (_consecutiveProgressFailures >= 3)
+                if (failures >= 3)
                 {
                     var msg = ex is OperationCanceledException
                         ? "Playback session timed out — the server stopped responding."
                         : $"Playback session lost contact with the server: {ex.Message}";
-                    // Stop the timer first so we don't keep firing after the
-                    // subscriber tears the session down.
-                    StopProgressReporting();
                     try { ProgressReportingFailed?.Invoke(msg); } catch { }
                 }
             }
