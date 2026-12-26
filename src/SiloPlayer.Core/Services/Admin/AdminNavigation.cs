@@ -93,6 +93,18 @@ public enum AdminRoute
     Insights,
     IssueSettings,
     IssueQueue,
+    /// <summary>/admin/tv/channels (Live › Channels; official 8050e7785)</summary>
+    TvChannels,
+    /// <summary>/admin/tv/channels/new and /:id. A record page: no sidebar entry of its own.</summary>
+    TvChannelEditor,
+    /// <summary>/admin/tv/sources, /:id (Live › Sources)</summary>
+    TvSources,
+    /// <summary>/admin/tv/guide-sources/:id. A record page: no sidebar entry of its own.</summary>
+    TvGuideSource,
+    /// <summary>/admin/tv/collections, /:id (Live › Channel collections)</summary>
+    TvCollections,
+    /// <summary>/admin/settings/live-tv (Live › Settings)</summary>
+    LiveTvSettings,
 }
 
 /// <summary>

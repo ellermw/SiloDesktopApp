@@ -15,6 +15,8 @@ public enum AdminRouteDescendants
     TaskKey,
     /// <summary>A saved or uploaded backup restore workflow.</summary>
     BackupRestore,
+    /// <summary><c>/:id</c>, never without it (a page that shows one record only).</summary>
+    Record,
 
 }
 
@@ -231,6 +233,7 @@ public static class AdminRouteCatalog
                      "markerSource", "detectIntros", "detectCredits", "saveOnlineMarkers", "findMarkersOnPlayback", "detectionWorkers",
                      "syncOnlineMarkers", "detectMarkersOnThisServer", "shareDetectedMarkers"]),
             ]),
+            AdminTvNavigation.Topic,
             new AdminNavTopic("downloads", "web.admin.shell.nav.topic.downloads", "hard-drive-download",
             [
                 Page(AdminRoute.PreparedFiles, "/admin/downloads", "hard-drive-download", "downloads", "web.admin.shell.nav.item.preparedFiles", "downloads",
@@ -346,6 +349,7 @@ public static class AdminRouteCatalog
                     case AdminNavLeaf leaf: index.Add(leaf.Route, (leaf, null, section)); break;
                     case AdminNavTopic topic: foreach (var leaf in topic.Leaves) index.Add(leaf.Route, (leaf, topic, section)); break;
                 }
+        foreach (var leaf in AdminTvNavigation.RecordPages) index.Add(leaf.Route, (leaf, AdminTvNavigation.Topic, Sections.Single(section => section.Id == "manage")));
         return index;
     }
 
@@ -416,6 +420,7 @@ public static class AdminRouteCatalog
             AdminRouteDescendants.Entity => segments.Count <= 1,
             AdminRouteDescendants.UserDevice => segments.Count is 0 or 2,
             AdminRouteDescendants.TaskKey => segments.Count <= 1,
+            AdminRouteDescendants.Record => segments.Count == 1,
             AdminRouteDescendants.BackupRestore => segments.Count == 0 || (segments.Count == 2 && segments[1] == "restore")
                 || (segments.Count == 3 && segments[0] == "uploads" && segments[2] == "restore"),
 
@@ -447,7 +452,7 @@ public static class AdminRouteCatalog
     private static readonly string[] SettingsPageIds =
     [
         "general", "appearance", "storage", "logging", "sign-in", "security", "network-access", "library", "search", "autoscan",
-        "playback", "downloads", "requests", "issues", "providers", "ai", "email", "notifications", "compatibility",
+        "playback", "downloads", "requests", "issues", "providers", "ai", "email", "notifications", "compatibility", "live-tv",
     ];
 
     private static readonly IReadOnlyDictionary<string, string> LegacySettingsAliases = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -516,6 +521,11 @@ public static class AdminRouteCatalog
             if (pattern.Length == rest.Length && pattern.Zip(rest).All(pair => pair.First == "*" || pair.First == pair.Second))
                 return new(AdminRouteResolutionKind.Unsupported, null, requested, false);
 
+        if (AdminTvNavigation.ResolveRecord(rest) is { } record)
+        {
+            var page = new AdminRouteRequest(record.Route, query.Count > 0 ? query : null) { Segments = [record.Id] };
+            return IsValid(page) ? Resolved(page) : Dashboard(unknown: true);
+        }
         AdminNavLeaf? owner = null;
         string[] ownerBase = [];
         foreach (var leaf in Leaves)
