@@ -195,22 +195,35 @@ public partial class SettingsApi(SiloApiClient client)
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    // The sign-in whose capability read advertised PUT /settings/values/batch.
+    // The identity survives reconnects, so order successful reads by start, not completion.
+    private readonly object _capabilitiesGate = new();
+    private long _capabilityReadSequence;
+    private long _publishedCapabilitySequence;
     private ApiIdentityContext? _batchedWrites;
 
     public Task<SettingsContractCapabilities> GetContractCapabilitiesAsync(CancellationToken ct = default)
-        => RememberCapabilitiesAsync(client.CaptureIdentityContext(),
-            client.GetAsync<SettingsContractCapabilities>("/api/v2/settings/contract/capabilities", ct));
+        => GetContractCapabilitiesAsync(client.CaptureContext(), ct);
 
-    public Task<SettingsContractCapabilities> GetContractCapabilitiesAsync(ApiRequestContext context, CancellationToken ct = default)
-        => RememberCapabilitiesAsync(client.CaptureIdentityContext(),
-            client.SendRequestAsync<SettingsContractCapabilities>(context, HttpMethod.Get, "/api/v2/settings/contract/capabilities", null, ct));
-
-    private async Task<SettingsContractCapabilities> RememberCapabilitiesAsync(ApiIdentityContext owner, Task<SettingsContractCapabilities> read)
+    public async Task<SettingsContractCapabilities> GetContractCapabilitiesAsync(ApiRequestContext context, CancellationToken ct = default)
     {
-        var capabilities = await read.ConfigureAwait(false);
-        if (client.IsCurrentIdentityContext(owner)) _batchedWrites = capabilities is { SupportsBatchedWrites: true } ? owner : null;
+        var sequence = Interlocked.Increment(ref _capabilityReadSequence);
+        var owner = client.CaptureIdentityContext();
+        var capabilities = await client.SendRequestAsync<SettingsContractCapabilities>(context, HttpMethod.Get,
+            "/api/v2/settings/contract/capabilities", null, ct).ConfigureAwait(false);
+        lock (_capabilitiesGate)
+        {
+            if (sequence > _publishedCapabilitySequence && client.IsCurrentIdentityContext(owner))
+            {
+                _publishedCapabilitySequence = sequence;
+                _batchedWrites = capabilities is { SupportsBatchedWrites: true } ? owner : null;
+            }
+        }
         return capabilities!;
+    }
+
+    private bool SupportsBatchedWrites(ApiIdentityContext owner)
+    {
+        lock (_capabilitiesGate) return _batchedWrites == owner;
     }
 
     public Task<ServerBrandingResponse> GetServerBrandingAsync(CancellationToken ct = default)

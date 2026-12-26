@@ -1,4 +1,3 @@
-using System.Text.Json;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Api;
@@ -21,7 +20,6 @@ public partial class SettingsApi
                 System.Globalization.CultureInfo.InvariantCulture, out seconds) || !NextUpPromptTiming.Choices.Contains(seconds))))
             throw new ArgumentOutOfRangeException(nameof(choice));
         var identity = CaptureSettingsIdentityContext();
-        var identityContext = client.CaptureIdentityContext();
         if (!IsCurrentSettingsContext(owner)) throw new OperationCanceledException("The active profile or device changed.", ct);
         ApiRequestContext CurrentRequest()
         {
@@ -50,7 +48,7 @@ public partial class SettingsApi
                 if ((reset || device is null) && deviceOverrides.Contains(key)) writes.Add((key, true, null));
             }
             var saved = false;
-            if (writes.Count > 1 && _batchedWrites == identityContext)
+            if (writes.Count > 1 && SupportsBatchedWrites(identity.Identity))
             {
                 // One transaction: a failure leaves Off and the time as they were.
                 var request = CurrentRequest();
@@ -69,7 +67,7 @@ public partial class SettingsApi
                 }).ToArray();
                 try
                 {
-                    await client.SendRequestAsync<JsonElement>(request, HttpMethod.Put, "/api/v2/settings/values/batch",
+                    await client.SendNoContentRequestAsync(request, HttpMethod.Put, "/api/v2/settings/values/batch",
                         new Dictionary<string, object?> { ["entries"] = entries }, ct);
                     changed = saved = true;
                 }
