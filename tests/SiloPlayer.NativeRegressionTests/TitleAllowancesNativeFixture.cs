@@ -72,8 +72,9 @@ internal static partial class TitleAllowancesNativeFixture
             Check(!checks.ContainsKey("within"), "within_limits was offered.");
             Check(checks["collection"].IsChecked == true && !checks["collection"].IsEnabled, "Collection allowance checkbox differs.");
             Check(checks["no-library"].IsChecked == false && !checks["no-library"].IsEnabled, "No-library-access checkbox differs.");
-            Check(checks["tagged"].IsChecked == false && !checks["tagged"].IsEnabled &&
-                Descendants(dialog).OfType<TextBlock>().Any(text => text.Text.EndsWith("Hidden by a tag")), "Hidden-by-tag checkbox or note differs.");
+            Check(checks["tagged"].IsChecked == false && !checks["tagged"].IsEnabled, "Hidden-by-tag checkbox differs.");
+            // The row's own text is realized a layout pass after its checkbox.
+            await Until(() => Descendants(checks["tagged"]).OfType<TextBlock>().Any(text => text.Text.EndsWith("Hidden by a tag")));
             Check(checks["explicit"].IsChecked == true && checks["explicit"].IsEnabled, "Explicit allowance cannot be revoked.");
             wire.FailMutation = true;
             Toggle(checks["above"]);

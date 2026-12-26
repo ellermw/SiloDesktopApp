@@ -319,7 +319,10 @@ internal static class ProfileRequestsNativeFixture
                 var input = EditorField<MetadataTagsInput>(editor, "_excludedTags");
                 var box = Descendants(input).OfType<TextBox>().Single();
                 Check(box.PlaceholderText == "Add tag..." && AutomationProperties.GetName(box) == "Hide titles with tags", "The tag field is named and has the official placeholder");
-                var before = Bounds(card);
+                // Measured inside the scrolled form: focusing a field may scroll it into view, the list itself may move nothing.
+                var form = (UIElement)((ScrollViewer)dialog.Content).Content;
+                Windows.Foundation.Rect Laid() => card.TransformToVisual(form).TransformBounds(new Windows.Foundation.Rect(0, 0, card.ActualWidth, card.ActualHeight));
+                var before = Laid();
                 box.Focus(FocusState.Programmatic);
                 await Until(() => ListOpen(input));
                 var list = TagField<ListView>(input, "_list");
@@ -328,7 +331,8 @@ internal static class ProfileRequestsNativeFixture
                 Check(Offered(input).SequenceEqual(["gore", "war", "cold war", "family"]) && list.SelectedIndex == -1,
                     "Focus lists the tags in use, most used first, none highlighted");
                 CheckPlacement(input, frame, owner, "wide");
-                Check(Bounds(card) == before, "Opening the list moves nothing");
+                Program.Log($"TRACE tag card {before} then {Laid()}");
+                Check(Laid() == before, "Opening the list moves nothing in the form");
                 await Task.Delay(100);
                 await MediaParityNativeFixture.CaptureAsync(frame, "profile-tags-list-wide.png");
                 await MediaParityNativeFixture.CaptureAsync(dialog, "profile-tags-open-wide.png");
@@ -358,7 +362,7 @@ internal static class ProfileRequestsNativeFixture
                 await Until(() => wire.LastProfileBody != null);
                 await showing;
                 Check(Tags(wire.LastProfileBody!.Value) is ["war"], "Save sends the chosen tags");
-                Check(!ListOpen(input), "The list closes with the dialog");
+                await Until(() => !ListOpen(input));
             });
             Check(TagReads() == reads + 1, "The editor lists the tags once");
 
