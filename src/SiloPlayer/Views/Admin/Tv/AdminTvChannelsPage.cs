@@ -50,7 +50,8 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
     private readonly StackPanel _failingSources = new() { Spacing = 4 }, _warningLines = new() { Spacing = 4 };
     private readonly TextBlock _failingText = AdminTvChannelsUi.Text(""), _noticeText = AdminTvChannelsUi.Text(""), _error = AdminTvChannelsUi.Text("");
     private readonly StackPanel _list = new() { Spacing = 16 };
-    private readonly TextBlock _lastSwitch = AdminTvChannelsUi.Text("", 12, muted: true);
+    /// <summary>It has its line, between the bar and the list, from the start: a server that says something here moves nothing.</summary>
+    private readonly TextBlock _lastSwitch = AdminTvChannelsUi.Text("", 12, muted: true, wrap: false);
     private readonly TextBlock _announcer = new() { Width = 1, Height = 1, Opacity = 0, IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
     private readonly DispatcherQueueTimer _reveal;
 
@@ -113,6 +114,8 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
         BuildRows();
         _arrangeHelp = AdminTvChannelsUi.Subtle(AdminTvChannelsUi.Text(Text.T("channels.arrange.help")));
         AdminTvChannelsUi.Named(_lastSwitch, "TvChannelsLastSwitch");
+        _lastSwitch.Height = 16;
+        _lastSwitch.Margin = new(0, -8, 0, -8);
         foreach (var part in new FrameworkElement[] { _placingSpace, _filters, _bar, _arrangeHelp, _lastSwitch, _failed, _none, _tablePanel, _pager, _foot }) _list.Children.Add(part);
         _body.Children.Add(_list);
 
@@ -353,8 +356,8 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
             DrawPlacing(controller);
             DrawBar(controller);
             AdminTvChannelsUi.Show(_arrangeHelp, controller is { Arranging: true, Placing: null });
-            AdminTvChannelsUi.Show(_lastSwitch, controller is { LastSwitch: not null, Placing: null });
-            if (controller.LastSwitch is { } last) AdminTvChannelsUi.SetText(_lastSwitch, Presentation.LastSwitchText(last));
+            AdminTvChannelsUi.Show(_lastSwitch, controller.Placing == null);
+            SayLastSwitch(controller.LastSwitch is { } last ? Presentation.LastSwitchText(last) : "");
             DrawRows(controller);
             DrawPager(controller);
         }
@@ -369,10 +372,18 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
         AdminTvChannelsUi.Show(_notices, false);
         AdminTvChannelsUi.Show(_empty, false);
         AdminTvChannelsUi.Show(_list, true);
-        foreach (var part in new FrameworkElement[] { _arrangeHelp, _lastSwitch, _failed, _none, _pager, _foot, _placingSpace, _placingBar }) AdminTvChannelsUi.Show(part, false);
+        foreach (var part in new FrameworkElement[] { _arrangeHelp, _failed, _none, _pager, _foot, _placingSpace, _placingBar }) AdminTvChannelsUi.Show(part, false);
+        AdminTvChannelsUi.Show(_lastSwitch, true);
+        SayLastSwitch("");
         CoverFilters(true);
         ClearRows();
         AdminTvChannelsUi.SetText(_subtitle, Text.T("channels.subtitle"));
+    }
+
+    private void SayLastSwitch(string text)
+    {
+        AdminTvChannelsUi.SetText(_lastSwitch, text);
+        AdminTvChannelsUi.SetTip(_lastSwitch, text.Length > 0 ? text : null);
     }
 
     private void Reveal() => Reveal(draw: true);
