@@ -798,8 +798,9 @@ public sealed class MpvVideoWindow : IDisposable
             _lbuttonDownX = x;
             _lbuttonDownY = y;
             ForwardMouseMove(x, y);
-            // Windows replaces the second down with a double-click. It can still
-            // start a drag, but the video body keeps its fullscreen binding.
+            // Windows replaces the second down with WM_LBUTTONDBLCLK. Keep capture for
+            // slider drags and count both clean releases on the video body so a
+            // double-click preserves play/pause while toggling fullscreen.
             _mpv?.SendScriptMessage("osc-mouse-down", SiloPlayer.Player.MpvPlayer.FormatCoordinate(x),
                 SiloPlayer.Player.MpvPlayer.FormatCoordinate(y), msg == WM_LBUTTONDBLCLK ? "double" : "single");
             if (msg == WM_LBUTTONDBLCLK)

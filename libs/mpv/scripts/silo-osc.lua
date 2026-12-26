@@ -6603,6 +6603,45 @@ local function activate_controller_focus()
     return activate_transport_control(state.controller_focus_name, true)
 end
 
+-- Return whether the slider area consumed the press and which drag actually started.
+-- A double press may only re-grab the same slider, never dispatch a button.
+function state.press_slider(mx, my, expected)
+    local L, live = state.layout, state.live_tv
+    if live.on and (live.cover.on or live.browsing) then return false end
+
+    -- The risen slider and its padding sit above the seek target.
+    local pill = not live.on and open_volume_pill(L)
+    local vb = L.volume_inline or (pill and L.volume_pop)
+    if vb and point_in_rect(mx, my, state.volume_slider_rect(vb)) then
+        local name = live.on and "live_volume" or "volume"
+        if expected and expected ~= name then return true end
+        L.volume_bar = vb -- Drag movement can arrive before the next render.
+        state.dragging_volume = true
+        state.volume_drag_val = clamp((mx - vb.x) / vb.w, 0, 1) * 100
+        if state.mute then mp.commandv("set", "mute", "no") end
+        mp.commandv("set", "volume", tostring(state.volume_drag_val))
+        return true, name
+    end
+    if pill and point_in_rect(mx, my, pill) then return true end
+
+    if live.on and live.on_bar(mx, my) then
+        if expected and expected ~= "live" then return true end
+        state.dragging_seek = true
+        consume_video_click()
+        show_osc()
+        return true, "live"
+    end
+    local sb = L.seek_bar
+    if sb and point_in_rect(mx, my, sb) then
+        if expected and expected ~= "seek" then return true end
+        if state.watch_party and state.watch_party.can_seek == false then return true end
+        state.dragging_seek = true
+        state.seek_drag_pos = clamp((mx - sb.x1) / (sb.x2 - sb.x1), 0, 1)
+        return true, "seek"
+    end
+    return false
+end
+
 local function handle_mouse_down()
     if state.live_tv.on and state.dragging_seek then state.live_tv.cancel_drag() end
     if state.native_menu_request or native_dialog_active() then return end
@@ -6697,7 +6736,7 @@ local function handle_mouse_down()
                 and not (slider and point_in_rect(mx, my, slider)) then
                 state.dragging_seek = true
                 state.seek_drag_pos = clamp((mx - sb.x1) / (sb.x2 - sb.x1), 0, 1)
-                return
+                return "seek"
             end
         end
         -- A panel clipped to its maximum height also reaches the transport
@@ -6946,31 +6985,8 @@ local function handle_mouse_down()
         end
     end
 
-    -- The risen slider is drawn over the seek target, so it gets the press first.
-    local pill = open_volume_pill(L)
-    local vb = L.volume_inline or (pill and L.volume_pop)
-    if vb then
-        local hit = state.volume_slider_rect(vb)
-        if point_in_rect(mx, my, hit) then
-            L.volume_bar = vb -- Drag movement can arrive before the next render.
-            state.dragging_volume = true
-            local ratio = clamp((mx - vb.x) / vb.w, 0, 1)
-            state.volume_drag_val = ratio * 100
-            if state.mute then mp.commandv("set", "mute", "no") end
-            mp.commandv("set", "volume", tostring(state.volume_drag_val))
-            return
-        end
-    end
-    -- The padding of the visible pill must not click through to the timeline.
-    if pill and point_in_rect(mx, my, pill) then return end
-
-    local sb = L.seek_bar
-    if sb and point_in_rect(mx, my, sb) then
-        if state.watch_party and state.watch_party.can_seek == false then return end
-        state.dragging_seek = true
-        state.seek_drag_pos = clamp((mx - sb.x1) / (sb.x2 - sb.x1), 0, 1)
-        return
-    end
+    local handled, slider = state.press_slider(mx, my)
+    if handled then return slider end
 
     for _, name in ipairs({ "btn_companion", "btn_back_x", "btn_back" }) do
         if L[name] and point_in_rect(mx, my, L[name]) then
@@ -7052,6 +7068,7 @@ local function handle_mouse_down()
 end
 
 local function handle_mouse_down_right()
+    state.first_slider = nil
     if state.native_menu_request or native_dialog_active() then return end
     if state.playback_failure_visible then return end
     if state.osc_disabled then return end
@@ -8843,6 +8860,7 @@ function state.define_live_tv()
     end
 
     function live.cancel_drag()
+        state.first_slider = nil
         if state.dragging_seek then state.ignore_video_click_until = nil end
         state.dragging_seek, live.asked = false, nil
     end
@@ -8872,19 +8890,8 @@ function state.define_live_tv()
             show_osc()
             return
         end
-        if not live.cover.on and L.volume_slider and point_in_rect(mx, my, L.volume_slider) then
-            state.dragging_volume = true
-            state.volume_drag_val = clamp((mx - L.volume_bar.x) / L.volume_bar.w, 0, 1) * 100
-            if state.mute then mp.commandv("set", "mute", "no") end
-            mp.commandv("set", "volume", tostring(state.volume_drag_val))
-            return
-        end
-        if not live.cover.on and live.on_bar(mx, my) then
-            state.dragging_seek = true
-            consume_video_click()
-            show_osc()
-            return
-        end
+        local handled, slider = state.press_slider(mx, my)
+        if handled then return slider end
         for _, name in ipairs(live.names) do
             if name ~= "volume_slider" and L[name] and point_in_rect(mx, my, L[name]) then
                 consume_video_click()
@@ -9654,20 +9661,29 @@ local function setup_script_messages()
 
     -- Host app can send mouse button events
     mp.register_script_message("osc-mouse-down", function(x, y, press)
+        local previous = state.first_slider
+        state.first_slider = nil
         if state.native_menu_request or native_dialog_active() then return end
         state.mouse_x = tonumber(x) or state.mouse_x
         state.mouse_y = tonumber(y) or state.mouse_y
-        -- A second press can grab a slider, but must not activate a button twice.
         if press == "double" then
+            if not previous or not hud_input_available() or state.native_menu_pointer_block or state.party_countdown then return end
             compute_layout()
-            local L, mx, my = state.layout, state.mouse_x, state.mouse_y
-            local slider = state.volume_slider_rect(L.volume_inline or (open_volume_pill(L) and L.volume_pop))
-            if not (state.live_tv.on and state.live_tv.on_bar(mx, my))
-                and not (L.seek_bar and point_in_rect(mx, my, L.seek_bar))
-                and not (slider and point_in_rect(mx, my, slider)) then return end
+            local mx, my = state.mouse_x, state.mouse_y
+            if not state.live_tv.on then
+                if point_on_floating_action_button(mx, my) or point_on_next_episode_countdown_action(mx, my)
+                    or state.watch_party_end_confirm then return end
+                if state.stats_visible and state.stats_panel_rect and point_in_rect(mx, my, state.stats_panel_rect)
+                    and previous ~= "seek" then return end
+                for _, item in ipairs(state.watch_party_actions or {}) do
+                    if point_in_rect(mx, my, item) then return end
+                end
+            end
+            state.press_slider(mx, my, previous)
+            return
         end
         state.native_menu_pointer_block = nil
-        handle_mouse_down()
+        state.first_slider = handle_mouse_down()
     end)
 
     mp.register_script_message("osc-mouse-down-right", function(x, y)
@@ -9687,6 +9703,7 @@ local function setup_script_messages()
     end)
 
     mp.register_script_message("osc-mouse-cancel", function()
+        state.first_slider = nil
         if state.live_tv.on then state.live_tv.cancel_drag() end
         state.dragging_seek, state.dragging_volume = false, false
         handle_mouse_leave()
@@ -9848,6 +9865,7 @@ local function init()
         state.subtitle_ai_mode = nil
         state.idle = false
         -- Reset drag state from previous session (mpv instance is reused)
+        state.first_slider = nil
         state.dragging_seek = false
         state.dragging_volume = false
         state.seek_drag_pos = 0
