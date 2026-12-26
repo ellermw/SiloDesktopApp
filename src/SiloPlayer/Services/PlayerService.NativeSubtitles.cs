@@ -92,6 +92,8 @@ public partial class PlayerService
         var manager = _playbackManager!;
         var session = manager.CurrentSession!;
         var tracks = session.SubtitleUrls.ToArray();
+        // Adding or re-timing a subtitle changes the library's file for every later play of it: a channel offers neither.
+        var forLibrary = _tvProgram == null;
         var identities = tracks.Select(CaptureNativeSubtitleIdentity).ToArray();
         bool InventoryCurrent()
         {
@@ -225,8 +227,6 @@ public partial class PlayerService
         var syncStatus = PlaybackMenuStyle.Secondary("", wrap: true); syncStatus.Margin = new Thickness(16, 2, 16, 4);
         footer.Children.Add(syncStatus);
         footer.Children.Add(PlaybackMenuStyle.Divider());
-        // Adding or re-timing a subtitle changes the library's file for every later play of it: a channel offers neither.
-        var forLibrary = _tvProgram == null;
         if (forLibrary) footer.Children.Add(Tool("plus", Key("web.subtitles.menu.addSubtitles", "Add Subtitles…"), Key("web.subtitles.search.title", "Add Subtitles"), "add"));
         string AiTitle(string mode) => mode == "generate"
             ? HudText(OscLocalization.GenerateSubtitlesKey, OscLocalization.GenerateSubtitlesFallback)

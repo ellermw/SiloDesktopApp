@@ -155,7 +155,7 @@ public sealed class ScheduledPlaybackTests
         // The server has not taken the old one back yet: the player waits for that.
         Assert.False(kit.Library.Vacated.IsCompleted);
         stopping.SetResult();
-        Assert.True(kit.Library.Vacated.Wait(TimeSpan.FromSeconds(2)));
+        Assert.True(SpinWait.SpinUntil(() => kit.Library.Vacated.IsCompleted, TimeSpan.FromSeconds(2)));
     }
 
     [Fact]
@@ -276,7 +276,7 @@ public sealed class ScheduledPlaybackTests
         Assert.DoesNotContain("hold", kit.Channels.Screen.Told);
         Assert.False(left.IsCompleted);
         stopping.SetResult();
-        Assert.True(left.Wait(TimeSpan.FromSeconds(2)));
+        Assert.True(SpinWait.SpinUntil(() => left.IsCompleted, TimeSpan.FromSeconds(2)));
         Assert.Null(kit.Player.ProgramLivePosition);
         kit.Player.OnProgramFailed(kit.Library.Last.Attempt, ProgramFailure.Passing);
         kit.Channels.Clock.Advance(Minute);
