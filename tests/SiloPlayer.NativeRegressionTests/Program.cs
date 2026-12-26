@@ -1413,6 +1413,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await AdminGeneralSettingsNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-live-settings")
+            {
+                await AdminLiveTvSettingsNativeFixture.RunAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "admin-issues")
             {
                 await AdminIssuesNativeFixture.RunAsync(_window);

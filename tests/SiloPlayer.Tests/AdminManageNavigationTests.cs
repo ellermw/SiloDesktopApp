@@ -16,7 +16,7 @@ public sealed class AdminManageNavigationTests
     public void ManageListsTheTopicsAndLeavesInWebUiOrder()
     {
         var topics = Manage.Entries.Cast<AdminNavTopic>().ToArray();
-        Assert.Equal(["libraries", "autoscan", "requests", "issues", "users", "playback", "downloads"], topics.Select(topic => topic.Id));
+        Assert.Equal(["libraries", "autoscan", "requests", "issues", "users", "playback", "tv", "downloads"], topics.Select(topic => topic.Id));
         Assert.Equal(
         [
             "libraries:/admin/libraries", "libraries:/admin/collections", "libraries:/admin/sections", "libraries:/admin/subtitles",
@@ -26,6 +26,7 @@ public sealed class AdminManageNavigationTests
             "issues:/admin/issues", "issues:/admin/settings/issues",
             "users:/admin/users", "users:/admin/access-groups", "users:/admin/devices", "users:/admin/history-import",
             "playback:/admin/history", "playback:/admin/marker-history", "playback:/admin/nodes", "playback:/admin/settings/playback",
+            "tv:/admin/tv/channels", "tv:/admin/tv/sources", "tv:/admin/tv/collections", "tv:/admin/settings/live-tv",
             "downloads:/admin/downloads", "downloads:/admin/settings/downloads",
         ], topics.SelectMany(topic => topic.Leaves.Select(leaf => $"{topic.Id}:{leaf.Href}")));
         Assert.Equal(["monitor", "manage", "configure"], AdminRouteCatalog.Sections.Select(section => section.Id));
@@ -36,10 +37,10 @@ public sealed class AdminManageNavigationTests
     public void EveryRouteIdentityHasOneLeafAndOneHref()
     {
         var leaves = AdminRouteCatalog.Leaves.ToArray();
-        Assert.Equal(Enum.GetValues<AdminRoute>().Where(route => route != AdminRoute.Activity).Order(), leaves.Select(leaf => leaf.Route).Order());
+        Assert.Equal(Enum.GetValues<AdminRoute>().Where(route => route is not (AdminRoute.Activity or AdminRoute.TvChannelEditor or AdminRoute.TvGuideSource)).Order(), leaves.Select(leaf => leaf.Route).Order());
         Assert.Equal(leaves.Length, leaves.Select(leaf => leaf.Href).Distinct(StringComparer.Ordinal).Count());
         // Insights replaces Activity in the sidebar; the legacy Activity redirect is not a leaf.
-        Assert.Equal(47, leaves.Length);
+        Assert.Equal(51, leaves.Length);
 
     }
 
@@ -106,6 +107,12 @@ public sealed class AdminManageNavigationTests
         { "/admin/settings/library", AdminRoute.LibrarySettings, [], null },
         { "/admin/settings/logging", AdminRoute.LoggingSettings, [], null },
         { "/admin/logs?tab=ffmpeg", AdminRoute.ServerLog, [], "ffmpeg" },
+        { "/admin/tv/channels", AdminRoute.TvChannels, [], null },
+        { "/admin/tv/channels/new", AdminRoute.TvChannelEditor, ["new"], null },
+        { "/admin/tv/channels/42", AdminRoute.TvChannelEditor, ["42"], null },
+        { "/admin/tv/collections/7", AdminRoute.TvCollections, ["7"], null },
+        { "/admin/tv/guide-sources/3", AdminRoute.TvGuideSource, ["3"], null },
+        { "/admin/settings/live-tv", AdminRoute.LiveTvSettings, [], null },
     };
 
     [Theory]

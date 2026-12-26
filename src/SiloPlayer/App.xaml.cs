@@ -429,6 +429,7 @@ public partial class App : Application
         services.AddAdminUserResources();
         services.AddAdminRequests();
         services.AddAdminIssues();
+        services.AddAdminLiveTvSettings();
 
         services.AddSingleton<LogsStreamClient>();
         services.AddSingleton(sp => new ServerActivityStore(
