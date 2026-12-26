@@ -492,10 +492,16 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
         AutomationProperties.SetAutomationId(dialog, "LiveTvRestrictDialog");
         dialog.PrimaryButtonClick += (sender, args) =>
         {
-            if (controller.State.Counts?.State == AdminLiveTvCountState.Ready) return;
-            // Read the counts again and keep the question open.
+            var counts = controller.State.Counts;
+            // A queued retry click cannot confirm an answer the dialog has not displayed yet.
+            var displayed = sender.IsPrimaryButtonEnabled && ReferenceEquals(_dialogCounts, counts);
+            if (displayed && counts?.State == AdminLiveTvCountState.Ready) return;
             args.Cancel = true;
-            if (controller.State.Counts?.State == AdminLiveTvCountState.Failed) _ = controller.ReadCountsAsync();
+            if (displayed && counts?.State == AdminLiveTvCountState.Failed)
+            {
+                sender.IsPrimaryButtonEnabled = false;
+                _ = controller.ReadCountsAsync();
+            }
         };
         _dialog = dialog;
         _dialogCounts = null;
@@ -511,10 +517,10 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
 
     private void RenderDialog(AdminLiveTvRestrictCounts? counts)
     {
-        if (_dialog == null || _dialogContent == null || counts == null || counts == _dialogCounts) return;
-        _dialogCounts = counts;
+        if (_dialog == null || _dialogContent == null || counts == null || ReferenceEquals(counts, _dialogCounts)) return;
         _dialogContent.Children[1] = RestrictContent(counts, live: true);
         _dialog.PrimaryButtonText = counts.State == AdminLiveTvCountState.Failed ? TryAgain : T("access.settings.confirm");
+        _dialogCounts = counts;
         _dialog.IsPrimaryButtonEnabled = counts.State != AdminLiveTvCountState.Counting;
     }
 

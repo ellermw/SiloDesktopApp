@@ -69,7 +69,7 @@ public enum AdminLiveTvCountState { Counting, Failed, Ready }
 /// <summary>What restricting Live would do, read when the question is asked.</summary>
 public sealed record AdminLiveTvRestrictCounts(AdminLiveTvCountState State, int Total = 0, int Accounts = 0, int Administrators = 0)
 {
-    public int Lost => Math.Max(0, Total - Accounts - Administrators);
+    public int Lost => Total - Accounts - Administrators;
     public IReadOnlyList<string> EnabledAccounts { get; init; } = [];
 }
 
@@ -83,6 +83,7 @@ public sealed record AdminLiveTvSettingsState
     public AdminLiveTvSettingsEdits Edits { get; init; } = new();
     public bool LoadFailed { get; init; }
     public bool Unsupported { get; init; }
+    internal bool UnsupportedPending { get; init; }
     public bool Saving { get; init; }
     /// <summary>The "updated elsewhere" line: the edits were put on the newer settings.</summary>
     public bool Reloaded { get; init; }
@@ -209,12 +210,9 @@ public sealed class AdminLiveTvSettingsController : IDisposable
     {
         var state = State;
         if (state.Owner is not { IsCurrent: true } owner || state.Unsupported) return Task.CompletedTask;
-        var reads = new List<Task>(2);
-        if (!state.LiveOn && Due(_settingsReadAt, SettingsEvery)) reads.Add(ReadSettingsAsync(owner));
-        if (state.LiveOn && !_previewStopped && Due(_previewReadAt, _previewWait)) reads.Add(ReadPreviewAsync(owner));
-        return Task.WhenAll(reads);
-
-        bool Due(long? readAt, TimeSpan every) => readAt is not { } at || _time.GetElapsedTime(at) >= every;
+        if (state.LiveOn) return ReadPreviewAsync(owner, onlyIfDue: true);
+        return _settingsReadAt is not { } at || _time.GetElapsedTime(at) >= SettingsEvery
+            ? ReadSettingsAsync(owner) : Task.CompletedTask;
     }
 
     /// <summary>The "Try again" of a first load that failed.</summary>
@@ -270,21 +268,33 @@ public sealed class AdminLiveTvSettingsController : IDisposable
     /// <summary>Reads the allowance counts for the question. They change apart from the settings, so only the newest read may fill it.</summary>
     public async Task ReadCountsAsync()
     {
-        if (State.Owner is not { IsCurrent: true } owner) return;
+        var before = State;
+        if (before.Owner is not { IsCurrent: true } owner) return;
         var request = Interlocked.Increment(ref _countRead);
         Update(owner, state => state with { Counts = new(AdminLiveTvCountState.Counting) });
         AdminLiveTvRestrictCounts counts;
+        var settings = _api.ReadAsync(owner);
         try
         {
-            var settings = _api.ReadAsync(owner);
-            var accounts = _api.EnabledAccountsAsync(owner);
+            var accounts = _api.EnabledAccountSnapshotAsync(owner);
             await Task.WhenAll(settings, accounts).ConfigureAwait(false);
-            counts = settings.Result.Settings.RestrictedAccess is { } access
-                ? new(AdminLiveTvCountState.Ready, accounts.Result.Count, access.Accounts, access.Administrators) { EnabledAccounts = accounts.Result }
+            var enabled = accounts.Result;
+            // These independent reads can straddle an account change. Only confirm a possible snapshot.
+            counts = settings.Result.Settings.RestrictedAccess is { Accounts: >= 0 } access
+                && access.Administrators >= enabled.Administrators
+                && access.Administrators <= enabled.Administrators + enabled.UnknownRoles
+                && access.Accounts <= enabled.Names.Count - access.Administrators
+                ? new(AdminLiveTvCountState.Ready, enabled.Names.Count, access.Accounts, access.Administrators) { EnabledAccounts = enabled.Names }
                 : new(AdminLiveTvCountState.Failed);
         }
         catch (Exception) { counts = new(AdminLiveTvCountState.Failed); }
-        Update(owner, state => request == Interlocked.Read(ref _countRead) ? state with { Counts = counts } : state);
+        Update(owner, state =>
+        {
+            if (request != Interlocked.Read(ref _countRead)) return state;
+            // A later successful settings GET also proves the route exists, without rebasing the draft.
+            if (before.UnsupportedPending && settings.IsCompletedSuccessfully) state = state with { UnsupportedPending = false };
+            return state with { Counts = counts };
+        });
     }
 
     public async Task SaveAsync()
@@ -304,8 +314,6 @@ public sealed class AdminLiveTvSettingsController : IDisposable
                     ? "access.settings.restricted" : "access.settings.everyone", ("label", AdminLiveTvSettingsText.Label)));
             if (edits.Enabled == null && edits.AccessMode == null)
                 Announce(owner, AdminLiveTvSettingsText.T("settings.saved", ("label", AdminLiveTvSettingsText.Label)));
-            _previewReadAt = null;
-            _previewStopped = false;
             // The save is over: the form and the way out do not wait for what plays now.
             _ = ReadPreviewAsync(owner);
         }
@@ -350,7 +358,11 @@ public sealed class AdminLiveTvSettingsController : IDisposable
         }
         catch (Exception error)
         {
-            Update(owner, state => state with { ReloadError = ApiProblemText.Failure(error, AdminLiveTvSettingsText.T("access.settings.reloadFailed")) });
+            Update(owner, state => state with
+            {
+                UnsupportedPending = state.UnsupportedPending || error is ApiException { StatusCode: 404 or 405 or 501 },
+                ReloadError = ApiProblemText.Failure(error, AdminLiveTvSettingsText.T("access.settings.reloadFailed")),
+            });
         }
     }
 
@@ -375,7 +387,7 @@ public sealed class AdminLiveTvSettingsController : IDisposable
     private AdminLiveTvSettingsState WithLatestLocked(MonitorAuthorityLease owner, AdminLiveTvSettingsState state, AdminLiveTvSettingsRead read)
     {
         _cache.Set(owner.Epoch, read);
-        var next = state with { Latest = read, LoadFailed = false, Unsupported = false };
+        var next = state with { Latest = read, LoadFailed = false, Unsupported = false, UnsupportedPending = false };
         return next.LiveOn ? next : next with { Streams = null };
     }
 
@@ -402,40 +414,33 @@ public sealed class AdminLiveTvSettingsController : IDisposable
             catch (Exception error) { unsupported = error is ApiException { StatusCode: 404 or 405 or 501 }; }
             try
             {
-                var reportUnsupported = false;
                 Update(owner, state =>
                 {
                     if (generation != _generation) return state;
                     _settingsReadAt = _time.GetTimestamp();
                     if (read != null) return WithLatestLocked(owner, state, read);
                     if (!unsupported) return state.Latest == null ? state with { LoadFailed = true } : state;
-                    // A shell redirect must not discard a cached draft or interrupt a write.
-                    if (state.Busy || state.Changes > 0) return state with { Error = AdminLiveTvSettingsText.T("access.settings.reloadFailed") };
-                    reportUnsupported = true;
-                    return state with { Unsupported = true, Latest = null, Streams = null };
+                    return state with { UnsupportedPending = true, Error = AdminLiveTvSettingsText.T("access.settings.reloadFailed") };
                 });
-                if (reportUnsupported) _availability?.ReportUnsupported(owner);
             }
             finally { flight.TrySetResult(); }
         }
     }
 
     // What ties now. Nothing is read, and nobody is watching, while live channels are off.
-    private Task ReadPreviewAsync(MonitorAuthorityLease owner)
+    private Task ReadPreviewAsync(MonitorAuthorityLease owner, bool onlyIfDue = false)
     {
-        if (!State.LiveOn)
-        {
-            Update(owner, state => state.Streams == null ? state : state with { Streams = null });
-            return Task.CompletedTask;
-        }
         TaskCompletionSource flight;
         lock (_gate)
         {
+            if (!IsCurrentLocked(owner) || !_state.LiveOn) return Task.CompletedTask;
+            if (onlyIfDue && (_previewStopped || _previewReadAt is { } at && _time.GetElapsedTime(at) < _previewWait))
+                return Task.CompletedTask;
             if (_previewFlight is { IsCompleted: false } running) return running;
             flight = new(TaskCreationOptions.RunContinuationsAsynchronously);
             _previewFlight = flight.Task;
+            _previewReadAt = _time.GetTimestamp();
         }
-        _previewReadAt = _time.GetTimestamp();
         _ = RunAsync();
         return flight.Task;
 
@@ -448,19 +453,25 @@ public sealed class AdminLiveTvSettingsController : IDisposable
             try
             {
                 var list = await sources.ConfigureAwait(false);
-                Update(owner, state => state with { Sources = list });
+                Update(owner, state => ReferenceEquals(_previewFlight, flight.Task) ? state with { Sources = list } : state);
             }
             catch (Exception error) { Note(error); }
             try
             {
                 var now = await streams.ConfigureAwait(false);
-                Update(owner, state => state with { Streams = state.LiveOn ? now : null });
+                Update(owner, state => ReferenceEquals(_previewFlight, flight.Task) ? state with { Streams = now } : state);
             }
             catch (Exception error) { Note(error); }
-            // A build without live channels is not asked again.
-            _previewStopped = missing;
-            _previewWait = failed ? RetryEvery : PreviewEvery;
-            _previewReadAt = _time.GetTimestamp();
+            lock (_gate)
+            {
+                if (IsCurrentLocked(owner) && ReferenceEquals(_previewFlight, flight.Task))
+                {
+                    // A build without live channels is not asked again.
+                    _previewStopped = missing;
+                    _previewWait = failed ? RetryEvery : PreviewEvery;
+                    _previewReadAt = _time.GetTimestamp();
+                }
+            }
             flight.TrySetResult();
 
             void Note(Exception error)
@@ -535,14 +546,27 @@ public sealed class AdminLiveTvSettingsController : IDisposable
 
     private bool Update(MonitorAuthorityLease owner, Func<AdminLiveTvSettingsState, AdminLiveTvSettingsState> change)
     {
+        bool reportUnsupported;
         lock (_gate)
         {
             if (!IsCurrentLocked(owner)) return false;
             var next = change(_state);
             if (ReferenceEquals(next, _state)) return true;
+            // A shell redirect must not discard a cached draft or interrupt either write.
+            reportUnsupported = next.UnsupportedPending && !next.Busy && next.Changes == 0;
+            if (reportUnsupported)
+                next = next with { UnsupportedPending = false, Unsupported = true, Latest = null, Streams = null, Error = null };
+            if (_state.LiveOn && !next.LiveOn)
+            {
+                // Retire the flight itself: even a quick re-enable must start a fresh preview.
+                _previewFlight = null;
+                _previewReadAt = null;
+                _previewStopped = false;
+            }
             _state = next;
         }
         Changed?.Invoke();
+        if (reportUnsupported) _availability?.ReportUnsupported(owner);
         return true;
     }
 

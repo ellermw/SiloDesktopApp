@@ -47,14 +47,14 @@ internal static class AdminLiveTvSettingsNativeFixture
             ["restricted_access"] = new JsonObject { ["accounts"] = 3, ["administrators"] = 1 },
         };
         public int Version = 1, SettingsStatus = 200, AccountStatus = 200;
-        public bool Tied;
+        public bool Tied, ImmediateReply;
         public string Buffer = "0";
         public TaskCompletionSource? LoadGate, AccountGate, BufferGate;
         public readonly ConcurrentQueue<string> Writes = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            await Task.Yield();
+            if (!ImmediateReply) await Task.Yield();
             var path = request.RequestUri!.AbsolutePath;
             var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct);
             if (path == Settings)
@@ -274,8 +274,20 @@ internal static class AdminLiveTvSettingsNativeFixture
             var failed = DialogSize(dialog);
             await CaptureAsync(dialog, "admin-live-settings-restrict-failed.png");
             server.AccountStatus = 200;
-            Invoke(DialogButton(dialog, "Try again"));
+            server.ImmediateReply = true;
+            var retry = DialogButton(dialog, "Try again");
+            dialog.PrimaryButtonClick += (sender, args) =>
+            {
+                if (sender.PrimaryButtonText == "Try again")
+                    Check(args.Cancel && !sender.IsPrimaryButtonEnabled, "retry disables the primary action before the next render");
+            };
+            Invoke(retry);
+            // Queue a second activation if the automation peer has not dispatched the first yet.
+            if (retry.IsEnabled) Invoke(retry);
             await Until(() => AllText(dialog).Contains("7 of 11 accounts will lose access to Live.") && DialogButton(dialog, "Restrict access") is { IsEnabled: true }, "counted");
+            server.ImmediateReply = false;
+            Check(Dialog(host) == dialog && !server.Writes.Any(write => write.StartsWith("PATCH", StringComparison.Ordinal)),
+                "repeated retry activation does not confirm the new impact");
             await Task.Delay(100);
             var counted = DialogSize(dialog);
             Check(Math.Abs(counting.Height - counted.Height) < 1 && Math.Abs(failed.Height - counted.Height) < 1 && Math.Abs(counting.Width - counted.Width) < 1,

@@ -28,6 +28,7 @@ public sealed class AdminLiveTvSettingsApi(SiloApiClient client)
         CancellationToken ct = default)
     {
         if (body.Count == 0) throw new ArgumentException("Nothing to save.", nameof(body));
+        AdminSettingsForm.RequireStrongETag(etag);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lease.Token, ct);
         timeout.CancelAfter(WriteDeadline);
         try
@@ -36,16 +37,24 @@ public sealed class AdminLiveTvSettingsApi(SiloApiClient client)
                 body, etag, timeout.Token).ConfigureAwait(false);
             return Guarded(response);
         }
-        catch (OperationCanceledException) when (lease.IsCurrent && !ct.IsCancellationRequested)
+        // A missing or unreadable acknowledgement does not mean the write was refused.
+        catch (Exception error) when (lease.IsCurrent && !ct.IsCancellationRequested
+            && (error is not ApiException api || api.StatusCode is 408 or >= 500))
         {
             throw new AdminSettingsOutcomeUnknownException();
         }
     }
 
     /// <summary>The enabled accounts over every page, for both the count and its in-dialog review.</summary>
-    public async Task<IReadOnlyList<string>> EnabledAccountsAsync(MonitorAuthorityLease lease, CancellationToken ct = default)
+    public async Task<IReadOnlyList<string>> EnabledAccountsAsync(MonitorAuthorityLease lease, CancellationToken ct = default) =>
+        (await EnabledAccountSnapshotAsync(lease, ct).ConfigureAwait(false)).Names;
+
+    internal async Task<(IReadOnlyList<string> Names, int Administrators, int UnknownRoles)> EnabledAccountSnapshotAsync(
+        MonitorAuthorityLease lease, CancellationToken ct = default)
     {
         var enabled = new List<string>();
+        var administrators = 0;
+        var unknownRoles = 0;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         string? cursor = null;
         for (var page = 0; page < MaxAccountPages; page++)
@@ -55,11 +64,13 @@ public sealed class AdminLiveTvSettingsApi(SiloApiClient client)
             if (body.Items == null || body.Page?.HasMore is not { } more) throw new InvalidDataException("Invalid account list.");
             foreach (var account in body.Items.Where(account => account.Enabled))
             {
+                if (account.Role == "admin") administrators++;
+                else if (string.IsNullOrEmpty(account.Role)) unknownRoles++;
                 var name = account.Username ?? account.Id;
                 enabled.Add(string.IsNullOrEmpty(account.Role) ? name : $"{name} · {account.Role}");
             }
             var next = body.Page.NextCursor;
-            if (!more) return string.IsNullOrEmpty(next) ? enabled : throw new InvalidDataException("Invalid account list.");
+            if (!more) return string.IsNullOrEmpty(next) ? (enabled, administrators, unknownRoles) : throw new InvalidDataException("Invalid account list.");
             if (string.IsNullOrEmpty(next) || !seen.Add(next)) throw new InvalidDataException("Invalid account list.");
             cursor = next;
         }
