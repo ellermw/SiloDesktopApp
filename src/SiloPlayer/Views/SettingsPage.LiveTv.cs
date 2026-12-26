@@ -14,71 +14,86 @@ namespace SiloPlayer.Views;
 public sealed partial class SettingsPage
 {
     /// <summary>What the group shows, and the identity it was read for. A null entry has not been read: its control cannot be used.</summary>
-    private sealed record LiveTvShown(SettingsApi Api, ApiRequestContext Context, ApiIdentityContext Owner, int? ServerBuffer, bool Logos,
+    private sealed record LiveTvShown(SettingsApi Api, ApiRequestContext Authority, int? ServerBuffer, bool Logos,
         ContractEffectiveSettingEntry? Buffer, ContractEffectiveSettingEntry? Logo);
 
     private const string LiveTvServerDefault = "server";
     private LiveTvShown? _liveTv;
     private CancellationTokenSource? _liveTvRead;
     private bool _liveTvRendering;
-    private bool _liveTvSavingBuffer;
-    private bool _liveTvSavingLogos;
 
     private void CancelLiveTvSettingsRead()
     {
         _liveTvRead?.Cancel();
         _liveTvRead = null;
+        // Never authorize a write from a retained source when reopening Playback.
+        _liveTv = null;
+        LiveTvBufferComboBox.IsEnabled = LiveTvLogosToggle.IsEnabled = false;
+        LiveTvRetryButton.Visibility = Visibility.Collapsed;
     }
 
-    private void HideLiveTvSettings()
+    private void LiveTvRetryButton_Click(object sender, RoutedEventArgs e) => _ = LoadLiveTvSettingsAsync();
+
+    private void ShowLiveTvRetry()
     {
-        _liveTv = null;
-        LiveTvSettingsCard.Visibility = Visibility.Collapsed;
+        LiveTvRetryButton.Content = L("common.retry", "Retry");
+        LiveTvRetryButton.Visibility = Visibility.Visible;
     }
 
     /// <summary>The group appears once, with its values, and later reads change it in place.</summary>
     private async Task LoadLiveTvSettingsAsync()
     {
+        var previous = _liveTv;
         CancelLiveTvSettingsRead();
         var gate = App.Services.GetService<TvPlaybackGate>();
         var api = App.Services.GetService<SettingsApi>();
         if (gate == null || api == null) return;
-        var context = api.CaptureContext();
-        var owner = api.CaptureIdentityContext();
-        // What another profile was shown never stands in for this one.
-        if (_liveTv != null && _liveTv.Owner != owner) HideLiveTvSettings();
+        var (context, authority) = api.CaptureLiveTvContext();
+        if (previous?.Authority != authority)
+            LiveTvSettingsCard.Visibility = Visibility.Collapsed;
         using var read = new CancellationTokenSource();
         _liveTvRead = read;
         var token = read.Token;
-        bool Current() => !token.IsCancellationRequested && api.IsCurrentContext(context);
+        void CheckCurrent()
+        {
+            token.ThrowIfCancellationRequested();
+            if (!api.IsCurrentContext(context))
+                throw new OperationCanceledException("The settings context changed.");
+        }
         try
         {
             var tv = await gate.ReadDocumentAsync(token);
-            if (!Current()) return;
-            if (!LiveTvSettings.Available(tv)) { HideLiveTvSettings(); return; }
+            CheckCurrent();
+            if (!LiveTvSettings.Available(tv)) { LiveTvSettingsCard.Visibility = Visibility.Collapsed; return; }
             var serverBuffer = LiveTvSettings.ServerBuffer(tv);
-            var logos = _liveTv?.Logos == true;
-            try { logos = LiveTvSettings.LogosSupported(await api.GetContractCapabilitiesAsync(context, token)); }
-            catch (Exception ex) when (!token.IsCancellationRequested) { Debug.WriteLine($"Live TV settings capability check failed: {ex}"); }
-            if (!Current()) return;
-            if (serverBuffer == null && !logos) { HideLiveTvSettings(); return; }
+            var logos = LiveTvSettings.LogosSupported(await api.GetContractCapabilitiesAsync(context, token));
+            CheckCurrent();
+            if (serverBuffer == null && !logos) { LiveTvSettingsCard.Visibility = Visibility.Collapsed; return; }
 
             var keys = new List<string>();
             if (serverBuffer != null) keys.Add(LiveTvSettings.BufferKey);
             if (logos) keys.Add(LiveTvSettings.LogosKey);
-            List<ContractEffectiveSettingEntry>? values = null;
-            try { values = (await api.GetContractEffectiveSettingsAsync(context, keys, ct: token)).Settings; }
-            catch (Exception ex) when (!token.IsCancellationRequested) { Debug.WriteLine($"Live TV settings could not be read: {ex}"); }
+            var values = (await api.ReadPlaybackSettingsAsync(context, keys, ct: token)).Settings;
+            CheckCurrent();
             // The group goes below what the page already holds, so its first showing waits for the page's own load.
-            if (_liveTv == null && ViewModel.LoadCommand.ExecutionTask is { IsCompleted: false } loading) await Task.WhenAny(loading);
-            if (!Current()) return;
+            if (previous == null && ViewModel.LoadCommand.ExecutionTask is { IsCompleted: false } loading) await Task.WhenAny(loading);
+            CheckCurrent();
 
-            _liveTv = new(api, context, owner, serverBuffer, logos,
-                values == null ? _liveTv?.Buffer : values.FirstOrDefault(value => value.Key == LiveTvSettings.BufferKey),
-                values == null ? _liveTv?.Logo : values.FirstOrDefault(value => value.Key == LiveTvSettings.LogosKey));
+            _liveTv = new(api, authority, serverBuffer, logos,
+                values.FirstOrDefault(value => value.Key == LiveTvSettings.BufferKey),
+                values.FirstOrDefault(value => value.Key == LiveTvSettings.LogosKey));
             RenderLiveTvSettings();
         }
-        catch (OperationCanceledException) { }
+        catch (Exception) when (token.IsCancellationRequested) { } // A retired request can also fault after cancellation.
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Live TV settings could not be read: {ex}");
+            _liveTv = null;
+            LiveTvBufferComboBox.IsEnabled = LiveTvLogosToggle.IsEnabled = false;
+            LiveTvBufferRow.Visibility = LiveTvLogosRow.Visibility = LiveTvSeparator.Visibility = Visibility.Collapsed;
+            ShowLiveTvRetry();
+            LiveTvSettingsCard.Visibility = Visibility.Visible;
+        }
         finally
         {
             if (ReferenceEquals(_liveTvRead, read)) _liveTvRead = null;
@@ -94,12 +109,10 @@ public sealed partial class SettingsPage
             LiveTvBufferRow.Visibility = shown.ServerBuffer != null ? Visibility.Visible : Visibility.Collapsed;
             LiveTvLogosRow.Visibility = shown.Logos ? Visibility.Visible : Visibility.Collapsed;
             LiveTvSeparator.Visibility = shown.ServerBuffer != null && shown.Logos ? Visibility.Visible : Visibility.Collapsed;
-            if (shown.ServerBuffer is { } serverSeconds && !_liveTvSavingBuffer) RenderLiveTvBuffer(serverSeconds, shown.Buffer);
-            if (!_liveTvSavingLogos)
-            {
-                LiveTvLogosToggle.IsOn = LiveTvSettings.LogosShown(shown.Logo);
-                LiveTvLogosToggle.IsEnabled = shown.Logo != null;
-            }
+            if (shown.ServerBuffer is { } serverSeconds) RenderLiveTvBuffer(serverSeconds, shown.Buffer);
+            if (shown.Logo != null) LiveTvLogosToggle.IsOn = LiveTvSettings.LogosShown(shown.Logo);
+            LiveTvLogosToggle.IsEnabled = shown.Logo != null;
+            if (shown.ServerBuffer != null && shown.Buffer == null || shown.Logos && shown.Logo == null) ShowLiveTvRetry();
             LiveTvSettingsCard.Visibility = Visibility.Visible;
             ReflowSettingsRows(LiveTvSettingsCard, SettingsViewportWidth < 768);
         }
@@ -126,46 +139,54 @@ public sealed partial class SettingsPage
 
     private async void LiveTvBufferComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_liveTvRendering || _liveTvSavingBuffer || _liveTv is not { Buffer: { } entry } shown
-            || LiveTvBufferComboBox.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
-        int? chosen = tag == LiveTvServerDefault ? null : int.Parse(tag, CultureInfo.InvariantCulture);
-        if (chosen == LiveTvSettings.OwnBuffer(entry)) return;
-        _liveTvSavingBuffer = true;
-        LiveTvBufferComboBox.IsEnabled = false;
-        await SaveLiveTvSettingAsync(shown, () => LiveTvSettings.SaveBufferAsync(shown.Api, shown.Context, chosen, entry.Source == "profile_device"));
-        _liveTvSavingBuffer = false;
-        await RefreshLiveTvSettingsAsync();
+        try
+        {
+            if (_liveTvRendering || _liveTv is not { Buffer: { } entry } shown
+                || LiveTvBufferComboBox.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+            int? chosen = tag == LiveTvServerDefault ? null : int.Parse(tag, CultureInfo.InvariantCulture);
+            if (chosen == LiveTvSettings.OwnBuffer(entry)) return;
+            await SaveLiveTvSettingAsync(shown, context => LiveTvSettings.SaveBufferAsync(shown.Api, context, chosen, entry.Source == "profile_device"));
+        }
+        catch (Exception ex) { Debug.WriteLine($"Live TV buffer edit failed: {ex}"); }
     }
 
     private async void LiveTvLogosToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (_liveTvRendering || _liveTvSavingLogos || _liveTv is not { Logo: { } entry } shown) return;
-        var chosen = LiveTvLogosToggle.IsOn;
-        if (chosen == LiveTvSettings.LogosShown(entry)) return;
-        _liveTvSavingLogos = true;
-        LiveTvLogosToggle.IsEnabled = false;
-        await SaveLiveTvSettingAsync(shown, () => LiveTvSettings.SaveLogosAsync(shown.Api, shown.Context, chosen, entry.Source == "profile_device"));
-        _liveTvSavingLogos = false;
-        await RefreshLiveTvSettingsAsync();
+        try
+        {
+            if (_liveTvRendering || _liveTv is not { Logo: { } entry } shown) return;
+            var chosen = LiveTvLogosToggle.IsOn;
+            if (chosen == LiveTvSettings.LogosShown(entry)) return;
+            await SaveLiveTvSettingAsync(shown, context => LiveTvSettings.SaveLogosAsync(shown.Api, context, chosen, entry.Source == "profile_device"));
+        }
+        catch (Exception ex) { Debug.WriteLine($"Live TV logo edit failed: {ex}"); }
     }
 
-    private static async Task SaveLiveTvSettingAsync(LiveTvShown shown, Func<Task> save)
+    private async Task SaveLiveTvSettingAsync(LiveTvShown shown, Func<ApiRequestContext, Task> save)
     {
-        if (!shown.Api.IsCurrentContext(shown.Context)) return;
-        try { await save(); }
+        var saving = shown with { Buffer = null, Logo = null };
+        _liveTv = saving;
+        try
+        {
+            LiveTvBufferComboBox.IsEnabled = LiveTvLogosToggle.IsEnabled = false;
+            LiveTvRetryButton.Visibility = Visibility.Collapsed;
+            // Transport catch-up retires requests, not the account, profile, device or permissions.
+            var (context, authority) = shown.Api.CaptureLiveTvContext();
+            if (authority != shown.Authority)
+                throw new OperationCanceledException("The profile, device or permissions changed.");
+            await save(context);
+        }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Live TV setting was not saved: {ex}");
-            if (shown.Api.IsCurrentContext(shown.Context))
-                App.Services.GetRequiredService<ToastService>().Error(L("web.settings.playback.saveFailed", "Failed to save playback setting"));
+            Debug.WriteLine($"Live TV setting change failed: {ex}");
+            App.Services.GetRequiredService<ToastService>().Error(ex is LiveTvOverrideClearException ? ex.Message
+                : L("web.settings.playback.saveFailed", "Failed to save playback setting"));
         }
-    }
-
-    /// <summary>After a save, kept or refused, the server's value is what the controls show.</summary>
-    private async Task RefreshLiveTvSettingsAsync()
-    {
-        if (ActiveSettingsSection == "Playback") await LoadLiveTvSettingsAsync();
-        else RenderLiveTvSettings();
+        finally
+        {
+            // Navigation or a newer load owns its own reconciliation. Never restore the old source.
+            if (ReferenceEquals(_liveTv, saving)) await LoadLiveTvSettingsAsync();
+        }
     }
 
     /// <summary>A server before the TV keys asks nothing more: its definitions hold none of them.</summary>

@@ -1054,6 +1054,8 @@
                                           AutomationProperties.Name="Channel logos on screen" loc:Localized.Name="settingsManifest.tv.on_screen_logos.label"
                                           Toggled="LiveTvLogosToggle_Toggled" />
                         </Grid>
+                        <Button x:Name="LiveTvRetryButton" Visibility="Collapsed" Margin="0,12,0,0"
+                                Content="Retry" Click="LiveTvRetryButton_Click" />
                     </StackPanel>
                 </Border>
             </StackPanel>

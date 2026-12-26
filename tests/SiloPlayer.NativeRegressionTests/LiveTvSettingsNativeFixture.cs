@@ -31,6 +31,8 @@ internal static class LiveTvSettingsNativeFixture
         parent.RequestedTheme = ElementTheme.Dark;
         await OlderServerAsync(parent);
         await ProfileGroupAsync(parent);
+        await ReconciliationAsync(parent);
+        await CrossSurfaceAsync(parent);
         await DevicePageAsync(parent);
     }
 
@@ -143,6 +145,112 @@ internal static class LiveTvSettingsNativeFixture
             Program.Log("PASS: an unknown stored amount is shown and kept, and the group stacks in a narrow window.");
         }
         finally { parent.Children.Remove(shell); await Task.Delay(100); }
+    }
+
+    private static async Task ReconciliationAsync(StackPanel parent)
+    {
+        using var host = new Host(new Wire { Capability = Full });
+        var wire = host.Wire;
+        wire.Stored[(LiveTvSettings.BufferKey, "profile")] = "5";
+        wire.Stored[(LiveTvSettings.BufferKey, "profile_device")] = "10";
+        var (page, shell) = Show(parent, 1440);
+        try
+        {
+            var combo = (ComboBox)page.FindName("LiveTvBufferComboBox");
+            var toggle = (ToggleSwitch)page.FindName("LiveTvLogosToggle");
+            var retry = (Button)page.FindName("LiveTvRetryButton");
+            await Until(() => Selected(combo) == "10 seconds extra" && toggle.IsEnabled);
+            Check(host.Client.TryInvalidateAccessContext(host.Client.CaptureContext(), out _, transportCatchUp: true), "simulate reconnect");
+            wire.FailEffective = true;
+            toggle.IsOn = false;
+            await Until(() => retry.Visibility == Visibility.Visible);
+            Check(wire.Stored[(LiveTvSettings.LogosKey, "profile")] == "false" && !toggle.IsEnabled && Card(page).Visibility == Visibility.Visible,
+                "the first edit after reconnect committed, but the failed refresh is not authoritative");
+            wire.FailEffective = false;
+            Invoke(page, "LiveTvRetryButton_Click", retry, new RoutedEventArgs());
+            await Until(() => toggle.IsEnabled && !toggle.IsOn);
+
+            wire.FailEffective = true;
+            combo.SelectedItem = Item(combo, "Server default (5 seconds extra)");
+            await Until(() => retry.Visibility == Visibility.Visible);
+            Check(!combo.IsEnabled && !wire.Stored.Keys.Any(pair => pair.Key == LiveTvSettings.BufferKey),
+                "both deletes committed without restoring the obsolete device source");
+            wire.FailEffective = false;
+            Invoke(page, "LiveTvRetryButton_Click", retry, new RoutedEventArgs());
+            await Until(() => combo.IsEnabled && Selected(combo) == "Server default (5 seconds extra)");
+            Check(wire.Writes.Count == 3, "retry only reads");
+
+            var reads = wire.EffectiveReads.Count;
+            var fault = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.EffectiveHold = fault.Task;
+            var retired = (Task)Invoke(page, "LoadLiveTvSettingsAsync")!;
+            await Until(() => wire.EffectiveReads.Count > reads);
+            fault.SetException(new ApiException("fixture", "retired read", 500));
+            // Cancel on this dispatcher turn, before the faulted read resumes on the UI thread.
+            Invoke(page, "CancelLiveTvSettingsRead");
+            wire.EffectiveHold = null;
+            await (Task)Invoke(page, "LoadLiveTvSettingsAsync")!;
+            await retired;
+            Check(toggle.IsEnabled && !toggle.IsOn && retry.Visibility == Visibility.Collapsed, "a late fault cannot replace the new read");
+
+            host.Client.InvalidateAccessContext();
+            toggle.IsOn = true;
+            await Until(() => toggle.IsEnabled && !toggle.IsOn);
+            Check(wire.Writes.Count == 3, "permission changes do not authorize a stale edit");
+            Program.Log("PASS: failed TV reconciliation, retry, transport catch-up, permission changes and retired faults.");
+        }
+        finally { parent.Children.Remove(shell); await Task.Delay(100); }
+    }
+
+    private static async Task CrossSurfaceAsync(StackPanel parent)
+    {
+        var put = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var host = new Host(new Wire { Capability = Full, ProfileHold = put.Task });
+        var wire = host.Wire;
+        var deviceKey = (LiveTvSettings.BufferKey, "profile_device");
+        wire.Stored[deviceKey] = "10";
+        var (page, shell) = Show(parent, 1440);
+        var rows = new StackPanel { Width = 900 };
+        parent.Children.Add(rows);
+        try
+        {
+            var combo = (ComboBox)page.FindName("LiveTvBufferComboBox");
+            await Until(() => Selected(combo) == "10 seconds extra");
+            combo.SelectedItem = Item(combo, "5 seconds extra");
+            await Until(() => wire.Writes.Count == 1);
+            Invoke(page, "ShowSettingsOverview");
+            var device = new UserDevice { DeviceId = "here", IsCurrentDevice = true, DevicePlatform = "windows", ProfileId = "primary-fixture" };
+            var detail = (Task)Invoke(page, "LoadDeviceDetailAsync", device, rows, (Func<Task>)(() => Task.CompletedTask),
+                (Action<int>)(_ => { }), (Action<bool>)(_ => { }))!;
+            await Task.Yield();
+            Check(!detail.IsCompleted && wire.EffectiveReads.Count == 1, "device detail waits for the profile PUT and override DELETE");
+            put.SetResult();
+            await detail;
+            rows.UpdateLayout();
+            var deviceCombo = Descendants(rows).OfType<ComboBox>().Single();
+            Check(Selected(deviceCombo) == "5 seconds extra" && !wire.Stored.ContainsKey(deviceKey), "device sees completed profile save");
+            deviceCombo.SelectedItem = Item(deviceCombo, "10 seconds extra");
+            await Until(() => wire.Stored.GetValueOrDefault(deviceKey) == "10");
+
+            wire.EffectiveHold = read.Task;
+            Invoke(page, "ShowSettingsDetail", (Button)page.FindName("PlaybackTab"));
+            await Until(() => wire.EffectiveReads.Count == 3);
+            Check(!combo.IsEnabled, "the retained profile choice cannot be edited during the replacement read");
+            combo.SelectedItem = Item(combo, "Automatic");
+            Check(wire.Writes.Count == 3, "a stale selection cannot write");
+            read.SetResult();
+            await Until(() => combo.IsEnabled && Selected(combo) == "10 seconds extra");
+            combo.SelectedItem = Item(combo, "Automatic");
+            await Until(() => combo.IsEnabled && wire.Writes.Count == 5);
+            Check(!wire.Stored.ContainsKey(deviceKey) && Selected(combo) == "Automatic", "the fresh device source causes the override to be cleared");
+            Program.Log("PASS: Live TV device and profile changes respect pending writes and fresh override sources.");
+        }
+        finally
+        {
+            put.TrySetResult(); read.TrySetResult();
+            parent.Children.Remove(rows); parent.Children.Remove(shell); await Task.Delay(100);
+        }
     }
 
     private static async Task DevicePageAsync(StackPanel parent)
@@ -261,6 +369,7 @@ internal static class LiveTvSettingsNativeFixture
         private readonly HttpClient _http;
         private readonly ServiceProvider _services;
         internal Wire Wire { get; }
+        internal SiloApiClient Client => _services.GetRequiredService<SiloApiClient>();
 
         internal Host(Wire wire)
         {
@@ -302,6 +411,9 @@ internal static class LiveTvSettingsNativeFixture
         /// <summary>The TV capability document; null is a server without the route.</summary>
         internal string? Capability;
         internal Task? CapabilityHold;
+        internal Task? ProfileHold;
+        internal Task? EffectiveHold;
+        internal bool FailEffective;
         internal int ManifestRevision = 39;
         internal bool RefuseWrites;
         internal int CapabilityReads;
@@ -324,6 +436,8 @@ internal static class LiveTvSettingsNativeFixture
             if (path == "/api/v2/settings/values/effective")
             {
                 EffectiveReads.Add(query);
+                if (EffectiveHold != null) await EffectiveHold;
+                if (FailEffective) return Json(HttpStatusCode.InternalServerError, "{\"title\":\"Fixture read failure\"}");
                 var items = query.TrimStart('?').Split('&').Where(part => part.StartsWith("keys=", StringComparison.Ordinal)).Select(part => part[5..])
                     .Where(key => key.StartsWith("tv.", StringComparison.Ordinal) || key == "player.hdr_enabled")
                     .Select(Effective);
@@ -335,6 +449,7 @@ internal static class LiveTvSettingsNativeFixture
                 var scope = query.TrimStart('?').Split('&').Single(part => part.StartsWith("scope=", StringComparison.Ordinal))[6..];
                 var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct);
                 Writes.Add((request.Method.Method, key, scope, body));
+                if (scope == "profile" && ProfileHold != null) await ProfileHold;
                 if (RefuseWrites) return Json(HttpStatusCode.InternalServerError, "{\"title\":\"Fixture refusal\"}");
                 if (request.Method == HttpMethod.Put) Stored[(key, scope)] = JsonDocument.Parse(body).RootElement.GetProperty("value").GetRawText();
                 else if (!Stored.Remove((key, scope))) return Json(HttpStatusCode.NotFound, "{\"title\":\"Not found\"}");

@@ -69,10 +69,8 @@ public static class LiveTvSettings
 
     /// <summary>Saves the profile's amount; null takes the server's default again. Either way no override of this device stays in front of it.</summary>
     public static Task SaveBufferAsync(SettingsApi api, ApiRequestContext context, int? seconds, bool hasDeviceOverride, CancellationToken ct = default)
-        => seconds is { } chosen
-            ? api.SaveProfileDefaultAsync(context, BufferKey, chosen, hasDeviceOverride, ct)
-            : api.ResetProfileDefaultAsync(context, BufferKey, ct);
+        => api.SaveLiveTvProfileAsync(context, BufferKey, seconds, hasDeviceOverride, ct);
 
     public static Task SaveLogosAsync(SettingsApi api, ApiRequestContext context, bool shown, bool hasDeviceOverride, CancellationToken ct = default)
-        => api.SaveProfileDefaultAsync(context, LogosKey, shown, hasDeviceOverride, ct);
+        => api.SaveLiveTvProfileAsync(context, LogosKey, shown, hasDeviceOverride, ct);
 }

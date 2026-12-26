@@ -112,6 +112,41 @@ public sealed class LiveTvSettingsTests
     }
 
     [Fact]
+    public async Task AFailedOverrideClearIsReportedAsAPartialSaveAndDoesNotBlockReads()
+    {
+        var (api, handler) = Create();
+        handler.DeleteStatus = HttpStatusCode.BadRequest;
+        var context = api.CaptureContext();
+        var error = await Assert.ThrowsAsync<LiveTvOverrideClearException>(() =>
+            LiveTvSettings.SaveLogosAsync(api, context, shown: false, hasDeviceOverride: true));
+        Assert.IsType<ApiException>(error.InnerException);
+        await api.ReadPlaybackSettingsAsync(context, [LiveTvSettings.LogosKey]);
+        Assert.Equal(["PUT", "DELETE", "GET"], handler.Requests.Select(request => request.Method));
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(null)]
+    public async Task DeviceWriteAndReadWaitForBothPartsOfProfileChange(int? seconds)
+    {
+        var (api, handler) = Create();
+        var context = api.CaptureContext();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.FirstResponse = release.Task;
+        var profile = LiveTvSettings.SaveBufferAsync(api, context, seconds, hasDeviceOverride: true);
+        var device = api.RunDeviceSettingWriteAsync(context, LiveTvSettings.BufferKey, () =>
+            api.SetContractSettingValueAsync(context, LiveTvSettings.BufferKey, "profile_device", 10));
+        var read = api.ReadPlaybackSettingsAsync(context, [LiveTvSettings.BufferKey]);
+        Assert.False(device.IsCompleted);
+        Assert.False(read.IsCompleted);
+        release.SetResult();
+        await Task.WhenAll(profile, device, read);
+        Assert.Equal([seconds == null ? "DELETE" : "PUT", "DELETE", "PUT", "GET"], handler.Requests.Select(request => request.Method));
+        Assert.Contains("scope=profile_device", handler.Requests[1].Path);
+        Assert.Contains("scope=profile_device", handler.Requests[2].Path);
+    }
+
+    [Fact]
     public void TheSettingsTypeTableKnowsTheTvKeys()
     {
         Assert.Equal("5", Assert.IsType<JsonElement>(SettingsV2Values.Parse("tv.live_buffer_seconds", "5")).GetRawText());
@@ -175,12 +210,14 @@ public sealed class LiveTvSettingsTests
     {
         public List<(string Method, string Path, string Body)> Requests { get; } = [];
         public HttpStatusCode DeleteStatus { get; set; } = HttpStatusCode.NoContent;
+        public Task? FirstResponse { get; set; }
         public string Capability { get; set; } = "{}";
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.PathAndQuery;
             Requests.Add((request.Method.Method, path, request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct)));
+            if (Requests.Count == 1 && FirstResponse != null) await FirstResponse;
             var status = request.Method == HttpMethod.Delete ? DeleteStatus : HttpStatusCode.OK;
             var body = path.EndsWith("/tv/capabilities", StringComparison.Ordinal) ? Capability : "{}";
             return new(status) { Content = new StringContent(status == HttpStatusCode.NoContent ? "" : body, Encoding.UTF8, "application/json") };

@@ -398,7 +398,7 @@ public sealed partial class SettingsPage
             var definitions = await OfferedDeviceSettingsAsync(DeviceSettingDisplay.ForRevision(capabilities.Revision));
             if (generation != _deviceDetailGeneration) return;
             await api.PendingNextUpSave;
-            var effective = await api.GetContractEffectiveSettingsAsync(context, definitions.Select(definition => definition.Key), device.DeviceId, device.ProfileId);
+            var effective = await api.ReadPlaybackSettingsAsync(context, definitions.Select(definition => definition.Key), device);
             if (generation != _deviceDetailGeneration || !api.IsCurrentContext(context)) return;
             var values = effective.Settings.ToDictionary(value => value.Key, StringComparer.Ordinal);
             var retainedOnDevice = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -449,7 +449,7 @@ public sealed partial class SettingsPage
                     {
                         await api.PendingNextUpSave;
                         if (generation != _deviceDetailGeneration || !api.IsCurrentContext(context)) return;
-                        await api.ClearUserDeviceSettingsAsync(device.DeviceId, device.ProfileId);
+                        await api.RunDeviceSettingWriteAsync(context, null, () => api.ClearUserDeviceSettingsAsync(device.DeviceId, device.ProfileId));
                         if (device.IsCurrentDevice && !forSomeoneElse && api.IsCurrentContext(context))
                             api.NotifyLocalizedSettingChanged(NextUpPromptTiming.SettingKey);
                         Toast(L("web.settings.device.resetDone", "Removed the changes on this device"));
@@ -943,7 +943,8 @@ public sealed partial class SettingsPage
                 SetSettingsEnabled(row, false);
                 // A nullable selection is an explicit override. Only the
                 // separate Use your setting button removes the device row.
-                await api.SetContractSettingValueAsync(context, definition.Key, "profile_device", value, device.DeviceId, device.ProfileId);
+                await api.RunDeviceSettingWriteAsync(context, definition.Key, () =>
+                    api.SetContractSettingValueAsync(context, definition.Key, "profile_device", value, device.DeviceId, device.ProfileId));
                 if (generation == _deviceDetailGeneration && api.IsCurrentContext(context) && definition.Key == "ui.title_art") ViewModel.PublishTitleArtPreferenceChanged();
             }
             catch (Exception ex) { Toast($"Could not save {definition.Label}: {ex.DisplayMessage()}", error: true); }
@@ -1081,7 +1082,8 @@ public sealed partial class SettingsPage
             try
             {
                 reset.IsEnabled = false;
-                await api.DeleteContractSettingValueAsync(resetContext, key, "profile_device", device.DeviceId, device.ProfileId);
+                await api.RunDeviceSettingWriteAsync(resetContext, key, () =>
+                    api.DeleteContractSettingValueAsync(resetContext, key, "profile_device", device.DeviceId, device.ProfileId));
                 if (resetGeneration != _deviceDetailGeneration || !api.IsCurrentContext(resetContext)) return;
                 if (key == "ui.title_art") ViewModel.PublishTitleArtPreferenceChanged();
                 Toast("Device override cleared");
