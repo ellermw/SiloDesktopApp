@@ -189,9 +189,14 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         if (ChecksProblems || ChecksDownloads)
         {
             LeaveTab();
-            var skeleton = AdminInsightsLayout.CardSkeleton(256);
-            AutomationProperties.SetAutomationId(skeleton, ChecksProblems ? "AdminInsightsCheckingProblems" : "AdminInsightsCheckingDownloads");
-            _content.Content = skeleton;
+            if (_capabilitiesError is { } error)
+                _content.Content = AdminInsightsUi.SectionError(error, () => _ = RefreshAsync());
+            else
+            {
+                var skeleton = AdminInsightsLayout.CardSkeleton(256);
+                AutomationProperties.SetAutomationId(skeleton, ChecksProblems ? "AdminInsightsCheckingProblems" : "AdminInsightsCheckingDownloads");
+                _content.Content = skeleton;
+            }
             RenderDetail();
             return;
         }

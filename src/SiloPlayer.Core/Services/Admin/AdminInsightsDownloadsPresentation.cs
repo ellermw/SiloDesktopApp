@@ -101,8 +101,12 @@ public sealed class AdminInsightsDownloadPages
             next = info.NextCursor;
             if (string.IsNullOrWhiteSpace(next) || !AdminPaging.IsValidCursor(next))
                 throw new AdminListInconsistentException(AdminListProblem.MissingContinuation);
+            if (!page.Items.Exists(item => !_ids.Contains(item.Id)))
+                throw new AdminListInconsistentException(AdminListProblem.InvalidPage);
             if (!_cursors.Add(next)) throw new AdminListInconsistentException(AdminListProblem.RepeatedContinuation);
         }
+        else if (!string.IsNullOrEmpty(page.Page?.NextCursor))
+            throw new AdminListInconsistentException(AdminListProblem.InvalidPage);
         foreach (var item in page.Items)
             if (_ids.Add(item.Id)) _rows.Add(item);
         PageCount++;

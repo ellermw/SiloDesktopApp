@@ -15,6 +15,7 @@ public sealed partial class AdminInsightsPage
     private enum ProblemsSupport { NotRead, Reading, Present, Absent, Failed }
     private ProblemsSupport _problemsSupport;
     private MonitorAuthorityLease? _capabilitiesLease;
+    private string? _capabilitiesError;
 
     internal bool HasProblems => _problemsSupport == ProblemsSupport.Present;
 
@@ -28,7 +29,9 @@ public sealed partial class AdminInsightsPage
     private AdminInsightsTab UrlTab => AdminInsightsFilterState.Parse(Location, LocalTimezone, Today).Tab;
 
     private bool ChecksProblems => AwaitsCapabilities(AdminInsightsTab.Problems);
-    private bool ChecksDownloads => AwaitsCapabilities(AdminInsightsTab.Downloads);
+    // A failed probe cannot decide whether a detail link needs Downloads or Activity filters.
+    private bool ChecksDownloads => AwaitsCapabilities(AdminInsightsTab.Downloads) ||
+        _problemsSupport == ProblemsSupport.Failed && UrlTab == AdminInsightsTab.Downloads;
 
     /// <summary>The location names a tab only the capabilities can offer, and they have not answered yet.</summary>
     private bool AwaitsCapabilities(AdminInsightsTab tab) => _insights != null && _authority != null && UrlTab == tab &&
@@ -42,8 +45,10 @@ public sealed partial class AdminInsightsPage
         _capabilitiesLease?.Dispose();
         _capabilitiesLease = lease;
         _problemsSupport = ProblemsSupport.Reading;
+        _capabilitiesError = null;
         bool Owns() => _active && lease.IsCurrent && ReferenceEquals(_capabilitiesLease, lease);
         ProblemsSupport answer;
+        string? error = null;
         var pages = false;
         var downloads = false;
         try
@@ -57,9 +62,11 @@ public sealed partial class AdminInsightsPage
             HttpRequestException or System.Text.Json.JsonException)
         {
             // Not an answer: Refresh asks again.
+            error = e.Message;
             answer = ProblemsSupport.Failed;
         }
         if (!Owns()) return;
+        _capabilitiesError = error;
         _problemsSupport = answer;
         _problemPages = pages;
         HasDownloads = downloads;
@@ -72,6 +79,7 @@ public sealed partial class AdminInsightsPage
     {
         _capabilitiesLease?.Dispose();
         _capabilitiesLease = null;
+        _capabilitiesError = null;
         _problemsSupport = ProblemsSupport.NotRead;
         _problemPages = false;
         HasDownloads = false;

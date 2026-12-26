@@ -201,6 +201,19 @@ public sealed class AdminInsightsDownloadsTests
     }
 
     [Fact]
+    public async Task AnEmptyFirstPageWithMoreOrATerminalPageWithACursorIsRejected()
+    {
+        var terminal = Page("c2", Transfer());
+        terminal.Page!.HasMore = false;
+        foreach (var bad in new[] { Page("c2"), terminal })
+        {
+            var error = await Assert.ThrowsAsync<AdminListInconsistentException>(() =>
+                AdminInsightsDownloadPages.ReadAsync((_, _) => Task.FromResult(bad), 1));
+            Assert.Equal(AdminListProblem.InvalidPage, error.Problem);
+        }
+    }
+
+    [Fact]
     public async Task BadContinuationPagesDoNotChangeTheListOrConsumeTheRetryCursor()
     {
         var response = Page("c2", Transfer("3"));
@@ -227,7 +240,14 @@ public sealed class AdminInsightsDownloadsTests
         await Reject(AdminListProblem.MissingContinuation);
         response = Page("c4", Enumerable.Repeat(Transfer("3"), AdminInsightsApi.DownloadsPageSize + 1).ToArray());
         await Reject(AdminListProblem.OversizedPage);
+        response = Page("c4");
+        await Reject(AdminListProblem.InvalidPage);
+        response = Page("c4", Transfer("1"), Transfer("2"));
+        await Reject(AdminListProblem.InvalidPage);
         response = Page("c4", Transfer("3"));
+        response.Page!.HasMore = false;
+        await Reject(AdminListProblem.InvalidPage);
+        response = Page("c4", Transfer("2"), Transfer("3"));
         Assert.True(await pages.LoadMoreAsync());
         Assert.Null(pages.MoreError);
         Assert.Equal(["1", "2", "3"], pages.Rows.Select(row => row.Id));

@@ -331,8 +331,14 @@ internal static partial class AdminMonitorShellNativeFixture
         await Open(Request(("tab", "downloads"), ("title", "download-detail"), ("user_id", "7"), ("library_id", "4")));
         await Wait(() => insights.IsLoaded && Find<FrameworkElement>(insights, "AdminInsightsCheckingDownloads") != null);
         Check(DetailReads().Length == 0 && Field(insights, "_panel") == null, "Downloads waits for capabilities before mounting the detail panel");
+        data.FailCapabilities = true;
         data.HoldCapabilities = null;
         gate.SetResult();
+        await Wait(() => Retry() is { IsEnabled: true });
+        Check(DetailReads().Length == 0 && Field(insights, "_panel") == null && Live() == null && Refresh() is { IsEnabled: true },
+            "a failed capability check leaves the Downloads detail closed and Refresh accessible");
+        data.FailCapabilities = false;
+        await Click(Retry);
         await Wait(() => DetailReads().Length != 0);
         Check(DetailReads() is [var detail] && detail.Contains("&user_id=7", StringComparison.Ordinal) && !detail.Contains("library_id", StringComparison.Ordinal),
             "the title is read once for the Downloads account without the hidden library");
