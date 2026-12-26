@@ -388,6 +388,16 @@ public sealed class CatchMeUpDialog : ContentDialog
         text.FontFamily = (FontFamily)Application.Current.Resources["ThemeFontFamily"];
         foreach (var name in new[] { "HyperlinkForeground", "HyperlinkForegroundPointerOver", "HyperlinkForegroundPressed" })
             text.Resources[name] = Brush("PrimaryTextBrush");
+        var cited = new StackPanel();
+        var quote = new Border
+        {
+            Name = "CatchUpCitedLine",
+            Child = cited,
+            Margin = new Thickness(0, 8, 0, 0),
+            Padding = new Thickness(12, 0, 0, 0),
+            BorderThickness = new Thickness(2, 0, 0, 0),
+            BorderBrush = Brush("BorderBrush"),
+        };
         var paragraph = new Paragraph();
         var ranges = new (int Start, int Length)[sentences.Count];
         var offset = 0;
@@ -409,16 +419,6 @@ public sealed class CatchMeUpDialog : ContentDialog
         }
         text.Blocks.Add(paragraph);
         panel.Children.Add(text);
-        var cited = new StackPanel();
-        var quote = new Border
-        {
-            Name = "CatchUpCitedLine",
-            Child = cited,
-            Margin = new Thickness(0, 8, 0, 0),
-            Padding = new Thickness(12, 0, 0, 0),
-            BorderThickness = new Thickness(2, 0, 0, 0),
-            BorderBrush = Brush("BorderBrush"),
-        };
         panel.Children.Add(quote);
 
         void Show()

@@ -146,7 +146,7 @@ public sealed class TitleRecapSession : IDisposable
         catch (Exception error)
         {
             if (IsStale(sequence, _applied, fileId)) return true;
-            var transient = TvApi.IsTransient(error);
+            var transient = TvProblems.IsTransient(error);
             if (open && !LastSeasonLoaded) LastSeasonFailed = true;
             // An answer about another file says nothing about the one the page plays now.
             if (!transient && fileId is { } asked && Read?.Target is { } held && held.FileId != asked.ToString(CultureInfo.InvariantCulture))
@@ -302,7 +302,7 @@ public sealed class TitleRecapSession : IDisposable
         catch (Exception error)
         {
             // A passing failure is read again the next time the recap is read.
-            if (key == _earlierKey && TvApi.IsTransient(error)) _earlierKey = null;
+            if (key == _earlierKey && TvProblems.IsTransient(error)) _earlierKey = null;
         }
     }
 

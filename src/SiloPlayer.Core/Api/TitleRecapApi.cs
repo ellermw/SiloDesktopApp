@@ -120,7 +120,7 @@ public sealed class TitleRecapApi
             {
                 return await _client.SendRequestAsync<TitleRecapSection>(context, HttpMethod.Post, path, body, ct).ConfigureAwait(false);
             }
-            catch (Exception error) when (attempt < Retries && !ct.IsCancellationRequested && TvApi.IsTransient(error))
+            catch (Exception error) when (attempt < Retries && !ct.IsCancellationRequested && TvProblems.IsTransient(error))
             {
                 var wait = TimeSpan.FromSeconds(Math.Max(1 << attempt, (error as ApiException)?.RetryAfterSeconds ?? 0));
                 await _delay(wait, ct).ConfigureAwait(false);
