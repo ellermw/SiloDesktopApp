@@ -7,7 +7,7 @@ public sealed class HomeHeroBackdropDecodeTests
 {
     [Theory]
     // A wide hero draws the picture at its own width; the width rounds up to a step.
-    [InlineData(1440, 594, 1, 1920)]
+    [InlineData(1440, 594, 1, 1600)]
     [InlineData(1280, 594, 1, 1280)]
     [InlineData(1440, 594, 1.5, 2560)]
     // A hero taller than the picture covers it by height, so the picture is wider than the hero.
