@@ -24,8 +24,8 @@ public static class SubtitleSyncPolicy
         if (current.Id != incoming.Id) return incoming.CreatedAt > current.CreatedAt ||
             (incoming.CreatedAt == current.CreatedAt && long.TryParse(incoming.Id, out var nextId) && long.TryParse(current.Id, out var oldId) && nextId > oldId);
         static int Stage(SubtitleSyncJob job) => job.Status switch { "pending" => 0, "running" => 1, _ => 2 };
-        // A running job may go back to analyzing from 0: it then listens to
-        // another audio track. Only an earlier stage is an older answer.
+        // A fresh snapshot can restart at zero on another audio track.
+        // Phase and percentage do not establish observation order.
         return Stage(incoming) >= Stage(current);
     }
     public static string? Key(SubtitleTrackInfo track)
@@ -45,8 +45,11 @@ public static class SubtitleSyncPolicy
     };
     public static string Phase(SubtitleSyncJob job) => job.Phase switch
     {
-        "analyzing" => "Listening to the audio…", "matching" => "Matching lines to speech…", _ => "Waiting to start…"
+        "analyzing" => "Listening to the audio…", "matching" => "Matching lines to speech…",
+        _ when job.Status == "running" => "Syncing subtitles…", _ => "Waiting to start…"
     };
+    public static int? ProgressPercent(SubtitleSyncJob job) => job.Progress is double progress
+        ? (int)Math.Round(Math.Clamp(progress, 0, 1) * 100) : null;
     public static string Describe(SubtitleTiming timing)
     {
         var parts = new List<string>();
@@ -69,4 +72,41 @@ public static class SubtitleSyncPolicy
         "failed" => "Sync failed", "synced" when !state.Timing.IsIdentity => "Synced " + Describe(state.Timing),
         _ => state.Timing.IsIdentity ? "Original timing" : "Timing adjusted " + Describe(state.Timing)
     };
+}
+
+internal enum SubtitleSyncUpdate { Ignored, ReadCurrent, Applied }
+
+// Per-key observations are serialized by the player's subtitle sync gate.
+internal class SubtitleSyncObservation
+{
+    public SubtitleSyncState State = new();
+    public long Revision;
+    public DateTimeOffset? LastPush;
+    public bool PollStopped;
+    public string? Error, WatchedJobId;
+
+    public SubtitleSyncUpdate Observe(SubtitleSyncState next, bool fromPush)
+    {
+        if ((fromPush || next.Sync != null) && !SubtitleSyncPolicy.AcceptJob(State.Sync, next.Sync))
+            return SubtitleSyncUpdate.Ignored;
+
+        // HTTP and realtime have no common progress sequence. Even a higher
+        // percentage can be from the previous track after an HTTP-observed retry.
+        if (fromPush && State.Sync is { Status: "running" } current &&
+            next.Sync is { Status: "running" } incoming && current.Id == incoming.Id)
+            return SubtitleSyncUpdate.ReadCurrent;
+
+        if (fromPush) LastPush = DateTimeOffset.UtcNow;
+        State = next;
+        Revision++;
+        return SubtitleSyncUpdate.Applied;
+    }
+
+    public bool TryFailRead(SubtitleSyncObservation? current, long sentRevision)
+    {
+        if (!ReferenceEquals(this, current) || !SubtitleSyncPolicy.CanApplyObservation(sentRevision, Revision)) return false;
+        PollStopped = true;
+        Error = "Couldn't check sync status. Reload to try again.";
+        return true;
+    }
 }
