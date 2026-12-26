@@ -53,7 +53,11 @@ internal static partial class LivePageNativeFixture
 
     private static async Task<GuideProbe> OpenGuideAsync(IServiceProvider provider)
     {
+        // The page is out of the window before it comes back, as when somebody leaves it: it is kept, and learns of both.
+        var last = provider.GetRequiredService<NavigationService>().Frame?.Content as LivePage;
         provider.GetRequiredService<NavigationService>().Navigate<Page>();
+        if (last != null) await Until(() => !last.IsLoaded, "the page is left");
+        await Task.Delay(100);
         provider.GetRequiredService<ILivePage>().Open(null, null);
         await Until(() => provider.GetRequiredService<NavigationService>().Frame?.Content is LivePage { IsLoaded: true } page && GuideProbe.Of(page) is { IsFilled: true }, "the guide is open and filled");
         await Task.Delay(500);
@@ -302,6 +306,7 @@ internal static partial class LivePageNativeFixture
                 await Task.Delay(900);
                 await CaptureAsync(s_root, "live-guide-arabic-1440.png");
                 var across = guide.Root.TransformToVisual(s_root);
+                Check(!Shows(LivePageOf(provider), "Full Guide") && !Shows(LivePageOf(provider), "No listings"), "the page speaks the language that was chosen");
                 Check(across.TransformPoint(new(100, 0)).X > across.TransformPoint(default).X && guide.Layout.LanesWidth > 400, "time runs left to right in every language");
                 CheckTexts(guide, "in Arabic");
             }

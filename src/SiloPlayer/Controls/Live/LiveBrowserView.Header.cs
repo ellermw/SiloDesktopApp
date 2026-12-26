@@ -62,6 +62,8 @@ internal sealed partial class LiveBrowserView
             Label = LiveUi.Text(textSize, FontWeights.SemiBold);
             Count = LiveUi.Text(12, FontWeights.Medium).Tabular();
             Label.VerticalAlignment = Count.VerticalAlignment = VerticalAlignment.Center;
+            // At 125% the space between them is rounded up, and what comes last would lose its end for a part of a pixel.
+            Count.TextTrimming = TextTrimming.None;
             var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
             if (icon != null)
             {

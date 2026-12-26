@@ -243,11 +243,20 @@ internal static partial class LivePageNativeFixture
             {
                 await Task.Delay(8);
                 part = Math.Min(1, clock.Elapsed.TotalMilliseconds / ms);
-                SetCursorPos((int)Math.Round(start.X + (end.X - start.X) * part), (int)Math.Round(start.Y + (end.Y - start.Y) * part));
+                Move((int)Math.Round(start.X + (end.X - start.X) * part), (int)Math.Round(start.Y + (end.Y - start.Y) * part));
             }
             await Task.Delay(ms > 120 ? 60 : 4);
             // Nothing is pressed or turned anywhere but in this window.
             if (!IsOver) throw new InvalidOperationException("Something else stands over the fixture's window.");
+        }
+
+        /// <summary>As the mouse itself reports it: a window is not told of a pointer that is only put somewhere.</summary>
+        private static void Move(int x, int y)
+        {
+            // Over all screens, in 65,536ths of their width and height.
+            var (left, top, width, height) = (GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79));
+            static uint Part(int at, int whole) => (uint)((at * 65536L + 32768) / whole);
+            mouse_event(0x0001 | 0x8000 | 0x4000, Part(x - left, width), Part(y - top, height), 0, 0);
         }
 
         internal void Down() { _down = true; mouse_event(2, 0, 0, 0, 0); }
@@ -270,6 +279,7 @@ internal static partial class LivePageNativeFixture
         [DllImport("user32.dll")] private static extern bool GetCursorPos(out ScreenPoint point);
         [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref ScreenPoint point);
+        [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
         [DllImport("user32.dll")] private static extern nint WindowFromPoint(ScreenPoint point);
         [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flag);

@@ -142,6 +142,8 @@ internal sealed class ProgramPanelView : UserControl
         }
         Content = _card ? words : new StackPanel { Children = { _picture, words } };
         NamePanel();
+        // Inside buttons that are not shown yet, where no walk of the page finds them.
+        foreach (var text in new[] { _openText, _creditsText, _watchText }) LiveUi.Read(text);
     }
 
     /// <summary>The panel's first button: what the focus goes to as it opens.</summary>
