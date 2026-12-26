@@ -48,6 +48,7 @@ internal static class ActivateDeviceNativeFixture
             await Guard("ResultsAsync", () => ResultsAsync(parent, field));
             await Guard("DecisionRulesAsync", () => DecisionRulesAsync(parent, field));
             await Guard("QuickConnectAsync", () => QuickConnectAsync(parent, field));
+            await Guard("QuickConnectCatchUpAsync", () => QuickConnectCatchUpAsync(parent, field));
             await Guard("QuickConnectConflictAsync", () => QuickConnectConflictAsync(parent, field));
             await Guard("BackAsync", () => BackAsync(parent, field));
             if (Failures.Count > 0) throw new InvalidOperationException(string.Join(Environment.NewLine, Failures));
@@ -424,6 +425,27 @@ internal static class ActivateDeviceNativeFixture
         await scene.CaptureAsync("activate-quick-connect-approved");
     }
 
+    private static async Task QuickConnectCatchUpAsync(StackPanel parent, FieldInfo field)
+    {
+        await using var scene = new Scene(field);
+        await scene.OpenAsync(parent, signedIn: true, token: null, code: QuickConnect);
+        await WaitAsync(() => scene.Vm.ShowQuickConnectChoices, 4000, "Quick Connect profiles before catch-up");
+        scene.Vm.ChooseQuickConnectProfile("p-kids");
+        scene.Vm.QuickConnectPin = "1234";
+        var gate = scene.Wire.DecisionGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var approval = scene.Vm.ApproveQuickConnectCommand.ExecuteAsync(null);
+        const string handoff = "POST /api/v2/auth/device/approve-handoff ";
+        await WaitAsync(() => scene.Wire.Requests.Any(r => r.StartsWith(handoff)), 3000, "Quick Connect approval before catch-up");
+        scene.CatchUp();
+        gate.SetResult(true);
+        await approval;
+        Check(scene.Vm.ApprovedHere && scene.Vm.ShowResult && scene.Vm.QuickConnectError == null &&
+            scene.Vm.ResultText == ActivationText.Of("web.auth.activate.result.quickConnectDone", "Done. {device} is signing in as {profile}.", ("device", "Firefox"), ("profile", "Kids")).Render(),
+            "catch-up retains the accepted Kids approval without an error");
+        Check(scene.Wire.Requests.Count(r => r.StartsWith(handoff)) == 1 && scene.Wire.Requests.Count(r => r.StartsWith("GET /api/v2/auth/device?")) == 1,
+            "catch-up neither replays the handoff nor spends another Quick Connect lookup");
+    }
+
     private static async Task QuickConnectConflictAsync(StackPanel parent, FieldInfo field)
     {
         foreach (var (decision, lookup) in new[] { (404, 404), (409, 500), (409, 200) })
@@ -468,7 +490,8 @@ internal static class ActivateDeviceNativeFixture
         internal void CatchUp()
         {
             Check(_client!.TryInvalidateAccessContext(_client.CaptureContext(), out _, transportCatchUp: true), "catch-up retires the read context");
-            Check(Navigation.RefreshCurrentEntry(), "catch-up refreshes the activation route");
+            if (Navigation.Frame == null) Vm.RefreshForCurrentContext();
+            else Check(Navigation.RefreshCurrentEntry(), "catch-up refreshes the activation route");
         }
 
         internal async Task OpenAsync(StackPanel parent, bool signedIn, string? token, string? code)

@@ -87,6 +87,18 @@ public partial class SiloApiClient
         }
     }
 
+    internal async Task<DeviceDecisionResult> SendCapturedQuickConnectApprovalAsync(CapturedProfileAuthority authority, string code, CancellationToken ct)
+    {
+        var identity = CaptureIdentityContext();
+        using var request = CreateDetachedRequest(authority, HttpMethod.Post, "/api/v2/auth/device/approve-handoff",
+            new DeviceDecisionRequest { Code = code }, ct);
+        var result = await SendAsync<DeviceDecisionResult>(request, ct, allowTokenRefresh: false).ConfigureAwait(false);
+        // Catch-up can retire the request after dispatch without invalidating this identity's decision.
+        ct.ThrowIfCancellationRequested();
+        if (!IsCurrentIdentityContext(identity)) throw new OperationCanceledException("The profile session changed.", ct);
+        return result;
+    }
+
     public async Task<T> SendCapturedProfileAsync<T>(CapturedProfileAuthority authority, HttpMethod method, string path, object? body,
         CancellationToken ct = default, bool allowNoContent = false)
     {
