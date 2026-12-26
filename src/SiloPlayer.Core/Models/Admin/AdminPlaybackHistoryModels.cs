@@ -71,6 +71,8 @@ public sealed class AdminPlaybackHistoryWireEntry
     public bool? CompatOrigin { get; set; }
     /// <summary>True when compat_origin is true or client_name identifies a Jellyfin-ecosystem client.</summary>
     public bool? IsJellyfinClient { get; set; }
+    /// <summary><c>tv</c> for a play started from a Live channel, else <c>library</c> (official #7062); absent on older servers.</summary>
+    public string? Origin { get; set; }
     public string? LibraryId { get; set; }
     public string? LibraryName { get; set; }
     public string? OutputContainer { get; set; }
@@ -167,6 +169,8 @@ public sealed record AdminPlaybackHistoryRow(
     public IReadOnlyList<string> AdaptationReasons { get; init; } = [];
     public bool? CompatOrigin { get; init; }
     public bool IsJellyfinClient { get; init; }
+    /// <summary><c>tv</c> for a play started from a Live channel; null on an older server.</summary>
+    public string? Origin { get; init; }
     /// <summary>The owning library, or null when the file was removed or the id is not a positive integer.</summary>
     public string? LibraryId { get; init; }
     public string? LibraryName { get; init; }

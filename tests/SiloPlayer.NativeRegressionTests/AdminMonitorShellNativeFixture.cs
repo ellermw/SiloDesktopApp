@@ -177,7 +177,11 @@ internal static partial class AdminMonitorShellNativeFixture
                 configure(row);
                 return row.ToJsonString();
             }
-            yield return Row(0, row => { row["media_title"] = TitleMovie; row["media_type"] = "movie"; row["media_item_id"] = "movie-item-1"; });
+            yield return Row(0, row =>
+            {
+                row["media_title"] = TitleMovie; row["media_type"] = "movie"; row["media_item_id"] = "movie-item-1";
+                row["profile_name"] = "A synthetic profile long enough to fill the entire chip"; row["is_jellyfin_client"] = true;
+            });
             yield return Row(1, row =>
             {
                 row["media_title"] = TitleEpisode; row["media_type"] = "episode"; row["series_title"] = TitleShow; row["season_number"] = 1; row["episode_number"] = 2;
@@ -197,7 +201,7 @@ internal static partial class AdminMonitorShellNativeFixture
         }
 
         private static string Session(int i, bool uniformRoutes = false, bool insightsPoster = false) =>
-            (insightsPoster ? "{\"poster_url\":\"/insights-fixture-poster.png\"," : "{") + "\"session_id\":\"synthetic-" + i + "\",\"user_id\":\"" + (7 + i) + "\",\"username\":\"viewer" + i + "\",\"profile_id\":\"p" + i + "\",\"profile_name\":\"Profile " + i + "\"," +
+            (insightsPoster ? "{\"poster_url\":\"/insights-fixture-poster.png\"," : "{") + (i == 0 ? "\"origin\":\"tv\"," : "") + "\"session_id\":\"synthetic-" + i + "\",\"user_id\":\"" + (7 + i) + "\",\"username\":\"viewer" + i + "\",\"profile_id\":\"p" + i + "\",\"profile_name\":\"Profile " + i + "\"," +
             "\"media_file_id\":\"" + (40 + i) + "\",\"requested_media_file_id\":\"" + (40 + i) + "\",\"media_title\":\"Synthetic Title " + i + "\",\"media_type\":\"" + (i % 2 == 0 ? "movie" : "series") + "\"," +
             "\"play_method\":\"" + (i == 0 ? "direct" : "transcode") + "\",\"video_decision\":\"" + (i == 0 ? "direct" : "transcode") + "\",\"audio_decision\":\"" + (i == 0 ? "direct" : "copy") + "\",\"adaptation_reasons\":" + (i == 0 ? "[]" : "[\"video_codec_unsupported\",\"bandwidth_cap\",\"future_reason\"]") + "," +
             "\"reporting_node\":\"local\",\"file_duration\":7200,\"started_at\":\"2026-11-14T10:00:00Z\",\"updated_at\":\"2026-11-14T10:00:00Z\",\"position_seconds\":" + (600 + i) + "," +
@@ -527,7 +531,7 @@ internal static partial class AdminMonitorShellNativeFixture
             await store.RefreshSessionsAsync();
             await Until(() => page.RenderedSessionIds.Count == 6 && Shows(TitleMovie));
             Check(page.RenderedSessionIds.Count == 6, "the title cases render every session");
-            foreach (var (width, height) in new[] { (1440, 900), (1024, 768), (800, 900), (560, 900) })
+            foreach (var (width, height) in new[] { (1440, 900), (1024, 768), (800, 900), (560, 900), (320, 900) })
             {
                 window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, height));
                 await Task.Delay(300);
@@ -535,6 +539,18 @@ internal static partial class AdminMonitorShellNativeFixture
                 TextBlock Single(string text) => Descendants(table).OfType<TextBlock>().First(block => block.Text == text);
                 Windows.Foundation.Rect BoundsOf(TextBlock block) => block.TransformToVisual(table).TransformBounds(new Windows.Foundation.Rect(0, 0, block.ActualWidth, block.ActualHeight));
                 var label = $"{width} ({(wide ? "wide" : "stacked")})";
+                if (width == 320)
+                {
+                    var livePill = Descendants(table).OfType<Border>().Single(b => AutomationProperties.GetAutomationId(b) == "TvOriginPill");
+                    var originLine = (FrameworkElement)VisualTreeHelper.GetParent(livePill);
+                    var bounds = livePill.TransformToVisual(originLine).TransformBounds(new Windows.Foundation.Rect(0, 0, livePill.ActualWidth, livePill.ActualHeight));
+                    Check(bounds.Width > 0 && bounds.Height > 0 && bounds.Left >= -0.5 && bounds.Top >= -0.5 &&
+                        bounds.Right <= originLine.ActualWidth + 0.5 && bounds.Bottom <= originLine.ActualHeight + 0.5,
+                        $"{label}: the Live pill fits wholly inside the client line with Jellyfin and a long profile");
+                    var viewerName = Single("viewer0");
+                    Check(viewerName.ActualWidth >= 32 && BoundsOf(viewerName).Bottom <= BoundsOf((TextBlock)livePill.Child).Top,
+                        $"{label}: the username keeps usable space above the badges ({viewerName.ActualWidth:0.#}px)");
+                }
                 foreach (var title in new[] { TitleMovie, TitleShow, TitleLoose, TitleUntitledShow, TitleLongShow, TitleTrack })
                     Check(Shows(title), $"{label}: the stream line leads with \"{title.Substring(0, Math.Min(24, title.Length))}\"");
                 // An episode's own title is no longer the main line: it appears only inside the line under the show.
@@ -673,6 +689,8 @@ internal static partial class AdminMonitorShellNativeFixture
             }
             // rounded-sm = --radius - 4px = 8px on the poster (the empty placeholder keeps the same radius).
             Check(Descendants(table).OfType<Border>().Any(b => (b.Width == 32 || b.Width == 40) && b.CornerRadius.TopLeft == 8), $"{width}: the poster has 8px corners");
+            Check(Descendants(frame).OfType<Border>().Any(badge => AutomationProperties.GetAutomationId(badge) == "TvOriginPill"),
+                $"{width}: the play started from a Live channel carries its Live pill");
             await CaptureAsync(frame, $"admin-activity-{width}x{height}.png");
         }
         {

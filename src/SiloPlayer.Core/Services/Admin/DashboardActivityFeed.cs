@@ -126,6 +126,7 @@ public sealed class ServerActivityDashboardFeed : IDashboardActivityFeed, IDispo
         AudioDecision = session.AudioDecision,
         TranscodeAudio = session.TranscodeAudio,
         IsJellyfinClient = session.IsJellyfinClient,
+        Origin = session.Origin,
         ClientLabel = session.ClientLabel,
         ClientName = session.ClientName,
         ClientVersion = session.ClientVersion,
