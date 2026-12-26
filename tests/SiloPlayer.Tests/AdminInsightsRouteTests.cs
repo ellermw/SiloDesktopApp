@@ -28,7 +28,7 @@ public sealed class AdminInsightsRouteTests
         Assert.Equal("web.admin.shell.nav.page.insights.description", leaf.DescriptionKey);
         Assert.Equal("web.admin.common.title.header.insights", leaf.HeaderTitleKey);
         Assert.Equal("web.admin.common.title.tab.insights", leaf.TabTitleKey);
-        Assert.Equal(["activity", "live", "streams", "sessions", "now playing", "transcription", "translation", "analytics", "insights", "playback", "watch time", "bandwidth", "egress", "devices",
+        Assert.Equal(["activity", "live", "streams", "sessions", "now playing", "transcription", "translation", "analytics", "insights", "playback", "watch time", "bandwidth", "egress", "downloads", "devices",
             "codecs", "transcode", "heatmap", "leaderboard"], leaf.Keywords);
         Assert.Equal([AdminSubtitleJobsPresentation.TitleKey], leaf.SettingKeys);
         Assert.Equal("monitor", AdminRouteCatalog.SectionOf(AdminRoute.Insights).Id);

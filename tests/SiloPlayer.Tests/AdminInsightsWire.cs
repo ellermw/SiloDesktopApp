@@ -4,18 +4,19 @@
 // values are made up. Regenerate by a script, do not hand-edit. Each fixture has a "Full" form (every nullable
 // field populated) and a "Nulls" form (every nullable field null).
 // media_transport and client_build of the playback history capabilities and entries were added by hand from cf27d9468 (#6861, #6691).
-// The Insights client_build, problems_page and client_version members and the paged Problems fixture likewise (#6431, #6691).
+// The Insights client_build, problems_page and client_version members and the paged Problems fixture likewise (#6431, #6691),
+// and the capabilities downloads member (#6964).
 // </auto-generated>
 namespace SiloPlayer.Tests;
 
 internal static class AdminInsightsWire
 {
     public const string Capabilities = """
-        {"ai_usage":true,"allowed":true,"available":true,"breakdowns":true,"library":true,"node_egress_daily":true,"problems":true,"profile_filter":true,"revision":"rev-1","state":"available","titles":true,"client_build":true,"problems_page":true}
+        {"ai_usage":true,"allowed":true,"available":true,"breakdowns":true,"library":true,"node_egress_daily":true,"problems":true,"profile_filter":true,"revision":"rev-1","state":"available","titles":true,"client_build":true,"problems_page":true,"downloads":true}
         """;
 
     public const string CapabilitiesNulls = """
-        {"ai_usage":false,"allowed":false,"available":false,"breakdowns":false,"library":false,"node_egress_daily":false,"problems":false,"profile_filter":false,"revision":"rev-1","state":"available","titles":false,"client_build":false,"problems_page":false}
+        {"ai_usage":false,"allowed":false,"available":false,"breakdowns":false,"library":false,"node_egress_daily":false,"problems":false,"profile_filter":false,"revision":"rev-1","state":"available","titles":false,"client_build":false,"problems_page":false,"downloads":false}
         """;
 
     /// <summary>The official contract fixture <c>get_admin_insights_problems_ok</c> at 7fc2ead30 (e0fef3293), on one line.</summary>

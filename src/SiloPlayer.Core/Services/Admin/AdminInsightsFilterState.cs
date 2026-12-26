@@ -17,6 +17,8 @@ public enum AdminInsightsTab
     People,
     Devices,
     Bandwidth,
+    /// <summary>Files sent outside a playback session (<c>?tab=downloads</c>, official 8007b626d); only where the server reports it.</summary>
+    Downloads,
     /// <summary>AI provider token and audio usage (<c>?tab=ai</c>, official cdf344f9).</summary>
     Ai,
 }
@@ -29,16 +31,16 @@ public static class AdminInsightsTabs
 
     public static IReadOnlyList<AdminInsightsTab> Ordered { get; } =
         [AdminInsightsTab.Activity, AdminInsightsTab.Playback, AdminInsightsTab.Problems, AdminInsightsTab.Titles,
-         AdminInsightsTab.Library, AdminInsightsTab.People, AdminInsightsTab.Devices, AdminInsightsTab.Bandwidth, AdminInsightsTab.Ai];
+         AdminInsightsTab.Library, AdminInsightsTab.People, AdminInsightsTab.Devices, AdminInsightsTab.Bandwidth, AdminInsightsTab.Downloads,
+         AdminInsightsTab.Ai];
 
-    private static readonly IReadOnlyList<AdminInsightsTab> WithoutProblems = [.. Ordered.Where(tab => tab != AdminInsightsTab.Problems)];
+    /// <summary>The tabs a server offers: Problems and Downloads only when its capabilities report them (official <c>hasProblems</c>, <c>hasDownloads</c>).</summary>
+    public static IReadOnlyList<AdminInsightsTab> Shown(bool problems, bool downloads = false) =>
+        [.. Ordered.Where(tab => Effective(tab, problems, downloads) == tab)];
 
-    /// <summary>The tabs a server offers: Problems only when its capabilities report it (official <c>hasProblems</c>).</summary>
-    public static IReadOnlyList<AdminInsightsTab> Shown(bool problems) => problems ? Ordered : WithoutProblems;
-
-    /// <summary>The tab a location renders: the URL's own, except Problems on a server without it, which falls back to the live tab.</summary>
-    public static AdminInsightsTab Effective(AdminInsightsTab tab, bool problems) =>
-        tab == AdminInsightsTab.Problems && !problems ? Default : tab;
+    /// <summary>The tab a location renders: the URL's own, except one the server does not offer, which falls back to the live tab.</summary>
+    public static AdminInsightsTab Effective(AdminInsightsTab tab, bool problems, bool downloads = false) =>
+        tab == AdminInsightsTab.Problems && !problems || tab == AdminInsightsTab.Downloads && !downloads ? Default : tab;
 
     public static string Wire(this AdminInsightsTab tab) => tab switch
     {
@@ -50,6 +52,7 @@ public static class AdminInsightsTabs
         AdminInsightsTab.People => "people",
         AdminInsightsTab.Devices => "devices",
         AdminInsightsTab.Bandwidth => "bandwidth",
+        AdminInsightsTab.Downloads => "downloads",
         AdminInsightsTab.Ai => "ai",
         _ => throw new ArgumentOutOfRangeException(nameof(tab), tab, "Unknown Insights tab."),
     };
@@ -75,11 +78,11 @@ public static class AdminInsightsTabs
     public static bool ShowsToolbar(this AdminInsightsTab tab) => tab != AdminInsightsTab.Activity;
 
     /// <summary>Everything but Bandwidth and AI usage, which are kept per UTC day for the whole server (official <c>utcServerTab</c>).</summary>
-    public static bool ShowsLibraryFilter(this AdminInsightsTab tab) => !tab.IsUtcServerTab();
+    public static bool ShowsLibraryFilter(this AdminInsightsTab tab) => !tab.IsUtcServerTab() && tab != AdminInsightsTab.Downloads;
 
-    /// <summary>Playback, Problems, Titles, Library and Devices; People lists the accounts, Bandwidth and AI usage are server-wide.</summary>
+    /// <summary>Playback, Problems, Titles, Library, Devices and Downloads; People lists the accounts, Bandwidth and AI usage are server-wide.</summary>
     public static bool ShowsAccountFilter(this AdminInsightsTab tab) =>
-        tab is AdminInsightsTab.Playback or AdminInsightsTab.Problems or AdminInsightsTab.Titles or AdminInsightsTab.Library or AdminInsightsTab.Devices;
+        tab is AdminInsightsTab.Playback or AdminInsightsTab.Problems or AdminInsightsTab.Titles or AdminInsightsTab.Library or AdminInsightsTab.Devices or AdminInsightsTab.Downloads;
 
     public static bool ShowsTimezoneFilter(this AdminInsightsTab tab) => !tab.IsUtcServerTab();
 
