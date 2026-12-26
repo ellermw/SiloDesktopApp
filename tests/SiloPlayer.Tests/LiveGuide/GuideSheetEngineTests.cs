@@ -428,8 +428,9 @@ public sealed class GuideSheetEngineTests
         Assert.Same(sheet, g.Sheet);
         Assert.InRange(g.Changes - changes, 0, 2);
         g.SeeRows(8_000, 8_010);
-        g.H.Advance(.2);
-        Assert.Equal([0, 8_000], g.Offsets.Take(2));
+        // The third move within half a second: it waits as for a held key.
+        g.H.Advance(.3);
+        Assert.Equal([0, 8_000], g.Offsets);
     }
 
     [Fact]
