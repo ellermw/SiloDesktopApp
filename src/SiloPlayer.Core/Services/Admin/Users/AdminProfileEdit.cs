@@ -15,6 +15,8 @@ public sealed partial record AdminProfileDraft(
     /// <summary>The custom tags whose titles the profile cannot see (official #5820); the switch off keeps them in the draft.</summary>
     public IReadOnlyList<string> Tags => ExcludedTags ?? [];
     private IReadOnlyList<string> EffectiveTags => ExcludedTagsEnabled ? Tags : [];
+    // Once dormant chips have been rebased, re-enabling them must not turn their edits into a full replacement.
+    private bool MergeTagEdits { get; init; }
 
     private static IReadOnlyList<string> TagList(JsonNode? node) => (node as JsonArray)?.Select(tag => tag?.ToString() ?? "").Where(tag => tag.Length > 0).ToArray() ?? [];
 
@@ -45,12 +47,12 @@ public sealed partial record AdminProfileDraft(
     {
         static T Keep<T>(T before, T draft, T fresh) => EqualityComparer<T>.Default.Equals(before, draft) ? fresh : draft;
         var restrictionUnchanged = EffectiveTags.SequenceEqual(before.EffectiveTags, StringComparer.Ordinal);
+        var mergeTagEdits = !restrictionUnchanged && (!ExcludedTagsEnabled || MergeTagEdits);
         var chips = ExcludedTags;
         if (restrictionUnchanged && (ExcludedTagsEnabled || fresh.ExcludedTagsEnabled))
             chips = fresh.ExcludedTags;
-        else if (!ExcludedTagsEnabled && fresh.ExcludedTagsEnabled)
+        else if (mergeTagEdits && fresh.ExcludedTagsEnabled)
         {
-            // Re-enabling a staged switch-off must preserve remote changes the admin never saw.
             var removed = before.Tags.Except(Tags, StringComparer.Ordinal);
             var added = Tags.Except(before.Tags, StringComparer.Ordinal);
             chips = fresh.Tags.Except(removed, StringComparer.Ordinal).Union(added, StringComparer.Ordinal).ToArray();
@@ -66,6 +68,7 @@ public sealed partial record AdminProfileDraft(
             RequestsAllowed = Keep(before.RequestsAllowed, RequestsAllowed, fresh.RequestsAllowed),
             ExcludedTagsEnabled = restrictionUnchanged ? fresh.ExcludedTagsEnabled : ExcludedTagsEnabled,
             ExcludedTags = chips,
+            MergeTagEdits = mergeTagEdits,
         };
     }
 
