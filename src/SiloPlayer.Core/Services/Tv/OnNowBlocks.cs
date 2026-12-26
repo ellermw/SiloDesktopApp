@@ -134,6 +134,16 @@ public sealed class OnNowBlocks : IDisposable
     /// <summary>Reads again the blocks that failed.</summary>
     public void RetryFailed() => RefreshBlocks(_watches.Where(watch => watch.Value.Read.State.Error != null).Select(watch => watch.Key).ToList());
 
+    /// <summary>
+    /// Reads the list again whole: its order changed between blocks. The blocks on screen are read now, and those kept from
+    /// before are not used again.
+    /// </summary>
+    public void Reopen()
+    {
+        _reads.ForgetOnNowBlocks(Filter);
+        Refresh();
+    }
+
     /// <summary>The block that holds a place in the list.</summary>
     public int BlockAt(int position) => Math.Max(0, position) / Size;
 

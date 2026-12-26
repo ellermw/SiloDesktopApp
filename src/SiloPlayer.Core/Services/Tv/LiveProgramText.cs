@@ -162,6 +162,9 @@ public static class LiveProgramText
             : Seconds(Math.Max(1, (int)Math.Round(each.TotalSeconds, MidpointRounding.AwayFromZero)));
     }
 
+    /// <summary>A title's own length, as the library gives it in minutes.</summary>
+    public static string Runtime(int minutes) => Minutes(minutes);
+
     private static string Minutes(int minutes)
     {
         var (hours, rest) = Math.DivRem(minutes, 60);

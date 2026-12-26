@@ -91,7 +91,7 @@ public sealed partial class MainWindow : Window
             var icon = (item.Tag as string) switch
             {
                 "Home" => "house", "Search" => "search", "Recommendations" => "sparkles",
-                "Requests" => "send", "Calendar" => "calendar-days", "Notifications" => "bell",
+                "Requests" => "send", "Calendar" => "calendar-days", "Live" => "tv", "Notifications" => "bell",
                 "Favorites" => "heart", "Watchlist" => "list", "WatchParty" => "users-round",
                 "Collections" => "folder-open", "History" => "clock", "Issues" => "flag", "Downloads" => "download", _ => null,
             };
@@ -130,6 +130,7 @@ public sealed partial class MainWindow : Window
         _issueStatus = App.Services.GetService<SiloPlayer.Core.Services.IssueStatusStore>();
         // The entry follows every new status answer (and a forgotten one on a viewer change) without a restart.
         if (_issueStatus != null) _issueStatus.Changed += () => DispatcherQueue.TryEnqueue(UpdateIssuesNavItem);
+        InitializeLive();
         _eventChannel = App.Services.GetRequiredService<EventChannelClient>();
         _realtimeMediaStateRefresh = new RealtimeMediaStateRefresh(_apiClient,
             callback => DispatcherQueue.TryEnqueue(() => callback()));
@@ -536,6 +537,7 @@ public sealed partial class MainWindow : Window
 
     internal void SyncHomeRealtimeActivity()
     {
+        SyncLiveActivity();
         if (ContentFrame.Content is not HomePage home) return;
         home.ViewModel.SetRealtimeFocus(_isWindowActive);
         home.ViewModel.SetRealtimeVisibility(IsHomeVisible);
@@ -655,6 +657,7 @@ public sealed partial class MainWindow : Window
         _apiClient.LocalizedReads.Invalidated -= OnPinMetadataLanguageChanged;
         _realtimeMediaStateRefresh.Dispose();
         DisposeAdminMonitor();
+        ReleaseLive();
         _windowClosed = true;
         App.Services.GetRequiredService<ToastService>().Unregister();
         if (ContentFrame.Content is ItemDetailPage detail) detail.ViewModel.CancelPendingLoads();
@@ -2342,6 +2345,7 @@ public sealed partial class MainWindow : Window
         _notificationSubscription?.Dispose();
         _notificationSubscription = null;
         _notificationSubscriptionShellKey = null;
+        ReleaseLiveSubscription();
     }
 
     private void OnShellEventSnapshot(string channel, System.Text.Json.JsonElement data)
@@ -2677,6 +2681,7 @@ public sealed partial class MainWindow : Window
         }
 
         await RefreshIssuesNavItemAsync(shellKey, cancellationToken);
+        await RefreshLiveNavItemAsync(shellKey, cancellationToken);
         UpdateSidebarPanePresentation(NavView.IsPaneOpen);
     }
 
@@ -2879,6 +2884,7 @@ public sealed partial class MainWindow : Window
             || e.SourcePageType == typeof(RequestDetailPage));
         _lastShellPageType = e.SourcePageType;
         _lastShellParameter = e.Parameter;
+        UpdateLiveNavItem();
 
         if (e.SourcePageType == typeof(PasswordRecoveryPage))
         {
@@ -2931,6 +2937,7 @@ public sealed partial class MainWindow : Window
             var type when type == typeof(RecommendationsPage) => FindNavigationItemByStringTag("Recommendations"),
             var type when type == typeof(RequestsPage) => FindNavigationItemByStringTag("Requests"),
             var type when type == typeof(CalendarPage) => FindNavigationItemByStringTag("Calendar"),
+            var type when type == typeof(LivePage) => FindNavigationItemByStringTag("Live"),
             var type when type == typeof(NotificationsPage) => FindNavigationItemByStringTag("Notifications"),
             var type when type == typeof(WatchTogetherJoinPage) => FindNavigationItemByStringTag("WatchParty"),
             var type when type == typeof(CollectionsPage) => FindNavigationItemByStringTag("Collections"),
@@ -4474,6 +4481,9 @@ public sealed partial class MainWindow : Window
                         break;
                     case "Calendar":
                         _navigationService.Navigate<CalendarPage>();
+                        break;
+                    case "Live":
+                        OpenLive();
                         break;
                     case "Requests":
                         _navigationService.Navigate<RequestsPage>();

@@ -90,7 +90,8 @@ internal sealed class TvHarness : IDisposable
         {
             var uri = request.RequestUri!;
             var query = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries).Select(pair => pair.Split('=', 2))
-                .ToDictionary(pair => pair[0], pair => Uri.UnescapeDataString(pair[1]));
+                // The settings read names several keys under one name.
+                .GroupBy(pair => pair[0]).ToDictionary(pair => pair.Key, pair => Uri.UnescapeDataString(pair.Last()[1]));
             var call = new TvRequest(request.Method, uri.AbsolutePath, query, request.Headers.GetValues("X-Profile-Id").SingleOrDefault());
             lock (_requests) _requests.Add(call);
             return await Respond(call);

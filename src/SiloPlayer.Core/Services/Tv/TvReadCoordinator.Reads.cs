@@ -98,6 +98,16 @@ public sealed partial class TvReadCoordinator
         }, OnNowBlock.Merge);
     }
 
+    /// <summary>Marks every kept block of an On Now list stale. Whoever shows one reads it again.</summary>
+    internal void ForgetOnNowBlocks(TvListFilter filter)
+    {
+        lock (Gate)
+        {
+            foreach (var (name, read) in _reads)
+                if (read.Group == TvReadGroup.OnNowBlocks && name.EndsWith("\n" + filter.Key, StringComparison.Ordinal)) read.InvalidateLocked();
+        }
+    }
+
     /// <summary>
     /// One read opened at the block's place. A page the server cut short of the block (its size limit) goes on by its cursor
     /// to the block's end. The clock is measured on the first page: the rest can take a while, and that is not the clocks

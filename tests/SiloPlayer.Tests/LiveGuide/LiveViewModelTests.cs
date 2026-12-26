@@ -1,0 +1,166 @@
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Tv;
+using SiloPlayer.ViewModels;
+
+namespace SiloPlayer.Tests.LiveGuide;
+
+/// <summary>The Live page's frame: what it opens on, what narrows it, and what it remembers (WebUI <c>LiveTV.memory.test.tsx</c>, <c>LiveTV.groups.test.tsx</c>).</summary>
+public sealed class LiveViewModelTests
+{
+    private const string Server = "https://issues.invalid";
+
+    private sealed class Page : IDisposable
+    {
+        private readonly string _folder = Path.Combine(Path.GetTempPath(), "silo-live-" + Guid.NewGuid().ToString("N"));
+        public readonly TvHarness H = new();
+        public readonly SettingsService Local;
+        public int Channels = 12, Favorites = 3;
+        public string Collections = Collection("c1", "Kids") + "," + Collection("c2", "News");
+        public string Settings = "";
+        public int WriteStatus = 204;
+        public readonly List<string> Writes = [];
+
+        public Page()
+        {
+            Local = new SettingsService(_folder);
+            H.Client.SetDeviceMetadata("device-1", "PC", "windows");
+            H.Respond = request => Task.FromResult(request.Method != HttpMethod.Get ? Write(request)
+                : request.Path.EndsWith("/effective") ? TvHarness.Json($$"""{"items":[{{Settings}}],"revision":1}""")
+                : request.Path.EndsWith("channels") ? TvHarness.Json(TvJson.Channels(H.Revision, request.Query.ContainsKey("favorites_only") ? Favorites : Channels))
+                : request.Path.EndsWith("collections") ? TvHarness.Json($$"""{"items":[{{Collections}}],"uncollected_count":4,"lineup_revision":"{{H.Revision}}"}""")
+                : request.Path.EndsWith("groups") ? TvHarness.Json($$"""{"items":[{"name":"Sports","channel_count":5}],"page":{"has_more":false},"lineup_revision":"{{H.Revision}}"}""")
+                : TvHarness.Json("""{"state":"available","allowed":true}"""));
+        }
+
+        private HttpResponseMessage Write(TvRequest request)
+        {
+            Writes.Add(request.Method + " " + request.Path);
+            return WriteStatus == 204 ? new(System.Net.HttpStatusCode.NoContent) : TvHarness.Problem(WriteStatus, "conflict");
+        }
+
+        public static string Collection(string id, string name) => $$"""{"id":"{{id}}","name":"{{name}}","channel_ids":[],"channel_count":2,"hidden":false}""";
+
+        public LiveGuideChoices Kept => LiveGuidePreferences.Get(Local.Load(), Server, "profile-1");
+        public void Leave(LiveGuideChoices choices) => LiveGuidePreferences.Set(Local.Load(), Server, "profile-1", choices);
+
+        public LiveViewModel Open(string? address = null, string? docked = null)
+        {
+            var page = new LiveViewModel(H.Reads, new LivePageSettings(new SettingsApi(H.Client), H.Client), Local, H.Post, Server, "profile-1", dockedChannelId: docked);
+            page.Open(LiveBrowse.Parse(address));
+            page.Activate();
+            H.Pump();
+            return page;
+        }
+
+        public void Dispose()
+        {
+            H.Dispose();
+            try { Directory.Delete(_folder, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
+    public void AVisitOpensOnWhatTheProfileLeftFromItsFirstMomentAndAnAddressWithAFilterStandsAsItIs()
+    {
+        using var p = new Page();
+        p.Leave(new() { Favorites = true, Group = "Sports", Layout = OnNowLayout.List });
+        using var page = p.Open();
+        Assert.True(page.Browse is { Favorites: true, Group: "Sports", CollectionId: null });
+        Assert.Equal(OnNowLayout.List, page.Layout);
+
+        using var linked = p.Open("collection=c2&q=film");
+        Assert.True(linked.Browse is { CollectionId: "c2", Favorites: false, Group: null, Search: "film" });
+        // A link is not a choice.
+        Assert.True(p.Kept.Favorites);
+    }
+
+    [Fact]
+    public void ACollectionAndAGroupAreOnePickAndFavoritesGoWithAGroupOnly()
+    {
+        using var p = new Page();
+        using var page = p.Open();
+        Assert.Equal((12, 3), (page.ChannelCount, page.FavoriteCount));
+        page.PickCollection("c1");
+        Assert.Equal("Kids", page.PickName);
+        page.PickGroup("Sports");
+        Assert.True(page.Browse is { CollectionId: null, Group: "Sports" });
+        page.PickFavorites();
+        Assert.True(page.Browse is { Favorites: true, Group: "Sports" });
+        Assert.True(p.Kept is { Favorites: true, Group: "Sports", CollectionId: null });
+        page.RemovePick();
+        Assert.True(page.Browse is { Favorites: true, Group: null });
+
+        page.PickKind("news");
+        page.SetSearch("cup");
+        page.ShowAll();
+        Assert.True(page.Browse.ShowsAll);
+        Assert.Equal("cup", page.Browse.Search);
+        Assert.Equal(new LiveGuideChoices(), p.Kept);
+    }
+
+    [Fact]
+    public void ACollectionThatIsNoLongerOfferedIsDroppedAndForgotten()
+    {
+        using var p = new Page();
+        p.Leave(new() { CollectionId = "gone" });
+        using var page = p.Open();
+        Assert.Null(page.Browse.CollectionId);
+        Assert.Null(p.Kept.CollectionId);
+    }
+
+    [Fact]
+    public void ALongLineupOpensInShelvesAndNoLayoutIsSaidBeforeItIsCounted()
+    {
+        using var p = new Page { Channels = 41 };
+        using var uncounted = new LiveViewModel(p.H.Reads, new LivePageSettings(new SettingsApi(p.H.Client), p.H.Client), p.Local, p.H.Post, Server, "profile-1");
+        Assert.Null(uncounted.Layout);
+        using var page = p.Open();
+        Assert.Equal(OnNowLayout.Shelves, page.Layout);
+        page.PickLayout(OnNowLayout.Cards);
+        Assert.Equal((OnNowLayout.Cards, OnNowLayout.Cards), (page.Layout, p.Kept.Layout));
+    }
+
+    [Fact]
+    public async Task HidingTheCollectionInUseLetsTheFilterGoFirstAndBringsItBackWhenTheServerRefuses()
+    {
+        using var p = new Page();
+        using var page = p.Open("collection=c1");
+        var hidden = await page.HideActiveCollectionAsync();
+        Assert.Equal("Kids", hidden!.Name);
+        Assert.Null(page.Browse.CollectionId);
+        Assert.Equal(["PUT /api/v2/tv/hidden-collections/c1"], p.Writes);
+        await page.SetCollectionHiddenAsync("c1", false);
+        Assert.Equal("DELETE /api/v2/tv/hidden-collections/c1", p.Writes[^1]);
+
+        page.PickCollection("c2");
+        p.WriteStatus = 409;
+        await Assert.ThrowsAsync<ApiException>(page.HideActiveCollectionAsync);
+        Assert.Equal("c2", page.Browse.CollectionId);
+        Assert.Equal("c2", p.Kept.CollectionId);
+        Assert.False(page.IsWritingCollection);
+    }
+
+    [Fact]
+    public void TheZoneAndTheChannelToGoBackToAreTheProfilesOwnAndAPictureBesideThePageComesFirst()
+    {
+        using var p = new Page { Settings = """{"key":"tv.timezone","value":"Europe/Berlin","source":"profile"},{"key":"tv.last_channel","value":"ch-7","source":"profile_device"}""" };
+        using var page = p.Open();
+        Assert.Equal(("Europe/Berlin", "ch-7"), (page.Zone, page.FollowedChannelId));
+        using var docked = p.Open(docked: "ch-9");
+        Assert.Equal("ch-9", docked.FollowedChannelId);
+        docked.Dock("ch-2");
+        Assert.Equal("ch-2", docked.FollowedChannelId);
+    }
+
+    [Fact]
+    public void SettingsThatCannotBeReadLeaveThisPcsZoneAndNothingToGoBackTo()
+    {
+        using var p = new Page();
+        var answer = p.H.Respond;
+        p.H.Respond = request => request.Path.EndsWith("/effective") ? Task.FromResult(TvHarness.Problem(500, "internal")) : answer(request);
+        using var page = p.Open();
+        Assert.Equal(LivePageSettingsValues.None, page.Settings);
+        Assert.Equal(TvTimeZones.DeviceZone, page.Zone);
+    }
+}
