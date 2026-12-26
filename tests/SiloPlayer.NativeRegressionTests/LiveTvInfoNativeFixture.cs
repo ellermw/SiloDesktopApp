@@ -88,6 +88,8 @@ internal static partial class LiveTvPlaybackNativeFixture
                 $"What the player measures is not said: {Row("live.player.video")}, {Row("live.player.size")}, {Row("live.player.behindLive")}, {Row("live.support.session")}.");
             foreach (var name in new[] { "btn_exit", "btn_live_up", "btn_live_info", "btn_play", "btn_live", "btn_fullscreen" })
                 Require(before.Rects[name] == state.Rects[name], $"{name} moved from {before.Rects[name]} to {state.Rects[name]} as the panel opened.");
+            // The rows are handed over before mpv has drawn them.
+            await Task.Delay(700);
             await screen.CaptureAsync("live-info-not-yet.png");
             Program.Log("PASS: without the session's playback member the panel says it is not known yet, with the player's own figures and the session.");
         }

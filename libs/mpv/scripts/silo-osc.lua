@@ -3681,10 +3681,11 @@ function state.draw_stats_panel(sections, place)
             for _, row in ipairs(sec.rows) do
                 if place then
                     local label_w = row.label ~= "" and state.live_tv.measure(row.label, fs) + math.floor(16 * sc) or 0
-                    row.stacked = label_w > content_width * 0.6
-                    row.label_lines = { row.label }
-                    row.value_lines = state.live_tv.wrap(row.value, content_width - (row.stacked and 0 or label_w), fs)
-                    row.height = line_h * (row.stacked and (1 + #row.value_lines) or math.max(1, #row.value_lines))
+                    -- A value of one word that does not fit beside its label, an id, takes the next line unbroken.
+                    row.below = label_w > content_width * 0.6 or (label_w > 0 and not row.value:find("%s")
+                        and state.live_tv.measure(row.value, fs) > content_width - label_w)
+                    row.value_lines = state.live_tv.wrap(row.value, content_width - (row.below and 0 or label_w), fs)
+                    row.height = line_h * (row.below and (1 + #row.value_lines) or math.max(1, #row.value_lines))
                 else
                     row.label_lines = stats_text_lines(row.label, capacity)
                     row.value_lines = stats_text_lines(row.value, capacity)
@@ -3789,7 +3790,13 @@ function state.draw_stats_panel(sections, place)
             cy = cy + section_gap
             -- Section header (uppercase, small, dim)
             if row_is_visible(cy + header_h / 2, header_h) then
-                draw_text(ass, column.left, cy + header_h / 2, sec.header,
+                local heading = sec.header
+                -- A channel's one column scrolls: a heading half way out is cut as its rows are.
+                if place then
+                    heading = string.format("{\\clip(%d,%d,%d,%d)}%s", column.left, content_top, column.right, content_bottom,
+                        ass_escape_text(heading))
+                end
+                draw_text(ass, column.left, cy + header_h / 2, heading,
                     fs_small, config.dim_text_color, "40", 1.0, 4, nil, true, bolder_weight.badge)
             end
             cy = cy + header_h
@@ -3807,6 +3814,7 @@ function state.draw_stats_panel(sections, place)
                     end
                 elseif place then
                     draw_stats_text(column.left, cy + line_h / 2, row.label, config.dim_text_color, 4)
+                    if row.below then cy = cy + line_h end
                     for _, value in ipairs(row.value_lines) do
                         draw_stats_text(column.right, cy + line_h / 2, value, config.text_color, 6)
                         cy = cy + line_h
@@ -8822,7 +8830,6 @@ function state.define_live_tv()
         local told = { RW, RH, string.format("%.4f", sc), live.head_tile(sc, roomy), live.column.tile }
         local holes = live.browsing and {} or { { L.btn_exit, L.btn_exit.h / 2 }, { L.live_card, 16 * sc } }
         if L.btn_live_retry then holes[#holes + 1] = { L.btn_live_retry, L.btn_live_retry.h / 2 } end
-        if L.btn_live_info then holes[#holes + 1] = { L.btn_live_info, L.btn_live_info.h / 2 } end
         if live.info_hole() ~= "" then holes[#holes + 1] = { state.stats_panel_rect, 16 * sc } end
         for _, hole in ipairs(holes) do
             for _, value in ipairs({ hole[1].x, hole[1].y, hole[1].w, hole[1].h, hole[2] }) do told[#told + 1] = string.format("%.1f", value) end

@@ -123,7 +123,7 @@ public sealed partial class MpvOscRuntimeTests
         """));
 
     [Fact]
-    public void TheCoverLeavesTheButtonAndThePanelTheirOwnGround() => Assert.Equal("passed", LiveInfo("""
+    public void TheButtonIsOnTheCoverAndAnOpenPanelHasItsOwnGround() => Assert.Equal("passed", LiveInfo("""
         -- What the host was last told to keep clear of the cover.
         local told
         local function layouts()
@@ -134,7 +134,8 @@ public sealed partial class MpvOscRuntimeTests
         sent = {}
         hud({info='s1/1'}) cover({status='Loading the picture'}) shown(1)
         local button = assert(s.layout.btn_live_info, 'no button on the cover')
-        assert(has(layouts(), hole(button)), 'the button is under the cover')
+        -- An icon with no ground of its own, as the web's: the picture's copy lies over it as over the words.
+        assert(not has(layouts(), hole(button)), 'the button was given a black disc')
         assert(has(press('btn_live_info'), 'silo-live-info true'), 'the button is dead on the cover')
         sent = {}
         rows() shown() shown()
