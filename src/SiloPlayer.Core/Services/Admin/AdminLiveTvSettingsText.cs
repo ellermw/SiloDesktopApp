@@ -83,8 +83,6 @@ public static class AdminLiveTvSettingsText
         ["tieBreak.whySame"] = "{channel} stops because it started first. The number of viewers is the same.",
     };
 
-    internal static IEnumerable<string> Keys => English.Keys;
-
     /// <summary>The page's name, as the sidebar topic is called.</summary>
     public static string Label => English["web.tv.title"];
 
@@ -100,7 +98,7 @@ public static class AdminLiveTvSettingsText
 
     /// <summary>The official <c>liveBufferLabel</c>: "Automatic", or "5 seconds extra".</summary>
     public static string BufferLabel(int seconds) => seconds > 0
-        ? AppStrings.Get("settings.liveBuffer.extra", new { seconds }, seconds == 1 ? "1 second extra" : $"{AdminText.FormatNumber(seconds)} seconds extra")
+        ? AppStrings.Get("settings.liveBuffer.extra", new Dictionary<string, object?> { ["seconds"] = seconds }, seconds == 1 ? "1 second extra" : $"{AdminText.FormatNumber(seconds)} seconds extra")
         : AppStrings.Get("settings.liveBuffer.automatic", null, "Automatic");
 
     private static string Format(string key, (string Name, object? Value)[] values)

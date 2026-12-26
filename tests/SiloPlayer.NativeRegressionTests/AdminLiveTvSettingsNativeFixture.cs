@@ -76,7 +76,7 @@ internal static class AdminLiveTvSettingsNativeFixture
                 if (AccountGate is { } gate) await gate.Task.WaitAsync(ct);
                 if (AccountStatus != 200) return Problem(AccountStatus);
                 var accounts = string.Join(",", Enumerable.Range(1, 11).Select(id => $$"""{"id":"{{id}}","enabled":true}"""));
-                return Json($$"""{"items":[{{accounts}},{"id":"12","enabled":false}],"page":{"has_more":false}}""");
+                return Json("{\"items\":[" + accounts + ",{\"id\":\"12\",\"enabled\":false}],\"page\":{\"has_more\":false}}");
             }
             if (path == "/api/v2/admin/settings/effective")
                 return Json($$"""{"defaults.tv.live_buffer_seconds":"{{Buffer}}"}""", "\"general-1\"");
