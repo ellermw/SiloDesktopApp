@@ -783,8 +783,7 @@ end
 
 local function seek_relative_and_resume(delta)
     if state.live_tv.on then
-        mp.commandv("script-message", "silo-live-skip", delta < 0 and "back" or "forward")
-        return
+        return state.live_tv.skip(delta < 0 and "back" or "forward")
     end
     local was_paused = mp.get_property_bool("pause")
     mp.commandv("script-message", "silo-seek-relative", tostring(delta), tostring(not was_paused))
@@ -6774,6 +6773,7 @@ local function handle_mouse_up()
         return
     end
     if state.osc_disabled then return end
+    if state.live_tv.on then return state.live_tv.mouse_up() end
     -- Complete seek drag
     if state.dragging_seek then
         state.dragging_seek = false
@@ -7996,7 +7996,7 @@ local function setup_key_bindings()
     mp.add_forced_key_binding("HOME", "silo-menu-home", function()
         if native_menu_input("home") then return end
         if state.adjust_focused_volume("home") then return end
-        if state.live_tv.on then return end
+        if state.live_tv.on then return state.live_tv.earliest() end
         if state.playback_failure_visible then
             state.playback_failure_focus = state.playback_failure_action_names()[1]
             render_playback_failure()
@@ -8147,7 +8147,7 @@ end
 --------------------------------------------------------------------------------
 function state.define_live_tv()
     local live = {
-        on = false, hud = {}, cover = { on = false }, shown_cover = {}, stall = {}, tiles = {}, widths = {}, margins = {},
+        on = false, hud = {}, bar = { at_live = true }, cover = { on = false }, shown_cover = {}, stall = {}, tiles = {}, widths = {}, margins = {},
         cover_alpha = 0, picture_alpha = 0, stall_alpha = 0, last_draw = 0, names = {},
         overlay_ids = { head = 20, cover = 21, frame = 22 }, shown_bitmaps = {}, steps = 5, overhang = 4,
     }
@@ -8280,7 +8280,7 @@ function state.define_live_tv()
         local W, H, sc = state.osd_width, state.osd_height, ui_scale()
         local hud, cover = live.hud, live.cover
         local signature = table.concat({ W, H, tostring(hud.guide), tostring(hud.channels), tostring(hud.guide_text), tostring(hud.channels_text),
-            tostring(hud.live_text), #(hud.buttons or {}), tostring(hud.program ~= ""), tostring(cover.on), tostring(cover.busy), tostring(cover.title),
+            tostring(hud.live_text), tostring(hud.golive_text), tostring(live.bar.seekable), #(hud.buttons or {}), tostring(hud.program ~= ""), tostring(cover.on), tostring(cover.busy), tostring(cover.title),
             tostring(cover.detail), tostring(cover.status ~= ""), tostring(cover.retry), T("web.player.exit"), tostring(state.strong_text) }, "\0")
         if live.signature == signature and state.layout == live.rects then return end
         if live.measured_for ~= W * 65536 + H then live.measured_for, live.widths, live.margins = W * 65536 + H, {}, {} end
@@ -8319,6 +8319,8 @@ function state.define_live_tv()
         local bar_y = row_y - px(44)
         gap = px(roomy and 6 or 4)
         L.btn_play = rect(side, row_y - px(22), px(44), px(44))
+        L.btn_live_back = rect(L.btn_play.x + px(44) + gap, row_y - px(22), px(44), px(44))
+        L.btn_live_forward = rect(L.btn_live_back.x + px(44) + gap, row_y - px(22), px(44), px(44))
         local right = W - side
         local function place(width)
             right = right - width
@@ -8343,16 +8345,21 @@ function state.define_live_tv()
         end
         L.btn_volume = place(px(44))
         local pill_font, pill_pad = px(11), px(roomy and 12 or 8)
-        local pill_w = pill_pad * 2 + px(14) + math.ceil(live.measure(tostring(hud.live_text or ""), pill_font, true, bolder_weight.badge))
+        -- As wide as the longer of its two texts, whichever it says: the bar beside it is one length throughout.
+        local pill_text = math.max(live.measure(tostring(hud.live_text or ""), pill_font, true, bolder_weight.badge),
+            live.measure(tostring(hud.golive_text or ""), pill_font, true, bolder_weight.badge))
+        local pill_w = pill_pad * 2 + px(14) + math.ceil(pill_text)
         local pill_target = math.max(px(44), pill_w)
         L.btn_live = rect(W - side - pill_target, bar_y - px(22), pill_target, px(44))
-        L.btn_live.pill_w, L.btn_live.pad = pill_w, pill_pad
-        L.live_bar = { x1 = side + px(6), x2 = L.btn_live.x - px(14), y = bar_y }
+        L.btn_live.pill_w = pill_w
+        -- How far behind live is said beside the pill, in room that is kept at live too.
+        L.live_behind = live.bar.seekable and roomy and rect(L.btn_live.x - px(8 + 52), bar_y - px(22), px(52), px(44)) or nil
+        L.live_bar = { x1 = side + px(6), x2 = (L.live_behind or L.btn_live).x - px(14), y = bar_y }
         L.live_head = { x = side + px(4), bottom = bar_y - px(38), right = W - side }
         L.bar_hit = { x = 0, y = bar_y - px(130), w = W, h = H - bar_y + px(130) }
         live.names = { "btn_live_retry" }
         for _, name in ipairs(card) do live.names[#live.names + 1] = name end
-        for _, name in ipairs({ "btn_play", "btn_live", "btn_volume", "volume_slider" }) do live.names[#live.names + 1] = name end
+        for _, name in ipairs({ "btn_play", "btn_live_back", "btn_live_forward", "btn_live", "btn_volume", "volume_slider" }) do live.names[#live.names + 1] = name end
         for _, name in ipairs(live.extra_buttons) do live.names[#live.names + 1] = name end
         live.names[#live.names + 1] = "btn_fullscreen"
         layout_cover(L, W, H, sc)
@@ -8383,7 +8390,9 @@ function state.define_live_tv()
         if name == "btn_exit" or name == "btn_live_guide" or name == "btn_live_list" then return true end
         -- There is nothing to work before there is a picture.
         if covered then return false end
-        if name == "btn_live" then return hud.at_live ~= true or hud.can_go_closer == true end
+        if name == "btn_live" then return live.bar.at_live ~= true or live.bar.can_go_closer == true end
+        if name == "btn_live_back" then return live.bar.back == true end
+        if name == "btn_live_forward" then return live.bar.forward == true end
         local extra = tostring(name):match("^btn_live_extra_(%d+)$")
         if extra then
             local button = (hud.buttons or {})[tonumber(extra)]
@@ -8424,6 +8433,8 @@ function state.define_live_tv()
         elseif name == "btn_live_list" then send("silo-live-list")
         elseif name == "btn_live" then send("silo-live-golive")
         elseif name == "btn_live_retry" then send("silo-live-retry")
+        elseif name == "btn_live_back" then send("silo-live-skip", "back")
+        elseif name == "btn_live_forward" then send("silo-live-skip", "forward")
         elseif name == "btn_play" then send("silo-pause-toggle")
         elseif name == "btn_volume" then mp.commandv("cycle", "mute")
         elseif name == "btn_fullscreen" then send("silo-fullscreen-toggle")
@@ -8435,6 +8446,49 @@ function state.define_live_tv()
         show_osc()
         request_tick()
         return true
+    end
+
+    ---------------------------------------------------------------- the timeline
+
+    -- The profile's skip, by its button or its arrow key. The host knows where there is nowhere to go.
+    function live.skip(way)
+        if live.cover.on or live.browsing then return end
+        send("silo-live-skip", way)
+        show_osc()
+    end
+
+    function live.earliest()
+        if live.cover.on or live.browsing or not live.bar.seekable then return end
+        send("silo-live-seek", "earliest")
+        show_osc()
+    end
+
+    -- Where on the bar a pointer is, in seconds behind live that can be reached. Close to live it is live.
+    local function behind_at(mx)
+        local bar, view = state.layout.live_bar, live.bar
+        local share = clamp((mx - bar.x1) / math.max(1, bar.x2 - bar.x1), 0, 1)
+        local behind = math.min(tonumber(view.available) or 0, (1 - share) * (tonumber(view.span) or 1))
+        return behind <= 2 and 0 or behind
+    end
+
+    local function on_bar(mx, my)
+        local bar, reach = state.layout.live_bar, ui_scale()
+        return live.bar.seekable == true and bar ~= nil and mx >= bar.x1 - 6 * reach and mx <= bar.x2 + 6 * reach
+            and math.abs(my - bar.y) <= 22 * reach
+    end
+
+    -- The picture moves once, where the drag ends. The thumb stays there until the host has answered.
+    function live.mouse_up()
+        state.dragging_volume = false
+        if not state.dragging_seek then return end
+        state.dragging_seek = false
+        consume_video_click()
+        if live.cover.on or not live.bar.seekable then return end
+        compute_layout()
+        local behind = behind_at(state.mouse_x)
+        live.asked = { behind = behind, till = mp.get_time() + 0.5 }
+        send("silo-live-seek", string.format("%.2f", behind))
+        show_osc()
     end
 
     function live.mouse_down(mx, my)
@@ -8453,6 +8507,12 @@ function state.define_live_tv()
             state.volume_drag_val = clamp((mx - L.volume_bar.x) / L.volume_bar.w, 0, 1) * 100
             if state.mute then mp.commandv("set", "mute", "no") end
             mp.commandv("set", "volume", tostring(state.volume_drag_val))
+            return
+        end
+        if not live.cover.on and on_bar(mx, my) then
+            state.dragging_seek = true
+            consume_video_click()
+            show_osc()
             return
         end
         for _, name in ipairs(live.names) do
@@ -8746,33 +8806,88 @@ function state.define_live_tv()
         end
     end
 
+    -- All of the bar is the session's window and its right end is live. What the channel holds is lit; the
+    -- part from the earliest second to the thumb is the viewer's.
+    local function draw_bar(ass, L, sc, ma)
+        local bar, view = L.live_bar, live.bar
+        if not view.seekable then
+            -- With no window the bar is full and is not a control: its end is live.
+            local half = math.max(1, math.floor(config.seek_height * sc / 2))
+            draw_rounded_rect(ass, bar.x1, bar.y - half, bar.x2, bar.y + half, half, config.accent_color, "00", ma)
+            return
+        end
+        local dragging = state.dragging_seek
+        local over = dragging or (hud_input_available() and state.mouse_in_window and on_bar(state.mouse_x, state.mouse_y))
+        local pointed = over and behind_at(state.mouse_x)
+        if live.asked and mp.get_time() > live.asked.till then live.asked = nil end
+        local shown = dragging and pointed or live.asked and live.asked.behind or tonumber(view.behind) or 0
+        local span = math.max(1, tonumber(view.span) or 1)
+        local function place(behind) return bar.x1 + (bar.x2 - bar.x1) * (1 - math.min(span, behind) / span) end
+        local half = math.max(1, (over and config.seek_hover_height or config.seek_height) * sc / 2)
+        local function fill(x1, x2, color, alpha)
+            if x2 - x1 >= 1 then draw_rounded_rect(ass, x1, bar.y - half, x2, bar.y + half, math.min(half, (x2 - x1) / 2), color, alpha, ma) end
+        end
+        local from, thumb = place(tonumber(view.available) or 0), place(shown)
+        live.thumb_x = thumb
+        fill(bar.x1, bar.x2, "FFFFFF", "E6")
+        fill(from, bar.x2, "FFFFFF", "BD")
+        fill(from, thumb, config.accent_color, "00")
+        local radius = config.seek_thumb_radius * sc * (over and 1.1 or 1)
+        draw_circle(ass, thumb, bar.y, radius + math.floor(3 * sc), "000000", "B8", ma)
+        draw_circle(ass, thumb, bar.y, radius, paper, "00", ma)
+        if not pointed then return end
+
+        -- The time under the pointer, or under the thumb it holds.
+        local text = pointed <= 0 and tostring(live.hud.live or "") or ("\226\136\146" .. format_time(math.floor(pointed + 0.5)))
+        local font = math.floor(14 * sc)
+        local wide = live.measure(text, font, true, bolder_weight.label) / 2 + 12 * sc
+        local x = clamp(place(pointed), bar.x1 + 26 * sc, bar.x2 - 26 * sc)
+        local tip = bar.y - 22 * sc
+        local bottom = tip - 6 * sc
+        draw_rounded_rect(ass, x - wide - 1, bottom - 33 * sc, x + wide + 1, bottom + 1, 12 * sc + 1, "FFFFFF", "E1", ma)
+        draw_rounded_rect(ass, x - wide, bottom - 32 * sc, x + wide, bottom, 12 * sc, "131010", "12", ma)
+        ass:new_event()
+        ass:pos(0, 0)
+        ass:append(string.format("{\\an7\\bord0\\shad0\\1c&H131010&\\1a&H%s&\\p1}m %d %d l %d %d %d %d{\\p0}", blend_alpha("12", ma),
+            math.floor(x - 6 * sc), math.floor(bottom), math.floor(x + 6 * sc), math.floor(bottom), math.floor(x), math.floor(tip)))
+        draw_text(ass, x, bottom - 16 * sc, ass_escape_text(text), font, paper, "00", ma, 5, nil, true, bolder_weight.label)
+    end
+
     local function draw_bottom(ass, L, W, H, sc, ma)
         local gradient = math.max(math.floor(272 * sc), math.floor(H * 0.46))
         draw_scrim(ass, 0, H - gradient, W, H, { { 0, "FF" }, { 0.08, "F5" }, { 0.20, "DE" }, { 0.36, "B3" }, { 0.52, "75" },
             { 0.68, "42" }, { 0.84, "24" }, { 1, "14" } }, ma, 12)
         draw_head(ass, L, W, sc, ma)
 
-        -- With no window the bar is full and is not a control: its end is live.
-        local bar, half = L.live_bar, math.max(1, math.floor(3 * sc))
-        draw_rounded_rect(ass, bar.x1, bar.y - half, bar.x2, bar.y + half, half, config.accent_color, "00", ma)
-        local pill, hud = L.btn_live, live.hud
+        local pill, hud, view = L.btn_live, live.hud, live.bar
+        if L.live_behind and tostring(view.clock or "") ~= "" then
+            draw_text(ass, L.live_behind.x + L.live_behind.w, L.live_behind.cy, ass_escape_text(view.clock), math.floor(13 * sc), paper, "00", ma, 6, nil, true, bolder_weight.label)
+        end
         local touched = hud_interaction("btn_live", pill)
         local x1, x2, y1, y2 = pill.cx - pill.pill_w / 2, pill.cx + pill.pill_w / 2, pill.cy - 14 * sc, pill.cy + 14 * sc
         local label = paper
-        if hud.at_live then
+        local says = tostring(view.at_live and hud.live_text or hud.golive_text or "")
+        if view.at_live then
             label = config.accent_foreground or "171414"
             draw_rounded_rect(ass, x1, y1, x2, y2, 14 * sc, config.accent_color, "00", ma)
         else
             draw_rounded_rect(ass, x1, y1, x2, y2, 14 * sc, "FFFFFF", "99", ma)
             draw_rounded_rect(ass, x1 + 1, y1 + 1, x2 - 1, y2 - 1, 14 * sc - 1, touched == "normal" and "3A3636" or "565252", "30", ma)
         end
-        draw_circle(ass, x1 + pill.pad + 4 * sc, pill.cy, math.max(2, math.floor(4 * sc)), label, hud.at_live and "00" or "80", ma)
-        draw_text(ass, x1 + pill.pad + 14 * sc, pill.cy, ass_escape_text(hud.live_text), math.floor(11 * sc), label, "00", ma, 4, nil, true, bolder_weight.badge)
+        local pill_font = math.floor(11 * sc)
+        local from = pill.cx - (14 * sc + live.measure(says, pill_font, true, bolder_weight.badge)) / 2
+        draw_circle(ass, from + 4 * sc, pill.cy, math.max(2, math.floor(4 * sc)), label, view.at_live and "00" or "80", ma)
+        draw_text(ass, from + 14 * sc, pill.cy, ass_escape_text(says), pill_font, label, "00", ma, 4, nil, true, bolder_weight.badge)
 
         local size = math.floor(22 * sc)
         draw_hud_surface(ass, "btn_play", L.btn_play, ma, false)
         if state.pause then draw_play_icon(ass, L.btn_play.cx, L.btn_play.cy, size * 18 / 24, paper, "00", ma)
         else draw_pause_icon(ass, L.btn_play.cx, L.btn_play.cy, size * 18 / 24, paper, "00", ma) end
+        -- Back on the left and forward on the right, as time runs on the bar. Dimmed where there is nowhere to go.
+        for _, skip in ipairs({ { "btn_live_back", "back", state.video_skip_back }, { "btn_live_forward", "forward", state.video_skip_forward } }) do
+            draw_hud_surface(ass, skip[1], L[skip[1]], ma, false)
+            draw_skip_arrow_icon(ass, L[skip[1]].cx, L[skip[1]].cy, 33.6 * sc, paper, live.enabled(skip[1]) and "00" or "94", ma, skip[2], tostring(skip[3]))
+        end
         draw_hud_surface(ass, "btn_volume", L.btn_volume, ma, false)
         draw_volume_icon(ass, L.btn_volume.cx, L.btn_volume.cy, math.floor(30 * sc), paper, "00", ma, state.mute and 0 or state.volume, state.mute)
         local volume = L.volume_bar
@@ -8793,6 +8908,8 @@ function state.define_live_tv()
         end
         draw_hud_surface(ass, "btn_fullscreen", L.btn_fullscreen, ma, false)
         draw_fullscreen_icon(ass, L.btn_fullscreen.cx, L.btn_fullscreen.cy, math.floor(30 * sc), paper, "00", ma, state.fullscreen)
+        -- Last, for its bubble stands over the head.
+        draw_bar(ass, L, sc, ma)
     end
 
     local function draw_focus(ass, L, sc, ma)
@@ -8853,6 +8970,8 @@ function state.define_live_tv()
         live.last_draw = mp.get_time()
         live.told_shown, live.told_layout, live.signature, live.scrim, live.frame = nil, nil, nil, false, nil
         live.browsing, live.tiles = false, {}
+        live.bar, live.asked = { at_live = true }, nil
+        state.dragging_seek, state.dragging_volume = false, false
         dismiss_transport_menus_for_fade()
         state.skip_visible, state.next_ep_visible, state.next_ep_available = false, false, false
         state.next_ep_countdown_active, state.translation_buffering = false, false
@@ -8887,7 +9006,7 @@ function state.define_live_tv()
         live.frame, live.tiles, live.rects = nil, {}, nil
         -- The library's HUD lays itself out anew.
         state.layout = {}
-        state.pressed_control, state.controller_focus_name, state.dragging_volume = nil, nil, false
+        state.pressed_control, state.controller_focus_name, state.dragging_volume, state.dragging_seek = nil, nil, false, false
         state.current_alpha, state.target_alpha, state.visible = 0, 0, false
         set_osc_overlay("", state.osd_width, state.osd_height)
         request_tick()
@@ -8902,7 +9021,7 @@ function state.define_live_tv()
         live.cover = cover
         if cover.on then
             live.shown_cover = cover
-            state.dragging_volume = false
+            state.dragging_seek, state.dragging_volume, live.asked = false, false, nil
         elseif before.on then
             -- The controls are counted from the first picture, not from the press.
             show_osc()
@@ -8925,6 +9044,7 @@ function state.define_live_tv()
             end
         end
         mp.register_script_message("osc-live-set", parsed(function(data) live.hud = data end))
+        mp.register_script_message("osc-live-bar", parsed(function(data) live.bar, live.asked = data, nil end))
         mp.register_script_message("osc-live-cover", parsed(live.set_cover))
         mp.register_script_message("osc-live-stall", parsed(function(data) live.stall = data end))
         mp.register_script_message("osc-live-clear", live.finish)

@@ -93,7 +93,6 @@ public partial class PlayerService
 
         public double Position => player._mpv?.Position ?? 0;
         public double LoadedAhead => player._mpv?.GetPropertyDouble("demuxer-cache-duration") ?? 0;
-        public bool IsLoaded(double seconds) => player._mpv?.IsPositionCached(seconds) == true;
         public bool IsCurrentInput(string url) => player._mpv?.IsCurrentInput(url) == true;
 
         public Task HoldPictureAsync()
