@@ -299,6 +299,8 @@ public sealed partial class AdminTvCollectionEditorController : AdminTvCollectio
         Known.MarkStale();
         Follow(again: true);
         foreach (var row in _groups) row.ReadAgain();
+        // The list counts what this page may just have changed: it is read again when it is shown.
+        Store.Collections.MarkStale();
         _ = SourcesRead.ReadAgainAsync();
         _ = ReadGrantsAsync();
         if (Reach != null) _ = Reach.ReadAgainAsync();
