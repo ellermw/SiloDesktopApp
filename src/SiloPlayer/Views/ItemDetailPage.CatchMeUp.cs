@@ -209,9 +209,13 @@ public sealed partial class ItemDetailPage
     private void TitleRecapContextChanged() => DispatcherQueue.TryEnqueue(() =>
     {
         if (_titleRecap == null || _titleRecapClient == null || !_titleRecapClient.IsCurrentIdentityContext(_titleRecapOwner)) return;
+        var held = _catchUpSlot;
         RetireTitleRecap();
         SyncTitleRecap();
-        if (_titleRecap != null) RebuildTitleRecapMenu();
+        if (_titleRecap == null) return;
+        // The line keeps its place while the text is read again.
+        if (held && !_catchUpSlot) ShowCatchUpLine(null, slot: true);
+        RebuildTitleRecapMenu();
     });
 
     private async void CatchUpLine_Click(object sender, RoutedEventArgs e) => await ShowCatchMeUpAsync();

@@ -799,6 +799,8 @@ public sealed class CatchMeUpDialog : ContentDialog
             Padding = padding,
             MinHeight = 0,
             MinWidth = 0,
+            // A row reads as text: the button style's medium weight would set it apart from the rows that are not.
+            FontWeight = FontWeights.Normal,
             CornerRadius = new CornerRadius(8),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
