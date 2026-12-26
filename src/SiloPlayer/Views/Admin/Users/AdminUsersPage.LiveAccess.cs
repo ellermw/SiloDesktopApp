@@ -32,10 +32,19 @@ public sealed partial class AdminUsersPage
 
     private Task ProbeLiveAsync() => _liveGate?.ProbeAsync() ?? Task.CompletedTask;
 
+    /// <summary>
+    /// Takes the card out of the tree the page is about to drop. Once that tree has left the screen the card can no longer be asked for its
+    /// parent, and could not be placed again.
+    /// </summary>
+    private void DetachLiveCard()
+    {
+        if (_liveCard != null) AdminUserResourceUi.Detach(_liveCard.Root);
+    }
+
     private void RetireLiveCard()
     {
         if (_liveCard == null) return;
-        AdminUserResourceUi.Detach(_liveCard.Root);
+        DetachLiveCard();
         _liveCard.Dispose();
         _liveCard = null;
     }
@@ -57,7 +66,7 @@ public sealed partial class AdminUsersPage
             _liveCard = new(_liveApi!, App.Services.GetRequiredService<AdminMonitorAuthority>(), AdminTvAccessSubjectRef.User(id));
             _liveCard.Changed += LiveAccessChanged;
         }
-        AdminUserResourceUi.Detach(_liveCard.Root);
+        DetachLiveCard();
         // Until the group list is read the card keeps the group it had.
         if (_rows.ContainsKey("groups"))
         {

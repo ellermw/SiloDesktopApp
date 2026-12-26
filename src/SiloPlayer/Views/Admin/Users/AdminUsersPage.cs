@@ -240,7 +240,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             _initialOffset = changedIdentity ? 0 : changedTab ? account == null && request.Get("tab") is not ("invitations" or "invite-codes") ? _listOffset : 0
                 : scroller.VerticalOffset;
             if (!force) { AlignVisibleQueries(); RenderAt(); }
-            else if (!request.Equals(previous)) { _body.Children.Clear(); _body.Children.Add(_notice); }
+            else if (!request.Equals(previous)) { DetachLiveCard(); _body.Children.Clear(); _body.Children.Add(_notice); }
             if (!CanPublish(generation)) return;
             // Asked before the account is first drawn, so its Live parts neither appear later nor leave.
             if (account != null) await ProbeLiveAsync();
@@ -355,7 +355,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         _data = _location.Segment(0) == null ? _listData : _detailData;
         _rows = _data.Rows; _review = null;
         _filters.Clear(); _usersResults = null;
-        _body.Children.Clear(); _body.Children.Add(_notice);
+        DetachLiveCard(); _body.Children.Clear(); _body.Children.Add(_notice);
     }
     private void AlignVisibleQueries()
     {
@@ -610,7 +610,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         UpdateWidth();
         AdminUsersUi.Gutter = _phone ? 16 : 20;
         AdminUsersUi.CellPad = _tight ? 8 : 12;
-        _body.Children.Clear(); _body.Children.Add(_notice);
+        DetachLiveCard(); _body.Children.Clear(); _body.Children.Add(_notice);
         if (_review == null) return;
         if (_location.Segment(0) == null) RenderList(); else RenderDetail();
     }

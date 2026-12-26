@@ -600,11 +600,8 @@ internal static class AdminTvAccessNativeFixture
             await Task.Delay(500);
 
             await Click(Find<Button>(Page(), "UserTab_access"));
-            await Task.Delay(1500);
-            var narrow = TryFind<FrameworkElement>(Page(), "LiveAccess_user");
-            Program.Log("INFO: narrow account card: " + (narrow == null ? "absent" : narrow.ActualWidth + " x " + narrow.ActualHeight + " " +
-                string.Join(" / ", All(narrow).OfType<TextBlock>().Where(Shown).Select(Read).Take(8))));
             await Until(() => TryFind<FrameworkElement>(Page(), "LiveAccess_user") is { } found && HasText(found, "Also allowed for this user"), "the narrow account card");
+            Check(!HasText(Page(), "could not display"), "the card is placed again after the tab was left");
             await Task.Delay(300);
             card = Find<FrameworkElement>(Page(), "LiveAccess_user");
             await RevealAsync(card);
