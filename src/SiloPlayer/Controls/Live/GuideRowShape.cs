@@ -211,7 +211,12 @@ internal sealed class GuideLane : Panel
             _played?.Show(false);
             return;
         }
-        if (_played == null) Children.Add(_played = new Border { RenderTransform = _playedScale });
+        if (_played == null)
+        {
+            Children.Add(_played = new Border { RenderTransform = _playedScale });
+            // Over cells that are made after it, too.
+            Canvas.SetZIndex(_played, 1);
+        }
         _played.Show(true);
         var brush = _drawing.Paint.Played(channel);
         if (!ReferenceEquals(_played.Background, brush)) _played.Background = brush;

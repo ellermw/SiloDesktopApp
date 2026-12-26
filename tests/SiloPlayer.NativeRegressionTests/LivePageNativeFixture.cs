@@ -339,6 +339,8 @@ internal static partial class LivePageNativeFixture
             await Task.Delay(700);
             Check(Descendants(grid).OfType<TextBlock>().Any(text => text.Text.StartsWith("Now ", StringComparison.Ordinal) && text.Parent is Border { Opacity: 1 }), "a short list goes back to now");
             await CaptureAsync(s_root, "live-guide-favorites-1440.png");
+            Check(Descendants(grid).OfType<Panel>().Where(lane => lane.GetType().Name == "GuideLane").SelectMany(lane => lane.Children.OfType<Border>()).Where(line => line.RenderTransform is ScaleTransform).ToList() is { Count: > 5 } lines
+                && lines.All(line => Canvas.GetZIndex(line) > 0), "how far a program has played is drawn over every cell of its row");
             Press(Named<Button>(page, "Compact rows"));
             choices.ShowAll();
             choices.PickKind(null);
