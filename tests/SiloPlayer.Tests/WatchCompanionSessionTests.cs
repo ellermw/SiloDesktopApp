@@ -624,6 +624,22 @@ public sealed class WatchCompanionSessionTests : IDisposable
         Assert.True(View.Previously!.LastSeason!.Open);
     }
 
+    // A row that came in above another would move it, so the card waits until it is known which rows it has.
+    [Fact]
+    public void TheCardShowsOnceItsRowsAreKnown()
+    {
+        var soFar = new TaskCompletionSource<WatchCompanionSections>();
+        var lines = new TaskCompletionSource<WatchDialogueLines>();
+        Api.OnSections = request => request.AtSeconds == null ? Task.FromResult(Sections()) : soFar.Task;
+        Api.OnLines = _ => lines.Task;
+        Player.Start(1213);
+        Player.HoldPause(1213);
+        lines.SetResult(Lines("Cast off!"));
+        Assert.Null(View.Card);
+        soFar.SetResult(Sections(soFar: SoFar("ready", 1200, "Marlow left the harbor.")));
+        Assert.Equal(new CompanionPauseCard(new(1200, "Marlow left the harbor."), null, new(1, "Cast off!")), View.Card);
+    }
+
     [Fact]
     public void ACardRowOpensItsTabAtThePointOfThePause()
     {

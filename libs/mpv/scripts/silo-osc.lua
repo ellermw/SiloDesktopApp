@@ -483,6 +483,15 @@ local state = {
     watch_party_actions = {},
     watch_party_end_confirm = false,
 
+    -- Watch Companion (osc-set-companion): the rail button, the start chip and the way back
+    -- from an earlier line. The panel and the pause card are the host's own windows.
+    companion = nil,
+    companion_key = "",
+    companion_metrics = nil,
+    companion_chip_overlay = nil,
+    companion_chip_key = "",
+    marker_hold = nil,
+
     -- Live AI subtitle translation pauses only long enough for the first cue
     -- batch. This independent overlay mirrors VideoPlayer.tsx and remains
     -- visible while the transport HUD fades.
@@ -875,7 +884,7 @@ function state.hit_hud(mx, my)
     local layout = state.layout
     if layout.bar_hit and point_in_rect(mx, my, layout.bar_hit) then return true end
     for _, name in ipairs({"btn_play", "btn_skip_back", "btn_skip_fwd", "btn_prev_ep", "btn_next_ep",
-        "btn_quality", "btn_more", "btn_cc", "btn_fullscreen", "seek_bar"}) do
+        "btn_quality", "btn_companion", "btn_more", "btn_cc", "btn_fullscreen", "seek_bar"}) do
         if layout[name] and point_in_rect(mx, my, layout[name]) then return true end
     end
     return false
@@ -1595,6 +1604,66 @@ local function rail_labels()
     return { btn_audio = audio, btn_cc = subtitle, btn_chapters = T("web.player.chaptersMenu.trigger") }
 end
 
+-- Watch Companion parts of the layout and of the drawing hang on `state`: the main chunk is close to
+-- LuaJIT's limit of 200 locals, and compute_layout and render_osc to its limit of 60 upvalues.
+
+-- The way back sits in the top bar after Exit, or under it on a narrow player. The start chip stands
+-- under the bar whether or not the controls show; a short landscape player keeps it in the free end
+-- of the top row. Where both would share a place, the way back takes it.
+function state.layout_companion_top(L, companion, W, sc, roomy, left, top, exit_end)
+    local h = math.floor(44 * sc)
+    L.btn_back, L.btn_back_x, L.back_pill, L.btn_chip = nil, nil, nil, nil
+    local text = type(companion.back) == "string" and companion.back ~= "" and companion.back or nil
+    if text then
+        local below = not roomy and not L.short_landscape
+        local x = below and left or exit_end + math.floor(8 * sc)
+        local y = below and top + h + math.floor(8 * sc) or top
+        local right = L.btn_party and not below and L.btn_party.x - math.floor(8 * sc) or W - left
+        -- .hud-back-chip: 0.875rem, a 1.25rem arrow, 0.5rem, the label, 0.375rem, then a 2.75rem dismiss.
+        local close_w = math.floor(44 * sc)
+        local natural = math.floor((48 + i18n.units(text) * 14 * 0.58) * sc) + close_w
+        local w = math.max(close_w * 2, math.min(natural, right - x))
+        L.back_pill = { x = x, y = y, w = w, h = h, cy = y + h / 2 }
+        L.btn_back = { x = x, y = y, w = w - close_w, h = h, cx = x + (w - close_w) / 2, cy = y + h / 2 }
+        L.btn_back_x = { x = x + w - close_w, y = y, w = close_w, h = h, cx = x + w - close_w / 2, cy = y + h / 2 }
+    end
+    local chip = type(companion.chip) == "table" and companion.chip or nil
+    if chip and not (text and (not roomy or L.short_landscape)) then
+        local parts = not roomy and type(chip.compact) == "table" and chip.compact or chip.full or {}
+        -- .hud-glass-btn--text: 0.875rem, a 1.25rem icon, 0.5rem, the label, 1.125rem.
+        local w = math.floor((60 + (i18n.units(parts.before or "") + i18n.units(parts.after or "")) * 14 * 0.58
+            + i18n.units(parts.sub or "") * 12 * 0.56) * sc)
+        w = math.min(w, W - 2 * left)
+        local beside = L.short_landscape and not (state.watch_party and state.watch_party.visible)
+        local x = beside and W - left - w or left
+        local y = beside and top or math.floor((roomy and 80 or 64) * sc)
+        L.btn_chip = { x = x, y = y, w = w, h = h, cx = x + w / 2, cy = y + h / 2, parts = parts }
+    end
+    -- The drawer of a short landscape player runs to the top edge, so the top bar steps back.
+    if companion.open and L.short_landscape then
+        for _, name in ipairs({ "btn_minimize", "btn_exit", "btn_back", "btn_back_x", "back_pill" }) do
+            local rect = L[name]
+            if rect then rect.y, rect.cy = -10 * h, -10 * h end
+        end
+    end
+end
+
+-- The host's panel ends above the controls and its card stands under the top bar. It is told once
+-- per layout: the height of the controls, the bottom of the top bar and the frame, in pixels.
+function state.report_companion_metrics(L, W, H, sc)
+    if not state.companion then return end
+    local controls_top = L.seek_bar.y
+    if L.touch and H >= W then controls_top = math.min(controls_top, L.metadata.y - 22 * sc) end
+    local top_end = L.short_landscape and 0 or L.btn_minimize.y + L.btn_minimize.h
+    local metrics = { math.floor(H - controls_top), math.floor(top_end), math.floor(W), math.floor(H),
+        L.floating_transport and "floating" or "row" }
+    local key = table.concat(metrics, "|")
+    if key == state.companion_metrics then return end
+    state.companion_metrics = key
+    mp.commandv("script-message", "silo-companion-metrics", tostring(metrics[1]), tostring(metrics[2]),
+        tostring(metrics[3]), tostring(metrics[4]), metrics[5])
+end
+
 local function compute_layout()
     if state.live_tv.on then return state.live_tv.layout() end
     update_osd_dimensions()
@@ -1623,6 +1692,7 @@ local function compute_layout()
         and _layout_party == has_native_party
         and _layout_labels == label_signature and state.layout.touch == state.touch_input
         and state.layout.aspect == aspect and state.layout.contain == contain
+        and state.layout.companion == state.companion_key
         and state.layout.bar then return end
     _layout_w, _layout_h = W, H
     _layout_next_ep = state.next_ep_available
@@ -1636,6 +1706,8 @@ local function compute_layout()
     local L = state.layout
     local sc = ui_scale()
     L.touch, L.aspect, L.contain = state.touch_input, aspect, contain
+    L.companion = state.companion_key
+    local companion = state.companion or {}
     local compact = L.touch or W < math.floor(1024 * sc)
     if _layout_compact ~= nil and _layout_compact ~= compact then
         -- The More sheet lists different rows per layout. A sheet opened for
@@ -1660,17 +1732,30 @@ local function compute_layout()
     local side_slots = state.series_context and (state.prev_ep_available or state.next_ep_available) and 4 or 2
     local large_dock = docked and (side_slots * (48 + 20) + 72 + 32) * sc <= W
     local tight_dock = docked and (side_slots * (48 + 12) + 60 + 32) * sc > W
+    -- The Companion button takes room in the row, so with it the transport leaves the row sooner.
+    local row_min = (companion.button and 896 or 768) * sc
     local main_size = math.floor((short_touch and 44 or large_dock and 72 or config.button_size) * sc)
     local small_size = math.floor((short_touch and 44 or config.small_button_size) * sc)
     local gap = math.floor((short_touch and 8 or tight_dock and 6 or large_dock and 20 or not docked and compact and roomy and 20 or 12) * sc)
     local bottom_padding = math.floor((roomy and config.bar_padding_bottom or 12) * sc)
-    local bottom_row = not compact and main_size or not L.touch and W >= 768 * sc and 60 * sc or 44 * sc
+    local bottom_row = not compact and main_size or not L.touch and W >= row_min and 60 * sc or 44 * sc
     local controls_y = H - bottom_padding - bottom_row / 2
     -- SeekBar's 44px pointer target sits 0.75rem above the full transport row
     -- (mt-3) and 0.25rem above a compact one (mt-1).
     local seek_y = H - bottom_padding - bottom_row - math.floor((compact and 26 or 34) * sc)
     local rail_y = controls_y
-    L.floating_transport = compact and (L.touch or W < 768 * sc) and not short_touch
+    L.floating_transport = compact and (L.touch or W < row_min) and not short_touch
+    L.short_landscape = W > H and H <= math.floor(512 * sc)
+    -- An open companion panel takes the end of the player. The floating transport centres in
+    -- what is left, with tighter gaps, and on a narrow player smaller discs.
+    local center_x = W / 2
+    if companion.open and L.floating_transport and (roomy or L.short_landscape) then
+        local span = 384 * (tonumber(companion.scale) or 1)
+        if L.short_landscape then span = math.min(span, W * 0.55) end
+        center_x = (W - span) / 2
+        gap = math.floor(clamp((W - span - 264 * sc) / 4, 6 * sc, 20 * sc))
+        if W < 672 * sc then main_size, small_size = math.floor(44 * sc), math.floor(44 * sc) end
+    end
     if docked then
         seek_y = (H + W / aspect) / 2 + 50 * sc
         controls_y = seek_y + 30 * sc + main_size / 2
@@ -1689,8 +1774,8 @@ local function compute_layout()
 
     -- Main transport is locked to the exact frame center.
     L.btn_play = {
-        x = W / 2 - main_size / 2, y = controls_y - main_size / 2,
-        w = main_size, h = main_size, cx = W / 2, cy = controls_y
+        x = center_x - main_size / 2, y = controls_y - main_size / 2,
+        w = main_size, h = main_size, cx = center_x, cy = controls_y
     }
     L.btn_skip_back = {
         x = L.btn_play.x - gap - small_size, y = controls_y - small_size / 2,
@@ -1734,12 +1819,14 @@ local function compute_layout()
     local exit_x = chrome_left + top_button_size + math.floor(8 * sc)
     L.btn_exit = { x = exit_x, y = top, w = exit_w, h = top_button_size,
         cx = exit_x + exit_w / 2, cy = top + top_button_size / 2 }
-    if has_native_party then
+    -- The open companion panel holds the party card's corner.
+    if has_native_party and not companion.open then
         local width = math.floor(math.min(224 * sc, math.max(80, W - 180 * sc)))
         local height = math.floor(76 * sc)
         L.btn_party = { x = W - top - width, y = top, w = width, h = height,
             cx = W - top - width / 2, cy = top + height / 2 }
     else L.btn_party = nil end
+    state.layout_companion_top(L, companion, W, sc, roomy, chrome_left, top, exit_x + exit_w)
 
     -- Right utility rail (#3993 full row): volume | audio, subtitles,
     -- chapters | settings, More, fullscreen. Picture in picture, Fit and
@@ -1809,8 +1896,10 @@ local function compute_layout()
             L.btn_quality.badge_w = badge_w
         end
         L.rail_dividers = nil
+        L.btn_companion = nil
         if not compact then
             L.rail_dividers = { 0, place_divider() }
+            L.btn_companion = companion.button and place_utility() or nil
             L.btn_chapters = #state.chapters > 0 and place_utility(rail_width("btn_chapters")) or nil
             L.btn_cc = place_utility(rail_width("btn_cc"))
             L.btn_audio = #state.audio_tracks > 0 and place_utility(rail_width("btn_audio")) or nil
@@ -1847,6 +1936,7 @@ local function compute_layout()
             end
             L.utility_divider_x = L.rail_dividers[1]
         else
+            L.btn_companion = companion.button and place_utility() or nil
             L.btn_cc = place_utility()
             L.btn_chapters, L.btn_audio = nil, nil
             L.volume_bar, L.volume_inline, L.volume_pop = nil, nil, nil
@@ -1857,7 +1947,7 @@ local function compute_layout()
     end
     if docked then
         local shift = (W - (L.btn_fullscreen.x + L.btn_fullscreen.w + L.btn_cc.x)) / 2
-        for _, name in ipairs({"btn_cc", "btn_quality", "btn_more", "btn_fullscreen"}) do
+        for _, name in ipairs({"btn_cc", "btn_companion", "btn_quality", "btn_more", "btn_fullscreen"}) do
             local rect = L[name]
             if rect then rect.x, rect.cx = rect.x + shift, rect.cx + shift end
         end
@@ -1917,6 +2007,7 @@ local function compute_layout()
     end
     L.metadata = { x = pad, y = metadata_y, max_w = math.max(0, metadata_end - pad) }
     L.bar_hit = { x = 0, y = L.gradient.y, w = W, h = H - L.gradient.y }
+    state.report_companion_metrics(L, W, H, sc)
 end
 
 -- Lucide Captions / CaptionsOff. The WebUI swaps to the slashed icon while
@@ -2271,6 +2362,147 @@ local function draw_scrim(ass, x1, y1, x2, y2, stops, master_alpha, steps_per_st
     end
 end
 
+-- Lucide Sparkles in its 24-unit box: the four-pointed star and its small ring as strokes, the plus as fills.
+do
+    local star, ring = {}, {}
+    local function add(list, command, x, y) list[#list + 1] = { command, x, y } end
+    local quarter = { { -0.779, -10.266 }, { 0.779, -10.266 }, { 0.983, -9.186 }, { 2.034, -3.628 },
+        { 2.164, -2.940 }, { 2.940, -2.164 }, { 3.628, -2.034 }, { 9.186, -0.983 } }
+    local commands = { "b", "", "", "l", "b", "", "", "l" }
+    add(star, "m", 12 - 0.983, 12 - 9.186)
+    for turn = 0, 3 do
+        for index, point in ipairs(quarter) do
+            local x, y = point[1], point[2]
+            for _ = 1, turn do x, y = -y, x end
+            add(star, commands[index], 12 + x, 12 + y)
+        end
+    end
+    local k = 2 * 0.5523
+    add(ring, "m", 4, 18)
+    for _, point in ipairs({ { "b", 4 + k, 18 }, { "", 6, 20 - k }, { "", 6, 20 }, { "b", 6, 20 + k }, { "", 4 + k, 22 }, { "", 4, 22 },
+        { "b", 4 - k, 22 }, { "", 2, 20 + k }, { "", 2, 20 }, { "b", 2, 20 - k }, { "", 4 - k, 18 }, { "", 4, 18 } }) do
+        add(ring, point[1], point[2], point[3])
+    end
+    config.sparkles = { star, ring }
+end
+
+function state.draw_sparkles_icon(ass, cx, cy, size, color, alpha, master_alpha, stroke)
+    local unit = size / 24
+    stroke = stroke or 1.75
+    local a = blend_alpha(alpha, master_alpha)
+    local function at(x, y)
+        return string.format("%d %d", math.floor(8 * (cx + (x - 12) * unit) + 0.5), math.floor(8 * (cy + (y - 12) * unit) + 0.5))
+    end
+    for _, shape in ipairs(config.sparkles) do
+        local path = {}
+        for _, step in ipairs(shape) do
+            if step[1] ~= "" then path[#path + 1] = step[1] end
+            path[#path + 1] = at(step[2], step[3])
+        end
+        ass:new_event()
+        ass:pos(0, 0)
+        ass:append(string.format("{\\an7\\bord%.2f\\shad0\\1a&HFF&\\3c&H%s&\\3a&H%s&\\p4}%s{\\p0}",
+            stroke * unit / 2, color, a, table.concat(path, " ")))
+    end
+    local half = stroke / 2
+    local bars = {}
+    for _, bar in ipairs({ { 20 - half, 2 - half, 20 + half, 6 + half }, { 18 - half, 4 - half, 22 + half, 4 + half } }) do
+        bars[#bars + 1] = "m " .. at(bar[1], bar[2]) .. " l " .. at(bar[3], bar[2]) .. " " .. at(bar[3], bar[4]) .. " " .. at(bar[1], bar[4])
+    end
+    -- Two events, so that the crossing is not cut out of the plus.
+    for _, bar in ipairs(bars) do
+        ass:new_event()
+        ass:pos(0, 0)
+        ass:append(string.format("{\\an7\\bord0\\shad0%s%s\\p4}%s{\\p0}", ass_color(color), ass_alpha(a), bar))
+    end
+end
+
+-- .hud-back-chip: one glass pill of two buttons, "Back to S1 . E3 . 12:34" and a dismiss.
+function state.draw_back_pill(ass, L, master_alpha, sc)
+    local pill = L.back_pill
+    if not pill then return end
+    draw_rounded_rect(ass, pill.x - 1, pill.y - 1, pill.x + pill.w + 1, pill.y + pill.h + 1, pill.h / 2 + 1, "FFFFFF", "E1", master_alpha)
+    draw_rounded_rect(ass, pill.x, pill.y, pill.x + pill.w, pill.y + pill.h, pill.h / 2, "181414", "61", master_alpha)
+    draw_hud_surface(ass, "btn_back", L.btn_back, master_alpha, false)
+    draw_hud_surface(ass, "btn_back_x", L.btn_back_x, master_alpha, false)
+    -- Lucide ArrowLeft.
+    local x, cy = pill.x + math.floor(24 * sc), pill.cy
+    local u, thickness = 20 * sc / 24, math.max(1.5, 1.9 * 20 * sc / 24)
+    draw_rect(ass, x - 7 * u, cy - thickness / 2, x + 7 * u, cy + thickness / 2, config.text_color, "00", master_alpha)
+    draw_diagonal_stroke(ass, x - 7 * u, cy, x, cy - 7 * u, thickness, config.text_color, "00", master_alpha)
+    draw_diagonal_stroke(ass, x - 7 * u, cy, x, cy + 7 * u, thickness, config.text_color, "00", master_alpha)
+    local text_x, size = pill.x + math.floor(42 * sc), math.floor(14 * sc)
+    draw_text(ass, text_x, cy, ass_escape_text(truncate_display_text(state.companion.back, L.btn_back_x.x - text_x, size)),
+        size, config.text_color, "00", master_alpha, 4, nil, true, bolder_weight.label)
+    draw_exit_icon(ass, L.btn_back_x.cx, cy, math.floor(20 * sc), config.text_color, "00", master_alpha)
+end
+
+-- A skip pill, a failure or a cover holds the viewer's attention: the chip waits.
+function state.companion_chip_rect()
+    if not state.companion or not state.companion.chip or state.osc_disabled or state.idle or state.skip_visible
+        or state.next_ep_visible or state.next_ep_countdown_active or state.playback_failure_visible
+        or state.party_countdown or state.playback_loading or state.post_roll_active then return nil end
+    compute_layout()
+    return state.layout.btn_chip
+end
+
+-- The start chip has its own overlay: it does not fade with the controls.
+function state.render_companion_chip()
+    local rect = state.companion_chip_rect()
+    local lit = rect and hud_interaction("btn_chip", rect) or ""
+    local key = rect and table.concat({ state.companion_key, state.osd_width, state.osd_height, rect.x, rect.y, lit,
+        tostring(state.strong_text), tostring(state.hud_font_scale) }, "|") or ""
+    if key == state.companion_chip_key then return end
+    state.companion_chip_key = key
+    local ass = assdraw.ass_new()
+    if rect then
+        local sc = ui_scale()
+        draw_hud_surface(ass, "btn_chip", rect, 1, true)
+        state.draw_sparkles_icon(ass, rect.x + math.floor(24 * sc), rect.cy, math.floor(20 * sc), config.text_color, "00", 1, 1.9)
+        local size, small = math.floor(14 * sc), math.floor(12 * sc)
+        local before, sub, after = rect.parts.before or "", rect.parts.sub or "", rect.parts.after or ""
+        local room = rect.w - math.floor(60 * sc)
+        before = truncate_display_text(before, room, size)
+        sub = truncate_display_text(sub, room - i18n.units(before) * size * 0.56, small)
+        local text = ass_escape_text(before)
+        if sub ~= "" then
+            text = text .. string.format("{\\b0\\fs%d%s}", math.floor(small * state.hud_font_scale + 0.5), ass_color(config.dim_text_color))
+                .. ass_escape_text(sub)
+        end
+        if after ~= "" then
+            text = text .. string.format("{\\b1\\fs%d%s}", math.floor(size * state.hud_font_scale + 0.5), ass_color(config.text_color))
+                .. ass_escape_text(after)
+        end
+        draw_text(ass, rect.x + math.floor(42 * sc), rect.cy, text, size, config.text_color, "00", 1, 4, nil, true, bolder_weight.label)
+    end
+    if not state.companion_chip_overlay then
+        if not rect then return end
+        state.companion_chip_overlay = mp.create_osd_overlay("ass-events")
+    end
+    local overlay = state.companion_chip_overlay
+    overlay.data, overlay.res_x, overlay.res_y, overlay.z = ass.text, state.osd_width, state.osd_height, 54
+    overlay:update()
+end
+
+function state.point_on_companion_chip(mx, my)
+    local rect = state.companion_chip_rect()
+    return rect ~= nil and point_in_rect(mx, my, rect)
+end
+
+function state.point_on_back_pill(mx, my)
+    local pill = state.layout.back_pill
+    return pill ~= nil and point_in_rect(mx, my, pill)
+end
+
+-- The host decides what each of these does; `keyboard` says where the focus returns to later.
+function state.companion_action(name, keyboard)
+    local message = ({ btn_companion = "silo-companion-toggle", btn_chip = "silo-companion-chip",
+        btn_back = "silo-companion-back", btn_back_x = "silo-companion-back-dismiss" })[name]
+    if not message then return false end
+    mp.commandv("script-message", message, keyboard and "true" or "false")
+    return true
+end
+
 local function render_osc()
     local countdown = state.party_countdown
     if countdown then
@@ -2356,6 +2588,7 @@ local function render_osc()
             math.floor(22 * sc), config.text_color, "00", ma)
         draw_text(ass, be.x + math.floor(42 * sc), be.cy, ass_escape_text(T("web.player.exit")),
             math.floor(14 * sc), config.text_color, "00", ma, 4, nil, true, bolder_weight.label)
+        state.draw_back_pill(ass, L, ma, sc)
     end
 
     -- 1b. .hud-scrim-bottom: max(17rem, 46%) tall, eased from clear at its
@@ -2803,6 +3036,12 @@ local function render_osc()
         draw_rail_label(bchap)
     end
 
+    local bcomp = L.btn_companion
+    if bcomp then
+        draw_utility_state("btn_companion", bcomp, state.companion ~= nil and state.companion.open == true)
+        state.draw_sparkles_icon(ass, bcomp.cx, bcomp.cy, rail_icon, config.text_color, "00", ma)
+    end
+
     local baudio = L.btn_audio
     if baudio then
         -- A single track leaves the button there but dim (aria-disabled: 42% paper).
@@ -2903,94 +3142,97 @@ local function render_osc()
     local party = state.watch_party
     if party and party.visible then
         local native_party = state.native_party_scope and L.btn_party
-        local panel_w = native_party and L.btn_party.w or math.floor(224 * sc)
-        local panel_h = native_party and L.btn_party.h or math.floor(((party.is_host and 132 or 88) + (state.room_quality_offer and 38 or 0)) * sc)
-        local panel_x = W - math.floor(16 * sc) - panel_w
-        local panel_y = math.floor(16 * sc)
-        draw_rounded_rect(ass, panel_x - 1, panel_y - 1,
-            panel_x + panel_w + 1, panel_y + panel_h + 1,
-            math.floor(12 * sc), config.text_color, "E8", ma)
-        draw_rounded_rect(ass, panel_x, panel_y,
-            panel_x + panel_w, panel_y + panel_h,
-            math.floor(12 * sc), "000000", "33", ma)
+        -- The open companion panel holds the card's corner, so the card steps back until it closes.
+        if not (state.companion and state.companion.open) then
+            local panel_w = native_party and L.btn_party.w or math.floor(224 * sc)
+            local panel_h = native_party and L.btn_party.h or math.floor(((party.is_host and 132 or 88) + (state.room_quality_offer and 38 or 0)) * sc)
+            local panel_x = W - math.floor(16 * sc) - panel_w
+            local panel_y = math.floor(16 * sc)
+            draw_rounded_rect(ass, panel_x - 1, panel_y - 1,
+                panel_x + panel_w + 1, panel_y + panel_h + 1,
+                math.floor(12 * sc), config.text_color, "E8", ma)
+            draw_rounded_rect(ass, panel_x, panel_y,
+                panel_x + panel_w, panel_y + panel_h,
+                math.floor(12 * sc), "000000", "33", ma)
 
-        local connection = tostring(party.connection_state or "disconnected")
-        local connection_label = connection == "connected" and T("web.watchTogether.connection.connected")
-            or connection == "connecting" and T("web.watchTogether.connection.connecting")
-            or connection == "reconnecting" and T("web.player.connection.reconnecting")
-            or T("watchParty.connection.disconnected")
-        local dot_color = connection == "connected" and "55C878"
-            or (connection == "connecting" or connection == "reconnecting") and "3FC5F0"
-            or "8A8A8A"
-        draw_text(ass, panel_x + math.floor(12 * sc), panel_y + math.floor(17 * sc),
-            ass_escape_text(truncate_display_text(i18n.upper("web.player.watchTogether.title"), math.floor(86 * sc), math.floor(10 * sc))),
-            math.floor(10 * sc), config.text_color, "66", ma, 4, nil, true, bolder_weight.badge)
-        draw_circle(ass, panel_x + math.floor(105 * sc), panel_y + math.floor(17 * sc),
-            math.max(2, math.floor(3 * sc)), dot_color, "00", ma)
-        draw_text(ass, panel_x + math.floor(113 * sc), panel_y + math.floor(17 * sc),
-            ass_escape_text(truncate_display_text(connection_label, panel_w - math.floor(125 * sc), math.floor(10 * sc))),
-            math.floor(10 * sc), config.text_color, "66", ma, 4, nil, false, bolder_weight.secondary)
+            local connection = tostring(party.connection_state or "disconnected")
+            local connection_label = connection == "connected" and T("web.watchTogether.connection.connected")
+                or connection == "connecting" and T("web.watchTogether.connection.connecting")
+                or connection == "reconnecting" and T("web.player.connection.reconnecting")
+                or T("watchParty.connection.disconnected")
+            local dot_color = connection == "connected" and "55C878"
+                or (connection == "connecting" or connection == "reconnecting") and "3FC5F0"
+                or "8A8A8A"
+            draw_text(ass, panel_x + math.floor(12 * sc), panel_y + math.floor(17 * sc),
+                ass_escape_text(truncate_display_text(i18n.upper("web.player.watchTogether.title"), math.floor(86 * sc), math.floor(10 * sc))),
+                math.floor(10 * sc), config.text_color, "66", ma, 4, nil, true, bolder_weight.badge)
+            draw_circle(ass, panel_x + math.floor(105 * sc), panel_y + math.floor(17 * sc),
+                math.max(2, math.floor(3 * sc)), dot_color, "00", ma)
+            draw_text(ass, panel_x + math.floor(113 * sc), panel_y + math.floor(17 * sc),
+                ass_escape_text(truncate_display_text(connection_label, panel_w - math.floor(125 * sc), math.floor(10 * sc))),
+                math.floor(10 * sc), config.text_color, "66", ma, 4, nil, false, bolder_weight.secondary)
 
-        draw_text(ass, panel_x + math.floor(12 * sc), panel_y + math.floor(43 * sc),
-            ass_escape_text(party.code or T("web.player.watchTogether.codePending")), math.floor(18 * sc),
-            config.text_color, "00", ma, 4, "Consolas", true, bolder_weight.label)
-        local viewers = tonumber(party.member_count) or 0
-        draw_text(ass, panel_x + math.floor(92 * sc), panel_y + math.floor(43 * sc),
-            ass_escape_text(truncate_display_text(TN("web.player.watchTogether.viewerCount", viewers), panel_w - math.floor(100 * sc), math.floor(11 * sc))),
-            math.floor(11 * sc), config.text_color, "80", ma, 4, nil, false, bolder_weight.secondary)
+            draw_text(ass, panel_x + math.floor(12 * sc), panel_y + math.floor(43 * sc),
+                ass_escape_text(party.code or T("web.player.watchTogether.codePending")), math.floor(18 * sc),
+                config.text_color, "00", ma, 4, "Consolas", true, bolder_weight.label)
+            local viewers = tonumber(party.member_count) or 0
+            draw_text(ass, panel_x + math.floor(92 * sc), panel_y + math.floor(43 * sc),
+                ass_escape_text(truncate_display_text(TN("web.player.watchTogether.viewerCount", viewers), panel_w - math.floor(100 * sc), math.floor(11 * sc))),
+                math.floor(11 * sc), config.text_color, "80", ma, 4, nil, false, bolder_weight.secondary)
 
-        local policy_label = party.guests_can_seek and "Shared playback controls" or T(party.is_host
-            and (party.guest_control_policy == "guest_play_pause"
-                and "web.player.watchTogether.policy.guestsCanPause" or "web.player.watchTogether.policy.hostOnly")
-            or (party.can_control_transport
-                and "web.player.watchTogether.policy.youCanPause" or "web.player.watchTogether.policy.hostControls"))
-        if native_party then
-            local rect = L.btn_party
-            table.insert(state.watch_party_actions, {x=rect.x,y=rect.y,w=rect.w,h=rect.h,action='native-party'})
-            if state.controller_focus_name == 'btn_party' or point_in_rect(state.mouse_x, state.mouse_y, rect) then
-                draw_rounded_rect(ass, panel_x, panel_y, panel_x+panel_w, panel_y+panel_h,
-                    math.floor(12*sc), config.text_color, 'DF', ma)
+            local policy_label = party.guests_can_seek and "Shared playback controls" or T(party.is_host
+                and (party.guest_control_policy == "guest_play_pause"
+                    and "web.player.watchTogether.policy.guestsCanPause" or "web.player.watchTogether.policy.hostOnly")
+                or (party.can_control_transport
+                    and "web.player.watchTogether.policy.youCanPause" or "web.player.watchTogether.policy.hostControls"))
+            if native_party then
+                local rect = L.btn_party
+                table.insert(state.watch_party_actions, {x=rect.x,y=rect.y,w=rect.w,h=rect.h,action='native-party'})
+                if state.controller_focus_name == 'btn_party' or point_in_rect(state.mouse_x, state.mouse_y, rect) then
+                    draw_rounded_rect(ass, panel_x, panel_y, panel_x+panel_w, panel_y+panel_h,
+                        math.floor(12*sc), config.text_color, 'DF', ma)
+                end
             end
-        end
-        draw_text(ass, panel_x + math.floor(12 * sc), panel_y + math.floor(64 * sc),
-            ass_escape_text(truncate_display_text(policy_label, panel_w - math.floor(24 * sc), math.floor(11 * sc))),
-            math.floor(11 * sc), config.text_color, "80", ma, 4, nil, false, bolder_weight.secondary)
+            draw_text(ass, panel_x + math.floor(12 * sc), panel_y + math.floor(64 * sc),
+                ass_escape_text(truncate_display_text(policy_label, panel_w - math.floor(24 * sc), math.floor(11 * sc))),
+                math.floor(11 * sc), config.text_color, "80", ma, 4, nil, false, bolder_weight.secondary)
 
-        if party.is_host and not native_party then
-            draw_rect(ass, panel_x + math.floor(12 * sc), panel_y + math.floor(82 * sc),
-                panel_x + panel_w - math.floor(12 * sc), panel_y + math.floor(83 * sc),
-                config.text_color, "EB", ma)
-            local function party_button(action, label, x, width, danger)
-                local y = panel_y + math.floor(94 * sc)
-                local h = math.floor(25 * sc)
-                draw_rounded_rect(ass, x, y, x + width, y + h, math.floor(6 * sc),
-                    danger and "3434EF" or config.text_color,
-                    danger and "B8" or "DE", ma)
-                draw_text(ass, x + width / 2, y + h / 2,
-                    ass_escape_text(truncate_display_text(label, width - math.floor(6 * sc), math.floor(11 * sc))),
-                    math.floor(11 * sc), danger and "D8D8FF" or config.text_color,
-                    danger and "10" or "28", ma, 5, nil, true, bolder_weight.label)
-                table.insert(state.watch_party_actions,
-                    { x = x, y = y, w = width, h = h, action = action })
+            if party.is_host and not native_party then
+                draw_rect(ass, panel_x + math.floor(12 * sc), panel_y + math.floor(82 * sc),
+                    panel_x + panel_w - math.floor(12 * sc), panel_y + math.floor(83 * sc),
+                    config.text_color, "EB", ma)
+                local function party_button(action, label, x, width, danger)
+                    local y = panel_y + math.floor(94 * sc)
+                    local h = math.floor(25 * sc)
+                    draw_rounded_rect(ass, x, y, x + width, y + h, math.floor(6 * sc),
+                        danger and "3434EF" or config.text_color,
+                        danger and "B8" or "DE", ma)
+                    draw_text(ass, x + width / 2, y + h / 2,
+                        ass_escape_text(truncate_display_text(label, width - math.floor(6 * sc), math.floor(11 * sc))),
+                        math.floor(11 * sc), danger and "D8D8FF" or config.text_color,
+                        danger and "10" or "28", ma, 5, nil, true, bolder_weight.label)
+                    table.insert(state.watch_party_actions,
+                        { x = x, y = y, w = width, h = h, action = action })
+                end
+                local invite_x = panel_x + math.floor(12 * sc)
+                party_button("invite", T("web.player.watchTogether.invite"), invite_x, math.floor(50 * sc), false)
+                party_button("toggle-policy",
+                    T(party.guest_control_policy == "guest_play_pause" and "web.player.watchTogether.setHostOnly"
+                        or "web.player.watchTogether.allowPause"),
+                    invite_x + math.floor(56 * sc), math.floor(82 * sc), false)
+                party_button("end", T("web.player.watchTogether.end"), panel_x + panel_w - math.floor(52 * sc),
+                    math.floor(40 * sc), true)
             end
-            local invite_x = panel_x + math.floor(12 * sc)
-            party_button("invite", T("web.player.watchTogether.invite"), invite_x, math.floor(50 * sc), false)
-            party_button("toggle-policy",
-                T(party.guest_control_policy == "guest_play_pause" and "web.player.watchTogether.setHostOnly"
-                    or "web.player.watchTogether.allowPause"),
-                invite_x + math.floor(56 * sc), math.floor(82 * sc), false)
-            party_button("end", T("web.player.watchTogether.end"), panel_x + panel_w - math.floor(52 * sc),
-                math.floor(40 * sc), true)
-        end
 
-        if state.room_quality_offer and not native_party then
-            local y = panel_y + panel_h - math.floor(34 * sc)
-            local x = panel_x + math.floor(12 * sc)
-            local width = panel_w - math.floor(24 * sc)
-            draw_rounded_rect(ass, x, y, x + width, y + math.floor(26 * sc), math.floor(6 * sc), config.text_color, "DE", ma)
-            draw_text(ass, x + width / 2, y + math.floor(13 * sc), ass_escape_text(truncate_display_text(T("web.player.room.lowerQuality"), width, math.floor(11 * sc))),
-                math.floor(11 * sc), config.text_color, "00", ma, 5, nil, true, bolder_weight.label)
-            table.insert(state.watch_party_actions, { x = x, y = y, w = width, h = math.floor(26 * sc), action = "lower-quality" })
+            if state.room_quality_offer and not native_party then
+                local y = panel_y + panel_h - math.floor(34 * sc)
+                local x = panel_x + math.floor(12 * sc)
+                local width = panel_w - math.floor(24 * sc)
+                draw_rounded_rect(ass, x, y, x + width, y + math.floor(26 * sc), math.floor(6 * sc), config.text_color, "DE", ma)
+                draw_text(ass, x + width / 2, y + math.floor(13 * sc), ass_escape_text(truncate_display_text(T("web.player.room.lowerQuality"), width, math.floor(11 * sc))),
+                    math.floor(11 * sc), config.text_color, "00", ma, 5, nil, true, bolder_weight.label)
+                table.insert(state.watch_party_actions, { x = x, y = y, w = width, h = math.floor(26 * sc), action = "lower-quality" })
+            end
         end
 
         if party.playback_state == "waiting" or party.catching_up then
@@ -3640,6 +3882,7 @@ function state.suspend_idle_osc()
     state.visible = false
     state.current_alpha, state.target_alpha = 0, 0
     if had_hud then render_osc() end
+    state.render_companion_chip()
     render_pause_indicator()
     request_cursor_visibility(true)
 end
@@ -3690,6 +3933,7 @@ local function tick()
 
     -- Check whether to show the Next Episode button (last 5%, outside credits)
     check_next_episode_button()
+    state.render_companion_chip()
 
     if state.translation_buffering then
         local frame = math.floor(now * 8) % 4
@@ -4998,7 +5242,7 @@ local function point_on_floating_action_button(mx, my)
     for _, item in ipairs(state.buffering_quality_actions or {}) do
         if point_in_rect(mx, my, item) then return true end
     end
-    return point_on_skip_button(mx, my) or point_on_next_episode_button(mx, my)
+    return point_on_skip_button(mx, my) or point_on_next_episode_button(mx, my) or state.point_on_companion_chip(mx, my)
 end
 
 render_skip_button = function()
@@ -5052,6 +5296,15 @@ render_skip_button = function()
     state.skip_overlay.res_y = H
     state.skip_overlay.z = 55
     state.skip_overlay:update()
+end
+
+-- The viewer asked to hear a line: an earlier one Ask started this file for, or the one it replays
+-- until their next seek. An intro or recap that holds it is not skipped on its own, once.
+function state.holds_asked_line(first, last)
+    local hold = state.marker_hold
+    if not hold or not hold.file or hold.file ~= state.marker_file_id then return false end
+    return (hold.jump ~= nil and hold.jump >= first and hold.jump < last)
+        or (hold.replay ~= nil and hold.replay >= first and hold.replay < last)
 end
 
 check_skip_markers = function()
@@ -5151,7 +5404,10 @@ check_skip_markers = function()
         if state.intro_mode == "always" and not state.intro_prompt_resolved and not state.intro_auto_skipped
             and state.intro_end > state.intro_start
             and pos >= state.intro_start and pos < state.intro_end then
-            if not state.intro_pending then
+            if state.holds_asked_line(state.intro_start, state.intro_end) then
+                state.intro_prompt_resolved = true
+                state.intro_resolved_keys[key] = true
+            elseif not state.intro_pending then
                 state.intro_pending = { target = state.intro_end, origin = pos, intro_start = state.intro_start, requested = mp.get_time(), automatic = true }
                 seek_and_resume(state.intro_end, "absolute+keyframes", true)
             end
@@ -5161,8 +5417,10 @@ check_skip_markers = function()
             and pos >= state.recap_start and pos < state.recap_end then
             state.recap_auto_skipped = true
             if state.auto_skipped_segments and state.recap_segment_key then state.auto_skipped_segments[state.recap_segment_key] = true end
-            seek_and_resume(state.recap_end, "absolute+keyframes", true)
-            return
+            if not state.holds_asked_line(state.recap_start, state.recap_end) then
+                seek_and_resume(state.recap_end, "absolute+keyframes", true)
+                return
+            end
         end
         if state.auto_skip_credits and not state.credits_auto_skipped
             and credits_marker_is_plausible()
@@ -5911,6 +6169,10 @@ local function close_keyboard_surface()
         state.keyboard_menu_index = -1
         return true
     end
+    if state.companion and state.companion.open then
+        mp.commandv("script-message", "silo-companion-close", "true")
+        return true
+    end
     if state.stats_visible then
         state.stats_visible = false
         render_stats()
@@ -6072,6 +6334,9 @@ local function focusable_transport_controls()
         end
         return result
     end
+    if state.companion_chip_rect() then add("btn_chip") end
+    add("btn_back")
+    add("btn_back_x")
     -- Match the visual left-to-right order of the WebUI player HUD.
     add("btn_prev_ep")
     add("btn_skip_back")
@@ -6083,6 +6348,7 @@ local function focusable_transport_controls()
     add("btn_audio")
     add("btn_cc")
     add("btn_chapters")
+    add("btn_companion")
     add("btn_quality")
     add("btn_more")
     add("btn_fullscreen")
@@ -6238,6 +6504,8 @@ local function activate_transport_control(name, keyboard)
     end
     if name == "btn_party" then
         open_native_menu("party", keyboard)
+    elseif state.companion_action(name, keyboard) then
+        state.controller_focus_name = nil
     elseif name == "btn_more" then
         if open_native_menu("more", keyboard) then return true end
         state.compact_menu_visible = not state.compact_menu_visible
@@ -6426,6 +6694,12 @@ local function handle_mouse_down()
             request_next_episode("viewer")
         end
         render_next_episode_countdown()
+        return
+    end
+
+    if state.point_on_companion_chip(mx, my) then
+        consume_video_click()
+        state.companion_action("btn_chip", false)
         return
     end
 
@@ -6662,6 +6936,15 @@ local function handle_mouse_down()
         return
     end
 
+    for _, name in ipairs({ "btn_companion", "btn_back_x", "btn_back" }) do
+        if L[name] and point_in_rect(mx, my, L[name]) then
+            consume_video_click()
+            state.companion_action(name, false)
+            show_osc()
+            return
+        end
+    end
+
     -- Check play/pause
     if L.btn_play and point_in_rect(mx, my, L.btn_play) then
         mp.commandv("script-message", "silo-pause-toggle")
@@ -6795,7 +7078,8 @@ local function handle_mouse_leave()
     state.mouse_in_window = false
     state.mouse_in_bar = false
     if state.should_tick() and not state.dragging_seek and not state.dragging_volume then
-        arm_osc_hide(0.5)
+        -- The open companion panel is part of the player: a pointer that moves onto it has not left.
+        arm_osc_hide(state.companion and state.companion.open and config.hide_timeout or 0.5)
     end
 end
 
@@ -7089,6 +7373,7 @@ local function observe_properties()
         render_notice()
         render_buffering_quality()
         render_skip_button()
+        state.render_companion_chip()
         render_next_episode_button()
         render_next_episode_countdown()
         render_translation_buffering()
@@ -7230,6 +7515,37 @@ local function observe_properties()
             if type(data[kind]) == "string" then state.marker_details[kind] = data[kind] end
         end
         render_skip_button()
+    end)
+
+    mp.register_script_message("osc-hold-marker-line", function(file, jump, replay)
+        state.marker_hold = { file = tonumber(file), jump = tonumber(jump), replay = tonumber(replay) }
+    end)
+
+    -- { button, open, scale, chip = { full, compact } of { before, sub, after }, back }. The host owns
+    -- every state; "null" takes all of it away.
+    mp.register_script_message("osc-set-companion", function(json_str)
+        local ok, data = pcall(require("mp.utils").parse_json, json_str or "null")
+        local companion = ok and type(data) == "table" and data or nil
+        local key = companion and json_str or ""
+        if key == state.companion_key then return end
+        state.companion, state.companion_key = companion, key
+        compute_layout()
+        local focus = state.controller_focus_name
+        if (focus == "btn_companion" or focus == "btn_chip" or focus == "btn_back" or focus == "btn_back_x")
+            and not state.layout[focus] then state.controller_focus_name = nil end
+        state.render_companion_chip()
+        request_tick()
+    end)
+    -- The pointer moves on the panel: the controls stay up as they do for a move on the video.
+    mp.register_script_message("osc-companion-activity", function()
+        if state.companion and state.companion.open then show_osc() end
+    end)
+    -- The panel was closed from the keyboard: the focus goes back to its button.
+    mp.register_script_message("osc-companion-focus", function()
+        if state.osc_disabled or not (state.companion and state.companion.button) then return end
+        state.controller_focus_name = "btn_companion"
+        show_osc()
+        request_tick()
     end)
 
     mp.register_script_message("osc-set-seek-intervals", function(back, forward)
@@ -9251,7 +9567,7 @@ local function setup_script_messages()
 
         -- Top chrome owns its click just like the bottom transport rail.
         if not state.osc_disabled and state.current_alpha > 0.1
-            and (point_in_rect(mx, my, L.btn_exit) or point_in_rect(mx, my, L.btn_minimize)) then
+            and (point_in_rect(mx, my, L.btn_exit) or point_in_rect(mx, my, L.btn_minimize) or state.point_on_back_pill(mx, my)) then
             return
         end
 
@@ -9353,6 +9669,7 @@ local function init()
         if state.subtitle_sync_overlay then state.subtitle_sync_overlay:remove() end
         if state.subtitle_sync_timer then state.subtitle_sync_timer:kill() end
         if state.skip_overlay then state.skip_overlay:remove() end
+        if state.companion_chip_overlay then state.companion_chip_overlay:remove() end
         if state.next_ep_overlay then state.next_ep_overlay:remove() end
         if state.next_ep_countdown_overlay then state.next_ep_countdown_overlay:remove() end
         if state.translation_buffering_overlay then state.translation_buffering_overlay:remove() end

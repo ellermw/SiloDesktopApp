@@ -72,6 +72,7 @@ public partial class PlayerService
                 SendTitleToOsc();
                 SendMediaInfoToOsc();
                 SendSubtitleSyncState();
+                RefreshCompanionText();
                 if (_playbackTerminalState != null && _playbackFailureText is { } describe)
                 {
                     var description = describe();

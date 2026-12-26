@@ -1981,6 +1981,7 @@ public sealed partial class MainWindow : Window
         }
         if (!IsCurrentAccess()) return;
         App.Services.GetRequiredService<SettingsApi>().LibraryPageState.Invalidate();
+        _playerService.NoteCompanionAccessChanged();
         void Refresh()
         {
             if (!IsCurrentAccess() || !CanExposeAuthenticatedNavigation) return;
@@ -2019,6 +2020,7 @@ public sealed partial class MainWindow : Window
             if (_windowClosed || !_apiClient.IsCurrentContext(context) || !CanExposeAuthenticatedNavigation) return;
             using var stall = UiStallLog.Shared.Measure("catch-up", UiStallMonitor.LocationOf(ContentFrame.Content));
             _playerService.RefreshNextUpAfterReconnect();
+            _playerService.ReloadCompanion();
             RefreshAppLanguageForOwner(catchUp: true);
             _ = App.Services.GetRequiredService<CardOverlayService>().RefreshUnstartedCountsAsync();
             _catalogApi.InvalidateLibraryCache();

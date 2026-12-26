@@ -777,6 +777,8 @@ public sealed class WatchCompanionSession : IDisposable
 
     private CompanionPauseCard? BuildCard()
     {
+        // The card shows once, whole: a row that came in above another would move it. Rows still being written say so in place.
+        if (_cardLines is { Data: null, Failed: false } || (Recaps && _soFar is { Data: null, Failed: false })) return null;
         var read = Recaps ? _soFar?.Data : null;
         CompanionSoFarRow? soFar = null;
         if (read?.SoFar is { } section)

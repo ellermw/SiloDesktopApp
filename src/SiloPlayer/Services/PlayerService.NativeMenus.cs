@@ -22,6 +22,7 @@ public partial class PlayerService
 
     private void PublishNativeMenuScopes()
     {
+        SyncCompanion();
         var authority = _activeAuthority;
         // Access refreshes retire reads, not the accepted playback identity.
         var context = authority.ApiClient.CaptureIdentityContext();
@@ -102,6 +103,7 @@ public partial class PlayerService
 
     private void RetireNativeMenus()
     {
+        SyncCompanion();
         Interlocked.Increment(ref _nativeMenuEpoch); Interlocked.Increment(ref _nativeMenuPublication);
         var owner = _nativeMenuOwner;
         var mpv = owner?.Mpv ?? _mpv;

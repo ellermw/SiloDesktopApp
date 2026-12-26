@@ -729,7 +729,11 @@ public partial class PlayerService : IDisposable
     private void RequestSeek(double seconds, bool forceResume, PlaybackStartTrigger trigger, string? intent = null)
     {
         if (!double.IsFinite(seconds) || _live != null) return;
-        if (trigger == PlaybackStartTrigger.Viewer) _stillWatching.RecordViewerInteraction();
+        if (trigger == PlaybackStartTrigger.Viewer)
+        {
+            _stillWatching.RecordViewerInteraction();
+            NoteCompanionSeek(seconds);
+        }
         if (IsWatchTogetherPlayback)
         {
             if (trigger == PlaybackStartTrigger.Viewer || !_roomPartyUpgrades)
@@ -804,7 +808,11 @@ public partial class PlayerService : IDisposable
     public void RequestUserRelativeSeek(double seconds, bool forceResume = false)
     {
         if (!double.IsFinite(seconds)) return;
-        if (IsWatchTogetherPlayback) RoomTransportRequested?.Invoke("seek_relative", seconds, IsPaused);
+        if (IsWatchTogetherPlayback)
+        {
+            NoteCompanionSeek(UserSeekPosition + seconds);
+            RoomTransportRequested?.Invoke("seek_relative", seconds, IsPaused);
+        }
         else RequestUserSeek(Math.Clamp(CurrentMediaPosition + seconds, 0, Math.Max(Duration, CurrentMediaPosition)), forceResume);
     }
 
@@ -2289,6 +2297,7 @@ public partial class PlayerService : IDisposable
         bool partyUpgrades = false)
     {
         _roomPartyUpgrades = room != null && partyUpgrades;
+        SetCompanionRoom(room, connectionState);
         if (_mpv == null)
             return;
         UpdateRoomInputBindings();
@@ -3490,6 +3499,7 @@ public partial class PlayerService : IDisposable
         _completedAudiobook = null;
         ContentId = contentId;
         ActiveLibraryId = libraryId;
+        BeginCompanionPlay(contentId, fileId);
         if (string.IsNullOrWhiteSpace(shuffleId)) _shuffleController?.Leave();
         else if (shuffleStart != null) _shuffleController = shuffleStart.Controller;
         else ShuffleController.Attach(shuffleId);
@@ -3549,6 +3559,7 @@ public partial class PlayerService : IDisposable
             _playbackProgressOwner = new(_playbackManager, progressIdentity, authority.SettingsApi.CaptureSettingsIdentityContext());
             _playbackManager.ProgressReportingFailed += OnProgressReportingFailed;
             _playbackManager.SessionEnded += OnPlaybackSessionEnded;
+            FollowCompanionReports(_playbackManager);
 
             // Start the network request before initializing libmpv. The native
             // window remains hidden until SetState below, but first playback
@@ -5058,6 +5069,7 @@ public partial class PlayerService : IDisposable
             description.CanRetry,
             retainedSession,
             switchToAutomatic);
+        SyncCompanion();
         SetConnectionMediaActive(false);
 
         _mpv?.Pause();
@@ -5679,6 +5691,7 @@ public partial class PlayerService : IDisposable
         if (IsAudiobook || _videoWindow == null || _postRollVideoEnded)
             return;
 
+        SyncCompanion();
         if (State == PlayerState.Fullscreen || _videoWindow.IsFullscreen)
         {
             _restoreFullscreenAfterPostRollContinue = true;
@@ -6633,6 +6646,7 @@ public partial class PlayerService : IDisposable
             Position = mediaPosition;
             UpdatePlaybackManagerPosition(mediaPosition, IsPaused);
             InvokeSubscribersSafely(PositionChanged, mediaPosition, nameof(PositionChanged));
+            NoteCompanionPosition();
             if (IsAudiobook)
                 _ = ReportAudiobookProgressAsync(mediaPosition);
 
@@ -6706,6 +6720,7 @@ public partial class PlayerService : IDisposable
             UpdatePlaybackManagerPosition(mediaPosition, paused);
             if (!_closing && !_switchingContent && State != PlayerState.Idle)
                 _ = ReportSeekProgressAsync(mediaPosition, paused);
+            SyncCompanion();
             InvokeSubscribersSafely(PauseChanged, paused, nameof(PauseChanged));
         };
         _mpv.PauseChanged += _mpvPauseHandler;
@@ -9646,6 +9661,14 @@ public partial class PlayerService : IDisposable
                 if (args.Length == 4)
                     dispatch.TryEnqueue(() => HandleNativeMenuInput(args[1], args[2], args[3]));
                 break;
+            case "silo-companion-metrics":
+            case "silo-companion-toggle":
+            case "silo-companion-chip":
+            case "silo-companion-close":
+            case "silo-companion-back":
+            case "silo-companion-back-dismiss":
+                dispatch.TryEnqueue(() => HandleCompanionMessage(args));
+                break;
             case "silo-stats-panel-rows":
                 if (args.Length == 3)
                     dispatch.TryEnqueue(() => AnnouncePlaybackInfoRows(args[1], args[2]));
@@ -10589,6 +10612,7 @@ public partial class PlayerService : IDisposable
         DetachPlaybackLocalization();
         RetirePendingSubtitleReadyRefresh();
         RetireNativeMenus();
+        DisposeCompanion();
         ResetVideoPlaybackRateSession();
         _volumePersistenceDisposed = true;
         try { _volumeSaveTimer?.Stop(); } catch { /* Dispatcher may be shutting down. */ }
@@ -11807,6 +11831,8 @@ public partial class PlayerService : IDisposable
             case "seek":
                 var pos = cmd.GetNumber("position", "position_seconds", "seconds");
                 if (pos == null) return Complete(new CommandResult { Status = "rejected", Error = "missing_seek_position" });
+                // Someone chose this position for the viewer, so to the companion it is the viewer's seek.
+                NoteCompanionSeek(pos.Value);
                 SeekFastTo(pos.Value);
                 return Complete(new CommandResult());
 
