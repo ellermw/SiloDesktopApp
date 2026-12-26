@@ -53,6 +53,7 @@ internal static partial class AdminMonitorShellNativeFixture
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32((int)Math.Round(width * scale), (int)Math.Round(900 * scale)));
             await Task.Delay(350);
         }
+        AdminActivityPage? Live() => Descendants(insights).OfType<AdminActivityPage>().FirstOrDefault();
         async Task Open(AdminRouteRequest request)
         {
             var previous = insights;
@@ -109,9 +110,9 @@ internal static partial class AdminMonitorShellNativeFixture
             data.HasDownloads = false;
             var reads = Reads();
             await Open(Request(("tab", "downloads")));
-            await Wait(() => insights.Activity is { IsLoaded: true });
+            await Wait(() => Live() is { IsLoaded: true });
             await Task.Delay(600);
-            Check(insights.Activity != null && Find<Button>(insights, "AdminInsightsTab_downloads")!.Visibility == Visibility.Collapsed && Reads() == reads &&
+            Check(Live() != null && Find<Button>(insights, "AdminInsightsTab_downloads")!.Visibility == Visibility.Collapsed && Reads() == reads &&
                 shell.CurrentRequest.Get("tab") == "downloads",
                 $"{width}: without the capability there is no Downloads tab, nothing is read and the location shows the live tab");
 
