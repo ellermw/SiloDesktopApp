@@ -480,7 +480,7 @@ public sealed partial class AdminLiveTvSettingsPage : Page, IAdminGutterScrollPa
             PrimaryButtonStyle = AdminLibrariesUi.ButtonStyle("DestructiveButtonStyle"),
         };
         AutomationProperties.SetAutomationId(dialog, "LiveTvRestrictDialog");
-        dialog.PrimaryButtonClick += (_, args) =>
+        dialog.PrimaryButtonClick += (sender, args) =>
         {
             if (controller.State.Counts?.State == AdminLiveTvCountState.Ready) return;
             // Read the counts again and keep the question open.
