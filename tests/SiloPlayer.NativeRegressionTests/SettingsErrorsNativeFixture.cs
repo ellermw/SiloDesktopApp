@@ -238,9 +238,53 @@ internal static class SettingsErrorsNativeFixture
             await Expect(() => vm.ToggleWebhookAsync(vm.Webhooks[0], false), reload);
             Check(!vm.Webhooks[0].Enabled, "the confirmed toggle survives refresh failure");
 
+            void CatchUp() => Check(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true),
+                "the same profile reconnects");
+            wire.FailRefresh = false;
+            reads = wire.WebhookReads;
             var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
             wire.NextWrite = pending.Task;
+            var creating = vm.SaveWebhookAsync(null, new() { Name = "New", Url = "https://hook.example.invalid" });
+            await Until(() => wire.NextWrite is null);
+            CatchUp();
+            pending.SetResult(await Wire.Json(HttpStatusCode.Created, "{\"id\":\"hook-2\",\"type\":\"generic\",\"name\":\"New\",\"signing_secret\":\"once\"}"));
+            Check((await creating)?.SigningSecret == "once" && vm.StatusMessage != null && vm.ErrorMessage is null && wire.WebhookReads == reads + 1,
+                "catch-up during creation keeps the one-time secret and refreshes the list");
+
+            pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.NextWebhookRead = pending.Task;
+            wire.NextWrite = Wire.Json(HttpStatusCode.Created, "{\"id\":\"hook-3\",\"type\":\"generic\",\"name\":\"Third\",\"signing_secret\":\"third\"}");
+            creating = vm.SaveWebhookAsync(null, new() { Name = "Third", Url = "https://hook.example.invalid" });
+            await Until(() => wire.NextWebhookRead is null);
+            CatchUp();
+            pending.SetResult(await Wire.Json(HttpStatusCode.OK, "{\"items\":[],\"page\":{\"has_more\":false}}"));
+            Check((await creating)?.SigningSecret == "third" && vm.StatusMessage != null && vm.ErrorMessage is null &&
+                wire.WebhookReads == reads + 3 && vm.Webhooks.Count == 1, "catch-up during refresh replaces only the stale list read");
+
+            pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.NextWrite = pending.Task;
+            Invoke(control, "SetEmailEditorOpen", true);
+            vm.EmailAddressInput = "viewer@example.invalid";
+            var submitting = (Task)Invoke(control, "SubmitEmailAddressAsync")!;
+            await Until(() => wire.NextWrite is null);
+            CatchUp();
+            pending.SetResult(await Wire.Json(HttpStatusCode.OK, "{\"current\":true}"));
+            await submitting;
+            Check(vm.StatusMessage == "Verification request queued." && vm.ErrorMessage is null && vm.EmailAddressInput == "" &&
+                ((FrameworkElement)control.FindName("EmailAddressEditor")).Visibility == Visibility.Collapsed,
+                "catch-up preserves an accepted verification and closes the editor");
+
+            pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.NextWrite = pending.Task;
             var linking = vm.StartDiscordLinkAsync();
+            await Until(() => wire.NextWrite is null);
+            CatchUp();
+            pending.SetResult(await Wire.Json(HttpStatusCode.Conflict, "{\"detail\":\"Link refused.\"}"));
+            Check(await linking is null && vm.ErrorMessage == "Link refused.", "catch-up preserves the current owner's refusal");
+
+            pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.NextWrite = pending.Task;
+            linking = vm.StartDiscordLinkAsync();
             await Until(() => wire.NextWrite is null);
             client.InvalidateAccessContext();
             pending.SetResult(await Wire.Json(HttpStatusCode.Conflict, "{\"detail\":\"Old profile refusal\"}"));
@@ -250,16 +294,16 @@ internal static class SettingsErrorsNativeFixture
             vm.EmailAddressInput = "previous@example.invalid";
             var verification = vm.RequestEmailAddressAsync();
             await Until(() => wire.NextWrite is null);
-            client.InvalidateAccessContext();
+            client.SetProfile("another-profile");
             vm.EmailAddressInput = "current@example.invalid";
             pending.SetResult(await Wire.Json(HttpStatusCode.OK, "{\"current\":true}"));
             Check(!await verification && vm.ErrorMessage is null && vm.StatusMessage is null && vm.EmailAddressInput == "current@example.invalid",
                 "a retired verification cannot publish success or clear a new draft");
             pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
             wire.NextWrite = pending.Task;
-            var creating = vm.SaveWebhookAsync(null, new() { Name = "Old", Url = "https://hook.example.invalid" });
+            creating = vm.SaveWebhookAsync(null, new() { Name = "Old", Url = "https://hook.example.invalid" });
             await Until(() => wire.NextWrite is null);
-            client.InvalidateAccessContext();
+            client.SetProfile("primary-fixture");
             pending.SetResult(await Wire.Json(HttpStatusCode.Created, "{\"id\":\"old\",\"signing_secret\":\"private\"}"));
             Check(await creating is null && vm.ErrorMessage is null && vm.StatusMessage is null, "a retired creation cannot expose the previous owner's secret");
             Program.Log("PASS: notification settings name the failed action, and keep the server's own reason.");
@@ -319,6 +363,7 @@ internal static class SettingsErrorsNativeFixture
         internal bool FailRefresh;
         internal int WebhookReads, WebhookWrites;
         internal Task<HttpResponseMessage>? NextWrite;
+        internal Task<HttpResponseMessage>? NextWebhookRead;
         internal string? ConnectionBody;
         internal Wire() => Plex = new(this);
 
@@ -348,7 +393,11 @@ internal static class SettingsErrorsNativeFixture
                     if (RefuseWrites) return Json(HttpStatusCode.Conflict, "{\"title\":\"Conflict\",\"detail\":\"That address is already used.\"}");
                     throw new HttpRequestException(Raw);
                 }
-                if (path.EndsWith("/webhooks")) WebhookReads++;
+                if (path.EndsWith("/webhooks"))
+                {
+                    WebhookReads++;
+                    if (NextWebhookRead is { } read) { NextWebhookRead = null; return read; }
+                }
                 if (FailRefresh && (path.EndsWith("/webhooks") || path.EndsWith("/email-preferences"))) throw new HttpRequestException(Raw);
                 if (path.EndsWith("/capabilities"))
                     return Json(HttpStatusCode.OK, "{\"webhooks\":{\"available\":true,\"max_per_profile\":10,\"supported_types\":[\"discord\",\"generic\"]},\"email\":{\"available\":true,\"modes\":[\"off\",\"daily_digest\"],\"digest_hour\":8},\"discord\":{\"available\":true,\"modes\":[\"off\",\"daily_digest\"],\"digest_hour\":8}}");

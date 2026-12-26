@@ -7,8 +7,10 @@ namespace SiloPlayer.Core.Api;
 public sealed partial class NotificationsApi(SiloApiClient client)
 {
     public ApiRequestContext RequestContext => client.CaptureContext();
+    public ApiIdentityContext CaptureIdentityContext() => client.CaptureIdentityContext();
+    public bool IsCurrentIdentityContext(ApiIdentityContext owner) => client.IsCurrentIdentityContext(owner);
     private readonly ConcurrentDictionary<string, (ApiRequestContext Context, string ETag)> _webhookRevisions = new();
-    private readonly ConcurrentDictionary<(ApiRequestContext Context, string Email), string> _emailIntents = new();
+    private readonly ConcurrentDictionary<(ApiIdentityContext Owner, string Email), string> _emailIntents = new();
     private (ApiRequestContext Context, string Cutoff)? _readCutoff;
     public event Action<ApiRequestContext>? MarkedAllRead;
     public bool CanMarkAllRead => _readCutoff is { } snapshot && client.IsCurrentContext(snapshot.Context);
@@ -112,7 +114,7 @@ public sealed partial class NotificationsApi(SiloApiClient client)
 
     public async Task<NotificationEmailVerificationReceipt> QueueEmailVerificationAsync(ApiRequestContext context, string email, CancellationToken ct = default)
     {
-        var key = (context, email);
+        var key = (client.CaptureIdentityContext(), email);
         var intent = _emailIntents.GetOrAdd(key, _ => Guid.NewGuid().ToString());
         var receipt = await client.SendRequestAsync<NotificationEmailVerificationReceipt>(context, HttpMethod.Put, "/api/v2/notifications/email-preferences/address",
             new Dictionary<string, object?> { ["verification_id"] = intent, ["email"] = email }, ct);
@@ -161,9 +163,12 @@ public sealed partial class NotificationsApi(SiloApiClient client)
 
     public async Task<NotificationWebhook> UpdateWebhookAsync(string id, NotificationWebhookInput input, CancellationToken ct = default)
     {
+        var owner = client.CaptureIdentityContext();
         var context = client.CaptureContext();
         var saved = await client.PutWithETagAsync<NotificationWebhook>($"/api/v2/notifications/webhooks/{Uri.EscapeDataString(id)}",
             JsonSerializer.SerializeToElement(input, V2Json.Options), WebhookRevision(id), ct);
+        // The write is confirmed, but a retired read generation cannot supply the next validator.
+        if (!client.IsCurrentContext(context) && client.IsCurrentIdentityContext(owner)) return saved;
         RememberWebhook(saved, context, ct);
         return saved;
     }
