@@ -251,6 +251,21 @@ internal static class AdminMonitorUi
             },
         };
 
+    /// <summary>
+    /// The "Live" pill of a play started from a channel (official <c>TvOriginPill</c>: 9px on the secondary fill), shown
+    /// directly after the Jellyfin pill. Null for a library play or a row that does not say.
+    /// </summary>
+    public static Border? TvOriginPill(string? origin)
+    {
+        if (!SiloPlayer.Core.Services.Admin.AdminActivityPresentation.IsTvOrigin(origin)) return null;
+        var pill = Badge(SiloPlayer.Core.Services.Admin.AdminActivityPresentation.TvOriginLabel, Border, backgroundAlpha: 1, borderAlpha: 1,
+            foreground: ColorOf("SecondaryForegroundColor", Color.FromArgb(255, 0xD0, 0xD0, 0xD6)));
+        pill.Background = Solid(ColorOf("SecondaryBackgroundColor", Color.FromArgb(255, 0x23, 0x23, 0x28)));
+        ToolTipService.SetToolTip(pill, SiloPlayer.Core.Services.Admin.AdminActivityPresentation.TvOriginTitle);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(pill, "TvOriginPill");
+        return pill;
+    }
+
     /// <summary>The WebUI <c>.live-badge</c>: 10px bold, red tint, radius 6.</summary>
     public static Border LiveBadge(string text, bool withRadioIcon)
     {

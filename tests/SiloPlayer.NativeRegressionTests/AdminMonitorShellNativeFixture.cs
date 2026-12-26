@@ -197,7 +197,7 @@ internal static partial class AdminMonitorShellNativeFixture
         }
 
         private static string Session(int i, bool uniformRoutes = false, bool insightsPoster = false) =>
-            (insightsPoster ? "{\"poster_url\":\"/insights-fixture-poster.png\"," : "{") + "\"session_id\":\"synthetic-" + i + "\",\"user_id\":\"" + (7 + i) + "\",\"username\":\"viewer" + i + "\",\"profile_id\":\"p" + i + "\",\"profile_name\":\"Profile " + i + "\"," +
+            (insightsPoster ? "{\"poster_url\":\"/insights-fixture-poster.png\"," : "{") + (i == 0 ? "\"origin\":\"tv\"," : "") + "\"session_id\":\"synthetic-" + i + "\",\"user_id\":\"" + (7 + i) + "\",\"username\":\"viewer" + i + "\",\"profile_id\":\"p" + i + "\",\"profile_name\":\"Profile " + i + "\"," +
             "\"media_file_id\":\"" + (40 + i) + "\",\"requested_media_file_id\":\"" + (40 + i) + "\",\"media_title\":\"Synthetic Title " + i + "\",\"media_type\":\"" + (i % 2 == 0 ? "movie" : "series") + "\"," +
             "\"play_method\":\"" + (i == 0 ? "direct" : "transcode") + "\",\"video_decision\":\"" + (i == 0 ? "direct" : "transcode") + "\",\"audio_decision\":\"" + (i == 0 ? "direct" : "copy") + "\",\"adaptation_reasons\":" + (i == 0 ? "[]" : "[\"video_codec_unsupported\",\"bandwidth_cap\",\"future_reason\"]") + "," +
             "\"reporting_node\":\"local\",\"file_duration\":7200,\"started_at\":\"2026-11-14T10:00:00Z\",\"updated_at\":\"2026-11-14T10:00:00Z\",\"position_seconds\":" + (600 + i) + "," +
@@ -673,6 +673,8 @@ internal static partial class AdminMonitorShellNativeFixture
             }
             // rounded-sm = --radius - 4px = 8px on the poster (the empty placeholder keeps the same radius).
             Check(Descendants(table).OfType<Border>().Any(b => (b.Width == 32 || b.Width == 40) && b.CornerRadius.TopLeft == 8), $"{width}: the poster has 8px corners");
+            Check(Descendants(frame).OfType<Border>().Any(badge => AutomationProperties.GetAutomationId(badge) == "TvOriginPill"),
+                $"{width}: the play started from a Live channel carries its Live pill");
             await CaptureAsync(frame, $"admin-activity-{width}x{height}.png");
         }
         {

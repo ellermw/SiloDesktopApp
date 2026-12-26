@@ -511,6 +511,7 @@ public sealed partial class AdminActivityPage
         viewer.Children.Add(nameLine);
         var clientLine = new AdminShrinkPanel { Spacing = 6 };
         if (JellyfinPill(s) is { } jellyfin) clientLine.Children.Add(jellyfin);
+        if (A.TvOriginPill(s.Origin) is { } live) clientLine.Children.Add(live);
         if (P.GetSessionClientLabel(s) is { Length: > 0 } clientLabel)
         {
             var client = A.Text(clientLabel, 12, A.Muted);
@@ -562,6 +563,7 @@ public sealed partial class AdminActivityPage
         viewer.AddShrinking(UserLink(s, 12, FontWeights.Normal, A.Muted));
         if (ProfileChip(s) is { } profile) viewer.Children.Add(profile);
         if (JellyfinPill(s) is { } jellyfin) viewer.Children.Add(jellyfin);
+        if (A.TvOriginPill(s.Origin) is { } live) viewer.Children.Add(live);
         if (P.GetSessionClientLabel(s) is { Length: > 0 } client)
         {
             viewer.Children.Add(A.Text("·", 12, A.Muted));

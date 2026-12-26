@@ -1,4 +1,5 @@
 using System.Globalization;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Admin;
 
 namespace SiloPlayer.Core.Services.Admin;
@@ -164,6 +165,15 @@ public static class AdminActivityPresentation
         decision is "copy" or "hls" ? MethodMeta("remux").Tone : MethodMeta(decision).Tone;
 
     public static bool IsJellyfinSession(AdminActivitySession s) => s.IsJellyfinClient == true;
+
+    /// <summary>A play a client says it started from a Live channel (official <c>TvOriginPill</c>, #7062). An older server sends no origin.</summary>
+    public static bool IsTvOrigin(string? origin) => origin == "tv";
+
+    /// <summary>The pill's word: the feature's own name.</summary>
+    public static string TvOriginLabel => AppStrings.Get("web.tv.title", fallback: "Live");
+
+    /// <summary>Official <c>web.admin.tv.origin.title</c>.</summary>
+    public static string TvOriginTitle => $"Started from a {TvOriginLabel} channel";
 
     public static string FormatPlaybackDecisionSummary(AdminActivitySession s)
     {

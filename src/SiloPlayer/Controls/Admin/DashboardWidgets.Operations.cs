@@ -49,6 +49,13 @@ internal static class DashboardSessionBadges
             ToolTipService.SetToolTip(jf, DashboardText.T("web.player.jellyfinSession.title"));
             yield return jf;
         }
+        if (AdminActivityPresentation.IsTvOrigin(session.Origin))
+        {
+            var live = Tag(Pill(AdminActivityPresentation.TvOriginLabel, Res("SecondaryBackgroundColor", "#232328"), Res("SecondaryForegroundColor", "#D0D0D6"), BorderColor));
+            ToolTipService.SetToolTip(live, AdminActivityPresentation.TvOriginTitle);
+            AutomationProperties.SetAutomationId(live, "TvOriginPill");
+            yield return live;
+        }
         // Ahead of the client, so a narrow card's one line keeps it; the network badge below is then left out.
         var direct = AdminActivityPresentation.IsSiloDirect(session.MediaTransport);
         if (direct)
@@ -639,6 +646,7 @@ internal sealed class NowPlayingWidget : DashboardWidgetView
     private static bool SameBadges(DashboardSession before, DashboardSession after)
         => DashboardPresentation.ClassifyMethod(before) == DashboardPresentation.ClassifyMethod(after)
             && before.IsJellyfinClient == after.IsJellyfinClient
+            && before.Origin == after.Origin
             && DashboardPresentation.ClientLabel(before) == DashboardPresentation.ClientLabel(after)
             && before.ClientUserAgent == after.ClientUserAgent
             && before.StreamLocation == after.StreamLocation

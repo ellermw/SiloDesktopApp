@@ -703,7 +703,9 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
 
             var client = Stack(2);
             var clientLine = new Grid { ColumnSpacing = 4 };
-            clientLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto, MaxWidth = row.IsJellyfinClient ? 69 : 94 });
+            var live = A.TvOriginPill(row.Origin);
+            // The name gives up the room each pill takes.
+            clientLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto, MaxWidth = Math.Max(56, 94 - (row.IsJellyfinClient ? 25 : 0) - (live == null ? 0 : 36)) });
             clientLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             clientLine.Children.Add(RowLabel(row.ClientName ?? "—", 12, strong: true));
             if (row.IsJellyfinClient)
@@ -711,6 +713,12 @@ public sealed partial class AdminPlaybackHistoryPage : Page, IAdminPageSuspensio
                 var badge = JellyfinBadge();
                 Grid.SetColumn(badge, 1);
                 clientLine.Children.Add(badge);
+            }
+            if (live != null)
+            {
+                clientLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+                Grid.SetColumn(live, clientLine.ColumnDefinitions.Count - 1);
+                clientLine.Children.Add(live);
             }
             client.Children.Add(clientLine);
             var platform = string.Join(" · ", new[] { row.DevicePlatform ?? "", AdminAppVersion.Format(row.ClientVersion, row.ClientBuild) }.Where(part => part.Length > 0));

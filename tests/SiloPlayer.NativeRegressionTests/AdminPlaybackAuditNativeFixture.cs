@@ -200,7 +200,7 @@ internal static class AdminPlaybackAuditNativeFixture
                 "stream_location":"{{(transcode ? "remote" : "local")}}","source_video_codec":"{{(transcode ? "hevc" : "h264")}}",
                 "source_resolution":"{{(transcode ? "2160p" : "1080p")}}","source_audio_codec":"{{(transcode ? "truehd" : "aac")}}",
                 "source_audio_channels":{{(transcode ? 8 : 2)}},"source_container":"mkv","source_bitrate_kbps":42000,
-                "route_facts_recorded":{{(index == 1 ? "false" : "true")}},{{routeFacts}}"reporting_node":"api-1",
+                "route_facts_recorded":{{(index == 1 ? "false" : "true")}},{{(index == 0 ? "\"origin\":\"tv\"," : "")}}{{routeFacts}}"reporting_node":"api-1",
                 "measured":true,"client_ip":"192.0.2.10","paused_seconds":120,"end_reason":"{{(transcode ? "terminated" : "stopped")}}"}
                 """;
         }
@@ -276,6 +276,8 @@ internal static class AdminPlaybackAuditNativeFixture
                 "the first read sends limit 25 without a cursor");
             Check(TextShown(history, "Showing 25 rows") && TextShown(history, "Account") && TextShown(history, "Actions") &&
                 TextShown(history, "Client") && TextShown(history, "JF"), "official pager, columns and Jellyfin badge render");
+            Check(Descendants(history).OfType<Border>().Count(badge => AutomationProperties.GetAutomationId(badge) == "TvOriginPill") == 1,
+                "the play started from a Live channel carries one Live pill in its row (official #7062)");
             Check(TextShown(Find<FrameworkElement>(history, "AdminHistoryStatVisible")!, "25") &&
                 TextShown(Find<FrameworkElement>(history, "AdminHistoryStatCompleted")!, "17") &&
                 TextShown(Find<FrameworkElement>(history, "AdminHistoryStatPartial")!, "8"), "KPIs count the current page");
@@ -384,6 +386,8 @@ internal static class AdminPlaybackAuditNativeFixture
                 "an in-page sheet offers keyboard navigation without a detail request");
             Check(Find<FrameworkElement>(root, "AdminHistorySiloDirectDetail") != null && TextShown(root, "Jellyfin Web 1.2 (7)"),
                 "the sheet marks the route Silo Direct and names the client with its build");
+            Check(Descendants(Find<FrameworkElement>(root, "AdminHistoryDetail")!).OfType<Border>().Count(badge => AutomationProperties.GetAutomationId(badge) == "TvOriginPill") == 1,
+                "the sheet says the play started from a Live channel");
             await CaptureAsync(window, "admin-playback-history-detail-1440.png");
             await ResizeAsync(window, 560, 1040);
             await CaptureAsync(window, "admin-playback-history-detail-560.png");

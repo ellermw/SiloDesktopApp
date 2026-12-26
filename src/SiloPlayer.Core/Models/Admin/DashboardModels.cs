@@ -495,6 +495,7 @@ public sealed record DashboardSession
     [JsonPropertyName("audio_decision")] public string? AudioDecision { get; set; }
     [JsonPropertyName("transcode_audio")] public bool TranscodeAudio { get; set; }
     [JsonPropertyName("is_jellyfin_client")] public bool? IsJellyfinClient { get; set; }
+    [JsonPropertyName("origin")] public string? Origin { get; set; }
     [JsonPropertyName("client_label")] public string? ClientLabel { get; set; }
     [JsonPropertyName("client_name")] public string? ClientName { get; set; }
     [JsonPropertyName("client_version")] public string? ClientVersion { get; set; }

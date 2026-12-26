@@ -861,7 +861,16 @@ public sealed partial class AdminUsersPage
         {
             grid.RowDefinitions.Add(new() { Height = GridLength.Auto }); Band();
             var title = Medium(PlayTitle(play), 14); title.FontWeight = FontWeights.SemiBold; title.TextWrapping = TextWrapping.Wrap; title.IsTextSelectionEnabled = true;
-            Place(title, 0);
+            // A play started from a Live channel carries its pill after the title.
+            if (SiloPlayer.Controls.AdminMonitorUi.TvOriginPill(play.Text("origin")) is { } live)
+            {
+                var named = new Grid { ColumnSpacing = 6 };
+                named.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+                named.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+                named.Children.Add(title); Grid.SetColumn(live, 1); named.Children.Add(live);
+                Place(named, 0);
+            }
+            else Place(title, 0);
             var profile = Text(play.Text("profile_name", play.Text("profile_id")), 14); profile.TextWrapping = TextWrapping.NoWrap; Place(profile, 1);
             Place(MethodBadge(play.Text("play_method")), 2);
             Place(Bar(WatchedFraction(play), 96), 3);
