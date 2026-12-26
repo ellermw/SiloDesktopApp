@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Dispatching;
@@ -155,6 +156,9 @@ public partial class PlayerService
         var page = App.Services.GetService<ILivePage>();
 
         PublishPlaybackHudPreferences(mpv);
+        // The skips of a channel are the profile's own steps, which only a title has asked for so far.
+        PublishSeekPreferences();
+        _ = RefreshSeekPreferencesAsync();
         ConfigureAudioOutput(mpv);
         mpv.SetProperty("aid", "auto");
         mpv.SetSubtitleTrack(0);
@@ -178,6 +182,7 @@ public partial class PlayerService
             Remember = id => _ = RememberChannelAsync(settingsOwner, id),
             Found = (id, plays) => LiveChannelFindings.Note(owner.ProfileId, id, plays),
             OnDisabled = LiveGate.Invalidate,
+            SkipSeconds = () => (SeekIntervals.VideoBack, SeekIntervals.VideoForward),
             Times = LiveTimesNow,
             ZoneLabel = LiveZoneLabel,
             OpenGuide = page == null ? null : () => _ = OpenGuideAsync(page, browse, owner.ProfileId),
@@ -415,6 +420,10 @@ public partial class PlayerService
             case "silo-live-list": live.ToggleList(); break;
             case "silo-live-golive": live.Transport.GoLive(); break;
             case "silo-live-skip" when args.Length > 1: live.Transport.Skip(back: args[1] == "back"); break;
+            case "silo-live-seek" when args.Length > 1:
+                if (args[1] == "earliest") live.Transport.SeekBehind(double.PositiveInfinity);
+                else if (double.TryParse(args[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var behind)) live.Transport.SeekBehind(behind);
+                break;
             case "silo-live-retry": live.Retry(); break;
             case "silo-live-button" when args.Length > 1: live.PressExtra(args[1]); break;
             case "silo-live-controls" when args.Length > 1: live.SetControlsShown(args[1] == "true"); break;

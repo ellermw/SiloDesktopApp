@@ -243,6 +243,8 @@ public sealed class MpvPlayerLiveTvTests
         Assert.Contains("rebase-start-time=%2%no", options);
         Assert.Contains("demuxer-lavf-o=%16%prefer_x_start=1", options);
         Assert.Contains("keep-open=%2%no", options);
+        // A short way back is in what has played already.
+        Assert.Contains("demuxer-max-back-bytes=%6%256MiB", options);
     }
 
     [Fact]
