@@ -169,7 +169,7 @@ internal static partial class AdminMonitorShellNativeFixture
                 $"{width}: every kind is named and a transfer without an app says Unknown app");
             var cut = new List<string>();
             foreach (var row in Rows())
-                foreach (var cell in row.Children.OfType<Border>().Where(cell => Grid.GetColumn(cell) is 0 or 4 or 5))
+                foreach (var cell in row.Children.OfType<Border>().Where(border => Grid.GetColumn(border) is 0 or 4 or 5))
                     foreach (var label in Descendants(cell).OfType<TextBlock>().Where(Shows))
                         if (label.IsTextTrimmed || label.ActualHeight > 22 || label.ActualWidth > cell.ActualWidth - 24 + 0.5) cut.Add($"{row.Tag}: {label.Text}");
             Check(cut.Count == 0, $"{width}: start times, amounts and speeds are on one line and whole: {string.Join(" | ", cut.Take(4))}");
