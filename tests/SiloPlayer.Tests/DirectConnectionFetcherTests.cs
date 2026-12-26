@@ -133,6 +133,45 @@ public sealed class DirectConnectionFetcherTests
     }
 
     [Fact]
+    public async Task DirectConnectionPathLostInTheMiddleOfAProgressiveBodyEndsOnTheNextRequest()
+    {
+        await using var rig = new Rig();
+        rig.Server.Respond = request => rig.Server.Requests.Count == 1
+            ? new DirectConnectionPipeResponse(206, "Partial Content", [("Content-Range", "bytes 0-19/20")], "0123456789"u8.ToArray(), Cut: true)
+            : DirectConnectionPipeResponse.Answer(502, "Bad Gateway", (DirectConnectionGateway.ErrorHeader, "path_not_ready"));
+        using var proxy = rig.Progressive();
+        using var request = new HttpRequestMessage(HttpMethod.Get, proxy.Start());
+        request.Headers.Range = new RangeHeaderValue(0, 19);
+        // The local answer ends short: the reader sees a broken body, not a finished one.
+        await Assert.ThrowsAsync<HttpRequestException>(() => rig.Player.SendAsync(request).WaitAsync(Bound));
+        var ranges = rig.Server.Requests.Select(seen => seen.Headers["Range"]).ToArray();
+        Assert.Equal(new[] { "bytes=0-19", "bytes=10-19" }, ranges);
+        Assert.True(rig.Transport.IsUnavailable);
+        Assert.Empty(rig.Regular.Requests);
+        // One interruption: the clean window starts over once, as for any outage, and the lost path adds nothing to it.
+        Assert.Equal(1, rig.Troubles);
+    }
+
+    [Fact]
+    public async Task DirectConnectionSidecarsReadThroughTheGatewayAndEndOnALostPath()
+    {
+        await using var rig = new Rig();
+        rig.Server.Respond = _ => DirectConnectionPipeResponse.Ok("WEBVTT\n\n00:01.000 --> 00:02.000\nHello\n", ("Content-Type", "text/vtt"));
+        using var http = new HttpClient(rig.Handler()) { Timeout = Timeout.InfiniteTimeSpan };
+        var url = new Uri(ServerUrl + Stream + "/subtitles/0.vtt?file_id=42&token=account-token");
+        var read = await SubtitleSidecarReader.ReadAsync(http, url, "srt", CancellationToken.None).WaitAsync(Bound);
+        Assert.Equal(SubtitleSidecarReadOutcome.Ready, read.Outcome);
+        Assert.Contains("Hello", Encoding.UTF8.GetString(read.Bytes!));
+        Assert.Equal(Stream + "/subtitles/0.vtt?file_id=42&token=account-token", Assert.Single(rig.Server.Requests).Target);
+
+        rig.Server.Respond = _ => DirectConnectionPipeResponse.Answer(421, "Misdirected Request");
+        await Assert.ThrowsAsync<DirectMediaPathUnavailableException>(
+            () => SubtitleSidecarReader.ReadAsync(http, url, "srt", CancellationToken.None).WaitAsync(Bound));
+        Assert.Equal(2, rig.Server.Requests.Count);
+        Assert.Empty(rig.Regular.Requests);
+    }
+
+    [Fact]
     public async Task DirectConnectionFetchersNeverFollowARedirectOffTheDirectPath()
     {
         await using var rig = new Rig();

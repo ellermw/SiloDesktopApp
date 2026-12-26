@@ -82,6 +82,9 @@ public partial class PlayerService
         {
             if (_closing || State == PlayerState.Idle || _playbackTerminalState != null ||
                 !ReferenceEquals(Volatile.Read(ref _watchedDirectTransport), transport)) return;
+            // The accepted plan already left this path and its load is on the way: there is nothing to recover.
+            if (_playbackManager?.CurrentSession is { } accepted && !ReferenceEquals(accepted.DirectTransport, transport) &&
+                (_switchingContent || IsLoading)) return;
             _ = RecoverInterruptedStreamAsync(PlaybackRecoveryPosition, DirectPathUnavailableRecoveryReason);
         }
         var dispatcher = App.MainWindowInstance?.DispatcherQueue;

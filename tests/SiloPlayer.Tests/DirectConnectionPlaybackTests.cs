@@ -16,7 +16,7 @@ public sealed class DirectConnectionPlaybackTests
     private sealed class Wire : HttpMessageHandler
     {
         public string? StartAnswer, ReplanAnswer;
-        public bool ReplaceFirstStart;
+        public bool ReplaceFirstStart, Multipart, ReplaceReplan;
         private int _starts;
         public List<(string Path, JsonElement Body)> Requests { get; } = [];
 
@@ -33,6 +33,18 @@ public sealed class DirectConnectionPlaybackTests
                             {"reason":"replacement_required","retryable":true,"message":"Fixture diagnostic."}}
                         """, Encoding.UTF8, "application/json"),
                 };
+            if (ReplaceReplan && path.EndsWith("/replan"))
+                return new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"outcome":"adaptation_unavailable","terminal":{"reason":"replacement_required","retryable":true}}""",
+                        Encoding.UTF8, "application/json"),
+                };
+            if (request.Method == HttpMethod.Delete)
+                return new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(File.ReadAllText(PlaybackConnectionTests.Find("PlaybackV2", "playback_stop_completed.json")),
+                        Encoding.UTF8, "application/json"),
+                };
             var payload =
                 path.EndsWith("/api/v2/playback/capabilities") ? "{\"allowed\":true,\"state\":\"available\",\"installation_id\":\"11111111-1111-4111-8111-111111111111\",\"protocol_versions\":[3],\"features\":[\"buffering_quality_v1\",\"connection_speed_v1\",\"playback_plan_summary_v1\"]}"
                 : path.EndsWith("/api/v2/playback/start") ? Answer(File.ReadAllText(PlaybackConnectionTests.Find("PlaybackV2", "playback_start_opaque_ids.json")), StartAnswer)
@@ -40,6 +52,14 @@ public sealed class DirectConnectionPlaybackTests
                 : path.EndsWith("/api/v2/playback/connection") ? """{"connection":"local","learned_limit":{"kbps":5600,"observed_at":"2026-10-24T00:00:00Z","expires_at":"2026-10-25T00:00:00Z"}}"""
                 : path.EndsWith("/api/v2/settings/values/effective") ? """{"items":[{"key":"playback.buffering_quality_mode","value":"always","source":"default"}]}"""
                 : "{}";
+            if (Multipart)
+            {
+                if (path.EndsWith("/api/v2/playback/capabilities"))
+                    payload = payload.Replace("\"playback_plan_summary_v1\"", "\"playback_plan_summary_v1\",\"multipart_item_timeline_v1\"");
+                // Every part and every replacement is a session of its own.
+                if (path.EndsWith("/api/v2/playback/start"))
+                    payload = payload.Replace("11111111-1111-4111-8111-111111111111", $"11111111-1111-4111-8111-{Bodies("/api/v2/playback/start").Count:D12}");
+            }
             return new(HttpStatusCode.OK) { Content = new StringContent(payload, Encoding.UTF8, "application/json") };
         }
 
@@ -184,6 +204,167 @@ public sealed class DirectConnectionPlaybackTests
         Assert.Equal(DirectMediaTransportValues.Regular, replanned.MediaTransport);
         Assert.Null(replanned.DirectTransport);
         Assert.Same(replanned, playback.Manager.CurrentSession);
+    }
+
+    [Fact]
+    public async Task DirectConnectionEveryPartOfAMultipartItemTakesTheDirectPath()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        using var playback = new Playback(rig.Routing);
+        playback.Wire.Multipart = playback.Wire.ReplaceReplan = true;
+        playback.Wire.StartAnswer = "direct";
+        var first = new FileVersion { FileId = 41, Duration = 300 };
+        var second = new FileVersion { FileId = 42, Duration = 180 };
+        playback.Manager.UseWatchDetail(new()
+        {
+            Type = "movie", Versions = [first, second], UserData = new() { PositionSeconds = 12.5 },
+            PlaybackVariants = [new() { Parts =
+                [new() { PartIndex = 1, Versions = [first] }, new() { PartIndex = 2, Versions = [second] }] }],
+        });
+
+        var start = await playback.Manager.StartSessionAsync(first.FileId, 12.5,
+            preferences: new PlaybackQualityPreferences(playback.Client.CaptureContext(), "auto", null), videoStartIntent: VideoStartIntent.Resume);
+        Assert.True(playback.Manager.UsesMultipartTimeline);
+        // A seek the server answers with a replacement, then the next part: two more sessions.
+        var replaced = await playback.Manager.ReplanSeekAsync(21);
+        var next = await playback.Manager.StartReplacementSessionAsync(second.FileId, 0);
+
+        Assert.Equal("direct", Assert.Single(playback.Wire.Bodies("/replan")).GetProperty("media_transport").GetString());
+        var starts = playback.Wire.Bodies("/api/v2/playback/start");
+        Assert.Equal(3, starts.Count);
+        Assert.All(starts, body => Assert.Equal("direct", body.GetProperty("media_transport").GetString()));
+        Assert.Equal("41", starts[0].GetProperty("file_id").GetString());
+        Assert.False(starts[0].TryGetProperty("start_position", out _));
+        Assert.Equal("42", starts[2].GetProperty("file_id").GetString());
+        foreach (var session in new[] { start, replaced, next })
+        {
+            Assert.NotNull(session.DirectTransport);
+            Assert.Equal(rig.Service.Status.GatewayGeneration, session.DirectTransport!.GatewayGeneration);
+        }
+        Assert.Equal(3, new[] { start, replaced, next }.Select(session => session.SessionId).Distinct().Count());
+        await playback.Manager.StopSessionAsync();
+    }
+
+    [Fact]
+    public async Task DirectConnectionViewersChangeMovesARegularSessionOntoTheDirectPath()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.SignInAsync();
+        using var playback = new Playback(rig.Routing);
+        await playback.StartAsync();
+        await rig.StartHelperAsync();
+        await rig.PathAsync();
+        playback.Wire.ReplanAnswer = "direct";
+
+        var session = await playback.Manager.ReplanQualityAsync("720p", 0);
+
+        Assert.Equal("direct", Assert.Single(playback.Wire.Bodies("/replan")).GetProperty("media_transport").GetString());
+        Assert.NotNull(session.DirectTransport);
+        Assert.False(session.DirectTransport!.IsUnavailable);
+    }
+
+    [Fact]
+    public async Task DirectConnectionSeekInventoryAndRecoveryKeepARegularSessionsPath()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.SignInAsync();
+        using var playback = new Playback(rig.Routing);
+        await playback.StartAsync();
+        await rig.StartHelperAsync();
+        await rig.PathAsync();
+
+        await playback.Manager.ReplanSeekAsync(20);
+        await playback.Manager.RefreshSubtitleInventoryForOwnerAsync(20, _ => true, (_, _) => true);
+        await playback.Manager.RecoverPlaybackFailureAsync(20, "decoder_or_transport_error");
+
+        var replans = playback.Wire.Bodies("/replan");
+        Assert.Equal(3, replans.Count);
+        Assert.All(replans, body => Assert.Equal("regular", body.GetProperty("media_transport").GetString()));
+    }
+
+    [Fact]
+    public async Task DirectConnectionAttemptThatLostItsPathStaysRegular()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        await rig.PathAsync();
+        using var playback = new Playback(rig.Routing);
+        playback.Wire.StartAnswer = "direct";
+        var session = await playback.StartAsync();
+        session.DirectTransport!.MarkUnavailable(DirectMediaPathClassifier.Misdirected);
+        await playback.Manager.ReplanRegularAfterDirectLossAsync(30, session);
+        await playback.Manager.ReplanQualityAsync("720p", 30);
+        Assert.All(playback.Wire.Bodies("/replan"), body => Assert.Equal("regular", body.GetProperty("media_transport").GetString()));
+
+        // The next attempt asks again.
+        await playback.Manager.StartReplacementSessionAsync(42, 30);
+        Assert.Equal("direct", playback.Wire.Bodies("/api/v2/playback/start")[^1].GetProperty("media_transport").GetString());
+    }
+
+    [Fact]
+    public async Task DirectConnectionLostPathTeachesNoLimitAndKeepsAnEarlierStepDown()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        using var playback = new Playback(rig.Routing);
+        playback.Wire.StartAnswer = "direct";
+        var session = await playback.StartAsync();
+        session.DirectTransport!.MarkUnavailable(DirectMediaPathClassifier.PathNotReady);
+
+        // A lowering that was already on its way when the path went away reports nothing the server would record.
+        await playback.Manager.ReplanBufferingQualityAsync(new("auto", 4000, "observed_rebuffer", 3000), 30, default, session);
+        var lowering = playback.Wire.Bodies("/replan")[^1];
+        Assert.Equal("regular", lowering.GetProperty("media_transport").GetString());
+        foreach (var field in new[] { "bandwidth_estimate_kbps", "bandwidth_estimate_source", "observed_throughput_kbps" })
+            Assert.False(lowering.TryGetProperty(field, out _), field);
+
+        // An estimate kept from an earlier lowering is repeated without a source, as on every later replan.
+        playback.Wire.ReplanAnswer = null;
+        var second = await playback.StartAsync();
+        second.DirectTransport!.MarkUnavailable(DirectMediaPathClassifier.PathNotReady);
+        playback.Manager.KeptBufferingEstimateKbps = 5600;
+        await playback.Manager.ReplanRegularAfterDirectLossAsync(30, second);
+        var recovery = playback.Wire.Bodies("/replan")[^1];
+        Assert.Equal(5600, recovery.GetProperty("bandwidth_estimate_kbps").GetInt32());
+        Assert.False(recovery.TryGetProperty("bandwidth_estimate_source", out _));
+    }
+
+    [Fact]
+    public async Task DirectConnectionDirectOnlyRecoveryOfARegularSessionAsksForDirect()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.SignInAsync();
+        using var playback = new Playback(rig.Routing);
+        await playback.StartAsync();
+        await rig.StartHelperAsync();
+        await rig.PathAsync();
+        // The viewer chose Direct only while a regular plan was playing: its recovery has no regular path to stay on.
+        rig.Routing.SetConnectionPath(DirectConnectionValues.PathDirectOnly);
+        await rig.Service.SettleAsync();
+        playback.Wire.ReplanAnswer = "direct";
+        var session = await playback.Manager.RecoverPlaybackFailureAsync(20, "decoder_or_transport_error");
+        Assert.Equal("direct", Assert.Single(playback.Wire.Bodies("/replan")).GetProperty("media_transport").GetString());
+        Assert.NotNull(session.DirectTransport);
+    }
+
+    [Fact]
+    public async Task DirectConnectionDirectOnlyColdStartWaitsForItsFirstPath()
+    {
+        await using var rig = new DirectConnectionRoutingRig(DirectConnectionValues.PathDirectOnly);
+        rig.Routing.FirstPathWait = TimeSpan.FromMinutes(5);
+        await rig.SignInAsync();
+        using var playback = new Playback(rig.Routing);
+        playback.Wire.StartAnswer = "direct";
+        var starting = playback.StartAsync();
+        await rig.StartHelperAsync();
+        Assert.False(starting.IsCompleted);
+        Assert.Empty(playback.Wire.Bodies("/api/v2/playback/start"));
+        await rig.PathAsync();
+        var session = await starting.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal("direct", Assert.Single(playback.Wire.Bodies("/api/v2/playback/start")).GetProperty("media_transport").GetString());
+        Assert.NotNull(session.DirectTransport);
+        Assert.Empty(rig.Stops);
     }
 
     [Fact]

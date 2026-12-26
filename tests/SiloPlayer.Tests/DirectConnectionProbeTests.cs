@@ -20,6 +20,7 @@ public sealed class DirectConnectionProbeTests
     private sealed class Wire : HttpMessageHandler
     {
         public string? RegularReceiptValue = RegularReceipt;
+        public string? ConnectionAnswer;
         public string DirectRedirect = "https://silo.example" + MediaPath + "?sig=direct";
         public ConcurrentQueue<string> ProbeQueries { get; } = new();
         public ConcurrentQueue<(string Path, IReadOnlyList<string> DeviceIds)> MediaRequests { get; } = new();
@@ -45,7 +46,7 @@ public sealed class DirectConnectionProbeTests
                 Results.Enqueue(JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)).RootElement.Clone());
                 return new HttpResponseMessage(HttpStatusCode.NoContent);
             }
-            if (path.EndsWith("/api/v2/playback/connection")) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            if (path.EndsWith("/api/v2/playback/connection")) return ConnectionAnswer != null ? Json(ConnectionAnswer) : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
             MediaRequests.Enqueue((path, request.Headers.TryGetValues("X-Silo-Device-Id", out var ids) ? ids.ToList() : []));
             var media = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new DirectConnectionPacedStream()) };
             if (RegularReceiptValue != null) media.Headers.TryAddWithoutValidation(SiloApiClient.ConnectionReceiptHeader, RegularReceiptValue);
@@ -141,6 +142,32 @@ public sealed class DirectConnectionProbeTests
         Assert.NotNull(probe.Service.LastDirectProbe);
         Assert.True(probe.Service.LastDirectProbe!.MeasuredDirect);
         Assert.DoesNotContain(DirectReceipt, probe.Service.LastDirectProbe.ToString());
+    }
+
+    [Fact]
+    public async Task DirectConnectionAutomaticTestNeverMeasuresTheDirectPath()
+    {
+        // The server plans Auto over Direct under a stored probe, never under a playback sample alone (official #6393), so only
+        // a test the viewer starts may leave one there.
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        rig.Server.Respond = _ => PacedGatewayAnswer();
+        var clock = new DashboardManualTime();
+        var probe = new Probe(null) { Wire = { ConnectionAnswer = """{"connection":"local"}""" } };
+        var service = new PlaybackConnectionService(new PlaybackApi(probe.Client), clock) { DirectMedia = rig.Routing };
+
+        var refresh = service.RefreshAsync("fixture", false, "ethernet", true);
+        for (var waited = 0; !refresh.IsCompleted && waited < 1500; waited++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(20);
+        }
+        await refresh.WaitAsync(Bound);
+
+        Assert.Contains("media_transport=regular", Assert.Single(probe.Wire.ProbeQueries));
+        Assert.Equal(RegularReceipt, Assert.Single(probe.Wire.Results).GetProperty("connection_receipt").GetString());
+        Assert.Empty(rig.Server.Requests);
+        Assert.Null(service.LastDirectProbe);
     }
 
     [Theory]

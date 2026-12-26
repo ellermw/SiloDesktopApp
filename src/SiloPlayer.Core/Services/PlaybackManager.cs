@@ -281,7 +281,7 @@ public partial class PlaybackManager : IDisposable
         LogToStateTrace($"StartSession v3: fileId={fileId}, pos={startPosition}, force={forceStartPosition}, attempt={request.PlaybackAttemptId}, codecs_video=[{string.Join(",", capabilities.CodecsVideo)}], codecs_audio=[{string.Join(",", capabilities.CodecsAudio)}], max_res={capabilities.MaxResolution}, hdr={capabilities.Hdr}");
 
         await ConfigureConnectionStartAsync(request, preferences, ct, owner).ConfigureAwait(false);
-        request.MediaTransport = StartMediaTransport();
+        request.MediaTransport = await StartMediaTransportAsync(ct).ConfigureAwait(false);
         var decision = await StartWithReplayReplacementAsync(request, ct, owner).ConfigureAwait(false);
         return await AcceptStartedDecisionAsync(request, decision, subtitleRevision, audioRevision, ct).ConfigureAwait(false);
     }
@@ -1001,14 +1001,15 @@ public partial class PlaybackManager : IDisposable
         };
 
         ConfigureConnectionReplan(request, inventoryRefresh);
-        if (pathFailure)
+        if (request.BandwidthEstimateSource != null && previousSession?.DirectTransport is { IsUnavailable: true })
         {
-            // No bandwidth is learned from a lost path.
+            // The server records a sourced estimate as the connection's limit, and none is learned from a lost path
+            // (dc-api.md rule 9). A kept step-down estimate has no source: every later replan repeats it, this one too.
             request.BandwidthEstimateKbps = null;
             request.BandwidthEstimateSource = null;
             request.ObservedThroughputKbps = null;
         }
-        request.MediaTransport = ReplanMediaTransport(forceRegular: pathFailure);
+        request.MediaTransport = ReplanMediaTransport(operation, inventoryRefresh, forceRegular: pathFailure);
         // Any replan can swap the server's HLS input before its response arrives.
         // Under _replanGuard a refusal can undo only this request's invalidation.
         var invalidateCopy = plan.Delivery == "server_remux_hls" && previousSession != null &&

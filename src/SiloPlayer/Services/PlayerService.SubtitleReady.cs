@@ -199,7 +199,8 @@ public partial class PlayerService
     }
 
     private static bool SubtitleInventoryRequiresTransportReload(PlaybackStartResponse previous, PlaybackStartResponse next)
-        => previous.SessionId != next.SessionId || (previous.ProtocolVersion >= 3 && previous.Delivery == "original_http"
+        => previous.SessionId != next.SessionId ||
+            !PlaybackTransportPlanner.KeepsMediaPath(previous, next) || (previous.ProtocolVersion >= 3 && previous.Delivery == "original_http"
             ? !PlaybackTransportPlanner.KeepsOriginalStream(previous, next)
             : previous.StreamUrl != next.StreamUrl || previous.Delivery != next.Delivery ||
             PlaybackTransportPlanner.Plan(previous).TransportKind != PlaybackTransportPlanner.Plan(next).TransportKind ||

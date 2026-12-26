@@ -9,7 +9,7 @@ internal sealed record DirectConnectionPipeRequest(string Method, string Target,
     IReadOnlyDictionary<string, string> Headers, int Connection);
 
 internal sealed record DirectConnectionPipeResponse(int Status, string Reason, IReadOnlyList<(string Name, string Value)> Headers, byte[] Body,
-    TimeSpan Pace = default)
+    TimeSpan Pace = default, bool Cut = false)
 {
     public static DirectConnectionPipeResponse Ok(string body, params (string Name, string Value)[] headers)
         => new(200, "OK", headers, Encoding.UTF8.GetBytes(body));
@@ -93,7 +93,8 @@ internal sealed class DirectConnectionPipeHttpServer : IAsyncDisposable
                 var text = new StringBuilder();
                 text.Append("HTTP/1.1 ").Append(response.Status).Append(' ').Append(response.Reason).Append("\r\n");
                 foreach (var (name, value) in response.Headers) text.Append(name).Append(": ").Append(value).Append("\r\n");
-                text.Append("Content-Length: ").Append(response.Body.Length).Append("\r\n\r\n");
+                // A cut answer promises twice its body and then closes the pipe: a path lost in the middle of the media.
+                text.Append("Content-Length: ").Append(response.Cut ? response.Body.Length * 2 : response.Body.Length).Append("\r\n\r\n");
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(text.ToString())).ConfigureAwait(false);
                 if (request.Method != "HEAD" && response.Body.Length > 0)
                 {
@@ -107,6 +108,11 @@ internal sealed class DirectConnectionPipeHttpServer : IAsyncDisposable
                     }
                 }
                 await stream.FlushAsync().ConfigureAwait(false);
+                if (response.Cut)
+                {
+                    stream.WaitForPipeDrain();
+                    return;
+                }
             }
         }
         catch { /* The client closed the connection. */ }

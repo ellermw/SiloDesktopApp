@@ -16,6 +16,16 @@ public partial class PlaybackManager
     /// <summary>Classification of the replan that moves an <c>automatic</c> session off a direct path that became unavailable.</summary>
     public const string DirectPathUnavailableClassification = "direct_path_unavailable";
 
+    /// <summary>The attempt whose direct path was lost: its later replans stay on the regular path.</summary>
+    private string? _directLostAttempt;
+
+    /// <summary>A new session's <c>media_transport</c>. Only a <c>direct_only</c> device waits here, for a helper that is still coming up.</summary>
+    private async Task<string?> StartMediaTransportAsync(CancellationToken ct)
+    {
+        if (DirectMedia is { } routing) await routing.WaitForFirstPathAsync(_apiClient.BaseUrl, ct).ConfigureAwait(false);
+        return StartMediaTransport();
+    }
+
     private string? StartMediaTransport()
     {
         if (DirectMedia is not { } routing) return null;
@@ -24,10 +34,21 @@ public partial class PlaybackManager
         return decision.Field;
     }
 
-    private string? ReplanMediaTransport(bool forceRegular)
+    /// <summary>
+    /// A replan keeps the session's transport, with one move onto the direct path: a track or quality change of a regular session
+    /// asks for <c>direct</c> when a start would (dc-api.md rule 4), unless this attempt already lost a direct path. The media is
+    /// loaded again for those anyway. A seek and an inventory refresh keep the loaded file's path, and a failure on the regular
+    /// path is not known to be the path's, so its recovery stays there and the server judges the recipe (dc-api.md "Media
+    /// Transport"). A <c>direct_only</c> device has no regular path to stay on, so its recovery asks too.
+    /// </summary>
+    private string? ReplanMediaTransport(string operation, bool inventoryRefresh, bool forceRegular)
     {
         if (DirectMedia is not { } routing) return null;
-        var decision = routing.ForReplan(_apiClient.BaseUrl, CurrentSession?.DirectTransport, forceRegular);
+        var current = CurrentSession?.DirectTransport;
+        var mayMove = !inventoryRefresh && operation != "seek_reanchor" && (routing.IsDirectOnly ||
+            operation != "failure_recovery" && (_directLostAttempt == null || _directLostAttempt != _playbackAttemptIdV3));
+        var decision = routing.ForReplan(_apiClient.BaseUrl, current, forceRegular, mayMove);
+        if (current != null && decision.Field != DirectMediaTransportValues.Direct) _directLostAttempt = _playbackAttemptIdV3;
         if (decision.RefusedDirectOnly) throw routing.DirectOnlyTerminal("replan_without_direct_path");
         return decision.Field;
     }
@@ -68,7 +89,7 @@ public partial class PlaybackManager
     /// <summary>
     /// App rule 6 for <c>automatic</c>: the direct path of <paramref name="expectedSession"/> became unavailable, so replan once
     /// with <c>media_transport=regular</c> at <paramref name="positionSeconds"/>. A path failure, not a recipe failure: the plan
-    /// that was playing is not added to the attempted plans, no bandwidth estimate is sent and the learned limit is untouched.
+    /// that was playing is not added to the attempted plans, and nothing is reported that the server would learn a limit from.
     /// A <c>direct_only</c> device never calls this.
     /// </summary>
     public async Task<PlaybackStartResponse> ReplanRegularAfterDirectLossAsync(double positionSeconds,

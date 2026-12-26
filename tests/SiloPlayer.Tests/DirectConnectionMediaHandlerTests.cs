@@ -283,6 +283,10 @@ public sealed class DirectConnectionMediaHandlerTests
     [InlineData("https://silo.example", "https://silo.example/api/v2/stream/1", "/api/v2/stream/1")]
     [InlineData("https://SILO.example/base", "https://silo.EXAMPLE/base/hls/a.m3u8", "/hls/a.m3u8")]
     [InlineData("https://silo.example/base", "https://silo.example/base/api/v2/authority/x", "/api/v2/authority/x")]
+    // Everything a plan names (official #6391): segments, subtitles, their fonts and the burned-in artifact's source.
+    [InlineData("https://silo.example/base", "https://silo.example/base/api/v2/playback/transcode/s/segment/seg_1.m4s", "/api/v2/playback/transcode/s/segment/seg_1.m4s")]
+    [InlineData("https://silo.example/base", "https://silo.example/base/api/v2/stream/s/subtitles/0.vtt?file_id=42&token=t", "/api/v2/stream/s/subtitles/0.vtt?file_id=42&token=t")]
+    [InlineData("https://silo.example/base", "https://silo.example/base/api/v2/stream/s/subtitles/0/fonts?st=r", "/api/v2/stream/s/subtitles/0/fonts?st=r")]
     [InlineData("https://silo.example/base", "https://silo.example/base/api/v2/auth", null)]
     [InlineData("https://silo.example/base", "https://silo.example/base/api/v2/auth/token", null)]
     [InlineData("https://silo.example/base", "https://silo.example/base/api/v2/users/me", null)]

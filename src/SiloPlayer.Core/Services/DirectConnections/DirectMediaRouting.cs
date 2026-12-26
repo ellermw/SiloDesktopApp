@@ -117,16 +117,62 @@ public sealed class DirectMediaRouting : IDisposable
 
     /// <summary>
     /// A replan keeps the session's transport: <c>direct</c> only while the session is bound to the current gateway and it still
-    /// carries direct media; a regular session stays regular. <paramref name="forceRegular"/> is the fallback replan.
+    /// carries direct media. A regular session stays regular unless <paramref name="mayMoveToDirect"/>: then it asks for
+    /// <c>direct</c> as a new session would, once the helper has a path of its own. <paramref name="forceRegular"/> is the
+    /// fallback replan.
     /// </summary>
-    public DirectMediaRequest ForReplan(string? savedBaseUrl, DirectMediaSessionTransport? current, bool forceRegular = false)
+    public DirectMediaRequest ForReplan(string? savedBaseUrl, DirectMediaSessionTransport? current, bool forceRegular = false,
+        bool mayMoveToDirect = false)
     {
-        var direct = !forceRegular && current is { IsUnavailable: false } && CanUseGateway(savedBaseUrl, newSession: false) &&
-            current.GatewayGeneration == Service?.Status.GatewayGeneration;
+        var direct = !forceRegular && (current == null
+            ? mayMoveToDirect && PathClass != DirectConnectionPathClass.None && CanUseGateway(savedBaseUrl, newSession: true)
+            : !current.IsUnavailable && CanUseGateway(savedBaseUrl, newSession: false) &&
+                current.GatewayGeneration == Service?.Status.GatewayGeneration);
         if (RequiresDirect(savedBaseUrl) && !direct) return new(null, true);
         if (!ServerAcceptsMediaTransport(savedBaseUrl)) return DirectMediaRequest.Omitted;
         return new(direct ? DirectMediaTransportValues.Direct : DirectMediaTransportValues.Regular, false);
     }
+
+    /// <summary>How long a <c>direct_only</c> start waits for a helper that is still starting, enrolling or finding its first path.</summary>
+    internal TimeSpan FirstPathWait { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// A <c>direct_only</c> start has no other path to fall back to, so one made while the helper is still coming up waits, bounded,
+    /// for its first direct path. The server waits only for a path the device already has (dc-api.md "Media Transport"). Returns at
+    /// once for <c>automatic</c>, when the path is up, and when nothing is on its way. The caller decides afterwards as usual.
+    /// </summary>
+    public async Task WaitForFirstPathAsync(string? savedBaseUrl, CancellationToken ct = default)
+    {
+        if (!AwaitsFirstPath(savedBaseUrl)) return;
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        bound.CancelAfter(FirstPathWait);
+        while (true)
+        {
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnChanged() => changed.TrySetResult();
+            Changed += OnChanged;
+            try
+            {
+                if (!AwaitsFirstPath(savedBaseUrl)) return;
+                await changed.Task.WaitAsync(bound.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return; }
+            finally { Changed -= OnChanged; }
+        }
+    }
+
+    private bool AwaitsFirstPath(string? savedBaseUrl)
+        => RequiresDirect(savedBaseUrl) && Service?.Status is { HostDraining: false } status &&
+            (status.State is DirectConnectionState.Starting or DirectConnectionState.Enrolling ||
+             status.State == DirectConnectionState.Enrolled && status.Path == DirectConnectionPathClass.None ||
+             status is { State: DirectConnectionState.Off, ServerSupport: null });
+
+    /// <summary>
+    /// The media of a session on <paramref name="transport"/> cannot arrive now: the transport is lost, or the helper reports no
+    /// path (it counts as lost only after a grace). Playback that waits meanwhile waits for the path, not for bandwidth.
+    /// </summary>
+    public bool IsPathDown(DirectMediaSessionTransport? transport)
+        => transport != null && (transport.IsUnavailable || PathClass == DirectConnectionPathClass.None);
 
     /// <summary>The bandwidth probe's direct leg may run.</summary>
     public bool CanProbeDirect(string? savedBaseUrl) => ServerAcceptsMediaTransport(savedBaseUrl) && CanUseGateway(savedBaseUrl, newSession: true);

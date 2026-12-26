@@ -27,7 +27,8 @@ internal sealed class DirectConnectionRoutingRig : IAsyncDisposable
         Api = new(Clock);
         Service = new(Api, Engine, new DirectConnectionNodeKeyStore(new DirectConnectionMemoryCredentials()), connectionPath, Clock, Log,
             new FakeDirectConnectionInstanceLock());
-        Routing = new DirectMediaRouting(connectionPath, Persisted.Add);
+        // A test that wants a direct_only start to wait for its first path says so; the others keep the wait short.
+        Routing = new DirectMediaRouting(connectionPath, Persisted.Add) { FirstPathWait = TimeSpan.FromMilliseconds(50) };
         Routing.DirectOnlyStopped += Stops.Add;
         Routing.Attach(Service);
     }
@@ -49,6 +50,12 @@ internal sealed class DirectConnectionRoutingRig : IAsyncDisposable
         await SignInAsync();
         await StartHelperAsync();
         Assert.True(Service.CanStartDirectSession);
+    }
+
+    public async Task PathAsync(string state = "direct")
+    {
+        Engine.Raise(new DirectEnginePath(state, false));
+        await Service.SettleAsync();
     }
 
     public async ValueTask DisposeAsync()
@@ -143,6 +150,72 @@ public sealed class DirectConnectionRoutingTests
         Assert.Equal(DirectMediaTransportValues.Regular, rig.Routing.ForReplan(ServerUrl, transport, forceRegular: true).Field);
         // The plan answering regular drops the transport.
         Assert.Null(rig.Routing.Bind(ServerUrl, "regular", transport));
+    }
+
+    [Fact]
+    public async Task DirectConnectionRegularSessionMayMoveOnlyOnceTheHelperHasAPath()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        Assert.Equal(DirectMediaTransportValues.Regular, rig.Routing.ForReplan(ServerUrl, null, mayMoveToDirect: true).Field);
+        await rig.PathAsync();
+        Assert.Equal(DirectMediaTransportValues.Direct, rig.Routing.ForReplan(ServerUrl, null, mayMoveToDirect: true).Field);
+        Assert.Equal(DirectMediaTransportValues.Regular, rig.Routing.ForReplan(ServerUrl, null).Field);
+        Assert.Equal(DirectMediaTransportValues.Regular, rig.Routing.ForReplan(ServerUrl, null, forceRegular: true, mayMoveToDirect: true).Field);
+        // A session on a lost path does not count as one that may move.
+        var transport = rig.Routing.Bind(ServerUrl, "direct", null)!;
+        transport.MarkUnavailable(DirectMediaPathClassifier.PathNotReady);
+        Assert.Equal(DirectMediaTransportValues.Regular, rig.Routing.ForReplan(ServerUrl, transport, mayMoveToDirect: true).Field);
+    }
+
+    [Fact]
+    public async Task DirectConnectionPathDownIsReportedBeforeTheSessionLosesIt()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        await rig.PathAsync();
+        var transport = rig.Routing.Bind(ServerUrl, "direct", null)!;
+        Assert.False(rig.Routing.IsPathDown(transport));
+        await rig.PathAsync("none");
+        // Inside the grace the session still has its transport, but what it waits for is the path.
+        Assert.False(transport.IsUnavailable);
+        Assert.True(rig.Routing.IsPathDown(transport));
+        Assert.False(rig.Routing.IsPathDown(null));
+        await rig.PathAsync();
+        Assert.False(rig.Routing.IsPathDown(transport));
+        transport.MarkUnavailable(DirectMediaPathClassifier.Misdirected);
+        Assert.True(rig.Routing.IsPathDown(transport));
+    }
+
+    [Fact]
+    public async Task DirectConnectionOnlyADirectOnlyStartWaitsForTheFirstPath()
+    {
+        await using var automatic = new DirectConnectionRoutingRig();
+        automatic.Routing.FirstPathWait = TimeSpan.FromMinutes(5);
+        await automatic.SignInAsync();
+        Assert.True(automatic.Routing.WaitForFirstPathAsync(ServerUrl).IsCompletedSuccessfully);
+
+        await using var rig = new DirectConnectionRoutingRig(DirectConnectionValues.PathDirectOnly);
+        rig.Routing.FirstPathWait = TimeSpan.FromMinutes(5);
+        Assert.True(rig.Routing.WaitForFirstPathAsync(OtherServer).IsCompletedSuccessfully);
+        await rig.SignInAsync();
+        var waiting = rig.Routing.WaitForFirstPathAsync(ServerUrl);
+        await rig.StartHelperAsync();
+        Assert.False(waiting.IsCompleted);
+        await rig.PathAsync();
+        await waiting.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(rig.Routing.WaitForFirstPathAsync(ServerUrl).IsCompletedSuccessfully);
+
+        // Canceling the start ends its wait; a helper that gave up ends it too.
+        await rig.PathAsync("none");
+        using var canceled = new CancellationTokenSource();
+        var given = rig.Routing.WaitForFirstPathAsync(ServerUrl, canceled.Token);
+        canceled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => given);
+        var refused = rig.Routing.WaitForFirstPathAsync(ServerUrl);
+        rig.Engine.Raise(new DirectEngineGaveUp(3));
+        await rig.Service.SettleAsync();
+        await refused.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]

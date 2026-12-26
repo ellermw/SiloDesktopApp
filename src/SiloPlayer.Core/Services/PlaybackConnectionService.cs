@@ -372,7 +372,9 @@ public sealed partial class PlaybackConnectionService
             {
                 if (retestAfter != null && Current(owner, network)) _reportedRetest = retestAfter;
             }
-            if (paired) await RunDirectProbeLegAsync(owner, network, cap, manual, transport, routing!, ct).ConfigureAwait(false);
+            // Only a test the viewer starts measures the direct path: the server plans Auto over Direct under a stored probe,
+            // never under a playback sample alone (official #6393), so an automatic test must not leave one there.
+            if (paired && manual) await RunDirectProbeLegAsync(owner, network, cap, manual, transport, routing!, ct).ConfigureAwait(false);
             // Saving succeeded. A failed follow-up read must not claim the test
             // failed, or leave an older, higher playback sample in use.
             try
@@ -408,7 +410,7 @@ public sealed partial class PlaybackConnectionService
     public PlaybackProbeResult? LastDirectProbe { get; private set; }
 
     /// <summary>
-    /// The paired test's second leg: <c>media_transport=direct</c> with the bytes read through the gateway. It is posted only
+    /// The second leg of a test the viewer started: <c>media_transport=direct</c> with the bytes read through the gateway. It is posted only
     /// with its receipt. A failure here never fails the test the regular leg already saved, and is never retried.
     /// </summary>
     private async Task RunDirectProbeLegAsync(ApiIdentityContext owner, string network, PlaybackCapabilityV3 cap, bool manual,

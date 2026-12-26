@@ -4804,7 +4804,14 @@ public partial class PlayerService : IDisposable
             // on the regular path; direct_only throws the typed terminal, shown below as "Direct connection unavailable".
             // A viewer retry instead starts a fresh attempt below, which asks for direct again when the path is back.
             var directPathLost = IsDirectPathLost(session) && !string.Equals(reason, "viewer-retry", StringComparison.Ordinal);
-            if (manager.CurrentSession != null && !manager.SessionRetirementPending &&
+            if (reason == DirectPathUnavailableRecoveryReason && !directPathLost && manager.CurrentSession != null &&
+                !manager.SessionRetirementPending)
+            {
+                // The accepted plan had already left the path that was lost, but its own load never happened. It did not
+                // fail: open it.
+                replannedSession = session;
+            }
+            else if (manager.CurrentSession != null && !manager.SessionRetirementPending &&
                 (directPathLost ||
                  session.ProtocolVersion >= 3 &&
                  !string.Equals(reason, "progress-reporting-failed", StringComparison.Ordinal) &&
