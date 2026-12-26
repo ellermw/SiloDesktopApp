@@ -55,6 +55,9 @@ public interface ILiveTransport
 public interface ITvChannelTray
 {
     void Toggle(LiveChannelPlayback channel);
+    /// <summary>A digit typed while watching: the list opens on that number, or goes on with the one being typed in it.</summary>
+    void Type(LiveChannelPlayback channel, string digit);
+    void Close();
 }
 
 /// <summary>Plays a scheduled channel's program. Without one, such a channel says that it cannot be played.</summary>
@@ -91,6 +94,8 @@ public sealed class LiveChannelDeps
     /// <summary>The zone in a few letters at this moment.</summary>
     public required Func<DateTimeOffset, string> ZoneLabel { get; init; }
     public Action? OpenGuide { get; init; }
+    /// <summary>Opens the guide at a channel and a time. Null without a guide.</summary>
+    public Action<string, DateTimeOffset>? ShowInGuide { get; init; }
     public ITvChannelTray? Tray { get; init; }
     public IScheduledChannelPlayer? Scheduled { get; init; }
     public bool Online { get; init; } = true;
@@ -228,6 +233,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private bool _shown = true;
     private bool _controlsShown = true;
     private bool _browsing;
+    // What the list takes of the window: a share of its right, or of its bottom.
+    private (double Right, double Bottom) _besideList;
     private Stall _stall;
     private IDisposable? _sampler;
     private IDisposable? _refillTimer;
@@ -243,7 +250,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private string _saidStall = "";
     private LiveBar? _saidBar;
     private string _saidTitle = "";
-    private bool _saidBrowsing;
+    private string _saidBrowsing = "false";
     // mpv waits for a few seconds of video, not for the first bit.
     private bool _heldLonger;
     private TvPlayChannel? _saidChannel;
@@ -340,6 +347,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private void Move(string channelId, ChannelMove by, TvPlayChannel? channel)
     {
         var go = ++_goes;
+        // The list is of the channel it was opened from.
+        if (_channelId != null && _channelId != channelId) CloseList();
         _channelId = channelId;
         _picked = channel;
         _restored = _returning = _rejoining = _disabled = false;
@@ -1154,12 +1163,28 @@ public sealed class LiveChannelPlayback : ILiveTransport
     }
 
     public void OpenGuide() => _deps.OpenGuide?.Invoke();
-    public void ToggleList() => _deps.Tray?.Toggle(this);
+    public bool CanShowInGuide => _deps.ShowInGuide != null;
+    public void ShowInGuide(string channelId, DateTimeOffset at) => _deps.ShowInGuide?.Invoke(channelId, at);
 
-    /// <summary>The channel list is open beside the picture: the controls make room for it.</summary>
-    public void SetBrowsing(bool browsing)
+    public void ToggleList() => _deps.Tray?.Toggle(this);
+    public void CloseList() => _deps.Tray?.Close();
+
+    /// <summary>A digit typed while watching opens the list on that number, where there are channels to list.</summary>
+    public void TypeNumber(string digit)
+    {
+        if (!_stopped && digit is [>= '0' and <= '9'] && (_browsing || _lineup.View.HasLineup)) _deps.Tray?.Type(this, digit);
+    }
+
+    /// <summary>The group of the channel on, as its source names it: empty for none, null while the channel is not known.</summary>
+    public string? ChannelGroup => (Known ?? _picked) is { } channel ? channel.Group ?? "" : null;
+
+    /// <summary>The channel list is open: the controls go, and the cover keeps to the part of the window the picture has.</summary>
+    /// <param name="right">The share of the window's width the list takes at its right.</param>
+    /// <param name="bottom">The share of its height a list under the picture takes.</param>
+    public void SetBrowsing(bool browsing, double right = 0, double bottom = 0)
     {
         _browsing = browsing;
+        _besideList = browsing ? (right, bottom) : default;
         Publish();
     }
 
@@ -1261,6 +1286,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
         _switching.Stop();
         _nowPlaying.Stop();
         _controller.Leave();
+        CloseList();
         _surface.SetRunning(false);
         _surface.Send("osc-live-clear");
         return _stopping = Task.WhenAny(Task.WhenAll(_stops), Task.Delay(TimeSpan.FromSeconds(3)));
@@ -1300,7 +1326,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
         // After the cover: under it the last channel's bar may go.
         PublishBar();
         PublishStall();
-        if (_browsing != _saidBrowsing) _surface.Send("osc-live-browsing", (_saidBrowsing = _browsing) ? "true" : "false");
+        var browsing = _browsing ? FormattableString.Invariant($"true {_besideList.Right:0.####} {_besideList.Bottom:0.####}") : "false";
+        if (browsing != _saidBrowsing) _surface.Send("osc-live-browsing", (_saidBrowsing = browsing).Split(' '));
     }
 
     private void PublishHead(TvPlayChannel? channel)

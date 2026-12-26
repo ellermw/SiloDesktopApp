@@ -11,7 +11,7 @@ using System.Text.Json;
 /// their HLS as the server gives them, with a stream made by <see cref="LiveTvTransportStream"/>. The
 /// fixture makes a source drop out, change its shape, end or hang.
 /// </summary>
-internal sealed class LiveTvPlaybackServer : IDisposable
+internal sealed partial class LiveTvPlaybackServer : IDisposable
 {
     /// <summary>What every stream address has in its path: it is the grant to play it.</summary>
     internal const string GrantPrefix = "livegrant";
@@ -38,6 +38,10 @@ internal sealed class LiveTvPlaybackServer : IDisposable
         internal (int Width, int Height) Size { get; set; } = (640, 352);
         internal bool Favorite { get; set; }
         internal string? Program { get; init; }
+        internal string? Group { get; init; }
+        internal bool HasLogo { get; init; }
+        /// <summary>Why nobody can play it, as the server says it in the lists.</summary>
+        internal string? Unplayable { get; init; }
         /// <summary>How far back a viewer may go, in seconds.</summary>
         internal double Rewind { get; init; }
         /// <summary>The seconds it holds as it is opened; all that it keeps unless this says otherwise.</summary>
@@ -192,6 +196,7 @@ internal sealed class LiveTvPlaybackServer : IDisposable
     internal volatile Func<Call, Task>? BeforeReply;
     internal volatile bool SingleStream;
     internal volatile string? LastChannel;
+    internal volatile string Revision = "lineup-1";
     internal ConcurrentQueue<Session> Started { get; } = new();
     internal Channel this[string id] => Channels.Single(channel => channel.Id == id);
     /// <summary>How often a stream was asked for with the account's own credential, which it does not need.</summary>
@@ -265,6 +270,12 @@ internal sealed class LiveTvPlaybackServer : IDisposable
     private async Task JsonAsync(HttpListenerContext context, Call call)
     {
         if (BeforeReply is { } before) await before(call);
+        if (AnswerList(call, context.Request.QueryString) is { } list)
+        {
+            if (list.Problem is { } problem) await ProblemAsync(context, list.Status, problem);
+            else await JsonAsync(context, list.Status, list.Body);
+            return;
+        }
         var parts = call.Path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         var query = context.Request.QueryString;
         switch (call.Method, string.Join('/', parts.Skip(2)))
@@ -279,7 +290,7 @@ internal sealed class LiveTvPlaybackServer : IDisposable
                 var limit = int.Parse(query["limit"] ?? "50", CultureInfo.InvariantCulture);
                 var at = query["around"] is { } around ? Math.Max(0, Array.FindIndex([.. Channels], channel => channel.Id == around) - limit / 2)
                     : int.Parse(query["offset"] ?? "0", CultureInfo.InvariantCulture);
-                await JsonAsync(context, 200, new { items = Channels.Skip(at).Take(limit).Select(Of).ToArray(), position = new { offset = at, total = Channels.Count }, lineup_revision = "lineup-1" });
+                await JsonAsync(context, 200, new { items = Channels.Skip(at).Take(limit).Select(Of).ToArray(), position = new { offset = at, total = Channels.Count }, lineup_revision = Revision });
                 return;
             case ("GET", "tv/on-now"):
                 await JsonAsync(context, 200, OnNow(this[query["channel_id"]!]));
@@ -296,7 +307,7 @@ internal sealed class LiveTvPlaybackServer : IDisposable
         if (parts is ["api", "v2", "tv", "channels", var id, "tune"] && call.Method == "POST")
         {
             var channel = this[id];
-            await JsonAsync(context, 200, new { status = "session_required", mode = "live", server_time = DateTimeOffset.UtcNow, lineup_revision = "lineup-1", program = ProgramOf(channel, 0) });
+            await JsonAsync(context, 200, new { status = "session_required", mode = "live", server_time = DateTimeOffset.UtcNow, lineup_revision = Revision, program = ProgramOf(channel, 0) });
         }
         else if (parts is ["api", "v2", "tv", "channels", var start, "session"] && call.Method == "POST")
         {
@@ -348,7 +359,8 @@ internal sealed class LiveTvPlaybackServer : IDisposable
     private object Of(Channel channel) => new
     {
         id = channel.Id, name = channel.Name, number = channel.Number, mode = "live", color = channel.Color, favorite = channel.Favorite, listed = true,
-        logo_url = Logo != null && channel == Channels[0] ? "/api/v2/tv/channel-logos/one.png?sig=" + Guid.NewGuid().ToString("N") : null,
+        group = channel.Group, unplayable = channel.Unplayable,
+        logo_url = Logo != null && (channel.HasLogo || channel == Channels[0]) ? "/api/v2/tv/channel-logos/one.png?sig=" + Guid.NewGuid().ToString("N") : null,
     };
 
     private static object? ProgramOf(Channel channel, int later)
@@ -376,7 +388,7 @@ internal sealed class LiveTvPlaybackServer : IDisposable
             },
         },
         server_time = DateTimeOffset.UtcNow,
-        lineup_revision = "lineup-1",
+        lineup_revision = Revision,
     };
 
     private static Task JsonAsync(HttpListenerContext context, int status, object? value)
