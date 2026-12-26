@@ -54,7 +54,7 @@ internal static partial class LiveTvPlaybackNativeFixture
         private Button Back => Part<Button>("ReturnButton");
         private Button PlayOrPause => Part<Button>("PlayPauseButton");
         private Button StopIt => Part<Button>("StopButton");
-        private string Named => Part<TextBlock>("ChannelText").Text;
+        private string BarChannel => Part<TextBlock>("ChannelText").Text;
         private string Line => Part<TextBlock>("LineText").Text;
         private LiveDockLayout Expected => LiveDockLayout.For(Root.ActualWidth, Root.ActualHeight);
 
@@ -108,7 +108,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             var (row, pages) = (Bounds(DockRow), Bounds(Pages));
             Require(Math.Abs(row.Height - Expected.Height) < 1 && Math.Abs(row.Y - head) < 1 && Math.Abs(pages.Y - (row.Y + row.Height)) < 1,
                 $"The bar is not a row above the pages: bar {row}, pages {pages}, pages began at {head}.");
-            await Until(() => Named == "5.1 Harbour One" && Line == "The Lighthouse", $"The bar does not name its channel: {Named} / {Line}.");
+            await Until(() => BarChannel == "5.1 Harbour One" && Line == "The Lighthouse", $"The bar does not name its channel: {BarChannel} / {Line}.");
             Require(((FrameworkElement)Root.FindName("MiniPlayerBarControl")).Visibility == Visibility.Collapsed, "The mini player stands beside the bar.");
             var activity = (FrameworkElement)Root.FindName("MainServerActivityButton");
             Require(Math.Abs(activity.Margin.Top - 24 - Expected.Height) < 1, "Server Activity stayed over the bar.");
@@ -195,7 +195,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             server.Latest.End("stopped_by_admin");
             await Until(() => !PlayOrPause.IsHitTestVisible && Line != "The Lighthouse" && Line.Length > 0, "The bar does not say that the channel ended.", 14);
             var said = Line;
-            Require(Bounds(Bar!) == bar && Bounds(Slot) == slot && Named == "5.1 Harbour One", "The bar moved as its words changed.");
+            Require(Bounds(Bar!) == bar && Bounds(Slot) == slot && BarChannel == "5.1 Harbour One", "The bar moved as its words changed.");
             await CaptureShellAsync("live-dock-ended.png");
             Invoke(Back);
             await ExpandedAsync("Return to player did not.");
