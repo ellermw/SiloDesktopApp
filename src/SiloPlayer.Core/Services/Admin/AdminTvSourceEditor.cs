@@ -1,0 +1,359 @@
+using System.Text.Json.Nodes;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Admin;
+using Health = SiloPlayer.Core.Services.Admin.AdminTvSourceHealth;
+using Text = SiloPlayer.Core.Services.Admin.AdminTvSourcesText;
+
+namespace SiloPlayer.Core.Services.Admin;
+
+/// <summary>What a save asks before it goes ahead.</summary>
+public enum AdminTvSaveQuestionKind
+{
+    /// <summary>It numbers the source's channels again, from <c>Value</c>.</summary>
+    Renumber,
+    /// <summary>It lowers the removal window to <c>Value</c> days, which makes channels due.</summary>
+    Lower,
+}
+
+/// <param name="Count">How many channels it is about.</param>
+public sealed record AdminTvSaveQuestion(AdminTvSaveQuestionKind Kind, long Count, long Value)
+{
+    public AdminTvSourceQuestion Question => Kind == AdminTvSaveQuestionKind.Renumber
+        ? new(Text.T("live.numbers.confirmTitle"), Text.Counted("live.numbers.confirmBody", Count, ("start", Text.Digits(Value))), Text.T("live.numbers.confirm"), false)
+        : new(Text.T("live.lower.confirmTitle"), Text.Counted(Value == 0 ? "live.lower.confirmBodyZero" : "live.lower.confirmBody", Count), Text.T("live.lower.confirm"), true);
+}
+
+/// <summary>The page of one channel source (WebUI <c>AdminTvSourceDetail</c>).</summary>
+public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesStore store, AdminMonitorAuthority authority, TimeProvider? time = null)
+    : AdminTvRecordEditor<AdminTvSourceRecord, AdminTvSourceDraft>(api, store, authority, time)
+{
+    private bool _limitWrong;
+    private bool _startWrong;
+    private bool _daysWrong;
+    private AdminTvSourcesWatching? _watching;
+    /// <summary>Moves with every new address: a test answers for the one that was stored when it began.</summary>
+    private int _addressVersion;
+
+    private protected override Task<AdminTvSourceRecord> ReadAsync(MonitorAuthorityLease owner, string id, CancellationToken ct) => Api.SourceAsync(owner, id, ct);
+    private protected override Task<AdminTvSourceRecord> WriteAsync(MonitorAuthorityLease owner, AdminTvSourceRecord record, JsonObject patch, CancellationToken ct) =>
+        Api.UpdateSourceAsync(owner, record, patch, ct);
+    private protected override Task DeleteAsync(MonitorAuthorityLease owner, AdminTvSourceRecord record, CancellationToken ct) => Api.DeleteSourceAsync(owner, record, ct);
+    private protected override Task<AdminTvSourcesJob> StartRefreshAsync(MonitorAuthorityLease owner, string id, bool force, CancellationToken ct) => Api.RefreshSourceAsync(owner, id, force, ct);
+    private protected override IReadOnlyList<AdminTvSourceRecord>? Listed => Store.Sources.Value;
+    private protected override AdminTvSourceDraft DraftOf(AdminTvSourceRecord record) => AdminTvSourceDraft.Of(record);
+    private protected override IReadOnlyList<AdminTvDraftField<AdminTvSourceDraft>> Fields => AdminTvSourceDraft.Fields;
+    private protected override bool EditsDetails(AdminTvSourceDraft draft, AdminTvSourceRecord record) => draft.Edits(record);
+    private protected override bool IsPlaced(string field) => field is "name" or "stream_limit" or "number_start" or "remove_unlisted_after_days"
+        || field.StartsWith("playlist", StringComparison.Ordinal) || field.StartsWith("tuner", StringComparison.Ordinal);
+    private protected override long? RemoveAfterDays => Record?.RemoveUnlistedAfterDays;
+    private protected override string DeleteText => Text.Counted("live.detail.deleteSourceDescription", Status!.ChannelCount);
+    public override AdminTvAddressKind AddressKind => Record is { IsTuner: true } ? AdminTvAddressKind.Tuner : AdminTvAddressKind.Playlist;
+
+    // --- The form ------------------------------------------------------------------
+
+    public string? LimitError => _limitWrong ? Text.T("live.field.streamLimitInvalid") : Refusals.GetValueOrDefault("stream_limit");
+    public string? NumberStartError => _startWrong ? Text.T("live.field.numberStartInvalid") : Refusals.GetValueOrDefault("number_start");
+    public string? RemoveDaysError => _daysWrong ? Text.T("live.field.removeUnlistedInvalid") : Refusals.GetValueOrDefault("remove_unlisted_after_days");
+    public override bool HasRefusal => base.HasRefusal || _limitWrong || _startWrong || _daysWrong;
+
+    public void SetName(string name)
+    {
+        if (Draft is not { } draft || draft.Name == name) return;
+        NameMissing = false;
+        Edit(draft with { Name = name }, "name");
+    }
+
+    public void SetStreamLimit(string limit)
+    {
+        if (Draft is not { } draft || draft.StreamLimit == limit) return;
+        _limitWrong = false;
+        Edit(draft with { StreamLimit = limit }, "stream_limit");
+    }
+
+    public void SetRefreshEvery(long seconds) => Change(draft => draft with { RefreshSeconds = seconds });
+    public void SetNumberMode(string mode) => Change(draft => draft with { NumberMode = mode });
+
+    public void SetNumberStart(string start)
+    {
+        if (Draft is not { } draft || draft.NumberStart == start) return;
+        _startWrong = false;
+        Edit(draft with { NumberStart = start }, "number_start");
+    }
+
+    public void SetNewChannels(string choice)
+    {
+        if (Record is not { } record) return;
+        Change(draft => draft.WithNewChannels(choice, record));
+        SyncGroups();
+        Raise();
+    }
+
+    public void SetInferKinds(bool on) => Change(draft => draft with { InferKinds = on });
+
+    public void SetRemoveDays(string days)
+    {
+        if (Draft is not { } draft || draft.RemoveDays == days) return;
+        _daysWrong = false;
+        Edit(draft with { RemoveDays = days }, "remove_unlisted_after_days");
+    }
+
+    public void SetChangesHeavily(bool on) => Change(draft => draft with { ChangesHeavily = on });
+
+    internal void SetFollowedGroups(IReadOnlyList<string> groups)
+    {
+        if (Draft is { } draft) Edit(draft with { FollowedGroups = AdminTvSourceDraft.Followed(groups) }, "followed_groups");
+    }
+
+    private void Change(Func<AdminTvSourceDraft, AdminTvSourceDraft> change)
+    {
+        if (Draft is { } draft) Edit(change(draft));
+    }
+
+    /// <summary>The groups to follow, while new channels are enabled by group.</summary>
+    public AdminTvFollowedGroups? Groups { get; private set; }
+
+    private void SyncGroups()
+    {
+        if (Draft?.NewChannels == "groups" && Record != null && Owner is { IsCurrent: true } owner)
+        {
+            Groups ??= new(this, owner);
+            Groups.Follow();
+            return;
+        }
+        Groups?.Dispose();
+        Groups = null;
+    }
+
+    private protected override void ResetForm(AdminTvSourceRecord record)
+    {
+        base.ResetForm(record);
+        _limitWrong = _startWrong = _daysWrong = false;
+        SyncGroups();
+    }
+
+    private protected override void Loaded() => SyncGroups();
+
+    // --- Saving ----------------------------------------------------------------------
+
+    /// <summary>What the save asks first, while it does.</summary>
+    public AdminTvSaveQuestion? AskingSave { get; private set; }
+
+    public void CloseSaveQuestion()
+    {
+        if (AskingSave == null) return;
+        AskingSave = null;
+        Raise();
+    }
+
+    /// <summary>Goes ahead with the save. What was agreed to is not asked twice.</summary>
+    public Task ConfirmSaveAsync()
+    {
+        if (AskingSave is not { } asked) return Task.CompletedTask;
+        AskingSave = null;
+        return SaveAsync(renumber: true, lower: asked.Kind == AdminTvSaveQuestionKind.Lower);
+    }
+
+    public Task SaveAsync() => SaveAsync(renumber: false, lower: false);
+
+    /// <summary>
+    /// Saves the details. A save that numbers the source's channels again, or that lowers the removal window so that channels no longer listed become
+    /// due, is asked about first.
+    /// </summary>
+    private async Task SaveAsync(bool renumber, bool lower)
+    {
+        if (Record is not { } record || Draft is not { } draft || IsBusy || HasConflict || Owner is not { IsCurrent: true } owner) return;
+        Problem = Address.Problem();
+        NameMissing = draft.Name.Trim().Length == 0;
+        _limitWrong = !record.IsTuner && AdminTvSourceDraft.ParseStreamLimit(draft.StreamLimit) == null;
+        _startWrong = draft.NumberMode == "list_order" && AdminTvSourceDraft.ParseNumberStart(draft.NumberStart) == null;
+        _daysWrong = AdminTvSourceDraft.ParseRemoveDays(draft.RemoveDays) == null;
+        AdminTvSourceField? wrong = NameMissing ? AdminTvSourceField.Name : _limitWrong ? AdminTvSourceField.StreamLimit : _startWrong ? AdminTvSourceField.NumberStart
+            : _daysWrong ? AdminTvSourceField.RemoveDays : Problem != null ? AdminTvSourceField.Address : null;
+        if (wrong is { } field)
+        {
+            Raise();
+            AskFocus(field);
+            return;
+        }
+        var patch = draft.Patch(record, Address);
+        // Saving numbers the source's channels again: the server does it at once.
+        var channels = Status!.ChannelCount;
+        if (!renumber && channels > 0 && (draft.NumberMode == "list_order" && patch.ContainsKey("number_mode") || patch.ContainsKey("number_start")))
+        {
+            AskingSave = new(AdminTvSaveQuestionKind.Renumber, channels, AdminTvSourceDraft.ParseNumberStart(draft.NumberStart) ?? record.NumberStart);
+            Raise();
+            return;
+        }
+        var lowerTo = !lower && patch["remove_unlisted_after_days"]?.GetValue<long>() is { } days && days < record.RemoveUnlistedAfterDays ? days : (long?)null;
+        long turnedOn = 0;
+        // The count a lower window asks about is read as part of the save, busy.
+        var saved = await AttemptAsync(async (lease, current) =>
+        {
+            if (lowerTo is { } window && await Api.RemovalDueAsync(lease, Id, window, lease.Token) is > 0 and var due)
+            {
+                if (IsMine(lease)) AskingSave = new(AdminTvSaveQuestionKind.Lower, due, window);
+                return null;
+            }
+            var sent = draft.Patch(current, Address);
+            var written = await WriteEditsAsync(lease, current, sent);
+            turnedOn = written.TurnedOn ?? 0;
+            if (sent.ContainsKey("playlist") || sent.ContainsKey("tuner")) _addressVersion++;
+            return written;
+        }, ofEdits: true);
+        if (AskingSave != null || !IsMine(owner)) return;
+        // The lineup shows the source's name and its channels too.
+        InvalidateLists();
+        if (saved)
+        {
+            Reloaded = null;
+            _tested = null;
+            SyncGroups();
+            // The server's count, as written, which the page's own may not have foreseen.
+            Say(AdminTvSourcesToastKind.Success, turnedOn > 0 ? Text.Counted("live.detail.savedTurnedOn", turnedOn) : Text.T("live.detail.saved"));
+        }
+        Raise();
+        if (saved) AskFocus(AdminTvSourceField.Details);
+    }
+
+    // --- Trying the stored address --------------------------------------------------------
+
+    private AdminTvSourcesTestResult? _tested;
+    public bool IsTesting { get; private set; }
+    public bool CanTest => Record is { ConfigPresent: true } && !IsTesting;
+    public string TestLabel => Text.T(IsTesting ? "live.test.running" : "live.test.run");
+    public AdminTvSourceTestText? Tested => _tested == null ? null : Health.TestText(_tested);
+    public string? TestError { get; private set; }
+
+    public async Task TestAsync()
+    {
+        if (!CanTest || Owner is not { IsCurrent: true } owner) return;
+        IsTesting = true;
+        TestError = null;
+        _tested = null;
+        Raise();
+        var asked = _addressVersion;
+        AdminTvSourcesTestResult? result = null;
+        Exception? failed = null;
+        try { result = await Api.TestSourceAsync(owner, Id, owner.Token); }
+        catch (Exception error) { failed = error; }
+        if (!IsMine(owner)) return;
+        IsTesting = false;
+        if (_addressVersion == asked)
+        {
+            _tested = result;
+            TestError = failed == null ? null : Text.Failure(failed);
+        }
+        Raise();
+    }
+
+    // --- On and off --------------------------------------------------------------------------
+
+    /// <summary>The question before the source is turned on or off, while it is asked.</summary>
+    public AdminTvSourceSwitch? AskingSwitch { get; private set; }
+
+    public void AskSwitch(bool enable)
+    {
+        if (!CanSwitch || AskingSwitch != null || Record is not { } record || record.Enabled == enable) return;
+        AskingSwitch = new(Store, record, enable, OnShared, !Shown);
+        Raise();
+    }
+
+    public void CloseSwitch()
+    {
+        if (AskingSwitch is not { Working: false } asking) return;
+        asking.Dispose();
+        AskingSwitch = null;
+        Raise();
+    }
+
+    public async Task ConfirmSwitchAsync()
+    {
+        if (AskingSwitch is not { Working: false } asking || Owner is not { IsCurrent: true } owner) return;
+        asking.Working = true;
+        var landed = await SwitchAsync(asking.Enable);
+        if (!IsMine(owner)) return;
+        asking.Working = false;
+        if (landed && asking.Enable) _ = WarnSharedNumbersAsync(owner, Id);
+        CloseSwitch();
+    }
+
+    // --- What else the page says ------------------------------------------------------------------
+
+    /// <summary>
+    /// The address was replaced on a source that is on, and the server has yet to read it. A new address makes the channels' own unusable, so the server
+    /// refreshes by itself even without a schedule.
+    /// </summary>
+    private bool IsReplacing => Record is { Enabled: true, ConfigPresent: true, IsNeverRefreshed: true, ChannelCount: > 0 };
+
+    public override string? StatusNotice => IsReplacing ? Text.T("live.refresh.pendingAddress") : Status is { RemovalStalled: true } ? Text.T("live.refresh.removalStalled") : null;
+
+    /// <summary>The source has no channels and was never read: its refresh is what loads the channels to choose from.</summary>
+    public bool IsReview => Status is { ChannelCount: 0, IsNeverRefreshed: true };
+    public string RefreshLabel => Text.T(IsRefreshing ? "live.refresh.running" : IsReview ? "setup.review" : "live.refresh.now");
+
+    /// <summary>
+    /// A channel of the source rests because the source sent a short clip in a loop: what a provider sends an account that has expired or is at its
+    /// connection limit.
+    /// </summary>
+    public bool IsRepeatingClip => (_watching?.Data?.Resting ?? []).Any(channel => channel.SourceId == Id && channel.Reason == "repeating_clip");
+
+    public string SettingsSummary => Record is { } record ? Health.SettingsSummary(record) : "";
+
+    /// <summary>Who may watch it.</summary>
+    public AdminTvSourceReach? Reach { get; private set; }
+
+    // --- For the section of its channels -------------------------------------------------------------
+
+    /// <summary>The source as the section of its channels shows it: the row of the list unless an edit made here is newer.</summary>
+    public AdminTvSourceRecord? SectionSource => Record is { } record
+        ? Listed?.FirstOrDefault(row => row.Id == record.Id) is { } listed && listed.UpdatedAt >= record.UpdatedAt ? listed : record : null;
+    public IReadOnlyList<AdminTvGuideSourceRecord> GuideSources => Store.Guides.Value ?? [];
+    /// <summary>The source was just added and has been read, and so have the guides there are: its channels are matched to them once.</summary>
+    public bool ShouldMatchNow => JustAdded && Record is { IsNeverRefreshed: false } && !IsRefreshing && Store.Guides.Answered && !Store.Guides.IsReading;
+
+    // --- Following ------------------------------------------------------------------------------------
+
+    private protected override void Opened(MonitorAuthorityLease owner)
+    {
+        _watching = new(Store, OnShared, !Shown);
+        Reach = new(this, owner);
+    }
+
+    private protected override void Settle()
+    {
+        base.Settle();
+        // The result of the server's own refresh of a new address comes with the list, for the record this form still holds.
+        if (IsReplacing && !IsRefreshing && Listed?.FirstOrDefault(row => row.Id == Id) is { IsNeverRefreshed: false } listed && listed.Etag == Record!.Etag) Record = listed;
+        SyncGroups();
+    }
+
+    private protected override void ListsChanged()
+    {
+        Groups?.Invalidate();
+        _ = Reach?.ReadAgainAsync();
+    }
+
+    private protected override void ShownChanged()
+    {
+        if (_watching != null) _watching.Paused = !Shown;
+        if (AskingSwitch != null) AskingSwitch.Paused = !Shown;
+        Groups?.Follow();
+    }
+
+    private protected override void Clear()
+    {
+        base.Clear();
+        _watching?.Dispose();
+        _watching = null;
+        AskingSwitch?.Dispose();
+        AskingSwitch = null;
+        AskingSave = null;
+        Groups?.Dispose();
+        Groups = null;
+        Reach?.Dispose();
+        Reach = null;
+        _tested = null;
+        TestError = null;
+        IsTesting = _limitWrong = _startWrong = _daysWrong = false;
+    }
+}
