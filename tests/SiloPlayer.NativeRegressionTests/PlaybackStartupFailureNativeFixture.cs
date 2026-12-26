@@ -63,7 +63,7 @@ internal static class PlaybackStartupFailureNativeFixture
             await Task.Delay(120);
             if (mode == "outage")
             {
-                await VerifyStartOutageAsync(service, wire, window, root);
+                await VerifyStartOutageAsync(service, wire, window, root, api);
                 return;
             }
             manager.UseWatchDetail(new() { ContentId = "fixture-episode", Type = "episode", Versions = [new() { FileId = 42, Duration = 1200, Bitrate = 1536, Container = "mkv", CodecAudio = "aac", AudioTracks = [new() { Language = "eng", Default = true }] }] });
@@ -174,7 +174,7 @@ internal static class PlaybackStartupFailureNativeFixture
     /// The viewer presses Play while the server is away for a moment, then while it stays broken (official #5982, #6711):
     /// the loading cover holds still until the start succeeds, and the sixth 500 shows the ordinary error.
     /// </summary>
-    private static async Task VerifyStartOutageAsync(PlayerService service, Wire wire, MainWindow window, FrameworkElement root)
+    private static async Task VerifyStartOutageAsync(PlayerService service, Wire wire, MainWindow window, FrameworkElement root, SiloApiClient api)
     {
         var overlay = (FrameworkElement)root.FindName("LoadingOverlay");
         var cover = (FrameworkElement)root.FindName("LoadingState");
@@ -185,10 +185,17 @@ internal static class PlaybackStartupFailureNativeFixture
         ((MpvPlayer)Field(service, "_mpv")!).SetProperty("ao", "null");
 
         window.AppWindow.ResizeClient(new(1440, 810)); await Task.Delay(120);
+        // Both the shared prefetch and the first foreground /watch read fail.
+        wire.WatchFailures.Enqueue(HttpStatusCode.ServiceUnavailable);
+        wire.WatchFailures.Enqueue(HttpStatusCode.ServiceUnavailable);
         wire.CapabilityFailures.Enqueue(HttpStatusCode.ServiceUnavailable);
         wire.StartFailures.Enqueue(HttpStatusCode.ServiceUnavailable);
         wire.StartFailures.Enqueue(HttpStatusCode.BadGateway);
-        var play = service.PlayAsync("fixture-outage");
+        var outage = Stopwatch.StartNew();
+        var play = service.PlayAsync("fixture-outage", expectedIdentityContext: api.CaptureIdentityContext());
+        await Until(() => wire.CapabilityFailures.IsEmpty, 5, "Play did not retry the required watch read.");
+        Check(wire.WatchFailures.IsEmpty && api.TryInvalidateAccessContext(api.CaptureContext(), out _, transportCatchUp: true),
+            "The scoped start did not reach reconnect catch-up during preparation.");
         await Until(() => wire.Starts > 0 && overlay.Visibility == Visibility.Visible && cover.ActualWidth > 0, 8,
             "The start did not reach the server behind the loading cover.");
         var before = (Bounds(overlay), Bounds(cover));
@@ -207,6 +214,8 @@ internal static class PlaybackStartupFailureNativeFixture
             await Task.Delay(30);
         }
         await play;
+        // Foreground watch, capabilities and the two rejected STARTs share 0.5 + 1 + 2 + 4 seconds.
+        Check(outage.Elapsed.TotalSeconds >= 7, "A preparation retry or reconnect reset the start backoff.");
         Check(captured && wire.Starts == 3 && wire.StartBodies.Distinct().Count() == 1,
             $"The start was not repeated unchanged through the outage: {wire.Starts} requests, {wire.StartBodies.Distinct().Count()} bodies.");
         Check(service.ErrorMessage == null && error.Visibility != Visibility.Visible && service.State == PlayerState.Expanded,
@@ -214,7 +223,7 @@ internal static class PlaybackStartupFailureNativeFixture
         await Until(() => (bool)Field(service, "_transportHasFirstOutput")! && overlay.Visibility == Visibility.Collapsed, 10,
             "The accepted start never produced native output.");
         await service.CloseAsync();
-        Program.Log("PASS: a start through 503, 503 and 502 kept one still loading cover, repeated one body and played.");
+        Program.Log("PASS: a scoped start through watch, capabilities and START outages survived reconnect and played.");
 
         window.AppWindow.ResizeClient(new(760, 720)); await Task.Delay(120);
         wire.Starts = 0; wire.StartBodies.Clear();
@@ -302,13 +311,14 @@ internal static class PlaybackStartupFailureNativeFixture
         internal int Stops, Starts;
         internal List<double> Progress = [];
         internal ConcurrentQueue<JsonElement> Failures = new();
-        internal ConcurrentQueue<HttpStatusCode> CapabilityFailures = new(), StartFailures = new();
+        internal ConcurrentQueue<HttpStatusCode> WatchFailures = new(), CapabilityFailures = new(), StartFailures = new();
         internal ConcurrentQueue<string> StartBodies = new();
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Check(request.RequestUri!.Host == "startup-failure.fixture.invalid", "Unexpected fixture origin.");
             var path = request.RequestUri.AbsolutePath;
             if (path.EndsWith("/playback/capabilities") && CapabilityFailures.TryDequeue(out var unavailable)) return Failed(unavailable);
+            if (path.EndsWith("/watch/fixture-outage") && WatchFailures.TryDequeue(out var watchFailure)) return Failed(watchFailure);
             if (path.EndsWith("/watch/fixture-outage"))
                 return Json(new { content_id = "fixture-outage", type = "movie", title = "Outage", versions = new[] { new { file_id = 42, duration = 1200, bitrate = 1536, container = "mkv", codec_audio = "aac" } } });
             if (path.EndsWith("/capabilities") && path.Contains("/playback/")) return Json(new { allowed = true, state = "available", installation_id = "fixture-install", protocol_versions = new[] { 3 }, features = new[] { "fixed_media_file_v1", "playback_plan_summary_v1" } });

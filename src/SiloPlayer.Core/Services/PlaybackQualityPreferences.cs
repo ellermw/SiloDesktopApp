@@ -54,15 +54,9 @@ public sealed record PlaybackQualityPreferences(ApiRequestContext Context, strin
                     var capability = await settings.GetContractCapabilitiesAsync(context, ct).ConfigureAwait(false);
                     metered = capability.ApiVersion == 1 && capability.Revision >= 20 && capability.SupportsBatchedEffective;
                 }
-                // HttpClient timeouts are cancellation-shaped, but do not cancel playback.
-                catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && ex.InnerException is TimeoutException)
+                // Only a missing capability route means an older server. An outage must not drop the metered cap.
+                catch (ApiException ex) when (ex.StatusCode is 404 or 405)
                 { metered = false; }
-                catch (Exception ex) when (ex is not OperationCanceledException && ex is not ApiException { StatusCode: 401 or 403 })
-                {
-                    ct.ThrowIfCancellationRequested();
-                    // This auxiliary probe must not prevent playback with the main settings.
-                    metered = false;
-                }
             }
             var qualityKey = metered ? "playback.cellular_preferred_quality" : "playback.preferred_quality";
             var bitrateKey = metered ? "playback.cellular_max_bitrate_kbps" : "playback.max_bitrate_kbps";
@@ -72,7 +66,7 @@ public sealed record PlaybackQualityPreferences(ApiRequestContext Context, strin
             try { response = await settings.GetContractEffectiveSettingsAsync(context,
                 includeBuffering ? [qualityKey, bitrateKey, "playback.buffering_quality_mode"] :
                     [qualityKey, bitrateKey], ct: ct).ConfigureAwait(false); }
-            catch (ApiException ex) when (includeBuffering && ex.StatusCode is not (401 or 403))
+            catch (ApiException ex) when (includeBuffering && ex.StatusCode == 422 && ex.ErrorLocation is null or "query.keys")
             { response = await settings.GetContractEffectiveSettingsAsync(context,
                 [qualityKey, bitrateKey], ct: ct).ConfigureAwait(false); }
             var preferred = response.Settings.FirstOrDefault(entry => entry.Key == qualityKey);
@@ -84,12 +78,12 @@ public sealed record PlaybackQualityPreferences(ApiRequestContext Context, strin
             var mode = response.Settings.FirstOrDefault(entry => entry.Key == "playback.buffering_quality_mode");
             if (mode?.Value.ValueKind == JsonValueKind.String && mode.Value.GetString() is "always" or "ask" or "never") buffering = mode.Value.GetString()!;
         }
-        catch (ApiException ex) when (metered && ex.StatusCode == 422)
+        catch (ApiException ex) when (metered && ex.StatusCode == 422 && ex.ErrorLocation is null or "query.keys")
         {
             // If cellular keys are unavailable despite the advertised contract, use main settings.
             return await ReadAsync(client, fallback, ct, includeBuffering, context, metered: false).ConfigureAwait(false);
         }
-        catch (ApiException ex) when (ex.StatusCode is 404 or 405 or 501)
+        catch (ApiException ex) when (ex.StatusCode is 404 or 405)
         {
             var profile = await new SettingsApi(client).TryGetPlaybackProfileAsync(context, ct).ConfigureAwait(false);
             quality = Normalize(profile?.QualityPreference ?? fallback);

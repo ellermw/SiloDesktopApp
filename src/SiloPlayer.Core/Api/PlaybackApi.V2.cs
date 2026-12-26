@@ -52,12 +52,13 @@ public partial class PlaybackApi
         var requestsMultipartTimeline = request.ClientFeatures.Contains(PlaybackStartRequestV3.MultipartTimelineFeature);
         // Continues what the preparing reads already waited; a new attempt below begins again.
         var retry = request.StartRetry ?? new PlaybackStartRetryPolicy();
+        using var preparation = CancellationTokenSource.CreateLinkedTokenSource(ct, summaryWaitToken);
         for (var attempt = 0; ; attempt++)
         {
             var capability = attempt == 0 && request.CapabilitySnapshot is { } snapshot && snapshot.Owner == authority
                 ? snapshot.Capability : await RetryStartAsync(
                     token => SendOwnedAsync<PlaybackCapabilityV3>(HttpMethod.Get, "/api/v2/playback/capabilities", null, token),
-                    authority, retry, ct, summaryWaitToken).ConfigureAwait(false);
+                    authority, retry, preparation.Token, preparation.Token).ConfigureAwait(false);
             EnsureAuthority(authority);
             if (!capability.Allowed || capability.State != "available" ||
                 !capability.ProtocolVersions.Contains(3) || string.IsNullOrEmpty(capability.InstallationId))
@@ -65,7 +66,7 @@ public partial class PlaybackApi
             if (!waitedForSummaries && capability.Features.Contains("playback_plan_summary_v1"))
             {
                 waitedForSummaries = true;
-                await WaitForPlanSummariesAsync(authority, summaryWaitToken).ConfigureAwait(false);
+                await WaitForPlanSummariesAsync(authority, preparation.Token).ConfigureAwait(false);
             }
             request.InstallationId = capability.InstallationId;
             // Preserve the viewer's source/timeline through seek and recovery.
@@ -88,7 +89,7 @@ public partial class PlaybackApi
             {
                 var decision = await RetryStartAsync(
                     token => SendOwnedAsync<PlaybackDecisionResponseV3>(HttpMethod.Post, "/api/v2/playback/start", body, token),
-                    authority, retry, ct, summaryWaitToken).ConfigureAwait(false);
+                    authority, retry, ct, summaryWaitToken, isStart: true).ConfigureAwait(false);
                 EnsureAuthority(authority);
                 var session = decision.PlaybackPlan?.SessionId ?? decision.SessionId;
                 if (decision.Outcome == "playable" && !string.IsNullOrEmpty(session))
@@ -120,37 +121,49 @@ public partial class PlaybackApi
     /// canceled nothing more is asked, except two prompt repeats while a lost answer may hide a session.
     /// </param>
     internal async Task<T> RetryStartAsync<T>(Func<CancellationToken, Task<T>> deliver, ApiIdentityContext authority,
-        PlaybackStartRetryPolicy retry, CancellationToken ct, CancellationToken viewerToken)
+        PlaybackStartRetryPolicy retry, CancellationToken ct, CancellationToken viewerToken, bool isStart = false)
     {
         var clock = StartRetryClock;
         var began = clock.GetTimestamp();
         var spentBefore = retry.Spent;
         TimeSpan Elapsed() => spentBefore + clock.GetElapsedTime(began);
+        static TimeoutException Unreachable(Exception? cause = null) => new(AppStrings.Get("web.player.error.serverUnreachable",
+            fallback: "Silo couldn't reach the server. Check your connection, then try again."), cause);
+        // Only this POST can hide a session. Earlier reads and definite refusals do not use its cleanup repeats.
+        int? cleanupRemaining = null;
         try
         {
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
                 EnsureAuthority(authority);
-                using var limit = new CancellationTokenSource(PlaybackStartRetryPolicy.RequestTime(Elapsed()), clock);
+                var allowance = PlaybackStartRetryPolicy.RequestTime(Elapsed());
+                if (allowance <= TimeSpan.Zero) throw Unreachable();
+                using var limit = new CancellationTokenSource(allowance, clock);
                 using var request = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
                 TimeSpan wait;
+                if (cleanupRemaining is > 0) cleanupRemaining--;
+                else viewerToken.ThrowIfCancellationRequested();
                 try { return await deliver(request.Token).ConfigureAwait(false); }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
                     var timedOut = limit.IsCancellationRequested;
-                    if (retry.Next(ex, timedOut, Elapsed()) is not { } next)
+                    // The request limit may have interrupted only the optional problem body.
+                    var failure = timedOut && ex is OperationCanceledException { InnerException: ApiException status } ? status : ex;
+                    if (retry.Next(failure, timedOut, Elapsed()) is not { } next)
                     {
+                        if (failure != ex) throw failure;
                         // Cancellation-shaped, but nobody canceled: say that the server did not answer.
                         if (ex is OperationCanceledException && (timedOut || ex.InnerException is TimeoutException))
-                            throw new TimeoutException(AppStrings.Get("web.player.error.serverUnreachable",
-                                fallback: "Silo couldn't reach the server. Check your connection, then try again."), ex);
+                            throw Unreachable(ex);
                         throw;
                     }
+                    if (isStart && retry.AnswerLost) cleanupRemaining ??= 2;
                     EnsureAuthority(authority);
                     wait = next;
                 }
-                using var pause = retry.AnswerLost && retry.Failures <= 2
+                // Never hold a departed viewer for an extended Retry-After, or retry sooner than requested.
+                using var pause = cleanupRemaining is > 0 && wait <= TimeSpan.FromSeconds(5)
                     ? CancellationTokenSource.CreateLinkedTokenSource(ct)
                     : CancellationTokenSource.CreateLinkedTokenSource(ct, viewerToken);
                 await Task.Delay(wait, clock, pause.Token).ConfigureAwait(false);

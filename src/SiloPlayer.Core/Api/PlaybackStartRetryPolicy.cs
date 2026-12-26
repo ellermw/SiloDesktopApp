@@ -19,7 +19,7 @@ internal sealed class PlaybackStartRetryPolicy
 
     /// <summary>Failures so far that were worth asking again for.</summary>
     internal int Failures { get; private set; }
-    /// <summary>An answer never arrived, so the server may already hold what was asked for.</summary>
+    /// <summary>Whether the most recent failure left delivery uncertain.</summary>
     internal bool AnswerLost { get; private set; }
     /// <summary>Time used by finished requests and waits. Work between them is not counted.</summary>
     internal TimeSpan Spent { get; set; }
@@ -27,6 +27,7 @@ internal sealed class PlaybackStartRetryPolicy
     /// <summary>The wait before the same request is sent again, or null when this failure is final.</summary>
     internal TimeSpan? Next(Exception error, bool timedOut, TimeSpan elapsed)
     {
+        AnswerLost = false;
         double? retryAfterSeconds = null;
         switch (error)
         {
@@ -64,8 +65,7 @@ internal sealed class PlaybackStartRetryPolicy
     internal static TimeSpan RequestTime(TimeSpan elapsed)
     {
         var remaining = Budget - elapsed;
-        return remaining >= RequestLimit ? RequestLimit
-            : remaining > TimeSpan.FromMilliseconds(1) ? remaining : TimeSpan.FromMilliseconds(1);
+        return remaining >= RequestLimit ? RequestLimit : remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
     }
 
     /// <summary>A later start (a new attempt ID, or another start with the same prepared reads) begins again.</summary>

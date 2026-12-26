@@ -12,6 +12,7 @@ public sealed class PlaybackStartRetryTests
     private const string Capabilities = "/api/v2/playback/capabilities";
     private const string Start = "/api/v2/playback/start";
     private const string Settings = "/api/v2/settings/values/effective";
+    private const string SettingsCapabilities = "/api/v2/settings/contract/capabilities";
 
     [Fact]
     public async Task FiveServerErrorsThenADecisionSendTheIdenticalBodySixTimes()
@@ -206,6 +207,139 @@ public sealed class PlaybackStartRetryTests
         Assert.Single(scope.Wire.Bodies(Start).Distinct());
     }
 
+    [Theory]
+    [InlineData(Capabilities)]
+    [InlineData(Settings)]
+    public async Task ReconnectDuringReplacementPreparationRetiresOnlyTheRead(string path)
+    {
+        using var scope = new Scope();
+        await scope.Manager.StartSessionAsync(42);
+        scope.Wire.Fail(path, 503);
+        scope.Clock.OnWait = () => Assert.True(scope.Client.TryInvalidateAccessContext(
+            scope.Client.CaptureContext(), out _, transportCatchUp: true));
+
+        var replacement = await scope.Manager.StartReplacementSessionAsync(42, 30);
+
+        Assert.Same(replacement, scope.Manager.CurrentSession);
+        Assert.Equal(2, scope.Wire.Bodies(Start).Length);
+        Assert.Single(scope.Clock.WaitSeconds);
+    }
+
+    [Fact]
+    public async Task RecapturingAScopedReadDoesNotGrantAnotherSixServerErrors()
+    {
+        using var scope = new Scope();
+        var retry = new PlaybackStartRetryPolicy();
+        scope.Wire.Fail(Capabilities, 500, 500, 500, 500, 500);
+        scope.Clock.OnWait = () =>
+        {
+            if (scope.Clock.WaitSeconds.Length == 5)
+                Assert.True(scope.Client.TryInvalidateAccessContext(scope.Client.CaptureContext(), out _, transportCatchUp: true));
+        };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            scope.Manager.ResolveQualityPreferencesAsync(default, scope.Client.CaptureContext(), retry));
+        scope.Wire.Fail(Capabilities, 500);
+        var error = await Assert.ThrowsAsync<ApiException>(() =>
+            scope.Manager.ResolveQualityPreferencesAsync(default, scope.Client.CaptureContext(), retry));
+        Assert.Equal(500, error.StatusCode);
+        Assert.Equal(12.5, scope.Clock.WaitSeconds.Sum());
+        Assert.Empty(scope.Wire.Bodies(Start));
+    }
+
+    [Theory]
+    [InlineData(Settings)]
+    [InlineData(SettingsCapabilities)]
+    public async Task SettingsOutageKeepsBufferingModeAndMeteredCap(string path)
+    {
+        using var scope = new Scope();
+        scope.Manager.IsMeteredConnection = () => true;
+        scope.Wire.Buffering = true;
+        scope.Wire.Answers(path).Enqueue(() => Problem(503, retryAfter: 10));
+        scope.Wire.Fail(path, 500);
+
+        await scope.Manager.StartSessionAsync(42);
+
+        Assert.Equal(new double[] { 10, 1 }, scope.Clock.WaitSeconds);
+        Assert.Equal("always", scope.Manager.BufferingQualityMode);
+        var body = Assert.Single(scope.Wire.Bodies(Start));
+        Assert.Contains("\"bandwidth_cap_kbps\":4000", body);
+        Assert.DoesNotContain("\"learned_limit\":\"ignore\"", body);
+    }
+
+    [Theory]
+    [InlineData(Settings)]
+    [InlineData(SettingsCapabilities)]
+    public async Task SettingsCompatibilityDoesNotHideTheSixth500(string path)
+    {
+        using var scope = new Scope();
+        scope.Manager.IsMeteredConnection = () => true;
+        scope.Wire.Buffering = true;
+        scope.Wire.Fail(path, 500, 500, 500, 500, 500, 500);
+        var error = await Assert.ThrowsAsync<ApiException>(() => scope.Manager.StartSessionAsync(42));
+        Assert.Equal(500, error.StatusCode);
+        Assert.Equal(6, scope.Wire.Bodies(path).Length);
+        Assert.Empty(scope.Wire.Bodies(Start));
+    }
+
+    [Theory]
+    [InlineData(false, 3)]
+    [InlineData(true, 2)]
+    public async Task CanceledReplayCleanupIsBoundedAndDoesNotWaitOutLongRetryAfter(bool longWait, int expected)
+    {
+        using var scope = new Scope();
+        using var viewer = new CancellationTokenSource();
+        scope.Clock.OnWait = viewer.Cancel;
+        scope.Wire.Answers(Start).Enqueue(() => throw new IOException("Lost START."));
+        if (longWait) scope.Wire.Answers(Start).Enqueue(() => Problem(503, retryAfter: 30));
+        scope.Wire.Answers(Start).Enqueue(() => throw new IOException("Still lost."));
+        scope.Wire.Answers(Start).Enqueue(() => throw new IOException("Still lost."));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scope.Playback.StartPlaybackV3Async(
+            new() { FileId = 42, ProfileId = "fixture" }, CancellationToken.None, scope.Client.CaptureIdentityContext(), viewer.Token));
+
+        Assert.Equal(expected, scope.Wire.Bodies(Start).Length);
+        Assert.Single(scope.Wire.Bodies(Start).Distinct());
+        Assert.DoesNotContain(30d, scope.Clock.WaitSeconds);
+    }
+
+    [Fact]
+    public async Task LateTimerCannotDispatchAnotherStart()
+    {
+        using var scope = new Scope();
+        scope.Wire.Answers(Start).Enqueue(() => Problem(503, retryAfter: 59));
+        scope.Clock.OnWait = () => scope.Clock.Advance(TimeSpan.FromSeconds(1.1));
+        await Assert.ThrowsAsync<TimeoutException>(() => scope.StartAsync());
+        Assert.Single(scope.Wire.Bodies(Start));
+    }
+
+    [Theory]
+    [InlineData(429, 1)]
+    [InlineData(500, 6)]
+    [InlineData(503, 2)]
+    public async Task BrokenProblemBodyPreservesStatusAndRetryAfter(int status, int requests)
+    {
+        using var scope = new Scope();
+        for (var i = 0; i < requests; i++)
+            scope.Wire.Answers(Start).Enqueue(() =>
+            {
+                var response = new HttpResponseMessage((HttpStatusCode)status) { Content = new StreamContent(new BrokenStream()) };
+                if (status == 503) response.Headers.RetryAfter = new(TimeSpan.FromSeconds(30));
+                return response;
+            });
+        var error = await Assert.ThrowsAsync<ApiException>(() => scope.StartAsync());
+        Assert.Equal(status, error.StatusCode);
+        Assert.Equal(requests, scope.Wire.Bodies(Start).Length);
+        if (status == 503) Assert.Equal(new double[] { 30 }, scope.Clock.WaitSeconds);
+    }
+
+    private sealed class BrokenStream : MemoryStream
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => throw new IOException("Connection closed after headers.");
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => throw new IOException("Connection closed after headers.");
+    }
+
     private static HttpResponseMessage Problem(int status, string? code = null, int? retryAfter = null)
     {
         var response = new HttpResponseMessage((HttpStatusCode)status)
@@ -244,7 +378,7 @@ public sealed class PlaybackStartRetryTests
     }
 
     /// <summary>A wait passes at once and moves the clock; a request's own limit fires only on demand.</summary>
-    private sealed class StartClock : TimeProvider
+    internal sealed class StartClock : TimeProvider
     {
         private readonly object _gate = new();
         private readonly List<double> _waits = [];
@@ -257,6 +391,7 @@ public sealed class PlaybackStartRetryTests
         public double[] ExpiredSeconds { get { lock (_gate) return [.. _expired]; } }
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+        public void Advance(TimeSpan extra) => Interlocked.Add(ref _ticks, extra.Ticks);
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             if (state is CancellationTokenSource)
@@ -295,6 +430,7 @@ public sealed class PlaybackStartRetryTests
         private readonly Dictionary<string, Queue<Func<HttpResponseMessage>>> _answers = [];
         /// <summary>Set to leave every start unanswered.</summary>
         public Action? Hold;
+        public bool Buffering;
         public Queue<Func<HttpResponseMessage>> Answers(string path)
         {
             lock (_gate) return _answers.TryGetValue(path, out var queue) ? queue : _answers[path] = new();
@@ -317,7 +453,11 @@ public sealed class PlaybackStartRetryTests
             if (Answers(path).TryDequeue(out var answer)) return answer();
             return path switch
             {
+                Capabilities when Buffering => Json("""{"allowed":true,"state":"available","installation_id":"fixture","protocol_versions":[3],"features":["buffering_quality_v1"]}"""),
                 Capabilities => Json(Fixture("playback_capability_available")),
+                SettingsCapabilities => Json("""{"api_version":1,"manifest_revision":30,"supports_batched_effective":true}"""),
+                Settings when Buffering && request.RequestUri.Query.Contains("playback.buffering_quality_mode") =>
+                    Json("""{"items":[{"key":"playback.buffering_quality_mode","value":"always"},{"key":"playback.cellular_max_bitrate_kbps","value":4000}]}"""),
                 Start => Json(Fixture("playback_start_opaque_ids")),
                 Settings => Json("""{"items":[]}"""),
                 _ => Json("""{"outcome":"applied"}"""),

@@ -122,14 +122,17 @@ public partial class PlaybackManager : IDisposable
 
     public Func<bool> IsMeteredConnection { get; set; } = static () => false;
 
-    public async Task<PlaybackQualityPreferences> ResolveQualityPreferencesAsync(CancellationToken ct = default, ApiRequestContext? expectedContext = null)
+    public Task<PlaybackQualityPreferences> ResolveQualityPreferencesAsync(CancellationToken ct = default, ApiRequestContext? expectedContext = null)
+        => ResolveQualityPreferencesAsync(ct, expectedContext, new PlaybackStartRetryPolicy());
+
+    internal async Task<PlaybackQualityPreferences> ResolveQualityPreferencesAsync(CancellationToken ct, ApiRequestContext? expectedContext,
+        PlaybackStartRetryPolicy retry)
     {
         if (expectedContext is { } expected && !_apiClient.IsCurrentContext(expected)) throw new OperationCanceledException("Playback owner changed.", ct);
         var owner = _apiClient.CaptureIdentityContext();
         if (expectedContext is { } initial && !_apiClient.IsCurrentContext(initial)) throw new OperationCanceledException("Playback owner changed.", ct);
         // A start reads the capabilities and the quality settings first. An outage reaches these reads before the
         // start itself, so they wait it out within the same budget.
-        var retry = new PlaybackStartRetryPolicy();
         var capability = await _playbackApi.RetryStartAsync(
             token => _playbackApi.GetConnectionCapabilityAsync(owner, token), owner, retry, ct, ct).ConfigureAwait(false);
         if (expectedContext is { } captured && !_apiClient.IsCurrentContext(captured)) throw new OperationCanceledException("Playback owner changed.", ct);
@@ -226,9 +229,22 @@ public partial class PlaybackManager : IDisposable
         if (!_apiClient.IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Playback owner changed.", ct);
         if (preferences == null)
         {
-            ApiRequestContext? readContext = expectedIdentityContext.HasValue ? _apiClient.CaptureContext() : null;
-            if (!_apiClient.IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Playback owner changed.", ct);
-            preferences = await ResolveQualityPreferencesAsync(ct, readContext).ConfigureAwait(false);
+            var retry = new PlaybackStartRetryPolicy();
+            for (var attempt = 0; ; attempt++)
+            {
+                var readContext = _apiClient.CaptureContext();
+                if (!_apiClient.IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Playback owner changed.", ct);
+                try
+                {
+                    preferences = await ResolveQualityPreferencesAsync(ct, readContext, retry).ConfigureAwait(false);
+                    break;
+                }
+                catch (OperationCanceledException) when (attempt == 0 && !ct.IsCancellationRequested &&
+                    _apiClient.IsCurrentIdentityContext(owner) && !_apiClient.IsCurrentContext(readContext))
+                {
+                    // Like Play's PrepareReadAsync, recapture a retired read once, never the START itself.
+                }
+            }
         }
         // Completed reads carry an identity-bound capability snapshot. Access
         // revisions retire reads in flight, not these accepted preferences.
