@@ -224,6 +224,23 @@ internal static class HomeOnNowNativeFixture
             Check(All<Button>(own).Single(button => AutomationProperties.GetName(button) == "Edit News channels").IsEnabled, "the own row cannot be edited.");
             await MediaParityNativeFixture.CaptureAsync(surface, "home-on-now-editor.png");
 
+            // Where no poster peek stands, each row draws its group's icon (official rowIcons.ts).
+            var build = typeof(SettingsPage).GetMethod("BuildHomeSectionRow", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var groups = new StackPanel { Width = 900, Spacing = 8, Padding = new Thickness(12), Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] };
+            foreach (var (type, title) in new[] { ("continue_watching", "Continue watching"), ("recently_added", "Recently added"), ("trending_on_server", "Trending on this server"),
+                ("recommended_for_you", "Recommended for you"), ("hidden_gems", "Hidden gems"), ("collection_posters", "Collections") })
+                groups.Children.Add((Border)build.Invoke(page, [new SiloPlayer.Core.Models.Home.SettingsSectionEntry { Id = "icon-" + type, SectionType = type, Title = title, ItemLimit = 20 }])!);
+            parent.Children.Add(groups);
+            try
+            {
+                groups.UpdateLayout(); await Task.Delay(300);
+                foreach (var row in groups.Children.OfType<Border>())
+                    Check(((Grid)row.Child).Children.OfType<Grid>().Single(child => Grid.GetColumn(child) == 1).Children is [Viewbox { ActualWidth: > 21 }],
+                        "a row without a peek draws no group icon.");
+                await MediaParityNativeFixture.CaptureAsync(groups, "home-row-group-icons.png");
+            }
+            finally { parent.Children.Remove(groups); }
+
             // Moving a row writes only the On Now rows, over the version read.
             await vm.MoveHomeRowAsync("on-now:live-server", int.MaxValue);
             await Until(() => vm.CanEditHomeSections && wire.Writes.Count == 1, "the move");
