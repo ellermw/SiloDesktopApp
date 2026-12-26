@@ -166,11 +166,12 @@ public sealed class TvPlaybackApiTests
         Assert.Equal(("DELETE", "/api/v2/tv/sessions/s-1"), (server.Requests[^1].Method, server.Requests[^1].Path));
     }
 
-    // --- whether live channels can be played here
+    // --- whether channels can be played here
 
     [Theory]
     [InlineData("""{"state":"available","allowed":true,"supported_modes":["scheduled","live"],"revision":"1"}""", true)]
-    [InlineData("""{"state":"available","allowed":true,"supported_modes":["scheduled"],"revision":"1"}""", false)]
+    [InlineData("""{"state":"available","allowed":true,"supported_modes":["scheduled"],"revision":"1"}""", true)]
+    [InlineData("""{"state":"available","allowed":true,"supported_modes":["radio"],"revision":"1"}""", false)]
     [InlineData("""{"state":"available","allowed":false,"supported_modes":["live"],"revision":"1"}""", false)]
     [InlineData("""{"state":"disabled","allowed":false,"supported_modes":["live"],"revision":"1"}""", false)]
     [InlineData("{}", false)]

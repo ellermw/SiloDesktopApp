@@ -882,6 +882,7 @@ end
 -- Compact transport and docked controls can sit outside the bottom HUD.
 function state.hit_hud(mx, my)
     if state.live_tv.on then return state.live_tv.hit(mx, my) end
+    if state.live_tv.on_program(mx, my) then return true end
     local layout = state.layout
     if layout.bar_hit and point_in_rect(mx, my, layout.bar_hit) then return true end
     for _, name in ipairs({"btn_play", "btn_skip_back", "btn_skip_fwd", "btn_prev_ep", "btn_next_ep",
@@ -1724,7 +1725,7 @@ local function compute_layout()
         speed_badge = TF("web.player.speed.rate", { rate = i18n.decimal(hundredths / 100, places) })
     end
     local label_signature = labels.btn_audio .. "\0" .. labels.btn_cc .. "\0" .. tostring(osc_locale.generation)
-        .. "\0" .. tostring(quality_label) .. "\0" .. tostring(speed_badge)
+        .. "\0" .. tostring(quality_label) .. "\0" .. tostring(speed_badge) .. state.live_tv.program_signature()
     local aspect = state.touch_input and mp.get_property_number("video-out-params/aspect", 0) or 0
     local contain = aspect > 0 and mp.get_property_number("panscan", 0) == 0
     -- Skip recomputation if dimensions unchanged
@@ -1806,8 +1807,9 @@ local function compute_layout()
         controls_y = seek_y + 30 * sc + main_size / 2
         rail_y = controls_y + main_size / 2 + 26 * sc
     elseif L.floating_transport then
-        controls_y = math.min(H / 2, (64 * sc + seek_y - 22 * sc) / 2)
-        if H / 2 + main_size / 2 + 8 * sc <= seek_y - 22 * sc then controls_y = H / 2 end
+        local dock_top = seek_y - 22 * sc - state.live_tv.head_room(sc)
+        controls_y = math.min(H / 2, (64 * sc + dock_top) / 2)
+        if H / 2 + main_size / 2 + 8 * sc <= dock_top then controls_y = H / 2 end
     elseif compact and not short_touch then
         controls_y = H - 20 * sc - main_size / 2
     end
@@ -2052,6 +2054,7 @@ local function compute_layout()
     end
     L.metadata = { x = pad, y = metadata_y, max_w = math.max(0, metadata_end - pad) }
     L.bar_hit = { x = 0, y = L.gradient.y, w = W, h = H - L.gradient.y }
+    state.live_tv.place_program(L, W, sc, pad, docked or (L.touch and H >= W))
     state.report_companion_metrics(L, W, H, sc)
 end
 
@@ -2320,7 +2323,7 @@ end
 -- stale pointer coordinates beneath them must not light up another control.
 local function hud_control_enabled(name)
     name = tostring(name or ""):gsub("^overflow_", "")
-    if state.live_tv.on then return state.live_tv.enabled(name) end
+    if state.live_tv.on or name:sub(1, 8) == "btn_live" then return state.live_tv.enabled(name) end
     local party = state.watch_party
     if party and name == "btn_play" and party.can_control_transport == false then return false end
     if party and (name == "btn_skip_back" or name == "btn_skip_fwd") and party.can_seek == false then return false end
@@ -2582,6 +2585,7 @@ local function render_osc()
         return
     end
     if state.live_tv.on then return state.live_tv.render() end
+    state.live_tv.tend_program()
     if state.current_alpha <= 0.01 then
         remove_chapter_thumbnail_overlay()
         remove_chapter_thumbnail_menu_overlays()
@@ -2600,7 +2604,7 @@ local function render_osc()
     local W = state.osd_width
     local H = state.osd_height
     local L = state.layout
-    local ma = state.current_alpha  -- master alpha
+    local ma = state.current_alpha * state.live_tv.uncovered()  -- master alpha
 
     local sc = ui_scale()
 
@@ -2610,7 +2614,7 @@ local function render_osc()
     draw_scrim(ass, 0, 0, W, top_gh,
         { { 0, "57" }, { 0.35, "94" }, { 0.70, "D6" }, { 1, "FF" } }, ma, 10)
 
-    if not (L.touch and state.native_menu_request) then
+    if not state.live_tv.program and not (L.touch and state.native_menu_request) then
         local bm = L.btn_minimize
         draw_hud_surface(ass, "btn_minimize", bm, ma, true)
         draw_minimize_chevron_icon(ass, bm.cx, bm.cy,
@@ -2632,8 +2636,10 @@ local function render_osc()
     draw_scrim(ass, 0, H - bottom_gh, W, H,
         { { 0, "FF" }, { 0.08, "F5" }, { 0.20, "DE" }, { 0.36, "B3" }, { 0.52, "75" },
           { 0.68, "42" }, { 0.84, "24" }, { 1, "14" } }, ma, 12)
+    state.live_tv.draw_program(ass, L, W, sc, ma)
 
     -- 3. Seek bar
+    state.live_tv.limit_drag()
     local seek_ratio = 0
     if state.duration > 0 then
         if state.dragging_seek then
@@ -2736,6 +2742,8 @@ local function render_osc()
     if progress_x > sb.x1 + 1 then
         draw_seek_fill(sb.x1, progress_x, current_seek_h, config.accent_color, "00")
     end
+
+    state.live_tv.draw_edge(ass, sb, seek_draw_y, current_seek_h, sc, ma)
 
     -- .hud-hover-line: a short paper line where the pointer would seek to.
     if is_seek_hover and not state.dragging_seek then
@@ -2889,8 +2897,10 @@ local function render_osc()
         and state.seek_drag_pos * state.duration or display_time_pos()
     local ends = end_time_label(clock_position)
     local meta_parts = {}
-    if state.content_subtitle ~= "" then table.insert(meta_parts, state.content_subtitle) end
-    if #(state.chapters or {}) > 1 then
+    -- A channel's own head says what is playing: the block keeps the times.
+    local of_channel = state.live_tv.program ~= nil
+    if not of_channel and state.content_subtitle ~= "" then table.insert(meta_parts, state.content_subtitle) end
+    if not of_channel and #(state.chapters or {}) > 1 then
         local playing_chapter = chapter_at_time(display_time_pos())
         local chapter_title = playing_chapter and tostring(playing_chapter.title or "") or ""
         if chapter_title ~= "" then table.insert(meta_parts, chapter_title) end
@@ -2898,7 +2908,7 @@ local function render_osc()
     if L.compact and ends then table.insert(meta_parts, ends) end
     local meta_text = table.concat(meta_parts, "\xe2\x80\x82\xc2\xb7\xe2\x80\x82")
     local block = {}
-    if state.content_title ~= "" then table.insert(block, "title") end
+    if not of_channel and state.content_title ~= "" then table.insert(block, "title") end
     if meta_text ~= "" then table.insert(block, "meta") end
     if not L.compact then table.insert(block, "times") end
     -- .hud-title (1.125rem, 650) over .hud-meta lines (0.8125rem, ash), 0.25rem apart.
@@ -2925,10 +2935,10 @@ local function render_osc()
         end
     end
     -- .hud-time beside a compact bar: 0.8125rem, 600, paper.
-    if L.time_elapsed and L.time_remaining then
+    if L.time_elapsed then
         draw_text(ass, L.time_elapsed.x + L.time_elapsed.w, seek_draw_y, format_time(display_time_pos()),
             time_font_size, config.text_color, "00", ma, 6, nil, true, bolder_weight.label)
-        if state.duration > 0 then
+        if L.time_remaining and state.duration > 0 then
             draw_text(ass, L.time_remaining.x, seek_draw_y,
                 "-" .. format_time(math.max(0, state.duration - display_time_pos())),
                 time_font_size, config.text_color, "00", ma, 4, nil, true, bolder_weight.label)
@@ -5781,7 +5791,7 @@ local function draw_ring_arc(ass, cx, cy, radius, thickness, start_angle, sweep,
 end
 
 render_playback_wait = function()
-    if state.party_countdown or state.osc_disabled or (not state.playback_loading and not state.playback_buffering and not state.transport_reloading) then
+    if state.party_countdown or state.osc_disabled or state.live_tv.on or (not state.playback_loading and not state.playback_buffering and not state.transport_reloading) then
         remove_loading_cover()
         if state.playback_wait_overlay then
             state.playback_wait_overlay.data = ""
@@ -6388,6 +6398,7 @@ local function focusable_transport_controls()
     add("btn_more")
     add("btn_fullscreen")
     add("btn_party")
+    for _, name in ipairs(state.live_tv.program and state.live_tv.program_names or {}) do add(name) end
     return result
 end
 
@@ -6528,7 +6539,7 @@ local function activate_transport_control(name, keyboard)
     if keyboard == nil then keyboard = true end
     -- A stale focus or compact-menu row cannot re-enable an unavailable action.
     if not hud_control_enabled(name) then return true end
-    if state.live_tv.on then return state.live_tv.activate(name) end
+    if state.live_tv.on or name:sub(1, 8) == "btn_live" then return state.live_tv.activate(name) end
 
     if name:sub(1, 9) == "overflow_" then name = name:sub(10); state.compact_menu_visible = false end
     if activate_utility_control(name, keyboard) then
@@ -6946,6 +6957,8 @@ local function handle_mouse_down()
         end
     end
 
+    if state.live_tv.press_program(mx, my) then return end
+
     -- The risen slider is drawn over the seek target, so it gets the press first.
     local pill = open_volume_pill(L)
     local vb = L.volume_inline or (pill and L.volume_pop)
@@ -7097,6 +7110,7 @@ local function handle_mouse_up()
     -- Complete seek drag
     if state.dragging_seek then
         state.dragging_seek = false
+        state.live_tv.limit_drag()
         if state.duration > 0 then
             local target_time = state.seek_drag_pos * state.duration
             seek_and_resume(target_time, "absolute+keyframes")
@@ -7355,7 +7369,7 @@ local function observe_properties()
             if state.hide_timer then state.hide_timer:kill(); state.hide_timer = nil end
             trickplay.remove()
             trickplay.focus(-1)
-            if state.live_tv.on then state.live_tv.hide() end
+            if state.live_tv.on or state.live_tv.program then state.live_tv.hide() end
             dismiss_transport_menus_for_fade()
             state.restore_subtitle_focus_after_dialog = false
             if state.osc_overlay then
@@ -8368,6 +8382,7 @@ local function setup_key_bindings()
             if not state.live_tv.cover.on then state.live_tv.activate("btn_live") end
             return
         end
+        if state.live_tv.program and not state.playback_failure_visible and not current_keyboard_menu() then return state.live_tv.activate("btn_live") end
         if state.playback_failure_visible then
             state.playback_failure_focus = "exit"
             render_playback_failure()
@@ -8500,6 +8515,8 @@ end
 --------------------------------------------------------------------------------
 function state.define_live_tv()
     local live = {
+        -- A scheduled channel's program: the library's HUD plays it, with the channel's head, card and way to live.
+        program = nil, program_names = {},
         on = false, hud = {}, bar = { at_live = true }, cover = { on = false }, shown_cover = {}, stall = {}, tiles = {}, widths = {}, margins = {},
         cover_alpha = 0, picture_alpha = 0, stall_alpha = 0, last_draw = 0, names = {},
         overlay_ids = { head = 20, cover = 21, frame = 22 }, shown_bitmaps = {}, steps = 5, overhang = 4,
@@ -8628,19 +8645,9 @@ function state.define_live_tv()
         end
     end
 
-    function live.layout()
-        update_osd_dimensions()
-        local W, H, sc = state.osd_width, state.osd_height, ui_scale()
-        local hud, cover = live.hud, live.cover
-        local signature = table.concat({ W, H, tostring(hud.guide), tostring(hud.channels), tostring(hud.guide_text), tostring(hud.channels_text),
-            tostring(hud.live_text), tostring(hud.golive_text), tostring(live.bar.seekable), #(hud.buttons or {}), tostring(hud.program ~= ""), tostring(cover.on), tostring(cover.busy), tostring(cover.title),
-            tostring(cover.detail), tostring(cover.status ~= ""), tostring(cover.retry), T("web.player.exit"), tostring(state.strong_text) }, "\0")
-        if live.signature == signature and state.layout == live.rects then return end
-        if live.measured_for ~= W * 65536 + H then live.measured_for, live.widths, live.margins = W * 65536 + H, {}, {} end
-        live.signature = signature
-        local L = { live = true }
-        live.rects, state.layout = L, L
-        local roomy, wide = W >= 640 * sc, W >= 768 * sc
+    -- What both kinds of channel have: Exit and the channel's card at the top, and the way to live beside the bar.
+    local function layout_top(L, W, sc)
+        local hud, roomy, wide = live.hud, W >= 640 * sc, W >= 768 * sc
         local px = function(value) return math.floor(value * sc) end
         local label = px(14)
 
@@ -8666,11 +8673,46 @@ function state.define_live_tv()
             L[name].label = wide and labels[name] or nil
             x = x + widths[name] + gap
         end
+        return card
+    end
+
+    local function layout_pill(L, W, side, bar_y, sc)
+        local hud, roomy = live.hud, W >= 640 * sc
+        local px = function(value) return math.floor(value * sc) end
+        local pill_font, pill_pad = px(11), px(roomy and 12 or 8)
+        -- As wide as the longer of its two texts, whichever it says: the bar beside it is one length throughout.
+        local pill_text = math.max(live.measure(tostring(hud.live_text or ""), pill_font, true, bolder_weight.badge),
+            live.measure(tostring(hud.golive_text or ""), pill_font, true, bolder_weight.badge))
+        local pill_w = pill_pad * 2 + px(14) + math.ceil(pill_text)
+        local pill_target = math.max(px(44), pill_w)
+        L.btn_live = rect(W - side - pill_target, bar_y - px(22), pill_target, px(44))
+        L.btn_live.pill_w = pill_w
+    end
+
+    local function remeasure(W, H)
+        if live.measured_for ~= W * 65536 + H then live.measured_for, live.widths, live.margins = W * 65536 + H, {}, {} end
+    end
+
+    function live.layout()
+        update_osd_dimensions()
+        local W, H, sc = state.osd_width, state.osd_height, ui_scale()
+        local hud, cover = live.hud, live.cover
+        local signature = table.concat({ W, H, tostring(hud.guide), tostring(hud.channels), tostring(hud.guide_text), tostring(hud.channels_text),
+            tostring(hud.live_text), tostring(hud.golive_text), tostring(live.bar.seekable), #(hud.buttons or {}), tostring(hud.program ~= ""), tostring(cover.on), tostring(cover.busy), tostring(cover.title),
+            tostring(cover.detail), tostring(cover.status ~= ""), tostring(cover.retry), T("web.player.exit"), tostring(state.strong_text) }, "\0")
+        if live.signature == signature and state.layout == live.rects then return end
+        remeasure(W, H)
+        live.signature = signature
+        local L = { live = true }
+        live.rects, state.layout = L, L
+        local roomy = W >= 640 * sc
+        local px = function(value) return math.floor(value * sc) end
+        local card = layout_top(L, W, sc)
 
         -- Bottom, from the edge up: the buttons, the bar with the way to live at its end, the head.
         local side, row_y = px(roomy and 32 or 16), H - px(roomy and 32 or 12) - px(22)
         local bar_y = row_y - px(44)
-        gap = px(roomy and 6 or 4)
+        local gap = px(roomy and 6 or 4)
         L.btn_play = rect(side, row_y - px(22), px(44), px(44))
         L.btn_live_back = rect(L.btn_play.x + px(44) + gap, row_y - px(22), px(44), px(44))
         L.btn_live_forward = rect(L.btn_live_back.x + px(44) + gap, row_y - px(22), px(44), px(44))
@@ -8697,14 +8739,7 @@ function state.define_live_tv()
             right = right - px(8)
         end
         L.btn_volume = place(px(44))
-        local pill_font, pill_pad = px(11), px(roomy and 12 or 8)
-        -- As wide as the longer of its two texts, whichever it says: the bar beside it is one length throughout.
-        local pill_text = math.max(live.measure(tostring(hud.live_text or ""), pill_font, true, bolder_weight.badge),
-            live.measure(tostring(hud.golive_text or ""), pill_font, true, bolder_weight.badge))
-        local pill_w = pill_pad * 2 + px(14) + math.ceil(pill_text)
-        local pill_target = math.max(px(44), pill_w)
-        L.btn_live = rect(W - side - pill_target, bar_y - px(22), pill_target, px(44))
-        L.btn_live.pill_w = pill_w
+        layout_pill(L, W, side, bar_y, sc)
         -- How far behind live is said beside the pill, in room that is kept at live too.
         L.live_behind = live.bar.seekable and roomy and rect(L.btn_live.x - px(8 + 52), bar_y - px(22), px(52), px(44)) or nil
         L.live_bar = { x1 = side + px(6), x2 = (L.live_behind or L.btn_live).x - px(14), y = bar_y }
@@ -8743,6 +8778,7 @@ function state.define_live_tv()
         if name == "btn_exit" or name == "btn_live_guide" or name == "btn_live_list" then return true end
         -- There is nothing to work before there is a picture.
         if covered then return false end
+        if name == "btn_live" and live.program then return live.program.at_live ~= true end
         if name == "btn_live" then return live.bar.at_live ~= true or live.bar.can_go_closer == true end
         if name == "btn_live_back" then return live.bar.back == true end
         if name == "btn_live_forward" then return live.bar.forward == true end
@@ -9211,21 +9247,13 @@ function state.define_live_tv()
         draw_text(ass, x, bottom - 16 * sc, ass_escape_text(text), font, paper, "00", ma, 5, nil, true, bolder_weight.label)
     end
 
-    local function draw_bottom(ass, L, W, H, sc, ma)
-        local gradient = math.max(math.floor(272 * sc), math.floor(H * 0.46))
-        draw_scrim(ass, 0, H - gradient, W, H, { { 0, "FF" }, { 0.08, "F5" }, { 0.20, "DE" }, { 0.36, "B3" }, { 0.52, "75" },
-            { 0.68, "42" }, { 0.84, "24" }, { 1, "14" } }, ma, 12)
-        draw_head(ass, L, W, sc, ma)
-
-        local pill, hud, view = L.btn_live, live.hud, live.bar
-        if L.live_behind and tostring(view.clock or "") ~= "" then
-            draw_text(ass, L.live_behind.x + L.live_behind.w, L.live_behind.cy, ass_escape_text(view.clock), math.floor(13 * sc), paper, "00", ma, 6, nil, true, bolder_weight.label)
-        end
+    local function draw_pill(ass, L, sc, ma, at_live)
+        local pill, hud = L.btn_live, live.hud
         local touched = hud_interaction("btn_live", pill)
         local x1, x2, y1, y2 = pill.cx - pill.pill_w / 2, pill.cx + pill.pill_w / 2, pill.cy - 14 * sc, pill.cy + 14 * sc
         local label = paper
-        local says = tostring(view.at_live and hud.live_text or hud.golive_text or "")
-        if view.at_live then
+        local says = tostring(at_live and hud.live_text or hud.golive_text or "")
+        if at_live then
             label = config.accent_foreground or "171414"
             draw_rounded_rect(ass, x1, y1, x2, y2, 14 * sc, config.accent_color, "00", ma)
         else
@@ -9234,8 +9262,21 @@ function state.define_live_tv()
         end
         local pill_font = math.floor(11 * sc)
         local from = pill.cx - (14 * sc + live.measure(says, pill_font, true, bolder_weight.badge)) / 2
-        draw_circle(ass, from + 4 * sc, pill.cy, math.max(2, math.floor(4 * sc)), label, view.at_live and "00" or "80", ma)
+        draw_circle(ass, from + 4 * sc, pill.cy, math.max(2, math.floor(4 * sc)), label, at_live and "00" or "80", ma)
         draw_text(ass, from + 14 * sc, pill.cy, ass_escape_text(says), pill_font, label, "00", ma, 4, nil, true, bolder_weight.badge)
+    end
+
+    local function draw_bottom(ass, L, W, H, sc, ma)
+        local gradient = math.max(math.floor(272 * sc), math.floor(H * 0.46))
+        draw_scrim(ass, 0, H - gradient, W, H, { { 0, "FF" }, { 0.08, "F5" }, { 0.20, "DE" }, { 0.36, "B3" }, { 0.52, "75" },
+            { 0.68, "42" }, { 0.84, "24" }, { 1, "14" } }, ma, 12)
+        draw_head(ass, L, W, sc, ma)
+
+        local hud, view = live.hud, live.bar
+        if L.live_behind and tostring(view.clock or "") ~= "" then
+            draw_text(ass, L.live_behind.x + L.live_behind.w, L.live_behind.cy, ass_escape_text(view.clock), math.floor(13 * sc), paper, "00", ma, 6, nil, true, bolder_weight.label)
+        end
+        draw_pill(ass, L, sc, ma, view.at_live)
 
         local size = math.floor(22 * sc)
         draw_hud_surface(ass, "btn_play", L.btn_play, ma, false)
@@ -9295,11 +9336,7 @@ function state.define_live_tv()
         draw_cover(now)
         draw_stall(now, dt)
 
-        local shown = state.visible or state.current_alpha > 0.01
-        if live.told_shown ~= shown then
-            live.told_shown = shown
-            send("silo-live-controls", shown and "true" or "false")
-        end
+        tell_shown()
         local ma = live.browsing and 0 or state.current_alpha
         if ma <= 0.01 then
             show_bitmap("head")
@@ -9318,17 +9355,113 @@ function state.define_live_tv()
         set_osc_overlay(ass.text, W, H)
     end
 
+    -- The cover goes and comes over either kind of channel, and the host is told whether anybody sees the controls.
+    local function tell_shown()
+        local shown = state.visible or state.current_alpha > 0.01
+        if live.told_shown == shown then return end
+        live.told_shown = shown
+        send("silo-live-controls", shown and "true" or "false")
+    end
+
+    ---------------------------------------------------------------- a program of a scheduled channel
+
+    -- The library's HUD asks for these as it lays itself out, draws and is pressed. Without a program none does anything.
+
+    function live.program_signature()
+        if not live.program then return "" end
+        local hud = live.hud
+        return table.concat({ "", tostring(hud.guide), tostring(hud.channels), tostring(hud.guide_text), tostring(hud.channels_text),
+            tostring(hud.live_text), tostring(hud.golive_text), tostring(state.strong_text) }, "\0")
+    end
+
+    -- The channel's lines stand over the bar: what floats above it keeps clear of them.
+    function live.head_room(sc) return live.program and (64.5 + 22 + 16) * sc or 0 end
+
+    function live.place_program(L, W, sc, side, title_apart)
+        L.live_card, L.live_head, L.btn_live = nil, nil, nil
+        for _, name in ipairs({ "btn_live_star", "btn_live_down", "btn_live_up", "btn_live_guide", "btn_live_list" }) do L[name] = nil end
+        if not live.program then return end
+        remeasure(W, state.osd_height)
+        live.program_names = layout_top(L, W, sc)
+        table.insert(live.program_names, 1, "btn_live")
+        -- A channel has no minimized player to go to.
+        L.btn_minimize = rect(-1000, -1000, 0, 0)
+        local bar = L.seek_bar
+        layout_pill(L, W, side, bar.draw_y, sc)
+        L.time_remaining = nil
+        bar.x2 = L.btn_live.x - math.floor(14 * sc)
+        bar.w = bar.x2 - bar.x1
+        L.live_head = { x = side + math.floor(4 * sc), bottom = bar.draw_y - math.floor(38 * sc), right = W - side }
+        if title_apart then L.metadata.max_w = 0 end
+    end
+
+    -- Where the channel is on the bar, from 0 to 1.
+    local function edge_share()
+        if not live.program or (tonumber(state.duration) or 0) <= 0 then return nil end
+        return clamp((tonumber(live.program.edge) or 0) / state.duration, 0, 1)
+    end
+
+    -- Nothing goes past the channel: neither does the thumb a pointer holds.
+    function live.limit_drag()
+        local edge = edge_share()
+        if edge then state.seek_drag_pos = math.min(tonumber(state.seek_drag_pos) or 0, edge) end
+    end
+
+    function live.draw_edge(ass, bar, y, height, sc, ma)
+        local edge = edge_share()
+        if not edge then return end
+        local x = bar.x1 + (bar.x2 - bar.x1) * edge
+        if bar.x2 - x >= 1 then draw_rounded_rect(ass, x, y - height / 2, bar.x2, y + height / 2, math.min(height / 2, (bar.x2 - x) / 2), "000000", "66", ma) end
+        draw_rounded_rect(ass, x - math.max(1, sc), y - 6 * sc, x + math.max(1, sc), y + 6 * sc, math.max(1, sc), config.accent_color, "00", ma)
+    end
+
+    -- The HUD comes in as the cover goes.
+    function live.uncovered() return live.program and 1 - live.cover_alpha or 1 end
+
+    function live.tend_program()
+        if not live.program then return end
+        local now = mp.get_time()
+        local dt = clamp(now - live.last_draw, 0, 0.25)
+        live.last_draw = now
+        live.cover_alpha = live.cover.on and 1 or math.max(0, live.cover_alpha - dt / config.fade_duration)
+        draw_cover(now)
+        tell_shown()
+        if state.current_alpha * live.uncovered() <= 0.01 then show_bitmap("head") end
+    end
+
+    function live.draw_program(ass, L, W, sc, ma)
+        if not live.program or not L.live_head then return end
+        if ma > 0.01 then
+            draw_head(ass, L, W, sc, ma)
+            draw_pill(ass, L, sc, ma, live.program.at_live == true)
+        end
+        -- They stood on the cover already.
+        draw_top(ass, L, state.current_alpha)
+    end
+
+    function live.on_program(mx, my)
+        if not live.program then return false end
+        local L = state.layout
+        return (L.live_card and point_in_rect(mx, my, L.live_card)) or (L.btn_live and point_in_rect(mx, my, L.btn_live)) or false
+    end
+
+    function live.press_program(mx, my)
+        if not live.on_program(mx, my) then return false end
+        consume_video_click()
+        for _, name in ipairs(live.program_names) do
+            local where = state.layout[name]
+            if where and point_in_rect(mx, my, where) then
+                if live.enabled(name) then live.activate(name) end
+                break
+            end
+        end
+        return true
+    end
+
     ---------------------------------------------------------------- from the host
 
     -- Nothing of the title before may stay on the screen or answer a press.
-    function live.begin()
-        if live.on then return end
-        live.on = true
-        live.cover_alpha, live.stall_alpha, live.busy_since = 0, 0, nil
-        live.last_draw = mp.get_time()
-        live.told_shown, live.told_layout, live.signature, live.scrim, live.frame = nil, nil, nil, false, nil
-        live.browsing, live.tiles = false, {}
-        live.bar, live.asked = { at_live = true }, nil
+    local function quiet_library()
         state.dragging_seek, state.dragging_volume = false, false
         dismiss_transport_menus_for_fade()
         state.skip_visible, state.next_ep_visible, state.next_ep_available = false, false, false
@@ -9342,6 +9475,44 @@ function state.define_live_tv()
         render_playback_wait()
         render_playback_failure()
         render_stats()
+    end
+
+    function live.begin()
+        if live.on or live.program then return end
+        live.on = true
+        live.cover_alpha, live.stall_alpha, live.busy_since = 0, 0, nil
+        live.last_draw = mp.get_time()
+        live.told_shown, live.told_layout, live.signature, live.scrim, live.frame = nil, nil, nil, false, nil
+        live.browsing, live.tiles = false, {}
+        live.bar, live.asked = { at_live = true }, nil
+        quiet_library()
+        show_osc()
+        render_pause_indicator()
+    end
+
+    -- The program has its first picture: from here on the controls are the library's.
+    function live.set_program(program)
+        if program.on ~= true then return live.leave_program() end
+        local entering = live.program == nil
+        live.program = program
+        if not entering then return end
+        live.on = false
+        state.layout, live.rects, live.stall, live.stall_alpha = {}, nil, {}, 0
+        state.pressed_control, state.dragging_volume, state.dragging_seek = nil, false, false
+        show_overlay("stall_overlay", 46, "")
+        show_osc()
+    end
+
+    -- It is over, or gone: the channel's own cover and controls take the screen again.
+    function live.leave_program()
+        if not live.program then return end
+        live.program = nil
+        live.on = true
+        live.last_draw, live.signature = mp.get_time(), nil
+        state.layout = {}
+        local focus = state.controller_focus_name
+        quiet_library()
+        if focus and focus:sub(1, 9) == "btn_live_" then state.controller_focus_name = focus end
         show_osc()
         render_pause_indicator()
     end
@@ -9357,9 +9528,9 @@ function state.define_live_tv()
     end
 
     function live.finish()
-        if not live.on then return end
+        if not live.on and not live.program then return end
         live.hide()
-        live.on = false
+        live.on, live.program = false, nil
         live.hud, live.cover, live.shown_cover, live.stall = {}, { on = false }, {}, {}
         live.frame, live.tiles, live.rects = nil, {}, nil
         -- The library's HUD lays itself out anew.
@@ -9371,6 +9542,7 @@ function state.define_live_tv()
     end
 
     function live.set_cover(cover)
+        if cover.on then live.leave_program() end
         local now, before = mp.get_time(), live.cover
         -- One wait can pass through several covers: it is one to the viewer. A refusal ends it.
         if cover.on and cover.busy then
@@ -9409,6 +9581,7 @@ function state.define_live_tv()
             if live.asked and math.abs((tonumber(data.behind) or 0) - live.asked.behind) < 6 then live.asked = nil end
         end))
         mp.register_script_message("osc-live-cover", parsed(live.set_cover))
+        mp.register_script_message("osc-live-program", parsed(live.set_program))
         mp.register_script_message("osc-live-stall", parsed(function(data) live.stall = data end))
         mp.register_script_message("osc-live-clear", live.finish)
         mp.register_script_message("osc-live-browsing", function(value)
@@ -9440,13 +9613,13 @@ function state.define_live_tv()
         end)
         -- Page Up and Down change the channel. Without one they are nobody's.
         local function channel(way, held)
-            if live.on and not live.browsing then send("silo-live-channel", way, held and "true" or "false") end
+            if (live.on or live.program) and not live.browsing then send("silo-live-channel", way, held and "true" or "false") end
         end
         mp.register_script_message("osc-channel-key", function(way, held) channel(way == "up" and "up" or "down", held == "true") end)
         mp.add_forced_key_binding("PGUP", "silo-channel-up", function() channel("up") end)
         mp.add_forced_key_binding("PGDWN", "silo-channel-down", function() channel("down") end)
         local function go_live()
-            if live.on and not live.cover.on then live.activate("btn_live") end
+            if (live.on and not live.cover.on) or live.program then live.activate("btn_live") end
         end
         mp.add_forced_key_binding("l", "silo-go-live", go_live)
         mp.add_forced_key_binding("L", "silo-go-live-shift", go_live)

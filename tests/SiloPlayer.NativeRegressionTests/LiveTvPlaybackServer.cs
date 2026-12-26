@@ -11,7 +11,7 @@ using System.Text.Json;
 /// their HLS as the server gives them, with a stream made by <see cref="LiveTvTransportStream"/>. The
 /// fixture makes a source drop out, change its shape, end or hang.
 /// </summary>
-internal sealed class LiveTvPlaybackServer : IDisposable
+internal sealed partial class LiveTvPlaybackServer : IDisposable
 {
     /// <summary>What every stream address has in its path: it is the grant to play it.</summary>
     internal const string GrantPrefix = "livegrant";
@@ -38,6 +38,8 @@ internal sealed class LiveTvPlaybackServer : IDisposable
         internal (int Width, int Height) Size { get; set; } = (640, 352);
         internal bool Favorite { get; set; }
         internal string? Program { get; init; }
+        /// <summary>What a channel made from the library has on, one after another; null for a live one.</summary>
+        internal List<Showing>? Schedule { get; init; }
         /// <summary>How far back a viewer may go, in seconds.</summary>
         internal double Rewind { get; init; }
         /// <summary>The seconds it holds as it is opened; all that it keeps unless this says otherwise.</summary>
@@ -222,6 +224,7 @@ internal sealed class LiveTvPlaybackServer : IDisposable
             Calls.Enqueue(call);
             if (path.StartsWith("/api/v2/tv/live/s/", StringComparison.Ordinal)) await StreamAsync(context, path[18..].Split('/'));
             else if (path.StartsWith("/api/v2/tv/channel-logos/", StringComparison.Ordinal)) await LogoAsync(context);
+            else if (path.StartsWith("/api/v2/stream/", StringComparison.Ordinal)) await FilmAsync(context, path[15..]);
             else await JsonAsync(context, call);
         }
         // The player hung up, as it may at any time.
@@ -270,7 +273,7 @@ internal sealed class LiveTvPlaybackServer : IDisposable
         switch (call.Method, string.Join('/', parts.Skip(2)))
         {
             case ("GET", "tv/capabilities"):
-                await JsonAsync(context, 200, new { state = "available", allowed = true, supported_modes = new[] { "live" }, timeshift_window_seconds = 1800, live_stall_reports = true, revision = "one" });
+                await JsonAsync(context, 200, new { state = "available", allowed = true, supported_modes = Channels.Any(channel => channel.Schedule != null) ? new[] { "scheduled", "live" } : ["live"], timeshift_window_seconds = 1800, live_stall_reports = true, revision = "one" });
                 return;
             case ("GET", "playback/capabilities"):
                 await JsonAsync(context, 200, new { allowed = true, state = "available", protocol_versions = new[] { 3 }, features = new[] { "fixed_media_file_v1" }, installation_id = Installation });
@@ -296,7 +299,8 @@ internal sealed class LiveTvPlaybackServer : IDisposable
         if (parts is ["api", "v2", "tv", "channels", var id, "tune"] && call.Method == "POST")
         {
             var channel = this[id];
-            await JsonAsync(context, 200, new { status = "session_required", mode = "live", server_time = DateTimeOffset.UtcNow, lineup_revision = "lineup-1", program = ProgramOf(channel, 0) });
+            if (channel.Schedule != null) await JsonAsync(context, 200, TuneOf(channel));
+            else await JsonAsync(context, 200, new { status = "session_required", mode = "live", server_time = DateTimeOffset.UtcNow, lineup_revision = "lineup-1", program = ProgramOf(channel, 0) });
         }
         else if (parts is ["api", "v2", "tv", "channels", var start, "session"] && call.Method == "POST")
         {
@@ -330,7 +334,7 @@ internal sealed class LiveTvPlaybackServer : IDisposable
             LastChannel = write.RootElement.GetProperty("value").GetString();
             await JsonAsync(context, 200, new { key = "tv.last_channel", value = LastChannel, scope = "profile_device" });
         }
-        else await ProblemAsync(context, 404, "not_found");
+        else if (!await LibraryAsync(context, call, parts)) await ProblemAsync(context, 404, "not_found");
     }
 
     private object Of(Session session) => new
@@ -347,12 +351,13 @@ internal sealed class LiveTvPlaybackServer : IDisposable
 
     private object Of(Channel channel) => new
     {
-        id = channel.Id, name = channel.Name, number = channel.Number, mode = "live", color = channel.Color, favorite = channel.Favorite, listed = true,
+        id = channel.Id, name = channel.Name, number = channel.Number, mode = channel.Schedule == null ? "live" : "scheduled", color = channel.Color, favorite = channel.Favorite, listed = true,
         logo_url = Logo != null && channel == Channels[0] ? "/api/v2/tv/channel-logos/one.png?sig=" + Guid.NewGuid().ToString("N") : null,
     };
 
     private static object? ProgramOf(Channel channel, int later)
     {
+        if (channel.Schedule != null) return Scheduled(channel, later);
         if (channel.Program == null) return null;
         var now = DateTimeOffset.UtcNow;
         var from = new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, 0, 0, TimeSpan.Zero).AddHours(later);
@@ -371,8 +376,8 @@ internal sealed class LiveTvPlaybackServer : IDisposable
             new
             {
                 channel = Of(channel),
-                now = channel.Program == null ? null : new { program = ProgramOf(channel, 0) },
-                upcoming = channel.Program == null ? [] : new[] { new { program = ProgramOf(channel, 1) } },
+                now = ProgramOf(channel, 0) is { } now ? new { program = now } : null,
+                upcoming = ProgramOf(channel, 1) is { } next ? new[] { new { program = next } } : [],
             },
         },
         server_time = DateTimeOffset.UtcNow,

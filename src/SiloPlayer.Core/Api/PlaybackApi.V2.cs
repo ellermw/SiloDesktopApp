@@ -195,6 +195,7 @@ public partial class PlaybackApi
         Optional("watch_party_preparation", request.WatchPartyPreparation);
         Optional("start_position", multipartStart is { } start ? start.Position : request.StartPosition);
         Optional("progress_persistence", request.ProgressPersistence);
+        Optional("origin", request.Origin);
         Optional("audio_track_id", request.AudioTrackId);
         var fileUnchanged = multipartStart == null || multipartStart.Value.FileId == request.FileId;
         if (fileUnchanged) Optional("audio_track_index", request.AudioTrackIndex);

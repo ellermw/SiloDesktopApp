@@ -4,7 +4,7 @@ using SiloPlayer.Core.Models.LiveTv;
 namespace SiloPlayer.Core.Services.LiveTv;
 
 /// <summary>
-/// Whether live channels can be played here: the capability document, read once for each profile and
+/// Whether channels can be played here: the capability document, read once for each profile and
 /// again after five minutes, or when something said that it changed. A server without the route, one
 /// with TV turned off, and a profile that may not use it all come to the same: null, and nothing else
 /// is asked.
@@ -20,22 +20,22 @@ public sealed class TvPlaybackGate(SiloApiClient client, TvPlaybackApi api, Time
     private Task<TvPlayCapabilities?>? _reading;
     private long _generation;
 
-    /// <summary>What the current profile's document said, when it has been read and says that live channels play here.</summary>
+    /// <summary>What the current profile's document said, when it has been read and says that channels play here.</summary>
     public TvPlayCapabilities? Current
     {
         get
         {
             var owner = client.CaptureIdentityContext();
-            lock (_gate) return owner == _owner && _known is { PlaysLive: true } known ? known : null;
+            lock (_gate) return owner == _owner && _known is { Plays: true } known ? known : null;
         }
     }
 
     /// <summary>The document was read and may say something else than before. Raised on whatever thread read it.</summary>
     public event Action? Changed;
 
-    /// <summary>The document when live channels play here, else null. Never throws for a server that does not answer. Callers share one read.</summary>
+    /// <summary>The document when channels play here, else null. Never throws for a server that does not answer. Callers share one read.</summary>
     public async Task<TvPlayCapabilities?> ReadAsync(CancellationToken ct = default)
-        => await ReadDocumentAsync(ct).ConfigureAwait(false) is { PlaysLive: true } live ? live : null;
+        => await ReadDocumentAsync(ct).ConfigureAwait(false) is { Plays: true } live ? live : null;
 
     /// <summary>
     /// The profile's document whatever it allows, for what Settings offers a profile with Live TV; null for a server without one.
@@ -92,7 +92,7 @@ public sealed class TvPlaybackGate(SiloApiClient client, TvPlaybackApi api, Time
             if (owner != _owner || generation != _generation) return answer;
             _reading = null;
             if (!answered) return _known;
-            changed = answer?.Revision != _known?.Revision || (answer?.PlaysLive == true) != (_known?.PlaysLive == true);
+            changed = answer?.Revision != _known?.Revision || (answer?.Plays == true) != (_known?.Plays == true);
             _known = answer;
             _readAt = _time.GetTimestamp();
         }

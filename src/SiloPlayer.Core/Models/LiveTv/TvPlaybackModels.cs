@@ -19,7 +19,15 @@ public sealed record TvPlayCapabilities
     public string? Revision { get; init; }
 
     /// <summary>Tuner and playlist channels can be played here by this profile.</summary>
-    public bool PlaysLive => State == "available" && Allowed && SupportedModes?.Contains("live") == true;
+    public bool PlaysLive => Has("live");
+
+    /// <summary>Channels made from the library can.</summary>
+    public bool PlaysScheduled => Has("scheduled");
+
+    /// <summary>There is a channel of some kind to open.</summary>
+    public bool Plays => PlaysLive || PlaysScheduled;
+
+    private bool Has(string mode) => State == "available" && Allowed && SupportedModes?.Contains(mode) == true;
 }
 
 /// <summary>A channel, as a list or its own read gives it.</summary>
