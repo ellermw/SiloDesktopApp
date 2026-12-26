@@ -201,8 +201,10 @@ public sealed class TitleRecapSession : IDisposable
         _dialog = CancellationTokenSource.CreateLinkedTokenSource(_token);
         DialogOpen = true;
         List<Task> requests = [];
+        // What was on screen at the press: an answer to the first request must not drop the ones after it.
+        var read = Read;
         foreach (var kind in Kinds)
-            if (Section(Read, kind)?.State == "not_started" && _sending.Add(kind)) requests.Add(RequestAsync(kind));
+            if (Section(read, kind)?.State == "not_started" && _sending.Add(kind)) requests.Add(RequestAsync(kind));
         Notify();
         FollowDialog();
         return Task.WhenAll(requests);

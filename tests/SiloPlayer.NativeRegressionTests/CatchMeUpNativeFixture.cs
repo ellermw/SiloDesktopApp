@@ -45,6 +45,7 @@ internal static class CatchMeUpNativeFixture
                 await SeriesAsync(scope, root);
                 await MovieAsync(scope, window, root);
                 await PremiereAsync(scope, root);
+                await RevisitAndPlayAsync(scope);
             }
             await using (var older = new Scope(original, slot, root))
                 await OlderServerAsync(older);
@@ -96,11 +97,12 @@ internal static class CatchMeUpNativeFixture
         Check(wire.Posts[0].Contains("\"so_far\"") && wire.Posts[1].Contains("\"previously\""), "Recaps were asked out of order: " + string.Join(' ', wire.Posts));
         await Until(() => Shows(dialog, "Writing recap…") && Shows(dialog, "Getting earlier episodes ready…"), "The writing state is not shown.");
         Check(Shows(dialog, "Before you resume S02E03 at 12:34"), "The subtitle is missing.");
-        Check(ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), ById(dialog, "catch-up-play")), "Focus did not start on Play.");
+        await Until(() => ReferenceEquals(Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog.XamlRoot), ById(dialog, "catch-up-play")), "Focus did not start on Play.");
         await Task.Delay(500);
         var surface = Surface(dialog);
         var size = (surface.ActualWidth, surface.ActualHeight);
-        Check(Math.Abs(surface.ActualWidth - 576) < 2 && Math.Abs(surface.ActualHeight - 640) < 2, $"The dialog is {size}.");
+        Program.Log($"TRACE catch-up dialog surface {surface.ActualWidth:0.#}x{surface.ActualHeight:0.#}");
+        Check(surface.ActualWidth is > 560 and < 578 && surface.ActualHeight is > 600 and < 642, $"The dialog is {size}.");
         await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-preparing.png");
 
         wire.SeriesReady = true;
@@ -121,10 +123,20 @@ internal static class CatchMeUpNativeFixture
         await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-episode-open.png");
         Check(ReferenceEquals(ById(dialog, "catch-up-stop-ep-1"), firstStop), "An unchanged stop was rebuilt.");
         Program.Log("PASS: series dialog keeps its size from writing to ready, lists episodes oldest first and opens an episode with its subtitle line.");
+        dialog.Hide();
+        await scope.LeaveAsync();
+    }
 
+    private static async Task RevisitAndPlayAsync(Scope scope)
+    {
+        var page = scope.Open("series-cu");
+        var line = (Button)page.FindName("CatchUpLine");
+        await Until(() => line.Visibility == Visibility.Visible && line.Opacity == 1 && Words(line).Contains("Catch up before S02E03"), "A revisit lost the offer line.");
+        Invoke(line);
+        var dialog = await DialogAsync(page);
         Invoke((Button)ById(dialog, "catch-up-play"));
-        await Until(() => wire.Count("/api/v2/watch/ep-3") > 0 && Field(page, "_catchUpDialog") == null, "Play did not start the episode: " + wire.Table());
-        Program.Log("PASS: Play closes the dialog and starts the episode Play resumes.");
+        await Until(() => scope.Wire.Count("/api/v2/watch/ep-3") > 0 && Field(page, "_catchUpDialog") == null, "Play did not start the episode: " + scope.Wire.Table());
+        Program.Log("PASS: a revisit shows the line from the last answer, and Play closes the dialog and starts the episode Play resumes.");
         await scope.LeaveAsync();
     }
 

@@ -5330,7 +5330,7 @@ public sealed partial class ItemDetailPage : Page
         App.Services.GetRequiredService<Services.ToastService>().Error(message);
     }
 
-    private void NavigateToPlayer(string contentId, bool fromStart = false, int? fileId = null, int? otherContentFileId = null)
+    private void NavigateToPlayer(string contentId, bool fromStart = false, int? fileId = null)
     {
         var playerService = App.Services.GetRequiredService<Services.PlayerService>();
         playerService.BeginViewerPlaybackIntent();
@@ -5352,8 +5352,7 @@ public sealed partial class ItemDetailPage : Page
         _ = playerService.PlayAsync(
             contentId,
             fromStart: fromStart,
-            // The page's selectors say nothing about another title; a recap names the file it is about.
-            fileId: selectionsMatchContent ? fileId : otherContentFileId,
+            fileId: selectionsMatchContent ? fileId : null,
             audioTrackIndex: selectionsMatchContent ? playbackIntent.AudioTrackIndex : null,
             subtitleSelection: selectionsMatchContent ? playbackIntent.SubtitleIndex : null,
             prefetchedWatchDetail: string.Equals(_watchDetail?.ContentId, contentId, StringComparison.Ordinal)

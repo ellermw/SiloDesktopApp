@@ -129,8 +129,9 @@ public sealed class CatchMeUpDialog : ContentDialog
         Opened += (_, _) =>
         {
             if (XamlRoot != null) XamlRoot.Changed += RootChanged;
-            // Focus starts on Play, not on whichever recap row happens to come first.
-            _play.Focus(FocusState.Programmatic);
+            // Focus starts on Play, not on whichever recap row happens to come first. Queued, so it follows
+            // the dialog's own choice of a first control.
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _play.Focus(FocusState.Programmatic));
         };
         Closed += (_, _) =>
         {

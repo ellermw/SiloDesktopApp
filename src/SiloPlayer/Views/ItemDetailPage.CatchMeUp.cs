@@ -235,6 +235,15 @@ public sealed partial class ItemDetailPage
     private void PlayTitleRecap(TitleRecapTarget target)
     {
         int? named = int.TryParse(target.FileId, NumberStyles.None, CultureInfo.InvariantCulture, out var file) ? file : null;
-        NavigateToPlayer(target.ContentId, fileId: _selectedVersion?.FileId ?? named, otherContentFileId: named);
+        if (string.Equals(_watchDetail?.ContentId ?? ViewModel.Item?.ContentId, target.ContentId, StringComparison.Ordinal))
+        {
+            NavigateToPlayer(target.ContentId, fileId: _selectedVersion?.FileId ?? named);
+            return;
+        }
+        // A series page: the selectors say nothing about the episode, so it plays the file the recap is about.
+        var playerService = App.Services.GetRequiredService<Services.PlayerService>();
+        playerService.BeginViewerPlaybackIntent();
+        SetNextEpisodeHintIfApplicable(playerService, target.ContentId);
+        _ = playerService.PlayAsync(target.ContentId, fileId: named, libraryId: ViewModel.LibraryId);
     }
 }
