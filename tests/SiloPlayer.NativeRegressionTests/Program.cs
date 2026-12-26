@@ -539,6 +539,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await LiveTvPlaybackNativeFixture.RunTimeshiftAsync();
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-scheduled")
+            {
+                await LiveTvPlaybackNativeFixture.RunScheduledAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "transport-reload-controls")
             {
                 await TransportReloadControlsNativeFixture.RunAsync(_window);
@@ -888,6 +893,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             {
                 Environment.SetEnvironmentVariable("SILO_NATIVE_TEST_UPDATES", "1");
                 await ProfileMenuNavigationNativeFixture.RunAsync();
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "catch-me-up")
+            {
+                await CatchMeUpNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "detail-action-hover")

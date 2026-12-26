@@ -185,14 +185,14 @@ public sealed class LiveTvSettingsTests
     [Fact]
     public async Task SettingsSharesThePlayersReadOfTheCapabilityDocument()
     {
-        var handler = new Handler { Capability = """{"state":"available","allowed":true,"supported_modes":["scheduled"],"revision":"1"}""" };
+        var handler = new Handler { Capability = """{"state":"available","allowed":true,"supported_modes":[],"revision":"1"}""" };
         var client = new SiloApiClient(new HttpClient(handler));
         client.SetBaseUrl("https://fixture.invalid");
         client.SetProfile("p1");
         var gate = new TvPlaybackGate(client, new TvPlaybackApi(client));
 
         Assert.True(LiveTvSettings.Available(await gate.ReadDocumentAsync()));
-        Assert.Null(await gate.ReadAsync()); // a profile with scheduled channels only has settings but plays no live ones
+        Assert.Null(await gate.ReadAsync()); // a server with no kind of channel this player knows has settings but plays none
         Assert.NotNull(await gate.ReadDocumentAsync());
         Assert.Equal("/api/v2/tv/capabilities", Assert.Single(handler.Requests).Path);
     }

@@ -88,11 +88,17 @@ internal static partial class LiveTvPlaybackNativeFixture
         var guide = new Guide();
         await WatchAsync(server, viewer => viewer.RunTrayAsync(guide), services =>
         {
-            typeof(App).Assembly.GetType("SiloPlayer.Services.LiveTvServices", throwOnError: true)!.GetMethod("AddLiveTv", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!.Invoke(null, [services]);
+            AddTray(services);
             // Use the real On Now host until the step that supplies a target-aware guide.
             var host = services.Last(entry => entry.ServiceType == typeof(ILivePage)).ImplementationFactory!;
-            services.AddTransient<ILivePage>(sp => guide.Enabled ? guide : (ILivePage)host(sp)).AddSingleton<ITvChannelTray, LiveChannelTray>();
+            services.AddTransient<ILivePage>(sp => guide.Enabled ? guide : (ILivePage)host(sp));
         });
+    }
+
+    private static void AddTray(IServiceCollection services)
+    {
+        typeof(App).Assembly.GetType("SiloPlayer.Services.LiveTvServices", throwOnError: true)!.GetMethod("AddLiveTv", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!.Invoke(null, [services]);
+        services.AddSingleton<ITvChannelTray, LiveChannelTray>();
     }
 
     private sealed partial class Viewer

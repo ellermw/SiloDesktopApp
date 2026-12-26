@@ -31,6 +31,12 @@ public partial class PlaybackManager : IDisposable
     private PlaybackClientCapabilitiesV3? _clientCapabilitiesV3;
     private PlaybackClientContextV3? _clientContextV3;
     private string? _progressPersistenceV3;
+
+    /// <summary>
+    /// This manager plays a program of a TV channel. Every start of it is told so, stays on the file the
+    /// channel named and leaves progress to the client: it writes no resume point and no history.
+    /// </summary>
+    public bool ForChannel { get; init; }
     private string? _playbackAttemptIdV3;
     private string? _planAttemptIdV3;
     private string _qualityPreferenceV3 = "auto";
@@ -268,6 +274,7 @@ public partial class PlaybackManager : IDisposable
             ? snapshot.Owner != owner : !_apiClient.IsCurrentContext(preferences.Context)))
             throw new OperationCanceledException("Playback quality owner changed.", ct);
         if (!preserveTrackIntent) ResetLocalTrackIntent();
+        disableProgressPersistence |= ForChannel;
         var subtitleRevision = CaptureSubtitleRevision();
         var audioRevision = CaptureAudioRevision();
         var appVersion = s_appVersion;
@@ -292,6 +299,7 @@ public partial class PlaybackManager : IDisposable
             AudioTrackIndex = audioTrackIndex,
             SubtitleTrackIndex = subtitleTrackIndex,
             ProgressPersistence = disableProgressPersistence ? "client" : null,
+            Origin = ForChannel ? "tv" : null,
             Metered = false,
             ClientCapabilities = capabilities,
             ClientPlaybackContext = context,
@@ -1165,6 +1173,7 @@ public partial class PlaybackManager : IDisposable
                     SubtitleTrackId = keepSubtitleOff ? null : selectedTracks.Subtitle?.Id ?? previousSession?.SelectedSubtitleTrackId,
                     SubtitleTrackIndex = keepSubtitleOff ? null : selectedTracks.Subtitle?.Index,
                     ProgressPersistence = _progressPersistenceV3,
+                    Origin = ForChannel ? "tv" : null,
                     MediaTransport = ReplacementMediaTransport(request.MediaTransport),
                     ClientCapabilities = capabilities,
                     ClientPlaybackContext = context,

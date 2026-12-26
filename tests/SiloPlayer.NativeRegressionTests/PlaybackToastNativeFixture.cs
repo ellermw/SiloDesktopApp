@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Diagnostics;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
@@ -8,6 +9,9 @@ using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
+using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Models.Catalog;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 using Windows.Graphics;
 
@@ -95,6 +99,8 @@ internal static class PlaybackToastNativeFixture
             video.Show();
             await Until(() => !stack.Children.Contains(fading) && Overlay() == null, "Reparenting during fade-out stranded the toast.");
 
+            await FailedAudioPreferenceAsync(service, container, stack, Overlay);
+
             service.Info("Hide cleanup");
             await Until(() => Overlay() != null, "No overlay for hide check.");
             hwnd = (IntPtr)Get(Overlay()!, "_hwnd")!;
@@ -127,6 +133,67 @@ internal static class PlaybackToastNativeFixture
         }
 
         object? Overlay() => Get(service, "_playbackHost") is { } host ? Get(host, "_overlay") : null;
+    }
+
+    // The player's own save of an in-player audio pick, refused by the server: the shared toast above the video says so.
+    private static async Task FailedAudioPreferenceAsync(ToastService toasts, ToastContainer container, StackPanel stack, Func<object?> overlay)
+    {
+        var services = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var original = (IServiceProvider)services.GetValue(null)!;
+        using var wire = new RefusingWire();
+        using var http = new HttpClient(wire);
+        var client = new SiloApiClient(http);
+        client.SetBaseUrl("https://audio-preference.invalid");
+        client.SetProfile("picking-profile");
+        using var auth = new AuthService(client, new AuthApi(client));
+        var settings = new SettingsService(Path.Combine(Program.ResultDirectory, "playback-toast-audio"));
+        using var player = new PlayerService(new PlaybackApi(client), new CatalogApi(client), auth, client, settings, new SettingsApi(client));
+        services.SetValue(null, new ToastServices(original, toasts));
+        try
+        {
+            var type = typeof(PlayerService).GetNestedType("CapturedAudioPreference", BindingFlags.NonPublic)!;
+            var captured = Activator.CreateInstance(type, player.ActiveAuthority, client.CaptureIdentityContext(), "series-1",
+                new AudioPreference { AudioTrackIndex = 1, AudioLanguage = "fr" }, CancellationToken.None)!;
+            var persist = typeof(PlayerService).GetMethod("PersistAudioPreferenceAsync", Private)!;
+
+            Require(client.TryInvalidateAccessContext(client.CaptureContext(), out _, transportCatchUp: true),
+                "Could not simulate a reconnect between the audio pick and the save.");
+            await (Task)persist.Invoke(player, [captured])!;
+            await Until(() => stack.Children.Count == 1, "A refused audio preference save said nothing.");
+            var toast = (Border)stack.Children.Single();
+            await Until(() => overlay() is { } shown && ReferenceEquals(container.Parent, Root(shown)) && toast.ActualWidth > 0,
+                "The save failure is not shown above the video.");
+            Require(Descendants<TextBlock>(toast).Any(text => text.Text == "Failed to save audio preference"),
+                "The save failure does not use the official words.");
+            Require(wire.Writes == 1, "The refused save was retried.");
+            await Task.Delay(250);
+            await MediaParityNativeFixture.CaptureAsync(toast, "playback-toast-audio-save-failed.png");
+            await Until(() => stack.Children.Count == 0 && overlay() == null, "The save failure toast did not expire.");
+
+            // The same pick after the profile changed is not this viewer's to hear about.
+            client.SetProfile("another-profile");
+            await (Task)persist.Invoke(player, [captured])!;
+            await Task.Delay(300);
+            Require(stack.Children.Count == 0 && wire.Writes == 1, "A replaced profile was told about the previous one's save.");
+            Program.Log("PASS: AUDIO_PREFERENCE_FAILURE the player's refused save raised one toast above the video, once, for its owner only.");
+        }
+        finally { services.SetValue(null, original); }
+    }
+
+    private sealed class ToastServices(IServiceProvider fallback, ToastService toasts) : IServiceProvider
+    {
+        public object? GetService(Type type) => type == typeof(ToastService) ? toasts : fallback.GetService(type);
+    }
+
+    private sealed class RefusingWire : HttpMessageHandler
+    {
+        internal int Writes;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.RequestUri!.AbsolutePath != "/api/v2/audio-prefs/series-1") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            Writes++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
+        }
     }
 
     private static object? Get(object target, string field) => target.GetType().GetField(field, Private)!.GetValue(target);

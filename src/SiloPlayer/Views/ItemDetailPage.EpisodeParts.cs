@@ -85,6 +85,7 @@ public sealed partial class ItemDetailPage
             _episodePartsContentId = null;
             UpdateEpisodePartTitles();
             if (item?.Type == "episode") RenderOverview();
+            SyncEpisodePartRecap();
             return;
         }
 
@@ -134,6 +135,7 @@ public sealed partial class ItemDetailPage
         EpisodePartsTabs.Children.Clear();
         EpisodePartsHeader.Visibility = Visibility.Collapsed;
         UpdateEpisodePartTitles();
+        SyncEpisodePartRecap();
     }
 
     private void EpisodePartOfLink_Click(object sender, RoutedEventArgs e)
@@ -239,6 +241,7 @@ public sealed partial class ItemDetailPage
         AutomationProperties.SetLabeledBy(OverviewText, selected);
         UpdateEpisodePartTitles();
         RenderOverview();
+        SyncEpisodePartRecap();
     }
 
     private void UpdateEpisodePartTitles()
