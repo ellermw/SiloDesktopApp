@@ -139,6 +139,7 @@ internal static class InviteLinkEntryNativeFixture
             if (path == "/api/v2/theme/branding") return Reply(new { server_name = "Fixture Silo" });
             if (path == "/api/v2/auth/signup") return Reply(new { enabled = false });
             if (path == "/api/v2/auth/password-policy") return Reply(new { minimum_length = 8, maximum_bytes = 72 });
+            if (path == "/api/v2/invitations/capabilities") return Reply(new { state = "available", token_in_body = true });
             if (path == "/api/v2/invitations/lookup")
             {
                 ++Lookups;
