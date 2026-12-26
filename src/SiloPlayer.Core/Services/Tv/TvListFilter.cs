@@ -56,7 +56,7 @@ public sealed record TvListFilter
 }
 
 /// <summary>
-/// Where a page opens in its list: at the start, at a place, around a channel, or where another page left off.
+/// Where a page opens in its list: at the start, at a place, around a channel, at a number, or where another page left off.
 /// The server refuses two of them together, and this can only be one.
 /// </summary>
 public readonly record struct TvPageAt
@@ -69,7 +69,13 @@ public readonly record struct TvPageAt
     public static TvPageAt Start => default;
     public static TvPageAt Offset(int offset) => offset <= 0 ? default : new("offset", offset.ToString(System.Globalization.CultureInfo.InvariantCulture));
     public static TvPageAt Around(string channelId) => new("around", channelId);
+    /// <summary>At the first channel numbered this or after. The lineup's own order only: no collection and no search.</summary>
+    public static TvPageAt FromNumber(string number) => new("from_number", number);
     public static TvPageAt Cursor(string cursor) => new("cursor", cursor);
+
+    internal bool IsOffset => _name == "offset";
+    internal bool IsAround => _name == "around";
+    internal bool IsCursor => _name == "cursor";
 
     internal void AddTo(List<string> query)
     {

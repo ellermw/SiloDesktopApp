@@ -2109,7 +2109,8 @@ public partial class SettingsViewModel : ObservableObject
     public SettingsSectionEntry? SavedHomeRow(string id) => _homeBaseline.FirstOrDefault(row => row.Id == id);
     public bool HomeRowsLoadedForCurrentScope => CanEditHomeSections && _homeSectionsContext.HasValue
         && _settingsApi.IsCurrentContext(_homeSectionsContext.Value) && GetSectionScope() == _loadedHomeScope;
-    public Task WaitForHomeRowsWritesAsync() => _homeWriteCompletion?.Task ?? ResetHomeSectionsCommand.ExecutionTask ?? Task.CompletedTask;
+    public Task WaitForHomeRowsWritesAsync() => Task.WhenAll(_homeWriteCompletion?.Task ?? Task.CompletedTask,
+        _onNowWrite, _homeMove, ResetHomeSectionsCommand.ExecutionTask ?? Task.CompletedTask);
     private (string Scope, string? LibraryId) _loadedHomeScope;
 
     [ObservableProperty]
@@ -2118,8 +2119,8 @@ public partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private async Task LoadHomeSectionsAsync()
     {
-        if (_homeWriteCompletion != null && _homeSectionsContext.HasValue && !_settingsApi.IsCurrentContext(_homeSectionsContext.Value))
-            await _homeWriteCompletion.Task;
+        if (IsSavingHomeSections && _homeSectionsContext.HasValue && !_settingsApi.IsCurrentContext(_homeSectionsContext.Value))
+            await WaitForHomeRowsWritesAsync();
         if (IsSavingHomeSections && _settingsApi.IsCurrentContext(_homeSectionsContext ?? default)) return;
         var generation = ++_homeLoadGeneration;
         var context = _settingsApi.CaptureContext();
@@ -2128,23 +2129,29 @@ public partial class SettingsViewModel : ObservableObject
         IsLoadingHomeSections = true;
         CanEditHomeSections = false;
         HomeSectionsEditStateMessage = "Loading saved section state before section changes are enabled.";
+        _onNowRows = [];
         HomeSections.Clear();
         try
         {
             var (scope, libraryId) = GetSectionScope();
             var settingsTask = _settingsApi.GetProfileSectionSettingsAsync(scope, libraryId);
             var overridesTask = _settingsApi.GetProfileSectionsAsync(scope, libraryId);
-            await Task.WhenAll(settingsTask, overridesTask);
+            var onNowTask = ReadHomeOnNowAsync(scope, context);
+            await Task.WhenAll(settingsTask, overridesTask, onNowTask);
             if (generation != _homeLoadGeneration || !_settingsApi.IsCurrentContext(context) || GetSectionScope() != requestedScope) return;
             _homeSectionsContext = context; _loadedHomeScope = requestedScope;
             var response = settingsTask.Result;
-            CanEditHomeSections = true;
-            HomeSectionsEditStateMessage = null;
+            // Until the On Now rows are read, nothing on the page can change (official).
+            var onNow = onNowTask.Result;
+            CanEditHomeSections = !onNow.Failed;
+            HomeSectionsEditStateMessage = onNow.Failed ? "Saved section state failed to load. Editing is disabled." : null;
+            _onNowRows = onNow.Rows;
             HomeSections.Clear();
             foreach (var section in response.Sections.OrderBy(s => s.Position))
             {
                 HomeSections.Add(section);
             }
+            ApplyHomeOnNow(onNow);
             _homeBaseline = HomeSections.Select(HomeSectionWritePolicy.Snapshot).ToList();
             _removedSystemSectionIds.Clear();
             _rawHomeOverrides = overridesTask.Result.Overrides;
@@ -2177,6 +2184,8 @@ public partial class SettingsViewModel : ObservableObject
         var context = _homeSectionsContext.Value;
         var savedScope = _loadedHomeScope;
         IsSavingHomeSections = true;
+        // The combined editor must not start a TV replacement against a pending section reconciliation.
+        if (HomeOnNowOffered) CanEditHomeSections = false;
         ErrorMessage = null;
         string? failure = null;
         try
@@ -2203,6 +2212,7 @@ public partial class SettingsViewModel : ObservableObject
                 {
                     await _settingsApi.UpdateProfileSectionsAsync(new SaveOverridesRequest
                     { Scope = savedScope.Scope, LibraryId = savedScope.LibraryId, Overrides = overrides, ListedIds = listed });
+                    if (savedScope.Scope == "home") OnNowStore?.NoteRowsWritten(context);
                     if (!_settingsApi.IsCurrentContext(context)) break;
                     var kept = listed == null ? new List<RawSectionOverride>() : HomeSectionWritePolicy.KeepUnlisted(_rawHomeOverrides, listed, overrides);
                     _rawHomeOverrides = kept.Concat(overrides.Select(row => new RawSectionOverride
@@ -2225,6 +2235,7 @@ public partial class SettingsViewModel : ObservableObject
         finally
         {
             _pendingHomeRows = null; _homeTouchedIds.Clear();
+            _lastHomeSaveFailed = failure != null;
             // Hold page edits until the write has been reconciled with the server.
             if (_settingsApi.IsCurrentContext(context) && GetSectionScope() == savedScope) CanEditHomeSections = false;
             IsSavingHomeSections = false;
@@ -2247,18 +2258,31 @@ public partial class SettingsViewModel : ObservableObject
         if (!CanEditHomeSections || IsSavingHomeSections || _homeWriteCompletion != null) return;
         var context = _settingsApi.CaptureContext();
         IsSavingHomeSections = true; CanEditHomeSections = false;
+        ErrorMessage = null;
+        var (scope, libraryId) = GetSectionScope();
         try
         {
-            var (scope, libraryId) = GetSectionScope();
+            var resetOnNow = HomeOnNowOffered && scope == "home";
             await _settingsApi.ResetProfileSectionsAsync(scope, libraryId);
             if (!_settingsApi.IsCurrentContext(context)) return;
+            // The sections first, the On Now rows only once those are reset (official).
+            var onNowFailed = false;
+            if (resetOnNow && OnNowStore is { } store)
+            {
+                try { await store.Api.ResetRowsAsync(context); }
+                catch (Exception ex) when (SiloPlayer.Core.Services.HomeOnNow.HomeOnNowApi.IsReadFailure(ex)) { onNowFailed = true; }
+                if (!_settingsApi.IsCurrentContext(context)) return;
+            }
             if (string.Equals(scope, "home", StringComparison.OrdinalIgnoreCase))
             {
                 WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(
                     MediaSurfaceChangeKind.HomeLayoutChanged,
                     string.Empty));
             }
-            ShowStatus("Sections reset to default");
+            if (onNowFailed)
+                ErrorMessage = SiloPlayer.Core.Services.HomeOnNow.HomeOnNowText.T("web.settings.homeScreen.onNowResetFailed",
+                    "Your other rows were reset, but your On Now rows were not. Try Reset again.");
+            else ShowStatus("Sections reset to default");
         }
         catch (Exception ex)
         {
@@ -2267,6 +2291,7 @@ public partial class SettingsViewModel : ObservableObject
         finally
         {
             IsSavingHomeSections = false;
+            if (scope == "home") OnNowStore?.NoteRowsWritten(context);
             if (_settingsApi.IsCurrentContext(context)) await LoadHomeSectionsAsync();
         }
     }

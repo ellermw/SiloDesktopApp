@@ -19,11 +19,27 @@ public sealed class AdminTvAvailability(SiloApiClient client, AdminMonitorAuthor
         get { lock (_gate) return _epoch == authority.Epoch && authority.IsAvailable ? _supported : null; }
     }
 
+    /// <summary>A definitive page read supersedes a tentative or still outstanding shell probe.</summary>
+    internal void ReportUnsupported(MonitorAuthorityLease owner)
+    {
+        lock (_gate)
+        {
+            if (!owner.IsCurrent || !ReferenceEquals(owner.Owner, authority) || Current == false) return;
+            ++_revision;
+            _epoch = owner.Epoch;
+            _supported = false;
+        }
+        Changed?.Invoke();
+    }
+
     public async Task ProbeAsync(MonitorAuthorityLease owner)
     {
-        if (Current != null) return;
         long revision;
-        lock (_gate) revision = ++_revision;
+        lock (_gate)
+        {
+            if (!owner.IsCurrent || Current != null) return;
+            revision = ++_revision;
+        }
         bool supported;
         try
         {

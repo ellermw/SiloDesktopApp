@@ -29,6 +29,8 @@ public class LiveGuideProfile
     public int? Channels { get; set; }
     public int? FavoriteChannels { get; set; }
     public int? Groups { get; set; }
+    /// <summary>The player's channel list was last browsed by group: it opens on the playing channel's.</summary>
+    public bool? ListByGroup { get; set; }
 }
 
 public class AppSettings
@@ -51,6 +53,9 @@ public class AppSettings
     /// <summary>How each profile (server and profile) left the Live page on this PC, the one that chose last at the end
     /// (<see cref="Services.Tv.LiveGuidePreferences"/>).</summary>
     public List<LiveGuideProfile> LiveGuideProfiles { get; set; } = [];
+    /// <summary>Per server and profile, where the On Now rows that had cards last time stood on Home
+    /// (<see cref="Services.HomeOnNow.HomeOnNowHint"/>). Display only.</summary>
+    public Dictionary<string, List<Services.HomeOnNow.HomeOnNowPlace>> HomeOnNowPlaces { get; set; } = [];
     /// <summary>The last explicit interface language a profile applied, used before a profile's settings load
     /// (launch, sign-in, profile picker). Cleared when a profile follows the device. Display only.</summary>
     public string? LastAppLanguageOverride { get; set; }

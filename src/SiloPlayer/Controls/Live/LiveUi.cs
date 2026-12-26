@@ -211,6 +211,8 @@ internal static class LiveIcon
         "search-x" => "M13.5 8.5l-5 5 M8.5 8.5l5 5 M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0 M21 21l-4.3-4.3",
         "x" => "M18 6L6 18 M6 6l12 12",
         "check" => "M20 6L9 17l-5-5",
+        "audio-lines" => "M2 10v3 M6 6v11 M10 3v18 M14 8v7 M18 5v13 M22 10v3",
+        "list-filter" => "M2 5h20 M6 12h12 M9 19h6",
         "chevron-left" => "M15 18l-6-6 6-6",
         "chevron-right" => "M9 18l6-6-6-6",
         "chevron-down" => "M6 9l6 6 6-6",
@@ -223,9 +225,12 @@ internal sealed class LiveProgressBar : Grid
 {
     private readonly Border _fill;
     private readonly ScaleTransform _scale = new() { ScaleX = 0 };
+    private readonly Brush? _plain;
 
-    internal LiveProgressBar(Brush track, double radius = 2)
+    /// <param name="plain">The fill for a channel without a color; the app's accent when not given.</param>
+    internal LiveProgressBar(Brush track, double radius = 2, Brush? plain = null)
     {
+        _plain = plain;
         Height = 4;
         _fill = new Border { RenderTransform = _scale };
         Children.Add(new Border { Background = track, CornerRadius = new(radius), Child = _fill });
@@ -236,7 +241,7 @@ internal sealed class LiveProgressBar : Grid
     {
         value = Math.Clamp(value, 0, 1);
         if (_scale.ScaleX != value) _scale.ScaleX = value;
-        var brush = color is { } shade ? LiveUi.Solid(shade.Accent) : LiveUi.Resource("AccentBrush");
+        var brush = color is { } shade ? LiveUi.Solid(shade.Accent) : _plain ?? LiveUi.Resource("AccentBrush");
         if (!ReferenceEquals(_fill.Background, brush)) _fill.Background = brush;
     }
 }

@@ -46,7 +46,8 @@ internal static partial class LiveTvPlaybackNativeFixture
     }
 
     /// <summary>A viewer signed in to this server, in the real shell.</summary>
-    private static async Task WatchAsync(LiveTvPlaybackServer server, Func<Viewer, Task> watch)
+    /// <param name="more">What this test has registered beside the player.</param>
+    private static async Task WatchAsync(LiveTvPlaybackServer server, Func<Viewer, Task> watch, Action<IServiceCollection>? more = null)
     {
         var servicesField = typeof(App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var mainProperty = typeof(App).GetProperty(nameof(App.MainWindowInstance))!;
@@ -62,7 +63,7 @@ internal static partial class LiveTvPlaybackNativeFixture
         var saved = local.Load();
         saved.SiloCastEnabled = false;
         local.Save(saved);
-        await using var provider = new ServiceCollection()
+        var services = new ServiceCollection()
             .AddSingleton(api).AddSingleton(auth).AddSingleton(local).AddSingleton(http)
             .AddSingleton<CredentialStore>().AddSingleton<AuthApi>().AddSingleton<SettingsApi>().AddSingleton<CatalogApi>()
             .AddSingleton<RequestsApi>().AddSingleton<NotificationsApi>().AddSingleton<PlaybackApi>().AddSingleton<HistoryImportApi>()
@@ -75,14 +76,17 @@ internal static partial class LiveTvPlaybackNativeFixture
             .AddSingleton<ILiveChannelPlayer, LiveChannelPlayer>()
             .AddSingleton<SiloPlayer.Services.SiloCast.SiloCastReceiverService>()
             .AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "live-images")))
-            .AddSingleton<ItemDetailPrefetchCache>().BuildServiceProvider();
+            .AddSingleton<ItemDetailPrefetchCache>();
+        more?.Invoke(services);
+        await using var provider = services.BuildServiceProvider();
         servicesField.SetValue(null, provider);
         MainWindow? window = null;
         try
         {
             window = new MainWindow();
             mainProperty.SetValue(null, window);
-            Require(((NavigationViewItem)Get(window, "_liveChannelNavItem")!).Visibility == Visibility.Collapsed, "The Live row was there before the server said that there are channels.");
+            // With a Live page in the app the shell has the page's own row instead.
+            Require((NavigationViewItem?)Get(window, "_liveChannelNavItem") is not { Visibility: Visibility.Visible }, "The Live row was there before the server said that there are channels.");
             var nav = (NavigationView)((FrameworkElement)window.Content).FindName("NavView");
             var loaded = (RoutedEventHandler)typeof(MainWindow).GetMethod("NavView_Loaded", Private)!.CreateDelegate(typeof(RoutedEventHandler), window);
             nav.Loaded -= loaded; // Never run the installed-account startup path in this fixture.
@@ -132,6 +136,7 @@ internal static partial class LiveTvPlaybackNativeFixture
                     Program.Log($"FAIL: {step.Method.Name}: {error}");
                     try { await screen.CaptureAsync("failed-" + step.Method.Name + ".png"); }
                     catch (InvalidOperationException) { }
+                    if (provider.GetService<SiloPlayer.Services.LiveTv.ITvChannelTray>() != null && Tray != null) await CaptureListAsync("failed-list-" + step.Method.Name + ".png");
                 }
             }
             Require(failures.Count == 0, "Live channels failed: " + string.Join(", ", failures));
@@ -620,6 +625,11 @@ internal static partial class LiveTvPlaybackNativeFixture
         internal async Task CaptureAsync(string name)
         {
             var (pixels, width, height) = await Task.Run(Shot);
+            await SaveAsync(name, pixels, width, height);
+        }
+
+        internal static async Task SaveAsync(string name, byte[] pixels, int width, int height)
+        {
             var folder = await StorageFolder.GetFolderFromPathAsync(Path.GetFullPath(Program.ResultDirectory));
             var file = await folder.CreateFileAsync(name, CreationCollisionOption.ReplaceExisting);
             using var stream = await file.OpenAsync(FileAccessMode.ReadWrite);
@@ -629,9 +639,11 @@ internal static partial class LiveTvPlaybackNativeFixture
         }
 
         /// <summary>What the window shows, as Windows has it on the screen: mpv's own screenshot needs a picture, and a cover has none.</summary>
-        private (byte[] Pixels, int Width, int Height) Shot()
+        internal (byte[] Pixels, int Width, int Height) Shot() => ShotOf(Video.Hwnd);
+
+        internal static (byte[] Pixels, int Width, int Height) ShotOf(IntPtr hwnd)
         {
-            Require(GetClientRect(Video.Hwnd, out var client) && client.Right > 0 && client.Bottom > 0, "The video window has no size.");
+            Require(GetClientRect(hwnd, out var client) && client.Right > 0 && client.Bottom > 0, "The window has no size.");
             var (width, height) = (client.Right, client.Bottom);
             var context = CreateCompatibleDC(IntPtr.Zero);
             var bitmap = CreateDIBSection(context, [40, width, -height, 1 | 32 << 16, 0, 0, 0, 0, 0, 0], 0, out var bits, IntPtr.Zero, 0);
@@ -639,7 +651,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             try
             {
                 const uint clientOnly = 1, asComposed = 2;
-                Require(PrintWindow(Video.Hwnd, context, clientOnly | asComposed), "Windows could not copy the video window.");
+                Require(PrintWindow(hwnd, context, clientOnly | asComposed), "Windows could not copy the window.");
                 var pixels = new byte[width * height * 4];
                 Marshal.Copy(bits, pixels, 0, pixels.Length);
                 return (pixels, width, height);

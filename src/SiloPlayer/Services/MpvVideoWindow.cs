@@ -949,6 +949,7 @@ public sealed class MpvVideoWindow : IDisposable
         0x46 => null, // F key — handled directly in WndProc, not forwarded to mpv
         >= 0x41 and <= 0x5A => ((char)vk).ToString().ToLower(), // A-Z
         >= 0x30 and <= 0x39 => ((char)vk).ToString(), // 0-9
+        >= 0x60 and <= 0x69 => ((char)(vk - 0x30)).ToString(), // 0-9 of the number pad
         _ => null
     };
 

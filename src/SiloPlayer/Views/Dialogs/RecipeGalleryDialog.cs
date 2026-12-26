@@ -27,7 +27,7 @@ public static partial class RecipeGalleryDialog
     private static string PickerGroup(string type) => type switch
     {
         "continue_watching" or "next_up" or "next_in_series" or "watchlist" or "favorites" or "requested_by_you" => "keep",
-        "recently_added" or "recently_released" or "recently_requested" => "new",
+        "recently_added" or "recently_released" or "recently_requested" or SiloPlayer.Core.Services.HomeOnNow.HomeOnNowEditRow.Kind => "new",
         "trending_on_server" or "most_watched" or "trending_discover" or "profile_activity_feed" => "popular",
         "recommended_for_you" or "because_you_watched" or "similar_users_liked" or "taste_match" => "picked",
         "collection" or "collection_posters" or "custom_filter" => "collections", _ => "moods"
@@ -56,7 +56,9 @@ public static partial class RecipeGalleryDialog
             if (choice is null || isCurrent?.Invoke() == false)
                 return null;
 
-            var configured = await ShowConfigurationAsync(xamlRoot, choice, pageLabel, isCurrent);
+            var configured = choice.Definition.Type == SiloPlayer.Core.Services.HomeOnNow.HomeOnNowEditRow.Kind
+                ? await ShowOnNowConfigurationAsync(xamlRoot, choice, pageLabel)
+                : await ShowConfigurationAsync(xamlRoot, choice, pageLabel, isCurrent);
             if (configured.BackToGallery)
                 continue;
             return configured.Result;

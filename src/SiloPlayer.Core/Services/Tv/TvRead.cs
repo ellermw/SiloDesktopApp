@@ -269,7 +269,7 @@ public sealed class TvRead<T> : TvRead where T : class
         Raise();
     }
 
-    private static TimeSpan RetryDelay(Exception error, int failures)
+    internal static TimeSpan RetryDelay(Exception error, int failures)
     {
         var wait = TimeSpan.FromSeconds(1 << failures);
         var asked = error is Api.ApiException { RetryAfterSeconds: > 0 and { } seconds } ? TimeSpan.FromSeconds(Math.Min(seconds, 30)) : default;

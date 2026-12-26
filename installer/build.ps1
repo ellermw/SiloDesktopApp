@@ -393,6 +393,7 @@ $ApprovedMonitorPublishedResources = @(
     'Views/Admin/AdminProvidersPage.xbf',
     'Views/Admin/AdminNodesPage.xbf',
     'Views/Admin/AdminPlaybackSettingsPage.xbf',
+    'Views/Admin/Tv/AdminLiveTvSettingsPage.xbf',
     'Controls/ServerActivityButton.xbf'
 )
 $ForbiddenPublishedResourcePatterns = @(

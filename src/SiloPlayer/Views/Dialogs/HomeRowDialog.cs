@@ -7,7 +7,7 @@ namespace SiloPlayer.Views.Dialogs;
 /// <summary>Current Home rows form: centered at desktop widths and full height below 1024px.</summary>
 public static class HomeRowDialog
 {
-    public static async Task<bool> ShowAsync(XamlRoot root, Func<string> title, FrameworkElement content, Func<string> saveLabel, Func<string?> validate, CancellationToken cancellationToken = default)
+    public static async Task<bool> ShowAsync(XamlRoot root, Func<string> title, FrameworkElement content, Func<string> saveLabel, Func<string?> validate, CancellationToken cancellationToken = default, Action<Button>? saveButton = null)
     {
         var completion = new TaskCompletionSource<bool>();
         var popup = new Popup { XamlRoot = root, IsLightDismissEnabled = false };
@@ -19,6 +19,7 @@ public static class HomeRowDialog
         var scroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer { Content = content, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }); Grid.SetRow(scroller, 1); sheet.Children.Add(scroller);
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var save = new Button { Content = saveLabel(), Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        saveButton?.Invoke(save);
         using var locale = SiloPlayer.Services.AppLocalization.Register(sheet, () => { header.Text = title(); save.Content = saveLabel(); });
         var cancel = SiloPlayer.Helpers.CollectionText.KeyedContent(new Button { Content = "Cancel", Style = (Style)Application.Current.Resources["SecondaryButtonStyle"] }, "common.cancel");
         var footer = new StackPanel { Spacing = 8, Children = { error, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { cancel, save } } } }; Grid.SetRow(footer, 2); sheet.Children.Add(footer);

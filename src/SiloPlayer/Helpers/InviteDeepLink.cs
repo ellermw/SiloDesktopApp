@@ -13,8 +13,11 @@ public static class InviteDeepLink
     /// (<c>/invite#token</c>, or the older <c>/invite/token</c> path form). Anything else is refused.
     /// </summary>
     public static bool TryParse(string? value, string? selectedServer, out InviteClaimNavigation navigation)
+        => TryParse(value, out navigation) || TryParseWeb(value, selectedServer, out navigation);
+
+    /// <summary>Only a web link for the selected server, never a self-routing native handoff.</summary>
+    public static bool TryParseWeb(string? value, string? selectedServer, out InviteClaimNavigation navigation)
     {
-        if (TryParse(value, out navigation)) return true;
         navigation = default!;
         if (string.IsNullOrWhiteSpace(selectedServer) ||
             !AccountLinkToken.TryParse(value, AccountLinkToken.InvitePage, selectedServer, out var token, out _) ||
