@@ -190,7 +190,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         {
             LeaveTab();
             if (_capabilitiesError is { } error)
-                _content.Content = AdminInsightsUi.SectionError(error, () => _ = RefreshAsync());
+                RenderCapabilityError(error);
             else
             {
                 var skeleton = AdminInsightsLayout.CardSkeleton(256);
@@ -301,6 +301,9 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         }
     }
 
+    private void RenderCapabilityError(string error) =>
+        _content.Content = AdminInsightsUi.SectionError(error, () => _ = RefreshAsync(), retryEnabled: !_refreshing);
+
     private void SetRefreshing(bool refreshing)
     {
         var text = AdminInsightsText.T(refreshing ? "web.admin.insights.filter.refreshing" : "web.admin.insights.filter.refresh");
@@ -311,6 +314,8 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
         };
         AutomationProperties.SetName(_refresh, text);
         _refresh.IsEnabled = !refreshing;
+        // The capability probe can fail again before the rest of Refresh finishes.
+        if (_active && _capabilitiesError is { } error && ChecksDownloads) RenderCapabilityError(error);
     }
 
     private ScrollViewer BuildTabs()

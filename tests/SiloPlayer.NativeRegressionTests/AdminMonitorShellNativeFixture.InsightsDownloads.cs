@@ -322,6 +322,31 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(Error() == null && Listed() == 50, $"{width}: Retry reads the list");
         }
 
+        // A second capability failure must not offer Retry while Refresh still awaits account options.
+        int CapabilityReads() { lock (data.Calls) return data.Calls.Count(call => call.EndsWith("/insights/capabilities", StringComparison.Ordinal)); }
+        data.FailNextAccounts = data.FailCapabilities = true;
+        await Open(Request(("tab", "downloads"), ("person", "7")));
+        var options = Field(insights, "_accountOptions")!;
+        string? AccountStatus() => options.GetType().GetProperty("Status")!.GetValue(options)?.ToString();
+        await Wait(() => AccountStatus() == "Failed" && Retry() is { IsEnabled: true });
+        Check(AccountStatus() == "Failed" && Retry() is { IsEnabled: true }, "both account and capability reads failed before Retry");
+        var accounts = data.HoldAccounts = new TaskCompletionSource();
+        var probes = CapabilityReads();
+        await Click(Retry);
+        bool FailedAgain() => CapabilityReads() > probes && Field(insights, "_capabilitiesError") is string && AccountStatus() == "Loading";
+        await Wait(() => FailedAgain() && Retry() is { IsLoaded: true, IsEnabled: false });
+        Check(FailedAgain() && Retry() is { IsEnabled: false } && Refresh() is { IsEnabled: false },
+            "the new capability error keeps Retry disabled while accounts are pending");
+        data.FailCapabilities = false;
+        data.HoldAccounts = null;
+        accounts.SetResult();
+        await Wait(() => Refresh() is { IsEnabled: true } && Retry() is { IsEnabled: true });
+        Check(Retry() is { IsEnabled: true }, "Retry becomes available when Refresh finishes");
+        probes = CapabilityReads();
+        await Click(Retry);
+        await Wait(() => CapabilityReads() > probes && Table() != null);
+        Check(CapabilityReads() == probes + 1 && Table() != null, "enabled Retry probes capabilities again and opens Downloads");
+
         // A deep link must not open the title with Activity's filters while capabilities are pending.
         string[] DetailReads()
         {

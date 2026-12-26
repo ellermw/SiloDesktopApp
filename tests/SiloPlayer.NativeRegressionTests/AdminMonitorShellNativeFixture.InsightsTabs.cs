@@ -36,7 +36,7 @@ internal static partial class AdminMonitorShellNativeFixture
         public int AccountCount;
         public string? Layout;
         public string ETag = "\"L0\"";
-        public TaskCompletionSource? HoldTitles, HoldSave, HoldPeople;
+        public TaskCompletionSource? HoldTitles, HoldSave, HoldPeople, HoldAccounts;
         /// <summary>
         /// Problems: the capabilities route answers only when it serves the flag or <see cref="ServeCapabilities"/> asks for one without it;
         /// otherwise it is missing, as on a server older than it.
@@ -95,6 +95,7 @@ internal static partial class AdminMonitorShellNativeFixture
                     state.FailNextAccounts = false;
                     return Problem(HttpStatusCode.BadRequest, "fixture_account_read_failed");
                 }
+                if (state.HoldAccounts is { } accounts) await accounts.Task.WaitAsync(ct);
                 if (state.ServeUsers && request.Method == HttpMethod.Get) return Json(InsightsPeopleData.UsersPage());
                 var start = int.TryParse(Regex.Match(query, "[?&]cursor=page-([0-9]+)").Groups[1].Value, out var offset) ? offset : 0;
                 var count = Math.Clamp(state.AccountCount - start, 0, 200);
