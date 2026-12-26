@@ -303,7 +303,7 @@ internal static class AdminLiveTvSettingsNativeFixture
             Find<ScrollViewer>(page, "LiveTvScroll")!.ChangeView(null, 0, null, true);
 
             // Leaving with a staged change asks first.
-            AdminShellPage.Open(new(AdminRoute.Users));
+            AdminShellPage.Open(new(AdminRoute.Dashboard));
             await Until(() => Dialog(host, "") is { IsLoaded: true }, "discard question");
             Invoke(DialogButton(Dialog(host, "")!, "Cancel"));
             await Until(() => Dialog(host, "") == null, "stayed");
@@ -316,8 +316,9 @@ internal static class AdminLiveTvSettingsNativeFixture
             server.Stored["live_enabled"] = true;
             server.Version++;
             server.Tied = true;
-            AdminShellPage.Open(new(AdminRoute.Users));
-            await Until(() => inner.Content is not AdminLiveTvSettingsPage, "left");
+            // The blank account pages above only give the links a target; leaving goes to a real page.
+            AdminShellPage.Open(new(AdminRoute.Dashboard));
+            await Until(() => inner.Content is AdminDashboardPage, "left");
             server.LoadGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             AdminShellPage.Open(request);
             await Until(() => inner.Content is AdminLiveTvSettingsPage { IsLoaded: true } current && Find<ToggleSwitch>(current, "LiveTvEnabled") is { IsEnabled: true, Opacity: 1 }, "cached form");

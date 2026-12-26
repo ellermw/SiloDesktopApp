@@ -297,7 +297,8 @@ public sealed class AdminLiveTvSettingsController : IDisposable
                 Announce(owner, AdminLiveTvSettingsText.T("settings.saved", ("label", AdminLiveTvSettingsText.Label)));
             _previewReadAt = null;
             _previewStopped = false;
-            await ReadPreviewAsync(owner).ConfigureAwait(false);
+            // The save is over: the form and the way out do not wait for what plays now.
+            _ = ReadPreviewAsync(owner);
         }
         catch (ApiException error) when (error.StatusCode == 412)
         {
