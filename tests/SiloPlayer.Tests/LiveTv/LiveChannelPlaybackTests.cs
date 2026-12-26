@@ -32,7 +32,8 @@ internal sealed class ChannelKit
         public string? Current { get; private set; }
         public double Position { get; set; } = 22;
         public double LoadedAhead { get; set; }
-        public Func<double, bool> Loaded { get; set; } = _ => false;
+        /// <summary>mpv takes a seek and has not named its second yet.</summary>
+        public bool Lags { get; set; }
         public Func<Task> Hold { get; set; } = () => Task.CompletedTask;
         public bool Paused { get; private set; } = true;
         public bool Running { get; private set; }
@@ -42,8 +43,11 @@ internal sealed class ChannelKit
 
         public void Load(string url, long load) { Told.Add("load " + load); Current = url; }
         public void SetPaused(bool paused) { Told.Add(paused ? "pause" : "play"); Paused = paused; }
-        public bool IsLoaded(double seconds) => Loaded(seconds);
-        public void Seek(double seconds) { Told.Add($"seek {seconds:0.#}"); Position = seconds; }
+        public void Seek(double seconds)
+        {
+            Told.Add(FormattableString.Invariant($"seek {seconds:0.#}"));
+            if (!Lags) Position = seconds;
+        }
         public void SetRefill(double seconds) => Told.Add($"refill {seconds:0.#}");
         public bool IsCurrentInput(string url) => url == Current;
         public Task HoldPictureAsync() { Told.Add("hold"); Paused = true; return Hold(); }
@@ -85,6 +89,8 @@ internal sealed class ChannelKit
     public Func<string, bool, Task> OnStar { get; set; } = (_, _) => Task.CompletedTask;
     public Action? OnDisabled { get; set; }
     public Action? Guide { get; init; }
+    /// <summary>How far back a session may go; none unless the test says so.</summary>
+    public double Rewind { get; set; }
     private readonly Dictionary<string, string> _channelOf = [];
     private LiveChannelPlayback? _player;
 
@@ -99,7 +105,7 @@ internal sealed class ChannelKit
     public TvPlaySession Session(string id, string channel, string state = "ready", string? endReason = null)
     {
         _channelOf[id] = channel;
-        return LiveKit.Session(id, state, endReason, channel) with { TimeshiftWindowSeconds = 0 };
+        return LiveKit.Session(id, state, endReason, channel) with { TimeshiftWindowSeconds = Rewind };
     }
 
     public LiveChannelPlayback Player => _player ??= new(Clock, Screen, new()
@@ -148,6 +154,8 @@ internal sealed class ChannelKit
     public JsonElement Cover => Screen.Said["osc-live-cover"];
     public JsonElement Hud => Screen.Said["osc-live-set"];
     public JsonElement Stall => Screen.Said["osc-live-stall"];
+    public JsonElement Bar => Screen.Said["osc-live-bar"];
+    public bool AtLive => Bar.GetProperty("at_live").GetBoolean();
     public string Status => Cover.GetProperty("status").GetString()!;
     public string CoverTitle => Cover.GetProperty("title").GetString()!;
     public bool Covered => Cover.GetProperty("on").GetBoolean();
@@ -218,8 +226,8 @@ public sealed class LiveChannelPlaybackTests
         Assert.False(kit.Screen.Paused);
         Assert.Equal([("a", true)], kit.Found);
         Assert.Equal("Harbour One", kit.Screen.Title);
-        // Nothing to rewind to is asked for: there is no control for it yet.
-        Assert.Equal(0, kit.Starts[0].Body.MaxTimeshiftWindowSeconds);
+        // All of the rewind the server gives is asked for, by not naming any.
+        Assert.Null(kit.Starts[0].Body.MaxTimeshiftWindowSeconds);
         Assert.Null(kit.Starts[0].Body.ReplaceSessionId);
     }
 
@@ -525,39 +533,39 @@ public sealed class LiveChannelPlaybackTests
         var kit = new ChannelKit().On("a");
         kit.Player.TogglePause();
         Assert.True(kit.Screen.Paused);
-        Assert.False(kit.Hud.GetProperty("at_live").GetBoolean());
-        Assert.Equal("GO TO LIVE", kit.Hud.GetProperty("live_text").GetString());
+        Assert.False(kit.AtLive);
+        Assert.Equal(("LIVE", "GO TO LIVE"), (kit.Hud.GetProperty("live_text").GetString(), kit.Hud.GetProperty("golive_text").GetString()));
         kit.Clock.Advance(15_000);
         Assert.True(kit.Beats[^1].Paused);
         kit.Last.Window = new(16, 40, 4, null, true);
         kit.Player.TogglePause();
         Assert.Single(kit.Relays);
         Assert.False(kit.Screen.Paused);
-        Assert.True(kit.Hud.GetProperty("at_live").GetBoolean());
+        Assert.True(kit.AtLive);
         Assert.Empty(kit.Screen.Toasts);
 
         kit.Player.TogglePause();
         kit.Last.Window = new(200, 224, 4, null, true);
         kit.Player.TogglePause();
-        kit.Show();
-        Assert.Equal(2, kit.Relays.Count);
+        Assert.Equal("seek 212", kit.Screen.Told[^2]);
+        Assert.Single(kit.Relays);
         Assert.Single(kit.Starts);
+        Assert.True(kit.AtLive);
         Assert.Equal("This channel has no rewind, so it picks up at live.", Assert.Single(kit.Screen.Toasts).Text);
         Assert.False(kit.Screen.Paused);
     }
 
     [Fact]
-    public void ToLiveSeeksWhereMpvHasItLoaded()
+    public void ToLiveSeeksAndPlaysOn()
     {
         var kit = new ChannelKit().On("a");
         kit.Player.TogglePause();
         kit.Last.Window = new(40, 64, 4, null, true);
-        kit.Screen.Loaded = seconds => seconds <= 60;
         kit.Player.GoLive();
         Assert.Contains("seek 52", kit.Screen.Told);
         Assert.Equal("play", kit.Screen.Told[^1]);
         Assert.Single(kit.Relays);
-        Assert.True(kit.Hud.GetProperty("at_live").GetBoolean());
+        Assert.True(kit.AtLive);
         // At live there is nowhere closer to go.
         kit.Screen.Told.Clear();
         kit.Player.GoLive();
@@ -624,8 +632,8 @@ public sealed class LiveChannelPlaybackTests
         Assert.Equal("refill 0.5", kit.Screen.Told[^1]);
         kit.Player.OnBuffering(false);
         kit.Clock.Flush();
-        Assert.True(kit.Hud.GetProperty("can_go_closer").GetBoolean());
-        Assert.True(kit.Hud.GetProperty("at_live").GetBoolean());
+        Assert.True(kit.Bar.GetProperty("can_go_closer").GetBoolean());
+        Assert.True(kit.AtLive);
         kit.Clock.Advance(15_000);
         Assert.Equal(2, kit.Beats[^1].Stalls.Count);
     }
@@ -664,18 +672,18 @@ public sealed class LiveChannelPlaybackTests
     {
         var kit = new ChannelKit().On("a");
         kit.Play(5);
+        kit.Screen.Told.Clear();
+        kit.Screen.Lags = true;
         kit.Last.Window = kit.Last.Window! with { Start = 60, End = 84 };
-        kit.Play(1);
-        Assert.Equal(2, kit.Relays.Count);
-        kit.Show();
-        for (var time = 0; time < 6; time++)
-        {
-            kit.Play(2);
-            kit.Last.Window = new(300 + 100 * time, 324 + 100 * time, 4, null, true);
-            kit.Play(1);
-            kit.Show();
-        }
-        Assert.InRange(kit.Relays.Count, 3, 4);
+        kit.Clock.Advance(2_000);
+        // The way there takes mpv a while: it is asked once.
+        Assert.Equal(["seek 72"], kit.Screen.Told);
+        kit.Screen.Position = 72;
+        kit.Play(20);
+        Assert.Equal(["seek 72"], kit.Screen.Told);
+        Assert.Single(kit.Relays);
+        Assert.False(kit.Covered);
+        Assert.True(kit.AtLive);
     }
 
     [Fact]

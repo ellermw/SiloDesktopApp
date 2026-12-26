@@ -26,16 +26,13 @@ using Windows.Storage.Streams;
 /// against a server on this machine (<see cref="LiveTvPlaybackServer"/>) whose streams are made in code.
 /// Presses go through the video window, as the viewer's do. No account, tuner or real server.
 /// </summary>
-internal static class LiveTvPlaybackNativeFixture
+internal static partial class LiveTvPlaybackNativeFixture
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     private const int PageUp = 0x21, PageDown = 0x22, Space = 0x20;
 
     internal static async Task RunAsync()
     {
-        var servicesField = typeof(App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var mainProperty = typeof(App).GetProperty(nameof(App.MainWindowInstance))!;
-        var (previous, previousMain) = (servicesField.GetValue(null), mainProperty.GetValue(null));
         using var server = new LiveTvPlaybackServer(
         [
             new("a", "Harbour One", "5.1", "blue", 210) { Program = "The Lighthouse", OpensIn = 4.5 },
@@ -45,6 +42,15 @@ internal static class LiveTvPlaybackNativeFixture
             new("e", "Open Studio", "9", "orange", 35),
             new("f", "Arena Sports", "10", "teal", 170) { Program = "The Final", Refusal = (409, "tv_stream_limit_reached", "source") },
         ], await LogoAsync());
+        await WatchAsync(server, viewer => viewer.RunAsync());
+    }
+
+    /// <summary>A viewer signed in to this server, in the real shell.</summary>
+    private static async Task WatchAsync(LiveTvPlaybackServer server, Func<Viewer, Task> watch)
+    {
+        var servicesField = typeof(App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var mainProperty = typeof(App).GetProperty(nameof(App.MainWindowInstance))!;
+        var (previous, previousMain) = (servicesField.GetValue(null), mainProperty.GetValue(null));
         using var http = new HttpClient();
         var api = new SiloApiClient(http);
         api.SetBaseUrl(server.Origin);
@@ -89,7 +95,7 @@ internal static class LiveTvPlaybackNativeFixture
             var service = provider.GetRequiredService<PlayerService>();
             Call(service, "EnsureMpvInitialized");
             using var screen = await Screen.OpenAsync(service);
-            await new Viewer(window, nav, provider, service, server, screen, auth).RunAsync();
+            await watch(new(window, nav, provider, service, server, screen, auth));
         }
         finally
         {
@@ -104,20 +110,20 @@ internal static class LiveTvPlaybackNativeFixture
     }
 
     /// <summary>What a viewer does and sees, one after another as in one evening.</summary>
-    private sealed class Viewer(MainWindow window, NavigationView nav, IServiceProvider provider, PlayerService service,
+    private sealed partial class Viewer(MainWindow window, NavigationView nav, IServiceProvider provider, PlayerService service,
         LiveTvPlaybackServer server, Screen screen, AuthService auth)
     {
         private MpvPlayer Mpv => screen.Mpv;
 
-        internal async Task RunAsync()
+        internal Task RunAsync() => StepsAsync(
+            TheSidebarRowOpensTheLastChannel, ChannelUpShowsNoBlack, QuickPressesLandOnTheLast, ARefusedChannelGoesBack, ADropoutPlaysOn, AnOutageIsSaid,
+            AChangeOfShapeLoadsOnce, APauseGoesOn, AnEndIsSaidAndTriedAgain, BeingOutrankedLeavesThePlayer, ExitStopsTheSession, DelayedLiveRequestsKeepTheirOrder, ARefusalStandsOnTheCover,
+            AHangingSourceHoldsNothingUp, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
+
+        private async Task StepsAsync(params Func<Task>[] steps)
         {
             var failures = new List<string>();
-            foreach (var step in new Func<Task>[]
-            {
-                TheSidebarRowOpensTheLastChannel, ChannelUpShowsNoBlack, QuickPressesLandOnTheLast, ARefusedChannelGoesBack, ADropoutPlaysOn, AnOutageIsSaid,
-                AChangeOfShapeLoadsOnce, APauseGoesOn, AnEndIsSaidAndTriedAgain, BeingOutrankedLeavesThePlayer, ExitStopsTheSession, DelayedLiveRequestsKeepTheirOrder, ARefusalStandsOnTheCover,
-                AHangingSourceHoldsNothingUp, NothingOfTheLibraryWasAsked, NoAddressWasLogged,
-            })
+            foreach (var step in steps)
             {
                 try { await step(); }
                 catch (Exception error)
@@ -153,7 +159,7 @@ internal static class LiveTvPlaybackNativeFixture
             Require(service.Title == "Harbour One", "The player's title is not the channel's name.");
             var start = JsonDocument.Parse(server.Calls.Single(call => call.Path == "/api/v2/tv/channels/a/session").Body).RootElement;
             Require(start.GetProperty("installation_id").GetString() == LiveTvPlaybackServer.Installation && start.GetProperty("client_capabilities").EnumerateObject().Any() == false
-                && start.GetProperty("max_timeshift_window_seconds").GetInt32() == 0 && !start.TryGetProperty("replace_session_id", out _), "The first start does not say what it should: " + start);
+                && !start.TryGetProperty("max_timeshift_window_seconds", out _) && !start.TryGetProperty("replace_session_id", out _), "The first start does not say what it should: " + start);
             Require(server.Count("GET", "/api/v2/tv/capabilities") == 1, "The capability was read more than once.");
 
             var hud = await screen.ShowControls();
@@ -498,8 +504,11 @@ internal static class LiveTvPlaybackNativeFixture
 
     private readonly record struct Rect(double X, double Y, double W, double H);
 
+    /// <summary>The timeline: where its bar and its thumb are on the screen, and what it says.</summary>
+    private sealed record Timeline(bool Seekable, double Behind, string Clock, bool Back, bool Forward, double From, double To, double Y, double Thumb, bool Held);
+
     private sealed record State(bool On, bool Cover, double Alpha, string Title, string Detail, string Status, bool Retry, string Name, string Program,
-        string Unlisted, bool AtLive, bool Ring, string Trouble, bool Logo, bool Copy, (double X, double Y) TileAt, double Width, Dictionary<string, Rect> Rects);
+        string Unlisted, bool AtLive, bool Ring, string Trouble, bool Logo, bool Copy, (double X, double Y) TileAt, double Width, Timeline Bar, Dictionary<string, Rect> Rects);
 
     /// <summary>The video window as the viewer sees it, and what the real controls script holds.</summary>
     private sealed class Screen : IDisposable
@@ -542,9 +551,19 @@ internal static class LiveTvPlaybackNativeFixture
                     mp.commandv('script-message', 'silo-fixture-live', request, require('mp.utils').format_json({
                         on = live.on == true, cover = live.cover.on == true, alpha = live.cover_alpha, title = live.cover.title or '', detail = live.cover.detail or '',
                         status = live.cover.status or '', retry = (live.cover.retry or '') ~= '', name = live.hud.name or '', program = live.hud.program or '',
-                        unlisted = live.hud.unlisted or '', at_live = live.hud.at_live == true, ring = live.stall.ring == true, trouble = live.stall.text or '',
+                        unlisted = live.hud.unlisted or '', at_live = live.bar.at_live == true, ring = live.stall.ring == true, trouble = live.stall.text or '',
                         logo = live.tiles.cover ~= nil, copy = live.frame ~= nil, tile_x = column.tile_x or -1, tile_y = column.tile_y or -1,
-                        width = state.osd_width or 0, rects = rects }))
+                        width = state.osd_width or 0, rects = rects,
+                        bar = { seekable = live.bar.seekable == true, behind = live.bar.behind or 0, clock = live.bar.clock or '', back = live.bar.back == true,
+                            forward = live.bar.forward == true, from = (state.layout.live_bar or {}).x1 or -1, to = (state.layout.live_bar or {}).x2 or -1,
+                            y = (state.layout.live_bar or {}).y or -1, thumb = live.thumb_x or -1, held = state.dragging_seek == true } }))
+                end)
+                -- The machine's own pointer is elsewhere, and Windows would say at once that it left.
+                mp.register_script_message('fixture-live-point', function(x, y)
+                    state.mouse_x, state.mouse_y, state.mouse_in_window = tonumber(x), tonumber(y), true
+                    show_osc()
+                    state.current_alpha = 1
+                    request_tick()
                 end)
                 mp.register_script_message('fixture-live-show', function()
                     show_osc()
@@ -567,12 +586,16 @@ internal static class LiveTvPlaybackNativeFixture
             string Text(string name) => json.GetProperty(name).GetString()!;
             bool Is(string name) => json.GetProperty(name).GetBoolean();
             double Number(string name) => json.GetProperty(name).GetDouble();
+            var bar = json.GetProperty("bar");
+            double Of(string name) => bar.GetProperty(name).GetDouble();
+            bool Has(string name) => bar.GetProperty(name).GetBoolean();
             // An empty Lua table is written as a list.
             var rects = json.GetProperty("rects") is { ValueKind: JsonValueKind.Object } named
                 ? named.EnumerateObject().ToDictionary(rect => rect.Name, rect => new Rect(rect.Value.GetProperty("x").GetDouble(), rect.Value.GetProperty("y").GetDouble(),
                     rect.Value.GetProperty("w").GetDouble(), rect.Value.GetProperty("h").GetDouble())) : [];
             return new(Is("on"), Is("cover"), Number("alpha"), Text("title"), Text("detail"), Text("status"), Is("retry"), Text("name"), Text("program"), Text("unlisted"),
-                Is("at_live"), Is("ring"), Text("trouble"), Is("logo"), Is("copy"), (Number("tile_x"), Number("tile_y")), Number("width"), rects);
+                Is("at_live"), Is("ring"), Text("trouble"), Is("logo"), Is("copy"), (Number("tile_x"), Number("tile_y")), Number("width"),
+                new(Has("seekable"), Of("behind"), bar.GetProperty("clock").GetString()!, Has("back"), Has("forward"), Of("from"), Of("to"), Of("y"), Of("thumb"), Has("held")), rects);
         }
 
         internal async Task<State> Until(Func<State, bool> wanted, string message, double seconds = 8)
