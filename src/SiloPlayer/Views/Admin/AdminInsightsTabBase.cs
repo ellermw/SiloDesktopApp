@@ -58,6 +58,9 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
     /// <summary>The result already held for a key, or null.</summary>
     protected T? CachedResult(string key) => _reader?.Cached(key);
 
+    /// <summary>Check the live reader, since a click can precede the queued render of a replacement read.</summary>
+    protected bool CanPage(T data) => !_disposed && _reader?.View is { IsFetching: false, IsPlaceholder: false } view && ReferenceEquals(view.Data, data);
+
     /// <summary>Retry after a failed re-read: reads the current key again, however fresh its last attempt is.</summary>
     protected void ReadAgain() => _ = Request(force: true);
 

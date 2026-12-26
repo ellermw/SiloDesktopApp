@@ -322,6 +322,77 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(Error() == null && Listed() == 50, $"{width}: Retry reads the list");
         }
 
+        // A deep link must not open the title with Activity's filters while capabilities are pending.
+        string[] DetailReads()
+        {
+            lock (data.Calls) return data.Calls.Where(call => call.Contains("/insights/titles/download-detail?", StringComparison.Ordinal)).ToArray();
+        }
+        var gate = data.HoldCapabilities = new TaskCompletionSource();
+        await Open(Request(("tab", "downloads"), ("title", "download-detail"), ("user_id", "7"), ("library_id", "4")));
+        await Wait(() => insights.IsLoaded && Find<FrameworkElement>(insights, "AdminInsightsCheckingDownloads") != null);
+        Check(DetailReads().Length == 0 && Field(insights, "_panel") == null, "Downloads waits for capabilities before mounting the detail panel");
+        data.HoldCapabilities = null;
+        gate.SetResult();
+        await Wait(() => DetailReads().Length != 0);
+        Check(DetailReads() is [var detail] && detail.Contains("&user_id=7", StringComparison.Ordinal) && !detail.Contains("library_id", StringComparison.Ordinal),
+            "the title is read once for the Downloads account without the hidden library");
+
+        await Open(Request(("tab", "downloads")));
+        await Loaded(50);
+        async Task Remount()
+        {
+            await Click(() => Find<Button>(insights, "AdminInsightsTab_bandwidth"));
+            await Wait(() => Table() == null);
+            await Click(() => Find<Button>(insights, "AdminInsightsTab_downloads"));
+            await Loaded(50);
+        }
+        var before = Reads();
+        var detached = new WeakReference(Field(insights, "_tab")!);
+        await Remount();
+        for (var pass = 0; pass < 5 && detached.IsAlive; pass++)
+        {
+            await Task.Delay(100);
+            GC.Collect();
+        }
+        Check(!detached.IsAlive && Reads() == before, "the visit reuses cached Downloads data without retaining the detached tab");
+
+        // The old transport is still unwinding when the new tab takes over the same cached result.
+        var cancelled = data.HoldDownloads = new TaskCompletionSource();
+        var delay = data.HoldDownloadsCancellation = new TaskCompletionSource();
+        await Click(More);
+        await Wait(() => Reads() > before && More() is { IsEnabled: false });
+        await Remount();
+        Check(Reads() == before + 1 && MoreShown() && More() is { IsEnabled: true }, "returning before cancellation settles restores Load more immediately");
+        data.HoldDownloads = data.HoldDownloadsCancellation = null;
+        delay.SetResult();
+        cancelled.SetResult();
+
+        // Refresh first: no continuation may start against the list being replaced.
+        Button? Refresh() => Find<Button>(insights, "AdminInsightsRefresh");
+        before = Reads();
+        var refresh = data.HoldDownloads = new TaskCompletionSource();
+        await Click(Refresh);
+        await Wait(() => Reads() > before && More() is { IsEnabled: false });
+        Check(MoreShown() && More() is { IsEnabled: false } && Listed() == 50, "a held Refresh disables Load more");
+        data.HoldDownloads = null;
+        refresh.SetResult();
+        await Wait(() => More() is { IsEnabled: true } && Refresh() is { IsEnabled: true });
+        Check(Reads() == before + 1 && More() is { IsEnabled: true }, "Load more is available on the replacement list");
+
+        // Load more first: Refresh must wait for the append and replay both pages.
+        before = Reads();
+        var append = data.HoldDownloads = new TaskCompletionSource();
+        await Click(More);
+        await Wait(() => Reads() > before);
+        await Click(Refresh);
+        await Wait(() => Refresh() is { IsEnabled: false });
+        Check(Reads() == before + 1 && LastRead().EndsWith("&cursor=p2", StringComparison.Ordinal), "Refresh waits for the pending continuation");
+        data.HoldDownloads = null;
+        append.SetResult();
+        await Wait(() => Refresh() is { IsEnabled: true } && Listed() == 80);
+        Check(Listed() == 80 && ReadsSince(before) is [_, var start, var end] && start.EndsWith("&limit=50", StringComparison.Ordinal) &&
+            end.EndsWith("&cursor=p2", StringComparison.Ordinal), "Refresh retains the depth committed by Load more");
+
         Check(frame.Navigate(typeof(Page)), "Insights can be left through the outer frame after using Downloads");
         await Wait(() => !insights.IsLoaded);
         await Resize(1440);

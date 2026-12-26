@@ -31,7 +31,7 @@ internal static partial class AdminMonitorShellNativeFixture
         public bool AiAbsent, AiTrackingLate;
         /// <summary>Downloads (official #6964): the capability, a failing read or next page, a held read, and a changed row for a re-read.</summary>
         public bool HasDownloads, FailDownloads, FailDownloadsNext;
-        public TaskCompletionSource? HoldDownloads;
+        public TaskCompletionSource? HoldDownloads, HoldDownloadsCancellation;
         public int DownloadsRevision;
         public int AccountCount;
         public string? Layout;
@@ -126,7 +126,15 @@ internal static partial class AdminMonitorShellNativeFixture
             if (path == "/api/v2/admin/media-transfers")
             {
                 lock (state.Calls) state.Calls.Add(request.Method + " " + path + query);
-                if (state.HoldDownloads is { } heldDownloads) await heldDownloads.Task.WaitAsync(ct);
+                if (state.HoldDownloads is { } heldDownloads)
+                {
+                    try { await heldDownloads.Task.WaitAsync(ct); }
+                    catch (OperationCanceledException) when (state.HoldDownloadsCancellation is { } delay)
+                    {
+                        await delay.Task;
+                        throw;
+                    }
+                }
                 if (state.FailDownloads || state.FailDownloadsNext && query.Contains("cursor=", StringComparison.Ordinal))
                     return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
                 return Json(InsightsDownloadsData.Page(query, state));

@@ -368,7 +368,7 @@ public sealed partial class AdminInsightsPage : Page, IAdminGutterScrollPage
     {
         if (!IsLoaded || !_active) return;
         var detail = AdminInsightsFilters.ParseDetail(Location);
-        if (!detail.IsOpen) { CloseDetailSheet(); return; }
+        if (!detail.IsOpen || ChecksProblems || ChecksDownloads) { CloseDetailSheet(); return; }
         var kind = detail.TitleId != null ? AdminInsightsPanelKind.Title : AdminInsightsPanelKind.Person;
         if (kind != _mountedPanel)
         {

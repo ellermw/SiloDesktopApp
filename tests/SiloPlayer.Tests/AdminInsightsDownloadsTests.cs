@@ -166,6 +166,75 @@ public sealed class AdminInsightsDownloadsTests
     }
 
     [Fact]
+    public async Task CancelledLoadMoreCannotInterfereWithANewMount()
+    {
+        using var closed = new CancellationTokenSource();
+        var old = new TaskCompletionSource<AdminMediaTransferPage>();
+        var current = new TaskCompletionSource<AdminMediaTransferPage>();
+        var pages = await AdminInsightsDownloadPages.ReadAsync((cursor, ct) => cursor == null
+            ? Task.FromResult(Page("c2", Transfer("1"))) : ct == closed.Token ? old.Task : current.Task, 1);
+        var cancelled = pages.LoadMoreAsync(closed.Token);
+        closed.Cancel();
+        Assert.False(pages.IsLoadingMore);
+        var retry = pages.LoadMoreAsync();
+        old.SetResult(Page(null, Transfer("stale")));
+        Assert.False(await cancelled);
+        Assert.True(pages.IsLoadingMore);
+        Assert.Null(pages.MoreError);
+        current.SetResult(Page(null, Transfer("2")));
+        Assert.True(await retry);
+        Assert.Equal(["1", "2"], pages.Rows.Select(row => row.Id));
+        Assert.Equal(2, pages.PageCount);
+    }
+
+    [Fact]
+    public async Task HasMoreNeedsAUsableBoundedCursor()
+    {
+        foreach (var cursor in new string?[] { null, "", " ", new('x', AdminPaging.MaxCursorLength + 1) })
+        {
+            var bad = Page(cursor, Transfer());
+            bad.Page!.HasMore = true;
+            var error = await Assert.ThrowsAsync<AdminListInconsistentException>(() =>
+                AdminInsightsDownloadPages.ReadAsync((_, _) => Task.FromResult(bad), 1));
+            Assert.Equal(AdminListProblem.MissingContinuation, error.Problem);
+        }
+    }
+
+    [Fact]
+    public async Task BadContinuationPagesDoNotChangeTheListOrConsumeTheRetryCursor()
+    {
+        var response = Page("c2", Transfer("3"));
+        var pages = await AdminInsightsDownloadPages.ReadAsync((cursor, _) => Task.FromResult(cursor switch
+        {
+            null => Page("c2", Transfer("1")),
+            "c2" => Page("c3", Transfer("2")),
+            "c3" => response,
+            _ => throw new InvalidOperationException(),
+        }), 2);
+
+        async Task Reject(AdminListProblem problem)
+        {
+            Assert.False(await pages.LoadMoreAsync());
+            Assert.Equal(problem, Assert.IsType<AdminListInconsistentException>(pages.MoreError).Problem);
+            Assert.Equal(["1", "2"], pages.Rows.Select(row => row.Id));
+            Assert.Equal((2, true), (pages.PageCount, pages.HasMore));
+        }
+
+        await Reject(AdminListProblem.RepeatedContinuation); // c2 -> c3 -> c2
+        response = Page("c3", Transfer("3"));
+        await Reject(AdminListProblem.RepeatedContinuation);
+        response = Page("", Transfer("3"));
+        await Reject(AdminListProblem.MissingContinuation);
+        response = Page("c4", Enumerable.Repeat(Transfer("3"), AdminInsightsApi.DownloadsPageSize + 1).ToArray());
+        await Reject(AdminListProblem.OversizedPage);
+        response = Page("c4", Transfer("3"));
+        Assert.True(await pages.LoadMoreAsync());
+        Assert.Null(pages.MoreError);
+        Assert.Equal(["1", "2", "3"], pages.Rows.Select(row => row.Id));
+        Assert.Equal(3, pages.PageCount);
+    }
+
+    [Fact]
     public async Task AReReadGoesAsDeepAsWhatWasOnScreenAndFailsAsAWhole()
     {
         var cursors = new List<string?>();

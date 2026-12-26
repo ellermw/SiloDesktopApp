@@ -86,14 +86,15 @@ internal sealed class AdminInsightsDownloadsTab : AdminInsightsTabBase<AdminInsi
 
     protected override Func<CancellationToken, Task<AdminInsightsDownloadPages>> CreateLoad(MonitorAuthorityLease lease, AdminInsightsFilterState filters, bool refresh)
     {
+        if (CachedResult(KeyFor(filters)) is { } cached) return cached.ReloadAsync;
+        var api = Page.Insights;
         var window = filters.ToWindow(omitLibrary: true);
         var (active, atPlaybackSpeed) = (ActiveOnly, AtPlaybackSpeedOnly);
-        // A re-read (Refresh, or a result gone stale) reads as many pages as are on screen.
-        var depth = CachedResult(KeyFor(filters))?.PageCount ?? 1;
         return ct => AdminInsightsDownloadPages.ReadAsync(
-            (cursor, token) => Page.Insights.GetDownloadsAsync(lease, window, active, atPlaybackSpeed, cursor, token), depth, ct);
+            (cursor, token) => api.GetDownloadsAsync(lease, window, active, atPlaybackSpeed, cursor, token), 1, ct);
     }
 
+    protected override bool ShowsFetching => true;
     protected override bool DrawsRefreshError => true;
 
     protected override FrameworkElement BuildSkeleton() => Layout(null, Filters);
@@ -117,7 +118,7 @@ internal sealed class AdminInsightsDownloadsTab : AdminInsightsTabBase<AdminInsi
 
     private async Task LoadMoreAsync()
     {
-        if (_pages is not { HasMore: true, IsLoadingMore: false } pages || IsPlaceholder) return;
+        if (_pages is not { HasMore: true, IsLoadingMore: false } pages || !CanPage(pages)) return;
         var more = pages.LoadMoreAsync(_closed.Token);
         Redraw();
         await more;
@@ -145,7 +146,7 @@ internal sealed class AdminInsightsDownloadsTab : AdminInsightsTabBase<AdminInsi
             {
                 if (nextPage) _ = LoadMoreAsync();
                 else ReadAgain();
-            }));
+            }, retryEnabled: !IsFetching));
         }
         var loading = pages?.IsLoadingMore == true;
         // "Load more" and its busy wording are the Downloads admin page's strings, as on the official tab.
@@ -155,7 +156,7 @@ internal sealed class AdminInsightsDownloadsTab : AdminInsightsTabBase<AdminInsi
             _more.Content = A.Text(label, 12, A.Foreground, FontWeights.Medium, trim: false);
             AutomationProperties.SetName(_more, label);
         }
-        _more.IsEnabled = !loading && !IsPlaceholder;
+        _more.IsEnabled = !loading && !IsPlaceholder && !IsFetching;
         _more.Visibility = !waiting && error == null && pages!.HasMore ? Visibility.Visible : Visibility.Collapsed;
         return _card;
     }

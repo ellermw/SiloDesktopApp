@@ -1,4 +1,5 @@
 using System.Globalization;
+using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Admin;
 
 namespace SiloPlayer.Core.Services.Admin;
@@ -18,9 +19,11 @@ public sealed class AdminInsightsDownloadPages
 {
     private readonly List<AdminMediaTransfer> _rows = [];
     private readonly HashSet<string> _ids = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _cursors = new(StringComparer.Ordinal);
     private readonly Func<string?, CancellationToken, Task<AdminMediaTransferPage>> _fetch;
     private string? _next;
     private Task<bool>? _loading;
+    private CancellationToken _loadingToken;
 
     private AdminInsightsDownloadPages(Func<string?, CancellationToken, Task<AdminMediaTransferPage>> fetch) => _fetch = fetch;
 
@@ -37,6 +40,14 @@ public sealed class AdminInsightsDownloadPages
         return result;
     }
 
+    /// <summary>Refresh the same key to its committed depth, including any page already being requested.</summary>
+    public async Task<AdminInsightsDownloadPages> ReloadAsync(CancellationToken ct)
+    {
+        if (PendingMore is { } pending) await pending.WaitAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        return await ReadAsync(_fetch, PageCount, ct);
+    }
+
     /// <summary>Every loaded transfer once, in page order.</summary>
     public IReadOnlyList<AdminMediaTransfer> Rows => _rows;
 
@@ -44,7 +55,9 @@ public sealed class AdminInsightsDownloadPages
 
     public bool HasMore => _next != null;
 
-    public bool IsLoadingMore => _loading is { IsCompleted: false };
+    // A remounted tab can reuse this result before the previous tab's cancelled request has unwound.
+    private Task<bool>? PendingMore => !_loadingToken.IsCancellationRequested && _loading is { IsCompleted: false } ? _loading : null;
+    public bool IsLoadingMore => PendingMore != null;
 
     /// <summary>The last "Load more" failed; the list is as it was and Retry reads that page again.</summary>
     public Exception? MoreError { get; private set; }
@@ -55,9 +68,10 @@ public sealed class AdminInsightsDownloadPages
     /// </summary>
     public Task<bool> LoadMoreAsync(CancellationToken ct = default)
     {
-        if (_loading is { IsCompleted: false } running) return running;
+        if (PendingMore is { } running) return running;
         if (_next is not { } cursor) return Task.FromResult(false);
         MoreError = null;
+        _loadingToken = ct;
         return _loading = ReadMoreAsync(cursor, ct);
     }
 
@@ -65,7 +79,9 @@ public sealed class AdminInsightsDownloadPages
     {
         try
         {
-            Add(await _fetch(cursor, ct));
+            var page = await _fetch(cursor, ct);
+            if (ct.IsCancellationRequested) return false;
+            Add(page);
             return true;
         }
         catch (Exception error) when (error is not OutOfMemoryException)
@@ -77,10 +93,20 @@ public sealed class AdminInsightsDownloadPages
 
     private void Add(AdminMediaTransferPage page)
     {
+        if (page.Items.Count > AdminInsightsApi.DownloadsPageSize)
+            throw new AdminListInconsistentException(AdminListProblem.OversizedPage);
+        string? next = null;
+        if (page.Page is { HasMore: true } info)
+        {
+            next = info.NextCursor;
+            if (string.IsNullOrWhiteSpace(next) || !AdminPaging.IsValidCursor(next))
+                throw new AdminListInconsistentException(AdminListProblem.MissingContinuation);
+            if (!_cursors.Add(next)) throw new AdminListInconsistentException(AdminListProblem.RepeatedContinuation);
+        }
         foreach (var item in page.Items)
             if (_ids.Add(item.Id)) _rows.Add(item);
         PageCount++;
-        _next = page.Page is { HasMore: true, NextCursor: { Length: > 0 } next } ? next : null;
+        _next = next;
     }
 }
 
