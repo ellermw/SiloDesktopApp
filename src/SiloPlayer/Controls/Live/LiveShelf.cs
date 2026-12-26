@@ -71,7 +71,8 @@ internal sealed class LiveShelf : Grid
         header.Children.Add(_title);
         header.Children.Add(_all.At(column: 1));
         header.Children.Add(_arrows.At(column: 2));
-        header.SizeChanged += (_, _) => _title.Fit(header.ActualWidth - _all.ActualWidth - _arrows.ActualWidth - 8);
+        // The arrows come once the shelf has more than fits: a long name gives them their room.
+        foreach (var part in new FrameworkElement[] { header, _all, _arrows }) part.SizeChanged += (_, _) => _title.Fit(header.ActualWidth - _all.ActualWidth - _arrows.ActualWidth - 8);
         _all.VerticalAlignment = _arrows.VerticalAlignment = VerticalAlignment.Center;
         Children.Add(header);
 
