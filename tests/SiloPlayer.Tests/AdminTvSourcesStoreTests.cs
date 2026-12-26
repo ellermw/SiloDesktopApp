@@ -129,6 +129,7 @@ public sealed class AdminTvSourcesStoreTests
         Assert.True(attention.Items[1] is { Href: "/admin/tv/guide-sources/g1", StateText: "Missing from guide" });
 
         // Once a minute, and nothing is said while nothing moved.
+        await RestAsync();
         var said = Volatile.Read(ref changes);
         await bench.AdvanceUntilAsync(TimeSpan.FromSeconds(61), () => bench.Server.Calls(GetSources).Count >= 2, "the read of the next minute");
         await UntilAsync(() => !bench.Store.Sources.IsReading && !bench.Store.Guides.IsReading, "its answer");

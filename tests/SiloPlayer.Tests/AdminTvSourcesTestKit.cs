@@ -82,6 +82,8 @@ internal sealed class AdminTvSourcesServer
 
     public async Task<HttpResponseMessage> RespondAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        // As over a network: an answer is never there at once.
+        await Task.Yield();
         var path = request.RequestUri!.AbsolutePath;
         if (path.StartsWith(Root, StringComparison.Ordinal)) path = path[Root.Length..];
         var text = request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct);
