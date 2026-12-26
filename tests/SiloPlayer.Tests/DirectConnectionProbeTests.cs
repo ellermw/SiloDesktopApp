@@ -21,7 +21,7 @@ public sealed class DirectConnectionProbeTests
     {
         public string? RegularReceiptValue = RegularReceipt;
         public string? ConnectionAnswer;
-        public string DirectRedirect = "https://silo.example" + MediaPath + "?sig=direct";
+        public bool RedirectRegular = true;
         public ConcurrentQueue<string> ProbeQueries { get; } = new();
         public ConcurrentQueue<(string Path, IReadOnlyList<string> DeviceIds)> MediaRequests { get; } = new();
         public ConcurrentQueue<JsonElement> Results { get; } = new();
@@ -31,15 +31,16 @@ public sealed class DirectConnectionProbeTests
             var uri = request.RequestUri!;
             var path = uri.AbsolutePath;
             if (path.EndsWith("/api/v2/playback/capabilities"))
-                return Json("""{"features":["connection_speed_v1","buffering_quality_v1"],"bandwidth_probe_url":"api/v2/playback/bandwidth-probe"}""");
+                return Json("""{"features":["connection_speed_v1","buffering_quality_v1"],"bandwidth_probe_url":"https://silo.example/api/v2/playback/bandwidth-probe?media_path=true"}""");
             if (path.EndsWith("/api/v2/playback/bandwidth-probe"))
             {
                 ProbeQueries.Enqueue(uri.Query);
-                var answer = new HttpResponseMessage(HttpStatusCode.Redirect);
-                answer.Headers.Location = new Uri(uri.Query.Contains("media_transport=direct")
-                    ? DirectRedirect
-                    : "https://silo.example" + MediaPath + "?sig=regular");
-                return answer;
+                if (RedirectRegular)
+                {
+                    var answer = new HttpResponseMessage(HttpStatusCode.TemporaryRedirect);
+                    answer.Headers.Location = new Uri("https://silo.example" + MediaPath + "?sig=regular");
+                    return answer;
+                }
             }
             if (path.EndsWith("/results"))
             {
@@ -106,33 +107,35 @@ public sealed class DirectConnectionProbeTests
         Assert.Empty(rig.Server.Requests);
     }
 
-    [Fact]
-    public async Task DirectConnectionEnrolledDeviceRunsThePairedTestWithReceipts()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DirectConnectionEnrolledDeviceRunsThePairedTestWithReceipts(bool redirectRegular)
     {
         await using var rig = new DirectConnectionRoutingRig();
         await rig.EnrolledAsync();
         rig.Server.Respond = _ => PacedGatewayAnswer();
         var probe = new Probe(rig.Routing);
+        probe.Wire.RedirectRegular = redirectRegular;
 
         var result = await probe.TestAsync();
 
         Assert.Equal(DirectMediaTransportValues.Regular, result.MediaTransport);
-        var queries = probe.Wire.ProbeQueries.ToArray();
-        Assert.Equal(2, queries.Length);
-        Assert.Contains("media_transport=regular", queries[0]);
-        Assert.Contains("media_transport=direct", queries[1]);
+        Assert.False(result.MeasuredDirect);
+        Assert.Contains("media_transport=regular", Assert.Single(probe.Wire.ProbeQueries));
 
         // The regular leg reads its bytes over TCP and names the device so the host returns a receipt.
         var regular = Assert.Single(probe.Wire.MediaRequests);
-        Assert.Equal(MediaPath, regular.Path);
+        Assert.Equal(redirectRegular ? MediaPath : "/base/api/v2/playback/bandwidth-probe", regular.Path);
         Assert.Equal(new[] { "fixture-device" }, regular.DeviceIds);
 
-        // The direct leg reads the same server's bytes through the gateway, with the base path removed and no account header.
+        // The initial authenticated GET itself returns the Direct bytes and receipt, without a redirect.
         var routed = Assert.Single(rig.Server.Requests);
-        Assert.Equal("/api/v2/stream/bandwidth-probe/fixture?sig=direct", routed.Target);
+        Assert.StartsWith("/api/v2/playback/bandwidth-probe?media_path=true&size=", routed.Target);
+        Assert.Contains("&media_transport=direct", routed.Target);
         Assert.Equal(GatewayToken, routed.Headers[DirectConnectionGateway.TokenHeader]);
         Assert.Equal("fixture-device", routed.Headers["X-Silo-Device-Id"]);
-        Assert.False(routed.Headers.ContainsKey("Authorization"));
+        Assert.Equal("Bearer fixture-access", routed.Headers["Authorization"]);
         Assert.False(routed.Headers.ContainsKey("X-Profile-Token"));
 
         var posted = probe.Wire.Results.ToArray();
@@ -140,6 +143,7 @@ public sealed class DirectConnectionProbeTests
         Assert.Equal(RegularReceipt, posted[0].GetProperty("connection_receipt").GetString());
         Assert.Equal(DirectReceipt, posted[1].GetProperty("connection_receipt").GetString());
         Assert.NotNull(probe.Service.LastDirectProbe);
+        Assert.Equal(DirectMediaTransportValues.Direct, probe.Service.LastDirectProbe!.MediaTransport);
         Assert.True(probe.Service.LastDirectProbe!.MeasuredDirect);
         Assert.DoesNotContain(DirectReceipt, probe.Service.LastDirectProbe.ToString());
     }
@@ -203,9 +207,11 @@ public sealed class DirectConnectionProbeTests
         await using var rig = new DirectConnectionRoutingRig();
         await rig.EnrolledAsync();
         var probe = new Probe(rig.Routing);
-        probe.Wire.DirectRedirect = "https://media.example/stream/bandwidth-probe/fixture?sig=proxy";
+        rig.Server.Respond = _ => DirectConnectionPipeResponse.Answer(307, "Temporary Redirect",
+            ("Location", "https://media.example/stream/bandwidth-probe/fixture?sig=proxy"));
         await probe.TestAsync();
-        Assert.Empty(rig.Server.Requests);
+        Assert.Contains("media_transport=direct", Assert.Single(rig.Server.Requests).Target);
+        Assert.Contains("media_transport=regular", Assert.Single(probe.Wire.ProbeQueries));
         // Only the regular leg reached the media host: a proxy's bytes are never measured as the direct path.
         Assert.Single(probe.Wire.MediaRequests);
         Assert.Single(probe.Wire.Results);

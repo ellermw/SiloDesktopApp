@@ -230,8 +230,8 @@ A lost path is an outage, not a slow link.
 
 A device enrolled with the server the test runs against runs the paired test.
 
-1. **Regular leg.** The probe request (`media_transport=regular`) follows the redirect over TCP. The media hop on the saved base URL names the device with `X-Silo-Device-Id`.
-2. **Direct leg.** Only in a test the viewer started. An automatic test never measures the direct path: a stored probe there would cap Auto over Direct, which a playback sample alone does not. The probe request (`media_transport=direct`) stays on TCP, because it is an API call. Only the media hop on the saved base URL goes through the gateway.
+1. **Regular leg.** The probe request (`media_transport=regular`) reads the bytes over TCP, following a redirect if the server selects a proxy. Requests on the saved base URL name the device with `X-Silo-Device-Id`.
+2. **Direct leg.** Only in a test the viewer started. An automatic test never measures the direct path: a stored probe there would cap Auto over Direct, which a playback sample alone does not. The initial authenticated probe GET (`media_transport=direct`) goes through the gateway with `X-Silo-Device-Id` because the API host can serve the bytes itself. The request must match the saved base URL. The app follows no redirect and never refreshes a token through the gateway.
 
 Each result is posted with its `Silo-Connection-Receipt` as `connection_receipt`, at most 2,048 characters.
 

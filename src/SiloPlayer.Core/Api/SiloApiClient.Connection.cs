@@ -17,9 +17,8 @@ public partial class SiloApiClient
 
     /// <summary>
     /// Measures the connection. <paramref name="mediaTransport"/> (a leg of the paired test) adds the query parameter and records
-    /// the probe host's receipt. A <c>direct</c> leg (<paramref name="direct"/>) keeps the API request on the regular path and
-    /// reads the probe bytes through the gateway, only when the server sends them from the saved base URL; it follows no
-    /// redirect there and never refreshes a token on it. A direct leg that the gateway did not serve throws
+    /// the probe host's receipt. A <c>direct</c> leg (<paramref name="direct"/>) sends the authenticated probe GET through
+    /// the gateway on the saved base URL. It follows no redirect and never refreshes a token there. An unroutable leg throws
     /// <see cref="DirectProbeNotDirectException"/>.
     /// </summary>
     public async Task<PlaybackProbeResult?> MeasurePlaybackConnectionAsync(ApiIdentityContext owner,
@@ -96,35 +95,34 @@ public partial class SiloApiClient
         var savedBase = new Uri(owner.BaseUrl, UriKind.Absolute);
         var authenticationRetried = false;
         // The shared API transport intentionally refuses automatic redirects.
-        // Only this probe follows the server's short-lived media URL, with no
-        // account, profile, PIN or device identity copied to that media host.
+        // Only the regular leg follows the server's short-lived media URL, without copying account or profile credentials.
         for (var hop = 0; ; hop++)
         {
             if (!IsCurrentIdentityContext(owner)) throw new OperationCanceledException("Connection owner changed.");
-            // The paired test's media hop on the saved base URL: the direct leg reads it through the gateway (the API request
-            // at hop 0 never does), and both legs name the device there so the host can return a receipt.
-            var sameServerMedia = hop > 0 && pairedTest &&
-                Services.DirectConnections.DirectMediaRoute.GatewayTarget(savedBase, HttpMethod.Get, target) != null;
             using var request = hop == 0
                 ? CreateIdentityBoundRequest(owner, HttpMethod.Get, path, null, null)
                 : new HttpRequestMessage(HttpMethod.Get, target);
             request.Headers.Remove("X-Profile-Token");
-            if (sameServerMedia && DeviceId is { Length: > 0 } deviceId)
+            // The initial GET can serve the bytes itself and already carries the device ID.
+            var sameServerMedia = pairedTest &&
+                Services.DirectConnections.DirectMediaRoute.GatewayTarget(savedBase, request.Method, request.RequestUri) != null;
+            if (hop > 0 && sameServerMedia && DeviceId is { Length: > 0 } deviceId)
                 request.Headers.TryAddWithoutValidation("X-Silo-Device-Id", deviceId);
             request.Version = _http.DefaultRequestVersion;
             request.VersionPolicy = _http.DefaultVersionPolicy;
             request.Headers.Accept.ParseAdd("application/octet-stream");
             request.Headers.CacheControl = new() { NoStore = true };
-            if (sameServerMedia && directInvoker != null)
+            if (direct != null)
             {
+                // Never let the media handler's regular fallback count as a Direct measurement.
+                if (!sameServerMedia || direct.SavedBaseUrl != savedBase || directInvoker == null)
+                    throw new DirectProbeNotDirectException();
                 // No redirect is followed on the gateway path, and an answer it classifies as unavailable throws.
                 var routed = await directInvoker.SendAsync(request, ct).ConfigureAwait(false);
                 if (!IsCurrentIdentityContext(owner))
                 { routed.Dispose(); throw new OperationCanceledException("Connection owner changed."); }
                 return (routed, true);
             }
-            // A direct leg whose bytes would not come from the saved base URL is not measured at all.
-            if (hop > 0 && direct != null) throw new DirectProbeNotDirectException();
             var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!IsCurrentIdentityContext(owner))
             { response.Dispose(); throw new OperationCanceledException("Connection owner changed."); }
