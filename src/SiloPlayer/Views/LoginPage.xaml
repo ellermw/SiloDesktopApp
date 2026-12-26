@@ -253,9 +253,14 @@
                             IsEnabled="{x:Bind ViewModel.CanStartAuthentication, Mode=OneWay}" />
                     </StackPanel>
 
-                    <HyperlinkButton Content="Open sign-in link" Click="OpenSignInLink_Click"
-                                     HorizontalAlignment="Center" Padding="0" MinHeight="20"
-                                     IsEnabled="{x:Bind ViewModel.IsLoading, Mode=OneWay, Converter={StaticResource InverseBool}}" />
+                    <StackPanel Orientation="Horizontal" Spacing="16" HorizontalAlignment="Center">
+                        <HyperlinkButton Content="Open sign-in link" Click="OpenSignInLink_Click"
+                                         Padding="0" MinHeight="20"
+                                         IsEnabled="{x:Bind ViewModel.IsLoading, Mode=OneWay, Converter={StaticResource InverseBool}}" />
+                        <HyperlinkButton Content="Open invitation link" Click="OpenInvitationLink_Click"
+                                         Padding="0" MinHeight="20"
+                                         IsEnabled="{x:Bind ViewModel.IsLoading, Mode=OneWay, Converter={StaticResource InverseBool}}" />
+                    </StackPanel>
 
                     <!-- Loading indicator -->
                     <ProgressRing

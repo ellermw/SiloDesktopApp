@@ -17,6 +17,7 @@ public sealed partial class PasswordRecoveryPage : Page
 {
     public sealed record RecoveryNavigation(string Link, long SessionGeneration);
     internal sealed record SignInLinkEntry;
+    internal sealed record InvitationLinkEntry;
     private readonly AuthService _auth = App.Services.GetRequiredService<AuthService>();
     private readonly PasswordRecovery _flow;
     private readonly NewPasswordField _passwordField;
@@ -53,6 +54,11 @@ public sealed partial class PasswordRecoveryPage : Page
     private readonly TextBox _signInLinkInput = new() { Header = "Sign-in link", PlaceholderText = "Paste the link from your administrator" };
     private readonly Button _openSignInLink = Action("Open sign-in link", "web.auth.signInLink.title");
     private readonly StackPanel _signInLinkEntry = new() { Spacing = 8 };
+    // A person invited by link has no address bar to open it in, so it is pasted here.
+    private readonly TextBox _invitationInput = new();
+    private readonly Button _openInvitation = new() { Height = 36, MinHeight = 36, HorizontalAlignment = HorizontalAlignment.Stretch,
+        Padding = new Thickness(12, 4, 12, 4), Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+    private readonly StackPanel _invitationEntry = new() { Spacing = 8 };
     private SiloPlayer.Core.Models.Auth.AppSetupCode? _appCode;
     private DateTimeOffset _codeExpiresAt;
 
@@ -109,6 +115,13 @@ public sealed partial class PasswordRecoveryPage : Page
             _signInLink = true;
             RenderSignInLinkPrompt();
         };
+        _invitationInput.Header = AppStrings.Get("native.auth.invite.linkLabel", fallback: "Invitation link");
+        _invitationInput.PlaceholderText = AppStrings.Get("native.auth.invite.linkPlaceholder", fallback: "Paste your invitation link");
+        _openInvitation.Content = InvitationEntryTitle();
+        _invitationEntry.Children.Add(_invitationInput);
+        _invitationEntry.Children.Add(_openInvitation);
+        _content.Children.Add(_invitationEntry);
+        _openInvitation.Click += (_, _) => OpenInvitationLink();
         form.Children.Add(_content);
         _request.Click += async (_, _) => await RequestAsync();
         _lookup.Click += async (_, _) => await LookupAsync();
@@ -150,6 +163,11 @@ public sealed partial class PasswordRecoveryPage : Page
                 () => ServerOriginDisplay.Format(_auth.ConfiguredServerUrl));
             _signInLinkInput.Focus(FocusState.Programmatic);
         }
+        else if (e.Parameter is InvitationLinkEntry)
+        {
+            Render("invitation-link-entry", InvitationEntryTitle, () => ServerOriginDisplay.Format(_auth.ConfiguredServerUrl));
+            _invitationInput.Focus(FocusState.Programmatic);
+        }
         else if (_signInLink) RenderSignInLinkPrompt();
         else if (!string.IsNullOrWhiteSpace(_link.Text)) await LookupAsync();
         else await AvailabilityAsync();
@@ -173,10 +191,11 @@ public sealed partial class PasswordRecoveryPage : Page
         _redeem.Visibility = state == "sign-in-link" ? Visibility.Visible : Visibility.Collapsed;
         _showCode.Visibility = _appCode != null && (state is "reset" or "app-code") ? Visibility.Visible : Visibility.Collapsed;
         _signInLinkEntry.Visibility = state is "sign-in-link-entry" or "request" or "unavailable" or "availability-failed" ? Visibility.Visible : Visibility.Collapsed;
+        _invitationEntry.Visibility = state == "invitation-link-entry" ? Visibility.Visible : Visibility.Collapsed;
         _lookup.Visibility = state == "lookup-failed" || state == "reset" && _flow.NeedsReload ? Visibility.Visible : Visibility.Collapsed;
         _retryAvailability.Visibility = state == "availability-failed" ? Visibility.Visible : Visibility.Collapsed;
         _signOut.Visibility = state == "signed-in" ? Visibility.Visible : Visibility.Collapsed;
-        _signIn.Visibility = (state is "sign-in-link-entry" or "sent" or "completed") || state == "link-unavailable" && _requestAvailable ? Visibility.Visible : Visibility.Collapsed;
+        _signIn.Visibility = (state is "sign-in-link-entry" or "invitation-link-entry" or "sent" or "completed") || state == "link-unavailable" && _requestAvailable ? Visibility.Visible : Visibility.Collapsed;
         Localized.SetContent(_signIn, state == "completed" ? "web.auth.signIn" : state == "link-unavailable" ? "web.auth.passwordReset.requestNewLink" : "web.auth.forgotPassword.backToSignIn");
         _hint.Visibility = state is "request" or "reset" or "availability-failed" or "unavailable" or "lookup-failed" or "link-unavailable" ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -334,6 +353,19 @@ public sealed partial class PasswordRecoveryPage : Page
             () => AppStrings.Get("web.auth.signInLink.unavailable"));
     }
 
+    private static string InvitationEntryTitle() => AppStrings.Get("native.auth.invite.openLink", fallback: "Open invitation link");
+
+    private void OpenInvitationLink()
+    {
+        if (!InviteDeepLink.TryParse(_invitationInput.Text, App.Services.GetRequiredService<SiloApiClient>().BaseUrl, out var invitation))
+        {
+            Error(() => AppStrings.Get("native.auth.invite.serverMismatch",
+                fallback: "This invitation could not be opened for the selected server. Select the server that issued it and open the link again."));
+            return;
+        }
+        App.Services.GetRequiredService<NavigationService>().Navigate<InviteClaimPage>(invitation);
+    }
+
     private void RenderSignInLinkPrompt() => Render("sign-in-link",
         () => AppStrings.Get("web.auth.signInLink.title", fallback: "Sign-in link"),
         () => AppStrings.Get("web.auth.signInLink.intro"));
@@ -469,7 +501,7 @@ public sealed partial class PasswordRecoveryPage : Page
         _lifetime.Cancel();
         _flow.ForgetSignInLink();
         _appCode = null;
-        _signInLinkInput.Text = _link.Text = _password.Password = _confirmation.Password = "";
+        _signInLinkInput.Text = _invitationInput.Text = _link.Text = _password.Password = _confirmation.Password = "";
         base.OnNavigatedFrom(e);
     }
 }

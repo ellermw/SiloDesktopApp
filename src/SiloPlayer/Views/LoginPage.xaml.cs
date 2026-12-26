@@ -112,6 +112,9 @@ public sealed partial class LoginPage : Page
     private void OpenSignInLink_Click(object sender, RoutedEventArgs e)
         => App.Services.GetRequiredService<NavigationService>().Navigate<PasswordRecoveryPage>(new PasswordRecoveryPage.SignInLinkEntry());
 
+    private void OpenInvitationLink_Click(object sender, RoutedEventArgs e)
+        => App.Services.GetRequiredService<NavigationService>().Navigate<PasswordRecoveryPage>(new PasswordRecoveryPage.InvitationLinkEntry());
+
     private void BackButton_Click(object sender, RoutedEventArgs e)
     {
         var nav = App.Services.GetRequiredService<NavigationService>();
