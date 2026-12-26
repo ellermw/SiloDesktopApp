@@ -4235,8 +4235,65 @@ public sealed partial class ItemDetailPage : Page
         if (files.Count > 0) await ShowDownloadDialogAsync(item.Title, files, preserveOrder: true);
     }
 
-    private async Task ShowDownloadDialogAsync(string title, IReadOnlyCollection<FileVersion> versions, bool preserveOrder = false)
+    private CancellationTokenSource? _directDownloadAttempt;
+
+    private Task ShowDownloadDialogAsync(string title, IReadOnlyCollection<FileVersion> versions, bool preserveOrder = false)
+        => ShowDirectDownloadPickerAsync(title, versions, preserveOrder, PickDirectDownloadPathAsync);
+
+    private async Task ShowDirectDownloadPickerAsync(string title, IReadOnlyCollection<FileVersion> versions,
+        bool preserveOrder, Func<FileVersion, string, Task<string?>> pickPath)
     {
+        if (_directDownloadAttempt != null || _navigationCts is not { } navigation ||
+            ViewModel.Item is not { } item || !IsCurrentDetail(item.ContentId) || XamlRoot == null) return;
+        var client = App.Services.GetRequiredService<SiloApiClient>();
+        var identity = client.CaptureIdentityContext();
+        var auth = App.Services.GetRequiredService<AuthService>();
+        var userId = auth.CurrentUser?.Id;
+        var contentId = _currentContentId;
+        var library = ViewModel.LibraryId;
+        using var owner = CancellationTokenSource.CreateLinkedTokenSource(navigation.Token);
+        var ct = owner.Token;
+        // The commit guard also runs on the transfer thread. Only read managed state here.
+        bool SameViewer() => auth.CurrentUser?.Id == userId && client.IsCurrentIdentityContext(identity);
+        bool Current() => !ct.IsCancellationRequested && ReferenceEquals(_directDownloadAttempt, owner)
+            && ReferenceEquals(_navigationCts, navigation) && _currentContentId == contentId
+            && ReferenceEquals(ViewModel.Item, item) && ViewModel.LibraryId == library
+            && auth.CurrentUser?.DownloadAllowed == true && SameViewer();
+        void EnsureCurrent()
+        {
+            if (!Current()) throw new OperationCanceledException(ct);
+        }
+
+        async Task<bool> SaveDirectDownloadAsync(FileVersion version)
+        {
+            var toast = App.Services.GetRequiredService<Services.ToastService>();
+            string? destination = null;
+            try
+            {
+                destination = await pickPath(version, title);
+                // Capture before checking the picker identity. The bound request then
+                // rejects any switch between that check and taking the headers.
+                var context = client.CaptureContext();
+                if (destination == null || !Current()) return false;
+                var path = DownloadsApi.GetDirectDownloadPath(version.FileId);
+                var http = App.Services.GetRequiredService<HttpClient>();
+                using var request = client.CreateAuthenticatedRequest(context, HttpMethod.Get, path);
+                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+                EnsureCurrent();
+                await DownloadFileTransfer.SaveAsync(response, destination, ct, EnsureCurrent, version.FileSize);
+                if (!Current()) return false;
+                toast.Success("Download saved");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (Current() || (ex is DownloadCleanupException && SameViewer()))
+                    toast.Error(ex, destination == null ? SiloPlayer.Controls.MediaItemCardActions.Problem(ex)
+                        : DownloadFileTransfer.GetDirectSaveErrorMessage(ex) + DownloadFileTransfer.GetEmptyDestinationNotice(destination));
+                return false;
+            }
+        }
+
         var dialog = SiloPlayer.Controls.MediaItemCardActions.Localize(new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -4292,6 +4349,7 @@ public sealed partial class ItemDetailPage : Page
             versionButton.Click += async (_, _) =>
             {
                 if (downloadInProgress) return;
+                if (!Current()) { dialog.Hide(); return; }
                 downloadInProgress = true;
                 foreach (var button in versionButtons) button.IsEnabled = false;
                 iconHost.Child = new ProgressRing
@@ -4302,8 +4360,9 @@ public sealed partial class ItemDetailPage : Page
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                 };
-                var saved = await SaveDirectDownloadAsync(selected, title);
-                if (saved)
+                var saved = await SaveDirectDownloadAsync(selected);
+                if (ct.IsCancellationRequested) return;
+                if (saved || !Current())
                 {
                     dialog.Hide();
                     return;
@@ -4324,7 +4383,28 @@ public sealed partial class ItemDetailPage : Page
         if (versions.Count > 1)
             content.Children.Add(SiloPlayer.Controls.MediaItemCardActions.Localize(new TextBlock { Text = "Larger files require more storage space.", FontSize = 11, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] }, text: "web.downloads.versionPicker.sizeNote"));
         dialog.Content = content;
-        await dialog.ShowAsync();
+        var dispatcher = DispatcherQueue;
+        void Retire() => dispatcher.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(_directDownloadAttempt, owner) && !Current())
+            {
+                owner.Cancel();
+                dialog.Hide();
+            }
+        });
+        dialog.Closing += (_, _) => owner.Cancel();
+        _directDownloadAttempt = owner;
+        auth.UserChanged += Retire; auth.ProfileChanged += Retire; auth.LoggedOut += Retire;
+        auth.ProfileVerificationRequired += Retire; client.ServerChanged += Retire;
+        using var retirement = navigation.Token.Register(Retire);
+        try { if (Current()) await dialog.ShowAsync(); }
+        finally
+        {
+            auth.UserChanged -= Retire; auth.ProfileChanged -= Retire; auth.LoggedOut -= Retire;
+            auth.ProfileVerificationRequired -= Retire; client.ServerChanged -= Retire;
+            owner.Cancel();
+            _directDownloadAttempt = null;
+        }
     }
 
     private static Windows.Storage.Pickers.FileSavePicker CreateDirectDownloadPicker(FileVersion version, string title)
@@ -4337,47 +4417,12 @@ public sealed partial class ItemDetailPage : Page
         return picker;
     }
 
-    private async Task<bool> SaveDirectDownloadAsync(FileVersion version, string title)
+    private static async Task<string?> PickDirectDownloadPathAsync(FileVersion version, string title)
     {
-        var toast = App.Services.GetRequiredService<Services.ToastService>();
-        try
-        {
-            var picker = CreateDirectDownloadPicker(version, title);
-            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindowInstance!);
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-            var file = await picker.PickSaveFileAsync();
-            if (file == null) return false;
-            return await SaveDirectDownloadToAsync(version.FileId, file.Path);
-        }
-        catch (Exception ex)
-        {
-            toast.Error(ex, SiloPlayer.Controls.MediaItemCardActions.Problem(ex));
-            return false;
-        }
-    }
-
-    // The file is staged beside the picked one and renamed only once complete, so a refused,
-    // cut off or short transfer never leaves a truncated file under the chosen name.
-    private async Task<bool> SaveDirectDownloadToAsync(int fileId, string destinationPath)
-    {
-        var toast = App.Services.GetRequiredService<Services.ToastService>();
-        try
-        {
-            var apiClient = App.Services.GetRequiredService<SiloApiClient>();
-            var path = DownloadsApi.GetDirectDownloadPath(fileId);
-            var http = App.Services.GetRequiredService<HttpClient>();
-            using var request = apiClient.CreateAuthenticatedRequest(HttpMethod.Get, path);
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-            await DownloadFileTransfer.SaveAsync(response, destinationPath);
-            toast.Success("Download saved");
-            return true;
-        }
-        catch (Exception ex)
-        {
-            toast.Error(ex, DownloadFileTransfer.GetDirectSaveErrorMessage(ex)
-                + DownloadFileTransfer.GetEmptyDestinationNotice(destinationPath));
-            return false;
-        }
+        var picker = CreateDirectDownloadPicker(version, title);
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindowInstance!);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+        return (await picker.PickSaveFileAsync())?.Path;
     }
 
     // ===== Match (admin) =====

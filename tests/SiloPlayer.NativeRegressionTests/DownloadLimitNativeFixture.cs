@@ -12,6 +12,7 @@ using SiloPlayer;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
+using SiloPlayer.Core.Models.Playback;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
@@ -51,6 +52,8 @@ internal static class DownloadLimitNativeFixture
         try
         {
             await Task.Delay(150);
+            vm.Item = new MediaItemDetail { ContentId = "movie-1", Type = "movie", Title = "Native fixture" };
+            typeof(ItemDetailPage).GetField("_currentContentId", Private)!.SetValue(page, "movie-1");
 
             // The save picker leaves an empty file at the chosen path; a refusal writes nothing into it.
             File.WriteAllBytes(file, []);
@@ -85,9 +88,41 @@ internal static class DownloadLimitNativeFixture
             Check(File.ReadAllText(file) == "previous" && Directory.GetFiles(folder).Length == 1, "A forbidden download must leave the file alone.");
             Program.Log("PASS: another refusal reads as in the WebUI's version picker.");
 
-            server.FileAnswer = "complete"; FreshNotices();
+            // Change servers while the OS picker is outstanding. No file ID may be sent under new credentials.
+            FreshNotices();
+            var chosen = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var picking = await StartSave(41, chosen.Task);
+            var requests = server.FileRequests;
+            client.SetBaseUrl(server.Origin + "/replacement");
+            chosen.SetResult(file);
+            await picking.Shown.WaitAsync(TimeSpan.FromSeconds(12));
+            Check(server.FileRequests == requests, "A retired picker must not launch a request on the replacement server.");
+            client.SetBaseUrl(server.Origin); auth.SelectProfile("fixture");
+
+            // Changing viewer must cancel the body read, not just suppress its eventual toast.
+            server.FileAnswer = "held";
+            var retired = await StartSave(41);
+            await Until(() => Directory.GetFiles(folder, "*.partial").Length == 1);
+            auth.SelectProfile("replacement");
+            await retired.Shown.WaitAsync(TimeSpan.FromSeconds(12));
+            await Until(() => Directory.GetFiles(folder, "*.partial").Length == 0);
+            Check(File.ReadAllText(file) == "previous" && !Elements<TextBlock>(notices!).Any(t => t.Text == Interrupted || t.Text == "Download saved"),
+                "The previous viewer's transfer must not commit or notify the new viewer.");
+            auth.SelectProfile("fixture");
+
+            // Leave the first response held across Cancel and a successful save to the same destination.
+            FreshNotices();
+            var first = await StartSave(41);
+            await Until(() => Directory.GetFiles(folder, "*.partial").Length == 1);
+            Invoke(Elements<Button>(first.Dialog).Single(b => Equals(b.Content, first.Dialog.CloseButtonText)));
+            await first.Shown.WaitAsync(TimeSpan.FromSeconds(12));
+            server.FileAnswer = "complete";
             Check(await Save(), "A complete download must report success.");
             await Notice("Download saved");
+            await Until(() => Directory.GetFiles(folder, "*.partial").Length == 0);
+            server.ReleaseBody.TrySetResult(true);
+            Check(!Elements<TextBlock>(notices!).Any(t => t.Text == Interrupted), "Cancel must not show a transfer error.");
+            Program.Log("PASS: Cancel retires the held transfer before a newer save can be overwritten.");
             Check(File.ReadAllText(file) == "complete bytes" && Directory.GetFiles(folder).Length == 1, "A complete download must replace the file with exactly the received bytes.");
             Program.Log("PASS: a complete direct download replaces the chosen file through the staged save.");
 
@@ -130,7 +165,27 @@ internal static class DownloadLimitNativeFixture
             try { Directory.Delete(folder, recursive: true); } catch (IOException) { }
         }
 
-        Task<bool> Save() => (Task<bool>)Call(page, "SaveDirectDownloadToAsync", 42, file)!;
+        // Substitute only the OS picker, so the real version button owns cancellation and request dispatch.
+        async Task<(Task Shown, ContentDialog Dialog, Button Version)> StartSave(int fileId, Task<string?>? destination = null)
+        {
+            var picked = false;
+            Func<FileVersion, string, Task<string?>> pick = (_, _) => { picked = true; return destination ?? Task.FromResult<string?>(file); };
+            var shown = (Task)Call(page, "ShowDirectDownloadPickerAsync", "Native fixture", new[] { new FileVersion { FileId = fileId } }, true, pick)!;
+            var dialog = await Dialog(parent);
+            var version = ((StackPanel)dialog.Content).Children.OfType<Button>().Single();
+            Invoke(version);
+            await Until(() => picked);
+            return (shown, dialog, version);
+        }
+        async Task<bool> Save()
+        {
+            var save = await StartSave(42);
+            await Until(() => save.Shown.IsCompleted || save.Version.IsEnabled);
+            var saved = save.Shown.IsCompleted;
+            if (!saved) save.Dialog.Hide();
+            await save.Shown;
+            return saved;
+        }
         void FreshNotices()
         {
             toasts.Unregister(); if (notices != null) parent.Children.Remove(notices);
@@ -153,6 +208,8 @@ internal static class DownloadLimitNativeFixture
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();
         internal volatile string FileAnswer = "limit";
+        internal volatile int FileRequests;
+        internal readonly TaskCompletionSource<bool> ReleaseBody = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal volatile bool AcceptFirstPage;
         internal volatile int Registrations;
         internal string Origin { get; }
@@ -193,6 +250,7 @@ internal static class DownloadLimitNativeFixture
                 var bytes = Encoding.UTF8.GetBytes(text);
                 var response = $"HTTP/1.1 {status}\r\n{headers}Content-Length: {claimed ?? bytes.Length}\r\nConnection: close\r\n\r\n";
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(response), _stop.Token);
+                if (text == "older bytes") await ReleaseBody.Task.WaitAsync(_stop.Token);
                 await stream.WriteAsync(bytes, _stop.Token);
                 await stream.FlushAsync(_stop.Token);
             }
@@ -204,14 +262,21 @@ internal static class DownloadLimitNativeFixture
             const string Json = "Content-Type: application/json\r\n";
             var limited = ("429 Too Many Requests", "Content-Type: application/problem+json\r\nRetry-After: 30\r\n",
                 """{"type":"https://silo.invalid/docs/api/v2/problems/rate_limited","title":"Rate limited","status":429,"detail":"Concurrent download limit reached."}""", (int?)null);
+            // This deployment delegates the proxy route. The plain route still serves the file directly.
             if (path == "/api/v2/direct-download-proxy")
+                return ("307 Temporary Redirect", "Location: https://proxy.invalid/signed\r\n", "", null);
+            if (path == "/api/v2/direct-download")
+            {
+                FileRequests++;
                 return FileAnswer switch
                 {
                     "limit" => limited,
+                    "held" => ("200 OK", "Content-Type: video/x-matroska\r\n", "older bytes", null),
                     "short" => ("200 OK", "Content-Type: video/x-matroska\r\n", "only the start", 4096),
                     "forbidden" => ("403 Forbidden", Json, "{}", null),
                     _ => ("200 OK", "Content-Type: video/x-matroska\r\n", "complete bytes", null)
                 };
+            }
             if (path == "/api/v2/capabilities/downloads")
                 return ("200 OK", Json, """{"enabled":true,"download_allowed":true,"allowed":true,"bounded_creation":true,"season_download":true,"batch_version":false,"bulk_quality":true,"quality_presets":["original","5mbps"]}""", null);
             if (path == "/api/v2/downloads" && method == "POST")

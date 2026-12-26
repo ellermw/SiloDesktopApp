@@ -262,6 +262,40 @@ public sealed class DownloadFileTransferTests : IDisposable
     }
 
     [Fact]
+    public async Task CancellationAtCommitPreservesNewerSaveAndRemovesPartialFile()
+    {
+        var path = Path.Combine(_directory, "movie.mp4");
+        using var cancellation = new CancellationTokenSource();
+        using var response = Response([1, 2, 3]);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => DownloadFileTransfer.SaveAsync(response, path,
+            cancellation.Token, beforeCommit: () =>
+            {
+                cancellation.Cancel();
+                File.WriteAllBytes(path, [9]);
+            }));
+
+        Assert.Equal(new byte[] { 9 }, await File.ReadAllBytesAsync(path));
+        Assert.Single(Directory.GetFiles(_directory));
+    }
+
+    [Fact]
+    public async Task OriginalSizeVerifiesAResponseWithoutContentLength()
+    {
+        var path = Path.Combine(_directory, "movie.mp4");
+        await File.WriteAllBytesAsync(path, [9]);
+        using var response = Response([1, 2, 3]);
+        response.Content.Headers.ContentLength = null;
+        await Assert.ThrowsAnyAsync<IOException>(() => DownloadFileTransfer.SaveAsync(response, path, expectedLength: 4));
+        Assert.Equal(new byte[] { 9 }, await File.ReadAllBytesAsync(path));
+        using var complete = Response([1, 2, 3]);
+        complete.Content.Headers.ContentLength = null;
+        await DownloadFileTransfer.SaveAsync(complete, path, expectedLength: 3);
+        Assert.Equal(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(path));
+        Assert.Single(Directory.GetFiles(_directory));
+    }
+
+    [Fact]
     public async Task CleanupFailureIdentifiesPartialFileAndRetainsCancellationState()
     {
         using var response = Response([1, 2, 3]);
@@ -309,13 +343,28 @@ public sealed class DownloadFileTransferTests : IDisposable
     [InlineData(HttpStatusCode.Forbidden)]
     [InlineData(HttpStatusCode.NotFound)]
     [InlineData(HttpStatusCode.InternalServerError)]
-    [InlineData(HttpStatusCode.TemporaryRedirect)]
     public void ARefusedSingleFileDownloadReadsAsInTheWebUiVersionPicker(HttpStatusCode status)
         => Assert.Equal("Download could not be started. Check access and try again.",
             DownloadFileTransfer.GetDirectSaveErrorMessage(new HttpRequestException("refused", null, status)));
 
     [Fact]
-    public async Task ATransferTheServerCutsOffLeavesTheChosenFileAloneAndSaysTheConnectionWasInterrupted()
+    public async Task AnUnexpectedRedirectCannotReplaceTheDestination()
+    {
+        var path = Path.Combine(_directory, "movie.mp4");
+        await File.WriteAllBytesAsync(path, [9]);
+        using var response = Response([1, 2, 3]);
+        response.StatusCode = HttpStatusCode.TemporaryRedirect;
+        response.Headers.Location = new Uri("file:///unexpected");
+        await Assert.ThrowsAsync<HttpRequestException>(() => DownloadFileTransfer.SaveAsync(response, path));
+        Assert.Equal(new byte[] { 9 }, await File.ReadAllBytesAsync(path));
+        Assert.Single(Directory.GetFiles(_directory));
+    }
+
+    [Theory]
+    [InlineData("Content-Length: 1000\r\n", "half")]
+    [InlineData("Content-Length: 0\r\n", "")]
+    [InlineData("", "only the start")]
+    public async Task ATransferTheServerCutsOffLeavesTheChosenFileAloneAndSaysTheConnectionWasInterrupted(string length, string body)
     {
         var path = Path.Combine(_directory, "movie.mp4");
         await File.WriteAllBytesAsync(path, [9]);
@@ -329,7 +378,7 @@ public sealed class DownloadFileTransferTests : IDisposable
                 var stream = connection.GetStream();
                 using var reader = new StreamReader(stream, leaveOpen: true);
                 while (!string.IsNullOrEmpty(await reader.ReadLineAsync())) { }
-                await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nhalf"u8.ToArray());
+                await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\n{body}"));
                 await stream.FlushAsync();
             });
             using var client = SiloHttpClientFactory.CreateClient();

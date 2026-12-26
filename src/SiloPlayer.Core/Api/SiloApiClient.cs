@@ -53,7 +53,7 @@ public partial class SiloApiClient
     public const string DefaultClientName = "Silo for Windows";
     public const string ClientFamily = "desktop";
     public event Action? ContextInvalidated;
-    internal event Action? ServerChanged;
+    public event Action? ServerChanged;
     internal event Action? PlaybackConnectionAuthorityChanged;
     private long _requestStatusRevision;
     internal long RequestStatusRevision => Interlocked.Read(ref _requestStatusRevision);

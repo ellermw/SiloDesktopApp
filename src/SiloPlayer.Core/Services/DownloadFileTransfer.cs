@@ -112,8 +112,10 @@ public static class DownloadFileTransfer
             throw new HttpRequestException("The server did not return a complete download.", null, response.StatusCode);
     }
 
+    private static readonly SemaphoreSlim CommitGate = new(1, 1);
+
     public static async Task SaveAsync(HttpResponseMessage response, string destinationPath,
-        CancellationToken cancellationToken = default, Action? beforeCommit = null)
+        CancellationToken cancellationToken = default, Action? beforeCommit = null, long? expectedLength = null)
     {
         EnsureSuccessfulResponse(response);
         cancellationToken.ThrowIfCancellationRequested();
@@ -126,16 +128,26 @@ public static class DownloadFileTransfer
                 81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
                 await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
-                if (response.Content.Headers.ContentLength is { } length && destination.Length != length)
+                // EOF alone (e.g. a connection-close response) cannot prove completeness.
+                var length = response.Content.Headers.ContentLength ?? expectedLength;
+                if (length is null or <= 0)
+                    throw new HttpIOException(HttpRequestError.ResponseEnded, "The server returned an empty or unverifiable download.");
+                if (destination.Length != length || (expectedLength > 0 && destination.Length != expectedLength))
                     throw new IOException("The transfer ended before the complete file was received.");
                 await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
-            cancellationToken.ThrowIfCancellationRequested();
-            beforeCommit?.Invoke();
-            // Staging in the same directory permits a single rename after a
-            // complete transfer and keeps existing destination bytes intact
-            // on transfer, flush, cancellation or replacement failures.
-            File.Move(partial, target, overwrite: true);
+            // Order the final check and rename together. A canceled save cannot pass
+            // its check, pause, and then overwrite a newer commit. Check ownership
+            // only AFTER waiting, including for managed downloads.
+            await CommitGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                beforeCommit?.Invoke();
+                cancellationToken.ThrowIfCancellationRequested();
+                File.Move(partial, target, overwrite: true);
+            }
+            finally { CommitGate.Release(); }
         }
         catch (Exception failure)
         {
