@@ -118,7 +118,8 @@ internal sealed class AdminTvAllowancesCard : IDisposable
         _redundant.Text = Text.T("access.card.redundant");
 
         var kindCaption = U.Text(Text.T("access.card.kind"), 12, medium: true);
-        _kind = U.Named(new ComboBox { Width = 224, Height = 36, MinHeight = 36, FontSize = 14, CornerRadius = new(U.RadiusMd) }, _id + "_Kind", Text.T("access.card.kind"));
+        _kind = U.Named(new ComboBox { Width = 224, Height = 36, MinHeight = 36, FontSize = 14, CornerRadius = new(U.RadiusMd),
+            Background = LogsNativeUi.Brush("AppBackgroundBrush"), BorderBrush = LogsNativeUi.Brush("InputBorderBrush") }, _id + "_Kind", Text.T("access.card.kind"));
         foreach (var kind in new[] { "all", "source", "source_group", "collection" })
             _kind.Items.Add(new ComboBoxItem { Content = Text.T("access.kind." + kind), Tag = kind });
         _kind.SelectedIndex = 1;

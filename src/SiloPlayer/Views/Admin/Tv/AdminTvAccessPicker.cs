@@ -61,6 +61,9 @@ internal sealed class AdminTvAccessPicker : IDisposable
             Style = (Style)Application.Current.Resources["OutlineButtonStyle"], HorizontalContentAlignment = HorizontalAlignment.Stretch,
         }, id, label);
         _button.Tag = this;
+        // It is a select, and looks like the one beside it.
+        _button.Background = LogsNativeUi.Brush("AppBackgroundBrush");
+        _button.BorderBrush = LogsNativeUi.Brush("InputBorderBrush");
 
         _search = U.Named(new TextBox
         {
