@@ -62,13 +62,19 @@ internal static class AdminTvAccessDialog
         body.Children.Add(card.Root);
         body.Children.Add(rule);
 
-        var size = root.Size;
         // One size from the start: the permissions and the check arrive into room that is already there.
         var scroller = SiloPlayer.Helpers.ScrollbarGutter.Reserve(new ScrollViewer
         {
-            Content = body, Width = Math.Max(240, Math.Min(624, size.Width - 96)), Height = Math.Max(160, Math.Min(520, size.Height - 260)),
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         });
+        void Fit()
+        {
+            scroller.Width = Math.Max(240, Math.Min(624, root.Size.Width - 96));
+            scroller.Height = Math.Max(160, Math.Min(520, root.Size.Height - 260));
+        }
+        void Resized(XamlRoot sender, XamlRootChangedEventArgs args) => Fit();
+        Fit();
+        root.Changed += Resized;
 
         var ask = new StackPanel { Spacing = 8 };
         ask.Children.Add(U.Text(AppStrings.Get("web.shell.unsavedChanges.title", fallback: "Discard unsaved changes?"), 16, medium: true));
@@ -126,6 +132,7 @@ internal static class AdminTvAccessDialog
         card.Changed += Changed;
         dialog.Closed += (_, _) =>
         {
+            root.Changed -= Resized;
             card.Changed -= Changed;
             checker?.Dispose();
             checker = null;

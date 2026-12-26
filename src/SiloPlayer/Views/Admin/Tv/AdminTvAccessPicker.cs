@@ -60,6 +60,7 @@ internal sealed class AdminTvAccessPicker : IDisposable
             Content = content, Width = 224, Height = 36, MinHeight = 36, Padding = new(12, 0, 10, 0), CornerRadius = new(U.RadiusMd),
             Style = (Style)Application.Current.Resources["OutlineButtonStyle"], HorizontalContentAlignment = HorizontalAlignment.Stretch,
         }, id, label);
+        _button.Tag = this;
 
         _search = U.Named(new TextBox
         {

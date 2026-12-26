@@ -34,7 +34,7 @@ internal static class AdminUsersNativeFixture
         public bool TryGetLatestSnapshot(string channel, out JsonElement snapshot) { snapshot = default; return false; }
         private sealed class Release : IDisposable { public void Dispose() { } }
     }
-    private sealed class Server : HttpMessageHandler
+    internal sealed class Server : HttpMessageHandler
     {
         internal readonly ConcurrentQueue<string> Requests = new();
         internal bool ReturningDevices, KeyedSession;
