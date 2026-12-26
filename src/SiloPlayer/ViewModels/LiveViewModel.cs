@@ -39,6 +39,8 @@ public sealed class LiveViewModel : IDisposable
         Settings = known;
         Choices = LiveGuidePreferences.Get(local.Load(), serverUrl, profileId);
         Browse = LiveBrowse.Everything.Restore(Choices);
+        // As they were last: the page opens whole, and what changed since is put right in its place.
+        (ChannelCount, FavoriteCount) = (Choices.ChannelCount, Choices.FavoriteCount);
     }
 
     /// <summary>Something the page draws changed. Raised once however many answers came together.</summary>
@@ -77,10 +79,14 @@ public sealed class LiveViewModel : IDisposable
     /// <summary>What the picker's chip says is in use: the group as the list writes it, or the collection.</summary>
     public string? PickName => Browse.Group is { } group
         ? Groups?.FirstOrDefault(candidate => TvGroups.Same(candidate.Name, group))?.Name ?? group
-        : ActiveCollection?.Name;
+        : ActiveCollection?.Name ?? (Collections == null && Browse.CollectionId != null && Browse.CollectionId == Choices.CollectionId ? Choices.CollectionName : null);
 
-    /// <summary>There is something to pick from.</summary>
-    public bool HasPicks => Groups?.Count > 0 || Collections?.Items.Count > 0;
+    /// <summary>There is something to pick from, or it is not known yet that there is nothing: the control keeps its place.</summary>
+    public bool HasPicks => Groups?.Count > 0 || Collections?.Items.Count > 0
+        || Groups == null && _groups?.Read.State.Error == null || Collections == null && _collections?.Read.State.Error == null;
+
+    /// <summary>The lineup has groups to pick from, as far as it is known. An administrator can leave them out.</summary>
+    public bool HasGroups => (Groups?.Count ?? Choices.GroupCount) != 0;
 
     /// <summary>The profile's own write to a collection is on its way: one at a time.</summary>
     public bool IsWritingCollection { get; private set; }
@@ -237,10 +243,18 @@ public sealed class LiveViewModel : IDisposable
     {
         if (next == Browse) return;
         Browse = next;
-        Choices = next.Keep(Choices);
+        Choices = Noted(next.Keep(Choices));
         Save();
         Raise();
     }
+
+    /// <summary>The choices with what the page has read, for the next visit to open with.</summary>
+    private LiveGuideChoices Noted(LiveGuideChoices choices) => choices with
+    {
+        ChannelCount = ChannelCount, FavoriteCount = FavoriteCount, GroupCount = Groups?.Count ?? choices.GroupCount,
+        CollectionName = choices.CollectionId == null ? null
+            : Collections?.Items.Find(collection => collection.Id == choices.CollectionId)?.Name ?? (choices.CollectionId == Choices.CollectionId ? choices.CollectionName : null),
+    };
 
     private void Save()
     {
@@ -268,6 +282,11 @@ public sealed class LiveViewModel : IDisposable
         Collections = _collections!.Read.State.Data ?? Collections;
         Groups = _groups!.Read.State.Data?.Items ?? Groups;
         DropGoneCollection();
+        if (Noted(Choices) is var noted && noted != Choices)
+        {
+            Choices = noted;
+            Save();
+        }
         Changed?.Invoke();
     }
 

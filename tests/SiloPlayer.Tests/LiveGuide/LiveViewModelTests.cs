@@ -98,7 +98,30 @@ public sealed class LiveViewModelTests
         page.ShowAll();
         Assert.True(page.Browse.ShowsAll);
         Assert.Equal("cup", page.Browse.Search);
-        Assert.Equal(new LiveGuideChoices(), p.Kept);
+        Assert.Equal(new LiveGuideChoices { ChannelCount = 12, FavoriteCount = 3, GroupCount = 1 }, p.Kept);
+    }
+
+    [Fact]
+    public void TheNextVisitOpensWithTheCountsOfTheLastAndPutsThemRight()
+    {
+        using var p = new Page { Channels = 41 };
+        p.Open().Dispose();
+        p.Channels = 43;
+        p.H.Advance(120);
+        using var next = new LiveViewModel(p.H.Reads, new LivePageSettings(new SettingsApi(p.H.Client), p.H.Client), p.Local, p.H.Post, Server, "profile-1");
+        // Before anything is asked: the controls have their widths and the lineup its layout.
+        Assert.Equal((41, 3, OnNowLayout.Shelves), (next.ChannelCount, next.FavoriteCount, next.Layout));
+        Assert.True(next is { HasPicks: true, HasGroups: true });
+        next.Activate();
+        p.H.Pump();
+        Assert.Equal((43, 43), (next.ChannelCount, p.Kept.ChannelCount));
+
+        // The collection it was narrowed to is named before the collections are read.
+        next.PickCollection("c1");
+        using var narrowed = new LiveViewModel(p.H.Reads, new LivePageSettings(new SettingsApi(p.H.Client), p.H.Client), p.Local, p.H.Post, Server, "profile-1");
+        Assert.Equal(("c1", "Kids"), (narrowed.Browse.CollectionId, narrowed.PickName));
+        next.PickFavorites();
+        Assert.Null(p.Kept.CollectionName);
     }
 
     [Fact]

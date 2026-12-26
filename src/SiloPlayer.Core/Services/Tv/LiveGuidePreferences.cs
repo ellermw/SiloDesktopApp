@@ -23,6 +23,14 @@ public sealed record LiveGuideChoices
     public bool Favorites { get; init; }
     public string? Group { get; init; }
     public GuideColorBy ColorBy { get; init; } = GuideColorBy.Type;
+    /// <summary>
+    /// What the page read last, not a choice: it opens with these in their places, so its controls and its layout do not change
+    /// when the server has answered again. Null before the first visit.
+    /// </summary>
+    public string? CollectionName { get; init; }
+    public int? ChannelCount { get; init; }
+    public int? FavoriteCount { get; init; }
+    public int? GroupCount { get; init; }
 }
 
 /// <summary>
@@ -52,7 +60,13 @@ public static class LiveGuidePreferences
             CollectionId = kept.Favorites == true || group != null || string.IsNullOrEmpty(kept.Collection) ? null : kept.Collection,
             Group = group,
             ColorBy = kept.ColorBy switch { "channel" => GuideColorBy.Channel, "none" => GuideColorBy.None, _ => GuideColorBy.Type },
+            CollectionName = kept.Favorites == true || group != null || string.IsNullOrEmpty(kept.Collection) ? null : kept.CollectionName,
+            ChannelCount = Counted(kept.Channels),
+            FavoriteCount = Counted(kept.FavoriteChannels),
+            GroupCount = Counted(kept.Groups),
         };
+
+        static int? Counted(int? count) => count >= 0 ? count : null;
     }
 
     /// <summary>Records the choices. True when the settings changed and need saving.</summary>
@@ -74,6 +88,10 @@ public static class LiveGuidePreferences
             Favorites = choices.Favorites ? true : null,
             Group = choices.Group,
             ColorBy = choices.ColorBy == GuideColorBy.Type ? null : choices.ColorBy.ToString().ToLowerInvariant(),
+            CollectionName = choices.CollectionName,
+            Channels = choices.ChannelCount,
+            FavoriteChannels = choices.FavoriteCount,
+            Groups = choices.GroupCount,
         });
         if (list.Count > KeptProfiles) list.RemoveRange(0, list.Count - KeptProfiles);
         return true;

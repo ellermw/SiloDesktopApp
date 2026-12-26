@@ -1,7 +1,9 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Core.Services.Tv;
+using SiloPlayer.Services;
 using Windows.Foundation;
 
 namespace SiloPlayer.Controls.Live;
@@ -30,6 +32,7 @@ internal sealed class LiveChannelCard : LiveChannelCell
     private NextLine _next = null!;
     private Border? _skeletonPicture;
     private double _width;
+    private bool _quiet;
 
     internal LiveChannelCard(LiveContext context) : base(context) { }
 
@@ -153,6 +156,12 @@ internal sealed class LiveChannelCard : LiveChannelCell
 
         _title.Show(Said.Heading, LiveMarks.Of(Said.Program, !Said.Ended));
         _title.Title.Foreground = LiveUi.Resource(Said.Unlisted || Unplayable ? "SecondaryTextBrush" : "PrimaryTextBrush");
+        if (_quiet != Said.Unlisted)
+        {
+            // That there are no listings is a remark, not a title.
+            _quiet = Said.Unlisted;
+            App.Services.GetService<AccessibilityService>()?.SetLayoutTextSize(_title.Title, _quiet ? 14 : 16, 22);
+        }
         ToolTipService.SetToolTip(_title, Said.Heading);
         _second.Set(Said.SecondLine);
         _second.Show(Said.SecondLine.Length > 0);

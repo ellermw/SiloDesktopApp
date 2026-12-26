@@ -24,6 +24,11 @@ public class LiveGuideProfile
     public bool? Favorites { get; set; }
     public string? Group { get; set; }
     public string? ColorBy { get; set; }
+    /// <summary>What the page read last. Display only: it opens with these in their places.</summary>
+    public string? CollectionName { get; set; }
+    public int? Channels { get; set; }
+    public int? FavoriteChannels { get; set; }
+    public int? Groups { get; set; }
 }
 
 public class AppSettings

@@ -28,7 +28,7 @@ public sealed class LiveGuidePreferencesTests
     public void EachProfileOfEachServerKeepsItsOwnAcrossARestart()
     {
         var settings = new AppSettings();
-        var chosen = new LiveGuideChoices { View = LiveView.Guide, Layout = OnNowLayout.List, CompactRows = true, DetailsPanel = false, Favorites = true, Group = "Harbor", ColorBy = GuideColorBy.None };
+        var chosen = new LiveGuideChoices { View = LiveView.Guide, Layout = OnNowLayout.List, CompactRows = true, DetailsPanel = false, Favorites = true, Group = "Harbor", ColorBy = GuideColorBy.None, ChannelCount = 1204, FavoriteCount = 0, GroupCount = 7 };
         Assert.True(Set(settings, chosen));
         Assert.False(Set(settings, chosen)); // nothing to save
         Assert.True(Set(settings, new() { CollectionId = "col-1", ColorBy = GuideColorBy.Channel }, "b"));
@@ -68,7 +68,7 @@ public sealed class LiveGuidePreferencesTests
         {
             Directory.CreateDirectory(directory);
             File.WriteAllText(Path.Combine(directory, "settings.json"),
-                """{"liveGuideProfiles":[null,{"key":null},{"key":"https://silo.invalid|a","view":"sideways","layout":"wall","colorBy":"rainbow","collection":"c","group":"  "}]}""");
+                """{"liveGuideProfiles":[null,{"key":null},{"key":"https://silo.invalid|a","view":"sideways","layout":"wall","colorBy":"rainbow","collection":"c","group":"  ","channels":-1}]}""");
             var settings = new SettingsService(directory).Load();
             Assert.Equal(new LiveGuideChoices { CollectionId = "c" }, Get(settings));
             File.WriteAllText(Path.Combine(directory, "settings.json"), """{"liveGuideProfiles":null}""");

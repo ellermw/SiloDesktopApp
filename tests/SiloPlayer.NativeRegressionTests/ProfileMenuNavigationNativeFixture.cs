@@ -71,6 +71,7 @@ internal static class ProfileMenuNavigationNativeFixture
             serviceCollection.AddTransient<WatchlistViewModel>().AddTransient<FavoritesViewModel>().AddTransient<CollectionsViewModel>();
         if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_UPDATES") == "1")
             AppUpdateNativeFixture.Configure(serviceCollection);
+        if (LivePageNativeFixture.Selected) LivePageNativeFixture.Configure(serviceCollection);
         await using var provider = serviceCollection.BuildServiceProvider();
         servicesField.SetValue(null, provider); MainWindow? window = null; var fixtureWindowClosed = false;
         var traced = 0;
@@ -123,6 +124,11 @@ internal static class ProfileMenuNavigationNativeFixture
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "sidebar-detached-publication")
             {
                 await SidebarPublicationNativeFixture.RunDetachedAsync(window, provider);
+                return;
+            }
+            if (LivePageNativeFixture.Selected)
+            {
+                await LivePageNativeFixture.RunAsync(window, provider);
                 return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "issues-list")
@@ -653,6 +659,7 @@ internal static class ProfileMenuNavigationNativeFixture
             if (HoldCreate && path == "/api/v2/collections" && request.Method == HttpMethod.Post) return HoldCreateAsync();
             if (path.StartsWith("/api/v2/collections/held-create", StringComparison.Ordinal)) Interlocked.Increment(ref FollowUps);
             if (path.StartsWith("/fixture-pictures/held-", StringComparison.Ordinal)) return HoldPictureAsync(request);
+            if (LivePageNativeFixture.Selected && LivePageNativeFixture.RespondAsync(request, ct) is { } live) return live;
             if (ProfilePictureProbe.Answer(request) is { } picture) return Task.FromResult(picture);
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "grid-columns" && GridColumnsNativeFixture.RespondAsync(request) is { } grid)
                 return grid;

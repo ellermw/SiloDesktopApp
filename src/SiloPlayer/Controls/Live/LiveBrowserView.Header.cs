@@ -40,6 +40,9 @@ internal sealed partial class LiveBrowserView
     private double _width = 1200;
     private Action? _dialogClose;
 
+    // The room of a count that is not known yet: a lineup of some hundred channels, on a profile's very first visit.
+    private const string Uncounted = "000";
+
     /// <summary>A pill of the page's toolbars: an icon, a label and a count, filled with the accent while it is the one in use.</summary>
     private sealed class Chip
     {
@@ -88,13 +91,14 @@ internal sealed partial class LiveBrowserView
             AutomationProperties.SetItemStatus(Button, on ? "Selected" : "");
         }
 
-        /// <summary>The label, or its icon alone: then the label is its name and its tip.</summary>
-        internal void Say(string label, bool labelled, string? count = null)
+        /// <summary>The label, or its icon alone: then the label is its name and its tip. A count on its way has its room already.</summary>
+        internal void Say(string label, bool labelled, string? count = null, bool counting = false)
         {
             Label.Set(label);
             Label.Show(labelled || _icon == null);
-            Count.Set(count ?? "");
-            Count.Show(!string.IsNullOrEmpty(count));
+            Count.Set(count ?? (counting ? Uncounted : ""));
+            Count.Opacity = count == null ? 0 : 1;
+            Count.Show(Count.Text.Length > 0);
             Button.Named(string.IsNullOrEmpty(count) ? label : label + ", " + count);
             var tip = Label.Visibility == Visibility.Visible ? null : label;
             if (ToolTipService.GetToolTip(Button) as string != tip) ToolTipService.SetToolTip(Button, tip);
@@ -181,7 +185,9 @@ internal sealed partial class LiveBrowserView
     private void DrawHeader()
     {
         _title.Set(LiveStrings.Get("web.tv.title", "Live"));
-        _momentCount.Text = _model.ChannelCount is { } count ? LiveProgramText.Separator + LiveStrings.Channels(count) : "";
+        _momentCount.Text = LiveProgramText.Separator + LiveStrings.Channels(_model.ChannelCount ?? 100);
+        // The zone's pill stands after the count, so the count has its room before it is known.
+        _momentCount.Foreground = _model.ChannelCount == null ? LiveUi.Clear : LiveUi.Resource("SecondaryTextBrush");
         DrawClock();
         var (label, placeholder) = (LiveStrings.Get("web.tv.search.label", "Search channels and shows"), LiveStrings.Get("web.tv.search.placeholder", "Search channels or shows"));
         _search.Named(label);
@@ -202,6 +208,7 @@ internal sealed partial class LiveBrowserView
         var now = _context.Now == default ? _reads.Clock.Now : _context.Now;
         var text = _context.Time.Day(now) + LiveProgramText.Separator + _context.Time.Time(now);
         if (_momentNow.Text != text) _momentNow.Text = text;
+        AutomationProperties.SetName(_moment, text + (_model.ChannelCount == null ? "" : _momentCount.Text));
         _zoneText.Set(TvTimeZones.Abbreviation(_context.Time.ZoneId, now));
         var zone = TvTimeZones.Name(_context.Time.ZoneId, now);
         _zone.Named(LiveStrings.Get("web.tv.timeZone.button", $"Times in {zone}", ("zone", zone)), tip: true);
@@ -260,9 +267,9 @@ internal sealed partial class LiveBrowserView
     {
         var (browse, wide, labelled) = (_model.Browse, _width >= 1024, _width >= 640);
         AutomationProperties.SetName(_filters, LiveStrings.Get("web.tv.guide.filterLabel", "Channels shown"));
-        _all.Say(LiveStrings.Get("web.tv.guide.all", "All"), true, _model.ChannelCount is { } count ? LiveStrings.Count(count) : null);
+        _all.Say(LiveStrings.Get("web.tv.guide.all", "All"), true, _model.ChannelCount is { } count ? LiveStrings.Count(count) : null, counting: true);
         _all.Set(browse.ShowsAll);
-        _favorites.Say(LiveStrings.Get("web.tv.guide.favorites", "Favorites"), true, _model.FavoriteCount is { } favorites ? LiveStrings.Count(favorites) : null);
+        _favorites.Say(LiveStrings.Get("web.tv.guide.favorites", "Favorites"), true, _model.FavoriteCount is { } favorites ? LiveStrings.Count(favorites) : null, counting: true);
         _favorites.Set(browse.Favorites);
 
         var type = LiveStrings.Get("web.tv.typeFilter.label", "Program type");
@@ -274,14 +281,14 @@ internal sealed partial class LiveBrowserView
         _picked.Show(picked != null);
         _pick.Button.Show(picked == null && _model.HasPicks);
         // An administrator can leave the sources' groups out: only collections are picked from then.
-        _pick.Say(_model.Groups is { Count: 0 } ? LiveStrings.Get("web.tv.picker.collections", "Collections") : LiveStrings.Get("web.tv.picker.title", "Collections and groups"), labelled);
+        _pick.Say(!_model.HasGroups ? LiveStrings.Get("web.tv.picker.collections", "Collections") : LiveStrings.Get("web.tv.picker.title", "Collections and groups"), labelled);
         if (picked != null)
         {
             _pickedText.Set(picked);
             _pickedName.Named(picked, tip: true);
             _pickedRemove.Named(LiveStrings.Get("web.tv.groups.remove", $"Stop showing only {picked}", ("group", picked)), tip: true);
         }
-        _hide.Button.Show(_model.ActiveCollection != null);
+        _hide.Button.Show(_model.Browse.CollectionId != null);
         _hide.Button.IsEnabled = !_model.IsWritingCollection;
         _hide.Say(LiveStrings.Get("web.tv.guide.hideCollection", "Hide collection"), wide);
         _manage.Say(LiveStrings.Get("web.tv.collections.manage", "Manage collections"), wide);
