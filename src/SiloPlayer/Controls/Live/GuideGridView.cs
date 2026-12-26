@@ -61,6 +61,10 @@ internal sealed partial class GuideGridView : UserControl
     private bool _pending, _awaitsLayout;
     private long _pendingSince, _movedAt;
     private bool _working, _workQueued;
+    // Rows go by, and time does not: rows that come are drawn for what is on screen, and the rest of them as the view rests.
+    private bool _rolling;
+    private double _seenLeft;
+    private long _acrossAt;
 
     internal GuideGridView(FullGuideViewModel model, LiveContext context)
     {
@@ -313,6 +317,8 @@ internal sealed partial class GuideGridView : UserControl
     {
         (left, top) = (Math.Clamp(left, 0, _layout.MaxLeft), Math.Clamp(top, 0, _layout.MaxTop(RowCount)));
         var there = !_pending && Math.Abs(left - _scroller.HorizontalOffset) < .5 && Math.Abs(top - _scroller.VerticalOffset) < .5;
+        // A jump draws what it shows; what is beside that comes as the view rests.
+        if (!there) (_seenLeft, _rolling, _drawing.Across) = (left, true, false);
         if (!there) (_toLeft, _toTop, _pending, _pendingSince) = (left, top, true, Stopwatch.GetTimestamp());
         Work(all: true);
         if (!there) Follow();
@@ -325,6 +331,7 @@ internal sealed partial class GuideGridView : UserControl
         if (Math.Abs(_scroller.HorizontalOffset - _toLeft) < .5 && Math.Abs(_scroller.VerticalOffset - _toTop) < .5)
         {
             _pending = false;
+            if (_rolling && !_rest.IsEnabled) _rest.Start();
             return;
         }
         // A list that has just come, or grown, is as tall as it is only after the next layout.
@@ -353,12 +360,22 @@ internal sealed partial class GuideGridView : UserControl
             _pending = false;
         }
         _movedAt = Stopwatch.GetTimestamp();
+        SeeMotion(_scroller.HorizontalOffset);
         if (!_rest.IsEnabled) _rest.Start();
         _card.Away();
         HideHover();
         Report();
         DrawRuler();
         if (NeedsWork()) QueueWork();
+    }
+
+    /// <summary>Which way the view goes: across, programs are made well ahead of it; down, only those that will be on screen.</summary>
+    private void SeeMotion(double left)
+    {
+        if (Math.Abs(left - _seenLeft) >= .5) _acrossAt = Stopwatch.GetTimestamp();
+        _seenLeft = left;
+        _drawing.Across = Stopwatch.GetElapsedTime(_acrossAt).TotalMilliseconds < 250;
+        _rolling = !_drawing.Across;
     }
 
     /// <summary>Tells the guide where the viewer is: that decides what is read.</summary>
@@ -386,8 +403,13 @@ internal sealed partial class GuideGridView : UserControl
         if (Stopwatch.GetElapsedTime(_movedAt).TotalMilliseconds < 100) return;
         _rest.Stop();
         _drawing.Left = Left;
+        if (_rolling)
+        {
+            _rolling = false;
+            QueueWork();
+        }
         // What a cell under the column says is cut to what is in view now, to the pixel.
-        foreach (var row in _byRow.Values) row.Lane.Fit();
+        foreach (var row in _byRow.Values) row.Fit(_drawing, exact: true);
         PlaceFailed();
         DrawMarks();
         Rehover();
@@ -399,8 +421,11 @@ internal sealed partial class GuideGridView : UserControl
     {
         if (_workQueued) return false;
         var rows = _layout.RowsAt(Top, RowCount);
-        return _layout.WindowAt(Left) != _drawing.Window || rows != _drawn;
+        return Window != _drawing.Window || rows != _drawn;
     }
+
+    /// <summary>The time rows are drawn for now. One that is drawn for more stays as it is.</summary>
+    private GuideSpan Window => _layout.WindowAt(Left, _rolling ? GuideLayout.Step : GuideLayout.Overscan);
 
     private GuideRange _drawn = new(0, -1);
 
@@ -431,7 +456,7 @@ internal sealed partial class GuideGridView : UserControl
         var count = RowCount;
         var shown = _layout.RowsAt(Top, count);
         _drawn = shown;
-        (_drawing.Left, _drawing.Window) = (Left, _layout.WindowAt(Left));
+        (_drawing.Left, _drawing.Window) = (Left, Window);
         var (first, last) = (Math.Max(0, shown.From - GuideLayout.OverscanRows), Math.Min(count - 1, shown.To + GuideLayout.OverscanRows));
         var (placed, unfinished) = (false, false);
         foreach (var row in _rows)
@@ -462,7 +487,11 @@ internal sealed partial class GuideGridView : UserControl
         {
             var row = _sheet?.RowAt(index);
             var held = _byRow.GetValueOrDefault(index);
-            if (held?.IsDrawn(index, row, _drawing.Window, _version) == true) return;
+            if (held?.IsDrawn(index, row, _drawing.Window, _version) == true)
+            {
+                held.Fit(_drawing, exact: all);
+                return;
+            }
             if (!(all && onScreen) && Stopwatch.GetElapsedTime(started).TotalMilliseconds > BudgetMs)
             {
                 unfinished = true;

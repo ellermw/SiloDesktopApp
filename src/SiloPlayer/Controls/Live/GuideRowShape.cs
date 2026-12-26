@@ -31,9 +31,10 @@ internal sealed class GuideRowShape
     /// <summary>What was drawn last: the row, the window of time, and the version of how everything is drawn.</summary>
     private GuideSpan _window;
     private int _version = -1;
+    private double _fitLeft;
 
     internal bool IsDrawn(int index, GuideRow? row, GuideSpan window, int version)
-        => Index == index && ReferenceEquals(Row, row) && _version == version && (row == null || _window == window);
+        => Index == index && ReferenceEquals(Row, row) && _version == version && (row == null || _window.FromMs <= window.FromMs && _window.ToMs >= window.ToMs);
 
     /// <summary>Draws a row; without one, its place.</summary>
     internal void Show(int index, GuideRow? row, GuideDrawing drawing, int version)
@@ -41,7 +42,7 @@ internal sealed class GuideRowShape
         var redraw = _version != version;
         Index = index;
         Row = row;
-        (_window, _version) = (drawing.Window, version);
+        (_window, _version, _fitLeft) = (drawing.Window, version, drawing.Left);
         Header.Index = index;
         if (row == null)
         {
@@ -51,6 +52,15 @@ internal sealed class GuideRowShape
         }
         Header.Show(row.Channel, redraw);
         Lane.Show(row, redraw);
+    }
+
+    /// <summary>A row that is drawn for where the view is now has its programs say what fits there.</summary>
+    /// <param name="exact">To the pixel, and not only for each step: the view jumped, or stands.</param>
+    internal void Fit(GuideDrawing drawing, bool exact)
+    {
+        if (Row == null || _fitLeft == drawing.Left || !exact && Math.Floor(_fitLeft / GuideLayout.Step) == Math.Floor(drawing.Left / GuideLayout.Step)) return;
+        _fitLeft = drawing.Left;
+        Lane.Fit();
     }
 
     /// <summary>Holds a row's place until there is time to draw it.</summary>

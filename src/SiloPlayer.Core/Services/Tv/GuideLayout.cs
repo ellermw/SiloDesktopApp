@@ -35,10 +35,11 @@ public readonly record struct GuideLayout(GuideFrame Frame, double PixelsPerMs, 
     public GuideSpan TimeAt(double left) => new(At(left), At(left + LanesWidth));
 
     /// <summary>The time programs are made for, on whole steps: the view and a little on both sides of it.</summary>
-    public GuideSpan WindowAt(double left)
+    /// <param name="beside">How much on each side. While the rows go by, what is beside the view waits until they rest.</param>
+    public GuideSpan WindowAt(double left, double beside = Overscan)
     {
         var start = Math.Floor(left / Step) * Step;
-        return new(At(start - Overscan), At(start + Step + LanesWidth + Overscan));
+        return new(At(start - beside), At(start + Step + LanesWidth + beside));
     }
 
     /// <summary>The rows on screen, the first and the last; (0, -1) for none.</summary>

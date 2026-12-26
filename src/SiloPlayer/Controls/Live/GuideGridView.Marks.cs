@@ -22,6 +22,7 @@ internal sealed partial class GuideGridView
     private readonly List<FailedBand> _failedBands = [];
     private readonly List<(bool Failed, Rect At)> _said = [];
     private readonly LiveSkeleton _places = new();
+    private bool _placesShown;
     private (int Rows, double Height, double Width, double Left, double Top) _placesFor;
     private (double Start, double Most) _pictureAt;
     // The keyboard's place shows once a key brought the viewer to it, not for a press.
@@ -268,14 +269,15 @@ internal sealed partial class GuideGridView
         DrawPlaces();
     }
 
-    private void PlaceFailed() { foreach (var band in _failedBands) if (band.Element.Parent != null) band.Show(band.At, Left); }
+    private void PlaceFailed() { foreach (var band in _failedBands) if (_failed.Children.Contains(band.Element)) band.Show(band.At, Left); }
 
     /// <summary>Before the first answer each row has a bar where its programs will be.</summary>
     private void DrawPlaces()
     {
         if (_sheet != null)
         {
-            if (_places.Parent != null) _loading.Children.Remove(_places);
+            if (_placesShown) _loading.Children.Remove(_places);
+            _placesShown = false;
             return;
         }
         var of = (RowCount, _layout.RowHeight, _layout.LanesWidth, Left, Top);
@@ -292,6 +294,7 @@ internal sealed partial class GuideGridView
             _places.Width = _layout.LanesWidth;
             Canvas.SetLeft(_places, Left);
         }
-        if (_places.Parent == null) _loading.Children.Add(_places);
+        if (!_placesShown) _loading.Children.Add(_places);
+        _placesShown = true;
     }
 }

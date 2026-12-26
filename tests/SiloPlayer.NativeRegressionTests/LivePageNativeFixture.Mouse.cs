@@ -9,7 +9,8 @@ using SiloPlayer.Core.Services.Tv;
 using Windows.Foundation;
 
 // The Full Guide under the real mouse (selector live-guide-mouse). It takes the pointer of this machine for about half a minute, so
-// it is a selector of its own: it waits until nobody moves the mouse, and does nothing when somebody goes on.
+// it is a selector of its own: it waits until nobody has touched the mouse or the keyboard for a while, as the window comes to the
+// front and would take what is typed, and does nothing when somebody goes on.
 internal static partial class LivePageNativeFixture
 {
     private static async Task GuideMouseAsync(IServiceProvider provider)
@@ -19,7 +20,7 @@ internal static partial class LivePageNativeFixture
         var guide = await OpenGuideAsync(provider);
         if (!await Mouse.IsFreeAsync())
         {
-            Program.Log("INFO: somebody uses the mouse of this machine: the guide was not tried with it.");
+            Program.Log("INFO: somebody uses this machine: the guide was not tried with its mouse.");
             return;
         }
         using var mouse = new Mouse();
@@ -216,15 +217,15 @@ internal static partial class LivePageNativeFixture
             SetForegroundWindow(_handle);
         }
 
-        /// <summary>Whether the pointer has stood still for two seconds, within a minute.</summary>
+        /// <summary>Whether nobody has touched the mouse or the keyboard for a minute, within two.</summary>
         internal static async Task<bool> IsFreeAsync()
         {
-            for (var (still, waited) = (0, 0); waited < 600; waited++)
+            for (var waited = 0; waited < 120; waited++)
             {
-                if (!GetCursorPos(out var one)) return false;
-                await Task.Delay(100);
-                still = GetCursorPos(out var other) && one.X == other.X && one.Y == other.Y ? still + 1 : 0;
-                if (still >= 20) return true;
+                var last = new LastInput { Size = 8 };
+                if (!GetLastInputInfo(ref last)) return false;
+                if (unchecked((uint)Environment.TickCount - last.Time) >= 60_000) return true;
+                await Task.Delay(1000);
             }
             return false;
         }
@@ -264,6 +265,8 @@ internal static partial class LivePageNativeFixture
         }
 
         [StructLayout(LayoutKind.Sequential)] private struct ScreenPoint { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] private struct LastInput { public uint Size, Time; }
+        [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInput input);
         [DllImport("user32.dll")] private static extern bool GetCursorPos(out ScreenPoint point);
         [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref ScreenPoint point);

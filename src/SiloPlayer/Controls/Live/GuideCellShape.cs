@@ -29,6 +29,8 @@ internal sealed class GuideDrawing
     internal long NowMs { get; set; }
     /// <summary>Where the lanes are scrolled to, in their own pixels.</summary>
     internal double Left { get; set; }
+    /// <summary>The view moves in time, or did a moment ago.</summary>
+    internal bool Across { get; set; }
     /// <summary>The time cells are made for.</summary>
     internal GuideSpan Window { get; set; }
     internal string? SelectedKey { get; set; }
@@ -86,7 +88,9 @@ internal sealed class GuideCellShape : Panel
     private LiveMark _mark;
     private GuideCellPaint _paint;
     private double _shift, _needs, _stuckLeft = double.NaN, _stuckMost;
-    private bool _trimmed, _info, _drawn, _parked;
+    private bool _trimmed, _info, _drawn, _parked, _written;
+    // The parts of the cell the compositor moves, and those it moves for the place the cell has now: a bit for each.
+    private int _moving, _stuck;
 
     internal GuideCellShape(GuideDrawing drawing)
     {
@@ -162,9 +166,9 @@ internal sealed class GuideCellShape : Panel
         var body = text.At(Span - shift, _drawing.Compact, _drawing.Wide && _drawing.SelectedKey == cell.Key);
         if (!_drawing.Wide && body.Stack) body = body with { Stack = false };
         var mark = body.Marked ? LiveMarks.Of(cell.Program, OnNow) : LiveMark.None;
-        Stick(left);
         if (!force && body == _body && mark == _mark)
         {
+            Stick(left);
             if (shift == _shift) return;
             var room = Span - shift;
             _shift = shift;
@@ -174,53 +178,63 @@ internal sealed class GuideCellShape : Panel
         }
         (_body, _mark, _shift) = (body, mark, shift);
         Write(text);
+        Stick(left);
         InvalidateMeasure();
     }
 
+    /// <summary>
+    /// Hands the cell's texts to the compositor when the column can come over it before it is looked at again: soon while the view
+    /// moves in time. Each costs a little, and few cells are ever cut: the others are left alone.
+    /// </summary>
     private void Stick(double left)
     {
         var most = Math.Max(0, Span - 44);
-        if (_drawing.Sticky is not { } sticky || most <= 0 || Start > left + GuideLayout.Overscan || End < left - GuideLayout.Overscan) return;
-        if (_stuckLeft == Start && _stuckMost == most) return;
-        (_stuckLeft, _stuckMost) = (Start, most);
-        foreach (var part in Parts()) sticky.ToStart(part, Start, most);
+        var room = _drawing.Across ? GuideLayout.Overscan : GuideLayout.Step + 80;
+        if (_drawing.Sticky is not { } sticky || most <= 0 || Start > left + room || End < left - room)
+        {
+            // Taken for another program, it does not keep the last one's place in the view.
+            if (_stuckLeft != Start) Unstick();
+            return;
+        }
+        var again = _stuckLeft != Start || _stuckMost != most;
+        // Written anew, other parts of it can be shown.
+        if (!again && !_written) return;
+        _written = false;
+        if (again) (_stuckLeft, _stuckMost, _stuck) = (Start, most, 0);
+        for (var at = 0; at < PartCount; at++)
+        {
+            if ((_stuck & 1 << at) != 0 || PartAt(at) is not { Visibility: Visibility.Visible } part) continue;
+            sticky.ToStart(part, Start, most);
+            _stuck |= 1 << at;
+            _moving |= 1 << at;
+        }
         // Its text can run past its end until it is cut to what is in view: it is not seen over the next cell.
         if (_clip == null) Clip = _clip = new();
-        InvalidateMeasure();
+        if (again) InvalidateMeasure();
     }
 
     /// <summary>The elements that stay in view while the cell runs under the column.</summary>
-    private IEnumerable<UIElement> Parts()
-    {
-        yield return _title;
-        yield return _second;
-        if (_small != null) yield return _small;
-        if (_plain != null) yield return _plain;
-        if (_tail != null) yield return _tail;
-        if (_badge != null) yield return _badge;
-        if (_stack != null) yield return _stack;
-    }
+    private const int PartCount = 7;
+    private UIElement? PartAt(int at) => at switch { 0 => _title, 1 => _second, 2 => _small, 3 => _plain, 4 => _tail, 5 => _badge, _ => _stack };
 
     /// <summary>The compositor's animations start anew: the scroller they follow is another one.</summary>
     internal void Unstick()
     {
         if (double.IsNaN(_stuckLeft)) return;
-        foreach (var part in Parts()) GuideSticky.Release(part);
-        _stuckLeft = double.NaN;
+        for (var at = 0; at < PartCount; at++) if ((_moving & 1 << at) != 0) GuideSticky.Release(PartAt(at)!);
+        (_stuckLeft, _stuck, _moving) = (double.NaN, 0, 0);
         Clip = _clip = null;
     }
 
     private T Add<T>(T element) where T : UIElement
     {
         Children.Add(_drawing.Read(element));
-        if (!double.IsNaN(_stuckLeft)) _drawing.Sticky?.ToStart(element, _stuckLeft, _stuckMost);
         return element;
     }
 
     private void Write(GuideCellText text)
     {
-        // A cell taken for another program does not keep the last one's place in the view.
-        if (_stuckLeft != Start) Unstick();
+        _written = true;
         var plain = _body.Lines == GuideCellLines.One && text.Kind == GuideCellKind.Unlisted;
         var small = _body.Lines == GuideCellLines.Small;
         var titled = _body.Lines is GuideCellLines.One or GuideCellLines.Two && !plain;

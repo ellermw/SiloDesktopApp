@@ -82,6 +82,7 @@ internal static partial class LivePageNativeFixture
             Server.Hold = null;
             await Until(() => guide.IsFilled, "the guide fills");
             await Until(() => Shows(page, "Arrow keys move through the guide. Enter watches the channel. Space shows details."), "and the details beside it");
+            await Until(() => Shows(page, "19,500 channels"), "and the channels are counted");
             await Task.Delay(800);
             var after = GuideRegions(page, guide);
             foreach (var (name, was) in before)
@@ -166,7 +167,8 @@ internal static partial class LivePageNativeFixture
                 Check(guide.Model.Selected!.Cell.Key == selected && guide.Grid.FocusState != FocusState.Unfocused, "the selection and the focus stay");
                 if (added > 0) continue;
                 var now = guide.CellsOnScreen();
-                Check(cells.Count > 20 && cells.All(pair => now.TryGetValue(pair.Key, out var cell) && ReferenceEquals(cell, pair.Value)), $"and all {cells.Count} programs on screen keep their elements");
+                var other = cells.Where(pair => !now.TryGetValue(pair.Key, out var cell) || !ReferenceEquals(cell, pair.Value)).Select(pair => pair.Key).ToList();
+                Check(cells.Count > 20 && other.Count == 0, $"and all {cells.Count} programs on screen keep their elements" + (other.Count == 0 ? "" : ", but not " + string.Join(", ", other.Take(12))));
             }
         });
 
@@ -457,7 +459,10 @@ internal static partial class LivePageNativeFixture
                 if (row == null || index < rows.From || index > rows.To) continue;
                 var lane = shape.GetType().GetProperty("Lane", Any)!.GetValue(shape)!;
                 foreach (var cell in (IEnumerable)lane.GetType().GetProperty("Cells", Any)!.GetValue(lane)!)
-                    found[row.Channel.Id + " " + ((GuideCell)cell!.GetType().GetProperty("Cell", Any)!.GetValue(cell)!).Key] = cell;
+                {
+                    var program = (GuideCell)cell!.GetType().GetProperty("Cell", Any)!.GetValue(cell)!;
+                    if (Layout.X(program.EndMs) > Scroller.HorizontalOffset && Layout.X(program.StartMs) < Scroller.HorizontalOffset + Layout.LanesWidth) found[row.Channel.Id + " " + program.Key] = cell;
+                }
             }
             return found;
         }

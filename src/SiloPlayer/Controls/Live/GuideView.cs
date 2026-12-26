@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Input;
@@ -41,6 +42,8 @@ internal sealed class GuideView : Grid, ILiveView
     private readonly Border _aside;
     private readonly ProgramPanelView _panel;
     private readonly LiveSkeleton _panelPlace = new();
+    // Not told by its parent: WinUI gives none to what is not in the window yet.
+    private bool _panelWaits = true;
     private readonly Border _bar;
     private readonly Grid _barContent = LiveUi.Columns(12, LiveUi.Auto, LiveUi.Star, LiveUi.Auto, LiveUi.Auto);
     private readonly ChannelTile _barTile = new(36, 8, 12) { VerticalAlignment = VerticalAlignment.Center };
@@ -58,6 +61,11 @@ internal sealed class GuideView : Grid, ILiveView
     private bool _roomy = true, _wide = true, _short;
     private bool _drawingNow, _drawAgain;
     private uint _palette;
+    // A held arrow key passes more programs than can be read: the details beside the grid follow it a few times a second.
+    private static readonly TimeSpan PanelPace = TimeSpan.FromMilliseconds(160);
+    private readonly DispatcherTimer _panelSoon = new() { Interval = PanelPace };
+    private LiveProgramPanel? _panelShown;
+    private long _panelDrawn;
 
     internal GuideView(LiveContext context, LiveViewModel page, TvReadCoordinator reads, Action<Action> post, Action<string> openTitle)
     {
@@ -156,6 +164,7 @@ internal sealed class GuideView : Grid, ILiveView
         _grid.DetailsAsked += OpenDetails;
         _model.TargetLeft += _page.LeaveTarget;
         _model.Changed += Draw;
+        _panelSoon.Tick += (_, _) => DrawBeside();
         KeyDown += (_, args) =>
         {
             if (args.Handled || args.Key != VirtualKey.Escape || !_roomy || !_page.Choices.DetailsPanel || _aside.Visibility != Visibility.Visible) return;
@@ -251,6 +260,7 @@ internal sealed class GuideView : Grid, ILiveView
         LiveChannelFindings.Changed -= OnFinding;
         _sheet?.Close();
         _grid.CloseCard();
+        _panelSoon.Stop();
         _model.Deactivate();
     }
 
@@ -457,16 +467,35 @@ internal sealed class GuideView : Grid, ILiveView
         _bar.Show(!_roomy && (panel != null || waiting));
         details.IsShown = panel != null && (beside || _sheet != null);
         _panel.Show(panel != null);
-        if (panel == null)
+        // Taken out rather than hidden: a pulse that nobody sees stops.
+        if (_panelWaits != (panel == null))
         {
-            if (_panelPlace.Parent == null) ((Grid)_aside.Child).Children.Add(_panelPlace);
+            _panelWaits = panel == null;
+            if (_panelWaits) ((Grid)_aside.Child).Children.Add(_panelPlace);
+            else ((Grid)_aside.Child).Children.Remove(_panelPlace);
         }
-        else if (_panelPlace.Parent != null) ((Grid)_aside.Child).Children.Remove(_panelPlace);
-        if (beside && panel != null) _panel.Show(panel, details.About, details.Own);
+        DrawBeside();
         if (!_roomy) DrawBar(panel);
         if (_sheet == null) return;
         if (panel == null) _sheet.Close();
         else _sheet.View.Show(panel, details.About, details.Own);
+    }
+
+    private void DrawBeside()
+    {
+        _panelSoon.Stop();
+        var details = _model.Details;
+        if (!_roomy || !_page.Choices.DetailsPanel || details.Panel is not { } panel) return;
+        if (!ReferenceEquals(panel, _panelShown))
+        {
+            if (_panelShown != null && Stopwatch.GetElapsedTime(_panelDrawn) < PanelPace)
+            {
+                _panelSoon.Start();
+                return;
+            }
+            (_panelShown, _panelDrawn) = (panel, Stopwatch.GetTimestamp());
+        }
+        _panel.Show(panel, details.About, details.Own);
     }
 
     private void DrawBar(LiveProgramPanel? panel)
