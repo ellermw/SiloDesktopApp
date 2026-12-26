@@ -12,6 +12,7 @@ using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Tv;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Tv;
+using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.Views;
 using Windows.Foundation;
@@ -150,6 +151,11 @@ internal static partial class LivePageNativeFixture
             Check(ReferenceEquals(CellOf(page, "ch-1"), card) && star.FocusState != FocusState.Unfocused, "the card stays, and the star keeps the focus");
             Press(star);
             await Until(() => Server.Written.Contains("DELETE favorites/ch-1") && Shows(page, "12"), "and back again");
+            Server.FailWrites = true;
+            Press(star);
+            await Until(() => Descendants((FrameworkElement)s_root.FindName("ToastHost")).OfType<TextBlock>().Any(text => text.Text.Contains("The server is busy.", StringComparison.Ordinal)), "a star the server refuses is said");
+            Check(!ItemOf(CellOf(page, "ch-1"))!.Channel.Favorite, "and turns back");
+            Server.FailWrites = false;
             Press(Named<Button>(card, "Watch 101 Harbor News 24"));
             await Until(() => player.Opened.Count == 1, "the picture plays the channel");
             Check(player.Opened[0] is { ChannelId: "ch-1", ProfileId: "first", Replace: false }, "with the channel, the profile and the way back: " + player.Opened[0]);
@@ -551,7 +557,7 @@ internal static partial class LivePageNativeFixture
             Program.Log($"FAIL: live page, {name}: {error.GetType().Name}: {error.Message}\n{error.StackTrace}");
             try { await CaptureAsync(s_root, "failed-" + name.Replace(' ', '-').Replace(',', '-') + ".png"); if (Overlay() is { } open) { await CaptureAsync(open, "failed-" + name.Replace(' ', '-') + "-dialog.png"); await CloseOverlayAsync(); } }
             catch (Exception second) { Program.Log("INFO: no capture: " + second.Message); }
-            (Server.FailOnNow, Server.RefuseSearch, Server.NoChannels) = (false, false, false);
+            (Server.FailOnNow, Server.RefuseSearch, Server.NoChannels, Server.FailWrites) = (false, false, false, false);
             Server.Hold?.TrySetResult();
             Server.Hold = null;
         }
