@@ -222,7 +222,12 @@ public sealed partial class ItemDetailPage
         var dialog = new CatchMeUpDialog(session, _selectedVersion?.PresentationPartTotal > 1);
         _catchUpDialog = dialog;
         try { await dialog.OpenAsync(XamlRoot); }
-        catch (System.Runtime.InteropServices.COMException) { return; } // Another dialog is already open.
+        catch (System.Runtime.InteropServices.COMException error)
+        {
+            // WinUI shows one dialog at a time; a press while another is up opens nothing.
+            LocalLog.AppendLine("media_detail_errors.txt", $"action=CatchMeUpDialog | error={error.GetType().Name} | hresult=0x{error.HResult:X8} | {error.Message.ReplaceLineEndings(" ")}");
+            return;
+        }
         finally
         {
             _catchUpDialog = null;

@@ -153,6 +153,7 @@ internal static class CatchMeUpNativeFixture
         Check(wire.Count("/api/v2/watch/movie-cu/companion?") == 1, "The selected version was read twice: " + wire.Table());
 
         var entry = MenuItems(page).Single(item => AutomationProperties.GetAutomationId(item) == "catch-up");
+        await NoDialogAsync(page);
         ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(entry)).Invoke();
         var dialog = await DialogAsync(page);
         await Until(() => Shows(dialog, "So far · Up to 30:00") && Shows(dialog, "Translated from Spanish"), "The translated movie recap is not shown.");
@@ -184,6 +185,7 @@ internal static class CatchMeUpNativeFixture
         var failed = scope.Open("movie-fail");
         var failedLine = (Button)failed.FindName("CatchUpLine");
         await Until(() => failedLine.Opacity == 1, "The second movie has no offer line.");
+        await NoDialogAsync(failed);
         Invoke(failedLine);
         var refused = await DialogAsync(failed);
         await Until(() => Shows(refused, "Couldn’t write a recap. Try again later."), "A refused recap does not read as failed.");
@@ -200,6 +202,7 @@ internal static class CatchMeUpNativeFixture
         await Until(() => MenuItems(page).Any(item => AutomationProperties.GetAutomationId(item) == "catch-up"), "The premiere has no More entry.");
         Check(((Button)page.FindName("CatchUpLine")).Visibility == Visibility.Collapsed, "An unsuggested recap has an offer line.");
         var entry = MenuItems(page).Single(item => AutomationProperties.GetAutomationId(item) == "catch-up");
+        await NoDialogAsync(page);
         ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(entry)).Invoke();
         var dialog = await DialogAsync(page);
         await Until(() => Shows(dialog, "This is the first episode of Season 3.") && Shows(dialog, "Season 2") && Shows(dialog, "Last 8 episodes · Show"),
@@ -252,14 +255,31 @@ internal static class CatchMeUpNativeFixture
         return $"dialogHeld={Field(page, "_catchUpDialog") != null} loaded={dialog.IsLoaded}; {held}; render={drawn}\ntexts={string.Join('|', Words(dialog))}\nsentences={SentenceText(dialog)}\nrequests:\n{scope.Wire.Table()}";
     }
 
+    private static Task NoDialogAsync(ItemDetailPage page) => Until(() => !VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
+        .Any(popup => popup.Child is ContentDialog), "An earlier dialog is still on screen.");
+
     private static async Task<CatchMeUpDialog> DialogAsync(ItemDetailPage page)
     {
         try { await Until(() => Field(page, "_catchUpDialog") is CatchMeUpDialog { IsLoaded: true }, "The dialog did not open."); }
         catch (InvalidOperationException)
         {
+            var session = Field(page, "_titleRecap") as TitleRecapSession;
+            var direct = "not tried";
+            if (session != null)
+            {
+                try
+                {
+                    var probe = new CatchMeUpDialog(session, false);
+                    var showing = probe.OpenAsync(page.XamlRoot);
+                    await Task.Delay(500);
+                    direct = "opened loaded=" + probe.IsLoaded;
+                    probe.Hide();
+                }
+                catch (Exception error) { direct = error.ToString(); }
+            }
             var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child?.GetType().Name);
-            var said = Descendants<TextBlock>((DependencyObject)page.XamlRoot.Content).Select(text => text.Text);
-            throw new InvalidOperationException($"The dialog did not open. Held={Field(page, "_catchUpDialog")?.GetType().Name ?? "none"}; popups={string.Join(',', popups)}; texts={string.Join('|', said)}");
+            var log = Path.Combine(Program.ResultDirectory, "media_detail_errors.txt");
+            throw new InvalidOperationException($"The dialog did not open. session={session != null} available={session?.Available} open={session?.DialogOpen} held={Field(page, "_catchUpDialog") != null} popups={string.Join(',', popups)}; direct={direct}; log={(File.Exists(log) ? File.ReadAllText(log) : "none")}");
         }
         return (CatchMeUpDialog)Field(page, "_catchUpDialog")!;
     }
