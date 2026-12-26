@@ -342,7 +342,7 @@ internal static partial class AdminLibrariesNativeFixture
                 "{\"plugin_installation_id\":\"11\",\"capability_id\":\"metadata\",\"provider_slug\":\"tmdb\",\"priority\":1,\"enabled\":true,\"local\":false}," +
                 "{\"plugin_installation_id\":\"12\",\"capability_id\":\"metadata\",\"provider_slug\":\"omdb\",\"priority\":2,\"enabled\":false,\"local\":false}]}")) + "]}";
 
-        private static string LibraryJson(Lib library) =>
+        private string LibraryJson(Lib library) =>
             "{\"id\":\"" + library.Id + "\",\"name\":\"" + library.Name + "\",\"type\":\"" + library.Type + "\",\"paths\":[" + string.Join(',', library.Paths.Select(path => "\"" + path + "\"")) +
             "],\"enabled\":" + (library.Id == "3" ? "false" : "true") + ",\"metadata_language\":\"en\",\"auto_translate_metadata\":false,\"chapter_thumbnails_enabled\":false,\"chapter_thumbnails_supported\":true," +
             "\"intro_detection_enabled\":true,\"trickplay_enabled\":false,\"trickplay_supported\":true,\"box_sets_enabled\":false,\"box_set_min_movies\":2,\"box_sets_in_search\":true," +
