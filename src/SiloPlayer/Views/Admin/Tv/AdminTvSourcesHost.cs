@@ -68,7 +68,7 @@ internal sealed class AdminTvSourcesHost
         _scroll.Content = Body;
         Root.Children.Add(_scroll);
         Body.SizeChanged += (_, _) => Fit();
-        page.Loaded += (_, _) => { Fit(); if (_navigated) Activate(); };
+        page.Loaded += (_, _) => { Fit(); if (_navigated) Activate(); Queue(); };
         page.Unloaded += (_, _) => { if (!page.IsLoaded) Deactivate(finish: true); };
     }
 

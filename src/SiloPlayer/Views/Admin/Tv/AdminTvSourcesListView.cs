@@ -50,7 +50,7 @@ internal sealed partial class AdminTvSourcesListView : AdminTvSourcesView
 
         _addSource = Add("live.sources.add", "TvSourcesAdd", AdminTvNewSourceKind.Tuner, "AccentButtonStyle", 36);
         _addGuide = Add("live.sources.addGuide", "TvSourcesAddGuide", AdminTvNewSourceKind.Guide, "AccentButtonStyle", 36);
-        Root.Children.Add(new LogsPageHeader(Text.T("setup.sources"), Text.T("live.sources.subtitle"), new Grid { MinHeight = 36, Children = { _addSource, _addGuide } }).LimitSubtitleToMeasure());
+        Root.Children.Add(new LogsPageHeader(Text.T("setup.sources"), Text.T("live.sources.subtitle"), new Grid { Children = { _addSource, _addGuide } }).LimitSubtitleToMeasure());
 
         _notInBuild = Kit.Subtle(Kit.Polite(Kit.Named(Kit.Text(Text.T("live.off.unavailable")), "TvSourcesNotInBuild")));
         _notInBuild.Padding = new(24);
@@ -119,8 +119,17 @@ internal sealed partial class AdminTvSourcesListView : AdminTvSourcesView
         Kit.Show(_guides, tab == AdminTvSourcesTab.Guides);
         Kit.Show(_streams.Card.Root, tab == AdminTvSourcesTab.Watching);
         Kit.Show(_playback.Card.Root, tab == AdminTvSourcesTab.Playback);
-        Kit.Show(_addSource, tab == AdminTvSourcesTab.Channels);
-        Kit.Show(_addGuide, tab == AdminTvSourcesTab.Guides);
+        Offer(_addSource, tab == AdminTvSourcesTab.Channels);
+        Offer(_addGuide, tab == AdminTvSourcesTab.Guides);
+    }
+
+    /// <summary>A button that this tab does not have keeps its room: on a narrow window the tabs would go up and down under the pointer without it.</summary>
+    private static void Offer(Button button, bool offered)
+    {
+        Kit.Show(button, true);
+        button.Opacity = offered ? 1 : 0;
+        button.IsHitTestVisible = button.IsTabStop = offered;
+        AutomationProperties.SetAccessibilityView(button, offered ? AccessibilityView.Content : AccessibilityView.Raw);
     }
 
     // --- The tabs --------------------------------------------------------------------------

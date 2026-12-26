@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
+using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
 using Kit = SiloPlayer.Views.Admin.Tv.AdminTvChannelsUi;
 using Text = SiloPlayer.Core.Services.Admin.AdminTvSourcesText;
@@ -103,7 +104,8 @@ internal sealed class AdminTvSourcesDialogs(Page page, Action changed)
 
     internal void Sync(string? asked, Func<string, AdminTvSourcesDialog> create)
     {
-        if (page.XamlRoot == null) return;
+        // An address can ask for a dialog before the page is on screen: it opens once it is.
+        if (page.XamlRoot == null || !page.IsLoaded) return;
         if (_open is { } open)
         {
             if (open.Question == asked && !open.Leaving) { open.Follow(); return; }
@@ -125,11 +127,15 @@ internal sealed class AdminTvSourcesDialogs(Page page, Action changed)
             if (!open.Refuse()) { args.Cancel = true; return; }
             open.Leaving = true;
         };
-        open.Follow();
-        try { await open.Dialog.ShowAsync(); }
-        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException)
+        try
         {
-            // Another dialog of the app is open: this question is not asked over it.
+            open.Follow();
+            await open.Dialog.ShowAsync();
+        }
+        catch (Exception error)
+        {
+            // Another dialog of the app is open, or this one could not be drawn: its question is not asked.
+            LocalLog.AppendException("admin_monitor.txt", error, "tv sources dialog");
             if (!open.Leaving) open.Refuse();
         }
         if (ReferenceEquals(_open, open)) _open = null;

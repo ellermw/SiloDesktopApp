@@ -13,7 +13,8 @@ internal sealed class AdminTvGuideSourceDetailView : AdminTvSourcesRecordView<Ad
     private readonly AdminTvGuideSourceChannelsView _channels;
 
     internal AdminTvGuideSourceDetailView(AdminTvSourcesHost host, AdminTvGuideSourceEditor editor, string id)
-        : base(host, editor, id, Text.T("live.kind.guide"), Text.T("live.guide.refreshEveryHelp"), [355, 240])
+        : base(host, editor, id, Text.T("live.kind.guide"), Text.T("live.guide.onHelp"), Text.T("live.guide.refreshEveryHelp"),
+        [AdminTvSourcesUi.Skeleton(355, radius: Kit.Radius2Xl), AdminTvSourcesUi.Skeleton(240, radius: Kit.Radius2Xl)])
     {
         _editor = editor;
         Add(Details.Root);
@@ -36,6 +37,8 @@ internal sealed class AdminTvGuideSourceDetailView : AdminTvSourcesRecordView<Ad
     internal override void Fit(double window)
     {
         base.Fit(window);
+        // On a phone the help of the address takes a second line, and the card has less padding.
+        Covers[0].Height = window >= 640 ? 355 : 363;
         _channels.Fit(window);
     }
 }
@@ -86,11 +89,11 @@ internal sealed class AdminTvGuideSourceChannelsView
     {
         var row = new Grid { ColumnSpacing = 32 };
         for (var at = 0; at < (_two ? 2 : 1); at++) row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        Add(line.First, 0, !line.IsFirst);
-        if (line.Second != null) Add(line.Second, 1, true);
+        Add(line.First, 0);
+        if (line.Second != null) Add(line.Second, 1);
         return row;
 
-        void Add(AdminTvGuideChannelRow channel, int column, bool ruled)
+        void Add(AdminTvGuideChannelRow channel, int column)
         {
             var names = Kit.Text(channel.Names, wrap: false);
             names.TextReadingOrder = TextReadingOrder.DetectFromContent;
@@ -99,7 +102,7 @@ internal sealed class AdminTvGuideSourceChannelsView
             LogsNativeUi.Address(key);
             var cell = new Border
             {
-                Child = new StackPanel { Children = { names, key } }, Padding = new(0, 8, 0, 8), BorderThickness = new(0, ruled ? 1 : 0, 0, 0), BorderBrush = AdminTvSourcesUi.Rule,
+                Child = new StackPanel { Children = { names, key } }, Padding = new(0, 8, 0, 8), BorderThickness = new(0, line.IsFirst ? 0 : 1, 0, 0), BorderBrush = AdminTvSourcesUi.Rule,
             };
             AutomationProperties.SetName(cell, channel.Names);
             Grid.SetColumn(cell, column);

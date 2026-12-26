@@ -127,6 +127,7 @@ internal static partial class AdminTvSourcesNativeFixture
             async Task OpenAsync(string href, bool drawn = true, bool fresh = false, bool others = true)
             {
                 if (outer.Content is AdminShellPage) { outer.Navigate(typeof(Page)); await Until(() => outer.Content is not AdminShellPage, "the shell to be left"); }
+                foreach (var toast in Tree(toastHost).OfType<Button>().Where(button => button.Content is not string).ToArray()) await Click(toast, "the toast's end");
                 if (fresh || services == null) field.SetValue(null, services = Build(others));
                 Check(AdminShellPage.TryOpenHref(href) is { OpensRoute: true }, href + " opens in the Admin shell");
                 await Until(() => outer.Content is AdminShellPage, "shell");
@@ -197,7 +198,7 @@ internal static partial class AdminTvSourcesNativeFixture
                         Check(Near(after, before[id], height: id != "TvSourcesList"), $"{width}: {id} keeps its place ({before[id]} -> {after})");
                     }
                     var rows = new[] { "s1", "s2", "s5" }.Select(id => At("TvSourcesRow_" + id).Height).ToArray();
-                    if (width >= 1100) Check(rows.Zip(row).All(pair => Math.Abs(pair.First - pair.Second) < 1.5), $"{width}: a plain row is as high as its placeholder ({string.Join(' ', row)} -> {string.Join(' ', rows)})");
+                    if (width != 700) Check(rows.Zip(row).All(pair => Math.Abs(pair.First - pair.Second) < 1.5), $"{width}: a plain row is as high as its placeholder ({string.Join(' ', row)} -> {string.Join(' ', rows)})");
                     else Program.Log($"INFO: {width}: rows {string.Join(' ', rows)}, placeholders {string.Join(' ', row)}");
                     Check(rows.Length == 3 && new[] { "s1", "s2", "s5" }.All(id => At("TvSourcesRow_" + id).Width <= At("TvSourcesList").Width + .5), width + ": no row is wider than its card");
                     await CaptureAsync(root, $"admin-tv-sources-{width}.png");
@@ -221,6 +222,10 @@ internal static partial class AdminTvSourcesNativeFixture
                     await OpenAsync("/admin/tv/sources?tab=guides");
                     Check(Shown("TvSourcesAddGuide") && !Shown("TvSourcesAdd") && Texts(page).Any(text => text.StartsWith("46 channels")), "the guides have their own button, and one says what it lost");
                     await CaptureAsync(root, $"admin-tv-sources-guides-{width}.png");
+                    var tabs = At("TvSourcesTabPlayback");
+                    await Press("TvSourcesTabPlayback");
+                    await Until(() => Shown("TvPlaybackNone") && !Shown("TvSourcesAddGuide"), "the last tab");
+                    Check(Near(At("TvSourcesTabPlayback"), tabs), width + ": the tabs stay where they are when the button above them goes");
                 });
 
             await Step("a newer read changes the rows in place", async () =>
@@ -358,7 +363,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     await Task.Delay(150);
                     Check(Near(At("TvStreams"), before, height: false), $"{width}: the card keeps its place ({before} -> {At("TvStreams")})");
                     var texts = Texts(page);
-                    Check(texts.Contains("Watched by ana and ben") && texts.Contains("Riverside Shopping") && texts.Contains("No active viewers; closing shortly.") && texts.Any(text => text.StartsWith("Deleted channel")), "viewers and channels are named");
+                    Check(texts.Contains("Watched by ana, ben") && texts.Contains("Riverside Shopping") && texts.Contains("No active viewers; closing shortly.") && texts.Any(text => text.StartsWith("Deleted channel")), "viewers and channels are named");
                     await CaptureAsync(root, $"admin-tv-sources-streams-{width}.png");
                     if (width != 1440) return;
                     await Press("TvStreamStop_in-1");
@@ -411,6 +416,9 @@ internal static partial class AdminTvSourcesNativeFixture
                     server.Reset();
                     server.Hold("POST /sources/tuner/discover");
                     await OpenAsync("/admin/tv/sources?add=tuner", fresh: true);
+                    for (var wait = 0; wait < 120 && Dialog() == null; wait++) await Task.Delay(25);
+                    Check(Dialog() != null, "an address opens the dialog on arrival");
+                    if (Dialog() == null) await Press("TvSourcesAdd");
                     var dialog = await DialogAsync(root, "TvNewSourceDialog");
                     Check(Field(shell, "_request") is AdminRouteRequest { Route: AdminRoute.TvSources } request && request.Get("add") == null, "the address that opens the dialog opens it once");
                     Check(Ground(dialog).ActualWidth <= root.ActualWidth && Ground(dialog).ActualHeight <= root.ActualHeight, width + ": the dialog fits the window");
@@ -439,16 +447,16 @@ internal static partial class AdminTvSourcesNativeFixture
                     await Until(() => Texts(dialog).Contains("Enter an address."), "what is missing");
                     await Until(() => ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), Find<TextBox>(dialog, "TvNewSourceAddress")), "the keyboard in the address");
                     await CaptureAsync(Ground(dialog), $"admin-tv-sources-new-missing-{width}.png");
-                    Find<TextBox>(dialog, "TvNewSourceAddress")!.Text = "https://lists.example.test/known.m3u?account=1";
+                    await Type(Find<TextBox>(dialog, "TvNewSourceAddress"), "https://lists.example.test/known.m3u?account=1");
                     await Until(() => Texts(dialog).Contains("Already added as Harbour playlist."), "the address is known");
-                    Find<TextBox>(dialog, "TvNewSourceName")!.Text = "Second playlist";
+                    await Type(Find<TextBox>(dialog, "TvNewSourceName"), "Second playlist");
                     await Task.Delay(300);
                     await CaptureAsync(Ground(dialog), $"admin-tv-sources-new-playlist-{width}.png");
                     Choose(Find<RadioButton>(dialog, "TvNewSourceAddressByFile")!);
                     await Until(() => Texts(dialog).Contains("File path"), "a file");
                     await Task.Delay(300);
                     await CaptureAsync(Ground(dialog), $"admin-tv-sources-new-file-{width}.png");
-                    Find<TextBox>(dialog, "TvNewSourceAddress")!.Text = "lists/second.m3u";
+                    await Type(Find<TextBox>(dialog, "TvNewSourceAddress"), "lists/second.m3u");
                     await Click(Find<Button>(dialog, "TvNewSourceSubmit"), "Add");
                     await Until(() => Texts(dialog).Any(text => text.StartsWith("Second playlist was added")), "the guide is offered");
                     var sent = server.Last("POST /sources").Body!.ToJsonString();
@@ -480,15 +488,13 @@ internal static partial class AdminTvSourcesNativeFixture
                     var cover = ((Panel)Field(View(), "_cover")!).Children.Cast<FrameworkElement>().Select(part => Bounds(part, (UIElement)Scroll().Content)).ToArray();
                     await CaptureAsync(root, $"admin-tv-source-loading-{width}.png");
                     server.Release("GET /sources/s1");
-                    await Until(() => Drawn() && Texts(page).Contains("Selected groups, accounts, and profiles"), "the source");
+                    await Until(() => Drawn() && Texts(page).Any(text => text.StartsWith("Selected groups, accounts, and profiles")), "the source");
                     await Task.Delay(200);
                     var at = 1;
                     foreach (var id in new[] { "TvSourceStatus", "TvSourceSettings", "TvSourceReach", "TvSourceChannels" })
                     {
-                        // The facts of a narrow card wrap by what they say.
                         var after = At(id);
-                        if (width >= 700) Check(Near(after, cover[at]), $"{width}: {id} has the place of its placeholder ({cover[at]} -> {after})");
-                        else Program.Log($"INFO: {width}: {id} {cover[at]} -> {after}");
+                        Check(Near(after, cover[at]), $"{width}: {id} has the place of its placeholder ({cover[at]} -> {after})");
                         at++;
                     }
                     await CaptureAsync(root, $"admin-tv-source-{width}.png");
@@ -499,7 +505,7 @@ internal static partial class AdminTvSourcesNativeFixture
                 await SizeAsync(1440);
                 server.Reset();
                 await OpenAsync("/admin/tv/sources/s1", fresh: true);
-                await Until(() => Texts(page).Contains("Selected groups, accounts, and profiles"), "who has access");
+                await Until(() => Texts(page).Any(text => text.StartsWith("Selected groups, accounts, and profiles")), "who has access");
                 var (status, next) = (At("TvSourceStatus"), At("TvSourceSettings"));
                 await Press("TvSourceRefresh");
                 await Until(() => Texts(page).Contains("Refreshing") && Texts(page).Contains("Loading source"), "a refresh that runs");
@@ -518,7 +524,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     await SizeAsync(width);
                     server.Reset();
                     await OpenAsync("/admin/tv/sources/s1", fresh: true);
-                    await Until(() => Texts(page).Contains("Selected groups, accounts, and profiles"), "who has access");
+                    await Until(() => Texts(page).Any(text => text.StartsWith("Selected groups, accounts, and profiles")), "who has access");
                     await Press("TvSourceReachToggle");
                     await Press("TvSourceSettingsToggle");
                     await Press("TvSourceTestRun");
@@ -532,7 +538,7 @@ internal static partial class AdminTvSourcesNativeFixture
 
                     // A name that is changed, and dropped again.
                     await ScrollTo("TvSourceSettings");
-                    Id<TextBox>("TvSourceName")!.Text = "Harbour playlist renamed";
+                    await Type(Id<TextBox>("TvSourceName"), "Harbour playlist renamed");
                     await Until(() => Shown("TvSourceSaveBar"), "the bar of unsaved edits");
                     await Task.Delay(200);
                     var bar = Bounds(Id<FrameworkElement>("TvSourceSaveBar")!, page);
@@ -562,8 +568,8 @@ internal static partial class AdminTvSourcesNativeFixture
                     await ScrollTo("TvSourceDetails");
                     await Press("TvSourceAddressReplace");
                     await Until(() => Shown("TvSourceAddress") && ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), Id<TextBox>("TvSourceAddress")), "the fields of a new address");
-                    Id<TextBox>("TvSourceAddressHeaders")!.Text = "User-Agent";
-                    Id<TextBox>("TvSourceAddress")!.Text = "https://lists.example.test/new.m3u";
+                    await Type(Id<TextBox>("TvSourceAddressHeaders"), "User-Agent");
+                    await Type(Id<TextBox>("TvSourceAddress"), "https://lists.example.test/new.m3u");
                     await Press("TvSourceSave");
                     await Until(() => Texts(page).Contains("Line 1 must use the format Name: value."), "the header that is wrong");
                     await ScrollTo("TvSourceDetails");
@@ -578,13 +584,14 @@ internal static partial class AdminTvSourcesNativeFixture
                 server.Reset();
                 await OpenAsync("/admin/tv/sources/s1", fresh: true);
                 await Press("TvSourceSettingsToggle");
+                await Until(() => Id<ComboBox>("TvSourceNumbers") is { IsLoaded: true }, "the settings");
                 Id<ComboBox>("TvSourceNumbers")!.SelectedIndex = 2;
                 await Until(() => Shown("TvSourceNumberStart"), "the first number");
-                Id<TextBox>("TvSourceNumberStart")!.Text = "abc";
+                await Type(Id<TextBox>("TvSourceNumberStart"), "abc");
                 await Press("TvSourceSave");
                 await Until(() => Texts(page).Contains("Enter a whole number from 1 to 1,000,000."), "a number that is none");
                 await Until(() => ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), Id<TextBox>("TvSourceNumberStart")), "the keyboard in it");
-                Id<TextBox>("TvSourceNumberStart")!.Text = "500";
+                await Type(Id<TextBox>("TvSourceNumberStart"), "500");
                 await Press("TvSourceSave");
                 var dialog = await DialogAsync(root, "TvSourceSaveDialog");
                 await CaptureAsync(Ground(dialog), "admin-tv-source-renumber.png");
@@ -594,7 +601,7 @@ internal static partial class AdminTvSourcesNativeFixture
                 await Until(() => !Shown("TvSourceSaveBar"), "nothing unsaved");
 
                 server.RemovalDue = 12;
-                Id<TextBox>("TvSourceRemoveDays")!.Text = "0";
+                await Type(Id<TextBox>("TvSourceRemoveDays"), "0");
                 await Press("TvSourceSave");
                 dialog = await DialogAsync(root, "TvSourceSaveDialog");
                 await CaptureAsync(Ground(dialog), "admin-tv-source-lower.png");
@@ -603,7 +610,7 @@ internal static partial class AdminTvSourcesNativeFixture
                 await Until(() => server.Count("PATCH /sources/s1") == 1 && !Shown("TvSourceSaveBar"), "saved");
 
                 server.Touch("s1", ("name", "Renamed by somebody else"));
-                Id<TextBox>("TvSourceName")!.Text = "Renamed here";
+                await Type(Id<TextBox>("TvSourceName"), "Renamed here");
                 await Press("TvSourceSave");
                 await Until(() => Shown("TvSourceConflict"), "the conflict");
                 Check(!Id<Button>("TvSourceSave")!.IsEnabled && Id<TextBox>("TvSourceName")!.Text == "Renamed here", "nothing more is written, and what was typed stays");
@@ -721,8 +728,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     foreach (var id in new[] { "TvSourceStatus", "TvSourceDetails", "TvGuideChannels" })
                     {
                         var after = At(id);
-                        if (width >= 700) Check(Near(after, cover[at], height: id != "TvGuideChannels"), $"{width}: {id} has the place of its placeholder ({cover[at]} -> {after})");
-                        else Program.Log($"INFO: {width}: {id} {cover[at]} -> {after}");
+                        Check(Near(after, cover[at], height: id != "TvGuideChannels"), $"{width}: {id} has the place of its placeholder ({cover[at]} -> {after})");
                         at++;
                     }
                     await CaptureAsync(root, $"admin-tv-guide-source-{width}.png");
@@ -732,9 +738,9 @@ internal static partial class AdminTvSourcesNativeFixture
                     var height = rows.ActualHeight;
                     await Press("TvGuideChannelsMore");
                     await Until(() => rows.ActualHeight > height * 1.8, "the next channels");
-                    Id<TextBox>("TvGuideChannelsSearch")!.Text = "Harbour News";
+                    await Type(Id<TextBox>("TvGuideChannelsSearch"), "Harbour News");
                     await Until(() => rows.ActualHeight < height, "the channels found");
-                    Id<TextBox>("TvGuideChannelsSearch")!.Text = "nothing like it";
+                    await Type(Id<TextBox>("TvGuideChannelsSearch"), "nothing like it");
                     await Until(() => Texts(page).Contains("No matching guide channels."), "none found");
                     if (width != 1440) return;
                     await OpenAsync("/admin/tv/guide-sources/g3");
@@ -772,13 +778,13 @@ internal static partial class AdminTvSourcesNativeFixture
                 shell.TryGoBack();
                 await Until(() => Inner().Content is AdminTvSourcesPage { IsDrawn: true } next && !ReferenceEquals(next, page), "the list again");
                 page = (Page)Inner().Content;
-                Check(Shown("TvSourcesRow_s1"), "Back leads to the list");
+                await Until(() => Shown("TvSourcesRow_s1"), "Back leads to the list");
             });
 
             await Task.Delay(600);
             var log = Path.Combine(Program.ResultDirectory, "admin_monitor.txt");
-            var failed = File.Exists(log) ? File.ReadAllLines(log).Where(line => line.Contains("tv sources draw")).Take(3).ToArray() : [];
-            Check(failed.Length == 0, "no drawing failed " + string.Join(" / ", failed));
+            var failed = File.Exists(log) ? File.ReadAllLines(log).Where(line => line.Contains("tv sources ")).Take(3).ToArray() : [];
+            Check(failed.Length == 0, "nothing failed to draw or to open " + string.Join(" / ", failed));
         }
         finally
         {
@@ -856,6 +862,13 @@ internal static partial class AdminTvSourcesNativeFixture
 
     private static void Flip(ToggleSwitch toggle) => ((IToggleProvider)FrameworkElementAutomationPeer.CreatePeerForElement(toggle).GetPattern(PatternInterface.Toggle)).Toggle();
     private static void Choose(RadioButton choice) => ((ISelectionItemProvider)FrameworkElementAutomationPeer.CreatePeerForElement(choice).GetPattern(PatternInterface.SelectionItem)).Select();
+
+    /// <summary>What is typed reaches the page a moment later.</summary>
+    private static async Task Type(TextBox? box, string text)
+    {
+        (box ?? throw new InvalidOperationException("Missing field for: " + text)).Text = text;
+        await Task.Delay(80);
+    }
 
     private static async Task Click(Control? control, string name, bool wait = true)
     {

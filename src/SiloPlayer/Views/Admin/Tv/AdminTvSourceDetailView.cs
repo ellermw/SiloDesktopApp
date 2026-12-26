@@ -33,7 +33,12 @@ internal sealed class AdminTvSourceDetailView : AdminTvSourcesRecordView<AdminTv
     private bool _refused, _added, _matched, _syncing;
 
     internal AdminTvSourceDetailView(AdminTvSourcesHost host, AdminTvSourceEditor editor, string id)
-        : base(host, editor, id, Text.T("live.kind.playlist"), Text.T("live.field.refreshEveryHelp"), [54, 54, 71])
+        : base(host, editor, id, Text.T("live.kind.playlist"), Text.T("live.detail.onHelp"), Text.T("live.field.refreshEveryHelp"),
+        [
+            AdminTvSourcesSection.Cover(Text.T("setup.sourceSettings"), AdminTvSourceHealth.SettingsSummary(new() { Id = "", Etag = "", Name = "", RemoveUnlistedAfterDays = 7 })),
+            AdminTvSourcesSection.Cover(Text.T("access.reach.title"), AdminTvSourceReachView.UsualFacts),
+            AdminTvSourcesUi.Skeleton(71, radius: Kit.Radius2Xl),
+        ])
     {
         _editor = editor;
 

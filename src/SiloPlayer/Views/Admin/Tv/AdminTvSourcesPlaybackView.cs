@@ -161,6 +161,7 @@ internal sealed partial class AdminTvSourcesPlayedView : Grid
         columns.Children.Add(_gap);
         _delay = new("TvPlaybackDelay_" + _id, row.DelayLabel, 208);
         _delay.Box.HorizontalAlignment = HorizontalAlignment.Left;
+        _delay.Box.VerticalAlignment = VerticalAlignment.Center;
         _delay.Chosen += value => choose(_id, value == Automatic ? null : long.Parse(value, System.Globalization.CultureInfo.InvariantCulture));
         SetColumn(_delay.Box, 3);
         columns.Children.Add(_delay.Box);

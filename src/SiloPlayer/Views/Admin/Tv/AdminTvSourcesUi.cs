@@ -133,10 +133,10 @@ internal static class AdminTvSourcesUi
         return link;
     }
 
-    /// <summary>The switch, at its own width: the template keeps room for words that it does not have.</summary>
+    /// <summary>The switch, at the width of its track: the template keeps room for words that it does not have.</summary>
     internal static ToggleSwitch Switch(string id, string name)
     {
-        var toggle = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, Width = 40, VerticalAlignment = VerticalAlignment.Center };
+        var toggle = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, Width = 32, VerticalAlignment = VerticalAlignment.Center };
         return Kit.Named(toggle, id, name);
     }
 
@@ -447,10 +447,26 @@ internal sealed class AdminTvSourcesSection
         Show();
     }
 
-    internal void SetFacts(string? facts)
+    /// <param name="room">What the facts are likely to be, while they are not known: the title has their room beside it, and nothing is said.</param>
+    internal void SetFacts(string? facts, string room = "")
     {
-        Kit.SetText(_facts, facts ?? "");
+        Kit.SetText(_facts, facts ?? room);
+        _facts.Opacity = facts == null ? 0 : 1;
         AutomationProperties.SetHelpText(_head, facts ?? "");
+    }
+
+    /// <summary>What stands in the place of a closed section: as high as one with these facts, on a window they do not fit beside the title in as well.</summary>
+    internal static Border Cover(string title, string facts)
+    {
+        var name = Kit.Text(title);
+        name.FontWeight = FontWeights.SemiBold;
+        var words = new LogsWrapPanel { Spacing = 12, RowSpacing = 2, CenterItemsVertically = true, Margin = new(20, 0, 0, 0), Opacity = 0 };
+        words.Children.Add(name);
+        words.Children.Add(Kit.Text(facts, muted: true));
+        var cover = AdminTvSourcesUi.Skeleton(double.NaN, radius: Kit.Radius2Xl);
+        cover.Padding = new(17);
+        cover.Child = words;
+        return cover;
     }
 
     private void Show()

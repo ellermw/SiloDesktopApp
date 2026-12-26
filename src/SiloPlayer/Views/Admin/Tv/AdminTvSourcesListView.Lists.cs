@@ -15,11 +15,11 @@ internal sealed partial class AdminTvSourcesListView
 
     private void BuildLists()
     {
-        _sources = new(Host, Text.T("live.sources.channelSources"), Text.T("live.sources.channelSourcesHelp"), "TvSourcesList", "antenna",
+        _sources = new(Host, Text.T("live.sources.channelSources"), Text.T("live.sources.channelSourcesHelp"), "TvSourcesList", "antenna", AdminTvSourceRowView.UsualHeight,
             Text.T("live.sources.empty.title"), Text.T("live.sources.empty.body"), _controller.RetrySourcesAsync,
             // Asked first: on publishes its channels, off ends its streams.
             _controller.AskSwitch);
-        _guideSources = new(Host, Text.T("live.sources.guideSources"), Text.T("live.sources.guideSourcesHelp"), "TvGuideSourcesList", "calendar-clock",
+        _guideSources = new(Host, Text.T("live.sources.guideSources"), Text.T("live.sources.guideSourcesHelp"), "TvGuideSourcesList", "calendar-clock", AdminTvSourceRowView.UsualGuideHeight,
             Text.T("live.sources.emptyGuide.title"), Text.T("live.sources.emptyGuide.body"), _controller.RetryGuidesAsync,
             (id, enable) => _ = _controller.SwitchGuideAsync(id, enable));
     }
@@ -35,14 +35,16 @@ internal sealed class AdminTvSourcesList
     private readonly StackPanel _empty = new() { Padding = new(24), Visibility = Visibility.Collapsed };
     private readonly StackPanel _rows = new();
     private readonly AdminTvSourcesViews<AdminTvSourceRow, AdminTvSourceRowView> _views;
+    private readonly double _usual;
     private double _side = 20;
 
     internal AdminTvSourcesCard Card { get; }
 
-    internal AdminTvSourcesList(AdminTvSourcesHost host, string title, string description, string id, string icon, string emptyTitle, string emptyBody, Func<Task> retry,
+    internal AdminTvSourcesList(AdminTvSourcesHost host, string title, string description, string id, string icon, double usual, string emptyTitle, string emptyBody, Func<Task> retry,
         Action<string, bool> turn)
     {
         Card = new(title, id, description, padded: false);
+        _usual = usual;
         for (var at = 0; at < Placeholders; at++) _cover.Children.Add(Kit.Decorative(Placeholder(at == 0)));
         _failed = AdminTvSourcesUi.Failure(Text.T("live.sources.loadFailed"), id + "Retry", retry);
 
@@ -69,13 +71,13 @@ internal sealed class AdminTvSourcesList
 
     private static Border Placeholder(bool first)
     {
-        var row = new Grid { ColumnSpacing = 12, Height = AdminTvSourceRowView.UsualHeight - (first ? 0 : 1) };
+        var row = new Grid { ColumnSpacing = 12 };
         foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) row.ColumnDefinitions.Add(new() { Width = width });
         row.Children.Add(Center(AdminTvSourcesUi.Skeleton(40, 40, Kit.RadiusXl)));
-        var words = new StackPanel { Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { AdminTvSourcesUi.Skeleton(16, 200, 6), AdminTvSourcesUi.Skeleton(12, 280, 6), AdminTvSourcesUi.Skeleton(12, 140, 6) } };
+        var words = new StackPanel { Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { AdminTvSourcesUi.UpTo(200, AdminTvSourcesUi.Skeleton(16, radius: 6)), AdminTvSourcesUi.UpTo(280, AdminTvSourcesUi.Skeleton(12, radius: 6)), AdminTvSourcesUi.UpTo(140, AdminTvSourcesUi.Skeleton(12, radius: 6)) } };
         Grid.SetColumn(words, 1);
         row.Children.Add(words);
-        var toggle = Center(AdminTvSourcesUi.Skeleton(20, 40));
+        var toggle = Center(AdminTvSourcesUi.Skeleton(18, 32));
         Grid.SetColumn(toggle, 2);
         row.Children.Add(toggle);
         return new Border { Child = row, BorderThickness = new(0, first ? 0 : 1, 0, 0), BorderBrush = AdminTvSourcesUi.Rule };
@@ -92,7 +94,12 @@ internal sealed class AdminTvSourcesList
         Card.Fit(window);
         _side = AdminTvSourcesCard.Gutter(window);
         _failed.Margin = new(_side);
-        foreach (var row in _cover.Children.OfType<Border>()) row.Padding = new(_side, 0, _side, 0);
+        foreach (var row in _cover.Children.OfType<Border>())
+        {
+            row.Padding = new(_side, 0, _side, 0);
+            // On a phone the address has a line of its own, and the counts take two.
+            ((FrameworkElement)row.Child).Height = window >= 480 ? _usual : AdminTvSourceRowView.UsualPhoneHeight;
+        }
         foreach (var row in _rows.Children.OfType<AdminTvSourceRowView>()) row.Padding = new(_side, 0, _side, 0);
     }
 
@@ -121,8 +128,8 @@ internal sealed class AdminTvSourcesList
 /// <summary>One source in its list: what it is, how it is doing, and its switch. The words are one link to its page.</summary>
 internal sealed partial class AdminTvSourceRowView : Grid
 {
-    /// <summary>The height of a row whose state is one line, which its placeholder has.</summary>
-    internal const double UsualHeight = 96;
+    /// <summary>The height of a row whose state is one line, without the rule above it: its placeholder has it. A guide has no badge beside its name.</summary>
+    internal const double UsualHeight = 98, UsualGuideHeight = 96, UsualPhoneHeight = 134;
 
     private readonly TextBlock _name = AdminTvSourcesUi.Name();
     private readonly TextBlock _badgeText = Kit.Text("");

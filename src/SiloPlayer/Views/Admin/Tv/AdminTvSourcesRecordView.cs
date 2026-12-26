@@ -55,6 +55,7 @@ internal abstract class AdminTvSourcesRecordView<TRecord, TDraft> : AdminTvSourc
     protected AdminTvRecordEditor<TRecord, TDraft> Editor { get; }
     protected StackPanel Fields { get; } = new() { Spacing = 20 };
     protected AdminTvSourcesCard Details { get; }
+    protected IReadOnlyList<FrameworkElement> Covers { get; }
     protected AdminTvSourcesRefreshCard Status { get; }
 
     internal override AdminTvSourcesModel Model => Editor;
@@ -64,10 +65,12 @@ internal abstract class AdminTvSourcesRecordView<TRecord, TDraft> : AdminTvSourc
     internal override void Discard() => Editor.Discard();
     internal override void Readdressed() => _named = null;
 
-    /// <param name="cards">What the placeholders show under the status card, by height.</param>
-    protected AdminTvSourcesRecordView(AdminTvSourcesHost host, AdminTvRecordEditor<TRecord, TDraft> editor, string id, string badge, string refreshHelp, double[] cards) : base(host)
+    /// <param name="subtitle">What the page says of most sources of this kind: its placeholder has the room of it.</param>
+    /// <param name="covers">What the placeholders show under the status card.</param>
+    protected AdminTvSourcesRecordView(AdminTvSourcesHost host, AdminTvRecordEditor<TRecord, TDraft> editor, string id, string badge, string subtitle, string refreshHelp,
+        IReadOnlyList<FrameworkElement> covers) : base(host)
     {
-        (Editor, _id) = (editor, id);
+        (Editor, _id, Covers) = (editor, id, covers);
         _back = Kit.Action(Text.T("live.detail.all"), "TvSourceBack", "arrow-left", "GhostButtonStyle");
         _back.HorizontalAlignment = HorizontalAlignment.Left;
         _back.Margin = new(-8, 0, 0, 0);
@@ -94,6 +97,8 @@ internal abstract class AdminTvSourcesRecordView<TRecord, TDraft> : AdminTvSourc
         var titles = (StackPanel)header.Children[0];
         (_title, _subtitle) = ((TextBlock)titles.Children[0], (TextBlock)titles.Children[1]);
         _title.TextReadingOrder = TextReadingOrder.DetectFromContent;
+        // Under a name that is longer than it, the sentence starts where the name does.
+        _subtitle.HorizontalAlignment = HorizontalAlignment.Left;
         Kit.Named(_title, "TvSourceTitle");
         Kit.Named(_subtitle, "TvSourceSubtitle");
         _badge = Kit.Text(badge);
@@ -145,8 +150,8 @@ internal abstract class AdminTvSourcesRecordView<TRecord, TDraft> : AdminTvSourc
         Editor.FocusAsked += field => Host.Focus(() => TargetOf(field));
 
         // --- What stands in their place until all of it was read
-        _coverCard = new(Text.T("live.refresh.title"), "TvSourceStatusCover");
-        BuildCover(cards);
+        _coverCard = new(Text.T("live.refresh.title"), "TvSourceStatusCover", actions: AdminTvSourcesUi.Skeleton(36, 120, Kit.RadiusMd));
+        BuildCover(badge, subtitle);
         BuildGone();
         foreach (var part in new FrameworkElement[] { _back, _cover, _whole, _gone, _room }) Root.Children.Add(part);
     }
@@ -201,20 +206,39 @@ internal abstract class AdminTvSourcesRecordView<TRecord, TDraft> : AdminTvSourc
         CoverMore();
     }
 
-    private void BuildCover(double[] cards)
+    private void BuildCover(string badge, string subtitle)
     {
-        // The header has a badge, a title and a sentence, with the gaps between them and the room under it.
-        _cover.Children.Add(new StackPanel
+        // The header is laid out as the one that comes, unseen, and bars stand in its place: what is under it stays where it is on every window.
+        var state = new AdminTvReservedText(Kit.Text("", medium: true));
+        state.Reserve([Text.T("channels.state.on"), Text.T("channels.state.off")]);
+        var delete = Kit.Action(Text.T("live.detail.delete"), "TvSourceDeleteCover", "trash-2", height: 36);
+        delete.IsEnabled = delete.IsTabStop = false;
+        var header = new LogsPageHeader(" ", subtitle, new StackPanel
         {
-            Spacing = 8, Margin = new(0, 0, 0, 8),
-            Children = { AdminTvSourcesUi.Skeleton(22, 110, Kit.RadiusMd), AdminTvSourcesUi.Skeleton(36.8, 320), AdminTvSourcesUi.Skeleton(22.75, 460, 6) },
+            Orientation = Orientation.Horizontal, Spacing = 8,
+            Children = { new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new(0, 0, 4, 0), Children = { new Border { Width = 32 }, state } }, delete },
+        }).LimitSubtitleToMeasure();
+        ((StackPanel)header.Children[0]).Children.Insert(0, Kit.Badge(Kit.Text(badge), "secondary"));
+        header.Opacity = 0;
+        header.IsHitTestVisible = false;
+        _cover.Children.Add(new Grid
+        {
+            Children =
+            {
+                header,
+                new StackPanel
+                {
+                    Spacing = 8, VerticalAlignment = VerticalAlignment.Top,
+                    Children = { AdminTvSourcesUi.Skeleton(22, 110, Kit.RadiusMd), AdminTvSourcesUi.UpTo(320, AdminTvSourcesUi.Skeleton(32)), AdminTvSourcesUi.UpTo(460, AdminTvSourcesUi.Skeleton(18, radius: 6)) },
+                },
+            },
         });
         // The facts, and under them the line that a refresh speaks in.
-        for (var at = 0; at < 5; at++) _coverFacts.Children.Add(AdminTvSourcesUi.Skeleton(20, at % 2 == 0 ? 360 : 280, 6));
+        for (var at = 0; at < 5; at++) _coverFacts.Children.Add(AdminTvSourcesUi.Skeleton(20, at % 2 == 0 ? 300 : 240, 6));
         _coverCard.Body.Children.Add(_coverFacts);
         _coverCard.Body.Children.Add(new Border { Height = 20, Margin = new(0, 12, 0, 0) });
         _cover.Children.Add(_coverCard.Root);
-        foreach (var height in cards) _cover.Children.Add(AdminTvSourcesUi.Skeleton(height, radius: Kit.Radius2Xl));
+        foreach (var card in Covers) _cover.Children.Add(card);
         Kit.Decorative(_cover);
     }
 
@@ -369,8 +393,12 @@ internal abstract class AdminTvSourcesRecordView<TRecord, TDraft> : AdminTvSourc
     internal override void Fit(double window)
     {
         _coverCard.Fit(window);
-        // On a wide window two facts share a line.
-        for (var at = 3; at < _coverFacts.Children.Count; at++) Kit.Show(_coverFacts.Children[at], window < 1024);
+        for (var at = 0; at < _coverFacts.Children.Count; at++)
+        {
+            // On a wide window two facts share a line, and on a phone they are smaller.
+            Kit.Show(_coverFacts.Children[at], at < 3 || window < 1024);
+            ((FrameworkElement)_coverFacts.Children[at]).Height = window >= 640 ? 20 : 16;
+        }
         Status.Fit(window);
         Details.Fit(window);
         _bar.Fit(Host.Body.Margin);

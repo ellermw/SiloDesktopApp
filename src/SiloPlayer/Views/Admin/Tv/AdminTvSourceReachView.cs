@@ -58,6 +58,9 @@ internal sealed class AdminTvSourceReachView
     private readonly AdminTvSourcesPlaces<AdminTvReachRow, AdminTvReachLine> _lines;
     private readonly Button _more;
 
+    /// <summary>What it says of most sources, as long as the server has not been asked.</summary>
+    internal static string UsualFacts => Text.T("access.reach.summary.everyone") + Text.Separator + Text.Counted("access.reach.channels", 100);
+
     internal AdminTvSourcesSection Section { get; }
 
     internal AdminTvSourceReachView(AdminTvSourcesHost host, Func<AdminTvSourceReach?> reach)
@@ -79,7 +82,7 @@ internal sealed class AdminTvSourceReachView
     internal void Draw()
     {
         if (_reach() is not { } reach) return;
-        Section.SetFacts(reach.Summary);
+        Section.SetFacts(reach.Summary, UsualFacts);
         Kit.Show(_loading, reach.IsLoading);
         Kit.Show(_failed, reach.Failed);
         Kit.Show(_read, !reach.IsLoading && !reach.Failed);
