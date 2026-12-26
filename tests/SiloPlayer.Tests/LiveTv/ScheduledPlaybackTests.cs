@@ -312,6 +312,29 @@ public sealed class ScheduledPlaybackTests
         Assert.Single(kit.Library.Told);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GoingLiveSeeksDuringARewindOrPausedCacheWait(bool paused)
+    {
+        var kit = new Kit().Open().Show();
+        kit.Play(1);
+        if (paused)
+        {
+            kit.Library.Picture = kit.Library.Picture!.Value with { Playing = false, ConfirmedPaused = true };
+            kit.Channels.Clock.Advance(1_000);
+        }
+        else kit.Play(1);
+
+        // A rewind loading a new transport and a cache wait both hide the current picture.
+        kit.Library.Picture = null;
+        kit.Channels.Clock.Advance(1_000);
+        Assert.True(kit.Bar.GetProperty("at_live").GetBoolean());
+        kit.Library.Told.Clear();
+        kit.Player.Transport.GoLive();
+        Assert.Equal(["play from 2048"], kit.Library.Told);
+    }
+
     [Fact]
     public void LeavingEndsTheProgramAndWaitsForTheServerToHearIt()
     {

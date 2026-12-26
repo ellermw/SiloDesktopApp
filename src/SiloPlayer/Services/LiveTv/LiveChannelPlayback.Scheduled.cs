@@ -152,7 +152,7 @@ public sealed partial class LiveChannelPlayback
     {
         if (_stopped || _programs is not { HasPicture: true } programs) return false;
         // Already there, and moving: a seek would only make it stutter.
-        if (programs.AtLive && _deps.Scheduled?.Picture is not { Playing: false }) return true;
+        if (programs.AtLive && _deps.Scheduled?.Picture is { Playing: true }) return true;
         _deps.Scheduled!.PlayFrom(programs.GoLive());
         Publish();
         return true;
