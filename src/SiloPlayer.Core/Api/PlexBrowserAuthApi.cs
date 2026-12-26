@@ -1,11 +1,18 @@
 using System.Net.Http.Json;
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Settings;
 
 namespace SiloPlayer.Core.Api;
 
-public sealed class PlexBrowserAuthApi : IDisposable
+/// <summary>plex.tv refused a request. The message is viewer text and never carries the response body.</summary>
+public sealed class PlexRequestException(int statusCode) : HttpRequestException(
+    AppStrings.Get("web.settings.plexAuth.requestFailed", new Dictionary<string, object?> { ["status"] = statusCode },
+        $"Plex request failed with status {statusCode}"),
+    null, (System.Net.HttpStatusCode)statusCode);
+
+public sealed class PlexBrowserAuthApi(HttpMessageHandler? handler = null) : IDisposable
 {
-    private readonly HttpClient _client = new() { BaseAddress = new Uri("https://plex.tv") };
+    private readonly HttpClient _client = new(handler ?? new HttpClientHandler()) { BaseAddress = new Uri("https://plex.tv") };
     private readonly string _clientIdentifier = $"silo-desktop-{Guid.NewGuid():N}";
 
     public async Task<PlexBrowserPin> CreatePinAsync(CancellationToken ct = default)
@@ -13,7 +20,7 @@ public sealed class PlexBrowserAuthApi : IDisposable
         using var request = CreateRequest(HttpMethod.Post, "/api/v2/pins");
         request.Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["strong"] = "true" });
         using var response = await _client.SendAsync(request, ct);
-        await EnsureSuccessAsync(response, ct);
+        EnsureSuccess(response);
         return await response.Content.ReadFromJsonAsync<PlexBrowserPin>(cancellationToken: ct)
                ?? throw new InvalidOperationException("Plex returned an empty PIN response.");
     }
@@ -30,7 +37,7 @@ public sealed class PlexBrowserAuthApi : IDisposable
         using var request = CreateRequest(HttpMethod.Get,
             $"/api/v2/pins/{pin.Id}?code={Uri.EscapeDataString(pin.Code)}");
         using var response = await _client.SendAsync(request, ct);
-        await EnsureSuccessAsync(response, ct);
+        EnsureSuccess(response);
         var result = await response.Content.ReadFromJsonAsync<PlexBrowserPin>(cancellationToken: ct);
         return result?.AuthToken;
     }
@@ -39,7 +46,7 @@ public sealed class PlexBrowserAuthApi : IDisposable
     {
         using var request = CreateRequest(HttpMethod.Get, "/api/v2/resources?includeHttps=1&includeRelay=1", token);
         using var response = await _client.SendAsync(request, ct);
-        await EnsureSuccessAsync(response, ct);
+        EnsureSuccess(response);
         var resources = await response.Content.ReadFromJsonAsync<List<PlexBrowserResource>>(cancellationToken: ct) ?? [];
         return resources.Where(resource => resource.Provides.Split(',').Contains("server", StringComparer.OrdinalIgnoreCase)).ToList();
     }
@@ -59,13 +66,9 @@ public sealed class PlexBrowserAuthApi : IDisposable
         return request;
     }
 
-    private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    private static void EnsureSuccess(HttpResponseMessage response)
     {
-        if (response.IsSuccessStatusCode) return;
-        var body = (await response.Content.ReadAsStringAsync(ct)).Trim();
-        throw new HttpRequestException(string.IsNullOrWhiteSpace(body)
-            ? $"Plex request failed with status {(int)response.StatusCode}."
-            : body);
+        if (!response.IsSuccessStatusCode) throw new PlexRequestException((int)response.StatusCode);
     }
 
     public void Dispose() => _client.Dispose();

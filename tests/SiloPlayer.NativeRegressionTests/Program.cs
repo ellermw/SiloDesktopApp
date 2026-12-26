@@ -709,6 +709,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await HistoryImportEmbyUrlNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "settings-errors")
+            {
+                await SettingsErrorsNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "history-import-auth")
             {
                 await HistoryImportAuthNativeFixture.RunAsync();

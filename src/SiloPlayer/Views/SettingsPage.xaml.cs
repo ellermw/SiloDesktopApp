@@ -5587,6 +5587,8 @@ _webhookPlexAuthCts?.Cancel();
         WebhookPlexSignInButton.IsEnabled = false;
         WebhookPlexAuthStatus.Text = "Starting Plex sign-in…";
         WebhookPlexServerRow.Visibility = Visibility.Collapsed;
+        // Official #6922: which sentence a failure gets depends on whether the browser opened.
+        var approvalOpened = false;
         try
         {
             var auth = App.Services.GetRequiredService<PlexBrowserAuthApi>();
@@ -5594,6 +5596,7 @@ _webhookPlexAuthCts?.Cancel();
             if (!CurrentWebhook(owner)) return;
             if (!await Windows.System.Launcher.LaunchUriAsync(auth.BuildAuthenticationUri(pin)))
                 throw new InvalidOperationException("Windows could not open the Plex sign-in page.");
+            approvalOpened = true;
             if (!CurrentWebhook(owner)) return;
             WebhookPlexAuthStatus.Text = "Complete sign-in in your browser. Waiting for Plex…";
 
@@ -5605,7 +5608,7 @@ _webhookPlexAuthCts?.Cancel();
                 token = await auth.CheckPinAsync(pin, ct);
                 if (!CurrentWebhook(owner)) return;
             }
-            if (string.IsNullOrWhiteSpace(token)) throw new TimeoutException("Plex sign-in expired.");
+            if (string.IsNullOrWhiteSpace(token)) ct.ThrowIfCancellationRequested();
 
             var servers = await auth.GetServersAsync(token, ct);
             if (!CurrentWebhook(owner)) return;
@@ -5621,13 +5624,18 @@ _webhookPlexAuthCts?.Cancel();
             WebhookPlexSignInButton.Content = L("web.settings.webhooks.add.reauthenticate", "Re-authenticate");
             UpdateWebhookCreateButtonState();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             if (CurrentWebhook(owner)) WebhookPlexAuthStatus.Text = "Plex sign-in expired or was cancelled. Please try again.";
         }
         catch (Exception ex)
         {
-            if (CurrentWebhook(owner)) WebhookPlexAuthStatus.Text = $"Plex sign-in failed: {ex.DisplayMessage()}";
+            // Includes a request that timed out on its own, which is not the sign-in expiring.
+            System.Diagnostics.Debug.WriteLine($"Plex sign-in failed: {ex}");
+            if (CurrentWebhook(owner))
+                WebhookPlexAuthStatus.Text = SiloPlayer.Core.Localization.ApiProblemText.Failure(ex, approvalOpened
+                    ? L("web.settings.webhooks.plexAuth.finishFailed", "Failed to finish Plex sign-in")
+                    : L("web.settings.webhooks.plexAuth.startFailed", "Failed to start Plex sign-in"));
         }
         finally
         {

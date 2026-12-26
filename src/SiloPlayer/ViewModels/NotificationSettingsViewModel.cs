@@ -202,7 +202,7 @@ public partial class NotificationSettingsViewModel(NotificationsApi notification
             EmailPreferences = await notificationsApi.RequestEmailAddressAsync(address);
             EmailAddressInput = "";
             StatusMessage = $"Verification email sent to {EmailPreferences.PendingEmail}.";
-        });
+        }, () => AppStrings.Get("web.notifications.queries.verificationFailed", fallback: "Failed to queue verification request"));
     }
 
     public async Task ClearEmailAddressAsync()
@@ -222,7 +222,7 @@ public partial class NotificationSettingsViewModel(NotificationsApi notification
             if (!notificationsApi.IsCurrentContext(context.Value) || authService?.SelectedProfile?.IsPrimary != true) return;
             var link = await notificationsApi.StartDiscordLinkAsync(context.Value);
             if (notificationsApi.IsCurrentContext(context.Value)) url = link.Url;
-        });
+        }, () => AppStrings.Get("web.notifications.queries.discordLinkFailed", fallback: "Failed to start Discord link"));
         return url;
     }
 
@@ -264,16 +264,25 @@ public partial class NotificationSettingsViewModel(NotificationsApi notification
                 : await notificationsApi.UpdateWebhookAsync(id, input);
             await ReloadWebhooksAsync();
             StatusMessage = id is null ? "Webhook created." : "Webhook saved.";
-        });
+        }, () => result is not null ? null : id is null ? WebhookCreateFailed() : WebhookUpdateFailed());
         return result;
     }
 
     public async Task ToggleWebhookAsync(NotificationWebhook webhook, bool enabled)
-        => await RunAsync(async () =>
+    {
+        var saved = false;
+        await RunAsync(async () =>
         {
             await notificationsApi.UpdateWebhookAsync(webhook.Id, new NotificationWebhookInput { Enabled = enabled });
+            saved = true;
             await ReloadWebhooksAsync();
-        });
+        }, () => saved ? null : WebhookUpdateFailed());
+    }
+
+    private static string WebhookCreateFailed()
+        => AppStrings.Get("web.settings.notifications.webhooks.createFailed", fallback: "Failed to create webhook");
+    private static string WebhookUpdateFailed()
+        => AppStrings.Get("web.common.toast.notificationWebhooks.updateFailed", fallback: "Failed to update webhook");
 
     public async Task<NotificationWebhookTestResult?> TestWebhookAsync(string id)
     {
@@ -323,14 +332,21 @@ public partial class NotificationSettingsViewModel(NotificationsApi notification
         OnPropertyChanged(nameof(IsWebhookLimitReached));
     }
 
-    private async Task RunAsync(Func<Task> action)
+    /// <param name="action">The work to run.</param>
+    /// <param name="actionFailed">The sentence for a failure the server did not word (official #6922);
+    /// null keeps the general presentation.</param>
+    private async Task RunAsync(Func<Task> action, Func<string?>? actionFailed = null)
     {
         if (IsBusy) return;
         IsBusy = true;
         ErrorMessage = null;
         StatusMessage = null;
         try { await action(); }
-        catch (Exception ex) { ErrorMessage = ex.DisplayMessage(); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Notification settings request failed: {ex}");
+            ErrorMessage = actionFailed?.Invoke() is { } sentence ? ApiProblemText.Failure(ex, sentence) : ex.DisplayMessage();
+        }
         finally { IsBusy = false; }
     }
 }
