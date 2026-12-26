@@ -153,7 +153,7 @@ public sealed partial class ItemDetailPage : Page
             foreach (var entry in MoreFlyout.Items.OfType<MenuFlyoutItem>())
                 accessibility.ApplySaved(entry);
         });
-        SiloPlayer.Services.AppLocalization.Register(this, () => { ViewModel.RefreshLocalization(); RenderEpisodeOrderSummary(); });
+        SiloPlayer.Services.AppLocalization.Register(this, () => { ViewModel.RefreshLocalization(); RenderEpisodeOrderSummary(); RefreshTitleRecapLanguage(); });
         SimilarCarouselHost.Children.Remove(SimilarScroller);
         SimilarCarouselHost.Children.Add(new CarouselRail(SimilarScroller, webUiEdges: true));
         ComposeHeroLayout();
@@ -2105,11 +2105,10 @@ public sealed partial class ItemDetailPage : Page
         UpdateWatchedButton();
         UpdateFavoriteButton();
         UpdateStarRating();
-        SyncTitleRecap();
-        BuildMoreFlyout();
-
         // Set initial play button text from catalog item user data (before watch detail loads)
         UpdatePlayButtonFromItemData(item);
+        SyncTitleRecap();
+        BuildMoreFlyout();
 
         // Set initial quality badges from catalog item user data (before watch detail loads)
         UpdateQualityBadgesFromItemData(item);
@@ -5461,6 +5460,7 @@ public sealed partial class ItemDetailPage : Page
                 ?? item.Versions[0];
             best = RetainExplicitVersion(item.Versions, best);
             _selectedVersion = best;
+            SyncTitleRecapVersion();
             UpdateSelectedVersionHeroSummary(best);
             VersionSummaryText.Text = DetailVersionSummary(best);
             if (qualityParts.Count == 0 && !string.IsNullOrEmpty(best.Resolution))

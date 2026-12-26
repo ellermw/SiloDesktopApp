@@ -41,7 +41,7 @@ public sealed class CatchMeUpDialog : ContentDialog
     private readonly Dictionary<string, Action<int>> _sentenceToggles = [];
     private readonly Dictionary<string, Control> _focusable = [];
 
-    public bool PlayRequested { get; private set; }
+    public event Action<TitleRecapTarget>? PlayRequested;
 
     public CatchMeUpDialog(TitleRecapSession session, bool splitFilm)
     {
@@ -112,7 +112,11 @@ public sealed class CatchMeUpDialog : ContentDialog
             MinHeight = 36,
         };
         AutomationProperties.SetAutomationId(_play, "catch-up-play");
-        _play.Click += (_, _) => { PlayRequested = true; Hide(); };
+        _play.Click += (_, _) =>
+        {
+            if (_play.Tag is TitleRecapTarget target) PlayRequested?.Invoke(target);
+            Hide();
+        };
         _footer.Children.Add(_summary);
         _footer.Children.Add(_play);
         var footer = new Border { BorderBrush = Brush("BorderBrush"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(20, 12, 20, 12), Child = _footer };
@@ -272,7 +276,14 @@ public sealed class CatchMeUpDialog : ContentDialog
     private void Render()
     {
         var read = _session.Read;
-        if (read == null) return;
+        if (read == null)
+        {
+            _play.Tag = null;
+            _play.IsEnabled = false;
+            _root.Visibility = Visibility.Collapsed;
+            Hide();
+            return;
+        }
         var target = read.Target;
         var episode = _session.Episode;
         var focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as Control : null;
@@ -327,6 +338,7 @@ public sealed class CatchMeUpDialog : ContentDialog
 
         var readable = shown.SoFar?.Events is { Count: > 0 } || shown.Previously?.State == "ready" || read.LastSeason?.State == "ready";
         _summary.Visibility = readable ? Visibility.Visible : Visibility.Collapsed;
+        _play.Tag = target;
         _play.Visibility = target == null ? Visibility.Collapsed : Visibility.Visible;
         _playText.Text = TitleRecapRules.PlayLabel(target, episode);
         AutomationProperties.SetName(_play, _playText.Text);
@@ -491,8 +503,8 @@ public sealed class CatchMeUpDialog : ContentDialog
         var heading = TitleRecapRules.StopHeading(stop.Episode);
         var summary = string.Join(' ', stop.Summary);
         var sentences = stop.Sentences;
-        var translation = stop.Detail?.Translation?.State;
-        return new("stop:" + id, Signature(heading, summary, translation, last, SentencesSignature(sentences)), () =>
+        var translation = _session.EpisodeTranslationState(stop.Detail);
+        return new("stop:" + id, Signature(heading, summary, translation, stop.Detail?.Translation?.State, last, SentencesSignature(sentences)), () =>
         {
             var words = new StackPanel { Spacing = 2 };
             var title = Words(heading, 13, muted: true);
@@ -532,7 +544,7 @@ public sealed class CatchMeUpDialog : ContentDialog
                 detail.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
                 if (!open || detail.Children.Count > 0) return;
                 detail.Children.Add(RecapRead("stop:" + id, sentences));
-                if (translation is null or "ready") return;
+                if (translation is not ("failed" or "preparing")) return;
                 detail.Children.Add(Words(translation == "failed"
                     ? AppStrings.Get("web.player.companion.translation.failed", fallback: "Couldn’t translate recap. Showing original.")
                     : AppStrings.Get("web.player.companion.translation.translating", fallback: "Translating recap…"), 12, muted: true));
@@ -706,25 +718,25 @@ public sealed class CatchMeUpDialog : ContentDialog
 
     // ----- Translation ----------------------------------------------------------------------------------------------
 
-    private static string TranslationSignature(TitleRecapSection? section, bool asked, bool arrived, bool failed)
-        => Signature(section?.Translation?.State, section?.Language, asked, arrived, failed);
+    private string TranslationSignature(TitleRecapSection? section, bool asked, bool arrived, bool failed)
+        => Signature(_session.TranslationState(section), section?.Language, asked, arrived, failed);
 
     // That a recap is translated and from which language, with a press between the translation and the
     // original, so a poor translation cannot hide what the recap said.
     private FrameworkElement? TranslationRow(TitleRecapSection? section, bool asked, bool arrived, bool failed,
         Action<bool> ask, string automationId)
     {
-        var translation = section?.Translation;
+        var translation = _session.TranslationState(section);
         if (translation == null) return null;
-        if (translation.State is "preparing" or "failed")
+        if (translation is "preparing" or "failed")
         {
-            var status = Words(translation.State == "preparing"
+            var status = Words(translation == "preparing"
                 ? AppStrings.Get("web.player.companion.translation.translating", fallback: "Translating recap…")
                 : AppStrings.Get("web.player.companion.translation.failed", fallback: "Couldn’t translate recap. Showing original."), 12, muted: true);
             status.Padding = new Thickness(0, 0, 0, 4);
             return status;
         }
-        if (translation.State != "ready" || section!.Language is not { Length: > 0 } language) return null;
+        if (translation != "ready" || section!.Language is not { Length: > 0 } language) return null;
 
         var showingOriginal = asked && arrived;
         var row = new Grid { ColumnSpacing = 12 };

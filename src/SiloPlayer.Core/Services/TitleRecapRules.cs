@@ -117,7 +117,7 @@ public static class TitleRecapRules
     public static string? Notice(TitleRecapSection section, string kind, bool refused)
     {
         var failed = Text("web.player.companion.state.failed", "Couldn’t write a recap. Try again later.");
-        var writing = section.State == "preparing" || section.State == "not_started" && !refused;
+        var writing = !refused && section.State is "preparing" or "not_started";
         if (writing)
             return kind switch
             {

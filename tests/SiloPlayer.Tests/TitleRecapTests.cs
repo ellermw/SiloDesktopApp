@@ -65,6 +65,35 @@ public sealed class TitleRecapTests
     }
 
     [Fact]
+    public async Task LongRetryAfterEndsTheRequestWithoutWaitingOrRetrying()
+    {
+        using var server = new Server();
+        server.Answer = _ => Server.Problem(HttpStatusCode.TooManyRequests, retryAfter: 3600);
+        var api = new TitleRecapApi(server.Client, delay: (_, _) => throw new InvalidOperationException("Unexpected wait"));
+        await Assert.ThrowsAsync<ApiException>(() => api.RequestAsync(server.Client.CaptureContext(), "movie", "so_far", null, null, "en"));
+        Assert.Single(server.Sent);
+    }
+
+    [Fact]
+    public async Task MalformedRowsNeverReachTheDialog()
+    {
+        using var server = new Server();
+        server.Answer = request => request.Path.Contains("/earlier?")
+            ? Server.Json("""{"items":[null,{"episode":{"id":"a"},"events":[null,{"text":null},{"text":"OK","line":{"text":null}}]}]}""")
+            : Server.Json("""{"so_far":{"state":"ready","events":[null,{"text":null}]},"previously":{"state":"ready","bullets":[null,{"text":null},{"text":"OK"}]}}""");
+        var api = new TitleRecapApi(server.Client);
+        var context = server.Client.CaptureContext();
+        var read = await api.ReadAsync(context, "series", null, false, false, "en");
+        Assert.Equal("failed", read.SoFar?.State);
+        Assert.Empty(read.SoFar!.Events!);
+        Assert.Equal("OK", Assert.Single(read.Previously!.Bullets!).Text);
+        var list = await api.ReadRecappedAsync(context, "series", "1", false, "en");
+        var sentence = Assert.Single(Assert.Single(list.Items!).Events!);
+        Assert.Equal("OK", sentence.Text);
+        Assert.Null(sentence.Line);
+    }
+
+    [Fact]
     public async Task ARefusalIsFinalAndAProfileChangeEndsTheRetries()
     {
         using var server = new Server();
@@ -264,6 +293,69 @@ public sealed class TitleRecapTests
     });
 
     [Fact]
+    public Task AnOpenRevisitRequestsFreshMissingSectionsOncePerTarget() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var api = new TitleRecapApi(server.Client);
+        var context = server.Client.CaptureContext();
+        api.Remember(context, "series", new(Read(60), null));
+        var id = "one";
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal) ? Server.Json(Capability)
+            : request.Method == "POST" ? Server.Problem(HttpStatusCode.Conflict)
+            : Server.Json(JsonSerializer.Serialize(new { target = new { content_id = id, file_id = "30" }, previously = new { state = "not_started" } }));
+        using var session = new TitleRecapSession(api, context, "series", false, "en", delay: Server.Never);
+        Assert.True(session.Available);
+        await session.OpenAsync();
+        await session.LoadAsync();
+        await Until(() => session.IsRefused("previously"));
+        await session.RefreshAsync();
+        Assert.Single(server.Sent, request => request.Method == "POST");
+        id = "two";
+        await session.RefreshAsync();
+        await Until(() => session.IsRefused("previously"));
+        Assert.Equal(2, server.Sent.Count(request => request.Method == "POST"));
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task AcceptedWorkSurvivesATransientFollowUpRead(bool translation) => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var reads = 0;
+        var initial = translation ? """{"state":"ready","translation":{"state":"not_started","language":"en"}}""" : """{"state":"not_started"}""";
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal) ? Server.Json(Capability)
+            : request.Method == "POST" ? Server.Json("""{"state":"preparing"}""", HttpStatusCode.Accepted)
+            : (++reads) switch
+            {
+                1 => Server.Json(Movie(initial)),
+                2 => Server.Problem(HttpStatusCode.ServiceUnavailable),
+                _ => Server.Json(Movie("""{"state":"ready","events":[{"text":"Done"}],"translation":{"state":"ready"}}""")),
+            };
+        using var session = server.Session("movie", true, delay: (_, _) => Task.CompletedTask);
+        await session.LoadAsync();
+        await session.OpenAsync();
+        await Until(() => session.Read?.SoFar?.Events?.FirstOrDefault()?.Text == "Done");
+        Assert.Equal(3, reads);
+        Assert.Single(server.Sent, request => request.Method == "POST");
+    });
+
+    [Fact]
+    public Task PermanentFollowUpRefusalEndsAcceptedWork() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var reads = 0;
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal) ? Server.Json(Capability)
+            : request.Method == "POST" ? Server.Json("""{"state":"preparing"}""", HttpStatusCode.Accepted)
+            : ++reads == 1 ? Server.Json(Movie("""{"state":"not_started"}""")) : Server.Problem(HttpStatusCode.Forbidden);
+        using var session = server.Session("movie", true, delay: Server.Never);
+        await session.LoadAsync();
+        await session.OpenAsync();
+        Assert.True(session.IsRefused("so_far"));
+        Assert.Equal(2, reads);
+    });
+
+    [Fact]
     public Task AnOpenDialogFollowsARecapWhileItIsWritten() => OnOneThread(async () =>
     {
         using var server = new Server();
@@ -324,6 +416,148 @@ public sealed class TitleRecapTests
     });
 
     [Fact]
+    public Task OriginalFollowsNewSectionsAndRewindsWithoutFlashingOnUnchangedReads() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var resume = 3000;
+        var through = 3000;
+        var state = "preparing";
+        server.Answer = request =>
+        {
+            if (request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal)) return Server.Json(Capability);
+            if (request.Path.Contains("/earlier?")) return Server.Json("""{"items":[]}""");
+            var original = request.Path.Contains("original=true");
+            return Server.Json(JsonSerializer.Serialize(new
+            {
+                target = new { content_id = "episode", file_id = "30", resume_seconds = resume },
+                previously = new { state },
+                so_far = new
+                {
+                    state = "ready", language = "es", up_to_seconds = original ? through : resume,
+                    translation = original ? null : new { state = "ready", language = "en" },
+                    events = new[] { new { text = original ? "Original " + through : "Translated" } },
+                },
+            }));
+        };
+        using var session = server.Session("series", false, delay: Server.Never);
+        await session.LoadAsync();
+        await session.OpenAsync();
+        await session.SetOriginalAsync(true);
+        var first = session.Original;
+        Assert.Equal("preparing", first?.Previously?.State);
+        var flashed = false;
+        var spoiled = false;
+        session.Changed += () =>
+        {
+            flashed |= state == "preparing" && session.Original != first;
+            spoiled |= session.Read?.Target?.ResumeSeconds == 600 && session.Original?.SoFar?.UpToSeconds == 3000;
+        };
+        await session.RefreshAsync();
+        Assert.False(flashed);
+        Assert.Same(first, session.Original);
+        state = "ready";
+        await session.RefreshAsync();
+        Assert.Equal("ready", session.Original?.Previously?.State);
+        resume = through = 600;
+        await session.RefreshAsync();
+        Assert.Equal("Original 600", session.Original?.SoFar?.Events?[0].Text);
+        session.Close();
+        resume = 300;
+        through = 3000;
+        await session.RefreshAsync();
+        await session.OpenAsync();
+        Assert.Null(session.Original);
+        Assert.True(session.OriginalFailed);
+        Assert.False(spoiled);
+    });
+
+    [Fact]
+    public Task LateOriginalCannotReplaceTheNextEpisode() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = true;
+        Sent? delayed = null;
+        server.BeforeAnswer = request =>
+        {
+            if (!first || !request.Path.Contains("original=true")) return Task.CompletedTask;
+            delayed = request;
+            return held.Task;
+        };
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal) ? Server.Json(Capability)
+            : Server.Json(JsonSerializer.Serialize(new
+            {
+                target = new { content_id = first || ReferenceEquals(request, delayed) ? "old" : "new", file_id = "5" },
+                so_far = new { state = "ready" },
+            }));
+        using var session = server.Session("series", false);
+        await session.LoadAsync();
+        await session.OpenAsync();
+        var pending = session.SetOriginalAsync(true);
+        await Until(() => delayed != null);
+        first = false;
+        await session.RefreshAsync();
+        held.SetResult();
+        await pending;
+        Assert.Equal("new", session.Original?.Target?.ContentId);
+    });
+
+    [Fact]
+    public Task EpisodeMetadataIsRevalidatedOnRefreshAndRevisitAndScopedByLanguage() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var api = new TitleRecapApi(server.Client);
+        var context = server.Client.CaptureContext();
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal) ? Server.Json(Capability)
+            : Server.Json("""{"target":{"content_id":"ep","file_id":"5"},"so_far":{"state":"ready"}}""");
+        var number = 1;
+        Task<TitleRecapPlayEpisode?> Resolve(string id, CancellationToken ct)
+            => Task.FromResult<TitleRecapPlayEpisode?>(new("S01E0" + number, 1, number, id));
+        using (var first = new TitleRecapSession(api, context, "series", false, "en", Resolve))
+        {
+            await first.LoadAsync();
+            Assert.Equal("S01E01", first.Episode?.Code);
+            number = 2;
+            await first.RefreshAsync();
+            Assert.Equal("S01E02", first.Episode?.Code);
+        }
+        using var revisit = new TitleRecapSession(api, context, "series", false, "en", Resolve);
+        Assert.Equal("S01E02", revisit.Episode?.Code);
+        number = 3;
+        await revisit.LoadAsync();
+        Assert.Equal("S01E03", revisit.Episode?.Code);
+        using var other = new TitleRecapSession(api, context, "series", false, "de", Resolve);
+        Assert.Null(other.Read);
+        await other.LoadAsync();
+        Assert.Contains("app_language=de", server.Sent.Last().Path);
+    });
+
+    [Fact]
+    public Task DisabledCapabilityCannotBeRestoredByALateRead() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var now = DateTimeOffset.UnixEpoch;
+        var api = new TitleRecapApi(server.Client, now: () => now);
+        var enabled = true;
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal)
+            ? Server.Json(enabled ? Capability : """{"state":"disabled"}""") : Server.Json(Movie("""{"state":"ready"}"""));
+        using var session = new TitleRecapSession(api, server.Client.CaptureContext(), "movie", true, "en");
+        await session.LoadAsync();
+        await session.OpenAsync();
+        server.BeforeAnswer = request => request.Path.Contains("/companion?") ? held.Task : Task.CompletedTask;
+        var pending = session.RefreshAsync();
+        await Until(() => server.Sent.Count == 3);
+        enabled = false;
+        now += TimeSpan.FromMinutes(2);
+        await session.RefreshAsync();
+        Assert.Null(session.Read);
+        held.SetResult();
+        await pending;
+        Assert.Null(session.Read);
+    });
+
+    [Fact]
     public Task LastSeasonIsReadOnlyOnceOpenedAndEpisodesOnceReady() => OnOneThread(async () =>
     {
         using var server = new Server();
@@ -349,6 +583,76 @@ public sealed class TitleRecapTests
         await session.OpenEpisodeAsync(session.Earlier[0]);
         var post = Assert.Single(server.Sent, request => request.Method == "POST");
         AssertBody(post.Body, ("kind", "episode"), ("app_language", "en"), ("file_id", "22"), ("episode_id", "e1"));
+    });
+
+    [Fact]
+    public Task EpisodeTranslationRefusalKeepsTheOriginalAndStopsPolling() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var earlier = 0;
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal) ? Server.Json(Capability)
+            : request.Method == "POST" ? Server.Problem(HttpStatusCode.Conflict)
+            : request.Path.Contains("/earlier?") ? ++earlier == 1 ? Server.Json("""
+                {"items":[{"episode":{"id":"e1"},"synopsis":"One","translation":{"state":"not_started"}},
+                          {"episode":{"id":"e2"},"synopsis":"Two","translation":{"state":"preparing"}}]}
+                """) : Server.Problem(HttpStatusCode.Forbidden)
+            : Server.Json("""{"target":{"content_id":"e3","file_id":"4"},"previously":{"state":"ready"}}""");
+        var tick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waits = 0;
+        using var session = server.Session("series", false, delay: (_, token) => ++waits == 1 ? tick.Task : Server.Never(default, token));
+        await session.LoadAsync();
+        await session.OpenAsync();
+        await Until(() => waits == 1);
+        await session.OpenEpisodeAsync(session.Earlier[0]);
+        Assert.Equal("failed", session.EpisodeTranslationState(session.Earlier[0]));
+        Assert.Equal("preparing", session.EpisodeTranslationState(session.Earlier[1]));
+        tick.SetResult();
+        await Until(() => session.EpisodeTranslationState(session.Earlier[1]) == "failed");
+        Assert.Equal("Two", session.Earlier[1].Synopsis);
+        Assert.Equal(2, earlier);
+        Assert.Equal(1, waits);
+    });
+
+    [Theory]
+    [InlineData(404, false)]
+    [InlineData(503, false)]
+    [InlineData(404, true)]
+    [InlineData(503, true)]
+    public Task AFailedOutstandingReadStillLoadsTheLatestVersion(int status, bool initial) => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal) ? Server.Json(Capability)
+            : request.Path.Contains("file_id=50") ? Server.Json(Movie("""{"state":"ready"}""", "50"))
+            : initial || request.Path.Contains("file_id=99") ? Server.Problem((HttpStatusCode)status) : Server.Json(Movie("""{"state":"ready"}"""));
+        using var session = server.Session("movie", true);
+        if (!initial) await session.LoadAsync();
+        server.BeforeAnswer = request => request.Path.Contains("/companion?") ? held.Task : Task.CompletedTask;
+        var pending = initial ? session.LoadAsync() : session.SelectFileAsync(99);
+        await Until(() => server.Sent.Any(request => request.Path.Contains(initial ? "/companion?" : "file_id=99")));
+        Assert.False(session.Available);
+        await session.SelectFileAsync(50);
+        held.SetResult();
+        await pending;
+        Assert.Equal("50", session.Read?.Target?.FileId);
+        Assert.Single(server.Sent, request => request.Path.Contains("file_id=50"));
+    });
+
+    [Fact]
+    public Task ATransientVersionFailureCannotOfferThePreviousEdition() => OnOneThread(async () =>
+    {
+        using var server = new Server();
+        var fail = true;
+        server.Answer = request => request.Path.StartsWith("/api/v2/capabilities", StringComparison.Ordinal) ? Server.Json(Capability)
+            : !request.Path.Contains("file_id=40") ? Server.Json(Movie("""{"state":"ready"}"""))
+            : fail ? Server.Problem(HttpStatusCode.ServiceUnavailable) : Server.Json(Movie("""{"state":"ready"}""", "40"));
+        using var session = server.Session("movie", true);
+        await session.LoadAsync();
+        await session.SelectFileAsync(40);
+        Assert.Null(session.Read);
+        fail = false;
+        await session.SelectFileAsync(40);
+        Assert.Equal("40", session.Read?.Target?.FileId);
     });
 
     [Fact]
@@ -466,6 +770,7 @@ public sealed class TitleRecapTests
         public SiloApiClient Client { get; }
         public List<Sent> Sent { get; } = [];
         public Func<Sent, HttpResponseMessage> Answer { get; set; } = _ => Json("{}");
+        public Func<Sent, Task>? BeforeAnswer { get; set; }
 
         public static Task Never(TimeSpan wait, CancellationToken ct) => Task.Delay(Timeout.InfiniteTimeSpan, ct);
 
@@ -494,6 +799,7 @@ public sealed class TitleRecapTests
             var sent = new Sent(request.Method.Method, request.RequestUri!.PathAndQuery, body,
                 request.Headers.TryGetValues("If-None-Match", out var tags) ? tags.First() : null);
             lock (Sent) Sent.Add(sent);
+            if (BeforeAnswer != null) await BeforeAnswer(sent);
             return Answer(sent);
         }
     }

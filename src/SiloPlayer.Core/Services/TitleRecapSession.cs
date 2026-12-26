@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Models.Catalog;
 
@@ -22,37 +23,38 @@ public sealed class TitleRecapSession : IDisposable
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly CancellationToken _token;
-    private readonly HashSet<string> _sending = [], _refused = [], _translations = [];
+    private readonly HashSet<string> _asked = [], _refused = [], _translations = [];
     private readonly Dictionary<string, long> _accepted = [];
     private CancellationTokenSource? _dialog;
     private CancellationToken? _polling;
-    private long _issued, _applied, _appliedOriginal, _appliedEarlier;
+    private long _issued, _applied, _appliedOriginal, _appliedEarlier, _episodeRevision;
     private int? _fileId;
     private int _reading;
-    private bool _lastSeasonWanted;
+    private bool _lastSeasonWanted, _filePending, _disabled, _readFailed, _earlierFailed;
     private string? _episodeFor, _earlierKey;
 
     public TitleRecapSession(TitleRecapApi api, ApiRequestContext context, string contentId, bool isMovie, string language,
         Func<string, CancellationToken, Task<TitleRecapPlayEpisode?>>? resolveEpisode = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, int? fileId = null)
     {
         _api = api; _context = context; _language = language; _resolveEpisode = resolveEpisode;
         _delay = delay ?? Task.Delay;
         _token = _lifetime.Token;
         ContentId = contentId;
         IsMovie = isMovie;
+        _fileId = fileId;
         // What the page showed last time is shown again while it is read anew.
-        if (api.Recall(context, contentId) is { } memory)
+        if (api.Recall(context, contentId, language) is { } memory && (fileId == null || memory.Read.Target?.FileId == SelectedFile))
         {
             Read = memory.Read;
             Episode = memory.Episode;
-            _episodeFor = memory.Episode == null ? null : memory.Read.Target?.ContentId;
         }
     }
 
     public event Action? Changed;
 
     public string ContentId { get; }
+    public string Language => _language;
     public bool IsMovie { get; }
     public TitleRecapRead? Read { get; private set; }
     /// <summary>The recaps as written, read once a "Show original" switch is on.</summary>
@@ -73,8 +75,7 @@ public sealed class TitleRecapSession : IDisposable
 
     /// <summary>Whether this recap will not be written: refused, or accepted and its writer then lost.</summary>
     public bool IsRefused(string kind)
-        => _refused.Contains(kind)
-           || Section(Read, kind)?.State == "not_started" && _accepted.TryGetValue(AskedFor(kind), out var at) && _applied > at;
+        => _readFailed || Section(Read, kind)?.State == "not_started" && _refused.Contains(AskedFor(kind));
 
     public static TitleRecapSection? Section(TitleRecapRead? read, string kind) => kind switch
     {
@@ -93,8 +94,13 @@ public sealed class TitleRecapSession : IDisposable
     {
         try
         {
-            if (!TitleRecapRules.IsOn(await _api.GetCapabilityAsync(_context, _token)))
+            var capability = await _api.GetCapabilityAsync(_context, _token);
+            if (_token.IsCancellationRequested) return;
+            _disabled = !TitleRecapRules.IsOn(capability);
+            if (_disabled)
             {
+                _applied = ++_issued; // No in-flight reply may restore a disabled companion.
+                _filePending = false;
                 Forget();
                 return;
             }
@@ -107,10 +113,12 @@ public sealed class TitleRecapSession : IDisposable
     /// <summary>The page chose a version: the recaps are those of the file it will play.</summary>
     public Task SelectFileAsync(int fileId)
     {
-        if (_fileId == fileId) return Task.CompletedTask;
+        if (_fileId == fileId && (Read != null || _reading > 0)) return Task.CompletedTask;
         _fileId = fileId;
-        // An answer that already covers this file needs no second read, and a read on its way is checked when it lands.
-        if (Read?.Target?.FileId == fileId.ToString(CultureInfo.InvariantCulture) || _reading > 0) return Task.CompletedTask;
+        _filePending = _reading > 0;
+        if (Read?.Target?.FileId == SelectedFile) return Task.CompletedTask;
+        if (Read != null) Forget();
+        if (_filePending) return Task.CompletedTask;
         return TitleRecapRules.IsOn(_api.PeekCapability(_context)) ? ReadAsync() : Task.CompletedTask;
     }
 
@@ -118,13 +126,20 @@ public sealed class TitleRecapSession : IDisposable
     public Task RefreshAsync()
     {
         _earlierKey = null;
+        _episodeFor = null;
+        ++_episodeRevision;
         return LoadAsync();
     }
 
     private void Forget()
     {
         Read = null;
-        _api.Remember(_context, ContentId, null);
+        Original = null;
+        OriginalFailed = false;
+        Episode = null;
+        _episodeFor = _earlierKey = null;
+        Earlier = [];
+        _api.Remember(_context, ContentId, null, _language);
         Notify();
     }
 
@@ -135,6 +150,15 @@ public sealed class TitleRecapSession : IDisposable
 
     /// <summary>One read. False when the server refused it for good, so nothing waits for it any longer.</summary>
     private async Task<bool> ReadAsync()
+    {
+        if (_disabled || _token.IsCancellationRequested) return false;
+        _filePending = false;
+        var result = await ReadOnceAsync();
+        // A version selected during a read needs its own answer even when the old request failed.
+        return _reading == 0 && _filePending ? await ReadAsync() : result;
+    }
+
+    private async Task<bool> ReadOnceAsync()
     {
         var sequence = ++_issued;
         var fileId = _fileId;
@@ -149,46 +173,63 @@ public sealed class TitleRecapSession : IDisposable
             var transient = TvProblems.IsTransient(error);
             Log("read", error);
             if (open && !LastSeasonLoaded) LastSeasonFailed = true;
-            // An answer about another file says nothing about the one the page plays now.
-            if (!transient && fileId is { } asked && Read?.Target is { } held && held.FileId != asked.ToString(CultureInfo.InvariantCulture))
-                Forget();
-            else Notify();
+            if (!transient)
+            {
+                _readFailed = true;
+                ConfirmSections(sequence, failed: true);
+            }
+            Notify();
             return transient;
         }
         finally { _reading--; }
-        // Asked before the page chose its version and about another one: ask again, for the chosen file.
-        if (!_token.IsCancellationRequested && sequence >= _applied && IsStale(sequence, _applied, fileId, read)) return await ReadAsync();
         if (IsStale(sequence, _applied, fileId, read)) return true;
         _applied = sequence;
-        if (Read?.Target?.ContentId != read.Target?.ContentId || Read?.Target?.FileId != read.Target?.FileId)
+        _filePending = _readFailed = false;
+        if (_fileId != null && read.Target?.FileId != SelectedFile) { Forget(); return false; }
+        // Keep an unchanged original on screen through polls, but never publish it beside a new boundary or text.
+        if (Original != null && !SameRecap(Read, read)) Original = null;
+        if (Read?.Target?.ContentId != read.Target?.ContentId || Read?.Target?.FileId != read.Target?.FileId || read.Previously?.State != "ready")
         {
-            Original = null;
             Earlier = [];
             _earlierKey = null;
+            _earlierFailed = false;
         }
-        if (_episodeFor != read.Target?.ContentId) Episode = null;
+        if (Read?.Target?.ContentId != read.Target?.ContentId)
+        {
+            Episode = null;
+            _episodeFor = null;
+        }
         Read = read;
+        ConfirmSections(sequence, failed: false);
         LastSeasonLoaded = open;
         LastSeasonFailed = false;
-        _api.Remember(_context, ContentId, new(read, Episode));
+        _api.Remember(_context, ContentId, new(read, Episode), _language);
         Notify();
-        FollowDialog();
-        await ResolveEpisodeAsync();
+        _ = FollowDialog();
+        var episode = ResolveEpisodeAsync();
+        if (ReferenceEquals(Read, read) && Original == null && (ShowOriginal || ShowLastSeasonOriginal)) await ReadOriginalAsync();
+        await episode;
         return true;
     }
+
+    private static bool SameRecap(TitleRecapRead? previous, TitleRecapRead current)
+        => previous?.Target?.ContentId == current.Target?.ContentId && previous?.Target?.FileId == current.Target?.FileId
+           && previous?.Target?.ResumeSeconds == current.Target?.ResumeSeconds
+           && Kinds.All(kind => JsonSerializer.Serialize(Section(previous, kind)) == JsonSerializer.Serialize(Section(current, kind)));
 
     private async Task ResolveEpisodeAsync()
     {
         if (IsMovie || _resolveEpisode == null || Read?.Target?.ContentId is not { Length: > 0 } target
             || _episodeFor == target || !Available) return;
         _episodeFor = target;
+        var revision = ++_episodeRevision;
         TitleRecapPlayEpisode? episode;
         try { episode = await _resolveEpisode(target, _token); }
         catch (Exception) { episode = null; }
-        if (_episodeFor != target || Read?.Target?.ContentId != target) return;
+        if (_token.IsCancellationRequested || revision != _episodeRevision || _episodeFor != target || Read?.Target?.ContentId != target) return;
         if (episode == null) { _episodeFor = null; return; }
         Episode = episode;
-        _api.Remember(_context, ContentId, new(Read, Episode));
+        _api.Remember(_context, ContentId, new(Read, Episode), _language);
         Notify();
     }
 
@@ -201,14 +242,10 @@ public sealed class TitleRecapSession : IDisposable
         if (DialogOpen) return Task.CompletedTask;
         _dialog = CancellationTokenSource.CreateLinkedTokenSource(_token);
         DialogOpen = true;
-        List<Task> requests = [];
-        // What was on screen at the press: an answer to the first request must not drop the ones after it.
-        var read = Read;
-        foreach (var kind in Kinds)
-            if (Section(read, kind)?.State == "not_started" && _sending.Add(kind)) requests.Add(RequestAsync(kind));
+        _asked.Clear();
+        _readFailed = false;
         Notify();
-        FollowDialog();
-        return Task.WhenAll(requests);
+        return FollowDialog();
     }
 
     public void Close()
@@ -220,76 +257,142 @@ public sealed class TitleRecapSession : IDisposable
     }
 
     // What was accepted for one episode says nothing about the next.
-    private string AskedFor(string kind) => $"{Read?.Target?.ContentId}:{Read?.Target?.FileId}:{kind}";
+    private string AskedFor(string kind)
+    {
+        var target = Read?.Target;
+        var point = kind == SoFarKind ? target?.ResumeSeconds.ToString(CultureInfo.InvariantCulture) : null;
+        return $"{target?.ContentId}:{target?.FileId}:{kind}:{point}";
+    }
+    private string TranslationKey(string kind) => $"{AskedFor(kind)}:{_language}";
+    private string EpisodeKey(TitleRecapEarlierItem item) => $"{AskedFor(EpisodeKind)}:{item.Episode?.Id}:{_language}";
 
     private string? SelectedFile => _fileId?.ToString(CultureInfo.InvariantCulture);
 
-    private async Task RequestAsync(string kind)
+    // Only a read issued after acceptance can confirm that a writer has started (or disappeared).
+    private void Confirm(string key, long sequence, string? state, bool failed = false)
     {
-        _refused.Remove(kind);
-        var key = AskedFor(kind);
+        if (!_accepted.TryGetValue(key, out var at) || sequence <= at) return;
+        if (!failed && state == "preparing") return;
         _accepted.Remove(key);
-        try
-        {
-            await _api.RequestAsync(_context, ContentId, kind, SelectedFile, null, _language, _token);
-            // Only a read issued from here on can say that the writer is gone.
-            _accepted[key] = _issued;
-            await ReadAsync();
-        }
-        catch (OperationCanceledException) when (_token.IsCancellationRequested) { }
-        catch (Exception)
-        {
-            _refused.Add(kind);
-            Notify();
-        }
-        finally { _sending.Remove(kind); }
+        if (failed || state == "not_started") _refused.Add(key);
+        else _translations.Remove(key);
     }
 
-    private void FollowDialog()
+    private void ConfirmSections(long sequence, bool failed)
     {
-        if (!DialogOpen) return;
+        foreach (var kind in Kinds)
+        {
+            var section = Section(Read, kind);
+            Confirm(AskedFor(kind), sequence, section?.State, failed);
+            Confirm(TranslationKey(kind), sequence, section?.Translation?.State, failed);
+        }
+    }
+
+    private async Task RequestAsync(string kind, string key, CancellationToken open)
+    {
+        if (_refused.Remove(key)) Notify();
+        try
+        {
+            await _api.RequestAsync(_context, ContentId, kind, SelectedFile, null, _language, open);
+            if (open.IsCancellationRequested || key != AskedFor(kind) && key != TranslationKey(kind))
+            {
+                _translations.Remove(key);
+                return;
+            }
+            _accepted[key] = _issued;
+            await ReadAsync();
+            Poll();
+        }
+        catch (OperationCanceledException) when (open.IsCancellationRequested) { _translations.Remove(key); }
+        catch (Exception)
+        {
+            _refused.Add(key);
+            Notify();
+        }
+    }
+
+    private Task FollowDialog()
+    {
+        if (_dialog is not { } dialog || Read == null) return Task.CompletedTask;
+        var open = dialog.Token;
+        // Reserve all missing sections before sending: a synchronous first reply must not skip or duplicate the rest.
+        var missing = Kinds.Where(kind => Section(Read, kind)?.State == "not_started")
+            .Select(kind => (Kind: kind, Key: AskedFor(kind)))
+            .Where(job => _asked.Add(job.Key) && !_accepted.ContainsKey(job.Key)).ToArray();
+        List<Task> requests = [];
+        foreach (var job in missing)
+            if (!open.IsCancellationRequested && job.Key == AskedFor(job.Kind)) requests.Add(RequestAsync(job.Kind, job.Key, open));
         TranslateSection(PreviouslyKind);
         TranslateSection(SoFarKind);
         // Only an opened group is translated, so a group nobody opens costs nothing.
         if (LastSeasonOpen && LastSeasonLoaded) TranslateSection(LastSeasonKind);
         _ = ReadEarlierAsync(again: false);
         Poll();
+        return Task.WhenAll(requests);
     }
 
     // A ready recap in another language than the interface's is translated once; a refusal is final.
     private void TranslateSection(string kind)
     {
-        if (Read?.Target is not { } target || Section(Read, kind) is not { State: "ready", Translation: { State: "not_started" } translation }) return;
-        if (_translations.Add($"{target.ContentId}:{target.FileId}:{kind}:{translation.Language}")) _ = TranslateAsync(kind);
+        if (_dialog == null || Read?.Target == null || Section(Read, kind) is not { State: "ready", Translation.State: "not_started" }) return;
+        var key = TranslationKey(kind);
+        if (!_translations.Add(key)) return;
+        _ = RequestAsync(kind, key, _dialog.Token);
+        Notify();
     }
 
-    private async Task TranslateAsync(string kind)
+    public string? TranslationState(TitleRecapSection? section)
     {
-        try
-        {
-            await _api.RequestAsync(_context, ContentId, kind, SelectedFile, null, _language, _token);
-            await ReadAsync();
-        }
-        catch (Exception) { }
+        var state = section?.Translation?.State;
+        if (state is not ("not_started" or "preparing")) return state;
+        var kind = ReferenceEquals(section, Read?.SoFar) ? SoFarKind : ReferenceEquals(section, Read?.Previously) ? PreviouslyKind : LastSeasonKind;
+        var key = TranslationKey(kind);
+        if (_readFailed || state == "not_started" && _refused.Contains(key)) return "failed";
+        return _translations.Contains(key) ? "preparing" : state;
+    }
+
+    public string? EpisodeTranslationState(TitleRecapEarlierItem? item)
+    {
+        if (item?.Translation is not { State: "not_started" or "preparing" } translation) return item?.Translation?.State;
+        var key = EpisodeKey(item);
+        if (_earlierFailed || _refused.Contains(key)) return "failed";
+        return translation.State == "preparing" || _translations.Contains(key) ? "preparing" : null;
     }
 
     /// <summary>The viewer opened an episode of the timeline: its events are translated once.</summary>
     public async Task OpenEpisodeAsync(TitleRecapEarlierItem item)
     {
-        if (item.Translation is not { State: "not_started" } translation || item.Episode is not { } episode || Read?.Target is not { } target
-            || !_translations.Add($"{target.FileId}:{episode.Id}:{translation.Language}")) return;
+        if (_dialog == null || item.Translation?.State != "not_started" || item.Episode is not { } episode || Read?.Target is not { } target) return;
+        var key = EpisodeKey(item);
+        if (!_translations.Add(key)) return;
+        var open = _dialog.Token;
+        _refused.Remove(key);
+        Notify();
         try
         {
-            await _api.RequestAsync(_context, ContentId, EpisodeKind, target.FileId, episode.Id, _language, _token);
+            await _api.RequestAsync(_context, ContentId, EpisodeKind, target.FileId, episode.Id, _language, open);
+            if (open.IsCancellationRequested || key != EpisodeKey(item))
+            {
+                _translations.Remove(key);
+                return;
+            }
+            _accepted[key] = _issued;
             await ReadEarlierAsync(again: true);
+            Poll();
         }
-        catch (Exception) { }
+        catch (Exception error)
+        {
+            if (open.IsCancellationRequested || TvProblems.IsTransient(error)) _translations.Remove(key);
+            if (open.IsCancellationRequested) return;
+            _refused.Add(key);
+            Notify();
+        }
     }
 
     private async Task ReadEarlierAsync(bool again)
     {
         if (!DialogOpen || IsMovie || Read?.Target is not { } target || Read.Previously?.State != "ready") return;
-        var key = $"{target.FileId}:{ShowOriginal}";
+        var key = $"{target.ContentId}:{target.FileId}:{ShowOriginal}";
         if (!again && key == _earlierKey) return;
         _earlierKey = key;
         var sequence = ++_issued;
@@ -298,19 +401,27 @@ public sealed class TitleRecapSession : IDisposable
             var list = await _api.ReadRecappedAsync(_context, ContentId, target.FileId, ShowOriginal, _language, _token);
             if (_token.IsCancellationRequested || sequence < _appliedEarlier || key != _earlierKey) return;
             _appliedEarlier = sequence;
+            _earlierFailed = false;
             Earlier = list.Items ?? [];
+            foreach (var item in Earlier) Confirm(EpisodeKey(item), sequence, item.Translation?.State);
             Notify();
             Poll();
         }
         catch (Exception error)
         {
-            // A passing failure is read again the next time the recap is read.
-            if (key == _earlierKey && TvProblems.IsTransient(error)) _earlierKey = null;
+            if (_token.IsCancellationRequested || sequence < _appliedEarlier || key != _earlierKey) return;
+            if (TvProblems.IsTransient(error)) { _earlierKey = null; return; }
+            _appliedEarlier = sequence;
+            _earlierFailed = true;
+            foreach (var item in Earlier) Confirm(EpisodeKey(item), sequence, item.Translation?.State, failed: true);
+            Notify();
         }
     }
 
-    private bool SectionsPreparing => Kinds.Any(kind => TitleRecapRules.IsPreparing(Section(Read, kind)));
-    private bool EpisodesPreparing => Earlier.Any(item => item.Translation is { State: "preparing" });
+    private bool SectionsPreparing => !_readFailed && Kinds.Any(kind => TitleRecapRules.IsPreparing(Section(Read, kind))
+        || _accepted.ContainsKey(AskedFor(kind)) || _accepted.ContainsKey(TranslationKey(kind)));
+    private bool EpisodesPreparing => !_earlierFailed && Read?.Previously?.State == "ready" && Earlier.Any(item =>
+        item.Translation?.State == "preparing" || _accepted.ContainsKey(EpisodeKey(item)));
 
     private void Poll()
     {
@@ -363,25 +474,37 @@ public sealed class TitleRecapSession : IDisposable
             _lastSeasonWanted = true;
             await ReadAsync();
         }
-        else FollowDialog();
+        else _ = FollowDialog();
     }
 
     private async Task ReadOriginalAsync()
     {
+        if (Read is not { Target: { } target } source) return;
         var sequence = ++_issued;
         var fileId = _fileId;
         OriginalFailed = false;
         try
         {
             var read = await _api.ReadAsync(_context, ContentId, fileId, _lastSeasonWanted, original: true, _language, _token);
-            if (IsStale(sequence, _appliedOriginal, fileId, read)) return;
+            if (!ReferenceEquals(Read, source) || IsStale(sequence, _appliedOriginal, fileId, read)) return;
             _appliedOriginal = sequence;
-            Original = read;
+            var matches = read.Target is { } original && original.ContentId == target.ContentId && original.FileId == target.FileId
+                && original.ResumeSeconds == target.ResumeSeconds && Kinds.All(kind =>
+                {
+                    var expected = Section(source, kind);
+                    var actual = Section(read, kind);
+                    return expected?.State == actual?.State && expected?.UpToSeconds == actual?.UpToSeconds
+                        && expected?.Range?.Season == actual?.Range?.Season && expected?.Range?.FirstEpisode == actual?.Range?.FirstEpisode
+                        && expected?.Range?.LastEpisode == actual?.Range?.LastEpisode;
+                });
+            Original = matches ? read : null;
+            OriginalFailed = !matches;
         }
         catch (OperationCanceledException) when (_token.IsCancellationRequested) { return; }
         catch (Exception)
         {
-            if (IsStale(sequence, _appliedOriginal, fileId)) return;
+            if (!ReferenceEquals(Read, source) || IsStale(sequence, _appliedOriginal, fileId)) return;
+            _appliedOriginal = sequence;
             OriginalFailed = true;
         }
         Notify();

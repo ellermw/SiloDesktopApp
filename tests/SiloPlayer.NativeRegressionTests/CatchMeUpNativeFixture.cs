@@ -12,6 +12,8 @@ using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Localization;
+using SiloPlayer.Core.Models.Catalog;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
@@ -45,7 +47,10 @@ internal static class CatchMeUpNativeFixture
                 await SeriesAsync(scope, root);
                 await MovieAsync(scope, window, root);
                 await PremiereAsync(scope, root);
+                await EpisodePartsAsync(scope);
                 await RevisitAndPlayAsync(scope);
+                await ClosingRefreshAsync(scope);
+                await CatalogAndViewerAsync(scope);
             }
             await using (var older = new Scope(original, slot, root))
                 await OlderServerAsync(older);
@@ -143,6 +148,45 @@ internal static class CatchMeUpNativeFixture
         await scope.LeaveAsync();
     }
 
+    private static async Task ClosingRefreshAsync(Scope scope)
+    {
+        var page = scope.Open("series-cu");
+        var line = (Button)page.FindName("CatchUpLine");
+        await NoDialogAsync(page);
+        await Until(() => line.Visibility == Visibility.Visible && line.Opacity == 1 && line.IsTabStop, "The recap is not actionable.");
+        Invoke(line);
+        var dialog = await DialogAsync(page);
+        var session = (TitleRecapSession)Field(page, "_titleRecap")!;
+        var nextBefore = scope.Wire.WatchCount("ep-4");
+        dialog.Closing += async (_, args) =>
+        {
+            var closing = args.GetDeferral();
+            try
+            {
+                scope.Wire.Advanced = true;
+                await session.RefreshAsync();
+            }
+            finally { closing.Complete(); }
+        };
+        Invoke((Button)ById(dialog, "catch-up-play"));
+        await Until(() => Field(page, "_catchUpDialog") == null && session.Read?.Target?.ContentId == "ep-4", "The closing refresh did not advance.");
+        await Task.Delay(400);
+        Check(scope.Wire.WatchCount("ep-4") == nextBefore, "Dismissal substituted the next episode for the pressed target.");
+        scope.Wire.Advanced = false;
+        await session.RefreshAsync();
+        Invoke(line);
+        dialog = await DialogAsync(page);
+        var played = scope.Wire.Count("/api/v2/watch/ep-3");
+        scope.Wire.Empty = true;
+        await session.RefreshAsync();
+        Check(!session.Available && Shows(dialog, "Resume S02E03"), "An empty recap lost the valid Play target.");
+        Invoke((Button)ById(dialog, "catch-up-play"));
+        await Until(() => scope.Wire.Count("/api/v2/watch/ep-3") > played && Field(page, "_catchUpDialog") == null, "Play did not start the episode: " + scope.Wire.Table());
+        scope.Wire.Empty = false;
+        Program.Log("PASS: dismissal cannot substitute another episode, and empty sections do not disable a valid Play target.");
+        await scope.LeaveAsync();
+    }
+
     private static async Task MovieAsync(Scope scope, Window window, Grid root)
     {
         var wire = scope.Wire;
@@ -223,6 +267,78 @@ internal static class CatchMeUpNativeFixture
         await CloseAsync(page, dialog);
         await scope.LeaveAsync();
         Program.Log("PASS: a season premiere offers last season as a closed group and reads it only once opened.");
+    }
+
+    private static async Task EpisodePartsAsync(Scope scope)
+    {
+        var page = scope.Open("ep-premiere");
+        await NoDialogAsync(page);
+        await Until(() => Field(page, "_titleRecap") is TitleRecapSession { Available: true }, "Missing first part recap.");
+        var siblings = (List<Episode>)Field(page, "_siblingEpisodes")!;
+        siblings.Add(new Episode
+        {
+            ContentId = "ep-premiere", SeasonNumber = 3, EpisodeNumber = 1, EpisodeNumberEnd = 2, Title = "Homecoming",
+            SpannedEpisodes = [new() { ContentId = "ep-second", EpisodeNumber = 2, Title = "Departure", Overview = "They leave." }],
+        });
+        typeof(ItemDetailPage).GetMethod("UpdateEpisodeRangePresentation", Private)!.Invoke(page, null);
+
+        async Task<CatchMeUpDialog> OpenPart(int index, string label)
+        {
+            typeof(ItemDetailPage).GetMethod("SelectEpisodePart", Private)!.Invoke(page, [index]);
+            await Until(() => MenuItems(page).Any(item => AutomationProperties.GetAutomationId(item) == "catch-up"), "Missing recap for " + label);
+            var entry = MenuItems(page).Single(item => AutomationProperties.GetAutomationId(item) == "catch-up");
+            ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(entry)).Invoke();
+            var dialog = await DialogAsync(page);
+            await Until(() => Shows(dialog, label), "Wrong recap action for the selected tab: " + label);
+            return dialog;
+        }
+
+        await CloseAsync(page, await OpenPart(1, "Resume S03E02"));
+        await CloseAsync(page, await OpenPart(0, "Play S03E01"));
+        var second = await OpenPart(1, "Resume S03E02");
+        Check(Shows(second, "They leave."), "The second tab did not show its own recap.");
+        var before = scope.Wire.WatchCount("ep-second");
+        Invoke((Button)ById(second, "catch-up-play"));
+        await Until(() => Field(page, "_catchUpDialog") == null && scope.Wire.WatchCount("ep-second") > before,
+            "The second part's recap did not start the second episode.");
+        await scope.LeaveAsync();
+        Program.Log("PASS: the recap follows both tabs of a combined episode and plays the selected part.");
+    }
+
+    private static async Task CatalogAndViewerAsync(Scope scope)
+    {
+        var page = scope.Open("catalog-cu");
+        await NoDialogAsync(page);
+        await Until(() => scope.Wire.WatchCount("catalog-cu") > 0 && Field(page, "_titleRecap") is TitleRecapSession { Available: true },
+            "Missing catalog-only recap.");
+        var session = (TitleRecapSession)Field(page, "_titleRecap")!;
+        var other = session.Read?.Target?.FileId == "8" ? 9 : 8;
+        var versions = (MenuFlyout)page.FindName("VersionFlyout");
+        var choice = versions.Items.OfType<MenuFlyoutItem>().Single(item => Equals(item.Tag, other));
+        ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(choice)).Invoke();
+        await Until(() => session.Read?.Target?.FileId == other.ToString(), "Catalog selection did not change the recap.");
+        var entry = MenuItems(page).Single(item => AutomationProperties.GetAutomationId(item) == "catch-up");
+        ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(entry)).Invoke();
+        var dialog = await DialogAsync(page);
+        var locales = LocaleService.Shared;
+        var saved = locales.Current.Resolution;
+        try
+        {
+            locales.Apply(locales.Create(AppLocaleResolution.Resolve("de", [], "en-US")));
+            await Until(() => Field(page, "_catchUpDialog") is CatchMeUpDialog { IsLoaded: true } current && current != dialog
+                && scope.Wire.Count("/catalog-cu/companion?title_page=true&app_language=de&file_id=" + other) > 0,
+                "The new language did not reopen the selected file's recap.");
+            scope.SwitchProfile();
+            await Until(() => Field(page, "_catchUpDialog") == null && Field(page, "_titleRecap") == null
+                && !MenuItems(page).Any(item => AutomationProperties.GetAutomationId(item) == "catch-up"),
+                "The previous profile's recap was not retired.");
+        }
+        finally
+        {
+            await scope.LeaveAsync();
+            locales.Apply(locales.Create(saved));
+        }
+        Program.Log("PASS: catalog-only versions, live language changes and identity loss update the recap.");
     }
 
     private static async Task OlderServerAsync(Scope scope)
@@ -368,6 +484,7 @@ internal static class CatchMeUpNativeFixture
 
         internal Wire Wire { get; } = new();
         internal SiloApiClient Api { get; }
+        internal void SwitchProfile() => _auth.SelectProfile("other");
 
         internal Scope(IServiceProvider original, FieldInfo slot, Grid root)
         {
@@ -435,10 +552,11 @@ internal static class CatchMeUpNativeFixture
         private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
         private readonly List<string> _posts = [];
         internal TaskCompletionSource? Hold;
-        internal volatile bool SeriesReady, Older;
+        internal volatile bool SeriesReady, Older, Advanced, Empty;
 
         internal List<string> Posts { get { lock (_gate) return [.. _posts]; } }
         internal int Count(string part) { lock (_gate) return _requests.Count(request => request.Contains(part, StringComparison.Ordinal)); }
+        internal int WatchCount(string id) { lock (_gate) return _requests.Count(request => request.Split('?')[0] == "/api/v2/watch/" + id); }
         internal string Table() { lock (_gate) return string.Join("\n", _requests.Select((request, index) => _times[index] + " " + request)); }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -475,6 +593,9 @@ internal static class CatchMeUpNativeFixture
                     "series-cu" => SeriesRecap(),
                     "movie-cu" => MovieRecap(all.Contains("original=true", StringComparison.Ordinal)),
                     "movie-fail" => FailedRecap,
+                    "ep-second" => """{"target":{"content_id":"ep-second","file_id":"31","resume_seconds":120},"so_far":{"state":"ready","events":[{"text":"They leave."}]}}""",
+                    "catalog-cu" => "{\"target\":{\"content_id\":\"catalog-cu\",\"file_id\":\"" + (all.Contains("file_id=9") ? "9" : "8")
+                        + "\"},\"so_far\":{\"state\":\"ready\",\"events\":[{\"text\":\"Ready.\"}]}}",
                     _ => PremiereRecap(all.Contains("open=last_season", StringComparison.Ordinal)),
                 });
             }
@@ -497,13 +618,18 @@ internal static class CatchMeUpNativeFixture
         {
             "series-cu" => """{"content_id":"series-cu","type":"series","title":"The Long Night","year":2024,"overview":"A station goes quiet and a crew goes to find out why.","user_data":{"watched_count":2},"user_state":{},"play_content_id":"ep-3","play_season_number":2}""",
             "ep-3" => """{"content_id":"ep-3","type":"episode","title":"The Vault","series_title":"The Long Night","season_number":2,"episode_number":3,"overview":"The vault."}""",
+            "ep-4" => """{"content_id":"ep-4","type":"episode","title":"The Key","season_number":2,"episode_number":4}""",
             "ep-premiere" => """{"content_id":"ep-premiere","type":"episode","title":"Homecoming","series_title":"The Long Night","season_number":3,"episode_number":1,"overview":"A new season.","user_state":{}}""",
+            "ep-second" => """{"content_id":"ep-second","type":"episode","title":"Departure","season_number":3,"episode_number":2}""",
+            "catalog-cu" => """{"content_id":"catalog-cu","type":"movie","title":"Versions","versions":[{"file_id":8,"resolution":"1080p"},{"file_id":9,"resolution":"720p"}],"user_state":{}}""",
             _ => "{\"content_id\":\"" + id + "\",\"type\":\"movie\",\"title\":\"Quiet Harbour\",\"year\":2024,\"runtime\":100,\"overview\":\"A crew waits out a storm in a harbour that should not be there.\",\"user_data\":{\"position_seconds\":1830,\"duration_seconds\":6000,\"is_in_progress\":true},\"user_state\":{}}",
         };
 
         private string SeriesRecap()
         {
+            if (Advanced) return """{"target":{"content_id":"ep-4","file_id":"12"},"so_far":{"state":"ready"}}""";
             const string target = "\"target\":{\"content_id\":\"ep-3\",\"file_id\":\"11\",\"resume_seconds\":754,\"catch_up_suggested\":true},\"last_season\":{\"state\":\"empty\",\"reason\":\"not_a_premiere\"}";
+            if (Empty) return "{" + target + "}";
             if (SeriesReady)
                 return "{" + target + """
                     ,"previously":{"state":"ready","bullets":[

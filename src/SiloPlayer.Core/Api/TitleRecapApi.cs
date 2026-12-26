@@ -23,7 +23,7 @@ public sealed class TitleRecapApi
     private readonly Func<DateTimeOffset> _now;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly object _gate = new();
-    private readonly Dictionary<(ApiRequestContext, string), TitleRecapMemory> _memory = [];
+    private readonly Dictionary<(ApiRequestContext, string, string), TitleRecapMemory> _memory = [];
     private (ApiRequestContext Context, TitleRecapCapability Value, string? ETag, DateTimeOffset At)? _capability;
     private (ApiRequestContext Context, Task<TitleRecapCapability> Read)? _pending;
 
@@ -83,24 +83,50 @@ public sealed class TitleRecapApi
     }
 
     /// <summary>Where the recaps of what Play would start stand. It is a read: the server starts nothing.</summary>
-    public Task<TitleRecapRead> ReadAsync(ApiRequestContext context, string contentId, int? fileId, bool openLastSeason,
+    public async Task<TitleRecapRead> ReadAsync(ApiRequestContext context, string contentId, int? fileId, bool openLastSeason,
         bool original, string language, CancellationToken ct = default)
     {
         var path = $"/api/v2/watch/{Uri.EscapeDataString(contentId)}/companion?title_page=true&app_language={Uri.EscapeDataString(language)}";
         if (fileId is { } file) path += "&file_id=" + file.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (openLastSeason) path += "&open=last_season";
         if (original) path += "&original=true";
-        return _client.SendRequestAsync<TitleRecapRead>(context, HttpMethod.Get, path, null, ct);
+        var read = await _client.SendRequestAsync<TitleRecapRead>(context, HttpMethod.Get, path, null, ct).ConfigureAwait(false);
+        foreach (var section in new[] { read.SoFar, read.Previously, read.LastSeason })
+        {
+            if (section == null) continue;
+            var removed = CleanEvents(section.Events);
+            removed += section.Bullets?.RemoveAll(bullet => bullet?.Text is not { Length: > 0 }) ?? 0;
+            if (section.Bullets != null)
+                foreach (var bullet in section.Bullets)
+                    if (bullet.Line?.Text is not { Length: > 0 }) bullet.Line = null;
+            if (removed > 0 && section.State == "ready" && section.Events is not { Count: > 0 } && section.Bullets is not { Count: > 0 })
+                section.State = "failed";
+        }
+        return read;
+    }
+
+    // JSON nulls can occur even in lists and properties declared non-nullable.
+    private static int CleanEvents(List<TitleRecapSentence>? events)
+    {
+        if (events == null) return 0;
+        var removed = events.RemoveAll(sentence => sentence?.Text is not { Length: > 0 });
+        foreach (var sentence in events)
+            if (sentence.Line?.Text is not { Length: > 0 }) sentence.Line = null;
+        return removed;
     }
 
     /// <summary>The episodes "Previously on" covers, each with what the server noted in it.</summary>
-    public Task<TitleRecapEarlier> ReadRecappedAsync(ApiRequestContext context, string contentId, string fileId, bool original,
+    public async Task<TitleRecapEarlier> ReadRecappedAsync(ApiRequestContext context, string contentId, string fileId, bool original,
         string language, CancellationToken ct = default)
     {
         var path = $"/api/v2/watch/{Uri.EscapeDataString(contentId)}/companion/earlier?file_id={Uri.EscapeDataString(fileId)}"
             + $"&recapped=true&app_language={Uri.EscapeDataString(language)}";
         if (original) path += "&original=true";
-        return _client.SendRequestAsync<TitleRecapEarlier>(context, HttpMethod.Get, path, null, ct);
+        var earlier = await _client.SendRequestAsync<TitleRecapEarlier>(context, HttpMethod.Get, path, null, ct).ConfigureAwait(false);
+        earlier.Items?.RemoveAll(item => item?.Episode?.Id is not { Length: > 0 });
+        foreach (var item in earlier.Items ?? [])
+            if (CleanEvents(item.Events) > 0 && item.Events?.Count == 0) item.Events = null;
+        return earlier;
     }
 
     /// <summary>
@@ -122,25 +148,28 @@ public sealed class TitleRecapApi
             }
             catch (Exception error) when (attempt < Retries && !ct.IsCancellationRequested && TvProblems.IsTransient(error))
             {
-                var wait = TimeSpan.FromSeconds(Math.Max(1 << attempt, (error as ApiException)?.RetryAfterSeconds ?? 0));
+                var seconds = (error as ApiException)?.RetryAfterSeconds ?? 0;
+                if (seconds > 30) throw; // Don't retry early or leave a dialog waiting for a long backoff.
+                var wait = TimeSpan.FromSeconds(Math.Max(1 << attempt, seconds));
                 await _delay(wait, ct).ConfigureAwait(false);
                 if (!_client.IsCurrentContext(context)) throw;
             }
         }
     }
 
-    public TitleRecapMemory? Recall(ApiRequestContext context, string contentId)
+    public TitleRecapMemory? Recall(ApiRequestContext context, string contentId, string language = "en")
     {
-        lock (_gate) return _memory.GetValueOrDefault((context, contentId));
+        lock (_gate) return _memory.GetValueOrDefault((context, contentId, language));
     }
 
-    public void Remember(ApiRequestContext context, string contentId, TitleRecapMemory? memory)
+    public void Remember(ApiRequestContext context, string contentId, TitleRecapMemory? memory, string language = "en")
     {
         lock (_gate)
         {
-            if (memory == null) { _memory.Remove((context, contentId)); return; }
-            if (_memory.Count >= Remembered && !_memory.ContainsKey((context, contentId))) _memory.Clear();
-            _memory[(context, contentId)] = memory;
+            var key = (context, contentId, language);
+            if (memory == null) { _memory.Remove(key); return; }
+            if (_memory.Count >= Remembered && !_memory.ContainsKey(key)) _memory.Clear();
+            _memory[key] = memory;
         }
     }
 }
