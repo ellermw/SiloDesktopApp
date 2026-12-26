@@ -478,6 +478,48 @@ internal static partial class LivePageNativeFixture
             await Until(() => Items(Page()).Length > 0 && entry.Visibility == Visibility.Visible, "and both come back without a restart");
         });
 
+        await Part("reconnect", async () =>
+        {
+            var page = Page();
+            reads.Apply(TvFrameKind.Snapshot, null, Server.Revision);
+            Press(Named<Button>(page, "List"));
+            var box = Descendants(page).OfType<TextBox>().First();
+            box.Text = "news";
+            var type = Named<Button>(page, "Program type");
+            Press(type);
+            await Until(() => Popups().Any(popup => popup.Child is MenuFlyoutPresenter { IsLoaded: true }), "the types open for the search");
+            var menu = (MenuFlyoutPresenter)Popups().First(popup => popup.Child is MenuFlyoutPresenter).Child;
+            var news = Descendants(menu).OfType<MenuFlyoutItem>().Single(item => item.Text == "News");
+            ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(news).GetPattern(PatternInterface.Invoke)).Invoke();
+            var scroll = Scroller(page);
+            await Until(() => Shows(type, "News") && scroll.ScrollableHeight > 100 && Items(page) is { Length: > 0 } items
+                && items.All(item => item.Channel.Name.Contains("News", StringComparison.Ordinal)), "the filtered list fills");
+            scroll.ChangeView(null, 100, null, true);
+            await Until(() => Math.Abs(scroll.VerticalOffset - 100) < 1, "the filtered list is scrolled");
+
+            var events = provider.GetRequiredService<EventChannelClient>();
+            var catchUp = (Action<ApiRequestContext>)typeof(EventChannelClient).GetField(nameof(EventChannelClient.ReadCatchUpRequested), Any)!.GetValue(events)!;
+            var playback = provider.GetRequiredService<PlayerService>();
+            var hydration = typeof(MainWindow).GetField("_shellHydrationCts", Any)!;
+            foreach (var covered in new[] { false, true })
+            {
+                var before = hydration.GetValue(window);
+                try
+                {
+                    if (covered) playback.SetState(PlayerState.Expanded);
+                    Check(client.TryInvalidateAccessContext(client.CaptureContext(), out var context, transportCatchUp: true), "the reconnect advances the read generation");
+                    catchUp(context);
+                    reads.Apply(TvFrameKind.Snapshot, null, Server.Revision);
+                    if (covered)
+                        await Until(() => typeof(MainWindow).GetField("_pendingDetailCatchUp", Any)!.GetValue(window) is true, "playback defers catch-up");
+                }
+                finally { if (covered) playback.SetState(PlayerState.Idle); }
+                await Until(() => !ReferenceEquals(before, hydration.GetValue(window)), "the shell refreshes after reconnect");
+                Check(ReferenceEquals(Page(), page) && box.Text == "news" && Shows(type, "News") && Math.Abs(scroll.VerticalOffset - 100) < 1,
+                    $"reconnect keeps the Live page, search, type and scroll (covered: {covered})");
+            }
+        });
+
         if (Failures.Count > 0) throw new InvalidOperationException($"{Failures.Count} checks of the Live page failed; the first: {Failures[0]}");
     }
 

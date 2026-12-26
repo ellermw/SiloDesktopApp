@@ -2049,9 +2049,9 @@ public sealed partial class MainWindow : Window
                 ApplyPendingAccessRefresh();
                 return;
             }
-            if (ContentFrame.Content is IssueDetailPage)
+            if (ContentFrame.Content is IssueDetailPage or LivePage)
             {
-                // Keep the comment draft, scroll position and any Withdraw confirmation mounted.
+                // Keep drafts, filters, scroll and dialogs mounted. Live follows the TV snapshot in place.
                 _pendingDetailCatchUp = true;
                 ApplyPendingAccessRefresh();
                 return;
@@ -2161,10 +2161,9 @@ public sealed partial class MainWindow : Window
         if ((!_pendingAccessRefresh && !_pendingDetailCatchUp) || !CanExposeAuthenticatedNavigation || !NavView.IsPaneVisible ||
             _playerService.State is PlayerState.Expanded or PlayerState.Fullscreen) return;
         using var stall = UiStallLog.Shared.Measure("access-refresh", UiStallMonitor.LocationOf(ContentFrame.Content));
-        // Access changes still remount the route. Reconnect alone preserves a
-        // healthy catalog detail or an issue detail, which can retry in place.
+        // Access changes still remount the route. Reconnect alone preserves pages that refresh in place.
         var catchUpIssue = _pendingDetailCatchUp && !_pendingAccessRefresh ? ContentFrame.Content as IssueDetailPage : null;
-        var preserveDetail = !_pendingAccessRefresh && (catchUpIssue != null
+        var preserveDetail = !_pendingAccessRefresh && (catchUpIssue != null || ContentFrame.Content is LivePage
             || (!_pendingDetailCatchUpRequiresRemount
                 && (ContentFrame.Content is ItemDetailPage detail && detail.CanPreserveOnReconnect
                     || ContentFrame.Content is LibraryPage retainedLibrary && retainedLibrary.CanPreserveOnReconnect)));
