@@ -26,7 +26,8 @@ internal sealed class AdminTvNewSourceDialog
     private readonly StackPanel _kindPart = new() { Spacing = 8 };
     private readonly RadioButton _tuner, _playlist;
     private readonly StackPanel _tunerPart = new() { Spacing = 8 };
-    private readonly StackPanel _looking = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    private readonly StackPanel _looking = new() { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Grid _state = new() { MinHeight = TunerHeight };
     private readonly TextBlock _scanError = AdminTvSourcesUi.Problem("TvNewSourceScanError");
     private readonly TextBlock _noTuners = Kit.Polite(Kit.Text(Text.T("live.new.tuners.none"), muted: true));
     private readonly StackPanel _found = new() { Spacing = 8 };
@@ -78,12 +79,13 @@ internal sealed class AdminTvNewSourceDialog
         // --- Which tuner
         _looking.Children.Add(Ui.Spinner(16, Ui.Muted, "loader-circle"));
         _looking.Children.Add(Kit.Polite(Kit.Text(Text.T("live.new.tuners.looking"), muted: true)));
-        // The room of a line and of one tuner is there while the network is searched: what is under the list stays where it is.
-        var list = new StackPanel { Spacing = 8, MinHeight = 20 + 8 + TunerHeight + 8 + 46 };
+        // While the network is searched, what is said of it has the room of one tuner: what is under it stays where it is when the first is found.
+        foreach (var said in new FrameworkElement[] { _looking, _scanError, _noTuners }) _state.Children.Add(said);
+        var list = new StackPanel { Spacing = 8 };
         _tuners = new(_found, tuner => tuner.DeviceId, tuner => new AdminTvNewSourceTuner(tuner.DeviceId, Pick), (view, tuner, _) => view.Show(AdminTvNewSource.TunerName(tuner),
             AdminTvNewSource.TunerFacts(tuner) + (string.IsNullOrEmpty(tuner.SourceId) ? "" : "  " + Text.T("live.new.tuners.added")), string.IsNullOrEmpty(tuner.SourceId), _adding.Device == tuner.DeviceId));
         _manual = new(AdminTvNewSource.Manual, Pick);
-        foreach (var part in new FrameworkElement[] { _looking, _scanError, _noTuners, _found, _manual }) list.Children.Add(part);
+        foreach (var part in new FrameworkElement[] { _state, _found, _manual }) list.Children.Add(part);
         _again = Kit.Action(Text.T("live.new.tuners.again"), "TvNewSourceScan", style: "GhostButtonStyle");
         _again.HorizontalAlignment = HorizontalAlignment.Left;
         _again.AllowFocusWhenDisabled = true;
@@ -190,13 +192,17 @@ internal sealed class AdminTvNewSourceDialog
     private void DrawTuners()
     {
         var tuners = _adding.Tuners;
-        Kit.Show(_looking, _adding.IsScanning);
-        AdminTvSourcesUi.Say(_scanError, _adding.IsScanning ? null : _adding.ScanError);
-        Kit.Show(_noTuners, !_adding.IsScanning && _adding.ScanError == null && tuners.Count == 0);
+        var error = _adding.IsScanning ? null : _adding.ScanError;
+        // Another search leaves the tuners of the one before where they are, and is said by its button.
+        Kit.Show(_state, tuners.Count == 0 || error != null);
+        Kit.Show(_looking, _adding.IsScanning && tuners.Count == 0);
+        AdminTvSourcesUi.Say(_scanError, error);
+        Kit.Show(_noTuners, !_adding.IsScanning && error == null && tuners.Count == 0);
         Kit.Show(_found, tuners.Count > 0);
         _tuners.Set(tuners);
         _manual.Show(Text.T("live.new.tuners.manual"), null, true, _adding.Device == AdminTvNewSource.Manual);
         AdminTvSourcesUi.Say(_tunerError, _adding.TunerError);
+        Kit.Relabel(_again, Text.T(_adding.IsScanning && tuners.Count > 0 ? "live.new.tuners.looking" : "live.new.tuners.again"));
         _again.IsEnabled = !_adding.IsScanning;
     }
 }

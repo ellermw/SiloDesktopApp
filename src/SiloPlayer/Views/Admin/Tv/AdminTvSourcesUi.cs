@@ -140,6 +140,14 @@ internal static class AdminTvSourcesUi
         return Kit.Named(toggle, id, name);
     }
 
+    /// <summary>Undoes a turn that only asked for something: the knob is back before it was seen to move, where the template would slide it both ways.</summary>
+    internal static void TurnBack(ToggleSwitch toggle, bool on)
+    {
+        if (toggle.IsOn != on) toggle.IsOn = on;
+        VisualStateManager.GoToState(toggle, on ? "Off" : "On", false);
+        VisualStateManager.GoToState(toggle, on ? "On" : "Off", false);
+    }
+
     internal static Border Skeleton(double height, double width = double.NaN, double radius = 10) => new()
     {
         Height = height, Width = width, CornerRadius = new(radius), Background = Ui.Solid(Ui.Muted, .12),

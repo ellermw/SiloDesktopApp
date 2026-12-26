@@ -80,7 +80,7 @@ internal abstract class AdminTvSourcesRecordView<TRecord, TDraft> : AdminTvSourc
         {
             if (_syncing || Editor.Record is not { } record || _switch.IsOn == record.Enabled) return;
             var wanted = _switch.IsOn;
-            Turn(record.Enabled);
+            Turn(record.Enabled, back: true);
             AskEnable(wanted);
         };
         _delete = Kit.Action(Text.T("live.detail.delete"), "TvSourceDelete", "trash-2", height: 36);
@@ -317,10 +317,14 @@ internal abstract class AdminTvSourcesRecordView<TRecord, TDraft> : AdminTvSourc
         _delete.IsEnabled = !Editor.IsDeleting;
     }
 
-    private void Turn(bool on)
+    private void Turn(bool on, bool back = false)
     {
         _syncing = true;
-        try { if (_switch.IsOn != on) _switch.IsOn = on; }
+        try
+        {
+            if (back) AdminTvSourcesUi.TurnBack(_switch, on);
+            else if (_switch.IsOn != on) _switch.IsOn = on;
+        }
         finally { _syncing = false; }
     }
 

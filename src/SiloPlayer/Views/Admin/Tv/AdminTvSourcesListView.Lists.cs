@@ -174,7 +174,7 @@ internal sealed partial class AdminTvSourceRowView : Grid
             if (_syncing || _switch.IsOn == _enabled) return;
             var wanted = _switch.IsOn;
             // It shows what the server has: it turns once the write is answered and the list was read again.
-            Turn(_enabled);
+            Turn(_enabled, back: true);
             turn(id, wanted);
         };
         SetColumn(_switch, 2);
@@ -182,10 +182,14 @@ internal sealed partial class AdminTvSourceRowView : Grid
         Children.Add(grid);
     }
 
-    private void Turn(bool on)
+    private void Turn(bool on, bool back = false)
     {
         _syncing = true;
-        try { if (_switch.IsOn != on) _switch.IsOn = on; }
+        try
+        {
+            if (back) AdminTvSourcesUi.TurnBack(_switch, on);
+            else if (_switch.IsOn != on) _switch.IsOn = on;
+        }
         finally { _syncing = false; }
     }
 
