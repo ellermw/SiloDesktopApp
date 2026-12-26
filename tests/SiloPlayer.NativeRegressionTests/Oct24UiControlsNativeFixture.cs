@@ -43,7 +43,7 @@ internal static class Oct24UiControlsNativeFixture
             .AddSingleton(vm).AddSingleton(collections).AddSingleton(collectionsVm).AddSingleton(new PeopleApi(client))
             .AddSingleton(new NavigationService()).AddSingleton(new RequestsApi(client)).AddSingleton(new RecommendationsApi(client))
             .AddSingleton(new MediaMaintenanceApi(client)).AddSingleton(new CardOverlayService(settings)).AddSingleton(new UICustomizationService(settings))
-            .AddSingleton(new ToastService())
+            .AddSingleton(new ToastService()).AddTransient<ActivateDeviceViewModel>()
             .AddSingleton(http).AddSingleton(new ImageService(Path.Combine(Program.ResultDirectory, "profile-pictures"))).BuildServiceProvider();
         slot.SetValue(null, new Services(services, previous));
         var attached = new List<FrameworkElement>();
@@ -211,6 +211,7 @@ internal static class Oct24UiControlsNativeFixture
             wire.SignInMode = mode;
             await (Task)Call(page, "LoadConnectAppsAsync")!;
             Click(All<Button>(host).Single(b => Equals(b.Content, "Silo app or website")));
+            await Until(() => host.Children[0].Visibility == Visibility.Visible);
             Check(host.Children[0] is Button { Content: "Sign in a TV or app" }, "Connect Apps does not open device approval above the credentials.");
             var texts = string.Join("\n", All<TextBlock>(host).Select(t => t.Text));
             Check(mode is "password" or "credentials" ? texts.Contains("your password") : !texts.Contains("your password"), "Connect Apps advertised an unavailable password field.");
@@ -239,6 +240,33 @@ internal static class Oct24UiControlsNativeFixture
         await Task.Delay(200);
         Check(cards.Children[0] is StackPanel { Orientation: Orientation.Horizontal, Children.Count: 2 }, "Device approval is not beside Refresh.");
         await MediaParityNativeFixture.CaptureAsync(cards, "device-approval-entry-sessions.png");
+        await ApprovalHistory(parent, (Button)host.Children[0], All<Button>(cards).Single(b => AutomationProperties.GetAutomationId(b) == "SignInDevice"));
+        // Refresh must bypass a positive answer, even when a previous read is still out.
+        ((StackPanel)page.FindName("SessionsPanel")).Visibility = Visibility.Visible;
+        Button Refresh() => (Button)((StackPanel)cards.Children[0]).Children[0];
+        Button Approval() => (Button)((StackPanel)cards.Children[0]).Children[1];
+        Task CapabilityRead()
+        {
+            var capability = Read(page, "_deviceApproval")!;
+            return (Task)capability.GetType().GetProperty("Read")!.GetValue(capability)!;
+        }
+        var reads = wire.CapabilityReads;
+        var held = wire.HoldCapability = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Click(Refresh());
+        await Until(() => wire.CapabilityReads > reads && Refresh().IsEnabled);
+        Check(wire.CapabilityReads == reads + 1 && Approval().Visibility == Visibility.Collapsed, "Session rebuilds must share a pending capability read.");
+        var oldButton = Approval();
+        var oldRead = CapabilityRead();
+        wire.HoldCapability = null; wire.CapabilityState = "disabled";
+        Click(Refresh());
+        await Until(() => wire.CapabilityReads > reads + 1 && Refresh().IsEnabled);
+        await CapabilityRead();
+        held.SetResult(); await oldRead; await Task.Yield();
+        Check(oldButton.Visibility == Visibility.Collapsed && Approval().Visibility == Visibility.Collapsed, "An old positive capability survived Refresh.");
+        wire.CapabilityState = "available";
+        Click(Refresh());
+        await Until(() => Approval().Visibility == Visibility.Visible && Refresh().IsEnabled);
+        Call(page, "DeactivateLoginSessions"); Call(page, "DeactivateSiloSync");
         parent.Children.Remove(cards);
         host.Width = 420; await Task.Delay(200);
         await MediaParityNativeFixture.CaptureAsync(host, "connect-apps-profile-pictures-narrow.png");
@@ -254,7 +282,54 @@ internal static class Oct24UiControlsNativeFixture
         await Until(() => wire.ProviderStarted);
         AppClient().SetProfile("retired"); wire.Release.SetResult(); await pending;
         Check(host.Children.Count == 0, "Late Connect Apps result displayed credentials from a retired profile.");
+        wire.HoldProviders = false;
+        var auth = SiloPlayer.App.Services.GetRequiredService<AuthService>();
+        auth.SetCurrentUser(new() { Id = "viewer", Username = "Viewer", Role = "user" });
+        auth.SelectProfile("second", profile: new() { Id = "second", Name = "Robin", IsPrimary = false });
+        page = new SettingsPage();
+        host = (StackPanel)page.FindName("ConnectAppsContentHost");
+        ((StackPanel)page.FindName("ConnectAppsPanel")).Children.Remove(host); parent.Children.Add(host); attached.Add(host);
+        Check(!page.SidebarEntries.Any(e => e.Section == "Sessions"), "The secondary profile should have only the Connect Apps route.");
+        // A new visit starts without the previous capability. Credentials finish even with the read held.
+        held = wire.HoldCapability = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        wire.FailCapability = true;
+        await ((Task)Call(page, "LoadConnectAppsAsync")!).WaitAsync(TimeSpan.FromSeconds(3));
+        Check(host.Children[0].Visibility == Visibility.Collapsed && All<Button>(host).Any(b => Equals(b.Content, "Silo app or website")), "Slow capability blocked working credentials.");
+        wire.HoldCapability = null; held.SetResult();
+        await CapabilityRead();
+        Check(host.Children[0].Visibility == Visibility.Collapsed && All<Button>(host).Any(b => Equals(b.Content, "Silo app or website")), "Failed capability removed working credentials.");
+        wire.FailCapability = false; wire.FailCompat = true;
+        await (Task)Call(page, "LoadConnectAppsAsync")!;
+        await Until(() => host.Children[0] is Button { Content: "Sign in a TV or app", Visibility: Visibility.Visible });
+        var failure = SiloPlayer.Core.Localization.AppStrings.Get("web.settings.connectApps.loadFailed.title", fallback: "Couldn't load your sign-in details");
+        Check(All<TextBlock>(host).Any(t => t.Text == failure), "A credential failure should leave device approval beside its error.");
         static SiloApiClient AppClient() => SiloPlayer.App.Services.GetRequiredService<SiloApiClient>();
+    }
+
+    private static async Task ApprovalHistory(StackPanel parent, Button connect, Button sessions)
+    {
+        var navigation = SiloPlayer.App.Services.GetRequiredService<NavigationService>();
+        var frame = new Frame { Width = 800, Height = 600 };
+        parent.Children.Add(frame); navigation.Frame = frame;
+        try
+        {
+            // Stand in for a parameterless Settings route without starting unrelated Settings services.
+            frame.Navigate(typeof(Page));
+            var section = typeof(SettingsPage).GetMethod("DeviceApprovalReturnSection", BindingFlags.Static | BindingFlags.NonPublic)!;
+            foreach (var (button, origin) in new[] { (connect, "ConnectApps"), (sessions, "Sessions") })
+            {
+                Click(button);
+                await Until(() => frame.Content is ActivateDevicePage);
+                for (var trip = 0; trip < 2; trip++)
+                {
+                    if (trip != 0) navigation.GoForwardImmediately();
+                    Check(frame.Content is ActivateDevicePage && frame.BackStack.Last().Parameter == null, "Activation lost the original parameterless entry.");
+                    navigation.GoBackImmediately();
+                    Check(Equals(section.Invoke(null, new object[] { frame }), origin), "Back did not restore " + origin);
+                }
+            }
+        }
+        finally { navigation.Frame = null; parent.Children.Remove(frame); }
     }
 
     private static async Task HomeResetPreview(StackPanel parent, List<FrameworkElement> attached)
@@ -300,6 +375,10 @@ internal static class Oct24UiControlsNativeFixture
     {
         public JsonElement? MetadataPatch; public int UnexpectedWrites; public string SignInMode = "oauth";
         public bool PictureProfiles;
+        public bool FailCompat, FailCapability;
+        public int CapabilityReads;
+        public string CapabilityState = "available";
+        public TaskCompletionSource? HoldCapability;
         public bool HoldProviders, ProviderStarted; public TaskCompletionSource? Release;
         public int ExtraCollections, AggregateReads;
         private static HttpResponseMessage Ok(object body) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(body)) };
@@ -315,7 +394,14 @@ internal static class Oct24UiControlsNativeFixture
                 if (HoldProviders) { ProviderStarted = true; await Release!.Task; }
                 return Ok(new { password_login = SignInMode != "recovery", items = new[] { new { id = "provider", mode = SignInMode.StartsWith("oauth") ? "oauth" : SignInMode, display_name = "Fixture provider", native_start_path = SignInMode == "oauth-no-address" ? "" : "/oauth/start", installation_id = "5" } } });
             }
-            if (path == "/api/v2/auth/device/capability") return Ok(new { state = "available" });
+            if (path == "/api/v2/auth/device/capability")
+            {
+                CapabilityReads++;
+                var state = CapabilityState;
+                if (HoldCapability is { } held) await held.Task;
+                return FailCapability ? new(HttpStatusCode.InternalServerError) : Ok(new { state });
+            }
+            if (path == "/api/v2/compat/connect-info" && FailCompat) return new(HttpStatusCode.InternalServerError);
             if (path == "/api/v2/account/identities") return Ok(new { items = new[] { new { provider_id = SignInMode is "disabled" or "recovery" ? "" : "provider", provider_name = "Fixture provider", username = "directory-user" } } });
             if (path == "/api/v2/compat/connect-info") return Ok(new { account = new { password_login_available = SignInMode is "password" or "recovery" }, jellyfin = new { enabled = true, public_url = "https://compat.fixture.invalid" } });
             if (path == "/api/v2/profiles" && PictureProfiles) return Ok(new { items = new[] {

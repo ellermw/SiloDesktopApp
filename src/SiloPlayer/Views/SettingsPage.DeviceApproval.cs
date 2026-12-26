@@ -14,47 +14,43 @@ namespace SiloPlayer.Views;
 /// </summary>
 public sealed partial class SettingsPage
 {
-    // One answer per server, shared by both sections while it is asked.
-    private (string Server, Task<bool> Read)? _deviceApproval;
-    private string? _deviceApprovalReturnSection;
+    // Session cards rebuild several times per load. Share the read, but never cache a transport failure.
+    private sealed record ApprovalCapability(string Server, long Started, Task<bool?> Read);
+    private ApprovalCapability? _deviceApproval;
+    private sealed record DeviceApprovalOrigin(string Section);
 
-    private Task<bool> DeviceApprovalAvailableAsync()
+    private ApprovalCapability DeviceApprovalCapability(string server)
     {
-        var server = App.Services.GetRequiredService<SiloApiClient>().BaseUrl;
-        if (_deviceApproval is { } known && known.Server == server) return known.Read;
-        var read = ReadAsync();
-        _deviceApproval = (server, read);
-        return read;
+        var now = Environment.TickCount64;
+        if (_deviceApproval is { } known && known.Server == server &&
+            (!known.Read.IsCompleted || (known.Read.Result.HasValue && now - known.Started < 30_000))) return known;
+        return _deviceApproval = new ApprovalCapability(server, now, ReadAsync());
 
-        // A server without pairing, or one that cannot be asked right now, offers no entry.
-        async Task<bool> ReadAsync()
+        async Task<bool?> ReadAsync()
         {
             try { return DeviceActivation.CanApproveHere(await App.Services.GetRequiredService<AuthApi>().GetDeviceLoginCapabilityAsync(server)); }
-            catch (Exception) { return false; }
+            catch (Exception) { return null; }
         }
     }
 
-    // A new visit asks again after a refusal or a failed read.
-    private void ForgetUnavailableDeviceApproval()
-    {
-        if (_deviceApproval is { } known && known.Read.IsCompletedSuccessfully && !known.Read.Result) _deviceApproval = null;
-    }
+    // On Back the activation entry is now on Forward, including after any number of Forward/Back trips.
+    private static string? DeviceApprovalReturnSection(Frame frame) =>
+        (frame.ForwardStack.LastOrDefault()?.Parameter as DeviceApprovalOrigin)?.Section;
 
     private Button DeviceApprovalButton(string section)
     {
-        var button = new Button { Content = L("native.auth.activate.entry", "Sign in a TV or app"), HorizontalAlignment = HorizontalAlignment.Left };
+        var button = new Button { Content = L("native.auth.activate.entry", "Sign in a TV or app"), HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed };
         AutomationProperties.SetAutomationId(button, "SignInDevice");
-        button.Click += (_, _) =>
-        {
-            _deviceApprovalReturnSection = section;
-            App.Services.GetRequiredService<NavigationService>().Navigate<ActivateDevicePage>();
-        };
+        button.Click += (_, _) => App.Services.GetRequiredService<NavigationService>().Navigate<ActivateDevicePage>(new DeviceApprovalOrigin(section));
         return button;
     }
 
-    // Beside Refresh, so the answer arriving moves nothing on the page.
-    private async Task ShowWhenDeviceApprovalIsAvailableAsync(Button button)
+    private async Task ShowWhenDeviceApprovalIsAvailableAsync(Button button, Func<bool> current)
     {
-        if (await DeviceApprovalAvailableAsync()) button.Visibility = Visibility.Visible;
+        var client = App.Services.GetRequiredService<SiloApiClient>();
+        var owner = client.CaptureContext();
+        var capability = DeviceApprovalCapability(owner.BaseUrl);
+        if (await capability.Read == true && ReferenceEquals(_deviceApproval, capability) && client.IsCurrentContext(owner) && current())
+            button.Visibility = Visibility.Visible;
     }
 }

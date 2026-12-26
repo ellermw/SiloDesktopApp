@@ -33,6 +33,7 @@ public partial class ActivateDeviceViewModel : ObservableObject
     private DateTime _watchStartedUtc;
     // Bumped when the code in play changes: a decision or lookup that finishes for an earlier code is ignored.
     private int _requestVersion;
+    private ApiIdentityContext _requestIdentity;
     private string? _profilesLoadedFor;
 
     public ActivateDeviceViewModel(
@@ -266,6 +267,7 @@ public partial class ActivateDeviceViewModel : ObservableObject
     private void BeginRequest()
     {
         _requestVersion++;
+        _requestIdentity = _apiClient.CaptureIdentityContext();
         CancelLoad();
         CancelOutstanding(ref _decisionCts);
         CancelOutstanding(ref _profilesCts);
@@ -338,6 +340,19 @@ public partial class ActivateDeviceViewModel : ObservableObject
 
     // ---- Lookup ----
 
+    public void RefreshForCurrentContext()
+    {
+        if (!_apiClient.IsCurrentIdentityContext(_requestIdentity))
+        {
+            ClearCode();
+            return;
+        }
+        RaiseState();
+        // A decision owns its own readback. Never spend another Quick Connect lookup on catch-up.
+        if (!HasActiveRequest || IsActing || QuickConnectActing || NeedsAccount || IsQuickConnect) return;
+        if (IsPending || IsLoadingDetails) _ = LoadDetailsAsync(keepOnError: Details != null);
+    }
+
     /// <summary>
     /// Looks the request up. A signed-in person's lookup carries the session (a Quick Connect code is found
     /// only that way). <paramref name="keepOnError"/> leaves the last card on screen when a refresh fails,
@@ -345,6 +360,7 @@ public partial class ActivateDeviceViewModel : ObservableObject
     /// </summary>
     public async Task<DeviceLoginLookupResponse?> LoadDetailsAsync(bool keepOnError = false)
     {
+        if (!_apiClient.IsCurrentIdentityContext(_requestIdentity)) return null;
         // A six-digit Quick Connect code is looked up only once someone is signed in.
         if (!HasActiveRequest || (NeedsAccount && !IsSignedIn))
         {
@@ -387,7 +403,9 @@ public partial class ActivateDeviceViewModel : ObservableObject
         catch (Exception ex)
         {
             // A request that timed out arrives here as a cancellation nobody asked for; it is a failed lookup.
-            if (keepOnError || !ReferenceEquals(_loadCts, cts)) return null;
+            if (!ReferenceEquals(_loadCts, cts)) return null;
+            // A missing or rate-limited Quick Connect code must leave the decision form.
+            if (keepOnError && !(IsQuickConnect && ex is ApiException { StatusCode: 404 or 429 })) return null;
             if (!_apiClient.IsCurrentContext(owner))
             {
                 FailDroppedLookup(keepOnError);
@@ -479,7 +497,7 @@ public partial class ActivateDeviceViewModel : ObservableObject
 
     private async Task DecideAsync(bool approve)
     {
-        if (!HasActiveRequest || IsActing || QuickConnectActing || Details == null) return;
+        if (!HasActiveRequest || IsActing || QuickConnectActing || Details?.Status != "pending" || !_apiClient.IsCurrentIdentityContext(_requestIdentity)) return;
 
         var version = _requestVersion;
         var cts = new CancellationTokenSource();
@@ -489,7 +507,9 @@ public partial class ActivateDeviceViewModel : ObservableObject
         var token = string.IsNullOrEmpty(ActiveToken) ? null : ActiveToken;
         var code = string.IsNullOrEmpty(ActiveCode) ? null : ActiveCode;
         var quickConnect = IsQuickConnect;
-        bool Stale() => version != _requestVersion || cts.IsCancellationRequested || !_apiClient.IsCurrentContext(owner);
+        // The POST uses the original request authority. Its outcome belongs to this identity even
+        // when catch-up retires that read context; the readback captures fresh authority below.
+        bool Stale() => version != _requestVersion || cts.IsCancellationRequested || !_apiClient.IsCurrentIdentityContext(_requestIdentity);
 
         IsActing = true;
         ActionError = null;
@@ -508,7 +528,7 @@ public partial class ActivateDeviceViewModel : ObservableObject
                 Details = WithStatus(Details, "approved");
                 ApprovedHere = true;
             }
-            else if (quickConnect)
+            else
             {
                 Details = WithStatus(Details, "denied");
             }
@@ -631,7 +651,7 @@ public partial class ActivateDeviceViewModel : ObservableObject
     private async Task ApproveQuickConnectAsync()
     {
         var selected = QuickConnectSelected?.Profile;
-        if (selected == null || !CanApproveQuickConnect || string.IsNullOrEmpty(ActiveCode)) return;
+        if (selected == null || !ShowQuickConnectApproval || !CanApproveQuickConnect || string.IsNullOrEmpty(ActiveCode) || !_apiClient.IsCurrentIdentityContext(_requestIdentity)) return;
 
         var version = _requestVersion;
         var cts = new CancellationTokenSource();
@@ -641,11 +661,10 @@ public partial class ActivateDeviceViewModel : ObservableObject
         var code = ActiveCode;
         var needsPin = QuickConnectNeedsPin;
         var pin = QuickConnectPin;
-        bool Stale() => version != _requestVersion || cts.IsCancellationRequested || !_apiClient.IsCurrentContext(owner);
+        bool Stale() => version != _requestVersion || cts.IsCancellationRequested || !_apiClient.IsCurrentIdentityContext(_requestIdentity);
 
         QuickConnectActing = true;
         QuickConnectError = null;
-        var moved = false;
         try
         {
             string? proof = null;
@@ -700,18 +719,23 @@ public partial class ActivateDeviceViewModel : ObservableObject
                 return;
             }
             var (kind, error) = DeviceActivation.ClassifyQuickConnectFailure(api.StatusCode, api.ProblemType ?? api.ErrorCode, api.RetryAfterSeconds);
-            if (kind == DecisionFailureKind.Moved) moved = true;
-            else QuickConnectError = error;
+            if (kind != DecisionFailureKind.Moved)
+            {
+                QuickConnectError = error;
+                return;
+            }
+            // Only a moved request warrants another budgeted lookup. Keep both actions disabled
+            // until it settles; a definitive missing code uses the normal Enter another code panel.
+            await LoadDetailsAsync(keepOnError: true);
+            if (!Stale() && IsPending) QuickConnectError = DeviceActivation.DecisionFailed(approve: true);
         }
         finally
         {
-            QuickConnectPin = "";
             if (version == _requestVersion)
             {
+                QuickConnectPin = "";
                 if (ReferenceEquals(_decisionCts, cts)) _decisionCts = null;
                 QuickConnectActing = false;
-                // The request moved on (decided, withdrawn or expired); reload it.
-                if (moved) _ = LoadDetailsAsync(keepOnError: true);
             }
             cts.Dispose();
         }

@@ -589,15 +589,19 @@ public sealed partial class SettingsPage
         var session = currentAuth.SessionGeneration;
         bool Current() => ReferenceEquals(owner, _connectAppsCancellation) && !owner.IsCancellationRequested && client.IsCurrentContext(context) && currentAuth.SessionGeneration == session;
         ConnectAppsLoadingRing.IsActive = true;
-        ConnectAppsContentHost.Children.Clear();
+        // Approval is available to every profile and does not depend on credential discovery.
+        var approve = DeviceApprovalButton("ConnectApps");
+        ConnectAppsContentHost.Children.Add(approve);
+        _ = ShowWhenDeviceApprovalIsAvailableAsync(approve, Current);
+        var credentials = new StackPanel { Spacing = ConnectAppsContentHost.Spacing };
+        ConnectAppsContentHost.Children.Add(credentials);
         try
         {
             var api = App.Services.GetRequiredService<SettingsApi>();
             var auth = App.Services.GetRequiredService<AuthService>();
             var compatTask = api.GetCompatConnectInfoAsync(owner.Token);
             var profilesTask = api.GetProfilesAsync(owner.Token);
-            var approvalTask = DeviceApprovalAvailableAsync();
-            await Task.WhenAll(compatTask, profilesTask, approvalTask);
+            await Task.WhenAll(compatTask, profilesTask);
             if (!Current()) return;
 
             AuthProvidersResponse? discovery = null;
@@ -634,10 +638,8 @@ public sealed partial class SettingsPage
             Grid.SetColumn(jellyfinButton, 1);
             picker.Children.Add(jellyfinButton);
             var details = new StackPanel { Spacing = 12 };
-            // Every profile may approve a TV or app, whichever kind of app the credentials below are for.
-            if (approvalTask.Result) ConnectAppsContentHost.Children.Add(DeviceApprovalButton("ConnectApps"));
-            ConnectAppsContentHost.Children.Add(picker);
-            ConnectAppsContentHost.Children.Add(details);
+            credentials.Children.Add(picker);
+            credentials.Children.Add(details);
 
             void ShowSilo()
             {
@@ -838,8 +840,8 @@ public sealed partial class SettingsPage
         catch (Exception ex)
         {
             if (!Current()) return;
-            ConnectAppsContentHost.Children.Clear();
-            ConnectAppsContentHost.Children.Add(InfoCallout(
+            credentials.Children.Clear();
+            credentials.Children.Add(InfoCallout(
                 L("web.settings.connectApps.loadFailed.title", "Couldn't load your sign-in details"),
                 L("web.settings.connectApps.loadFailed.body", "Reload the page to try again. Credentials are withheld rather than guessed, so nothing here is stale or wrong.")));
             System.Diagnostics.Debug.WriteLine($"Connect Apps load failed: {ex}");
@@ -847,6 +849,7 @@ public sealed partial class SettingsPage
         finally
         {
             if (Current()) ConnectAppsLoadingRing.IsActive = false;
+            else if (ReferenceEquals(owner, _connectAppsCancellation)) DeactivateConnectApps();
         }
     }
 

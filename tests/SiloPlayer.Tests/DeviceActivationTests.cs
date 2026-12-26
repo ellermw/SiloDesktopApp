@@ -515,7 +515,8 @@ public sealed class DeviceActivationTests
     public void ConnectAppsAndSignedInSessionsOpenThePage()
     {
         var views = Path.Combine(RepositoryRoot(), "src", "SiloPlayer", "Views");
-        Assert.Contains("Navigate<ActivateDevicePage>()", File.ReadAllText(Path.Combine(views, "SettingsPage.DeviceApproval.cs")));
+        Assert.Contains("Navigate<ActivateDevicePage>(new DeviceApprovalOrigin(section))", File.ReadAllText(Path.Combine(views, "SettingsPage.DeviceApproval.cs")));
+        Assert.Contains("NavigationMode.Back ? DeviceApprovalReturnSection(Frame)", File.ReadAllText(Path.Combine(views, "SettingsPage.xaml.cs")));
         Assert.Contains("DeviceApprovalButton(\"ConnectApps\")", File.ReadAllText(Path.Combine(views, "SettingsPage.Account.cs")));
         Assert.Contains("DeviceApprovalButton(\"Sessions\")", File.ReadAllText(Path.Combine(views, "SettingsPage.Sessions.cs")));
         Assert.Contains("x:Name=\"BackButton\"", File.ReadAllText(Path.Combine(views, "ActivateDevicePage.xaml")));

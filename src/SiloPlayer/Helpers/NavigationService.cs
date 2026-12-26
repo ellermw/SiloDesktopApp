@@ -236,6 +236,12 @@ public class NavigationService
         var parameter = _currentParameter;
         if (frame == null || pageType == null) return false;
         if (CurrentPageHoldsUnsavedEdits?.Invoke() == true) return false;
+        if (pageType == typeof(SiloPlayer.Views.ActivateDevicePage) && frame.Content is SiloPlayer.Views.ActivateDevicePage activation)
+        {
+            // Recreating the page would discard the typed code and cancel a decision already sent.
+            activation.ViewModel.RefreshForCurrentContext();
+            return true;
+        }
         if (pageType == typeof(SiloPlayer.Views.BoxSetPage) && frame.Content is SiloPlayer.Views.BoxSetPage boxSet)
         {
             // Replacing this route would cancel its accepted Play while the player
