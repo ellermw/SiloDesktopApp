@@ -221,7 +221,7 @@ internal sealed partial class AdminTvNewSourceTuner : Grid
         CornerRadius = new(Kit.RadiusLg);
         _choice = new RadioButton
         {
-            Content = new StackPanel { Children = { _name, _facts } }, GroupName = "TvNewSourceDevice", MinWidth = 0, MinHeight = 0, Padding = new(10, 0, 12, 0), Margin = new(12, 12, 0, 12),
+            Content = new StackPanel { Children = { _name, _facts } }, GroupName = "TvNewSourceDevice", MinWidth = 0, MinHeight = 0, Padding = new(10, 6, 12, 6), Margin = new(12, 6, 0, 6),
             VerticalContentAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         _choice.Checked += (_, _) => pick(device);

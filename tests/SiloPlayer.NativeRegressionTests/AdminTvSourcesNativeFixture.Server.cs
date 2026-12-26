@@ -30,7 +30,7 @@ internal static partial class AdminTvSourcesNativeFixture
         private readonly object _gate = new();
         private int _made;
         public readonly ConcurrentQueue<(string Op, JsonObject? Body, string? IfMatch)> Calls = new();
-        public bool HasTv = true, NotInBuild, Enabled = true, LiveEnabled = true, JobRunning, HasTuners = true;
+        public bool HasTv = true, NotInBuild, Enabled = true, LiveEnabled = true, JobRunning, HasTuners = true, Restricted = true;
         /// <summary>Reads that answer 503.</summary>
         public readonly HashSet<string> Failing = [];
         public List<JsonObject> Sources = [], Guides = [];
@@ -46,6 +46,8 @@ internal static partial class AdminTvSourcesNativeFixture
         {
             (HasTv, NotInBuild, Enabled, LiveEnabled, JobRunning, HasTuners, RemovalDue, Shared, JobResult) = (true, false, true, true, false, true, 0, 0, null);
             Failing.Clear();
+            Calls.Clear();
+            Restricted = true;
             foreach (var op in _held.Keys) Release(op);
             Sources = [Source("s1"), Source("s2", ("name", "Attic antenna"), ("kind", "tuner"), ("enabled", false), ("address_origin", "http://192.168.1.50"), ("stream_limit", 2),
                 ("channel_count", 38), ("present_count", 38), ("enabled_count", 24), ("present_enabled_count", 24), ("mapped_count", 20)),
@@ -328,8 +330,10 @@ internal static partial class AdminTvSourcesNativeFixture
             return new(HttpStatusCode.NoContent);
         }
 
-        private static HttpResponseMessage Reach()
+        private HttpResponseMessage Reach()
         {
+            if (!Restricted)
+                return Reply(new() { ["mode"] = "everyone", ["channels"] = 186, ["items"] = new JsonArray(), ["page"] = new JsonObject { ["has_more"] = false }, ["target"] = new JsonObject { ["kind"] = "source", ["source_id"] = "s1" } });
             static JsonObject Who(string kind, string name, string? user, bool whole, params JsonNode[] via)
             {
                 var subject = new JsonObject { ["kind"] = kind, ["name"] = name, ["child"] = kind == "profile" };

@@ -133,10 +133,10 @@ internal static class AdminTvSourcesUi
         return link;
     }
 
-    /// <summary>The switch, at the width of its track: the template keeps room for words that it does not have.</summary>
+    /// <summary>The switch, as wide as its track and as high as a line: the template keeps room for words that it does not have, and 9 above and below.</summary>
     internal static ToggleSwitch Switch(string id, string name)
     {
-        var toggle = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, Width = 32, VerticalAlignment = VerticalAlignment.Center };
+        var toggle = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, Width = 32, Margin = new(0, -9, 0, -9), VerticalAlignment = VerticalAlignment.Center };
         return Kit.Named(toggle, id, name);
     }
 

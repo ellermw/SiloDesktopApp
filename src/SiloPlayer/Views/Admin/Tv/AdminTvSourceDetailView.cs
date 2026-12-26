@@ -141,9 +141,8 @@ internal sealed class AdminTvSourceDetailView : AdminTvSourcesRecordView<AdminTv
             open = Kit.Action(Text.T("nav.channels"), "TvSourceChannelsOpen");
             open.Click += (_, _) => press();
         }
-        _summary = new(Text.T("live.channels.title"), "TvSourceChannels", " ", open);
+        _summary = new(Text.T("live.channels.title"), "TvSourceChannels", " ", open, padded: false);
         _summary.HeadOnly();
-        _summary.Body.Padding = new(0);
         _channels.Child = _summary.Root;
     }
 
@@ -224,6 +223,8 @@ internal sealed class AdminTvSourceDetailView : AdminTvSourcesRecordView<AdminTv
     internal override void Fit(double window)
     {
         base.Fit(window);
+        // On a phone the counts take a second line beside the button.
+        Covers[2].Height = window >= 480 ? 71 : 92;
         _summary?.Fit(window);
     }
 

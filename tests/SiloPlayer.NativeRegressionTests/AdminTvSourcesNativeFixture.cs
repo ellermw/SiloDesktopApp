@@ -225,7 +225,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     var tabs = At("TvSourcesTabPlayback");
                     await Press("TvSourcesTabPlayback");
                     await Until(() => Shown("TvPlaybackNone") && !Shown("TvSourcesAddGuide"), "the last tab");
-                    Check(Near(At("TvSourcesTabPlayback"), tabs), width + ": the tabs stay where they are when the button above them goes");
+                    Check(Math.Abs(At("TvSourcesTabPlayback").Y - tabs.Y) < 1, width + ": the tabs stay where they are when the button above them goes");
                 });
 
             await Step("a newer read changes the rows in place", async () =>
@@ -481,6 +481,7 @@ internal static partial class AdminTvSourcesNativeFixture
                 {
                     await SizeAsync(width);
                     server.Reset();
+                    server.Restricted = false;
                     server.Hold("GET /sources/s1");
                     await OpenAsync("/admin/tv/sources/s1", drawn: false, fresh: true);
                     await Until(() => Store().Settings.Answered && Store().Guides.Answered && Store().Sources.Answered, "the other reads");
@@ -488,7 +489,7 @@ internal static partial class AdminTvSourcesNativeFixture
                     var cover = ((Panel)Field(View(), "_cover")!).Children.Cast<FrameworkElement>().Select(part => Bounds(part, (UIElement)Scroll().Content)).ToArray();
                     await CaptureAsync(root, $"admin-tv-source-loading-{width}.png");
                     server.Release("GET /sources/s1");
-                    await Until(() => Drawn() && Texts(page).Any(text => text.StartsWith("Selected groups, accounts, and profiles")), "the source");
+                    await Until(() => Drawn() && Texts(page).Any(text => text.StartsWith("Open to everyone")), "the source");
                     await Task.Delay(200);
                     var at = 1;
                     foreach (var id in new[] { "TvSourceStatus", "TvSourceSettings", "TvSourceReach", "TvSourceChannels" })
