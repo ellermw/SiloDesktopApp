@@ -42,7 +42,7 @@ public sealed partial class AdminIntegrationsPage
             {
                 var status = await _api.SelectChatGptAccountAsync(lease, id);
                 if (!_active || !lease.IsCurrent) return;
-                _connection = status; _accountModels = []; await _controller!.ReloadAsync(true);
+                _connection = status; _accountModels = []; await _controller!.ReloadAfterChatGptAsync(status.Transition);
             }, () => _connection?.Accounts.Any(account => account.ClientId == id && account.Selectable) == true);
         };
         panel.Children.Add(Field("Account", "Accounts remain registered after disconnect so they can be reconnected.", select));
@@ -58,7 +58,7 @@ public sealed partial class AdminIntegrationsPage
                 {
                     var revoked = await _api.DisconnectChatGptAccountAsync(lease, account.ClientId);
                     SetDomainStatus(lease, revoked ? "ChatGPT account disconnected." : "Disconnected locally. Remote revocation was not confirmed; review the account's connected apps.");
-                    if (lease.IsCurrent && _active) { _accountModels = []; await _controller!.ReloadAsync(true); }
+                    if (lease.IsCurrent && _active) { _accountModels = []; await _controller!.ReloadAfterChatGptAsync(default); }
                 }, () => _connection?.Accounts.Any(current => current.ClientId == account.ClientId && (current.Connected || current.UsageLimited || current.NeedsLogin)) == true,
                     "Disconnect ChatGPT account", "Revoke this account's connection to the server? Its registration is kept for reconnect."));
             panel.Children.Add(row);
@@ -75,8 +75,10 @@ public sealed partial class AdminIntegrationsPage
     /// Official <c>openChatGPTSetup</c>, behind Manage, Connect and the Add provider choice: the plan's sign-in serves the text model
     /// only, so its switch to the plan is staged (saved only on Save) and the sign-in comes into view.
     /// </summary>
-    private void OpenChatGptSetup()
+    private void OpenChatGptSetup(bool fromEditor = false)
     {
+        if (!Ready || _capabilities?.ChatGptSignIn != true) return;
+        if (fromEditor) ClearProviderEditor();
         _chatGptSetupOpen = true;
         if (_controller != null && Value("ai.auth_mode") != "chatgpt")
         {
@@ -116,7 +118,7 @@ public sealed partial class AdminIntegrationsPage
         if (_controller is not { } controller || !Current(controller) || _busy || _commandUnknown || _dialog != null)
         {
             ClearLogin(); SchedulePoll();
-            if (_active) AdminSettingsUi.UpdateLiveText(_domainStatus, "ChatGPT sign-in could not be opened. Start it again.");
+            if (_active) UpdateDomainStatus("ChatGPT sign-in could not be opened. Start it again.");
             return;
         }
         using var owner = controller.CaptureAction();
@@ -160,9 +162,9 @@ public sealed partial class AdminIntegrationsPage
             var completed = false;
             await RunCommandAsync(async lease =>
             {
-                await _api.CompleteChatGptLoginAsync(lease, callback);
+                var transition = await _api.CompleteChatGptLoginAsync(lease, callback);
                 completed = true;
-                if (_active && lease.IsCurrent) await _controller!.ReloadAsync(true);
+                if (_active && lease.IsCurrent) await _controller!.ReloadAfterChatGptAsync(transition);
             }, () => ReferenceEquals(_login, login));
             if (!completed && !_commandUnknown && ReferenceEquals(_login, login))
             {
@@ -178,7 +180,7 @@ public sealed partial class AdminIntegrationsPage
         var login = _login; if (login == null) return null;
         if (status.AttemptId == login.AttemptId && status.LoginResult == "connected")
         {
-            AdminSettingsUi.UpdateLiveText(_domainStatus, status.FirstConnection ? "ChatGPT connected. The server's initial text model settings have been enabled; reload and review them." : "ChatGPT account connected.");
+            UpdateDomainStatus(status.FirstConnection ? "ChatGPT connected. The server's initial text model settings have been enabled; reload and review them." : "ChatGPT account connected.");
             _loginDialog?.Hide(); ClearLogin();
         }
         else if ((status.AttemptId == login.AttemptId && status.LoginResult is "failed" or "expired") || DateTimeOffset.UtcNow >= login.ExpiresAt)

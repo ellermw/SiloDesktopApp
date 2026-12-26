@@ -55,6 +55,7 @@ public sealed class AdminSettingsForm
         }
     }
 
+    internal string ETag => _etag;
     public IReadOnlyCollection<string> DirtyKeys => _dirty.ToArray();
     public bool RestartRequired { get; private set; }
     public string Get(string key) { RequireKey(key); return _values.GetValueOrDefault(key, ""); }

@@ -19,6 +19,7 @@ public sealed partial class AdminIntegrationsPage
     private PasswordBox? _providerKey;
     private readonly Dictionary<string, CheckBox> _providerCapabilities = new(StringComparer.Ordinal);
     private readonly List<Button> _providerEditorActions = [];
+    private (FrameworkElement Row, Button Action)? _chatGptChoice;
 
     private void BuildProviders()
     {
@@ -42,7 +43,7 @@ public sealed partial class AdminIntegrationsPage
                 : "Supports chat only, not speech or embeddings.";
             var description = tagline + (pill != null ? " · " + pill : "") + " · " + meta;
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            AddAction(actions, account != null ? "Manage" : "Connect", "AdminAiProviderChatGptManage", Ready, () =>
+            AddAction(actions, account != null ? "Manage" : "Connect", "AdminAiProviderChatGptManage", Ready && _capabilities?.ChatGptSignIn == true, () =>
             {
                 OpenChatGptSetup();
                 return Task.CompletedTask;
@@ -125,16 +126,13 @@ public sealed partial class AdminIntegrationsPage
                 Field("Provider type", "", _providerType), Field("Name", "", _providerName), Field("Base URL", "", _providerUrl), Field("API key", "", _providerKey),
                 Field("Saved key", "", _providerKeyMode), caps, actions,
             };
-            if (editing == null && _route == AdminRoute.AiSettings && _capabilities?.ChatGptSignIn == true && _providerTarget is null or "ai.text_provider_id")
+            if (editing == null && _route == AdminRoute.AiSettings && _providerTarget is null or "ai.text_provider_id")
             {
-                var chatGptChoice = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                AddEditorAction(chatGptChoice, "ChatGPT plan", "AdminAiProviderChooseChatGpt", () =>
-                {
-                    ClearProviderEditor();
-                    OpenChatGptSetup();
-                    return Task.CompletedTask;
-                });
-                children.Insert(0, Field("ChatGPT plan", "Sign in with a ChatGPT account. Supports chat only, not speech or embeddings.", chatGptChoice));
+                var choice = AdminSettingsUi.Action("ChatGPT plan", "AdminAiProviderChooseChatGpt");
+                choice.Click += (_, _) => OpenChatGptSetup(fromEditor: true);
+                var row = Field("ChatGPT plan", "Sign in with a ChatGPT account. Supports chat only, not speech or embeddings.", choice);
+                _chatGptChoice = (row, choice);
+                children.Insert(0, row);
             }
             _providerEditorHost.Children.Add(Group(editing == null ? "Add provider" : "Edit provider", "Keep leaves the saved key unchanged. Clear removes it. Tests and saves clear the password immediately; re-enter a new key to send it again.",
                 children.ToArray()));
@@ -219,6 +217,12 @@ public sealed partial class AdminIntegrationsPage
     private void UpdateProviderEditorEnabled()
     {
         foreach (var action in _providerEditorActions) action.IsEnabled = Ready;
+        if (_chatGptChoice is { } choice)
+        {
+            var supported = _capabilities?.ChatGptSignIn == true;
+            choice.Row.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
+            choice.Action.IsEnabled = Ready && supported;
+        }
         if (_providerType != null) _providerType.IsEnabled = Ready && _editingProviderId == null;
         if (_providerName != null) _providerName.IsEnabled = Ready && !_providerLocked;
         if (_providerUrl != null) _providerUrl.IsEnabled = Ready && !_providerLocked;
@@ -233,7 +237,7 @@ public sealed partial class AdminIntegrationsPage
         if (_providerKey != null) _providerKey.Password = "";
         if (_providerName != null) _providerName.Text = "";
         if (_providerUrl != null) _providerUrl.Text = "";
-        _providerEditorHost.Children.Clear(); _providerCapabilities.Clear(); _providerEditorActions.Clear();
+        _providerEditorHost.Children.Clear(); _providerCapabilities.Clear(); _providerEditorActions.Clear(); _chatGptChoice = null;
         _providerKey = null; _providerName = null; _providerUrl = null; _providerType = null; _providerKeyMode = null;
         _editingProviderId = null; _providerTarget = null; _providerDirty = false; _providerLocked = false; _editorSyncing = false;
     }

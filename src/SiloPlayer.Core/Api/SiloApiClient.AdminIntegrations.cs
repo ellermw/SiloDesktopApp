@@ -5,9 +5,17 @@ using SiloPlayer.Core.Services.Admin;
 
 namespace SiloPlayer.Core.Api;
 
+internal readonly record struct AdminIntegrationResponse<T>(T Body, string? ETag, AdminChatGptSettingsTransition Transition);
+
 public partial class SiloApiClient
 {
-    internal async Task<ApiResponse<T>> AdminIntegrationsSendAsync<T>(MonitorAuthorityLease lease, HttpMethod method,
+    private static AdminChatGptSettingsTransition ChatGptTransition(HttpResponseMessage response)
+    {
+        string? Tag(string name) => response.Headers.TryGetValues(name, out var values) && values.ToArray() is [var tag] && AdminValidators.IsStrong(tag) ? tag : null;
+        return new(Tag("X-Silo-Settings-Before-ETag"), Tag("X-Silo-Settings-After-ETag"));
+    }
+
+    internal async Task<AdminIntegrationResponse<T>> AdminIntegrationsSendAsync<T>(MonitorAuthorityLease lease, HttpMethod method,
         string path, object? body, int maxBytes, CancellationToken ct, string? etag = null)
     {
         lease.ThrowIfRetired();
@@ -32,12 +40,12 @@ public partial class SiloApiClient
             lease.ThrowIfRetired();
             var result = JsonSerializer.Deserialize<T>(bytes, JsonOptions) ?? throw new InvalidDataException("Empty integrations response.");
             lease.ThrowIfRetired();
-            return new(result, response.Headers.ETag?.ToString());
+            return new(result, response.Headers.ETag?.ToString(), ChatGptTransition(response));
         }
         finally { lease.ThrowIfRetired(); }
     }
 
-    internal async Task AdminIntegrationsCompleteAsync(MonitorAuthorityLease lease, string path, object body, int maxBytes, CancellationToken ct)
+    internal async Task<AdminChatGptSettingsTransition> AdminIntegrationsCompleteAsync(MonitorAuthorityLease lease, string path, object body, int maxBytes, CancellationToken ct)
     {
         lease.ThrowIfRetired();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lease.Token, ct);
@@ -53,6 +61,7 @@ public partial class SiloApiClient
                 await ThrowApiException(response, request, linked.Token).ConfigureAwait(false);
             }
             if (response.StatusCode != HttpStatusCode.NoContent) throw new InvalidDataException("Invalid callback acknowledgement.");
+            return ChatGptTransition(response);
         }
         finally { lease.ThrowIfRetired(); }
     }

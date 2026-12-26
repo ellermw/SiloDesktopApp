@@ -62,7 +62,11 @@ public sealed class AdminIntegrationSettingsController : IDisposable
         Changed?.Invoke(); await LoadAsync(owner, false, false).ConfigureAwait(false);
     }
 
-    public async Task ReloadAsync(bool preserveDraft)
+    public Task ReloadAsync(bool preserveDraft) => ReloadCoreAsync(preserveDraft, null);
+
+    public Task ReloadAfterChatGptAsync(AdminChatGptSettingsTransition transition) => ReloadCoreAsync(true, transition);
+
+    private async Task ReloadCoreAsync(bool preserveDraft, AdminChatGptSettingsTransition? transition)
     {
         MonitorAuthorityLease action;
         try { action = _lifetime.CaptureAction(); } catch (OperationCanceledException) { return; }
@@ -70,11 +74,11 @@ public sealed class AdminIntegrationSettingsController : IDisposable
         {
             lock (_gate) { if (_state.Loading || _state.Saving) return; }
             _store.Invalidate(); Update(action, () => _state = _state with { Loading = true, Error = null });
-            await LoadAsync(action, true, preserveDraft).ConfigureAwait(false);
+            await LoadAsync(action, true, preserveDraft, transition).ConfigureAwait(false);
         }
     }
 
-    private async Task LoadAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft)
+    private async Task LoadAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft, AdminChatGptSettingsTransition? transition = null)
     {
         var effective = _store.GetEffectiveAsync(owner); var sensitive = _store.GetSensitiveStatusAsync(owner); var restart = _store.GetRestartKeysAsync(owner);
         try
@@ -88,6 +92,15 @@ public sealed class AdminIntegrationSettingsController : IDisposable
             try { restartKeys = await restart.ConfigureAwait(false); } catch { restartKeys = new(); }
             Update(owner, () =>
             {
+                // Only the account operation's own change may advance a draft without explicit review.
+                // It can also change the model and reasoning, so never rebase edits to those fields.
+                if (transition is { } change && _form != null && _state.DirtyKeys.Count > 0 && _form.ETag != snapshot.ETag &&
+                    (_form.ETag != change.BeforeETag || snapshot.ETag != change.AfterETag ||
+                     _state.DirtyKeys.Any(key => key is "ai.chat_model" or "ai.reasoning_effort")))
+                {
+                    _state = _state with { Loading = false, Conflict = true, Error = "Settings changed on the server. Reload and review your changes." };
+                    return;
+                }
                 if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
                 else _form = new(_keys, [], snapshot.Values, snapshot.ETag);
                 // A key the environment sets now loses its draft, and is never sent.
