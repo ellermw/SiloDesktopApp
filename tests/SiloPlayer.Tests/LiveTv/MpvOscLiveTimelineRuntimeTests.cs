@@ -79,6 +79,37 @@ public sealed partial class MpvOscRuntimeTests
         """));
 
     [Fact]
+    public void LostCaptureOrAFreshPressAbandonsTheDrag() => Assert.Equal("passed", Timeline("""
+        bar() shown(1)
+        for _, cancel in ipairs({true, false}) do
+            point(0.4) down(0.4) shown()
+            assert(s.dragging_seek, 'the drag did not start')
+            if cancel then
+                handlers['osc-mouse-cancel']() shown()
+                assert(not s.dragging_seek and not live.asked and live.thumb_x == at(1), 'the cancelled preview stayed')
+                assert(not has(s.osc_overlay.data, '−'), 'the cancelled hover stayed')
+            end
+            handlers['osc-mouse-down'](at(0.7), s.layout.live_bar.y - 200)
+            assert(up(0.7, -200) == 'silo-pause-toggle', 'a picture click committed the old drag')
+        end
+        -- Leaving the window while still captured is not cancellation.
+        down(0.5) handlers['osc-mouse-leave']()
+        assert(up(0.75, -200) == 'silo-live-seek 448.50', 'the captured release was lost')
+        """));
+
+    [Fact]
+    public void RetiringTheBarCancelsItsDragAndDisablesSeeking() => Assert.Equal("passed", Timeline("""
+        bar() shown(1)
+        down(0.5)
+        bar({seekable=false, at_live=false, back=false, forward=false}) shown()
+        assert(not s.dragging_seek and not live.asked and up(0.5) == '', 'the retired drag committed')
+        down(0.25) assert(not s.dragging_seek and up(0.25) == '', 'the retired bar was dragged')
+        keys['silo-menu-home']() keys['silo-seek-back']() keys['silo-seek-fwd']()
+        assert(#sent == 0 and not live.asked, 'the retired bar accepted a move')
+        assert(press('btn_live') == 'silo-live-golive', 'the way back was disabled')
+        """));
+
+    [Fact]
     public void TheSkipsAndTheirKeysAreAskedOfTheHost() => Assert.Equal("passed", Timeline("""
         local function key(name) sent = {} keys[name]() return table.concat(sent, '|') end
         handlers['osc-set-seek-intervals']('15', '45')

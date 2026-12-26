@@ -6300,6 +6300,7 @@ local function activate_controller_focus()
 end
 
 local function handle_mouse_down()
+    if state.live_tv.on and state.dragging_seek then state.live_tv.cancel_drag() end
     if state.native_menu_request or native_dialog_active() then return end
     state.pressed_control = nil
     state.controller_focus_name = nil
@@ -8452,7 +8453,7 @@ function state.define_live_tv()
 
     -- The profile's skip, by its button or its arrow key. The host knows where there is nowhere to go.
     function live.skip(way)
-        if live.cover.on or live.browsing then return end
+        if live.cover.on or live.browsing or live.bar.seekable == false then return end
         send("silo-live-skip", way)
         show_osc()
     end
@@ -8475,6 +8476,11 @@ function state.define_live_tv()
         local bar, reach = state.layout.live_bar, ui_scale()
         return live.bar.seekable == true and bar ~= nil and mx >= bar.x1 - 6 * reach and mx <= bar.x2 + 6 * reach
             and math.abs(my - bar.y) <= 22 * reach
+    end
+
+    function live.cancel_drag()
+        if state.dragging_seek then state.ignore_video_click_until = nil end
+        state.dragging_seek, live.asked = false, nil
     end
 
     -- The picture moves once, where the drag ends. The thumb stays there until the host has answered.
@@ -9046,6 +9052,7 @@ function state.define_live_tv()
         mp.register_script_message("osc-live-set", parsed(function(data) live.hud = data end))
         mp.register_script_message("osc-live-bar", parsed(function(data)
             live.bar = data
+            if not data.seekable then live.cancel_drag() end
             -- One that was on its way before a drag ended says where the picture was.
             if live.asked and math.abs((tonumber(data.behind) or 0) - live.asked.behind) < 6 then live.asked = nil end
         end))
@@ -9285,6 +9292,13 @@ local function setup_script_messages()
             state.mouse_y = tonumber(y) or state.mouse_y
         end
         handle_mouse_up()
+    end)
+
+    mp.register_script_message("osc-mouse-cancel", function()
+        if not state.live_tv.on then return end
+        state.live_tv.cancel_drag()
+        state.dragging_volume = false
+        handle_mouse_leave()
     end)
 
     mp.register_script_message("osc-mouse-leave", function()

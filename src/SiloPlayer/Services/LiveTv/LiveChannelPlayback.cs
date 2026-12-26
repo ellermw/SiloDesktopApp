@@ -15,6 +15,8 @@ public interface ILivePlayerSurface
     void SetPaused(bool paused);
     /// <summary>Seconds on the timeline of the relay.</summary>
     double Position { get; }
+    /// <summary>The picture at playback restart, or null if still seeking. Read on mpv's thread.</summary>
+    double? RestartPosition => Position;
     /// <summary>Seconds loaded past the picture.</summary>
     double LoadedAhead { get; }
     /// <summary>To this second of the relay's timeline, whether or not mpv has it loaded. The picture stays until the new one is there, and a paused one stays paused.</summary>
@@ -198,14 +200,16 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private List<Action>? _afterHold;
     private bool _paused;
     private long _pausedAtMs;
+    private bool _pausedBehind;
     /// <summary>The viewer follows live, rather than having paused or gone back.</summary>
     private bool _following = true;
     private readonly LiveEdge _edge = new();
     /// <summary>The second mpv was sent to last, until it says that it is there: the next move counts from it.</summary>
     private double? _seekTo;
     private long _seekAtMs;
-    /// <summary>The picture of the last seek has not come yet. That is a wait, but no stall of the channel's.</summary>
-    private bool _seeking;
+    // Each request has its own identity, even for two seeks to the same second.
+    private sealed record PendingSeek(double Target);
+    private volatile PendingSeek? _pendingSeek;
     private bool _buffering;
     /// <summary>How far back the last session on screen could go, to see one that shrinks.</summary>
     private double _lastWindow;
@@ -551,7 +555,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
         _sampler?.Dispose();
         _sampler = null;
         // No wait of the abandoned picture's may show over the next.
-        _seeking = _buffering = false;
+        _pendingSeek = null;
+        _buffering = false;
         EndStall(count: false);
         // A quick return can reuse this session, but not the abandoned picture's pause.
         if (_paused) _controller.SetPaused(false);
@@ -597,14 +602,24 @@ public sealed class LiveChannelPlayback : ILiveTransport
     });
 
     /// <summary>mpv has a picture, at the start or after a seek. Called from its thread.</summary>
-    public void OnPictureShown() => OfLoad(load =>
+    public void OnPictureShown()
     {
+        // A restart can be for an earlier seek or cache recovery. Check the actual picture,
+        // not At (which can still be the requested second), and keep its identity across Post.
+        var seek = _pendingSeek;
+        if (seek != null && (_surface.RestartPosition is not { } at || Math.Abs(at - seek.Target) > SeekNamedSeconds)) return;
+        OfLoad(load => PictureShown(load, seek));
+    }
+
+    private void PictureShown(Loaded load, PendingSeek? seek)
+    {
+        if (!ReferenceEquals(seek, _pendingSeek)) return;
         // A seek of a paused picture shows it and runs nothing.
         if (!_paused) _controller.PlaybackRunning();
         if (load.Started)
         {
-            if (!_seeking) return;
-            _seeking = false;
+            if (seek == null) return;
+            _pendingSeek = null;
             EndWait();
             // What it was sent to is there, and more is still waited for.
             if (_buffering) BeginStall();
@@ -620,7 +635,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
         _rejoining = false;
         _surface.SetRunning(!_paused);
         Publish();
-    });
+    }
 
     /// <summary>mpv could not play a load, or not any further. Called from its thread.</summary>
     public void OnInputFailed(long number) => _clock.Post(() =>
@@ -645,7 +660,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
         _buffering = buffering;
         if (!buffering) EndStall(count: true);
         // Where the viewer's own move has nothing loaded, the wait is the move's.
-        else if (!_seeking) BeginStall();
+        else if (_pendingSeek == null) BeginStall();
     });
 
     private void OfLoad(Action<Loaded> run)
@@ -678,6 +693,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
             {
                 // Loading it would take the paused picture away for nothing.
                 _reloadOnPlay = true;
+                PublishBar();
                 return;
             }
             if (!MayReload())
@@ -732,6 +748,13 @@ public sealed class LiveChannelPlayback : ILiveTransport
             _nowPlaying.Refresh();
             return;
         }
+        // Even a paused seek can fail without producing a restart.
+        if (_pendingSeek != null && now - _seekAtMs >= GiveUpMs)
+        {
+            _pendingSeek = null;
+            EndWait();
+            Publish();
+        }
         if (_paused || load.Over)
         {
             load.LastAdvanceMs = now;
@@ -746,9 +769,9 @@ public sealed class LiveChannelPlayback : ILiveTransport
             load.LastAdvanceMs = now;
             load.PlayedMs += advanced;
             // A seek that mpv never took up: the picture just plays on.
-            if (_seeking && now - _seekAtMs >= SeekNamedMs)
+            if (_pendingSeek != null && !_buffering && now - _seekAtMs >= SeekNamedMs)
             {
-                _seeking = false;
+                _pendingSeek = null;
                 EndWait();
                 Publish();
             }
@@ -832,7 +855,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
         _seekTo = load.LastPosition = seconds;
         _seekAtMs = load.LastSampleMs = _clock.NowMs;
         _shownBehind = null;
-        _seeking = true;
+        _pendingSeek = new(seconds);
         BeginWait();
         _surface.Seek(seconds);
     }
@@ -908,7 +931,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
     {
         _refillTimer?.Dispose();
         _refillTimer = null;
-        if (!_seeking) EndWait();
+        if (_pendingSeek == null) EndWait();
         if (!_refill.Active) return;
         if (_refill.Stalled(_clock.NowMs) is { } piece) _controller.Stalled(piece);
         _refill.Ended();
@@ -935,6 +958,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
             EndStall(count: false);
             _paused = true;
             _pausedAtMs = _clock.NowMs;
+            _pausedBehind = !_following;
             _following = false;
             _shownBehind = null;
             _surface.SetPaused(true);
@@ -985,7 +1009,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
             // Nothing is kept to go on from, or too little to show where the picture would be: a longer pause picks up at live.
             _following = true;
             var behind = place != null ? place.Live - place.At : (_clock.NowMs - _pausedAtMs) / 1000d;
-            if (behind > follow.TooFar)
+            if (behind > follow.TooFar || (!window.ReliableSeeks && _pausedBehind))
                 _surface.Toast(AppStrings.Get("web.tv.live.pausedNoWindow", null, "This channel has no rewind, so it picks up at live."), false);
             else if (WindowSeconds <= 0 || behind <= 0) return;
             _cushion = 0;
@@ -1015,13 +1039,14 @@ public sealed class LiveChannelPlayback : ILiveTransport
         }
         EndStall(count: false);
         _cushion = 0;
+        var wasFollowing = _following;
         _following = true;
         _shownBehind = null;
         var resume = _paused;
         _paused = false;
         if (resume) _controller.SetPaused(false);
         // Never back, and not for less than the end of the playlist moves at a time. A time past the end is an old one.
-        if (load.Relay.Window is { } window && (Place() is { } now ? now.At < now.Live - window.Segment || now.At > now.End : resume)) JumpToLive();
+        if (load.Relay.Window is { } window && (Place() is { } now ? now.At < now.Live - window.Segment || now.At > now.End : resume || !wasFollowing)) JumpToLive();
         if (resume && _load == load)
         {
             load.LastAdvanceMs = load.LastSampleMs = _clock.NowMs;
@@ -1061,7 +1086,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
     {
         if (double.IsNaN(seconds) || Reachable() is not { } now) return;
         // As far back as the bar goes is the earliest second there is, to the second.
-        var target = seconds >= now.LiveNow - now.Earliest - 1 ? now.Earliest : now.LiveNow - seconds;
+        var available = LiveTimelineView.Of(now, _following, WindowSeconds).Available;
+        var target = seconds >= available - 1 ? now.Earliest : now.LiveNow - seconds;
         if (seconds <= LiveTimelineView.SnapToLiveSeconds || target >= now.Live) GoLive();
         else MoveTo(target);
     }
@@ -1073,6 +1099,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private void MoveTo(double seconds)
     {
         Seek(seconds);
+        if (_paused) _pausedBehind = true;
         _following = false;
         Publish();
     }
@@ -1086,6 +1113,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
         if (_load?.Relay.Window is not { } window) return;
         if (window.ReliableSeeks) Seek(LivePosition.Of(Followed ?? window, null, 0, 0).Live);
         else if (MayReload()) Reload();
+        else _following = false;
     }
 
     private void SayRestarted()
@@ -1345,11 +1373,12 @@ public sealed class LiveChannelPlayback : ILiveTransport
         _shownBehind = view.AtLive ? null : LiveTimelineView.Steady(_shownBehind, view.Behind, !_paused);
         var behind = Math.Round(_shownBehind ?? 0, MidpointRounding.AwayFromZero);
         var available = _controlsShown || _saidBar == null ? Math.Round(view.Available, MidpointRounding.AwayFromZero) : _saidBar.Available;
-        var bar = new LiveBar(view.Seekable, view.AtLive, _cushion > 0, view.CanBack && !OnPlayStartsAnew, view.CanForward && !OnPlayStartsAnew,
+        var seekable = view.Seekable && !OnPlayStartsAnew;
+        var bar = new LiveBar(seekable, view.AtLive, _cushion > 0, view.CanBack && seekable, view.CanForward && seekable,
             behind, behind < 1 ? "" : LiveTimelineView.Clock(behind), available, view.Span);
         if (bar != _saidBar) _surface.Send("osc-live-bar", JsonSerializer.Serialize(_saidBar = bar, BarJson));
         _barTimer?.Dispose();
-        _barTimer = _controlsShown && view.Seekable && HasPicture ? _clock.After(BarMs, PublishBar) : null;
+        _barTimer = _controlsShown && seekable && HasPicture ? _clock.After(BarMs, PublishBar) : null;
     }
 
     /// <summary>The timeline as the controls draw it, in whole seconds behind live.</summary>

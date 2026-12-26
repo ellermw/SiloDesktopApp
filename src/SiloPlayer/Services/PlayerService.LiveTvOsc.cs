@@ -92,6 +92,10 @@ public partial class PlayerService
         public void SetRefill(double seconds) => InLine(mpv => mpv.SetLiveRefill(seconds));
 
         public double Position => player._mpv?.Position ?? 0;
+        // The observed Position can still be from before the restart. A seek in progress can
+        // already name its destination in time-pos without having shown a picture there.
+        public double? RestartPosition => player._mpv is { } mpv && mpv.TryGetPropertyFlag("seeking", out var seeking) && !seeking
+            ? mpv.GetPropertyDouble("time-pos") : null;
         public double LoadedAhead => player._mpv?.GetPropertyDouble("demuxer-cache-duration") ?? 0;
         public bool IsCurrentInput(string url) => player._mpv?.IsCurrentInput(url) == true;
 

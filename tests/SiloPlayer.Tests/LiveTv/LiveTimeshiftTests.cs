@@ -138,6 +138,20 @@ public sealed class LiveTimeshiftTests
     }
 
     [Fact]
+    public void TheLeftmostPointAndHomeAgreeBetweenPlaylistReadings()
+    {
+        var kit = On(rewind: 120);
+        kit.Clock.Advance(2_000);
+        // The projected edge has moved on, but the session still starts at 600 - 120.
+        var left = Of(kit, "available");
+        Assert.Equal(Of(kit, "span"), left);
+        kit.Player.SeekBehind(left);
+        Assert.Equal(480, kit.Screen.Position);
+        kit.Player.SeekBehind(double.PositiveInfinity);
+        Assert.Equal(["seek 480", "seek 480"], kit.Screen.Told);
+    }
+
+    [Fact]
     public void OnlyWhatTheChannelHoldsIsReachedWhileItsPlaylistFills()
     {
         var kit = On(rewind: 1800, start: 0, end: 40, at: 34);
@@ -372,6 +386,46 @@ public sealed class LiveTimeshiftTests
     }
 
     [Fact]
+    public void ASeekWithoutARestartStopsWaitingWhenTheOldPicturePlaysOn()
+    {
+        var kit = On();
+        kit.Screen.Lags = true;
+        kit.Player.Skip(back: true);
+        kit.Clock.Advance(300);
+        Assert.True(kit.Stall.GetProperty("ring").GetBoolean());
+        kit.Play(5);
+        Assert.False(kit.Stall.GetProperty("ring").GetBoolean());
+        Assert.Equal(0, kit.Player.Snapshot().Stalls.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnEarlierRestartCannotFinishTheNextSeek(bool alreadyPosted)
+    {
+        var kit = On();
+        kit.Screen.Lags = true;
+        kit.Player.Skip(back: true);
+        kit.Screen.Position = 584;
+        if (alreadyPosted) kit.Player.OnPictureShown();
+        kit.Player.Skip(back: true);
+        Assert.Equal(["seek 584", "seek 574"], kit.Screen.Told);
+        if (!alreadyPosted) kit.Player.OnPictureShown();
+        kit.Clock.Advance(300);
+        Assert.True(kit.Stall.GetProperty("ring").GetBoolean());
+        kit.Player.OnBuffering(true);
+        kit.Clock.Advance(2_000);
+        kit.Player.OnBuffering(false);
+        kit.Clock.Flush();
+        Assert.True(kit.Stall.GetProperty("ring").GetBoolean());
+        Assert.Equal(0, kit.Player.Snapshot().Stalls.Count);
+        kit.Screen.Position = 574;
+        kit.Player.OnPictureShown();
+        kit.Clock.Flush();
+        Assert.False(kit.Stall.GetProperty("ring").GetBoolean());
+    }
+
+    [Fact]
     public void AMoveLeftBehindByAChangeOfChannelShowsNoRingOverTheNext()
     {
         var kit = On();
@@ -437,6 +491,23 @@ public sealed class LiveTimeshiftTests
     }
 
     [Fact]
+    public void ARetiredPlaylistDisablesThePausedBarImmediately()
+    {
+        var kit = On();
+        kit.Player.TogglePause();
+        Assert.True(Is(kit, "seekable"));
+        kit.Last.Say(LiveRelayEvent.EpochRetired);
+        kit.Clock.Flush();
+        Assert.False(Is(kit, "seekable") || Is(kit, "back") || Is(kit, "forward"));
+        kit.Player.SeekBehind(100);
+        Assert.Equal(["pause"], kit.Screen.Told);
+        kit.Player.GoLive();
+        kit.Show();
+        Assert.Equal(2, kit.Relays.Count);
+        Assert.True(kit.AtLive);
+    }
+
+    [Fact]
     public void ARestingPictureIsNotMoved()
     {
         var kit = On();
@@ -449,10 +520,38 @@ public sealed class LiveTimeshiftTests
         kit.Player.Skip(back: true);
         kit.Player.SeekBehind(100);
         Assert.Empty(kit.Screen.Told);
+        Assert.False(Is(kit, "seekable"));
         Assert.False(Is(kit, "back") || Is(kit, "forward"));
         kit.Player.GoLive();
         kit.Show();
         Assert.Equal(2, kit.Starts.Count);
+        Assert.True(kit.AtLive);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARewoundPictureLosingItsTimelineReloadsAtLive(bool shortPause)
+    {
+        var kit = On();
+        kit.Player.Skip(back: true);
+        kit.Player.OnPictureShown();
+        kit.Clock.Flush();
+        Assert.Equal(584, kit.Screen.Position);
+        kit.Last.Window = kit.Last.Window! with { ReliableSeeks = false };
+        kit.Clock.Advance(500);
+        Assert.False(kit.AtLive);
+        Assert.False(Is(kit, "seekable"));
+        if (shortPause)
+        {
+            kit.Player.TogglePause();
+            kit.Clock.Advance(500);
+            kit.Player.TogglePause();
+        }
+        else kit.Player.GoLive();
+        kit.Show();
+        Assert.Equal(2, kit.Relays.Count);
+        Assert.Single(kit.Starts);
         Assert.True(kit.AtLive);
     }
 
