@@ -493,6 +493,10 @@ public sealed partial class WatchTogetherRoomPage : Page
         {
             var item = await App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>().GetItemDetailAsync(contentId);
             if (ViewModel.Room?.SelectedContentId != contentId) return;
+            if (ViewModel.RoomId is { } roomId && ViewModel.RoomToken is { } proof &&
+                App.Services.GetService<SiloPlayer.Core.Services.AuthService>() is { } auth)
+                _ = SiloPlayer.Services.RecentPartyStore.SetTitleAsync(App.Services.GetRequiredService<SiloPlayer.Core.Api.SiloApiClient>(),
+                    auth, roomId, proof, SiloPlayer.Services.RecentPartyStore.Headline(item));
             // Series and episode titles are data; only the S/E pattern is interface text.
             LocalizeText(StagedTitle, () => item.Type == "episode" && !string.IsNullOrWhiteSpace(item.SeriesTitle)
                 ? T("web.watchTogether.hero.episodeTitled", $"{item.SeriesTitle} — S{item.SeasonNumber} E{item.EpisodeNumber} \"{item.Title}\"",

@@ -4,13 +4,14 @@ using Windows.Security.Cryptography.DataProtection;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Models.Playback;
+using SiloPlayer.Core.Models.Catalog;
 
 namespace SiloPlayer.Services;
 
 internal static class RecentPartyStore
 {
     internal sealed record Entry(string RoomId, string Code, string Token, DateTimeOffset VisitedAt,
-        string? Phase = null, bool Left = false);
+        string? Phase = null, bool Left = false, string? Role = null, string? Title = null);
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static string PathFor(SiloApiClient client, AuthService auth, string? directory = null) => Path.Combine(directory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SiloPlayer", "recent-parties"),
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(client.BaseUrl + "|" + auth.CurrentUser?.Id + "|" + auth.SelectedProfileId))) + ".dat");
@@ -31,21 +32,46 @@ internal static class RecentPartyStore
         if (string.IsNullOrWhiteSpace(response.RoomAccessToken)) return;
         await UpdateAsync(client, auth, entries =>
         {
+            var title = entries.FirstOrDefault(e => e.RoomId == response.Room.RoomId)?.Title;
             entries.RemoveAll(e => e.RoomId == response.Room.RoomId);
-            entries.Insert(0, new(response.Room.RoomId, response.Room.Code, response.RoomAccessToken, DateTimeOffset.UtcNow));
+            entries.Insert(0, new(response.Room.RoomId, response.Room.Code, response.RoomAccessToken, DateTimeOffset.UtcNow,
+                Role: string.IsNullOrEmpty(response.Room.SelfRole) ? null : response.Room.SelfRole, Title: title));
             return true;
         }, directory);
     }
 
     internal static Task MarkPresenceAsync(SiloApiClient client, AuthService auth, string roomId, string proof,
-        string? phase = null, bool? left = null, Func<bool>? canCommit = null)
+        string? phase = null, bool? left = null, Func<bool>? canCommit = null, string? role = null)
         => UpdateAsync(client, auth, entries =>
         {
             if (entries.FirstOrDefault() is not { } current || current.RoomId != roomId || current.Token != proof ||
                 current.Left && left != false || current.Phase == "ended") return false;
-            entries[0] = current with { Phase = phase ?? current.Phase, Left = left ?? current.Left, VisitedAt = DateTimeOffset.UtcNow };
+            entries[0] = current with { Phase = phase ?? current.Phase, Left = left ?? current.Left, VisitedAt = DateTimeOffset.UtcNow,
+                Role = string.IsNullOrEmpty(role) ? current.Role : role };
             return true;
         }, null, canCommit);
+
+    /// <summary>Names what the room holds, for the lobby line of the leave question. A visit time is left alone.</summary>
+    internal static Task SetTitleAsync(SiloApiClient client, AuthService auth, string roomId, string proof, string title,
+        string? directory = null)
+        => UpdateAsync(client, auth, entries =>
+        {
+            var index = entries.FindIndex(e => e.RoomId == roomId && e.Token == proof);
+            if (index < 0 || string.IsNullOrWhiteSpace(title) || entries[index].Title == title) return false;
+            entries[index] = entries[index] with { Title = title };
+            return true;
+        }, directory);
+
+    /// <summary>The WebUI's stored headline, in English like the file it is stored in.</summary>
+    internal static string Headline(MediaItemDetail item)
+    {
+        if (item.Type == "episode" && !string.IsNullOrEmpty(item.SeriesTitle))
+        {
+            var code = $"{item.SeriesTitle} — S{item.SeasonNumber?.ToString() ?? "?"} E{item.EpisodeNumber?.ToString() ?? "?"}";
+            return string.IsNullOrEmpty(item.Title) ? code : $"{code} \"{item.Title}\"";
+        }
+        return item.Year > 0 ? $"{item.Title} ({item.Year})" : item.Title;
+    }
 
     private static async Task UpdateAsync(SiloApiClient client, AuthService auth, Func<List<Entry>, bool> update, string? directory,
         Func<bool>? canCommit = null)

@@ -3449,6 +3449,13 @@ public sealed partial class ItemDetailPage : Page
                     catch { App.Services.GetRequiredService<ToastService>().Error("Room created. This title could not be queued; choose it from the room."); }
                     if (!client.IsCurrentContext(authority)) return;
                     await RecentPartyStore.RememberAsync(client, App.Services.GetRequiredService<AuthService>(), response);
+                    if (target != null)
+                    {
+                        var chosen = pickedEpisode ?? detailRange;
+                        await RecentPartyStore.SetTitleAsync(client, App.Services.GetRequiredService<AuthService>(),
+                            response.Room.RoomId, response.RoomAccessToken!, chosen == null ? item.Title
+                                : $"{chosen.Title} · {EpisodeLabels.PartySubtitle(item.EpisodeLabels, chosen.AirDate, chosen.SeasonNumber, chosen.EpisodeNumber, EpisodeRange.End(chosen))}");
+                    }
                     if (capabilities.PartyUpgrades && client.IsCurrentContext(authority))
                         WatchTogetherCoordinator.CopyInvite(response.Room);
                     args.Cancel = false;
