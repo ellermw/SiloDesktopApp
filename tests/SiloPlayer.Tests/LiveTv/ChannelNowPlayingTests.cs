@@ -182,14 +182,19 @@ public sealed class ChannelNowPlayingTests
     [Fact]
     public void AReadOnItsWayIsNotCutShortByARefreshAndForgottenWithItsChannel()
     {
-        var held = new TaskCompletionSource();
-        var kit = new Kit { Held = held.Task }.On();
+        // One answer each: only one waiter of a task goes on within the call that settles it.
+        var (first, second) = (new TaskCompletionSource(), new TaskCompletionSource());
+        var kit = new Kit { Held = first.Task }.On();
         kit.Playing.Refresh();
         kit.Playing.Refresh();
         Assert.Single(kit.Asked);
+        kit.Held = second.Task;
         kit.Playing.Watch("ch-2");
         Assert.Equal(["ch-1", "ch-2"], kit.Asked);
-        held.SetResult();
+        first.SetResult();
+        kit.Clock.Flush();
+        Assert.False(kit.Playing.View.Known);
+        second.SetResult();
         kit.Clock.Flush();
         Assert.Equal("ch-2", kit.Playing.View.Channel?.Id);
 
