@@ -103,7 +103,11 @@ public sealed class AdminTvChannelsApi(SiloApiClient client)
         var body = new JsonObject
         {
             ["name"] = name.Trim(), ["enabled"] = true, ["auto_number"] = true,
-            ["schedule_rule"] = new JsonObject { ["ordering"] = "shuffle_shows", ["filter"] = filter },
+            ["schedule_rule"] = new JsonObject
+            {
+                ["ordering"] = "shuffle_shows", ["filter"] = filter,
+                ["rotation"] = new JsonObject { ["balance"] = "equal", ["episodes_per_turn"] = 1, ["start"] = "first" },
+            },
         };
         return client.AdminTvChannelsSendAsync<AdminTvListWritten>(lease, HttpMethod.Post, Root + "/channels", body, seconds: 60, ct: ct);
     }

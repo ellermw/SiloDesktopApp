@@ -90,6 +90,7 @@ public sealed partial class AdminTvChannelsController : IDisposable
     private bool _lineupChanged;
     private bool _refreshPending;
     private bool _refreshGroups;
+    private bool _holdsNews;
     private IReadOnlyList<AdminTvListSource>? _groupSources;
     private bool _disposed;
 
@@ -381,10 +382,11 @@ public sealed partial class AdminTvChannelsController : IDisposable
 
     private void OnSources()
     {
-        // A successful playlist refresh can replace groups without changing the source id.
         if (_groupSources != null && Sources != null && !_groupSources.SequenceEqual(Sources))
         {
-            _refreshGroups = true;
+            // An applied refresh can replace groups on the same source; retry status cannot.
+            _refreshGroups |= !_groupSources.Select(source => (source.Id, source.LastSuccessAt))
+                .SequenceEqual(Sources.Select(source => (source.Id, source.LastSuccessAt)));
             // Falling back to a previously visited filter must not reuse its pre-refresh rows.
             MarkStale();
         }
@@ -536,6 +538,8 @@ public sealed partial class AdminTvChannelsController : IDisposable
             Raise(AdminTvListChange.Groups);
             return;
         }
+        // Keep the open picker's search, results and cursor history until it closes.
+        if (_refreshGroups && HoldsNews && Groups != null) return;
         var one = origin.SourceId != null;
         IReadOnlyList<string> ids = one ? [origin.SourceId!] : [.. sources.Select(source => source.Id)];
         if (!_refreshGroups && Groups?.Covers(ids, one, owner) == true) return;
@@ -659,7 +663,16 @@ public sealed partial class AdminTvChannelsController : IDisposable
     }
 
     /// <summary>A row is being dragged, or a dialog or a menu of the page is open: news from the server waits.</summary>
-    public bool HoldsNews { get; set; }
+    public bool HoldsNews
+    {
+        get => _holdsNews;
+        set
+        {
+            if (_holdsNews == value) return;
+            _holdsNews = value;
+            if (!value && _refreshGroups && Owner is { IsCurrent: true }) SyncGroups();
+        }
+    }
 
     // Profile events omit edits to channels the profile cannot see, including disabled ones.
     private async Task PollLineupAsync(MonitorAuthorityLease owner)

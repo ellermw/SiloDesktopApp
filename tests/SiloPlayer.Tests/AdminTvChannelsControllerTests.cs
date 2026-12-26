@@ -260,6 +260,43 @@ public sealed class AdminTvChannelsControllerTests
     });
 
     [Fact]
+    public void SourcePollKeepsTheOpenGroupSearchAndPageUntilThePickerCloses() => Run(async page =>
+    {
+        page.Server.Intercept = (op, _) => op.EndsWith("/groups") ? AdminTvServer.Json(new()
+        {
+            ["items"] = new JsonArray(new JsonObject { ["name"] = "Local News" }),
+            ["page"] = new JsonObject { ["has_more"] = true, ["next_cursor"] = "g2" },
+        }) : null;
+        await page.OpenAllAsync();
+        await AdminTvPage.UntilAsync(() => page.Controller.Groups is { CanGoNext: true }, "groups");
+        page.Controller.HoldsNews = true;
+        var groups = page.Controller.Groups!;
+        var search = groups.SearchAsync("News");
+        page.Time.Advance(TimeSpan.FromMilliseconds(250));
+        await search;
+
+        var source = new JsonObject { ["id"] = "src-1", ["name"] = "Made-up list", ["enabled"] = true, ["status"] = "ok",
+            ["last_success_at"] = "2026-12-25T12:00:00.000Z" };
+        page.Server.Intercept = (op, _) => op.EndsWith("/tv/sources")
+            ? AdminTvServer.Json(new() { ["items"] = new JsonArray(source.DeepClone()) }) : null;
+        await groups.NextAsync();
+        page.Time.Advance(TimeSpan.FromSeconds(30));
+        await AdminTvPage.UntilAsync(() => page.Controller.Sources!.Single().LastSuccessAt != null, "the applied refresh");
+        Assert.Same(groups, page.Controller.Groups);
+        Assert.Equal(("News", 2), (groups.Typed, groups.Page));
+        Assert.Equal(["News"], groups.Names);
+
+        page.Controller.HoldsNews = false;
+        await AdminTvPage.UntilAsync(() => page.Controller.Groups is { Loading: false, Page: 1 }, "the deferred refresh");
+        var refreshed = page.Controller.Groups;
+        source["status"] = "failed";
+        source["consecutive_failures"] = 2;
+        page.Time.Advance(TimeSpan.FromSeconds(30));
+        await AdminTvPage.UntilAsync(() => page.Controller.FailingSources.Count == 1, "the failure warning");
+        Assert.Same(refreshed, page.Controller.Groups);
+    });
+
+    [Fact]
     public void GroupRefreshCanRetryAndReconcileADeletedGroupOnTheSameSource() => Run(async page =>
     {
         await page.OpenAllAsync();

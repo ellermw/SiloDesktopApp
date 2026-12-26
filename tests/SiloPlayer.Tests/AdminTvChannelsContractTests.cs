@@ -138,6 +138,7 @@ public sealed class AdminTvChannelsContractTests : IDisposable
         Assert.Equal(["selector_matches_nothing"], channel.Warnings!);
         Sent("POST /api/v2/admin/tv/channels", """
             {"name":"Movie night","enabled":true,"auto_number":true,"schedule_rule":{"ordering":"shuffle_shows",
+             "rotation":{"balance":"equal","episodes_per_turn":1,"start":"first"},
              "filter":{"media_scope":"video","groups":[{"match":"all","rules":[{"field":"genre","op":"is","value":"Comedy"}]}]}}}
             """);
     }
