@@ -555,13 +555,13 @@ public partial class CollectionEditorViewModel : ObservableObject
                     }
                     // The new collection is empty: staged items take positions in order.
                     var position = addedIds.Count;
-                    foreach (var id in staged.Skip(sent))
+                    foreach (var item in ManualItems.Skip(sent))
                     {
                         try
                         {
-                            await _collectionsApi.AddCollectionItemAtAsync(created.Id, id, position++, SaveToken());
-                            addedIds.Add(id);
-                            _originalManualItemIds.Add(id);
+                            await _collectionsApi.AddCollectionItemAtAsync(created.Id, item.MediaItemId, position++, SaveToken());
+                            addedIds.Add(item.MediaItemId);
+                            _originalManualItemIds.Add(item.MediaItemId);
                         }
                         catch
                         {
