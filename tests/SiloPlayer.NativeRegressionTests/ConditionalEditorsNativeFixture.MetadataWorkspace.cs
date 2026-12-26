@@ -126,6 +126,12 @@ internal static partial class ConditionalEditorsNativeFixture
             Check(write.Path.EndsWith("/items/movie/metadata") && write.Body.EnumerateObject().Select(member => member.Name).SequenceEqual(["custom_tags"])
                 && write.Body.GetProperty("custom_tags").EnumerateArray().Select(tag => tag.GetString()).SequenceEqual(["gore", "slow burn"]),
                 "the save did not send exactly the changed custom tags: " + write.Body);
+            // The fixture's authoritative movie refetch omits custom_tags.
+            await UntilAsync(() => !Field<Dictionary<string, MetadataTagsInput>>(dialog, "_tagInputs").ContainsKey("custom_tags"));
+            Check(!input.IsEnabled && !input.HasPending && Field<Popup?>(input, "_popup")?.IsOpen != true
+                && Field<string[]>(input, "_offered").Length == 0, "retired tag input still holds suggestions or accepts edits");
+            await UntilAsync(() => Descendants<TextBlock>(dialog).Any(text => text.Text.Contains("Custom tag editing is no longer available")),
+                () => "withdrawn tag editing was not explained in the open workspace");
             Close(dialog);
             await showing;
         }

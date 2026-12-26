@@ -35,7 +35,7 @@ public sealed partial class ProfileEditorDialog
         {
             var title = AppStrings.Get("web.profiles.excludedTags.title", fallback: "Hide titles with tags");
             AutomationProperties.SetName(_hideTags, title); input.NameInput(title);
-            _excludedTagsError.Text = AppStrings.Get("web.profiles.excludedTags.required", fallback: "Choose at least one tag.");
+            _excludedTagsError.Text = CustomTags.ProfileError(input.Values.Length) ?? "";
             input.RefreshPlaceholder();
         }
         Relabel(); _localeRefreshers.Add(Relabel);
@@ -81,12 +81,12 @@ public sealed partial class ProfileEditorDialog
 
     private void ClearTagError() => _excludedTagsError.Visibility = Visibility.Collapsed;
 
-    /// <summary>Official <c>validate</c>: while the limit is on it needs at least one tag.</summary>
     private bool ValidateExcludedTags()
     {
         _excludedTags?.CommitPending();
-        if (!_excludedTagsSupported || !_hideTags.IsOn || _excludedTags == null || _excludedTags.Values.Length > 0) return true;
+        if (!_excludedTagsSupported || !_hideTags.IsOn || _excludedTags == null || CustomTags.ProfileError(_excludedTags.Values.Length) is not { } error) return true;
         _validationText.Visibility = Visibility.Collapsed;
+        _excludedTagsError.Text = error;
         _excludedTagsError.Visibility = Visibility.Visible;
         // The message was collapsed until now: it needs its place before the form can scroll to it.
         _excludedTagsBody.UpdateLayout();

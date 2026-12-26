@@ -171,6 +171,16 @@ public partial class AuthApi(SiloApiClient client)
             return profile;
         }
 
+        /// <summary>Exclusions are replaced as a whole. Check the opening list before sending an edit.</summary>
+        public async Task<bool> ExclusionsUnchangedAsync(Profile opening, CancellationToken ct = default)
+        {
+            var list = await _client.SendRequestAsync<ProfilesResponse>(CurrentRequest(ct), HttpMethod.Get, "/api/v2/profiles", null, ct).ConfigureAwait(false);
+            CurrentRequest(ct);
+            var current = list.Profiles.FirstOrDefault(profile => profile.Id == opening.Id);
+            return list.ExcludedTagsSupported && current != null &&
+                (current.ExcludedTags ?? []).SequenceEqual(opening.ExcludedTags ?? [], StringComparer.Ordinal);
+        }
+
         public Task<Profile> SaveAsync(string? profileId, CreateProfileRequest request, CancellationToken ct = default)
             => WriteAsync(context => _client.SendRequestAsync<Profile>(context,
                 profileId == null ? HttpMethod.Post : HttpMethod.Patch,

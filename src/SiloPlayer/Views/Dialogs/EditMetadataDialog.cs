@@ -277,17 +277,18 @@ public sealed partial class EditMetadataDialog : ContentDialog
         _tagInputs[key] = input;
         input.Changed += (_, _) => { if (_updatingForm) return; _state.Set(key, input.Values); RefreshLocks(); };
         input.DraftChanged += (_, _) => UpdateWorkspaceFooter();
-        var group = new StackPanel { Spacing = 6 };
+        var group = _customTagsGroup = new StackPanel { Spacing = 6 };
         group.Children.Add(Label(key, "Custom tags")); group.Children.Add(input);
         group.Children.Add(new TextBlock { Text = "Your own labels. A metadata refresh never changes them, and a profile can hide the titles that carry them.",
             FontSize = 12, LineHeight = 16, TextWrapping = TextWrapping.Wrap, Foreground = Brush("SecondaryTextBrush") }.Keyed("web.item.editMetadata.customTagsHint"));
         tags.Children.Add(group);
         input.LabelBy(_labelBlocks[key]);
     }
+    private StackPanel? _customTagsGroup;
     private void LoadCustomTagSuggestions()
     {
         if (_tagInputs.TryGetValue("custom_tags", out var input) && App.Services.GetService<CatalogApi>() is { } catalog)
-            _ = input.LoadSuggestionsAsync(catalog.GetCustomTagsAsync, _lifetime.Token);
+            _ = input.LoadSuggestionsAsync(ct => catalog.GetCustomTagsAsync(_owner, ct), _lifetime.Token);
     }
     private bool CurrentOwner => !_lifetime.IsCancellationRequested && _client.IsCurrentIdentityContext(_identityOwner)
         && _client.CaptureContext().AccessGeneration == _openingAccess
@@ -587,6 +588,11 @@ public sealed partial class EditMetadataDialog : ContentDialog
                     var current = await App.Services.GetRequiredService<CatalogApi>().GetItemDetailAsync(_identityOwner, _item.ContentId, LibraryId, ct);
                     if (current.ContentId != _item.ContentId || current.Type != _item.Type)
                         throw new InvalidOperationException(ArtworkLoadFailed());
+                    if (current.CustomTags == null && changes.ContainsKey("custom_tags"))
+                    {
+                        RebaseItem(current);
+                        throw new InvalidOperationException(CustomTagsUnavailable);
+                    }
                     changes["locked_fields"] = _state.EffectiveLocks(current.LockedFields).Order().ToArray();
                 }
                 await _api.UpdateMetadataAsync(_item.ContentId, changes, ct);

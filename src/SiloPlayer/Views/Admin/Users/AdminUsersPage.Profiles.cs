@@ -26,6 +26,8 @@ public sealed partial class AdminUsersPage
         RequireGeneration(generation);
         var operation = id == null ? AdminUsersOperation.CreateProfile : AdminUsersOperation.UpdateProfile;
         if (FormBlocked(operation)) return;
+        var client = App.Services.GetRequiredService<SiloApiClient>();
+        var owner = client.CaptureContext();
         var review = await FreshReviewAsync(generation);
         await LoadChoicesAsync(generation, false, true);
         var path = AdminUsersApi.UserPath(review.User.Text("id")) + "/profiles" + (id == null ? "" : "/" + AdminUsersApi.Segment(id));
@@ -50,10 +52,9 @@ public sealed partial class AdminUsersPage
             // The libraries this account can see are the ones a profile can be limited to.
             var allowed = (account.User["effective_policy"]?["library_ids"] as JsonArray)?.Select(node => node?.ToString()).ToHashSet();
             var libraries = Rows("library-choices").Where(row => allowed == null || allowed.Contains(row["id"]?.ToString())).ToArray();
-            var client = App.Services.GetRequiredService<SiloApiClient>();
             // The tags are listed as the admin's own acting profile, as on the web.
-            var catalog = string.IsNullOrEmpty(client.CaptureContext().ProfileId) ? null : App.Services.GetService<CatalogApi>();
-            return new(saved, primary, libraries, support, client, previous, catalog == null ? null : catalog.GetCustomTagsAsync);
+            var catalog = string.IsNullOrEmpty(owner.ProfileId) ? null : App.Services.GetService<CatalogApi>();
+            return new(saved, primary, libraries, support, client, previous, catalog == null ? null : ct => catalog.GetCustomTagsAsync(owner, ct));
         }
         var form = MakeForm(review, readback);
         Action? changed = null;

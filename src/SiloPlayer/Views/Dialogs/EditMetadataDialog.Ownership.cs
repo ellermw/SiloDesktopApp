@@ -90,13 +90,27 @@ public sealed partial class EditMetadataDialog
         finally { _observingWrite = false; RefreshWriteControls(); }
     }
 
+    private static string CustomTagsUnavailable => AppStrings.Get("web.item.editMetadata.customTagsUnavailable",
+        fallback: "Custom tag editing is no longer available. Unsaved tag changes cannot be applied.");
+
     private void RebaseItem(MediaItemDetail refreshed)
     {
         var previousSeries = ResetSeriesId;
         _updatingForm = true;
         try
         {
-            _state.Rebase(refreshed); _item = refreshed;
+            _state.Rebase(refreshed);
+            if (refreshed.CustomTags == null && _tagInputs.Remove("custom_tags", out var tags))
+            {
+                // An external write can retire a draft while another tab is visible.
+                if (!_pending && (tags.HasPending || !tags.Values.SequenceEqual(_item.CustomTags ?? [], StringComparer.Ordinal)))
+                    Toast().Error(CustomTagsUnavailable);
+                tags.Retire();
+                _labelBlocks.Remove("custom_tags");
+                _customTagsGroup!.Children.Clear();
+                _customTagsGroup.Children.Add(new TextBlock { Text = CustomTagsUnavailable, TextWrapping = TextWrapping.Wrap });
+            }
+            _item = refreshed;
             foreach (var (key, input) in _textInputs) input.Text = _state.Fields[key]?.ToString() ?? "";
             foreach (var (key, input) in _numberInputs) input.Value = _state.Fields[key] is double value ? value : double.NaN;
             foreach (var (key, input) in _choiceInputs) input.SelectedItem = _state.Fields[key];

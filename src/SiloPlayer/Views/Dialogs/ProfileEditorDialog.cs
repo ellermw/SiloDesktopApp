@@ -203,7 +203,13 @@ public sealed partial class ProfileEditorDialog
         if (!client.IsCurrentContext(owner)) return new(null, "");
 
         var profileResponse = await profileTask;
-        if (profile == null && !ProfileLimits.CanAdd(profileResponse.Profiles.Count, profileResponse.MaxProfiles))
+        if (profile != null)
+        {
+            var id = profile.Id;
+            profile = profileResponse.Profiles.FirstOrDefault(candidate => candidate.Id == id);
+            if (profile == null) return new(null, "");
+        }
+        else if (!ProfileLimits.CanAdd(profileResponse.Profiles.Count, profileResponse.MaxProfiles))
             return new(null, "");
         var editor = new ProfileEditorDialog(
             xamlRoot,
@@ -216,7 +222,7 @@ public sealed partial class ProfileEditorDialog
         editor.ConfigureRequestsPermission(profileResponse.RequestsAllowedSupported);
         // The tags are listed as the acting profile; with none, the field takes typed tags only.
         editor.ConfigureExcludedTags(profileResponse.ExcludedTagsSupported,
-            string.IsNullOrEmpty(owner.ProfileId) ? null : catalogApi.GetCustomTagsAsync);
+            string.IsNullOrEmpty(owner.ProfileId) ? null : ct => catalogApi.GetCustomTagsAsync(owner, ct));
         editor.ConfigureFarmAvatars(profileResponse.FarmAvatarsSupported);
         await editor._dialog.ShowAsync();
         if (!editor._editSession.IsCurrent) return new(null, "");
@@ -703,6 +709,16 @@ public sealed partial class ProfileEditorDialog
                 _saving = false; sender.Hide(); return;
             }
 
+            if (_profile != null && request.ExcludedTags != null && !await _editSession.ExclusionsUnchangedAsync(_profile))
+            {
+                ShowValidation(AppStrings.Get("web.profiles.excludedTags.conflict",
+                    fallback: "Tag restrictions changed elsewhere. Close and reopen this profile to review them before saving."));
+                _validationText.UpdateLayout();
+                _validationText.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                sender.IsPrimaryButtonEnabled = true;
+                sender.PrimaryButtonText = AppStrings.Get("web.profiles.editor.save");
+                return;
+            }
             var saved = await _editSession.SaveAsync(_profile?.Id, request);
             var toast = App.Services.GetRequiredService<SiloPlayer.Services.ToastService>();
             toast.Success(_profile == null ? "Profile created" : "Profile updated");

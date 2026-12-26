@@ -65,7 +65,12 @@ public static class AdminUsersContract
             if (definition["minimum"] is JsonValue min && numeric < min.GetValue<double>() ||
                 definition["maximum"] is JsonValue max && numeric > max.GetValue<double>()) throw new ArgumentException($"{key}: outside the supported range.");
         }
-        if (value is JsonArray entries && definition["items"] is JsonObject item)
-            foreach (var entry in entries) ValidateValue(key, item, entry);
+        if (value is JsonArray entries)
+        {
+            if (definition["maxItems"] is JsonValue limit && entries.Count > limit.GetValue<int>())
+                throw new ArgumentException($"{key}: maximum {limit} items.");
+            if (definition["items"] is JsonObject item)
+                foreach (var entry in entries) ValidateValue(key, item, entry);
+        }
     }
 }

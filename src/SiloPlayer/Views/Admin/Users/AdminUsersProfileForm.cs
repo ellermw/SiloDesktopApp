@@ -400,9 +400,9 @@ internal sealed class AdminUsersProfileForm : IDisposable
     {
         _tags?.CommitPending();
         var (name, pin, libraries) = _draft.Problems(_isPrimary);
-        var tags = _draft.TagsMissing(_support);
-        Say(_tagsProblem, tags ? S("web.profiles.excludedTags.required", "Choose at least one tag.") : null);
-        if (tags && !name && !pin && !libraries)
+        var tagError = _support.ExcludedTags && _draft.ExcludedTagsEnabled ? CustomTags.ProfileError(_draft.Tags.Count) : null;
+        Say(_tagsProblem, tagError);
+        if (tagError != null && !name && !pin && !libraries)
         {
             // The message was collapsed until now: it needs its place before the form can scroll to it.
             _tagsBody.UpdateLayout();
@@ -412,7 +412,7 @@ internal sealed class AdminUsersProfileForm : IDisposable
         Say(_pinProblem, pin ? S("web.profiles.editor.pinInvalid", "PIN must be exactly 4 digits.") : null);
         Say(_libraryProblem, libraries ? S("web.profiles.editor.librariesRequired", "Choose at least one library.") : null);
         if (name) _name.Focus(FocusState.Programmatic); else if (pin) _pin.Focus(FocusState.Programmatic);
-        return !name && !pin && !libraries && !tags;
+        return !name && !pin && !libraries && tagError == null;
     }
 
     internal JsonObject Body() => _saved == null ? _draft.CreateBody(_support, _isPrimary) : _draft.UpdateBody(_saved, _support, _isPrimary);

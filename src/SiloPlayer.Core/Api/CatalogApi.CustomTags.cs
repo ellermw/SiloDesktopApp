@@ -14,9 +14,12 @@ public partial class CatalogApi
     private (ApiRequestContext Context, DateTime StartedAt, Task<IReadOnlyList<string>> Read)? _customTags;
 
     public Task<IReadOnlyList<string>> GetCustomTagsAsync(CancellationToken ct = default)
+        => GetCustomTagsAsync(client.CaptureContext(), ct);
+
+    public async Task<IReadOnlyList<string>> GetCustomTagsAsync(ApiRequestContext context, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        var context = client.CaptureContext();
+        if (!client.IsCurrentContext(context)) throw new OperationCanceledException("API context changed.", ct);
         Task<IReadOnlyList<string>> read;
         lock (_customTagsGate)
         {
@@ -26,11 +29,14 @@ public partial class CatalogApi
             else
             {
                 // The shared read outlives the dialog that started it; each caller cancels only its own wait.
-                read = ReadCustomTagsAsync(() => client.GetAsync<CatalogCustomTags>("/api/v2/catalog/custom-tags", CancellationToken.None));
+                read = ReadCustomTagsAsync(() => client.SendRequestAsync<CatalogCustomTags>(context, HttpMethod.Get,
+                    "/api/v2/catalog/custom-tags", null, CancellationToken.None));
                 _customTags = (context, DateTime.UtcNow, read);
             }
         }
-        return read.WaitAsync(ct);
+        var tags = await read.WaitAsync(ct).ConfigureAwait(false);
+        if (!client.IsCurrentContext(context)) throw new OperationCanceledException("API context changed.", ct);
+        return tags;
     }
 
     /// <summary>The list as a profile that is not acting yet (the profile picker saves as the primary). Read once, not kept.</summary>

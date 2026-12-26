@@ -5,6 +5,15 @@ namespace SiloPlayer.Core.Services;
 /// <summary>Custom tags (official #5820): the form the server stores them in, what a tag field suggests and what a profile write sends.</summary>
 public static partial class CustomTags
 {
+    public const int MaxProfileExclusions = 50;
+
+    public static string? ProfileError(int count) => count switch
+    {
+        0 => Localization.AppStrings.Get("web.profiles.excludedTags.required", fallback: "Choose at least one tag."),
+        > MaxProfileExclusions => $"{Localization.AppStrings.Get("error.field.out_of_range")} (1–{MaxProfileExclusions})",
+        _ => null,
+    };
+
     [GeneratedRegex(@"[\s\uFEFF]+", RegexOptions.CultureInvariant)]
     private static partial Regex Whitespace();
 

@@ -26,7 +26,7 @@ public sealed class MetadataTagsInput : UserControl
     private readonly string? _placeholderFallback;
     private readonly Func<string, string> _normalize;
     private IReadOnlyList<string>? _suggestions;
-    private bool _suggestionsRequested, _listWanted;
+    private bool _suggestionsRequested, _listWanted, _retired;
     private string[] _offered = [];
     private Popup? _popup;
     private Border? _listFrame;
@@ -56,19 +56,12 @@ public sealed class MetadataTagsInput : UserControl
         // only when the box was already empty, not when this press empties it.
         _input.PreviewKeyDown += (_, e) =>
         {
-            if (composition.IsComposing) return;
-            if (e.Key == VirtualKey.Back && _input.Text.Length == 0 && _values.Count > 0)
-            { _values.RemoveAt(_values.Count - 1); Render(); RefreshList(); Changed?.Invoke(this, EventArgs.Empty); e.Handled = true; }
-            if (_suggestions == null) return;
-            if (e.Key == VirtualKey.Down)
-            {
-                if (!ListShown) OpenList();
-                if (ListShown) { Highlight(Math.Min(_list!.SelectedIndex + 1, _offered.Length - 1)); e.Handled = true; }
-            }
-            else if (e.Key == VirtualKey.Up && ListShown) { Highlight(Math.Max(_list!.SelectedIndex - 1, -1)); e.Handled = true; }
+            if (HandlePreviewKey(composition, e.Key, e.OriginalKey)) e.Handled = true;
         };
         _input.KeyDown += (_, e) =>
         {
+            // Preview already consulted the one-shot IME allowance for these keys.
+            if (e.Key is VirtualKey.Back or VirtualKey.Up or VirtualKey.Down) return;
             if (SiloPlayer.Helpers.ImeCompositionGuard.ShouldIgnore(composition, e)) return;
             if (e.Key == VirtualKey.Enter)
             {
@@ -94,6 +87,23 @@ public sealed class MetadataTagsInput : UserControl
         SizeChanged += (_, _) => RefreshList();
         Unloaded += (_, _) => CloseList();
     }
+    private bool HandlePreviewKey(ImeCompositionState composition, VirtualKey key, VirtualKey originalKey)
+    {
+        if (key is not (VirtualKey.Back or VirtualKey.Up or VirtualKey.Down) || composition.ShouldIgnoreKey((int)key, (int)originalKey)) return false;
+        if (key == VirtualKey.Back)
+        {
+            if (_input.Text.Length != 0 || _values.Count == 0) return false;
+            _values.RemoveAt(_values.Count - 1); Render(); RefreshList(); Changed?.Invoke(this, EventArgs.Empty);
+            return true;
+        }
+        if (_suggestions == null) return false;
+        if (key == VirtualKey.Down && !ListShown) OpenList();
+        if (!ListShown) return false;
+        var index = _list!.SelectedIndex;
+        Highlight(key == VirtualKey.Down ? Math.Min(index + 1, _offered.Length - 1) : Math.Max(index - 1, -1));
+        return true;
+    }
+
     public void CommitPending() => Commit();
     public void DiscardPending() => _input.Text = "";
     /// <summary>The visible label that names the text field where tags are typed for assistive technology (official #5118).</summary>
@@ -111,16 +121,29 @@ public sealed class MetadataTagsInput : UserControl
     /// </summary>
     public async Task LoadSuggestionsAsync(Func<CancellationToken, Task<IReadOnlyList<string>>> read, CancellationToken ct)
     {
-        if (_suggestionsRequested) return;
+        if (_retired || _suggestionsRequested) return;
         _suggestionsRequested = true;
         try
         {
             var tags = await read(ct);
-            if (ct.IsCancellationRequested) return;
+            if (_retired || ct.IsCancellationRequested) return;
             _suggestions = tags;
             if (_input.FocusState != FocusState.Unfocused) OpenList();
         }
         catch (Exception) { _suggestionsRequested = false; }
+    }
+
+    internal void Retire()
+    {
+        _retired = true;
+        CloseList();
+        _suggestionsRequested = false;
+        _suggestions = null;
+        _offered = [];
+        if (_list != null) _list.ItemsSource = null;
+        DiscardPending();
+        SetValues([]);
+        IsEnabled = false;
     }
 
     private void Commit()
@@ -132,7 +155,8 @@ public sealed class MetadataTagsInput : UserControl
     }
     private void Pick(string tag)
     {
-        if (!_values.Contains(tag)) _values.Add(tag);
+        tag = _normalize(tag);
+        if (tag.Length > 0 && !_values.Contains(tag)) _values.Add(tag);
         _input.Text = "";
         Render(); RefreshList(); Changed?.Invoke(this, EventArgs.Empty);
     }

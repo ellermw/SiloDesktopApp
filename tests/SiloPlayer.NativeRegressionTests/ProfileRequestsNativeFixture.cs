@@ -351,6 +351,18 @@ internal static class ProfileRequestsNativeFixture
                 Check(ListOpen(input) && Offered(input).SequenceEqual(["gore", "cold war", "family"]) && box.FocusState != FocusState.Unfocused,
                     "Enter adds the highlighted tag, keeps the field focused and leaves the rest listed");
                 Check(error.Visibility == Visibility.Collapsed, "Adding a tag clears the required message");
+                var preview = typeof(MetadataTagsInput).GetMethod("HandlePreviewKey", Private)!;
+                var composition = new ImeCompositionState(() => 0);
+                list.SelectedIndex = 1;
+                foreach (var key in new[] { Windows.System.VirtualKey.Back, Windows.System.VirtualKey.Down, Windows.System.VirtualKey.Up })
+                {
+                    composition.Start(); composition.End();
+                    bool Preview(Windows.System.VirtualKey original) => (bool)preview.Invoke(input, [composition, key, original])!;
+                    Check(!Preview((Windows.System.VirtualKey)ImeCompositionState.ProcessKey) && !Preview(key)
+                        && input.Values.SequenceEqual(["war"]) && list.SelectedIndex == 1,
+                        "IME-owned or confirming " + key + " changed a chip or the highlight");
+                }
+                list.SelectedIndex = -1;
                 await PressAsync(box, Windows.System.VirtualKey.Escape, () => !ListOpen(input));
                 await Task.Delay(80);
                 Check(showing.Status == Windows.Foundation.AsyncStatus.Started, "Escape closes only the list");
@@ -371,6 +383,46 @@ internal static class ProfileRequestsNativeFixture
                 await Until(() => !ListOpen(input));
             });
             Check(TagReads() == reads + 1, "The editor lists the tags once");
+
+            await WithEditorAsync(owner, api, catalog, [], supported: true, async (editor, dialog, showing) =>
+            {
+                EditorField<ToggleSwitch>(editor, "_hideTags").IsOn = true;
+                var input = EditorField<MetadataTagsInput>(editor, "_excludedTags");
+                await Until(() => input.IsLoaded && input.ActualWidth > 0);
+                var box = Descendants(input).OfType<TextBox>().Single();
+                box.Text = string.Join(",", Enumerable.Range(1, 50).Select(i => $"tag {i}")) + ", TAG   1";
+                await Until(() => input.Values.Length == 50);
+                input.UpdateLayout();
+                box.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                box.Focus(FocusState.Programmatic);
+                await Until(() => ListOpen(input));
+                await PressAsync(box, Windows.System.VirtualKey.Down, () => TagField<ListView>(input, "_list").SelectedIndex == 0);
+                await PressAsync(box, Windows.System.VirtualKey.Enter, () => input.Values.Length == 51);
+                var save = Descendants(dialog).OfType<Button>().Single(b => b.Name == "PrimaryButton");
+                wire.LastProfileBody = null;
+                Click(save);
+                var error = EditorField<TextBlock>(editor, "_excludedTagsError");
+                await Until(() => error.Visibility == Visibility.Visible);
+                Check(error.Text.Contains("50") && wire.LastProfileBody == null && input.Values.Length == 51,
+                    "A suggestion over the limit must show the limit and preserve the pasted draft without saving");
+                await PressAsync(box, Windows.System.VirtualKey.Back, () => input.Values.Length == 50);
+                Click(save);
+                await Until(() => wire.LastProfileBody != null);
+                await showing;
+                Check(Tags(wire.LastProfileBody!.Value)?.Length == 50, "Exactly 50 normalized, unique exclusions must save");
+            });
+
+            await WithEditorAsync(owner, api, catalog, ["gore"], supported: true, async (editor, dialog, showing) =>
+            {
+                var input = EditorField<MetadataTagsInput>(editor, "_excludedTags");
+                Descendants(input).OfType<TextBox>().Single().Text = "horror";
+                wire.SavedExclusions = ["gore", "war"];
+                wire.LastProfileBody = null;
+                Click(Descendants(dialog).OfType<Button>().Single(b => b.Name == "PrimaryButton"));
+                await Until(() => EditorField<TextBlock>(editor, "_validationText").Visibility == Visibility.Visible);
+                Check(wire.LastProfileBody == null && input.Values.SequenceEqual(["gore", "horror"]) && showing.Status == Windows.Foundation.AsyncStatus.Started,
+                    "A changed server list must stop the write and leave the draft open");
+            });
 
             // Narrow: saved tags, an untouched save and turning the limit off.
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(520, 760));
@@ -401,6 +453,7 @@ internal static class ProfileRequestsNativeFixture
             await WithEditorAsync(owner, api, catalog, ["gore"], supported: true, async (editor, dialog, showing) =>
             {
                 EditorField<ToggleSwitch>(editor, "_hideTags").IsOn = false;
+                wire.SavedExclusions = ["gore"];
                 wire.LastProfileBody = null;
                 Click(Descendants(dialog).OfType<Button>().Single(b => b.Name == "PrimaryButton"));
                 await Until(() => wire.LastProfileBody != null);
@@ -467,6 +520,12 @@ internal static class ProfileRequestsNativeFixture
             Check(problem.Visibility == Visibility.Visible && problem.Text == "Choose at least one tag.", "The admin editor says what is missing");
             await Task.Delay(100);
             await MediaParityNativeFixture.CaptureAsync(content, "admin-profile-tags.png");
+            box.Text = string.Join(",", Enumerable.Range(1, 51).Select(i => $"tag {i}"));
+            await Until(() => input.Values.Length == 51);
+            Check(!(bool)type.GetMethod("Validate", Private)!.Invoke(form, null)! && problem.Visibility == Visibility.Visible && problem.Text.Contains("50"),
+                "The admin editor must identify the 50-tag limit after a paste");
+            await PressAsync(box, Windows.System.VirtualKey.Back, () => input.Values.Length == 50);
+            Check((bool)type.GetMethod("Validate", Private)!.Invoke(form, null)!, "The admin editor must accept exactly 50 tags");
         }
         finally { owner.Children.Remove(scroll); await Task.Delay(80); }
     }
@@ -582,6 +641,7 @@ internal static class ProfileRequestsNativeFixture
     {
         internal List<string> Paths = []; internal bool Cancelled, Removed, Empty;
         internal bool RequestsEnabled = true, Following = true, RejectFollow; internal JsonElement? LastProfileBody;
+        internal string[] SavedExclusions = [];
         private static object Discovery() => new { key = "latest", title = "Review discoveries", total_pages = 2, total_results = 2,
             results = new[] { new { media_type = "movie", tmdb_id = 42, title = "Retained review title", availability = "missing", request = new { requestable = false } } } };
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -595,6 +655,7 @@ internal static class ProfileRequestsNativeFixture
             if (request.Method == HttpMethod.Patch && path.Contains("/profiles/"))
                 LastProfileBody = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(ct));
             var json = path == "/api/v2/catalog/custom-tags" ? "{\"items\":[{\"tag\":\"gore\",\"title_count\":9},{\"tag\":\"war\",\"title_count\":5},{\"tag\":\"cold war\",\"title_count\":2},{\"tag\":\"family\",\"title_count\":1}]}"
+                : path == "/api/v2/profiles" ? JsonSerializer.Serialize(new { excluded_tags_supported = true, items = new[] { new { id = "child", name = "Child", excluded_tags = SavedExclusions } } })
                 : path.EndsWith("/status") ? JsonSerializer.Serialize(new { requests_enabled = RequestsEnabled, allowed = false, follow_supported = true, watchlist_titles_supported = true, remove_failed_supported = true })
                 : path == "/api/v2/watchlist/titles" ? JsonSerializer.Serialize(new { items = new[] { new { media_type = "movie", tmdb_id = 42, title = "Retained review title", status = "active", request = new { status = "pending" } } } })
                 : path == "/api/v2/requests/discover" ? JsonSerializer.Serialize(new { items = new[] { Discovery() } })

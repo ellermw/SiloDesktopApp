@@ -116,6 +116,35 @@ public sealed class CustomTagTests
     }
 
     [Fact]
+    public void RemoteClearingKeepsTheWholeStagedRestrictionInTheUpdate()
+    {
+        var before = AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":["gore"]}"""));
+        var cleared = Json("""{"name":"Kid","excluded_tags":[]}""");
+        var fresh = AdminProfileDraft.From(cleared);
+        var draft = (before with { ExcludedTags = ["gore", "war"] }).Rebase(before, fresh);
+        Assert.True(draft.ExcludedTagsEnabled);
+        Assert.Equal(["gore", "war"], draft.UpdateBody(cleared, Supported, false)["excluded_tags"]!.AsArray().Select(tag => tag!.GetValue<string>()));
+        Assert.False(before.Rebase(before, fresh).ExcludedTagsEnabled);
+        Assert.Equal(["gore"], (before with { ExcludedTagsEnabled = false }).Rebase(before, fresh).Tags);
+    }
+
+    [Theory]
+    [InlineData("ProfileCreate")]
+    [InlineData("ProfileUpdate")]
+    public void ProfileExclusionLimitIsSharedByTheFormsAndContract(string schemaName)
+    {
+        var schema = AdminUsersContract.Schema(schemaName);
+        var tags = new JsonArray();
+        for (var i = 0; i < 50; i++) tags.Add($"tag{i}");
+        var body = new JsonObject { ["name"] = "Kid", ["excluded_tags"] = tags };
+        Assert.Null(CustomTags.ProfileError(tags.Count));
+        AdminUsersContract.Validate(schema, body);
+        tags.Add("one more");
+        Assert.Contains("50", CustomTags.ProfileError(tags.Count)!);
+        Assert.Throws<ArgumentException>(() => AdminUsersContract.Validate(schema, body));
+    }
+
+    [Fact]
     public void ATitlesTagsAreEditedOnlyWhenTheDetailCarriesThem()
     {
         var without = JsonSerializer.Deserialize<MediaItemDetail>("{\"type\":\"movie\"}", V2Json.Options)!;
@@ -128,8 +157,17 @@ public sealed class CustomTagTests
         Assert.Equal(["gore"], (string[])changes["custom_tags"]!);
         // Official #5820: no provider writes custom tags, so editing them locks nothing.
         Assert.False(changes.ContainsKey("locked_fields"));
-        state.Rebase(without);
+        state.Rebase(with);
         Assert.Equal(["gore"], (string[])state.Changes([])["custom_tags"]!);
+        state.Set("title", "Unsaved title");
+        state.Rebase(without);
+        Assert.False(state.Fields.ContainsKey("custom_tags"));
+        state.Set("custom_tags", new[] { "late callback" });
+        Assert.False(state.Changes([]).ContainsKey("custom_tags"));
+        Assert.Equal("Unsaved title", state.Changes([])["title"]);
+        state.DiscardChanges();
+        Assert.False(state.Fields.ContainsKey("custom_tags"));
+        Assert.False(state.HasChanges([]));
     }
 
     [Fact]
@@ -147,6 +185,51 @@ public sealed class CustomTagTests
         client.SetProfile("second"); await api.GetCustomTagsAsync();
         Assert.Equal(3, wire.Paths.Count);
         Assert.All(wire.Paths, path => Assert.Equal("GET /api/v2/catalog/custom-tags", path));
+    }
+
+    [Fact]
+    public async Task DeferredSuggestionsNeverDispatchAsAReplacementProfile()
+    {
+        using var wire = new Wire(); var client = Client(wire); client.SetProfile("first");
+        var owner = client.CaptureContext();
+        client.SetProfile("second");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new CatalogApi(client).GetCustomTagsAsync(owner));
+        Assert.Empty(wire.Paths);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PendingSuggestionsAreNotDeliveredAfterRetirement(bool switchProfile)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var wire = new Wire { DelayTags = release.Task }; var client = Client(wire); client.SetProfile("first");
+        var api = new CatalogApi(client);
+        var first = api.GetCustomTagsAsync();
+        var second = api.GetCustomTagsAsync();
+        Assert.Single(wire.Paths);
+        if (switchProfile) client.SetProfile("second"); else client.InvalidateAccessContext();
+        release.SetResult();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
+        Assert.Equal(["gore", "war"], await api.GetCustomTagsAsync());
+        Assert.Equal(2, wire.Paths.Count);
+    }
+
+    [Fact]
+    public async Task CancellingOneSuggestionWaitLeavesTheSharedReadAlive()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var wire = new Wire { DelayTags = release.Task };
+        using var cancel = new CancellationTokenSource();
+        var api = new CatalogApi(Client(wire));
+        var first = api.GetCustomTagsAsync(cancel.Token);
+        var second = api.GetCustomTagsAsync();
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        release.SetResult();
+        Assert.Equal(["gore", "war"], await second);
+        Assert.Single(wire.Paths);
     }
 
     [Theory]
@@ -171,6 +254,7 @@ public sealed class CustomTagTests
         public List<string> Paths { get; } = [];
         public JsonElement Body { get; private set; }
         public HttpStatusCode TagStatus { get; init; } = HttpStatusCode.OK;
+        public Task? DelayTags { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -178,6 +262,7 @@ public sealed class CustomTagTests
             Paths.Add(request.Method + " " + path);
             if (request.Content != null) Body = JsonSerializer.Deserialize<JsonElement>(await request.Content.ReadAsStringAsync(ct));
             var tags = path == "/api/v2/catalog/custom-tags";
+            if (tags && DelayTags != null) await DelayTags.WaitAsync(ct);
             return new(tags ? TagStatus : HttpStatusCode.OK)
             {
                 Content = new StringContent(tags ? "{\"items\":[{\"tag\":\"gore\",\"title_count\":4},{\"tag\":\"war\",\"title_count\":1}]}" : "{\"id\":\"child\",\"name\":\"Child\"}"),

@@ -43,6 +43,7 @@ public sealed partial record AdminProfileDraft(
     public AdminProfileDraft Rebase(AdminProfileDraft before, AdminProfileDraft fresh)
     {
         static T Keep<T>(T before, T draft, T fresh) => EqualityComparer<T>.Default.Equals(before, draft) ? fresh : draft;
+        var tagsUnchanged = ExcludedTagsEnabled == before.ExcludedTagsEnabled && Tags.SequenceEqual(before.Tags, StringComparer.Ordinal);
         return this with
         {
             Name = Name.Trim() == before.Name ? fresh.Name : Name, Avatar = Keep(before.Avatar, Avatar, fresh.Avatar),
@@ -52,8 +53,8 @@ public sealed partial record AdminProfileDraft(
             Quality = Keep(before.Quality, Quality, fresh.Quality), LibraryRestrictions = Keep(before.LibraryRestrictions, LibraryRestrictions, fresh.LibraryRestrictions),
             AllowedLibraries = AllowedLibraries.ToHashSet(StringComparer.Ordinal).SetEquals(before.AllowedLibraries) ? fresh.AllowedLibraries : AllowedLibraries,
             RequestsAllowed = Keep(before.RequestsAllowed, RequestsAllowed, fresh.RequestsAllowed),
-            ExcludedTagsEnabled = Keep(before.ExcludedTagsEnabled, ExcludedTagsEnabled, fresh.ExcludedTagsEnabled),
-            ExcludedTags = Tags.SequenceEqual(before.Tags, StringComparer.Ordinal) ? fresh.ExcludedTags : ExcludedTags,
+            ExcludedTagsEnabled = tagsUnchanged ? fresh.ExcludedTagsEnabled : ExcludedTagsEnabled,
+            ExcludedTags = tagsUnchanged ? fresh.ExcludedTags : ExcludedTags,
         };
     }
 

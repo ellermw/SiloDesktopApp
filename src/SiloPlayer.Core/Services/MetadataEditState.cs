@@ -39,6 +39,7 @@ public sealed class MetadataEditState
     }
     public void Set(string key, object? value)
     {
+        if (key == "custom_tags" && !_original.ContainsKey(key)) return;
         Fields[key] = value;
         if (FieldLockMap.TryGetValue(key, out var field)) _overrides[field] = true;
     }
@@ -46,6 +47,11 @@ public sealed class MetadataEditState
     public void Rebase(MediaItemDetail item)
     {
         var fresh = new MetadataEditState(item);
+        if (item.CustomTags == null)
+        {
+            Fields.Remove("custom_tags");
+            _original.Remove("custom_tags");
+        }
         foreach (var (key, value) in fresh.Fields)
         {
             // A member this opening did not carry stays out: its field was never built.
