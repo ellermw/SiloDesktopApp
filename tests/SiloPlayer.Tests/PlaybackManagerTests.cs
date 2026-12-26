@@ -634,6 +634,120 @@ public sealed class PlaybackManagerTests
         throw new FileNotFoundException($"Could not locate {Path.Combine(segments)} from the test output directory.");
     }
 
+    private static PlaybackManager CreateReceiptManager(ReceiptHandler handler, TimeProvider clock)
+    {
+        var api = new SiloApiClient(new HttpClient(handler));
+        api.SetBaseUrl("https://example.test");
+        return new(new PlaybackApi(api), new CatalogApi(api), new AuthService(api, new AuthApi(api)), api) { ProgressTimerClock = clock };
+    }
+
+    [Fact]
+    public async Task AcceptedReportsCarryThePauseTheyWereSentIn()
+    {
+        var clock = new ProgressClock();
+        var handler = new ReceiptHandler();
+        using var manager = CreateReceiptManager(handler, clock);
+        var accepted = new List<AcceptedProgressReport>();
+        manager.ProgressAccepted += accepted.Add;
+        await manager.StartSessionAsync(123);
+
+        await manager.ReportProgressNowAsync(10, false);
+        Assert.Equal(new AcceptedProgressReport("session-1", 10, false, 0), Assert.Single(accepted));
+
+        // The first pause's report is still out when the viewer plays on and pauses again.
+        handler.Hold = new();
+        var first = manager.ReportProgressNowAsync(20, true);
+        var firstPause = manager.PauseNumber;
+        Assert.True(firstPause > 0);
+        manager.UpdatePosition(21, true);
+        Assert.Equal(firstPause, manager.PauseNumber);
+        manager.UpdatePosition(22, false);
+        manager.UpdatePosition(40, true);
+        var secondPause = manager.PauseNumber;
+        Assert.True(secondPause > firstPause);
+        handler.Hold.SetResult();
+        await first;
+        Assert.Equal(new AcceptedProgressReport("session-1", 20, true, firstPause), accepted[1]);
+
+        // The periodic report belongs to the pause it is sent in.
+        handler.Hold = null;
+        clock.Tick();
+        for (var wait = 0; accepted.Count < 3 && wait < 500; wait++) await Task.Delay(10);
+        Assert.Equal(new AcceptedProgressReport("session-1", 40, true, secondPause), accepted[2]);
+        await manager.StopSessionAsync();
+        Assert.Equal(3, accepted.Count);
+    }
+
+    [Fact]
+    public async Task ARefusedReportIsNotAcceptedAndANewerSampleSpeaksForAStaleOne()
+    {
+        var handler = new ReceiptHandler();
+        using var manager = CreateReceiptManager(handler, new ProgressClock());
+        var accepted = new List<AcceptedProgressReport>();
+        manager.ProgressAccepted += accepted.Add;
+        manager.ProgressAccepted += _ => throw new InvalidOperationException("A listener's fault is its own.");
+        await manager.StartSessionAsync(123);
+
+        handler.Status = HttpStatusCode.ServiceUnavailable;
+        await Assert.ThrowsAsync<ApiException>(() => manager.ReportProgressNowAsync(10, false));
+        await Assert.ThrowsAsync<ApiException>(() => manager.ReportCurrentPositionAsync(10, false));
+        Assert.Empty(accepted);
+
+        handler.Status = HttpStatusCode.OK;
+        handler.Receipt = """{"outcome":"stale_sample","accepted":{"sequence":9,"position":55.5,"is_paused":false}}""";
+        Assert.Equal(new AcceptedProgressReport("session-1", 55.5, false, 0), await manager.ReportCurrentPositionAsync(12, true));
+        handler.Receipt = """{"outcome":"stale_sample"}""";
+        await Assert.ThrowsAsync<PlaybackPositionException>(() => manager.ReportCurrentPositionAsync(13, false));
+        Assert.Single(accepted);
+        await manager.StopSessionAsync();
+    }
+
+    [Fact]
+    public async Task ReportCurrentPositionIsAlwaysSentWithItsOwnPosition()
+    {
+        var handler = new ReceiptHandler { Hold = new() };
+        using var manager = CreateReceiptManager(handler, new ProgressClock());
+        await Assert.ThrowsAsync<PlaybackPositionException>(() => manager.ReportCurrentPositionAsync(1, false));
+        await manager.StartSessionAsync(123);
+
+        var under = manager.ReportProgressNowAsync(10, false);
+        var question = manager.ReportCurrentPositionAsync(30.4, false);
+        var folded = manager.ReportProgressNowAsync(31, false);
+        handler.Hold.SetResult();
+        await Task.WhenAll(under, question, folded);
+
+        Assert.Equal(new AcceptedProgressReport("session-1", 30.4, false, 0), await question);
+        Assert.Equal([10, 30.4, 31], handler.Positions);
+        await Assert.ThrowsAsync<PlaybackPositionException>(() => manager.ReportCurrentPositionAsync(double.NaN, false));
+        await manager.StopSessionAsync();
+        await Assert.ThrowsAsync<PlaybackPositionException>(() => manager.ReportCurrentPositionAsync(1, false));
+    }
+
+    private sealed class ReceiptHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource? Hold { get; set; }
+        public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
+        public string Receipt { get; set; } = """{"outcome":"applied"}""";
+        public List<double> Positions { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            if (path == "/api/v2/playback/capabilities")
+                return Json("""{"allowed":true,"state":"available","installation_id":"11111111-1111-4111-8111-111111111111","protocol_versions":[3],"features":["fixed_media_file_v1"]}""");
+            if (path == "/api/v2/playback/start") return Json(BlockingPlaybackHandler.PlayableDecision("session-1", 123, 0));
+            if (request.Method == HttpMethod.Delete) return Json("""{"outcome":"stopped"}""");
+            if (!path.EndsWith("/progress", StringComparison.Ordinal)) return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            Positions.Add(body.RootElement.GetProperty("position").GetDouble());
+            if (Hold is { } hold) await hold.Task.WaitAsync(cancellationToken);
+            return new(Status) { Content = new StringContent(Receipt, System.Text.Encoding.UTF8, "application/json") };
+        }
+
+        private static HttpResponseMessage Json(string json)
+            => new(HttpStatusCode.OK) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") };
+    }
+
     private sealed class BlockingPlaybackHandler : HttpMessageHandler
     {
         private readonly TaskCompletionSource _progressStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -708,7 +822,7 @@ public sealed class PlaybackManagerTests
             };
         }
 
-        private static string PlayableDecision(string sessionId, int fileId, double position) => $$"""
+        public static string PlayableDecision(string sessionId, int fileId, double position) => $$"""
             {
               "protocol_version": 3,
               "server_features": ["playback_plan_v3", "plan_source_duration_v1"],

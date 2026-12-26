@@ -1193,6 +1193,10 @@ public partial class SiloApiClient
                 // Destination settings carry secrets the person typed: record only a fixed category.
                 else if (path.StartsWith("/api/v2/notifications/plugin-destinations", StringComparison.Ordinal))
                     Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=notification_destination_transport_failed");
+                // A question, its answer and recap text belong to the viewer: record only a fixed category.
+                else if (path.StartsWith("/api/v2/watch/", StringComparison.Ordinal) &&
+                    (path.Contains("/companion", StringComparison.Ordinal) || path.EndsWith("/dialogue/lines", StringComparison.Ordinal)))
+                    Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=watch_companion_transport_failed");
                 else if (path.StartsWith("/api/v2/admin/plugins/", StringComparison.Ordinal))
                     Services.LocalLog.AppendLine("api_diagnostics.txt", summary + $" stage=transport elapsedMs={elapsed.ElapsedMilliseconds} error=plugin_management_transport_failed");
                 else if (request.Options.TryGetValue(AdminAutoscanSensitiveOption, out var sensitiveAutoscan) && sensitiveAutoscan)
