@@ -6,20 +6,23 @@ public sealed class UserDialogParitySourceTests
     public void DownloadPickerKeepsTheDialogOpenUntilAFileIsActuallySaved()
     {
         var source = ReadRepoFile("src", "SiloPlayer", "Views", "ItemDetailPage.xaml.cs");
-        var picker = Slice(source, "private async Task ShowDownloadDialogAsync", "private async Task<bool> SaveDirectDownloadAsync");
-        var save = Slice(source, "private async Task<bool> SaveDirectDownloadAsync", "// ===== Match (admin)");
+        var dialog = Slice(source, "private async Task ShowDirectDownloadPickerAsync", "private static Windows.Storage.Pickers.FileSavePicker CreateDirectDownloadPicker");
+        var save = Slice(dialog, "async Task<bool> SaveDirectDownloadAsync", "var dialog =");
+        var click = Slice(dialog, "versionButton.Click +=", "content.Children.Add(versionButton)");
+        Assert.Contains("if (!Current()) { dialog.Hide(); return; }", click);
+        var picker = Slice(click, "downloadInProgress = true;", "downloadInProgress = false;");
 
         Assert.Contains("foreach (var button in versionButtons) button.IsEnabled = false", picker);
         Assert.Contains("IsActive = true", picker);
         Assert.Contains("var saved = await SaveDirectDownloadAsync", picker);
-        Assert.Contains("if (saved)", picker);
-        var savedCheck = picker.IndexOf("if (saved)", StringComparison.Ordinal);
+        var savedCheck = picker.IndexOf("if (saved || !Current())", StringComparison.Ordinal);
         var hideDialog = picker.IndexOf("dialog.Hide();", StringComparison.Ordinal);
-        Assert.True(savedCheck >= 0 && hideDialog > savedCheck);
-        Assert.DoesNotContain("dialog.Hide();\n                await SaveDirectDownloadAsync", picker);
-        Assert.Contains("if (file == null) return false", save);
+        Assert.True(savedCheck > picker.IndexOf("var saved = await SaveDirectDownloadAsync", StringComparison.Ordinal) && hideDialog > savedCheck);
+        Assert.Contains("foreach (var button in versionButtons) button.IsEnabled = true", picker);
+        Assert.Contains("if (destination == null || !Current()) return false", save);
+        Assert.Contains("await DownloadFileTransfer.SaveAsync", save);
         Assert.Contains("toast.Success(\"Download saved\")", save);
-        Assert.Contains("return true", save);
+        Assert.True(save.IndexOf("return true", StringComparison.Ordinal) > save.IndexOf("await DownloadFileTransfer.SaveAsync", StringComparison.Ordinal));
         Assert.Contains("return false", save);
     }
 

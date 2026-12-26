@@ -82,8 +82,26 @@ internal static class BatchDownloadsNativeFixture
             // The held page may be accepted, so the viewer still learns where to reconcile it.
             await Until(() => Elements<TextBlock>(notices).Any(t => t.Text.Contains("may already be registered")));
             Check(Elements<Button>(notices).Any(b => Equals(b.Content, "View Downloads")), "An abandoned registration must keep a route to Downloads.");
-            toasts.Unregister(); parent.Children.Remove(notices);
             Program.Log("PASS: a picker closed during registration reports possible registrations with a route to Downloads.");
+
+            // Hold the second page's already-known refusal until the picker has closed.
+            toasts.Unregister(); parent.Children.Remove(notices);
+            notices = new SiloPlayer.Controls.ToastContainer(); parent.Children.Add(notices); toasts.Register(notices, parent.DispatcherQueue);
+            wire.Reset();
+            var refusalGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            wire.Created = () => { if (wire.Bodies.Count == 2) wire.CreateGate = refusalGate; };
+            var registering = (Task)Call(page, "ShowBatchDownloadDialogAsync", "series-1", (object)0, "Native fixture")!;
+            var retiring = await Dialog(parent);
+            await Until(() => Elements<Button>(retiring).Any(b => Equals(b.Content, "Start Download")));
+            Invoke(Elements<Button>(retiring).Single(b => Equals(b.Content, "Start Download")));
+            await Until(() => wire.CreateGate == refusalGate);
+            retiring.Hide(); await registering;
+            refusalGate.SetException(new ApiException("rate_limited", "Concurrent download limit reached.", 429));
+            await Until(() => Elements<TextBlock>(notices).Any(t => t.Text == DownloadFileTransfer.LimitMessage
+                + " Some downloads may already be registered. Check Downloads before starting another batch."));
+            Check(Elements<Button>(notices).Any(b => Equals(b.Content, "View Downloads")), "A late limit refusal must retain the reconciliation action.");
+            toasts.Unregister(); parent.Children.Remove(notices);
+            Program.Log("PASS: a late second-page 429 retains both the limit and the route to Downloads.");
 
             // Single flight begins before capability discovery and Cancel retires that discovery too.
             wire.Reset(); wire.CapabilityGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
