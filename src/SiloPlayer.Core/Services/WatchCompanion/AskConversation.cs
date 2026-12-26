@@ -247,9 +247,11 @@ public sealed class AskConversation
             else if (ownSeek) replay = replay with { DispatchedAt = now };
             if (replay.To is { } destination && replay.DispatchedAt is { } from)
             {
-                // The old stream can still advance inside the arrival window. A seek back must move back;
-                // until then, that stream cannot raise the replay's high-water mark.
-                if (arrived && (destination < from ? now < from : now >= destination)) replay = replay with { To = null };
+                // The old stream can still advance inside the arrival window. For a short seek back the host
+                // may never report a lower frame, so also accept playback past the window or up to the asked moment.
+                var playedThrough = destination < from && from - destination <= SettleSeconds && from < at &&
+                    (now > destination + SeekSeconds || now >= at);
+                if (playedThrough || (arrived && (destination < from ? now < from : now >= destination))) replay = replay with { To = null };
                 else seen = Math.Min(seen, destination);
             }
             if (now >= at && replay.To == null) next = next with { Replay = null };

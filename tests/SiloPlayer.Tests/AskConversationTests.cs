@@ -272,6 +272,35 @@ public sealed class AskConversationTests : IDisposable
         Assert.Same(answer, Exchange.Response);
     }
 
+    [Theory]
+    [InlineData(18.02, 18.27, true)]
+    [InlineData(18.1, 18.35, false)]
+    public void AShortReplayCanFinishWithoutALowerPositionSample(double from, double next, bool paused)
+    {
+        Open(100);
+        Send();
+        var answer = Exchange!.Response!;
+        Ask.Replay(answer.Sources[0]);
+        Player.At(from);
+        if (paused) Player.Session.SetPaused(true, 1);
+        Ask.Replay(answer.Sources[0]);
+        if (paused)
+        {
+            Player.At(from); // The same frame is displayed again.
+            Player.Session.SetPaused(false, 1);
+        }
+        // A landing less than 0.25 s behind the last sample isn't reported during playback.
+        Player.At(next);
+        Player.At(21);
+        Assert.Equal(1, Exchange!.Replay?.N);
+        Assert.Equal(21d, Exchange.Seen);
+        Player.At(100);
+        Assert.Null(Exchange!.Replay);
+        Assert.Same(answer, Exchange.Response);
+        Player.At(40);
+        Assert.Null(Exchange);
+    }
+
     [Fact]
     public void BackSupersedesACitationThatHasNotLanded()
     {
