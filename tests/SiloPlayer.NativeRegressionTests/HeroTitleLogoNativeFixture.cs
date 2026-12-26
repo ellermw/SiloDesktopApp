@@ -505,11 +505,20 @@ internal static class HeroTitleLogoNativeFixture
             Next(hero);
             await Until(() => wire.Requests.Contains(rapidPath), "third rapid slide's pending read");
             Require(ReferenceEquals(next.Source, firstSlide), "The third slide cleared the still-fading first image before handoff.");
+            int TargetWidth() => HeroBackdropDecode.Width(hero.ActualWidth, hero.ActualHeight, scale, sourceWidth, sourceWidth * 9 / 16);
+            Resize(sourceWidth);
+            Require(TargetWidth() == 0, "The queued slide did not request the whole source.");
             thirdRead.SetResult();
             await Until(() => pending.GetValue(hero) != null, "third slide ready during the first fade");
             Require(ReferenceEquals(fade.GetValue(hero), firstFade) && ReferenceEquals(next.Source, firstSlide) && next.Opacity > .5,
                 "The ready third slide cut the first fade short or took its still-visible layer.");
+            Resize(initialWidth);
+            var handoffWidth = TargetWidth();
+            Require(handoffWidth > 0, "The queued slide did not shrink to a smaller decode bucket.");
             firstFade.Resume();
+            await Until(() => !ReferenceEquals(next.Source, firstSlide), "the third slide's first assignment");
+            Require(next.Source is BitmapImage handoff && handoff.DecodePixelWidth == handoffWidth,
+                "The third slide published the obsolete full-size decode after shrinking during the fade.");
             await Until(() => next.Opacity > .99 && next.Source is BitmapImage && !ReferenceEquals(next.Source, firstSlide), "third rapid slide");
 
             // Keep growth necessary, but reverse to a smaller bucket before the new bytes are available.
@@ -557,6 +566,30 @@ internal static class HeroTitleLogoNativeFixture
                 hero.ItemsSource = null;
             }
             waiting.TrySetResult();
+
+            // The same pixels must be cleared if either classification protects them. Hold the
+            // replacement in a cold cache so a fast crossfade cannot mask an exposed layer.
+            foreach (var (wasStill, corrected) in new (bool, bool?)[] { (false, true), (false, null), (true, false) })
+            {
+                var name = $"reclassified-{corrected}.png";
+                var artwork = "/backdrop/" + name;
+                wire[name] = wire.Logo("decode.png");
+                List<MediaItem> Episode(bool? still, bool watched) => [new() { ContentId = run + name, Type = "episode", Title = "Episode",
+                    UserState = new() { Played = watched }, BackdropIsEpisodeStill = still,
+                    BackdropUrl = Host + artwork, BackdropThumbhash = Convert.ToBase64String(hash) }];
+                services.Images = original;
+                hero.ItemsSource = Episode(wasStill, watched: wasStill);
+                await Until(() => fade.GetValue(hero) == null && layers.Any(layer => layer.Source is BitmapImage && layer.Opacity > .99),
+                    "untreated episode before reclassification");
+                services.Images = retry;
+                var replacement = wire.BackdropGates[artwork] = new TaskCompletionSource();
+                hero.ItemsSource = Episode(corrected, watched: false);
+                Require(layers.All(layer => layer.Source == null), $"Reclassification to '{corrected}' left untreated artwork visible.");
+                await Until(() => wire.Requests.Count(p => p == artwork) == 2, "held replacement after reclassification");
+                Require(layers.All(layer => layer.Source == null), "Untreated artwork returned while the replacement was loading.");
+                hero.ItemsSource = null;
+                replacement.TrySetResult();
+            }
         }
         finally
         {

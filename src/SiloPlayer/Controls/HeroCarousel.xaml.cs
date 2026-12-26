@@ -50,7 +50,7 @@ public sealed partial class HeroCarousel : UserControl
     // - Hover-reveal nav arrows (fade 0 → 1 on PointerEntered).
     private bool _activeIsA = true;
     private Storyboard? _backdropFade;
-    private (MediaItem Item, bool Hidden, BackdropPicture? Picture)? _pendingBackdrop;
+    private TaskCompletionSource? _pendingBackdrop;
     // _isPaused is the viewer's own Pause choice. Pointing at the hero or focusing inside it only holds the
     // slideshow: it must not flip the button to "Play slideshow", and leaving must not clear a pause the viewer
     // chose (official #4923).
@@ -583,7 +583,7 @@ public sealed partial class HeroCarousel : UserControl
     private void CancelBackdropLoad(bool clearImages)
     {
         _imageLoadGate.Cancel();
-        _pendingBackdrop = null;
+        ReleasePendingBackdrop();
         try { _imageCts?.Cancel(); } catch { }
         _imageCts = null;
         CancelBackdropGrowth();
@@ -602,9 +602,12 @@ public sealed partial class HeroCarousel : UserControl
     private void ClearExposedStill(ref ShownBackdrop? backdrop)
     {
         if (backdrop is not { Hidden: false } shown) return;
-        // Watch state follows the refreshed episode, but the still flag describes the artwork on this layer.
+        // Use the latest watch state. Either classification can protect the same artwork, but a
+        // replacement image's classification says nothing about the pixels still on this layer.
         var latest = _items?.FirstOrDefault(item => item.ContentId == shown.Item.ContentId);
-        if (!HideBackdrop(shown.Item, latest)) return;
+        var newlyHidden = latest != null && latest.BackdropUrl == shown.Item.BackdropUrl
+            && latest.BackdropThumbhash == shown.Item.BackdropThumbhash && HideBackdrop(latest);
+        if (!newlyHidden && !HideBackdrop(shown.Item, latest)) return;
         shown.Layer.ClearValue(BackdropImage.SourceProperty);
         backdrop = null;
     }
@@ -878,17 +881,17 @@ public sealed partial class HeroCarousel : UserControl
         {
             var (bytes, hidden) = await ReadBackdropAsync(item, ct);
             if (!IsCurrentBackdropLoad(version, ct) || hidden != HideBackdrop(item)) return;
-            if (bytes == null)
-            {
-                PresentBackdrop(item, hidden);
-                return;
-            }
-
             // Breadcrumbs reach ui_lag.txt and crash reports: operation names only, never an item id.
-            App.SetPerfBreadcrumb("Hero backdrop decode start");
-            var picture = await DecodeBackdropAsync(bytes, ct);
-
-            if (!IsCurrentBackdropLoad(version, ct) || hidden != HideBackdrop(item)) return;
+            if (bytes != null) App.SetPerfBreadcrumb("Hero backdrop decode start");
+            BackdropPicture? picture;
+            do
+            {
+                picture = bytes == null ? null : await DecodeBackdropAsync(bytes, ct);
+                if (!IsCurrentBackdropLoad(version, ct)) return;
+                await WaitForBackdropLayerAsync();
+                if (!IsCurrentBackdropLoad(version, ct) || hidden != HideBackdrop(item)) return;
+                // Shrinking keeps a displayed bitmap, not one that has never reached the screen.
+            } while (picture != null && ExceedsBackdropTarget(picture));
 
             PresentBackdrop(item, hidden, picture);
         }
@@ -898,19 +901,34 @@ public sealed partial class HeroCarousel : UserControl
         }
         catch
         {
+            if (!IsCurrentBackdropLoad(version, ct)) return;
+            await WaitForBackdropLayerAsync();
             if (IsCurrentBackdropLoad(version, ct)) PresentBackdrop(item, HideBackdrop(item));
         }
     }
 
+    private bool ExceedsBackdropTarget(BackdropPicture picture)
+    {
+        var wanted = BackdropWidth(picture.SourceWidth, picture.SourceHeight);
+        return wanted != 0 && (picture.DecodeWidth == 0 ? picture.SourceWidth : picture.DecodeWidth) > wanted;
+    }
+
+    // Keep the decoded candidate and its bytes with the owning load until the outgoing layer is free.
+    private Task WaitForBackdropLayerAsync()
+    {
+        if (_backdropFade == null) return Task.CompletedTask;
+        _pendingBackdrop = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        return _pendingBackdrop.Task;
+    }
+
+    private void ReleasePendingBackdrop()
+    {
+        _pendingBackdrop?.TrySetResult();
+        _pendingBackdrop = null;
+    }
+
     private void PresentBackdrop(MediaItem item, bool hidden, BackdropPicture? picture = null)
     {
-        // Both layers are still visible. Only the latest load may use the outgoing layer once it fades out.
-        if (_backdropFade != null)
-        {
-            _pendingBackdrop = (item, hidden, picture);
-            return;
-        }
-
         // Home and Library recommendations both host this carousel.
         DependencyObject? owner = this;
         while (owner is not null and not Page) owner = VisualTreeHelper.GetParent(owner);
@@ -918,21 +936,21 @@ public sealed partial class HeroCarousel : UserControl
         {
             Crossfade(item, hidden, picture);
             if (picture != null || string.IsNullOrEmpty(item.BackdropUrl))
-                _displayedBackdrop = (item.BackdropUrl, item.BackdropThumbhash);
+                MarkBackdropDisplayed(item);
         }
         if (picture == null) return;
         App.SetPerfBreadcrumb("Hero backdrop source end");
         GrowBackdrop(); // The hero may have grown during decode or while waiting for the outgoing layer.
     }
 
+    private void MarkBackdropDisplayed(MediaItem item)
+        => _displayedBackdrop = (item.BackdropUrl, item.BackdropThumbhash);
+
     private void BackdropFadeCompleted(object? sender, object e)
     {
         if (!ReferenceEquals(sender, _backdropFade)) return;
         SettleBackdropFade();
-        if (_pendingBackdrop is not { } pending) return;
-        _pendingBackdrop = null;
-        if (pending.Hidden == HideBackdrop(pending.Item))
-            PresentBackdrop(pending.Item, pending.Hidden, pending.Picture);
+        ReleasePendingBackdrop();
     }
 
     private void SettleBackdropFade()
