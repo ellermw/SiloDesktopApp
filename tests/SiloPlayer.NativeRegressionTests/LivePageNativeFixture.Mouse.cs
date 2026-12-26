@@ -71,7 +71,7 @@ internal static partial class LivePageNativeFixture
             await mouse.GoAsync(new(mark.X, place.Bottom <= row ? place.Bottom - 30 : place.Top + 30), 120);
             await Task.Delay(900);
             Check(Card() != null, "it stays while the mouse is in it");
-            await mouse.GoAsync(new(place.Left + 40, guide.PointIn("ch-9004", 0).Y), 60);
+            await mouse.GoAsync(new(place.Left - 40, guide.PointIn("ch-9004", 0).Y), 60);
             await Until(() => Card() == null, "and goes once the mouse has left it", 3);
             // Moving the guide puts it away, and it comes back as the guide rests.
             await mouse.GoAsync(guide.PointOf("ch-9001", wide));
@@ -86,11 +86,12 @@ internal static partial class LivePageNativeFixture
         await Part("tooltip", async () =>
         {
             await ResetAsync();
-            var cut = Row("ch-9009").Cells.First(cell => cell.StartMs > guide.NowMs);
-            await mouse.GoAsync(guide.PointOf("ch-9009", cut));
+            // Half an hour long: too narrow for all it says.
+            var cut = Row("ch-9008").Cells.First(cell => cell.StartMs > guide.NowMs);
+            await mouse.GoAsync(guide.PointOf("ch-9008", cut));
             await Until(() => Popups().Any(popup => popup.Child is ToolTip { IsLoaded: true }), "a program whose words are cut says them in a tip", 4);
             var tip = (ToolTip)Popups().First(popup => popup.Child is ToolTip).Child;
-            Check(tip.Content is string said && said.Contains("Forgotten Northern Kingdom and Home Again", StringComparison.Ordinal), "all of them: " + tip.Content);
+            Check(tip.Content is string said && said.Contains(cut.Program!.Title, StringComparison.Ordinal), "all of them: " + tip.Content);
             await mouse.GoAsync(guide.PointOf("ch-9002", OnNow("ch-9002")));
             await Until(() => !Popups().Any(popup => popup.Child is ToolTip { IsLoaded: true }), "one that is whole has none", 4);
         });

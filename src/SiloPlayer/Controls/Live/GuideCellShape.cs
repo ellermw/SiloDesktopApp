@@ -244,7 +244,15 @@ internal sealed class GuideCellShape : Panel
         // In one line an episode's name follows its number, with the dot between them. It is read from left to right like the row,
         // in every language: times in Arabic would take the dot to their other end.
         var tail = !titled ? "" : _body.Lines == GuideCellLines.One && _body.Second.Length > 0 && _body.Tail.Length > 0 ? LiveProgramText.Separator + _body.Tail : _body.Tail;
-        if (tail.Length > 0) (_tail ??= Add(LiveUi.Text(12, brush: "SecondaryTextBrush", lineHeight: 16).Tabular())).Set(tail);
+        if (tail.Length > 0)
+        {
+            if (_tail == null)
+            {
+                _tail = Add(LiveUi.Text(12, brush: "SecondaryTextBrush", lineHeight: 16).Tabular());
+                _tail.TextReadingOrder = TextReadingOrder.UseFlowDirection;
+            }
+            _tail.Set(tail);
+        }
         _tail?.Show(tail.Length > 0);
         if (_mark != LiveMark.None) _badge ??= Add(new LiveMarkBadge());
         _badge?.Show(_mark);
