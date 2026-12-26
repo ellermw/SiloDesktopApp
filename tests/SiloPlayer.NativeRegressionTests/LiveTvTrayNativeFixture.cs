@@ -49,6 +49,8 @@ internal static partial class LiveTvPlaybackNativeFixture
 
     private sealed class Guide : ILivePage
     {
+        internal bool Enabled { get; set; }
+        public bool CanShowInGuide => true;
         internal List<(string? Browse, string? ProfileId)> Opened { get; } = [];
         public void Open(string? browse, string? profileId) => Opened.Add((browse, profileId));
         public ILiveDock CreateDock(string channelId, string? browse) => throw new NotSupportedException();
@@ -87,7 +89,9 @@ internal static partial class LiveTvPlaybackNativeFixture
         await WatchAsync(server, viewer => viewer.RunTrayAsync(guide), services =>
         {
             typeof(App).Assembly.GetType("SiloPlayer.Services.LiveTvServices", throwOnError: true)!.GetMethod("AddLiveTv", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!.Invoke(null, [services]);
-            services.AddSingleton<ILivePage>(guide).AddSingleton<ITvChannelTray, LiveChannelTray>();
+            // Use the real On Now host until the step that supplies a target-aware guide.
+            var host = services.Last(entry => entry.ServiceType == typeof(ILivePage)).ImplementationFactory!;
+            services.AddTransient<ILivePage>(sp => guide.Enabled ? guide : (ILivePage)host(sp)).AddSingleton<ITvChannelTray, LiveChannelTray>();
         });
     }
 
@@ -99,7 +103,8 @@ internal static partial class LiveTvPlaybackNativeFixture
         {
             _guide = guide;
             return StepsAsync(ChipsThatComeLaterMoveNoRow, TheListOpensBesideThePicture, TheRowsSayWhatIsOn, TheKeysMoveInTheWholeLineup, ASearchLooksInAll, TheGroupsNarrowTheList,
-                PagesComeInWithoutAJump, ALiveUpdateMovesNothing, AFailedReadIsSaid, ARowPicksItsChannel, DigitsAndPressesOnThePicture, TheListFollowsTheWindow, ALaterProgramOpensTheGuide,
+                PagesComeInWithoutAJump, ALiveUpdateMovesNothing, AFailedReadIsSaid, ARowPicksItsChannel, DigitsAndPressesOnThePicture, TheListFollowsTheWindow,
+                ALaterProgramPlaysItsChannelWithoutAGuide, ALaterProgramOpensTheGuide,
                 NothingOfTheLibraryWasAsked, NoAddressWasLogged);
         }
 
@@ -583,9 +588,20 @@ internal static partial class LiveTvPlaybackNativeFixture
             Program.Log("PASS: a list that cannot be read says so, and Try again reads it.");
         }
 
+        private async Task TouchScroll()
+        {
+            // Drive the manipulation without injecting input into the desktop.
+            Call(ListRows, "BeginTouch");
+            Scroller.Drag(Model.RowHeight);
+            Call(ListRows, "Moved");
+            Call(ListRows, "EndTouch", 0d);
+            await Until(() => !(bool)Get(ListRows, "_dragged")!, "The touch still suppresses row clicks.");
+        }
+
         private async Task ARowPicksItsChannel()
         {
             await StillOpenAsync();
+            await TouchScroll();
             var row = OnScreen().First(row => row.Id == "n45");
             Invoke(row.Row);
             await Until(() => Tray == null, "A pick did not close the list.");
@@ -640,9 +656,27 @@ internal static partial class LiveTvPlaybackNativeFixture
             Program.Log("PASS: the list and the picture follow the window: beside each other, and one under the other in a tall narrow one.");
         }
 
-        private async Task ALaterProgramOpensTheGuide()
+        private async Task ALaterProgramPlaysItsChannelWithoutAGuide()
         {
             await StillOpenAsync();
+            Require(!provider.GetRequiredService<ILivePage>().CanShowInGuide, "On Now advertised a guide target.");
+            await TouchScroll();
+            SearchBox.Focus(FocusState.Keyboard);
+            SearchBox.Text = "harbor nights";
+            await Until(() => !Model.Busy && OnScreen().Any(row => row.Id == "n4"), "The later program was not found.");
+            await KeyAsync(VirtualKey.Down, () => FocusedRow() == "n4", "Down did not reach the later program.");
+            await KeyAsync(VirtualKey.Enter, () => Tray == null, "Enter after scrolling did not pick a row.");
+            await Watching("n4");
+            Require(service.IsLiveTv && _guide.Opened.Count == 0, "The player left for an unavailable guide.");
+        }
+
+        private async Task ALaterProgramOpensTheGuide()
+        {
+            await service.CloseAsync();
+            _guide.Enabled = true;
+            await provider.GetRequiredService<ILiveChannelPlayer>().OpenAsync(new(Playing, auth.SelectedProfileId));
+            await Watching(Playing);
+            await OpenListAsync();
             SearchBox.Text = "harbor nights";
             Drawn? later = null;
             await Until(() => !Model.Busy && (later = OnScreen().FirstOrDefault(row => row.Id == "n4")) != null, "The later program was not found.");

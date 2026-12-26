@@ -141,8 +141,11 @@ public sealed partial class ChannelListModel : IDisposable
     private string? _activeId;
     private Dictionary<string, int> _indexById = [];
     private IReadOnlyList<TvOnNowItem> _shown = [];
+    private string? _shownList;
+    private int? _pickFirstTurn;
     /// <summary>The list and place whose rows have been put where they were opened.</summary>
     private string? _placed;
+    private bool _firstPlacement = true;
     // What the rows on their way are to do once they are in: take focus, and stand where the rows they replace stood.
     private bool _focusOnArrival;
     private (string Id, double Top)? _keepOnArrival;
@@ -210,6 +213,8 @@ public sealed partial class ChannelListModel : IDisposable
 
     /// <summary>The rows shown are not the ones asked for yet.</summary>
     public bool Busy => !_window.Arrived || _q != Search.Trim();
+    /// <summary>A refresh may keep usable rows on screen, but a change of filter may not.</summary>
+    public bool RowsCurrent => _q == Search.Trim() && _shownList == ListKey;
     public bool IsFetching => _window.IsFetching;
     /// <summary>The page before the rows, or after them, could not be read: said there, with a way to try again.</summary>
     public bool PreviousFailed => Picker == null && _window.PreviousFailed;
@@ -278,14 +283,18 @@ public sealed partial class ChannelListModel : IDisposable
         Picker?.Update(_groups.Sources ?? []);
         // Not before it is known on which group the list opens.
         if (_groups.Ready) _window.Open(_q.Length > 0 ? new() { Search = _q } : Group.Filter, Opening);
+        var pickFirst = _pickFirstTurn == Opening.Turn && _window.Arrived;
+        if (pickFirst) _pickFirstTurn = null;
         Arrange();
         ReadNear();
         ArmRefresh();
         Changed?.Invoke();
+        if (pickFirst && !Busy && Searching && Picker == null && Offset == 0 && Rows.Count > 0) Pick(Rows[0]);
     }
 
     private void Arrange()
     {
+        if (_window.Arrived) _shownList = ListKey;
         var rows = Rows;
         var before = _shown;
         var changed = !ReferenceEquals(rows, before);
@@ -297,6 +306,8 @@ public sealed partial class ChannelListModel : IDisposable
         }
         if (!_window.Arrived || rows.Count == 0 || _height <= 0)
         {
+            // Even a list abandoned before its answer invalidates the previous placement.
+            if (!_window.Arrived || rows.Count == 0) _placed = null;
             if (!changed) return;
             // Nothing is placed before the list has a height; the rows it is to be placed by are there.
             _top = 0;
@@ -306,14 +317,15 @@ public sealed partial class ChannelListModel : IDisposable
         if (_placed != WindowKey)
         {
             // Another list, or this one opened somewhere else: the rows are put where they were asked for.
-            var first = _placed == null;
+            var first = _firstPlacement;
+            _firstPlacement = false;
             _placed = WindowKey;
             var (focus, keep) = (_focusOnArrival, _keepOnArrival);
             ForgetArrival();
             var top = keep is { } kept && _indexById.TryGetValue(kept.Id, out var held) ? held * RowHeight - kept.Top
                 : Opening.FromNumber != null ? (OpenedIndex ?? ActiveIndex) * RowHeight
                 : (OpenedIndex ?? ActiveIndex) * RowHeight - (_height - RowHeight) / 2;
-            Stand(top, changed);
+            Stand(top, changed || keep != null);
             // The list opens focused on its row, unless a search is being typed.
             if (focus || first && !_view.SearchHasFocus) _view.FocusRow(ActiveIndex);
             return;
@@ -335,6 +347,7 @@ public sealed partial class ChannelListModel : IDisposable
         _top = Math.Clamp(top, 0, Math.Max(0, Rows.Count * RowHeight - _height));
         if (rows) _view.ShowRows(Rows, _top);
         else _view.ScrollTo(_top);
+        FollowRefresh();
     }
 
     /// <summary>The viewer scrolled, or the list got another height. Not told of a move the model asked for before it is there.</summary>
@@ -343,6 +356,7 @@ public sealed partial class ChannelListModel : IDisposable
         if (_disposed || top == _top && height == _height) return;
         var laidOut = _height <= 0 && height > 0;
         (_top, _height) = (top, height);
+        FollowRefresh();
         if (laidOut) Arrange();
         ReadNear();
         ArmRefresh();
@@ -389,10 +403,25 @@ public sealed partial class ChannelListModel : IDisposable
     /// <summary>The viewer asks again for a list that could not be read.</summary>
     public void Retry() => ReadAgain();
 
+    private int Middle => Math.Min(Rows.Count - 1, (int)Math.Floor((_top + _height / 2) / RowHeight));
+
+    // The old rows can still be scrolled while a refresh is out. Only replace the request if
+    // the viewer has moved too far for the new page to hold the view.
+    private void FollowRefresh()
+    {
+        if (_keepOnArrival == null || !_window.IsFetching) return;
+        var middle = Middle;
+        if (middle < 0) return;
+        if (Opening.Around is { } id && _indexById.TryGetValue(id, out var at)
+            && Math.Abs((_top + _height / 2) / RowHeight - at) > Math.Max(1, (ChannelListWindow.PageSize - _height / RowHeight) / 2))
+            Reopen();
+        else _keepOnArrival = (Rows[middle].Channel.Id, middle * RowHeight - _top);
+    }
+
     /// <summary>Reads the rows in view again, where they are: programs have ended, or the list changed under them.</summary>
     private void Reopen()
     {
-        var middle = Math.Min(Rows.Count - 1, (int)Math.Floor((_top + _height / 2) / RowHeight));
+        var middle = Middle;
         if (middle < 0) return;
         var id = Rows[middle].Channel.Id;
         _keepOnArrival = (id, middle * RowHeight - _top);
@@ -439,14 +468,15 @@ public sealed partial class ChannelListModel : IDisposable
     /// <summary>What the rows drawn show is read again when the first program among them ends.</summary>
     private void ArmRefresh()
     {
-        if (!_window.Arrived || _window.IsFetching || _window.NextFailed || _window.PreviousFailed)
+        if (!_window.Arrived || _window.IsFetching)
         {
             _refresh.Disarm();
             return;
         }
         if (_q.Length > 0)
         {
-            _refresh.Arm(_window.AnsweredAt + _reads.Clock.Offset + (_window.SearchPartial ? PartialAgain : SearchAgain));
+            _refresh.Arm(_window.AnsweredAt + _reads.Clock.Offset + (_window.SearchPartial ? PartialAgain : SearchAgain),
+                _window.SearchPartial ? PartialAgain : null);
             return;
         }
         var first = Math.Max(0, (int)Math.Floor(_top / RowHeight) - DrawnPast);
@@ -457,14 +487,17 @@ public sealed partial class ChannelListModel : IDisposable
     // --- moving along the rows
 
     /// <summary>What was asked of the rows of one list is not asked of another's.</summary>
-    private void ForgetArrival() => (_focusOnArrival, _keepOnArrival) = (false, null);
+    private void ForgetArrival() => (_focusOnArrival, _keepOnArrival, _pickFirstTurn) = (false, null, null);
 
     /// <summary>A row took the focus, by a press or a tab.</summary>
-    public void RowFocused(string channelId) => _activeId = channelId;
+    public void RowFocused(string channelId)
+    {
+        if (RowsCurrent) _activeId = channelId;
+    }
 
     private void MoveTo(int index)
     {
-        if (Rows.Count == 0) return;
+        if (!RowsCurrent || Rows.Count == 0) return;
         index = Math.Clamp(index, 0, Rows.Count - 1);
         _activeId = Rows[index].Channel.Id;
         var (from, to) = (index * RowHeight, (index + 1) * RowHeight);
@@ -492,6 +525,7 @@ public sealed partial class ChannelListModel : IDisposable
     /// <param name="rightToLeft">The panel reads from right to left: its groups stand at the right.</param>
     public bool PressInRows(ChannelListKey key, bool rightToLeft = false)
     {
+        if (!RowsCurrent) return false;
         var page = Math.Max(1, (int)Math.Floor((_height > 0 ? _height : 8 * RowHeight) / RowHeight) - 1);
         switch (key)
         {
@@ -600,14 +634,20 @@ public sealed partial class ChannelListModel : IDisposable
     public bool EnterInSearch()
     {
         if (!Searching || Busy || Rows.Count == 0) return false;
-        Pick(Rows[0]);
+        if (Offset == 0) Pick(Rows[0]);
+        else
+        {
+            // The best match may have been dropped, or the viewer may have jumped to End.
+            _pickFirstTurn = ++_turn;
+            JumpTo(ListKey, new(_turn) { Offset = 0 });
+        }
         return true;
     }
 
     /// <summary>Down in the search box: to the row the list was left on.</summary>
     public bool DownInSearch()
     {
-        if (Rows.Count == 0) return false;
+        if (!RowsCurrent || Rows.Count == 0) return false;
         MoveTo(ActiveIndex);
         return true;
     }
@@ -618,6 +658,8 @@ public sealed partial class ChannelListModel : IDisposable
     {
         var fromPicker = Picker != null;
         Picker = null;
+        _searchPause.Cancel();
+        Search = _q = "";
         _groups.Pick(key);
         // How the viewer browses is kept, for where the list opens next time.
         _options.RememberByGroup?.Invoke(key.StartsWith(ChannelListGroups.SourcePrefix, StringComparison.Ordinal));
@@ -676,6 +718,7 @@ public sealed partial class ChannelListModel : IDisposable
     /// <summary>The channel, or the guide at the later program it was found by.</summary>
     public void Pick(TvOnNowItem row)
     {
+        if (_disposed || !RowsCurrent || !_indexById.TryGetValue(row.Channel.Id, out var at) || !ReferenceEquals(Rows[at], row)) return;
         if (_options.CanShowInGuide && ChannelListRow.Later(row.Channel, _reads.Clock.Now) is { } later) GuideAsked?.Invoke(row.Channel.Id, later.StartAt);
         else Picked?.Invoke(row.Channel.Id);
     }

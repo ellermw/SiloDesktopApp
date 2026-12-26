@@ -41,6 +41,7 @@ internal sealed class ChannelListRows : UserControl
     private int _active;
     private TimeSpan _lastFrame;
     private bool _running, _syncing, _dragged, _touching, _focusing;
+    private int _press;
     // A row asked to take the focus that is not in the window yet.
     private (string Id, FocusState By)? _awaited;
 
@@ -63,6 +64,9 @@ internal sealed class ChannelListRows : UserControl
         };
         _view.PointerWheelChanged += OnWheel;
         AddHandler(PointerPressedEvent, new PointerEventHandler(OnPressed), true);
+        AddHandler(PointerReleasedEvent, new PointerEventHandler(OnPointerEnded), true);
+        AddHandler(PointerCanceledEvent, new PointerEventHandler((_, _) => { _touching = false; FinishPress(); }), true);
+        AddHandler(PointerCaptureLostEvent, new PointerEventHandler(OnPointerEnded), true);
         AddHandler(ManipulationStartedEvent, new ManipulationStartedEventHandler(OnTouchStarted), true);
         AddHandler(ManipulationDeltaEvent, new ManipulationDeltaEventHandler(OnTouchMoved), true);
         AddHandler(ManipulationCompletedEvent, new ManipulationCompletedEventHandler(OnTouchEnded), true);
@@ -229,16 +233,30 @@ internal sealed class ChannelListRows : UserControl
 
     private void OnPressed(object sender, PointerRoutedEventArgs args)
     {
+        _press++;
         // A press on a list that glides stops it, and picks nothing.
         _dragged = args.Pointer.PointerDeviceType == PointerDeviceType.Touch && _scroll.IsMoving;
         if (_dragged) _scroll.Stop();
     }
 
+    private void OnPointerEnded(object sender, PointerRoutedEventArgs args) => FinishPress();
+
+    private void FinishPress()
+    {
+        // Let the release's own Click pass first. A later key or automation Invoke has no pointer press.
+        if (!_dragged) return;
+        var press = _press;
+        DispatcherQueue.TryEnqueue(() => { if (_press == press && !_touching) _dragged = false; });
+    }
+
     private void OnTouchStarted(object sender, ManipulationStartedRoutedEventArgs args)
     {
-        _touching = args.PointerDeviceType != PointerDeviceType.Mouse;
-        if (!_touching) return;
-        _dragged = true;
+        if (args.PointerDeviceType != PointerDeviceType.Mouse) BeginTouch();
+    }
+
+    private void BeginTouch()
+    {
+        _touching = _dragged = true;
         _scroll.Stop();
     }
 
@@ -250,12 +268,16 @@ internal sealed class ChannelListRows : UserControl
     }
 
     private void OnTouchEnded(object sender, ManipulationCompletedRoutedEventArgs args)
+        => EndTouch(args.Velocities.Linear.Y);
+
+    private void EndTouch(double velocity)
     {
         if (!_touching) return;
         _touching = false;
+        FinishPress();
         if (!SystemMotion.AnimationsEnabled) return;
         // Pixels a millisecond.
-        _scroll.Glide(-args.Velocities.Linear.Y * 1000);
+        _scroll.Glide(-velocity * 1000);
         Run(_scroll.IsMoving);
     }
 

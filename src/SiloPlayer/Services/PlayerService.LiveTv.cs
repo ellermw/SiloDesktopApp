@@ -186,7 +186,7 @@ public partial class PlayerService
             Times = LiveTimesNow,
             ZoneLabel = LiveZoneLabel,
             OpenGuide = page == null ? null : () => _ = OpenGuideAsync(page, browse, owner.ProfileId),
-            ShowInGuide = page == null ? null
+            ShowInGuide = page?.CanShowInGuide != true ? null
                 : (id, at) => _ = OpenGuideAsync(page, LiveBrowse.Parse(browse).ShowInGuide(id, at).ToString(), owner.ProfileId),
             Tray = App.Services.GetService<ITvChannelTray>(),
             Scheduled = App.Services.GetService<IScheduledChannelPlayer>(),

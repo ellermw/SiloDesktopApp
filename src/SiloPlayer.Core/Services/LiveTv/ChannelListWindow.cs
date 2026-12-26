@@ -41,7 +41,7 @@ public sealed class ChannelListWindow(TvReadCoordinator reads, Action<Action> po
     private TvListFilter? _filter;
     private ChannelListOpening? _opening;
     private CancellationTokenSource? _flight;
-    // The cursors that failed. One stays failed until a try with it works, its page drops out, or the list is opened again.
+    // Failed edges, by the channel at the boundary: a refresh can issue a new cursor for the same edge.
     private string? _failedNext, _failedPrevious;
     private bool _disposed;
 
@@ -66,8 +66,8 @@ public sealed class ChannelListWindow(TvReadCoordinator reads, Action<Action> po
 
     public bool HasNext => NextCursor != null;
     public bool HasPrevious => PreviousCursor != null;
-    public bool NextFailed => _failedNext != null && _failedNext == NextCursor;
-    public bool PreviousFailed => _failedPrevious != null && _failedPrevious == PreviousCursor;
+    public bool NextFailed => _failedNext != null && HasNext && _failedNext == Rows.LastOrDefault()?.Channel.Id;
+    public bool PreviousFailed => _failedPrevious != null && HasPrevious && _failedPrevious == Rows.FirstOrDefault()?.Channel.Id;
 
     // A page that does not say how it goes on ends the list there.
     private string? NextCursor => Arrived && _pages[^1] is { Items.Count: > 0, Page: { HasMore: true, NextCursor: { Length: > 0 } cursor } } ? cursor : null;
@@ -81,8 +81,8 @@ public sealed class ChannelListWindow(TvReadCoordinator reads, Action<Action> po
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_opening == opening && _filter?.Key == filter.Key) return;
+        if (_filter?.Key != filter.Key || opening.Around == null) _failedNext = _failedPrevious = null;
         (_filter, _opening) = (filter, opening);
-        _failedNext = _failedPrevious = null;
         Arrived = false;
         Error = null;
         Read(opening.At, page =>
@@ -115,21 +115,21 @@ public sealed class ChannelListWindow(TvReadCoordinator reads, Action<Action> po
             {
                 _pages.Add(page);
                 if (_pages.Count > PagesHeld) _pages.RemoveAt(0);
-                // A page that leads nowhere is not asked for again by itself.
-                _failedNext = NextCursor == cursor ? cursor : null;
             }
             else
             {
                 _pages.Insert(0, page);
                 if (_pages.Count > PagesHeld) _pages.RemoveAt(_pages.Count - 1);
-                _failedPrevious = PreviousCursor == cursor ? cursor : null;
             }
             Compose();
+            // A page that leads nowhere is not asked for again by itself.
+            if (next) _failedNext = NextCursor == cursor ? Rows.LastOrDefault()?.Channel.Id : null;
+            else _failedPrevious = PreviousCursor == cursor ? Rows.FirstOrDefault()?.Channel.Id : null;
             return () => answered(false);
         }, error =>
         {
-            if (next) _failedNext = cursor;
-            else _failedPrevious = cursor;
+            if (next) _failedNext = Rows.LastOrDefault()?.Channel.Id;
+            else _failedPrevious = Rows.FirstOrDefault()?.Channel.Id;
             return () => answered(TvProblems.IsInvalidCursor(error));
         });
     }

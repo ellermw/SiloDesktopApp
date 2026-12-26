@@ -59,6 +59,24 @@ public sealed class ChannelListModelTests
 
     // ---- moving -----------------------------------------------------------------------------------------------
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReturningFromAnEmptyListCentresThePlayingChannel(bool search)
+    {
+        using var kit = new ChannelListKit(new(400), "ch-200");
+        if (search) kit.Search("missing");
+        else kit.Model.ChooseGroup("favorites");
+        kit.Server.H.Pump();
+        Assert.Empty(kit.Ids);
+        if (search) kit.Model.ClearSearch();
+        else kit.Model.ChooseGroup("all");
+        kit.Server.H.Pump();
+        Assert.Equal(Centred(Page / 2), kit.View.Top);
+        Assert.Equal("ch-200", kit.Ids[Page / 2]);
+        if (search) Assert.Equal("search", kit.View.Focus);
+    }
+
     [Fact]
     public void MovesWithTheArrowsAndAPageAtATimeAndTunesWithAPress()
     {
@@ -256,6 +274,55 @@ public sealed class ChannelListModelTests
 
     // ---- the lineup and the clock -----------------------------------------------------------------------------
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFailedEdgeDoesNotStopProgramOrSearchRefresh(bool search)
+    {
+        using var kit = new ChannelListKit(new(400) { HasProgram = _ => true, Partial = search }, "ch-200");
+        if (search) kit.Search("channel");
+        kit.Server.Refuses = request => request.Query.ContainsKey("cursor") ? (403, "permission_denied") : null;
+        kit.Scroll((Page - 10) * Row);
+        Assert.True(kit.Model.NextFailed);
+        kit.Scroll(Centred(Page / 2));
+        var asked = kit.Asked.Length;
+        kit.Server.Generation++;
+        kit.Server.Partial = false;
+        kit.Server.H.Advance(search ? 7 : 16 * 60 + 2);
+        Assert.Equal(asked + 1, kit.Asked.Length);
+        Assert.StartsWith("around=", kit.Asked[^1]);
+        Assert.False(kit.Model.ChecksPrograms);
+        if (!search) Assert.Null(kit.View.Rows[Page / 2].Now);
+        kit.Scroll((Page - 10) * Row);
+        Assert.True(kit.Model.NextFailed);
+        Assert.Equal(asked + 1, kit.Asked.Length);
+        kit.Server.Refuses = _ => null;
+        kit.Model.RetryPage(next: true);
+        kit.Server.H.Pump();
+        Assert.False(kit.Model.NextFailed);
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(50)]
+    public async Task ARefreshFollowsScrollingWhileItIsOnItsWay(int moved)
+    {
+        using var kit = new ChannelListKit(new(400) { HasProgram = _ => true }, "ch-200");
+        kit.Scroll((Page - 10) * Row);
+        kit.Scroll(Centred(Page / 2));
+        var gate = kit.Server.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        kit.Server.H.Advance(16 * 60 + 2);
+        Assert.True(kit.Model.IsFetching);
+        Assert.True(kit.Model.RowsCurrent);
+        kit.Scroll(Centred(Page / 2 + moved) + 13);
+        kit.Server.Gate = null;
+        gate.SetResult();
+        await kit.Server.H.Until(() => !kit.Model.IsFetching);
+        var place = Array.IndexOf(kit.Ids, $"ch-{200 + moved}");
+        Assert.True(place >= 0);
+        Assert.Equal(Centred(place) + 13, kit.View.Top);
+    }
+
     private static void Moves(ChannelListKit kit)
     {
         kit.Server.H.Revision = "rev-2";
@@ -391,6 +458,66 @@ public sealed class ChannelListModelTests
     // ---- the search -------------------------------------------------------------------------------------------
 
     [Fact]
+    public void ChoosingAGroupEndsTheSearchAndCancelsPendingTyping()
+    {
+        using var kit = new ChannelListKit(ChannelListServer.Grouped(8), "ch-1");
+        kit.Search("channel 2");
+        Assert.Equal(["ch-2"], kit.Ids);
+        kit.Model.SetSearch("channel 3");
+        kit.Model.ChooseGroup("source:Harbor");
+        kit.Server.H.Advance(1);
+        Assert.Equal(("", "source:Harbor"), (kit.Model.Search, kit.Model.PressedGroup));
+        Assert.Equal(["ch-1", "ch-5"], kit.Ids);
+        Assert.True(kit.ByGroup);
+    }
+
+    [Fact]
+    public async Task SupersededRowsCannotBeFocusedOrPickedWhileTypingOrWaiting()
+    {
+        using var kit = new ChannelListKit(new(100), "ch-1");
+        kit.Search("channel 77");
+        var old = Assert.Single(kit.View.Rows);
+        var gate = kit.Server.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        kit.Model.SetSearch("channel 88");
+        void CheckPending()
+        {
+            Assert.False(kit.Model.DownInSearch());
+            Assert.Equal("search", kit.View.Focus);
+            Assert.False(kit.Model.EnterInSearch());
+            kit.Model.Pick(old);
+            Assert.Empty(kit.Picked);
+        }
+        CheckPending();
+        kit.Server.H.Advance(0.3);
+        CheckPending();
+        kit.Server.Gate = null;
+        gate.SetResult();
+        await kit.Server.H.Until(() => !kit.Model.Busy);
+        kit.Model.Pick(old);
+        Assert.Empty(kit.Picked);
+        Assert.True(kit.Model.DownInSearch());
+        kit.Model.Pick(Assert.Single(kit.View.Rows));
+        Assert.Equal(["ch-88"], kit.Picked);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EnterInSearchPicksTheBestMatchEvenAfterItsPageWasDropped(bool jump)
+    {
+        using var kit = new ChannelListKit(new(1000), "ch-200");
+        kit.Search("channel");
+        Assert.True(kit.Model.DownInSearch());
+        if (jump) kit.Press(ChannelListKey.End);
+        else for (var page = 0; page < ChannelListWindow.PagesHeld; page++) kit.Scroll((kit.Ids.Length - 10) * Row);
+        Assert.True(kit.Model.Offset > 0);
+        kit.View.FocusSearch();
+        Assert.True(kit.Model.EnterInSearch());
+        kit.Server.H.Pump();
+        Assert.Equal(["ch-1"], kit.Picked);
+    }
+
+    [Fact]
     public void SearchesTheWholeLineupAfterAPauseAndPicksTheBestMatchOnEnter()
     {
         var server = new ChannelListServer(16_000);
@@ -451,15 +578,20 @@ public sealed class ChannelListModelTests
         Assert.Null(kit.Model.Empty);
         kit.Server.H.Advance(4);
         Assert.Equal(2, kit.Asked.Length);
-        kit.Server.Partial = false;
         kit.Server.H.Advance(3);
         Assert.Equal(3, kit.Asked.Length);
+        Assert.True(kit.Model.ChecksPrograms);
+        kit.Server.H.Advance(4);
+        Assert.Equal(3, kit.Asked.Length);
+        kit.Server.Partial = false;
+        kit.Server.H.Advance(3);
+        Assert.Equal(4, kit.Asked.Length);
         Assert.False(kit.Model.ChecksPrograms);
         // Finished, it is made again once a minute.
         kit.Server.H.Advance(50);
-        Assert.Equal(3, kit.Asked.Length);
-        kit.Server.H.Advance(12);
         Assert.Equal(4, kit.Asked.Length);
+        kit.Server.H.Advance(12);
+        Assert.Equal(5, kit.Asked.Length);
     }
 
     [Fact]
