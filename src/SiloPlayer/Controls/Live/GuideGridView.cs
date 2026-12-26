@@ -441,15 +441,18 @@ internal sealed partial class GuideGridView : UserControl
             _free.Push(row);
             placed = true;
         }
-        for (var index = shown.From; index <= shown.To; index++) Show(index, onScreen: true);
-        for (var index = shown.To + 1; index <= last; index++) Show(index, onScreen: false);
-        for (var index = shown.From - 1; index >= first; index--) Show(index, onScreen: false);
+        try
+        {
+            for (var index = shown.From; index <= shown.To; index++) Show(index, onScreen: true);
+            for (var index = shown.To + 1; index <= last; index++) Show(index, onScreen: false);
+            for (var index = shown.From - 1; index >= first; index--) Show(index, onScreen: false);
+        }
+        finally { _working = false; }
         if (placed)
         {
             _lanes.InvalidateArrange();
             _column.InvalidateArrange();
         }
-        _working = false;
         DrawBands(new(first, last));
         PlaceMarks();
         if (unfinished) QueueWork();

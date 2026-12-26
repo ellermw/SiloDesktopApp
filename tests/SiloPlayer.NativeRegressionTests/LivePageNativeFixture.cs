@@ -289,6 +289,18 @@ internal static partial class LivePageNativeFixture
             await Task.Delay(500);
             Check(grid.FocusState != FocusState.Unfocused, "and the guide keeps the focus");
             await CaptureAsync(s_root, "live-guide-keyboard-1440.png");
+            // The card at the mouse, as a rest on the selected program's mark opens it.
+            var guide = Descendants(page).OfType<FrameworkElement>().First(node => node.GetType().Name == "GuideView");
+            var selected = ((SiloPlayer.ViewModels.FullGuideViewModel)guide.GetType().GetProperty("Model", Any)!.GetValue(guide)!).Selected!;
+            var card = grid.GetType().GetField("_card", Any)!.GetValue(grid)!;
+            FrameworkElement? Card() => card.GetType().GetProperty("Surface", Any)!.GetValue(card) as FrameworkElement;
+            card.GetType().GetMethod("Over", Any)!.Invoke(card, [selected.Row, selected.Cell, 620d]);
+            await Until(() => Card() is { Opacity: 1, ActualHeight: > 150 }, "the card at the mouse opens");
+            await Task.Delay(700);
+            await CaptureAsync(Card()!, "live-guide-hover-card.png");
+            Check(grid.FocusState != FocusState.Unfocused, "and takes no focus");
+            card.GetType().GetMethod("Pressed", Any)!.Invoke(card, [false]);
+            Check(Card() == null, "a press anywhere puts it away");
             Press(Named<Button>(page, "Later"));
             await Task.Delay(1200);
             await CaptureAsync(s_root, "live-guide-later-1440.png");

@@ -103,7 +103,8 @@ public sealed class GuideCellText
     /// <param name="selected">Only the selected cell shows a picture, and only where there is room beside its text.</param>
     public GuideCellBody At(double width, bool compact, bool selected = false)
     {
-        if (width < TextFrom) return default;
+        // Not the default of the struct: that has no texts at all.
+        if (width < TextFrom) return new(GuideCellLines.None);
         if (Kind is GuideCellKind.Unavailable or GuideCellKind.Unlisted) return new(GuideCellLines.One, Title);
         if (Kind == GuideCellKind.Block)
             return compact ? new(GuideCellLines.One, Title, Stack: width >= StackFrom) : new(GuideCellLines.Two, Title, _blockLine, Stack: width >= StackFrom);

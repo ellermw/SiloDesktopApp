@@ -65,6 +65,8 @@ public sealed class GuideCellTextTests : IDisposable
         Assert.Equal("One:Voyage (2019)||", Text(Film(), 400, compact: true));
         Assert.Equal("One:Voyage (2019)|S1:E9|Racing Clouds", Text(Episode(), 400, compact: true));
         Assert.Equal("Small:Voyage||", Text(Film(), 100, compact: true));
+        // Too narrow for a word it has no text, which is not the same as having none to ask for.
+        Assert.Equal(new GuideCellBody(GuideCellLines.None), new GuideCellText(Film(), Time).At(20, compact: true));
         foreach (var cell in new[] { Film(), Episode(), Of(GuideMade.Block(60, 180, 18)) })
         {
             Assert.Contains("19:00 to 21:00", new GuideCellText(cell, Time).Label(onNow: false));

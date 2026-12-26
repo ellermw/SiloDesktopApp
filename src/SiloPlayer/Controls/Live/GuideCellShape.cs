@@ -79,7 +79,7 @@ internal sealed class GuideCellShape : Panel
     private GuideHatch? _hatch;
     private LiveMarkBadge? _badge;
     private Rect _titleAt, _secondAt, _tailAt, _badgeAt, _stackAt;
-    private GuideCellBody _body;
+    private GuideCellBody _body = new(GuideCellLines.None);
     private LiveMark _mark;
     private GuideCellPaint _paint;
     private double _shift, _needs, _stuckLeft = double.NaN, _stuckMost;

@@ -76,7 +76,7 @@ internal sealed class GuideView : Grid, ILiveView
         _jumpMenu = LiveUi.Pill("SecondaryButtonStyle", 32, new(10, 0, 10, 0), LiveUi.IconLabel(LiveIcon.Create("clock", 16, LiveUi.Resource("SecondaryForegroundBrush")), _jumpText));
         _jumpMenu.Click += (_, _) => OpenJumps();
         _day.VerticalAlignment = VerticalAlignment.Center;
-        _day.Margin = new(4, 6, 0, 0);
+        _day.Margin = new(4, 0, 0, 0);
         LiveMessage.LiveSetting(_day);
         var times = new WrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
         foreach (var part in new UIElement[] { _earlier, _nowChip.Button, _jumpMenu, _jumps[0].Button, _jumps[1].Button, _jumps[2].Button, _later, _day }) times.Children.Add(part);
