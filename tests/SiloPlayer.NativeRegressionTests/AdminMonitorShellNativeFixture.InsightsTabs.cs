@@ -98,6 +98,15 @@ internal static partial class AdminMonitorShellNativeFixture
                 var more = start + count < state.AccountCount;
                 return Json(System.Text.Json.JsonSerializer.Serialize(new { items, page = new { has_more = more, next_cursor = more ? "page-" + (start + count) : null } }));
             }
+            // A Problems row reads its session by id.
+            var sessionRead = Regex.Match(path, "^/api/v2/admin/playback-history/((?:problem|page)-[0-9]+)$");
+            if (sessionRead.Success)
+            {
+                lock (state.Calls) state.Calls.Add(request.Method + " " + path);
+                return Json("{\"session_id\":\"" + sessionRead.Groups[1].Value + "\",\"user_id\":\"7\",\"username\":\"alex\",\"profile_id\":\"p1\",\"profile_name\":\"Kids\"," +
+                    "\"media_item_id\":\"item-1\",\"media_file_id\":\"101\",\"media_title\":\"Fixture session\",\"media_type\":\"movie\",\"play_method\":\"direct\"," +
+                    "\"started_at\":\"2026-11-14T09:30:00Z\",\"ended_at\":\"2026-11-14T10:00:00Z\",\"watched_seconds\":900,\"duration_seconds\":3600,\"completed\":false}");
+            }
             if (path == "/api/v2/admin/playback-history/capabilities")
                 return Json("""
                     {"allowed":true,"available":true,"client_identity":true,"client_ip":true,"device_identity":true,

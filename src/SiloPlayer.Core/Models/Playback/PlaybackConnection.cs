@@ -42,4 +42,15 @@ public sealed class PlaybackProbeResult
     public bool LowerBound { get; set; }
     public bool Manual { get; set; }
     public string Transport { get; set; } = "other";
+    /// <summary>The <c>media_transport</c> the probe asked for; null when the field was not sent.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string? MediaTransport { get; set; }
+    /// <summary>
+    /// The probe host's <c>Silo-Connection-Receipt</c> (a secret token, at most 2,048 characters). Posted as
+    /// <c>connection_receipt</c> and never logged or shown.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string? ConnectionReceipt { get; set; }
+    /// <summary>The bytes came over the direct-connection gateway.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public bool MeasuredDirect { get; set; }
+
+    public override string ToString() => $"PlaybackProbeResult {{ Kbps = {Kbps}, MediaTransport = {MediaTransport}, Receipt = {(ConnectionReceipt == null ? "none" : "<redacted>")} }}";
 }

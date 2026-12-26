@@ -30,10 +30,13 @@ public enum DirectConnectionPathClass { None, Direct, DirectMapped }
 /// <summary>
 /// What later code reads. Holds no secret. <see cref="CanRequestDirect"/> covers a running direct session;
 /// <see cref="CanStartDirectSession"/> is false as well while the API host is <c>draining</c>.
+/// <see cref="ServerUrl"/> is the saved base URL of the signed-in account the service follows; <see cref="ServerSupport"/> says
+/// whether that server answered a direct-connections capability document (any state), which is what makes it accept
+/// <c>media_transport</c>: true after a document, false when the server has no such document, null before the first answer.
 /// </summary>
 public sealed record DirectConnectionStatus(DirectConnectionState State, string? Reason, bool CanRequestDirect,
     DirectConnectionPathClass Path, string ConnectionPath, bool CanStartDirectSession = false, bool HostDraining = false,
-    long GatewayGeneration = 0)
+    long GatewayGeneration = 0, string? ServerUrl = null, bool? ServerSupport = null)
 {
     public static readonly DirectConnectionStatus Initial = new(DirectConnectionState.Off, null, false, DirectConnectionPathClass.None,
         DirectConnectionValues.PathAutomatic);
@@ -93,6 +96,7 @@ public sealed class DirectConnectionService : IAsyncDisposable
     private DirectConnectionsCapability? _capability;
     private string? _etag;
     private string? _serverId;
+    private bool? _serverSupport;
     private long _capabilityGeneration;
     private CancellationTokenSource? _capabilityCancel;
     private int _refetchFailures;
@@ -282,6 +286,7 @@ public sealed class DirectConnectionService : IAsyncDisposable
         _capability = null;
         _etag = null;
         _serverId = null;
+        _serverSupport = null;
         ResetCounters();
         Log("account_set");
         BeginRefetch();
@@ -330,6 +335,7 @@ public sealed class DirectConnectionService : IAsyncDisposable
         _capability = null;
         _etag = null;
         _serverId = null;
+        _serverSupport = null;
         _keyServerId = null;
         if (keyServerId != null)
         {
@@ -417,24 +423,26 @@ public sealed class DirectConnectionService : IAsyncDisposable
         switch (read.Outcome)
         {
             case DirectConnectionsCapabilityOutcome.Document:
-                _refetchFailures = 0;
                 _capability = read.Capability;
                 _etag = read.ETag;
+                _serverSupport = true;
                 Evaluate(session, message.Identity);
                 break;
             case DirectConnectionsCapabilityOutcome.NotModified:
-                _refetchFailures = 0;
                 if (_capability == null) { _etag = null; BeginRefetch(); }
-                else Evaluate(session, message.Identity);
+                else { _serverSupport = true; Evaluate(session, message.Identity); }
                 break;
             case DirectConnectionsCapabilityOutcome.Unsupported:
                 _capability = null;
                 _etag = null;
+                _serverSupport = false;
                 Disable("unsupported");
                 break;
             case DirectConnectionsCapabilityOutcome.Invalid:
+                // Not a document (for example a proxy's catch-all page): the server is not known to accept media_transport.
                 _capability = null;
                 _etag = null;
+                _serverSupport = false;
                 Disable("invalid_document");
                 break;
             case DirectConnectionsCapabilityOutcome.DependencyUnavailable:
@@ -480,11 +488,14 @@ public sealed class DirectConnectionService : IAsyncDisposable
                 OnSessionChanged(session, () => ScheduleRefetch(SessionRaceRetry));
                 return;
             }
-            // A server whose identity cannot be read does not enroll.
-            Disable("server_identity");
+            // A failed read is not an identity change. Keep the established helper, but do not apply
+            // new host parameters or start a helper until the identity is confirmed again.
+            if (identity?.Outcome != DirectConnectionServerIdentityOutcome.Failed || _engineInstance == 0 || _engineServerId == null)
+                Disable("server_identity");
             ScheduleRefetch(Backoff(ref _refetchFailures, null));
             return;
         }
+        _refetchFailures = 0;
         _serverId = serverId;
         if (_engineInstance != 0 && !string.Equals(_engineServerId, serverId, StringComparison.Ordinal))
         {
@@ -979,7 +990,7 @@ public sealed class DirectConnectionService : IAsyncDisposable
     {
         var ready = _state == DirectConnectionState.Enrolled && _engineStarted && _gateway != null && IsValid(_enrollment);
         var status = new DirectConnectionStatus(_state, _reason, ready, _path, _connectionPath, ready && !_draining, _draining,
-            _gateway?.Generation ?? 0);
+            _gateway?.Generation ?? 0, _session?.ServerUrl, _session != null ? _serverSupport : null);
         bool changed;
         lock (_publishGate)
         {

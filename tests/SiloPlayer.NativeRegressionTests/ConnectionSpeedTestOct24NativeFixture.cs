@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Media;
 using SiloPlayer.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.DirectConnections;
 using SiloPlayer.Services;
 using SiloPlayer.ViewModels;
 
@@ -96,10 +97,136 @@ internal static class ConnectionSpeedTestOct24NativeFixture
             var savedBeforePreferenceFailure = server.Reports;
             await vm.TestConnectionSpeedAsync();
             Check(server.Reports == savedBeforePreferenceFailure + 1, "A failed optional preference left Test speed silently unavailable.");
+            server.RejectPreferenceRead = false;
+            await vm.LoadConnectionSettingsAsync();
+            await CheckConnectionPathAsync(parent, player, vm, fixtureWindow, server);
             Program.Log("PASS: real hardened HTTP307 signed-probe redirect, account-only discovery, no identity/PIN leak to media host, accurate bytes/timing/manual report, saved connection reading+Auto budget, Testing state, profile-default immediate buffering save and override clearing, Never-mode hiding,429 expiration, distinct save failure, playback exclusion and settings-unload cancellation; native800/360 screenshots captured. No live server credentials or physical speed benchmark used.");
         }
         finally { observer.Retire(); parent.Children.Remove(control); fixtureWindow.AppWindow.Resize(originalWindowSize); slot.SetValue(null, original); }
     }
+    /// <summary>
+    /// Direct connections: the Connection path row and its status line. Without a service, and for a server that has not answered
+    /// a capability document, the section is exactly as before; the row follows the service's published state.
+    /// </summary>
+    private static async Task CheckConnectionPathAsync(StackPanel parent, PlayerService player, SettingsViewModel vm, Window window, ProbeServer server)
+    {
+        static bool Visible(DependencyObject element)
+        {
+            for (DependencyObject? node = element; node != null; node = VisualTreeHelper.GetParent(node))
+                if (node is UIElement { Visibility: Visibility.Collapsed }) return false;
+            return true;
+        }
+        const string limit = "This account has reached its limit of devices for direct connections.";
+        var heights = new Dictionary<double, double>();
+        bool HasRow(FrameworkElement root) => All<TextBlock>(root).Any(t => t.Text == "Connection path");
+        ComboBox PathSelector(FrameworkElement root) => All<ComboBox>(root).Single(c => c.Items.OfType<ComboBoxItem>().Any(i => Equals(i.Tag, "direct_only")));
+        async Task<PlaybackConnectionSettingsControl> Show()
+        {
+            var created = new PlaybackConnectionSettingsControl { Width = 800, RequestedTheme = ElementTheme.Dark };
+            parent.Children.Add(created);
+            await Until(() => created.IsLoaded && !vm.ConnectionSettingsBusy && vm.BufferingQualitySupported);
+            return created;
+        }
+        async Task At(FrameworkElement root, double width, string? capture)
+        {
+            window.AppWindow.ResizeClient(new((int)width, 900));
+            await Until(() => root.XamlRoot != null && Math.Abs(root.XamlRoot.Size.Width * root.XamlRoot.RasterizationScale - width) < 2);
+            // The section re-lays out on its own size change; a fixed-width host whose window alone changed needs one.
+            root.Width = width + 1; root.UpdateLayout();
+            root.Width = width; root.UpdateLayout(); await Task.Delay(100);
+            if (capture != null) await Capture(root, $"dc-connection-{capture}-{width:0}.png");
+        }
+        void CheckFits(FrameworkElement root, double width, string state)
+        {
+            foreach (var element in All<FrameworkElement>(root).Where(e => e is TextBlock or ComboBox && e.ActualWidth > 0))
+            {
+                var bounds = element.TransformToVisual(root).TransformBounds(new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
+                Check(bounds.X >= -1 && bounds.Right <= width + 1, $"{state}: an element of the Connection section overflows the {width:0} width.");
+            }
+        }
+        void CheckAligned(FrameworkElement root, double width, string state)
+        {
+            var path = All<TextBlock>(root).Single(t => t.Text == "Connection path");
+            var speed = All<TextBlock>(root).Single(t => t.Text == "Connection speed");
+            double X(FrameworkElement e) => e.TransformToVisual(root).TransformPoint(new(0, 0)).X;
+            Check(Math.Abs(X(path) - X(speed)) < 1, $"{state}: Connection path is not aligned with Connection speed at {width:0}.");
+            var selector = PathSelector(root);
+            if (width == 360)
+                Check(Math.Abs(selector.ActualWidth - width) < 2, $"{state}: the compact Connection path selector does not fill its row ({selector.ActualWidth:0.##}).");
+            else
+            {
+                var mode = All<ComboBox>(root).Single(c => !ReferenceEquals(c, selector));
+                Check(Math.Abs(selector.ActualWidth - mode.ActualWidth) < 1, $"{state}: the Connection path selector differs from the neighbouring selector.");
+            }
+        }
+
+        // Today's section, with no direct-connection routing at all.
+        var baseline = await Show();
+        foreach (var width in new[] { 800d, 360d }) { await At(baseline, width, "baseline"); heights[width] = baseline.ActualHeight; }
+        parent.Children.Remove(baseline);
+
+        await using var fake = new DirectConnectionUiFake();
+        player.DirectMedia = fake.Routing;
+        var control = await Show();
+        try
+        {
+            foreach (var width in new[] { 800d, 360d })
+            {
+                await At(control, width, "no-service");
+                Check(!HasRow(control) && All<ComboBox>(control).Count() == 1 && Math.Abs(control.ActualHeight - heights[width]) < 1,
+                    "Without a direct-connection service the Connection section changed.");
+            }
+            fake.Attach();
+            await fake.ForceAsync(DirectConnectionState.Off, null, support: null);
+            await At(control, 800, null);
+            Check(!HasRow(control) && Math.Abs(control.ActualHeight - heights[800]) < 1, "The Connection path row appeared before the server answered.");
+
+            await fake.ForceAsync(DirectConnectionState.Enrolled, null);
+            await Until(() => HasRow(control));
+            Check(PathSelector(control).SelectedItem is ComboBoxItem { Tag: "automatic" }, "The Connection path selector does not show Automatic.");
+            Check(All<TextBlock>(control).Any(t => t.Text == "Direct connection ready"), "The ready status line is missing.");
+            Check(All<TextBlock>(control).Any(t => t.Text == DirectConnectionPresentation.Description), "The Connection path description is missing.");
+            Check(!All<TextBlock>(control).Any(t => t.Text.Contains("local network", StringComparison.OrdinalIgnoreCase)), "The catalog local-network sentence is shown.");
+            foreach (var width in new[] { 800d, 360d })
+            {
+                await At(control, width, "automatic-ready");
+                CheckFits(control, width, "Automatic"); CheckAligned(control, width, "Automatic");
+            }
+
+            await At(control, 800, null);
+            var selector = PathSelector(control);
+            selector.SelectedItem = selector.Items.OfType<ComboBoxItem>().Single(i => Equals(i.Tag, "direct_only"));
+            await Until(() => fake.Routing.ConnectionPath == "direct_only" && player.ConnectionPath == "direct_only" && fake.Persisted.LastOrDefault() == "direct_only");
+            await fake.ForceAsync(DirectConnectionState.DeviceLimit, "direct_device_limit");
+            await Until(() => All<TextBlock>(control).Any(t => t.Text == limit));
+            Check(PathSelector(control).SelectedItem is ComboBoxItem { Tag: "direct_only" }, "The Connection path selector does not show Direct only.");
+            foreach (var width in new[] { 800d, 360d })
+            {
+                await At(control, width, "direct-only-limit");
+                CheckFits(control, width, "Direct only"); CheckAligned(control, width, "Direct only");
+            }
+
+            await At(control, 800, null);
+            await fake.ForceAsync(DirectConnectionState.Off, "unsupported", support: false);
+            await Until(() => !HasRow(control));
+            await At(control, 800, null);
+            Check(Math.Abs(control.ActualHeight - heights[800]) < 1, "The Connection section did not return to its former layout.");
+            server.RejectCapabilities = true;
+            await vm.LoadConnectionSettingsAsync();
+            Check(!vm.ConnectionSpeedSupported, "The failed capability read still advertised speed tests.");
+            await fake.ForceAsync(DirectConnectionState.Enrolled, null);
+            await Until(() => HasRow(control));
+            Check(Visible(PathSelector(control)), "A speed capability failure hid the Connection path selector.");
+            Check(!All<TextBlock>(control).Any(t => t.Text == "Connection speed" && Visible(t)), "An unsupported speed test is visible.");
+            Program.Log("PASS: Connection path row hidden without a service and before a capability answer, shown for a server that answered, Automatic + ready and Direct only + device-limit status lines, selection through PlayerService.SetConnectionPath persisted, hidden again for a server without the document; dc-connection captures at 800/360.");
+        }
+        finally
+        {
+            parent.Children.Remove(control);
+            player.DirectMedia = null;
+        }
+    }
+
     private static async Task CheckNativeActivityLifecycleAsync(PlayerService player, PlaybackConnectionService observer, ProbeServer server)
     {
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -107,7 +234,7 @@ internal static class ConnectionSpeedTestOct24NativeFixture
         typeof(PlayerService).GetField("_mpv", flags)!.SetValue(player, mpv);
         typeof(PlayerService).GetField("<State>k__BackingField", flags)!.SetValue(player, PlayerState.Minimized);
         typeof(PlayerService).GetMethod("WireMpvEvents", flags)!.Invoke(player, null);
-        bool Active() => (bool)typeof(PlaybackConnectionService).GetField("_mediaActive", flags)!.GetValue(observer)!;
+        bool Active() => observer.IsMediaActive;
         var pause = (Action<bool>)typeof(PlayerService).GetField("_mpvPauseHandler", flags)!.GetValue(player)!;
         var buffer = (Action<bool>)typeof(PlayerService).GetField("_mpvBufferingHandler", flags)!.GetValue(player)!;
         try
@@ -153,6 +280,7 @@ internal static class ConnectionSpeedTestOct24NativeFixture
         internal string Origin { get; }
         internal int Reports, MediaRequests, Writes, Clears, ReportedRate;
         internal long RequestedSize;
+        internal bool RejectCapabilities;
         internal bool Manual, ProxyIdentityFree = true, AccountIdentityPresent = true, NoPinGrant = true, ProfileDefault, RateLimited, RejectSave, RejectPreferenceRead;
         private string _mode = "always";
         internal ProbeServer()
@@ -195,6 +323,7 @@ internal static class ConnectionSpeedTestOct24NativeFixture
                     using var json = await JsonDocument.ParseAsync(ctx.Request.InputStream); _mode = json.RootElement.GetProperty("value").GetString()!; ProfileDefault = ctx.Request.QueryString["scope"] == "profile"; Interlocked.Increment(ref Writes);
                     await Json(ctx, new { }); return;
                 }
+                if (path == "/api/v2/playback/capabilities" && RejectCapabilities) { ctx.Response.StatusCode = 503; return; }
                 if (path == "/api/v2/playback/capabilities") { await Json(ctx, new { features = new[] { "connection_speed_v1", "buffering_quality_v1" }, bandwidth_probe_url = "/api/v2/playback/bandwidth-probe?media_path=true", bandwidth_probe_automatic = false }); return; }
                 if (path == "/api/v2/settings/values/effective") { if (RejectPreferenceRead) { ctx.Response.StatusCode = 503; return; } await Json(ctx, new { items = new[] { new { key = "playback.buffering_quality_mode", value = _mode, source = Clears == 0 ? "profile_device" : "profile" } } }); return; }
                 if (path == "/api/v2/playback/connection")

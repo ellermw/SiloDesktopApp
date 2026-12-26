@@ -160,18 +160,29 @@ public sealed partial class NotificationSettingsControl : UserControl
     private async Task SubmitEmailAddressAsync()
     {
         if (string.IsNullOrWhiteSpace(ViewModel.EmailAddressInput)) return;
-        await ViewModel.RequestEmailAddressAsync();
-        if (string.IsNullOrWhiteSpace(ViewModel.ErrorMessage)) SetEmailEditorOpen(false);
+        if (await ViewModel.RequestEmailAddressAsync()) SetEmailEditorOpen(false);
+        ShowFeedbackIfUnloaded();
+    }
+
+    // A remounted Settings page no longer displays this view model's inline feedback.
+    private void ShowFeedbackIfUnloaded()
+    {
+        if (IsLoaded) return;
+        var toasts = App.Services.GetRequiredService<ToastService>();
+        if (ViewModel.StatusMessage is { } status) toasts.Success(status);
+        if (ViewModel.ErrorMessage is { } error) toasts.Error(error);
     }
 
     private async void ClearEmail_Click(object sender, RoutedEventArgs e) => await ViewModel.ClearEmailAddressAsync();
 
     private async void LinkDiscord_Click(object sender, RoutedEventArgs e)
     {
-        var url = await ViewModel.StartDiscordLinkAsync();
-        // The authorization URL comes from the server: open web links only.
-        if (ExternalBrowserUrlPolicy.TryGetSafeUri(url, out var uri))
-            await Launcher.LaunchUriAsync(uri);
+        await ViewModel.StartDiscordLinkAsync(async target =>
+        {
+            var url = target.OriginalString;
+            return ExternalBrowserUrlPolicy.TryGetSafeUri(url, out var uri) && await Launcher.LaunchUriAsync(uri);
+        });
+        ShowFeedbackIfUnloaded();
     }
 
     private async void UnlinkDiscord_Click(object sender, RoutedEventArgs e)
@@ -207,6 +218,8 @@ public sealed partial class NotificationSettingsControl : UserControl
 
     private async Task OpenWebhookDialogAsync(NotificationWebhook? webhook)
     {
+        // The window root survives a Settings remount while the write is pending.
+        var root = XamlRoot;
         var name = new TextBox { Header = AppStrings.Get("web.settings.notifications.webhooks.name", fallback: "Name"), Text = webhook?.Name ?? "", PlaceholderText = AppStrings.Get("web.settings.notifications.webhooks.namePlaceholder", fallback: "Family Discord"), MaxLength = 64 };
         var url = new TextBox
         {
@@ -230,8 +243,7 @@ public sealed partial class NotificationSettingsControl : UserControl
         content.Children.Add(requests);
         var dialog = new ContentDialog
         {
-            XamlRoot = XamlRoot,
-
+            XamlRoot = root,
             Content = content,
             PrimaryButtonText = webhook is null ? AppStrings.Get("web.settings.notifications.webhooks.create", fallback: "Create") : AppStrings.Get("common.save", fallback: "Save"),
             CloseButtonText = AppStrings.Get("common.cancel", fallback: "Cancel"),
@@ -258,8 +270,9 @@ public sealed partial class NotificationSettingsControl : UserControl
             NotifyRequests = requests.IsOn,
         };
         var saved = await ViewModel.SaveWebhookAsync(webhook?.Id, input);
-        if (!string.IsNullOrWhiteSpace(saved?.SigningSecret))
-            await ShowSecretAsync(saved.SigningSecret!);
+        ShowFeedbackIfUnloaded();
+        if (!string.IsNullOrWhiteSpace(saved?.SigningSecret) && root.Content?.XamlRoot is { } liveRoot)
+            await ShowSecretAsync(saved.SigningSecret!, liveRoot);
     }
 
     private static ToggleSwitch MakeReasonToggle(string label, bool value, bool disabled) => new()
@@ -271,8 +284,16 @@ public sealed partial class NotificationSettingsControl : UserControl
 
     private async void WebhookEnabled_Toggled(object sender, RoutedEventArgs e)
     {
-        if (sender is ToggleSwitch { Tag: NotificationWebhook webhook } toggle && toggle.IsOn != webhook.Enabled)
+        if (sender is not ToggleSwitch { Tag: NotificationWebhook webhook } toggle || toggle.IsOn == webhook.Enabled) return;
+        toggle.IsEnabled = false;
+        try
+        {
             await ViewModel.ToggleWebhookAsync(webhook, toggle.IsOn);
+            ShowFeedbackIfUnloaded();
+            // A confirmed change replaces the row. Otherwise restore its last known state without another write.
+            if (ReferenceEquals(toggle.Tag, webhook) && ViewModel.Webhooks.Contains(webhook)) toggle.IsOn = webhook.Enabled;
+        }
+        finally { toggle.IsEnabled = true; }
     }
 
     private async void TestWebhook_Click(object sender, RoutedEventArgs e)
@@ -312,7 +333,7 @@ public sealed partial class NotificationSettingsControl : UserControl
             await ViewModel.DeleteWebhookAsync(webhook.Id);
     }
 
-    private async Task ShowSecretAsync(string secret)
+    private async Task ShowSecretAsync(string secret, XamlRoot? root = null)
     {
         var copyButton = new Button
         {
@@ -360,7 +381,7 @@ public sealed partial class NotificationSettingsControl : UserControl
 
         await new ContentDialog
         {
-            XamlRoot = XamlRoot,
+            XamlRoot = root ?? XamlRoot,
             Title = AppStrings.Get("web.common.signingSecret.title", fallback: "Save your signing secret"),
             Content = content,
             PrimaryButtonText = AppStrings.Get("web.common.signingSecret.saved", fallback: "I've saved it"),

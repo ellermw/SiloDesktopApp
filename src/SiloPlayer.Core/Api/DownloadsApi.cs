@@ -119,10 +119,12 @@ public class DownloadsApi(SiloApiClient client)
     /// Use this with an HttpClient directly for streaming the binary content,
     /// since SiloApiClient.GetAsync deserializes JSON.
     /// </summary>
-    public static string GetDownloadFilePath(string id) => $"/api/v2/downloads/{Uri.EscapeDataString(id)}/file-proxy";
+    public static string GetDownloadFilePath(string id) => $"/api/v2/downloads/{Uri.EscapeDataString(id)}/file";
 
+    // The authenticated desktop client does not follow redirects. Both plain routes
+    // serve bytes on the connected origin even when proxy delivery is available.
     public static string GetDirectDownloadPath(int fileId)
-        => $"/api/v2/direct-download-proxy?file_id={fileId}";
+        => $"/api/v2/direct-download?file_id={fileId}";
 
     private sealed class DownloadCreated
     {

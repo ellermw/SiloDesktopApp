@@ -17,7 +17,7 @@ using Windows.Graphics;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
 
-internal static class OscHudStatesNativeFixture
+internal static partial class OscHudStatesNativeFixture
 {
     internal static async Task VerifyInputBindingsAsync(Window owner)
     {

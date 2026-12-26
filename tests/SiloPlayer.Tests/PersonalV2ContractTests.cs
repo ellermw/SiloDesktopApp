@@ -24,8 +24,8 @@ public sealed class PersonalV2ContractTests
         Assert.Equal("42", body.RootElement.GetProperty("media_file_id").GetString());
         Assert.Equal(0, body.RootElement.GetProperty("expected_revision").GetInt32());
         Assert.False(body.RootElement.TryGetProperty("file_id", out _));
-        Assert.Equal("/api/v2/downloads/entry/file-proxy", DownloadsApi.GetDownloadFilePath("entry"));
-        Assert.Equal("/api/v2/direct-download-proxy?file_id=42", DownloadsApi.GetDirectDownloadPath(42));
+        Assert.Equal("/api/v2/downloads/entry/file", DownloadsApi.GetDownloadFilePath("entry"));
+        Assert.Equal("/api/v2/direct-download?file_id=42", DownloadsApi.GetDirectDownloadPath(42));
     }
 
     [Fact]

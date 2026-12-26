@@ -2500,6 +2500,9 @@ public partial class SettingsViewModel : ObservableObject
         // Settings stays cached across profile and server changes; an approval
         // still pending then belongs to the previous account.
         var context = _historyImportApi.CaptureIdentityContext();
+        // Official #6922: a failure before the browser opens failed to start the
+        // sign-in, a later one failed to finish it.
+        var approvalOpened = false;
         try
         {
             var pinResponse = await _historyImportApi.PlexAuthPinAsync(context);
@@ -2514,16 +2517,8 @@ public partial class SettingsViewModel : ObservableObject
                 return;
             }
 
-            try
-            {
-                _openHistoryImportApproval(approvalUri);
-            }
-            catch (Exception ex)
-            {
-                PlexAuthStatus = "";
-                PlexAuthError = $"Could not open the Plex approval page: {ex.DisplayMessage()}";
-                return;
-            }
+            _openHistoryImportApproval(approvalUri);
+            approvalOpened = true;
 
             // Poll for completion every 2s for up to 2 minutes.
             for (int i = 0; i < 60; i++)
@@ -2549,7 +2544,11 @@ public partial class SettingsViewModel : ObservableObject
         catch (Exception ex)
         {
             PlexAuthStatus = "";
-            if (_historyImportApi.IsCurrentIdentityContext(context)) PlexAuthError = $"Plex sign-in failed: {ex.DisplayMessage()}";
+            System.Diagnostics.Debug.WriteLine($"Plex sign-in failed: {ex}");
+            if (_historyImportApi.IsCurrentIdentityContext(context))
+                PlexAuthError = ApiProblemText.Failure(ex, approvalOpened
+                    ? AppStrings.Get("web.settings.historyImport.plexError.finishFailed", fallback: "Failed to finish Plex sign-in")
+                    : AppStrings.Get("web.settings.historyImport.plexError.startFailed", fallback: "Failed to start Plex sign-in"));
         }
         finally
         {

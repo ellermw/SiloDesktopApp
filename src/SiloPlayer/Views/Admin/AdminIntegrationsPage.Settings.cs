@@ -159,12 +159,17 @@ public sealed partial class AdminIntegrationsPage
             if (controller.State.Error != null) return;
         }
     }
+    private (IReadOnlyDictionary<string, string> Values, string? Account)? _textCheck;
+    private string? TextAccountId => Value("ai.auth_mode") == "chatgpt" ? _connection?.ActiveClientId : null;
     private async Task CheckModelAsync(string kind, IReadOnlyList<string> keys) => await RunCommandAsync(async lease =>
     {
         var state = _controller!.State;
         var values = keys.ToDictionary(key => key, key => Value(key));
+        var account = TextAccountId;
         var result = await _api.CheckModelAsync(lease, kind, values, state.DirtyKeys.Where(keys.Contains).ToArray());
-        SetDomainStatus(lease, (result.Success ? "Connection succeeded. " : "Connection failed. ") + result.Message);
+        if (!_active || !lease.IsCurrent) return;
+        UpdateDomainStatus((result.Success ? "Connection succeeded. " : "Connection failed. ") + result.Message);
+        if (kind == "ai_chat") _textCheck = (values, account);
     });
 
     private bool FeatureReady(string key) => key switch

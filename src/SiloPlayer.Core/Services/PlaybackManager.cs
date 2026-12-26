@@ -281,6 +281,7 @@ public partial class PlaybackManager : IDisposable
         LogToStateTrace($"StartSession v3: fileId={fileId}, pos={startPosition}, force={forceStartPosition}, attempt={request.PlaybackAttemptId}, codecs_video=[{string.Join(",", capabilities.CodecsVideo)}], codecs_audio=[{string.Join(",", capabilities.CodecsAudio)}], max_res={capabilities.MaxResolution}, hdr={capabilities.Hdr}");
 
         await ConfigureConnectionStartAsync(request, preferences, ct, owner).ConfigureAwait(false);
+        request.MediaTransport = await StartMediaTransportAsync(ct).ConfigureAwait(false);
         var decision = await StartWithReplayReplacementAsync(request, ct, owner).ConfigureAwait(false);
         return await AcceptStartedDecisionAsync(request, decision, subtitleRevision, audioRevision, ct).ConfigureAwait(false);
     }
@@ -298,6 +299,10 @@ public partial class PlaybackManager : IDisposable
         if (!RequiresReplayReplacement(decision) || request.WatchPartyPreparation != null || canReplace?.Invoke() == false) return decision;
 
         ct.ThrowIfCancellationRequested();
+        request.MediaTransport = await StartMediaTransportAsync(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (canReplace?.Invoke() == false || !_apiClient.IsCurrentIdentityContext(owner))
+            throw new OperationCanceledException("Playback start owner changed.", ct);
         request.PlaybackAttemptId = Guid.NewGuid().ToString();
         return await _playbackApi.StartPlaybackV3Async(request, ct, owner, summaryWaitToken ?? ct).ConfigureAwait(false);
     }
@@ -311,21 +316,26 @@ public partial class PlaybackManager : IDisposable
     {
         PlaybackStartResponse response;
         string streamUrl;
+        DirectConnections.DirectMediaSessionTransport? bound = null;
         try
         {
             ct.ThrowIfCancellationRequested();
             response = AdoptProtocolV3Decision(decision, request.PlaybackAttemptId, request.QualityPreference, request.BandwidthCapKbps);
             streamUrl = PlaybackDeliveryUrl.Resolve(_apiClient.BaseUrl, response.StreamUrl);
+            BindMediaTransport(response, null);
+            bound = response.DirectTransport;
             ct.ThrowIfCancellationRequested();
         }
         catch
         {
+            bound?.Retire();
             // A successful start already allocated a server slot. Rejecting its
             // decision must retire that allocation before the caller continues,
             // without using its canceled token or touching the adopted session.
             await RetireUnadoptedStartAsync(decision).ConfigureAwait(false);
             throw;
         }
+        RetireMediaTransport(CurrentSession, response);
         AcceptConnectionFeatures(request);
         _recoveryAttemptHistory.Reset();
         _currentPlanV3 = decision.PlaybackPlan;
@@ -896,7 +906,8 @@ public partial class PlaybackManager : IDisposable
     private async Task<PlaybackStartResponse> ReplanCoreForOwnerAsync(string operation, double positionSeconds,
         string qualityPreference, Action<PlaybackSelectedTracksV3> mutateSelectedTracks,
         PlaybackFailureV3? failure, CancellationToken ct, Func<bool>? currentOwner,
-        Func<PlaybackStartResponse, bool>? tryAdopt, bool inventoryRefresh = false, bool retryRecovery = false)
+        Func<PlaybackStartResponse, bool>? tryAdopt, bool inventoryRefresh = false, bool retryRecovery = false,
+        bool pathFailure = false)
     {
         if (currentOwner?.Invoke() == false) throw new OperationCanceledException("Playback replan owner changed.", ct);
         var previousSession = CurrentSession;
@@ -969,8 +980,9 @@ public partial class PlaybackManager : IDisposable
             }
         }
 
-        var recoveryAttempt = failure == null
-            ? null
+        // A lost direct path is a path failure, not a recipe failure (app rule 6): the plan that was playing stays eligible.
+        var recoveryAttempt = failure == null ? null
+            : pathFailure ? _recoveryAttemptHistory.Snapshot()
             : _recoveryAttemptHistory.PrepareFailure(plan.PlanAttemptKey);
         var request = new PlaybackReplanRequestV3
         {
@@ -993,6 +1005,15 @@ public partial class PlaybackManager : IDisposable
         };
 
         ConfigureConnectionReplan(request, inventoryRefresh);
+        if (request.BandwidthEstimateSource != null && previousSession?.DirectTransport is { IsUnavailable: true })
+        {
+            // The server records a sourced estimate as the connection's limit, and none is learned from a lost path
+            // (dc-api.md rule 9). A kept step-down estimate has no source: every later replan repeats it, this one too.
+            request.BandwidthEstimateKbps = null;
+            request.BandwidthEstimateSource = null;
+            request.ObservedThroughputKbps = null;
+        }
+        request.MediaTransport = ReplanMediaTransport(operation, inventoryRefresh, forceRegular: pathFailure);
         // Any replan can swap the server's HLS input before its response arrives.
         // Under _replanGuard a refusal can undo only this request's invalidation.
         var invalidateCopy = plan.Delivery == "server_remux_hls" && previousSession != null &&
@@ -1006,7 +1027,8 @@ public partial class PlaybackManager : IDisposable
             try
             {
                 // Retry the exact request, including its replan ID and failed plan.
-                decision = await _playbackApi.ReplanPlaybackV3Async(sessionId, request, ct).ConfigureAwait(false);
+                decision = await _playbackApi.ReplanPlaybackV3Async(sessionId, request, ct,
+                    outageOwner: pathFailure ? currentOwner : null).ConfigureAwait(false);
                 break;
             }
             catch (Exception ex) when (invalidateCopy && attempt == 1 && ex is
@@ -1041,6 +1063,7 @@ public partial class PlaybackManager : IDisposable
         }
         PlaybackStartRequestV3? replacement = null;
         PlaybackDecisionResponseV3? replacementStart = null;
+        DirectConnections.DirectMediaSessionTransport? bound = null;
         var retirementStarted = false;
         var retirementConfirmed = false;
         bool OwnsReplacement() => !ct.IsCancellationRequested && _apiClient.IsCurrentIdentityContext(identity) &&
@@ -1049,8 +1072,8 @@ public partial class PlaybackManager : IDisposable
 
         void CommitHistory()
         {
-            if (replacement == null && recoveryAttempt != null) _recoveryAttemptHistory.CommitFailure(recoveryAttempt);
-            else _recoveryAttemptHistory.Reset();
+            if (replacement != null || recoveryAttempt == null) _recoveryAttemptHistory.Reset();
+            else if (!pathFailure) _recoveryAttemptHistory.CommitFailure(recoveryAttempt);
         }
         void Publish(PlaybackStartResponse accepted, string streamUrl)
         {
@@ -1069,6 +1092,13 @@ public partial class PlaybackManager : IDisposable
                 AcceptConnectionFeatures(replacement, retainMultipartSource: true);
                 SessionRetirementPending = false;
                 StartProgressReporting();
+            }
+            else if (pathFailure && accepted.SessionId == sessionId && !SessionRetirementPending &&
+                !CurrentSessionEnded && !CurrentSessionMissing)
+            {
+                // The fallback owns recovery, so a keepalive failure during its retries cannot start another one.
+                _consecutiveProgressFailures = 0;
+                if (_progressTimer == null) StartProgressReporting();
             }
         }
         PlaybackStartResponse response;
@@ -1097,6 +1127,7 @@ public partial class PlaybackManager : IDisposable
                     SubtitleTrackId = keepSubtitleOff ? null : selectedTracks.Subtitle?.Id ?? previousSession?.SelectedSubtitleTrackId,
                     SubtitleTrackIndex = keepSubtitleOff ? null : selectedTracks.Subtitle?.Index,
                     ProgressPersistence = _progressPersistenceV3,
+                    MediaTransport = ReplacementMediaTransport(request.MediaTransport),
                     ClientCapabilities = capabilities,
                     ClientPlaybackContext = context,
                 };
@@ -1148,6 +1179,8 @@ public partial class PlaybackManager : IDisposable
                     throw new OperationCanceledException("Playback replan owner changed.", ct);
                 response = AdoptProtocolV3Decision(decision, playbackAttemptId, request.QualityPreference, request.BandwidthCapKbps);
                 var streamUrl = PlaybackDeliveryUrl.Resolve(_apiClient.BaseUrl, response.StreamUrl);
+                BindMediaTransport(response, previousSession);
+                if (!ReferenceEquals(response.DirectTransport, previousSession?.DirectTransport)) bound = response.DirectTransport;
                 if (tryAdopt != null)
                 {
                     var outgoing = CurrentSession;
@@ -1162,10 +1195,13 @@ public partial class PlaybackManager : IDisposable
                 }
                 CommitHistory();
                 Publish(response, streamUrl);
+                bound = null;
+                RetireMediaTransport(previousSession, response);
             }
         }
         catch (Exception ex)
         {
+            bound?.Retire();
             // Only an explicit v3 refusal leaves the original plan authoritative. A malformed
             // response also throws PlaybackPlanTerminalException, but may hide a committed plan.
             if (replacement == null && ex is PlaybackPlanTerminalException terminal &&
@@ -1229,6 +1265,8 @@ public partial class PlaybackManager : IDisposable
             BandwidthCapKbps = start.BandwidthCapKbps,
             BandwidthEstimateKbps = start.BandwidthEstimateKbps,
             LearnedLimit = BufferingQualityMode == "never" || IgnoreConnectionMeasurements ? "ignore" : null,
+            // The new attempt keeps the transport its start answered (omitted when the start omitted it).
+            MediaTransport = start.MediaTransport == null ? null : DirectConnections.DirectMediaTransportValues.Normalize(plan.MediaTransport),
             PositionSeconds = position,
             SelectedTracks = new() { Audio = plan.SelectedTracks.Audio },
             ClientCapabilities = start.ClientCapabilities,
@@ -1719,6 +1757,7 @@ public partial class PlaybackManager : IDisposable
             {
                 _sessionId = null;
                 _roomPreparation = null;
+                CurrentSession?.DirectTransport?.Retire();
                 CurrentSession = null;
                 StreamUrl = null;
                 SessionRetirementPending = false;
@@ -1815,21 +1854,26 @@ public partial class PlaybackManager : IDisposable
             }
             catch (Exception ex)
             {
-                _consecutiveProgressFailures++;
+                int failures;
+                // Serialize the third failure with fallback publication: either it restarts the stopped
+                // timer, or this failure belongs to a fresh count after the fallback succeeded.
+                lock (_trackIntentGate)
+                {
+                    if (stopToken.IsCancellationRequested || sessionId != _sessionId) return;
+                    failures = ++_consecutiveProgressFailures;
+                    if (failures >= 3) StopProgressReporting();
+                }
 
                 // Log progress failures so we can diagnose session reaping.
                 LocalLog.AppendLine(
                     "progress_error.txt",
-                    $"session={_sessionId} pos={_lastReportedPosition:F1} paused={_isPaused} consec={_consecutiveProgressFailures} err={ex.Message}");
+                    $"session={sessionId} pos={_lastReportedPosition:F1} paused={_isPaused} consec={failures} err={ex.Message}");
 
-                if (_consecutiveProgressFailures >= 3)
+                if (failures >= 3)
                 {
                     var msg = ex is OperationCanceledException
                         ? "Playback session timed out — the server stopped responding."
                         : $"Playback session lost contact with the server: {ex.Message}";
-                    // Stop the timer first so we don't keep firing after the
-                    // subscriber tears the session down.
-                    StopProgressReporting();
                     try { ProgressReportingFailed?.Invoke(msg); } catch { }
                 }
             }
@@ -1873,6 +1917,7 @@ public partial class PlaybackManager : IDisposable
     {
         StopProgressReporting();
         var sessionId = Interlocked.Exchange(ref _sessionId, null);
+        CurrentSession?.DirectTransport?.Retire();
         CurrentSession = null;
         StreamUrl = null;
         SessionRetirementPending = false;

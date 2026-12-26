@@ -11,6 +11,7 @@ using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 using SiloPlayer.Core.Services.Admin;
+using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using A = SiloPlayer.Controls.AdminMonitorUi;
 using L = SiloPlayer.Core.Services.Admin.AdminInsightsProblemsList;
@@ -23,7 +24,7 @@ namespace SiloPlayer.Views.Admin;
 /// <summary>
 /// Insights › Problems (official <c>ProblemsTab.tsx</c>, e0fef3293; paging, kind filters and distributions #6431): playback that failed
 /// to start, buffered heavily or ended before a picture, and the starts the server refused. Its grouping and filters live in the page's
-/// location. A recent problem opens that session in Playback History.
+/// location. A recent problem opens that session's detail over the tab, with Playback History's sheet.
 /// <para>
 /// A server that reports <c>problems_page</c> is read a page at a time; any other is read, and drawn, as before. Each part of the tab is
 /// rebuilt only when what it shows changes, so turning one list's page leaves the cards and the other lists in place.
@@ -42,6 +43,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     private readonly Dictionary<string, (string Key, FrameworkElement? View)> _parts = new(StringComparer.Ordinal);
     private readonly AccessibilityService? _accessibility = App.Services.GetService<AccessibilityService>();
     private ListCard? _groupsCard, _problemsCard, _refusalsCard;
+    private AdminInsightsProblemSessionSheet? _session;
     /// <summary>The control a choice was made from: it gets the focus back if the result rebuilds it.</summary>
     private string? _focusId;
     /// <summary>A card or refused count was pressed: scroll to its list once the answer for that filter is here.</summary>
@@ -103,6 +105,8 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
     {
         _jump = null;
         Page.ClearProblemsReturn();
+        _session?.Dispose();
+        _session = null;
     }
 
     protected override FrameworkElement BuildSkeleton()
@@ -723,6 +727,9 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         return content;
     }
 
+    /// <summary>The app's date and time format, as the other Insights tabs show instants.</summary>
+    private static string Timestamp(string? iso) => AdminInsightsRules.FormatShortTimestamp(iso, format: DateTimeDisplay.FormatInsightsTimestamp);
+
     private FrameworkElement RecentTable(IReadOnlyList<AdminInsightsProblemSession> problems)
     {
         var table = Table();
@@ -736,18 +743,15 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
             open.HorizontalAlignment = HorizontalAlignment.Left;
             open.HorizontalContentAlignment = HorizontalAlignment.Left;
             AutomationProperties.SetAutomationId(open, $"AdminInsightsProblemsSession_{id}_{problem.Kind}");
+            // Keep the clicked id even if it disappeared; a failed or empty result has no neighbors.
             void OpenSession() => _ = NavigateFromResultAsync((lease, result) =>
-            {
-                // Keep the clicked id even if it disappeared; a failed or empty result has no neighbors.
-                var order = new AdminProblemSessionOrder(lease, result?.Problems.Select(row => row.SessionId) ?? []);
-                AdminShellPage.Open(new AdminRouteRequest(AdminRoute.PlaybackHistory) { ProblemSessions = order }.WithQuery("session", id));
-            });
+                (_session ??= new(Page)).Open(lease, result?.Problems.Select(row => row.SessionId) ?? [], id, open));
             open.Click += (_, _) => OpenSession();
 
             var evidence = Cell(P.Evidence(problem));
             evidence.MinWidth = 224;
             var row = table.AddRow([
-                Cell(AdminInsightsRules.FormatShortTimestamp(problem.StartedAt)), KindBadge(P.KindLabel(problem.Kind), problem.Kind), open,
+                Cell(Timestamp(problem.StartedAt)), KindBadge(P.KindLabel(problem.Kind), problem.Kind), open,
                 TwoLines(problem.UserName, P.ProfileLine(problem.UserName, problem.ProfileName)),
                 Client(problem.ClientName, problem.ClientVersion, problem.ClientBuild, problem.DeviceModel),
                 Cell(P.Method(problem.PlayMethod)), evidence]);
@@ -766,7 +770,7 @@ internal sealed class AdminInsightsProblemsTab(AdminInsightsPage page) : AdminIn
         {
             var (title, detail) = P.RowTitle(refusal.Title, null, null, null, refusal.MediaItemId);
             table.AddRow([
-                Cell(AdminInsightsRules.FormatShortTimestamp(refusal.LastAt)),
+                Cell(Timestamp(refusal.LastAt)),
                 Cell(P.RefusalReasonLabel(refusal.Reason)), KindBadge(P.RefusalKindLabel(refusal.Kind), refusal.Kind), Figure(refusal.Count),
                 TwoLines(title, detail),
                 TwoLines(refusal.UserName, P.ProfileLine(refusal.UserName, refusal.ProfileName)),

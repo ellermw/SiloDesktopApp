@@ -376,7 +376,12 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         catch (Exception error) when (error.HResult == unchecked((int)0x80000019)) { return ContentDialogResult.None; }
         finally { dialog.Unloaded -= onUnload; if (ReferenceEquals(_dialog, dialog)) _dialog = null; }
     }
-    private void SetDomainStatus(MonitorAuthorityLease lease, string value) { if (_active && lease.IsCurrent) AdminSettingsUi.UpdateLiveText(_domainStatus, value); }
+    private void SetDomainStatus(MonitorAuthorityLease lease, string value) { if (_active && lease.IsCurrent) UpdateDomainStatus(value); }
+    private void UpdateDomainStatus(string value)
+    {
+        _textCheck = null;
+        AdminSettingsUi.UpdateLiveText(_domainStatus, value);
+    }
     private void QueueRender() => DispatcherQueue.TryEnqueue(() =>
     {
         var state = _controller?.State;
@@ -394,6 +399,8 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
     private void Render(AdminIntegrationSettingsState state)
     {
         if (!_active) return;
+        if (_textCheck is { } check && (check.Account != TextAccountId || check.Values.Any(pair => Value(pair.Key) != pair.Value)))
+            UpdateDomainStatus("");
         // Only the alerts above the recovery row are replaced; the row itself stays the last child.
         while (_alerts.Children.Count > 1) _alerts.Children.RemoveAt(0);
         var alerts = new List<string>();
@@ -540,7 +547,7 @@ public sealed partial class AdminIntegrationsPage : Page, IAdminGutterScrollPage
         _providers = []; _providerTypes = []; _providersRead = false; _providersFailed = false; _models.Clear(); _accountModels = []; _capabilities = null; _connection = null; _chatGptSetupOpen = false;
         _recommendations = null; _jellyfinWeb = null; _acceptedWebOperation = null; _webReceiptDeadline = null; _domainLoaded = false; _domainError = null; _accountModelsError = null; _commandUnknown = false; _busy = false;
         _fields.Clear(); _fieldCommits.Clear(); _alerts.Children.Clear(); _recovery.Children.Clear(); _domain.Children.Clear(); _domainShape = ""; _providerEditorHost.Children.Clear();
-        _domainStatus.Text = ""; ContentRoot.Children.Clear(); _save = null; _discard = null;
+        _textCheck = null; _domainStatus.Text = ""; ContentRoot.Children.Clear(); _save = null; _discard = null;
         _modelChecks.Clear();
         _modelPickers.Clear();
     }

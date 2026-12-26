@@ -86,7 +86,8 @@ public sealed partial class AdminPlaybackHistoryPage
         _detailOpener = null;
     }
 
-    private FrameworkElement DetailHeading(AdminPlaybackHistoryRow row, AdminActivitySession session, bool previous, bool next)
+    // The heading, body, footer and step buttons are shared with the Insights Problems sheet (official SessionDetailSheet).
+    internal static FrameworkElement DetailHeading(AdminPlaybackHistoryRow row, AdminActivitySession session, bool previous, bool next)
     {
         var stack = Stack(6);
         var line = new LogsWrapPanel { Spacing = 6 };
@@ -122,6 +123,13 @@ public sealed partial class AdminPlaybackHistoryPage
 
     private Button StepButton(string key, string icon, int step)
     {
+        var button = DetailStepButton(key, icon, step);
+        button.Click += (_, _) => StepSession(step);
+        return button;
+    }
+
+    internal static Button DetailStepButton(string key, string icon, int step)
+    {
         var button = Button("", step < 0 ? "AdminHistoryDetailPrevious" : "AdminHistoryDetailNext");
         button.Content = A.Icon(icon, 14, A.Foreground);
         button.Width = button.Height = 28;
@@ -130,19 +138,22 @@ public sealed partial class AdminPlaybackHistoryPage
         button.CornerRadius = new(6);
         AutomationProperties.SetName(button, U.T(DetailKey + key));
         ToolTipService.SetToolTip(button, U.T(DetailKey + "keyboardHint"));
-        button.Click += (_, _) => StepSession(step);
         return button;
     }
 
-    private FrameworkElement DetailBody(AdminPlaybackHistoryState state, AdminActivitySession? session)
+    private FrameworkElement DetailBody(AdminPlaybackHistoryState state, AdminActivitySession? session) => SessionDetailBody(
+        state.DetailLoading, state.DetailError, state.DetailUnavailable, state.Detail, session, () => _controller?.RetryDetail());
+
+    internal static FrameworkElement SessionDetailBody(bool loading, string? failure, bool unavailable, AdminPlaybackHistoryRow? entry,
+        AdminActivitySession? session, Action tryAgain)
     {
         var body = Stack(20);
-        if (state.DetailLoading)
+        if (loading)
         {
             AutomationProperties.SetName(body, U.T(DetailKey + "loading"));
             foreach (var height in new[] { 96, 128, 112 }) body.Children.Add(U.Skeleton(height));
         }
-        else if (state.DetailError is { } error)
+        else if (failure is { } error)
         {
             var icon = A.Icon("circle-alert", 28, A.Destructive);
             icon.HorizontalAlignment = HorizontalAlignment.Center;
@@ -160,12 +171,12 @@ public sealed partial class AdminPlaybackHistoryPage
             }
             var retry = Button(AdminInsightsText.T("web.admin.insights.retry"), "AdminHistoryDetailRetry");
             retry.HorizontalAlignment = HorizontalAlignment.Center;
-            retry.Click += (_, _) => _controller?.RetryDetail();
+            retry.Click += (_, _) => tryAgain();
             body.Children.Add(retry);
         }
-        else if (state.Detail is not { } row || session == null)
+        else if (entry is not { } row || session == null)
         {
-            body.Children.Add(DetailMessage(U.T(state.DetailUnavailable ? "admin.native.playbackAudit.detailUnavailable" : DetailKey + "notFound")));
+            body.Children.Add(DetailMessage(U.T(unavailable ? "admin.native.playbackAudit.detailUnavailable" : DetailKey + "notFound")));
         }
         else
         {
@@ -358,7 +369,7 @@ public sealed partial class AdminPlaybackHistoryPage
         return badges;
     }
 
-    private static FrameworkElement DetailFooter(AdminPlaybackHistoryRow row)
+    internal static FrameworkElement DetailFooter(AdminPlaybackHistoryRow row)
     {
         var actions = new LogsWrapPanel { Spacing = 8, Margin = new(16, 10, 16, 12) };
         var logs = Inline(8);
