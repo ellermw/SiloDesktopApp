@@ -270,14 +270,8 @@ internal static class DetailLeaveReturnNativeFixture
             var host = (Border)page.FindName("TrailerWebViewHost");
             var elapsed = Stopwatch.StartNew();
             PressTrailer(page);
-            if (waitForChild && host.Child == null)
-            {
-                // Resume after the child setter returns, without polling past a warm browser's startup.
-                var attached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var token = host.RegisterPropertyChangedCallback(Border.ChildProperty, (_, _) => attached.TrySetResult());
-                try { await Task.WhenAny(attached.Task, Task.Delay(TimeSpan.FromSeconds(10))); }
-                finally { host.UnregisterPropertyChangedCallback(Border.ChildProperty, token); }
-            }
+            while (waitForChild && host.Child == null && elapsed.Elapsed < TimeSpan.FromSeconds(10))
+                await Task.Yield();
             var child = host.Child;
             var state = child switch
             {
