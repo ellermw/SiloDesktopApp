@@ -3456,7 +3456,9 @@ _webhookPlexAuthCts?.Cancel();
         grip.DragStarting += (_, args) => { args.Data.SetText(section.Id); args.Data.RequestedOperation = DataPackageOperation.Move; };
         grid.Children.Add(grip);
         var art = new Grid { Width = 72, Height = 60, Visibility = section.Hidden ? Visibility.Collapsed : Visibility.Visible };
-        art.Children.Add(new FontIcon { Glyph = "\uE8B9", FontSize = 22, Foreground = (Brush)Application.Current.Resources["SecondaryTextBrush"] });
+        // Behind the poster peek stands the row's group icon (official rowIcons.ts GROUP_ICONS).
+        art.Children.Add(SiloPlayer.Views.Admin.AdminHomeSectionsUi.Icon(SiloPlayer.Views.Admin.AdminHomeSectionsUi.GroupIconName(
+            SiloPlayer.Core.Services.Admin.AdminHomeSectionsKinds.Group(section.SectionType)), 22, (Brush)Application.Current.Resources["SecondaryTextBrush"]));
         Grid.SetColumn(art, 1); grid.Children.Add(art);
         if (!section.Hidden) AttachHomeRowPeek(art, section);
         var info = new StackPanel { Spacing = 5, VerticalAlignment = VerticalAlignment.Center };

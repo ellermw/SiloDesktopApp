@@ -810,8 +810,15 @@ public sealed partial class SettingsPage
                     var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
                     content.Children.Add(SiloPlayer.Controls.ProfilePicture.Create(profile.Name, profile.AvatarUrl, 24));
                     content.Children.Add(new TextBlock { Text = profile.Name, VerticalAlignment = VerticalAlignment.Center });
+                    // Official: a small key after the name of a profile that has a PIN.
+                    if (profile.HasPin)
+                    {
+                        var key = SiloPlayer.Controls.WebUiIcon.Create("key-round", 14, (Brush)Application.Current.Resources["SecondaryTextBrush"]);
+                        key.VerticalAlignment = VerticalAlignment.Center;
+                        content.Children.Add(key);
+                    }
                     var profileButton = new Button { Content = content, MinHeight = 40 };
-                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(profileButton, profile.Name);
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(profileButton, profile.HasPin ? profile.Name + ", PIN" : profile.Name);
                     profileButton.Click += (_, _) =>
                     {
                         selectedProfile = profile;

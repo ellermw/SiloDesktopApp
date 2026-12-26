@@ -14,7 +14,8 @@ namespace SiloPlayer.Views.Admin;
 
 /// <summary>
 /// Page-local building blocks of the Home sections page: the official lucide icons it draws, the icon tiles of its rows and kind cards,
-/// the pill strip that switches pages and the destructive button look. Nothing here is shared with another page.
+/// the pill strip that switches pages and the destructive button look. The profile's Home rows list in Settings draws the same
+/// group icons; nothing else here is shared with another page.
 /// </summary>
 internal static class AdminHomeSectionsUi
 {
