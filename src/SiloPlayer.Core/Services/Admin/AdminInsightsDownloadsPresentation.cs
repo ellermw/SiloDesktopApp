@@ -119,7 +119,7 @@ public static class AdminInsightsDownloadsPresentation
 
     /// <summary>One decimal at most under 10 and none from 10; a dash when the server could not tell.</summary>
     public static string Speed(double? pace) => pace is not { } value
-        ? AdminInsightsRules.EmDash
+        ? DashboardFormat.Dash
         : T("pace", ("pace", value.ToString(value < 10 ? "#,0.#" : "#,0", CultureInfo.CurrentCulture)));
 
     /// <summary>The instant on the clock of the page's time zone; this machine's clock for a zone it does not know.</summary>
@@ -153,7 +153,7 @@ public static class AdminInsightsDownloadsPresentation
             series ?? NonEmpty(item.MediaTitle) ?? AdminInsightsText.T("web.common.activity.title.file", ("id", item.MediaFileId)),
             series != null ? NonEmpty(item.MediaTitle) : null,
             KindLabel(item.Kind),
-            NonEmpty(item.Username) ?? AdminInsightsRules.EmDash,
+            NonEmpty(item.Username) ?? DashboardFormat.Dash,
             NonEmpty(item.ClientIp),
             app ?? NonEmpty(item.UserAgent) ?? T("unknownApp"),
             app != null ? NonEmpty(item.ClientVersion) : null,
