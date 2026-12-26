@@ -139,7 +139,11 @@ internal static class LiveTvPlaybackNativeFixture
             // WinUI gives a navigation row no way to be pressed from code: this is what its press runs.
             Require(await (Task<bool>)Call(service, "WatchLastChannelAsync", CancellationToken.None)!, "The row had no channel to open.");
 
+            var pressed = Stopwatch.StartNew();
             var first = await screen.Until(state => state.Cover, "No cover came up after the press.");
+            // With nothing in mpv yet: a cover the script holds is not one the viewer sees.
+            while (!await screen.ShowsExitAsync()) Require(pressed.ElapsedMilliseconds < 3000, "The window stayed black after the press, without an Exit.");
+            var seen = pressed.ElapsedMilliseconds;
             Require(service.IsLiveTv && service.State == PlayerState.Expanded && service.ContentId == null, "The channel was not opened as a live one.");
             var dressed = await screen.Until(state => state.Cover && state.Program == "The Lighthouse" && state.Logo && state.Status.Length > 0, "The cover never had all of its channel.");
             Require(dressed.TileAt == first.TileAt, $"The cover moved as its text came: {first.TileAt} to {dressed.TileAt}.");
@@ -163,7 +167,7 @@ internal static class LiveTvPlaybackNativeFixture
             window.AppWindow.ResizeClient(new(1440, 900));
             await screen.Until(state => state.Width > 1200, "The video did not follow the window back.");
             await Until(() => server.Calls.Any(call => call.Method == "PUT" && call.Path.Contains("tv.last_channel", StringComparison.Ordinal)), "The channel was not kept as the last one.");
-            Program.Log("PASS: the sidebar row comes with the capability and its press opens the last channel: cover at once and still, first picture, controls wide and narrow, one capability read, the start's body, last channel kept.");
+            Program.Log($"PASS: the sidebar row comes with the capability and its press opens the last channel: the cover is on the screen after {seen} ms and does not move, then the first picture, controls wide and narrow, one capability read, the start's body, last channel kept.");
         }
 
         private async Task ChannelUpShowsNoBlack()
@@ -179,8 +183,9 @@ internal static class LiveTvPlaybackNativeFixture
             await Task.Delay(300);
             var frames = await film.StopAsync();
             Require(frames.Count > 20, $"Only {frames.Count} frames were seen of the switch.");
-            var dark = frames.Where(frame => frame.Light < 8).ToArray();
-            Require(dark.Length == 0, $"{dark.Length} of {frames.Count} frames of the switch were black, the first {dark.FirstOrDefault().At} ms after the film began.");
+            // The dimmed copy of the last picture is about 45 here, and what a first tune shows is under 10.
+            var dark = frames.Where(frame => frame.Light < 25).ToArray();
+            Require(dark.Length == 0, $"{dark.Length} of {frames.Count} frames of the switch were dark, from {dark.FirstOrDefault().At} to {dark.LastOrDefault().At} ms after the film began, down to {dark.Select(frame => frame.Light).DefaultIfEmpty().Min():0}.");
             var start = server.Calls.Single(call => call.Path == "/api/v2/tv/channels/b/session");
             Require(JsonDocument.Parse(start.Body).RootElement.GetProperty("replace_session_id").GetString() == before.Id, "The switch did not name the session it takes the place of.");
             Require(server.Count("DELETE", "/api/v2/tv/sessions/" + before.Id) == 0 && before.EndReason == "replaced", "The session before was stopped by hand.");
@@ -553,6 +558,17 @@ internal static class LiveTvPlaybackNativeFixture
                 DeleteObject(bitmap);
                 DeleteDC(context);
             }
+        }
+
+        /// <summary>Whether the Exit's own pixels are on the screen.</summary>
+        internal async Task<bool> ShowsExitAsync()
+        {
+            if (!(await QueryAsync()).Rects.TryGetValue("btn_exit", out var exit)) return false;
+            var (pixels, width, height) = await Task.Run(Shot);
+            for (var y = (int)exit.Y; y < Math.Min(height, exit.Y + exit.H); y++)
+                for (var x = (int)exit.X; x < Math.Min(width, exit.X + exit.W); x++)
+                    if (pixels[(y * width + x) * 4] > 200) return true;
+            return false;
         }
 
         /// <summary>Takes what the window shows, again and again, until it is stopped.</summary>

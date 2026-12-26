@@ -8093,7 +8093,7 @@ function state.define_live_tv()
     local live = {
         on = false, hud = {}, cover = { on = false }, shown_cover = {}, stall = {}, tiles = {}, widths = {}, margins = {},
         cover_alpha = 0, picture_alpha = 0, stall_alpha = 0, last_draw = 0, names = {},
-        overlay_ids = { head = 20, cover = 21, frame = 22 }, shown_bitmaps = {}, steps = 5,
+        overlay_ids = { head = 20, cover = 21, frame = 22 }, shown_bitmaps = {}, steps = 5, overhang = 4,
     }
     state.live_tv = live
     local paper, ash, ink = config.text_color, config.dim_text_color, "110E0E"
@@ -8494,7 +8494,8 @@ function state.define_live_tv()
         local ass = assdraw.ass_new()
         -- Under the copy of the last picture it is black. Until the copy is there, the frozen picture itself shows through.
         draw_rect(ass, 0, 0, W, H, "000000", live.scrim and "52" or "00", alpha)
-        show_bitmap("frame", live.frame, 0, 0, W, H, alpha)
+        -- Past the frame on each side: a scaled bitmap is faint at its own edge. LiveCoverBitmap counts on it.
+        show_bitmap("frame", live.frame, -live.overhang, -live.overhang, W + 2 * live.overhang, H + 2 * live.overhang, alpha)
         local room = W - 48 * sc
         if c.hide_tile then show_bitmap("cover")
         else draw_tile(ass, "cover", c.tile_x, c.tile_y, c.tile, W >= 640 * sc and 30 or 24, alpha) end

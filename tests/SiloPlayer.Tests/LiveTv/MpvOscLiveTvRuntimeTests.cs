@@ -188,7 +188,7 @@ public sealed partial class MpvOscRuntimeTests
         hud() handlers['osc-live-frame']('scrim') cover({busy=true, status='Tuning'}) shown()
         assert(has(live.cover_overlay.data, '1a&H52&') and bitmaps[22] == nil, 'the frozen picture shows through until it is copied')
         handlers['osc-live-frame']('picture', 'C:/frame.bgra', '640', '400', '2560', '5', '0') shown()
-        assert(has(live.cover_overlay.data, '1a&H00&') and bitmaps[22] and bitmaps[22].offset == 4 * 640 * 400 * 4 and bitmaps[22].dw == 1440, 'the copy fills the frame')
+        assert(has(live.cover_overlay.data, '1a&H00&') and bitmaps[22] and bitmaps[22].offset == 4 * 640 * 400 * 4 and bitmaps[22].x == -4 and bitmaps[22].dw == 1448, 'the copy goes past the frame on each side')
         handlers['osc-live-tile']('cover', 'C:/cover.bgra', '96', '5', '0')
         handlers['osc-live-tile']('head', 'C:/head.bgra', '48', '5', '0')
         shown(0.1)

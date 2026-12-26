@@ -22,8 +22,12 @@ public static class LiveCoverBitmap
     public const double BlurRadius = 24;
     /// <summary>The bitmap is this wide at most; mpv scales it to the frame, and it is a blur.</summary>
     public const int MaximumWidth = 640;
-    // How softly the picture ends around a button, in layout pixels.
-    private const double HoleFeather = 6;
+    // How softly the picture ends inside a button's edge, in layout pixels: past the edge, the black under
+    // the picture would show as a ring around the button.
+    private const double HoleFeather = 2.5;
+    // The controls draw the bitmap this many frame pixels past each edge of the frame (silo-osc.lua, live.overhang):
+    // a scaled bitmap is faint at its own edge, which would stand around the picture as a thin line.
+    private const int Overhang = 4;
 
     public static (int Width, int Height) TargetSize(int frameWidth, int frameHeight)
     {
@@ -109,7 +113,8 @@ public static class LiveCoverBitmap
             {
                 var strength = 1d;
                 foreach (var hole in holes)
-                    strength = Math.Min(strength, OutsideOf(hole, (x + 0.5) * frameWidth / width, (y + 0.5) * frameHeight / height, feather));
+                    strength = Math.Min(strength, OutsideOf(hole, (x + 0.5) * (frameWidth + 2 * Overhang) / width - Overhang,
+                        (y + 0.5) * (frameHeight + 2 * Overhang) / height - Overhang, feather));
                 if (strength <= 0) continue;
                 var from = (y * width + x) * 3;
                 var at = (y * width + x) * 4;
@@ -125,14 +130,14 @@ public static class LiveCoverBitmap
         return result;
     }
 
-    /// <summary>0 inside the rounded rectangle, 1 a feather outside of it.</summary>
+    /// <summary>1 from the edge of the rounded rectangle on, 0 a feather inside of it.</summary>
     private static double OutsideOf(CoverHole hole, double x, double y, double feather)
     {
         var radius = Math.Min(hole.Radius, Math.Min(hole.Width, hole.Height) / 2);
         var dx = Math.Max(Math.Max(hole.X + radius - x, x - (hole.X + hole.Width - radius)), 0);
         var dy = Math.Max(Math.Max(hole.Y + radius - y, y - (hole.Y + hole.Height - radius)), 0);
         var distance = Math.Sqrt(dx * dx + dy * dy) - radius;
-        return Math.Clamp(distance / feather, 0, 1);
+        return Math.Clamp(1 + distance / feather, 0, 1);
     }
 
     /// <summary>A Gaussian blur, near enough, by three box blurs each way.</summary>

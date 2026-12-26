@@ -39,6 +39,8 @@ public partial class PlayerService
         private Task _line = Task.CompletedTask;
         private Layout? _layout;
         private MpvVideoFrame? _picture;
+        // The last picture is being copied: the cover waits for it, and shows no other ground meanwhile.
+        private bool _copying;
         private TvPlayChannel? _channel;
         private Logo? _logo;
         private string? _logoKey;
@@ -80,7 +82,11 @@ public partial class PlayerService
         {
             // Until the copy is there, the frozen picture itself shows through a dark layer.
             Send("osc-live-frame", "scrim");
-            lock (_gate) _picture = null;
+            lock (_gate)
+            {
+                _picture = null;
+                _copying = true;
+            }
             var copied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             InLine(mpv =>
             {
@@ -90,7 +96,11 @@ public partial class PlayerService
                     var picture = mpv.CaptureVideoFrame(PictureWidth);
                     lock (_gate) _picture = picture;
                 }
-                finally { copied.TrySetResult(); }
+                finally
+                {
+                    lock (_gate) _copying = false;
+                    copied.TrySetResult();
+                }
                 ComposeGround();
             }).ContinueWith(_ => copied.TrySetResult(), TaskScheduler.Default);
             return copied.Task;
@@ -141,6 +151,8 @@ public partial class PlayerService
         private void ComposeGround()
         {
             if (_layout is not { } layout) return;
+            lock (_gate)
+                if (_copying) return;
             var revision = Interlocked.Increment(ref _groundRevision);
             bool Current() => Mine && revision == Interlocked.Read(ref _groundRevision);
             _ = Task.Run(() =>

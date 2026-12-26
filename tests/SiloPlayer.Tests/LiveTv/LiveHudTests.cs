@@ -138,6 +138,8 @@ public sealed class LiveCoverBitmapTests
         Assert.Equal(0, At(130, 46));
         Assert.Equal(0, At(40, 46));
         Assert.InRange(At(130, 90), 80, 82);
+        // Right at its edge the picture is whole: no dark ring stands around the button.
+        Assert.InRange(At(130, 74), 80, 82);
         // Outside its round end, inside its box.
         Assert.True(At(24, 20) > 60);
     }
