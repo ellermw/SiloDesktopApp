@@ -112,7 +112,8 @@ public sealed class ChannelListWindowTests
         using var _ = server.H;
         using var list = Open(server, new() { Search = "channel 1999" }, new(0));
         Assert.Equal(["q=channel 1999"], server.Asked);
-        Assert.Equal(11, list.Total);
+        // 1999, 11999 and 19990 to 19999: every channel whose name holds both words, best match first.
+        Assert.Equal(12, list.Total);
         Assert.Equal("ch-1999", First(list));
 
         list.Open(TvListFilter.Everything, new(1) { FromNumber = "105" });
