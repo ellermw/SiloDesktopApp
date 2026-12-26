@@ -118,8 +118,10 @@ public sealed class AdminTvSourceChannelEditor : IDisposable
 
     /// <summary>What is said of numbering in list order, or null.</summary>
     public string? ListOrderHint => _numberMode == "list_order" ? Text.T("live.channel.listOrderHint") : null;
-    /// <summary>The number the source gives, while another is typed; null when there is none to go back to.</summary>
-    public string? OfferedNumber => _numberMode == "source" && Channel.SourceNumber is { Length: > 0 } number && Number.Trim() != number ? number : null;
+    /// <summary>The number the source gives, where the source numbers its channels; null when it gives none.</summary>
+    public string? SourceNumber => _numberMode == "source" && Channel.SourceNumber is { Length: > 0 } number ? number : null;
+    /// <summary>The source's number, while another is typed; null when there is none to go back to.</summary>
+    public string? OfferedNumber => SourceNumber is { } number && Number.Trim() != number ? number : null;
 
     // --- The guide ----------------------------------------------------------------
 

@@ -157,10 +157,11 @@ public sealed class AdminTvSourceChannelEditTests
     [Fact]
     public void TheSourcesOwnNumberIsOfferedBack() => Run((_, editor) =>
     {
-        Assert.Equal("101", editor.OfferedNumber);
+        Assert.Equal(("101", "101"), (editor.SourceNumber, editor.OfferedNumber));
         Assert.Null(editor.NumberError);
         editor.UseSourceNumber();
-        Assert.Equal(("101", (string?)null), (editor.Number, editor.OfferedNumber));
+        // It is still said once it is the one typed.
+        Assert.Equal(("101", "101", (string?)null), (editor.Number, editor.SourceNumber, editor.OfferedNumber));
         // A number the source gives may stay, whatever it looks like.
         Assert.Null(editor.ListOrderHint);
         return Task.CompletedTask;
