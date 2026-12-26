@@ -291,7 +291,9 @@ public sealed partial class SettingsPage
                 var saved = false;
                 try
                 {
-                    await transfer.ApplyAsync(plan);
+                    // A partial import can already have changed Home's visible anchors.
+                    try { await transfer.ApplyAsync(plan); }
+                    finally { App.Services.GetService<SiloPlayer.Core.Services.HomeOnNow.HomeOnNowStore>()?.NoteRowsWritten(context); }
                     await ViewModel.LoadHomeSectionsCommand.ExecuteAsync(null);
                     if (!api.IsCurrentContext(context) || !_layoutTransferActive) return;
                     WeakReferenceMessenger.Default.Send(new MediaSurfaceChanged(MediaSurfaceChangeKind.HomeLayoutChanged, ""));

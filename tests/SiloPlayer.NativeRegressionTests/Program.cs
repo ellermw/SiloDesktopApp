@@ -1203,6 +1203,16 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
                 await Oct20PlaybackNativeFixture.RunAsync(_window);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "home-on-now")
+            {
+                await HomeOnNowNativeFixture.RunAsync(_window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "home-on-now-editor")
+            {
+                await HomeOnNowNativeFixture.RunEditorAsync(parent, _window);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "home-rows-collections")
             {
                 await HomeRowsCollectionsNativeFixture.RunAsync(parent, _window);

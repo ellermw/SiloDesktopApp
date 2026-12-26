@@ -1670,6 +1670,9 @@
                         <TextBlock Text="Saving your changes…" FontSize="13" Foreground="{StaticResource SecondaryTextBrush}"
                                    Visibility="{x:Bind ViewModel.IsSavingHomeSections, Mode=OneWay, Converter={StaticResource BoolToVis}}" />
 
+                        <TextBlock Text="{x:Bind ViewModel.ErrorMessage, Mode=OneWay}"
+                                   Visibility="{x:Bind ViewModel.ErrorMessage, Mode=OneWay, Converter={StaticResource NullToVis}}"
+                                   Foreground="{StaticResource ErrorBrush}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" />
                         <TextBlock Text="{x:Bind ViewModel.HomeSectionsEditStateMessage, Mode=OneWay}"
                                    Visibility="{x:Bind ViewModel.HomeSectionsEditStateMessage, Mode=OneWay, Converter={StaticResource NullToVis}}"
                                    FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
@@ -1677,7 +1680,8 @@
                                 Visibility="{x:Bind ViewModel.HomeSectionsEditStateMessage, Mode=OneWay, Converter={StaticResource NullToVis}}" />
 
                         <!-- Section items (built in code-behind) -->
-                        <StackPanel x:Name="HomeSectionItemsContainer" Spacing="8" />
+                        <StackPanel x:Name="HomeSectionItemsContainer" Spacing="8"
+                                    IsHitTestVisible="{x:Bind ViewModel.CanEditHomeSections, Mode=OneWay}" />
                     </StackPanel>
                 </Border>
 

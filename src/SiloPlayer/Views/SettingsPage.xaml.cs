@@ -184,6 +184,7 @@ public sealed partial class SettingsPage : Page
 
         ViewModel.LibraryCards.CollectionChanged += LibraryCards_CollectionChanged;
         ViewModel.HomeSections.CollectionChanged += HomeSections_CollectionChanged;
+        ViewModel.HomeOnNowRowsChanged += RebuildHomeSectionItems;
         ViewModel.ImportRuns.CollectionChanged += ImportRuns_CollectionChanged;
         ViewModel.PluginSettingsList.CollectionChanged += PluginSettings_CollectionChanged;
         ViewModel.WatchProviderCards.CollectionChanged += WatchProviderCards_CollectionChanged;
@@ -3407,9 +3408,10 @@ _webhookPlexAuthCts?.Cancel();
     private void RebuildHomeSectionItems()
     {
         HomeSectionItemsContainer.Children.Clear();
-        HomeSectionsCountText.Text = $"{ViewModel.HomeSections.Count} {(ViewModel.HomeSections.Count == 1 ? "row" : "rows")}";
+        var slots = ViewModel.HomeRowSlots();
+        HomeSectionsCountText.Text = $"{slots.Count} {(slots.Count == 1 ? "row" : "rows")}";
 
-        if (ViewModel.HomeSections.Count == 0)
+        if (slots.Count == 0)
         {
             HomeSectionItemsContainer.Children.Add(new TextBlock
             {
@@ -3421,9 +3423,9 @@ _webhookPlexAuthCts?.Cancel();
             return;
         }
 
-        foreach (var section in ViewModel.HomeSections)
+        foreach (var slot in slots)
         {
-            HomeSectionItemsContainer.Children.Add(BuildHomeSectionRow(section));
+            HomeSectionItemsContainer.Children.Add(slot.Section != null ? BuildHomeSectionRow(slot.Section) : BuildHomeOnNowRow(slot.Row!));
         }
     }
 
@@ -3501,8 +3503,9 @@ _webhookPlexAuthCts?.Cancel();
         { section.Featured = !section.Featured; ViewModel.TakeHeroFor(section); RebuildHomeSectionItems(); await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(section.Id); },
             // Official: a row of collections cannot become the hero; a flag it already has can still be cleared.
             section.Featured || !SiloPlayer.Core.Services.HomeRowCollections.Holds(section.SectionType));
-        Action(L("web.home.rows.page.moveToTop", "Move to top"), async () => { ViewModel.HomeSections.Move(ViewModel.HomeSections.IndexOf(section), 0); await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(section.Id); }, ViewModel.HomeSections.FirstOrDefault() != section);
-        Action(L("web.home.rows.page.moveToBottom", "Move to bottom"), async () => { ViewModel.HomeSections.Move(ViewModel.HomeSections.IndexOf(section), ViewModel.HomeSections.Count - 1); await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(section.Id); }, ViewModel.HomeSections.LastOrDefault() != section);
+        var order = ViewModel.HomeRowOrder;
+        Action(L("web.home.rows.page.moveToTop", "Move to top"), () => ViewModel.MoveHomeRowAsync(section.Id, 0), order.FirstOrDefault() != section.Id);
+        Action(L("web.home.rows.page.moveToBottom", "Move to bottom"), () => ViewModel.MoveHomeRowAsync(section.Id, int.MaxValue), order.LastOrDefault() != section.Id);
         menu.Items.Add(new MenuFlyoutSeparator());
         Action(section.IsCustom ? L("web.settings.homeScreen.deleteRow", "Delete row…") : "Remove from my page…", () => RemoveHomeRowAsync(section));
         var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Flyout = menu, Style = (Style)Application.Current.Resources["GhostButtonStyle"], Padding = new Thickness(5) };
@@ -3513,22 +3516,7 @@ _webhookPlexAuthCts?.Cancel();
             art.Visibility = section.Hidden || args.NewSize.Width < 480 ? Visibility.Collapsed : Visibility.Visible;
             shown.MinWidth = 0;
         };
-        row.DragOver += (_, args) =>
-        {
-            if (!ViewModel.CanEditHomeSections || !args.DataView.Contains(StandardDataFormats.Text)) return;
-            args.AcceptedOperation = DataPackageOperation.Move; args.DragUIOverride.Caption = $"Move before {section.DisplayTitle}";
-        };
-        row.Drop += async (_, args) =>
-        {
-            var context = App.Services.GetRequiredService<SettingsApi>().CaptureContext();
-            if (!ViewModel.CanEditHomeSections || !args.DataView.Contains(StandardDataFormats.Text)) return;
-            var sourceId = await args.DataView.GetTextAsync();
-            if (!App.Services.GetRequiredService<SettingsApi>().IsCurrentContext(context)) return;
-            var source = ViewModel.HomeSections.FirstOrDefault(candidate => candidate.Id == sourceId);
-            if (source == null || ReferenceEquals(source, section) || !ViewModel.HomeSections.Contains(section)) return;
-            ViewModel.HomeSections.Move(ViewModel.HomeSections.IndexOf(source), ViewModel.HomeSections.IndexOf(section));
-            await ViewModel.SaveHomeSectionsCommand.ExecuteAsync(source.Id);
-        };
+        AcceptHomeRowDrop(row, section.Id, section.DisplayTitle);
         return row;
     }
     private static Border BuildHomeSectionBadge(string text, bool accent) => new()
@@ -3574,8 +3562,15 @@ _webhookPlexAuthCts?.Cancel();
         {
             var catalog = await LoadAllowedRecipeCatalogAsync();
             if (!Current()) return;
+            // Official: the On Now kind is offered on Home while Live TV is on.
+            if (ViewModel.HomeOnNowOffered && scope == "home") catalog = RecipeGalleryDialog.WithOnNowKind(catalog);
             var selected = await RecipeGalleryDialog.ShowAsync(root, catalog, CurrentHomePageLabel(), Current);
             if (selected is null || !Current()) return;
+            if (selected.SectionType == SiloPlayer.Core.Services.HomeOnNow.HomeOnNowEditRow.Kind)
+            {
+                await ViewModel.AddHomeOnNowRowAsync(selected.Title, RecipeGalleryDialog.OnNowSourceOf(selected.Config), selected.ItemLimit);
+                return;
+            }
 
             ViewModel.AddHomeSection(new SettingsSectionEntry
             {
@@ -3657,7 +3652,7 @@ _webhookPlexAuthCts?.Cancel();
             element.Content = L("web.home.rows.profilePage.resetDescription", "This page goes back to the server's rows.", arguments)
                 + "\n\n" + L("web.home.rows.reset.hidden", "Rows you hid come back.")
                 + "\n" + L("web.home.rows.reset.changed", "Rows you changed go back to their original settings.")
-                + "\n" + L("web.home.rows.reset.added", "Rows you added are deleted.", Args(("rows", ViewModel.HomeSections.Count(row => row.IsCustom))))
+                + "\n" + L("web.home.rows.reset.added", "Rows you added are deleted.", Args(("rows", ViewModel.HomeSections.Count(row => row.IsCustom) + ViewModel.HomeOnNowRows.Count(row => row.Own))))
                 + "\n\n" + L("web.home.rows.reset.otherPages", "Your other pages and profiles don't change.");
         });
         var result = await dialog.ShowAsync();

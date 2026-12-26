@@ -172,16 +172,26 @@ public sealed partial class TvReadCoordinator
     /// Marks or unmarks a channel as the profile's favorite. The star turns at once everywhere the channel is held, and
     /// turns back if the server refuses; then this throws. Ends when the lists have been read again.
     /// </summary>
-    public async Task SetFavoriteAsync(string channelId, bool favorite)
+    public Task SetFavoriteAsync(string channelId, bool favorite)
+        => SetFavoriteAsync(CaptureIdentityContext(), channelId, favorite, null);
+
+    internal bool? PendingFavorite(string channelId)
     {
         var viewer = Current();
+        lock (Gate) return viewer.Favorites.GetValueOrDefault(channelId)?.Desired;
+    }
+
+    internal async Task SetFavoriteAsync(ApiIdentityContext owner, string channelId, bool favorite, Action<bool>? rollback)
+    {
+        var viewer = Current();
+        if (viewer.Identity != owner) throw new OperationCanceledException("Live viewer changed.");
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         FavoriteWrites writes;
         Task? previous;
         lock (Gate)
         {
             if (!viewer.Favorites.TryGetValue(channelId, out writes!))
-                viewer.Favorites[channelId] = writes = new(FavoriteLocked(channelId) ?? !favorite);
+                viewer.Favorites[channelId] = writes = new(rollback != null ? !favorite : FavoriteLocked(channelId) ?? !favorite);
             previous = writes.Tail;
             writes.Tail = done.Task;
             writes.Desired = favorite;
@@ -203,6 +213,7 @@ public sealed partial class TvReadCoordinator
                 }
                 if (latest)
                 {
+                    rollback?.Invoke(writes.Confirmed);
                     Turn();
                     // An isolated refusal is definitive. A lost reply or a series of changes
                     // needs the actual star, even if the lineup revision did not move.
@@ -232,7 +243,11 @@ public sealed partial class TvReadCoordinator
         void Release()
         {
             lock (Gate)
-                if (writes.Tail == done.Task && viewer.Favorites.GetValueOrDefault(channelId) == writes) viewer.Favorites.Remove(channelId);
+            {
+                if (writes.Tail != done.Task || viewer.Favorites.GetValueOrDefault(channelId) != writes) return;
+                viewer.Favorites.Remove(channelId);
+            }
+            ListsWritten?.Invoke(viewer.Identity);
         }
 
         void Turn()
@@ -278,7 +293,8 @@ public sealed partial class TvReadCoordinator
     {
         var viewer = Current();
         if (viewer.Identity != owner) throw new OperationCanceledException("Live viewer changed.");
-        await _api.SetCollectionHiddenAsync(owner, collectionId, hidden).ConfigureAwait(false);
+        try { await _api.SetCollectionHiddenAsync(owner, collectionId, hidden).ConfigureAwait(false); }
+        finally { ListsWritten?.Invoke(owner); }
         await ReloadAfterOwnWriteAsync(viewer).ConfigureAwait(false);
     }
 }
