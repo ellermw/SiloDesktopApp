@@ -9,7 +9,7 @@ using static SiloPlayer.Tests.DirectConnectionSamples;
 
 namespace SiloPlayer.Tests;
 
-/// <summary>App rule 8: the paired speed test of an enrolled device, with its receipts; any other device measures as before.</summary>
+/// <summary>App rule 8: paired and regular speed tests return the receipts their hosts supply.</summary>
 public sealed class DirectConnectionProbeTests
 {
     private const string MediaPath = "/base/api/v2/stream/bandwidth-probe/fixture";
@@ -82,28 +82,54 @@ public sealed class DirectConnectionProbeTests
         => new(200, "OK", receipt == null ? Array.Empty<(string, string)>() : new[] { (SiloApiClient.ConnectionReceiptHeader, receipt!) }, new byte[128_001],
             TimeSpan.FromMilliseconds(550));
 
-    [Fact]
-    public async Task DirectConnectionDeviceNotEnrolledMeasuresExactlyAsBefore()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(RegularReceipt)]
+    public async Task DirectConnectionDeviceNotEnrolledMeasuresExactlyAsBefore(string? receipt)
     {
-        var probe = new Probe(null);
+        var probe = new Probe(null) { Wire = { RegularReceiptValue = receipt } };
         var result = await probe.TestAsync();
         Assert.True(result.Kbps >= 100);
         Assert.DoesNotContain("media_transport", Assert.Single(probe.Wire.ProbeQueries));
         Assert.Empty(Assert.Single(probe.Wire.MediaRequests).DeviceIds);
         var posted = Assert.Single(probe.Wire.Results);
-        Assert.False(posted.TryGetProperty("connection_receipt", out _));
+        if (receipt == null) Assert.False(posted.TryGetProperty("connection_receipt", out _));
+        else Assert.Equal(receipt, posted.GetProperty("connection_receipt").GetString());
         Assert.Null(probe.Service.LastDirectProbe);
     }
 
-    [Fact]
-    public async Task DirectConnectionSignedInButNotEnrolledMeasuresExactlyAsBefore()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(RegularReceipt)]
+    public async Task DirectConnectionSignedInButNotEnrolledMeasuresExactlyAsBefore(string? receipt)
     {
         await using var rig = new DirectConnectionRoutingRig();
         await rig.SignInAsync();
-        var probe = new Probe(rig.Routing);
+        var probe = new Probe(rig.Routing) { Wire = { RegularReceiptValue = receipt } };
         await probe.TestAsync();
         Assert.DoesNotContain("media_transport", Assert.Single(probe.Wire.ProbeQueries));
-        Assert.False(Assert.Single(probe.Wire.Results).TryGetProperty("connection_receipt", out _));
+        var posted = Assert.Single(probe.Wire.Results);
+        if (receipt == null) Assert.False(posted.TryGetProperty("connection_receipt", out _));
+        else Assert.Equal(receipt, posted.GetProperty("connection_receipt").GetString());
+        Assert.Empty(rig.Server.Requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RegularProbeReturnsTheHostsReceiptWhileTheHelperRestarts(bool redirectRegular)
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        rig.Engine.Raise(new DirectEngineExited(1, true));
+        await rig.Service.SettleAsync();
+        Assert.Equal(DirectConnectionState.Starting, rig.Service.Status.State);
+        Assert.Empty(rig.Api.Withdrawals);
+        var probe = new Probe(rig.Routing) { Wire = { RedirectRegular = redirectRegular } };
+        var result = await probe.TestAsync();
+        Assert.DoesNotContain("media_transport", Assert.Single(probe.Wire.ProbeQueries));
+        Assert.Equal(RegularReceipt, result.ConnectionReceipt);
+        Assert.Equal(RegularReceipt, Assert.Single(probe.Wire.Results).GetProperty("connection_receipt").GetString());
         Assert.Empty(rig.Server.Requests);
     }
 

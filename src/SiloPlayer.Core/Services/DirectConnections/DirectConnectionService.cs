@@ -423,14 +423,12 @@ public sealed class DirectConnectionService : IAsyncDisposable
         switch (read.Outcome)
         {
             case DirectConnectionsCapabilityOutcome.Document:
-                _refetchFailures = 0;
                 _capability = read.Capability;
                 _etag = read.ETag;
                 _serverSupport = true;
                 Evaluate(session, message.Identity);
                 break;
             case DirectConnectionsCapabilityOutcome.NotModified:
-                _refetchFailures = 0;
                 if (_capability == null) { _etag = null; BeginRefetch(); }
                 else { _serverSupport = true; Evaluate(session, message.Identity); }
                 break;
@@ -490,11 +488,14 @@ public sealed class DirectConnectionService : IAsyncDisposable
                 OnSessionChanged(session, () => ScheduleRefetch(SessionRaceRetry));
                 return;
             }
-            // A server whose identity cannot be read does not enroll.
-            Disable("server_identity");
+            // A failed read is not an identity change. Keep the established helper, but do not apply
+            // new host parameters or start a helper until the identity is confirmed again.
+            if (identity?.Outcome != DirectConnectionServerIdentityOutcome.Failed || _engineInstance == 0 || _engineServerId == null)
+                Disable("server_identity");
             ScheduleRefetch(Backoff(ref _refetchFailures, null));
             return;
         }
+        _refetchFailures = 0;
         _serverId = serverId;
         if (_engineInstance != 0 && !string.Equals(_engineServerId, serverId, StringComparison.Ordinal))
         {

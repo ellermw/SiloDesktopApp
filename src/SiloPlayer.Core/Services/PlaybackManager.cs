@@ -299,6 +299,10 @@ public partial class PlaybackManager : IDisposable
         if (!RequiresReplayReplacement(decision) || request.WatchPartyPreparation != null || canReplace?.Invoke() == false) return decision;
 
         ct.ThrowIfCancellationRequested();
+        request.MediaTransport = await StartMediaTransportAsync(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (canReplace?.Invoke() == false || !_apiClient.IsCurrentIdentityContext(owner))
+            throw new OperationCanceledException("Playback start owner changed.", ct);
         request.PlaybackAttemptId = Guid.NewGuid().ToString();
         return await _playbackApi.StartPlaybackV3Async(request, ct, owner, summaryWaitToken ?? ct).ConfigureAwait(false);
     }
@@ -977,8 +981,8 @@ public partial class PlaybackManager : IDisposable
         }
 
         // A lost direct path is a path failure, not a recipe failure (app rule 6): the plan that was playing stays eligible.
-        var recoveryAttempt = failure == null || pathFailure
-            ? null
+        var recoveryAttempt = failure == null ? null
+            : pathFailure ? _recoveryAttemptHistory.Snapshot()
             : _recoveryAttemptHistory.PrepareFailure(plan.PlanAttemptKey);
         var request = new PlaybackReplanRequestV3
         {
@@ -1023,7 +1027,8 @@ public partial class PlaybackManager : IDisposable
             try
             {
                 // Retry the exact request, including its replan ID and failed plan.
-                decision = await _playbackApi.ReplanPlaybackV3Async(sessionId, request, ct).ConfigureAwait(false);
+                decision = await _playbackApi.ReplanPlaybackV3Async(sessionId, request, ct,
+                    outageOwner: pathFailure ? currentOwner : null).ConfigureAwait(false);
                 break;
             }
             catch (Exception ex) when (invalidateCopy && attempt == 1 && ex is
@@ -1067,8 +1072,8 @@ public partial class PlaybackManager : IDisposable
 
         void CommitHistory()
         {
-            if (replacement == null && recoveryAttempt != null) _recoveryAttemptHistory.CommitFailure(recoveryAttempt);
-            else _recoveryAttemptHistory.Reset();
+            if (replacement != null || recoveryAttempt == null) _recoveryAttemptHistory.Reset();
+            else if (!pathFailure) _recoveryAttemptHistory.CommitFailure(recoveryAttempt);
         }
         void Publish(PlaybackStartResponse accepted, string streamUrl)
         {

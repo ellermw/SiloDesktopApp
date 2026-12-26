@@ -41,15 +41,16 @@ public static class DirectConnectionPresentation
     ];
 
     /// <summary>
-    /// Direct connections can apply to the signed-in server: a service is attached and that server answered a direct-connections
-    /// capability document (in any state). Otherwise nothing about them is shown.
+    /// Show the setting after a capability document, or while a saved Direct only choice can block playback
+    /// on the signed-in server before the first successful read.
     /// </summary>
-    public static bool Applies(DirectConnectionStatus? status) => status is { ServerSupport: true };
+    public static bool Applies(DirectConnectionStatus? status) => status is { ServerSupport: true } or
+        { ServerSupport: null, ServerUrl: { Length: > 0 }, ConnectionPath: DirectConnectionValues.PathDirectOnly };
 
     public static bool Applies(DirectMediaRouting? routing) => Applies(routing?.Service?.Status);
 
     /// <summary>The status line under the Settings row, from the service's state and reason.</summary>
-    public static string StatusText(DirectConnectionStatus status) => status.State switch
+    public static string StatusText(DirectConnectionStatus status) => status.ServerSupport == null ? NotAvailableText : status.State switch
     {
         DirectConnectionState.Enrolled => ReadyText,
         DirectConnectionState.Starting or DirectConnectionState.Enrolling => SettingUpText,

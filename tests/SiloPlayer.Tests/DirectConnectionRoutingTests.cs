@@ -230,6 +230,29 @@ public sealed class DirectConnectionRoutingTests
     }
 
     [Fact]
+    public async Task FailedIdentityRefetchKeepsTheEnrolledGatewayUntilIdentityChanges()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        await rig.PathAsync();
+        var transport = rig.Routing.Bind(ServerUrl, "direct", null)!;
+        rig.Api.Capability = () => new(DirectConnectionsCapabilityOutcome.NotModified);
+        rig.Api.Identity = () => new(DirectConnectionServerIdentityOutcome.Failed);
+        rig.Service.Refetch();
+        await rig.Service.SettleAsync();
+        Assert.True(rig.Service.CanRequestDirect);
+        Assert.False(transport.IsUnavailable);
+        Assert.Same(transport, rig.Routing.Bind(ServerUrl, "direct", transport));
+        Assert.Single(rig.Api.Enrolls);
+
+        rig.Api.Identity = () => new(DirectConnectionServerIdentityOutcome.Identity, OtherServerId);
+        rig.Clock.Advance(DirectConnectionService.FailureRetryStart);
+        await rig.Service.SettleAsync();
+        Assert.True(transport.IsUnavailable);
+        Assert.False(rig.Service.CanRequestDirect);
+    }
+
+    [Fact]
     public async Task DirectConnectionHelperExitMakesItsSessionsUnavailable()
     {
         await using var rig = new DirectConnectionRoutingRig();

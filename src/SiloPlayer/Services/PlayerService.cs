@@ -1235,6 +1235,16 @@ public partial class PlayerService : IDisposable
             {
                 session = await manager.ReplanSeekAsync(source, ct).ConfigureAwait(false);
             }
+            catch (PlaybackPlanTerminalException terminal) when (terminal.Reason == DirectMediaRouting.DirectOnlyUnavailableReason)
+            {
+                // A seek re-anchor cannot move a regular session onto Direct. Stop with the switch action
+                // instead of resuming a path the viewer no longer allows after every refused seek.
+                if (!ct.IsCancellationRequested && generation == Volatile.Read(ref _seekRestartGeneration) &&
+                    ReferenceEquals(manager, _playbackManager) && ReferenceEquals(session, manager.CurrentSession) &&
+                    !manager.CurrentSessionEnded)
+                    EnterPlaybackTerminalState(terminal, mediaPosition, "seek-reanchor", seekPaused, session);
+                return;
+            }
             catch (Exception refusal) when (invalidatingCopy && refusal is
                 PlaybackPlanTerminalException { ReplanPreservedTransport: true } or ApiException { ReplanPreservedTransport: true } or
                 OperationCanceledException { InnerException: ApiException { ReplanPreservedTransport: true } })

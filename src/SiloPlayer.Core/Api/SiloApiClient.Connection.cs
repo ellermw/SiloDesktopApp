@@ -16,8 +16,8 @@ public partial class SiloApiClient
         => MeasurePlaybackConnectionAsync(owner, capability, manual, transport, ct, mediaTransport: null, direct: null);
 
     /// <summary>
-    /// Measures the connection. <paramref name="mediaTransport"/> (a leg of the paired test) adds the query parameter and records
-    /// the probe host's receipt. A <c>direct</c> leg (<paramref name="direct"/>) sends the authenticated probe GET through
+    /// Measures the connection and records any receipt the probe host supplies. <paramref name="mediaTransport"/> adds the query
+    /// parameter for a paired test. A <c>direct</c> leg (<paramref name="direct"/>) sends the authenticated probe GET through
     /// the gateway on the saved base URL. It follows no redirect and never refreshes a token there. An unroutable leg throws
     /// <see cref="DirectProbeNotDirectException"/>.
     /// </summary>
@@ -52,7 +52,8 @@ public partial class SiloApiClient
         }
         response.EnsureSuccessStatusCode();
         string? receipt = null;
-        if (mediaTransport != null && response.Headers.TryGetValues(ConnectionReceiptHeader, out var receipts) &&
+        // A server lease can outlive the local helper or belong to another window on this device.
+        if (response.Headers.TryGetValues(ConnectionReceiptHeader, out var receipts) &&
             receipts.FirstOrDefault() is { Length: > 0 and <= MaxConnectionReceiptLength } value)
             receipt = value;
         using var body = await response.Content.ReadAsStreamAsync(firstByte.Token).ConfigureAwait(false);

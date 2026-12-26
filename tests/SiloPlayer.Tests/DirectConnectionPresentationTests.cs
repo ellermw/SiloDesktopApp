@@ -29,6 +29,21 @@ public sealed class DirectConnectionPresentationTests
     }
 
     [Fact]
+    public async Task SavedDirectOnlyCanBeChangedWhileCapabilityIsUnknown()
+    {
+        await using var rig = new DirectConnectionRoutingRig(DirectConnectionValues.PathDirectOnly);
+        rig.Api.Capability = () => new(DirectConnectionsCapabilityOutcome.DependencyUnavailable);
+        await rig.SignInAsync();
+        Assert.True(rig.Routing.RequiresDirect(ServerUrl));
+        Assert.True(DirectConnectionPresentation.Applies(rig.Service.Status));
+        Assert.Equal(DirectConnectionPresentation.NotAvailableText, DirectConnectionPresentation.StatusText(rig.Service.Status));
+        Assert.False(DirectConnectionPresentation.Applies(rig.Service.Status with { ServerSupport = false }));
+        rig.Routing.SetConnectionPath(DirectConnectionValues.PathAutomatic);
+        await rig.Service.SettleAsync();
+        Assert.False(DirectConnectionPresentation.Applies(rig.Service.Status));
+    }
+
+    [Fact]
     public async Task DirectConnectionRowFollowsTheServerAndRaisesChanged()
     {
         await using var rig = new DirectConnectionRoutingRig();

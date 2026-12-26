@@ -23,6 +23,7 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
     private readonly Button _reset = new Button { Content = "Reset", MinHeight = 36 }.Keyed("web.settings.playbackConnection.reset");
     private readonly StackPanel _buffering = new() { Spacing = 16 };
     private readonly StackPanel _connection = new() { Spacing = 16 };
+    private readonly StackPanel _speedBlock = new() { Spacing = 16 };
     private readonly Border _bufferingBorder;
     private readonly Border _limitBorder;
     private readonly TextBlock _connectionTitle = new TextBlock { Text = "Connection", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold }.Keyed("web.settings.playbackConnection.title");
@@ -60,8 +61,9 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
         speedLabel.Children.Add(Label("Connection speed").Keyed("web.settings.playbackConnection.speed")); speedLabel.Children.Add(_reading);
         // Retained in Settings: the view model re-reads its summaries, then this view re-renders them.
         AppLocalization.Register(this, () => { _vm.RefreshConnectionLocale(); Render(); });
-        _connection.Children.Add(Row(speedLabel, _test));
-        _connection.Children.Add(_message); _connection.Children.Add(_budget);
+        _speedBlock.Children.Add(Row(speedLabel, _test));
+        _speedBlock.Children.Add(_message); _speedBlock.Children.Add(_budget);
+        _connection.Children.Add(_speedBlock);
         foreach (var (value, key, english) in DirectConnectionPresentation.Options)
             _path.Items.Add(new ComboBoxItem { Content = english, Tag = value }.Keyed(key));
         AutomationProperties.SetName(_path, "Connection path"); _path.KeyedName(DirectConnectionPresentation.LabelKey);
@@ -183,15 +185,14 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
         _path.HorizontalAlignment = _mode.HorizontalAlignment;
     }
     private void DirectConnectionsChanged() => DispatcherQueue.TryEnqueue(RenderConnectionPath);
-    /// <summary>
-    /// The Connection path row and its status line exist in the section only while direct connections apply to the signed-in
-    /// server (a service is attached and the server answered a capability document); otherwise the section is as before.
-    /// </summary>
+    /// <summary>Speed and direct support are independent; either can make the section visible.</summary>
     private void RenderConnectionPath()
     {
         if (!DispatcherQueue.HasThreadAccess) { DispatcherQueue.TryEnqueue(RenderConnectionPath); return; }
         var status = _routing?.Service?.Status;
         var applies = _loaded && DirectConnectionPresentation.Applies(status);
+        _speedBlock.Visibility = _vm.ConnectionSpeedSupported ? Visibility.Visible : Visibility.Collapsed;
+        _connectionBorder.Visibility = _vm.ConnectionSpeedSupported || applies ? Visibility.Visible : Visibility.Collapsed;
         var shown = _connection.Children.Contains(_pathBlock);
         if (!applies)
         {
@@ -219,7 +220,6 @@ public sealed class PlaybackConnectionSettingsControl : UserControl
         try
         {
             _bufferingBorder.Visibility = _vm.BufferingQualitySupported ? Visibility.Visible : Visibility.Collapsed;
-            _connectionBorder.Visibility = _vm.ConnectionSpeedSupported ? Visibility.Visible : Visibility.Collapsed;
             _mode.IsEnabled = _vm.BufferingQualitySupported && !_vm.ConnectionSettingsBusy;
             _mode.SelectedItem = _mode.Items.OfType<ComboBoxItem>().FirstOrDefault(i => Equals(i.Tag, _vm.BufferingQualityMode));
             _test.IsEnabled = _vm.ConnectionSpeedSupported && !_vm.ConnectionSettingsBusy;

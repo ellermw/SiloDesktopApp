@@ -17,6 +17,8 @@ public sealed class DirectConnectionPlaybackTests
     {
         public string? StartAnswer, ReplanAnswer;
         public bool ReplaceFirstStart, Multipart, ReplaceReplan;
+        public Func<Task>? BeforeReplacementRequired;
+        public int UnreachableReplans;
         private int _starts;
         public List<(string Path, JsonElement Body)> Requests { get; } = [];
 
@@ -25,7 +27,14 @@ public sealed class DirectConnectionPlaybackTests
             var path = request.RequestUri!.AbsolutePath;
             var text = request.Content == null ? "{}" : await request.Content.ReadAsStringAsync(ct);
             lock (Requests) Requests.Add((path, JsonDocument.Parse(text.Length == 0 ? "{}" : text).RootElement.Clone()));
+            if (path.EndsWith("/replan") && UnreachableReplans > 0)
+            {
+                UnreachableReplans--;
+                throw new HttpRequestException("Network unavailable");
+            }
             if (ReplaceFirstStart && path.EndsWith("/api/v2/playback/start") && Interlocked.Increment(ref _starts) == 1)
+            {
+                if (BeforeReplacementRequired != null) await BeforeReplacementRequired();
                 return new(HttpStatusCode.Created)
                 {
                     Content = new StringContent("""
@@ -33,6 +42,7 @@ public sealed class DirectConnectionPlaybackTests
                             {"reason":"replacement_required","retryable":true,"message":"Fixture diagnostic."}}
                         """, Encoding.UTF8, "application/json"),
                 };
+            }
             if (ReplaceReplan && path.EndsWith("/replan"))
                 return new(HttpStatusCode.OK)
                 {
@@ -204,6 +214,51 @@ public sealed class DirectConnectionPlaybackTests
         Assert.Equal(DirectMediaTransportValues.Regular, replanned.MediaTransport);
         Assert.Null(replanned.DirectTransport);
         Assert.Same(replanned, playback.Manager.CurrentSession);
+    }
+
+    [Fact]
+    public async Task DirectLossRetriesTheSameRegularReplanWhenHttpsIsAlsoDown()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        using var playback = new Playback(rig.Routing);
+        playback.Wire.StartAnswer = "direct";
+        var session = await playback.StartAsync();
+        session.DirectTransport!.MarkUnavailable(DirectMediaPathClassifier.PathNotReady);
+        playback.Wire.UnreachableReplans = 3; // Initial delivery and both fast retries.
+
+        var regular = await playback.Manager.ReplanRegularAfterDirectLossAsync(30, session);
+        var requests = playback.Wire.Bodies("/replan");
+        Assert.Equal(4, requests.Count);
+        Assert.Equal("regular", requests[0].GetProperty("media_transport").GetString());
+        Assert.All(requests, body => Assert.Equal(requests[0].GetRawText(), body.GetRawText()));
+        Assert.Same(regular, playback.Manager.CurrentSession);
+        Assert.Null(regular.DirectTransport);
+    }
+
+    [Fact]
+    public async Task DirectLossKeepsPriorRecipeFailuresWithoutConsumingAnotherAttempt()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.EnrolledAsync();
+        using var playback = new Playback(rig.Routing);
+        playback.Wire.StartAnswer = playback.Wire.ReplanAnswer = "direct";
+        var first = await playback.StartAsync();
+        const string failedKey = "v3:0000000000000001";
+        first.ProtocolPlan!.PlanAttemptKey = failedKey;
+        var second = await playback.Manager.RecoverPlaybackFailureAsync(20, "decoder_or_transport_error");
+        second.DirectTransport!.MarkUnavailable(DirectMediaPathClassifier.PathNotReady);
+        playback.Wire.ReplanAnswer = "regular";
+        var regular = await playback.Manager.ReplanRegularAfterDirectLossAsync(30, second);
+        await playback.Manager.RecoverPlaybackFailureAsync(40, "decoder_or_transport_error");
+
+        var requests = playback.Wire.Bodies("/replan");
+        Assert.Equal(3, requests.Count);
+        Assert.Equal(2, requests[1].GetProperty("attempt_count").GetInt32());
+        Assert.Equal(failedKey, Assert.Single(requests[1].GetProperty("attempted_plan_keys").EnumerateArray()).GetString());
+        Assert.Equal(2, requests[2].GetProperty("attempt_count").GetInt32());
+        Assert.Equal(new[] { failedKey, regular.PlanAttemptKey },
+            requests[2].GetProperty("attempted_plan_keys").EnumerateArray().Select(key => key.GetString()));
     }
 
     [Fact]
@@ -420,6 +475,28 @@ public sealed class DirectConnectionPlaybackTests
         // A quality change on a lost direct path would have to ask for regular: refused, never sent.
         await Assert.ThrowsAsync<PlaybackPlanTerminalException>(() => playback.Manager.ReplanQualityAsync("720p", 0));
         Assert.Empty(playback.Wire.Bodies("/replan"));
+    }
+
+    [Fact]
+    public async Task StartReplayReplacementRechecksTransportAfterEnrollment()
+    {
+        await using var rig = new DirectConnectionRoutingRig();
+        await rig.SignInAsync();
+        using var playback = new Playback(rig.Routing);
+        playback.Wire.ReplaceFirstStart = true;
+        playback.Wire.BeforeReplacementRequired = async () =>
+        {
+            rig.Routing.SetConnectionPath(DirectConnectionValues.PathDirectOnly);
+            await rig.StartHelperAsync();
+            await rig.PathAsync();
+        };
+        playback.Wire.StartAnswer = "direct";
+        var session = await playback.StartAsync();
+        var starts = playback.Wire.Bodies("/api/v2/playback/start");
+        Assert.Equal(2, starts.Count);
+        Assert.Equal("regular", starts[0].GetProperty("media_transport").GetString());
+        Assert.Equal("direct", starts[1].GetProperty("media_transport").GetString());
+        Assert.NotNull(session.DirectTransport);
     }
 
     [Fact]

@@ -99,7 +99,7 @@ internal static class ConnectionSpeedTestOct24NativeFixture
             Check(server.Reports == savedBeforePreferenceFailure + 1, "A failed optional preference left Test speed silently unavailable.");
             server.RejectPreferenceRead = false;
             await vm.LoadConnectionSettingsAsync();
-            await CheckConnectionPathAsync(parent, player, vm, fixtureWindow);
+            await CheckConnectionPathAsync(parent, player, vm, fixtureWindow, server);
             Program.Log("PASS: real hardened HTTP307 signed-probe redirect, account-only discovery, no identity/PIN leak to media host, accurate bytes/timing/manual report, saved connection reading+Auto budget, Testing state, profile-default immediate buffering save and override clearing, Never-mode hiding,429 expiration, distinct save failure, playback exclusion and settings-unload cancellation; native800/360 screenshots captured. No live server credentials or physical speed benchmark used.");
         }
         finally { observer.Retire(); parent.Children.Remove(control); fixtureWindow.AppWindow.Resize(originalWindowSize); slot.SetValue(null, original); }
@@ -108,8 +108,14 @@ internal static class ConnectionSpeedTestOct24NativeFixture
     /// Direct connections: the Connection path row and its status line. Without a service, and for a server that has not answered
     /// a capability document, the section is exactly as before; the row follows the service's published state.
     /// </summary>
-    private static async Task CheckConnectionPathAsync(StackPanel parent, PlayerService player, SettingsViewModel vm, Window window)
+    private static async Task CheckConnectionPathAsync(StackPanel parent, PlayerService player, SettingsViewModel vm, Window window, ProbeServer server)
     {
+        static bool Visible(DependencyObject element)
+        {
+            for (DependencyObject? node = element; node != null; node = VisualTreeHelper.GetParent(node))
+                if (node is UIElement { Visibility: Visibility.Collapsed }) return false;
+            return true;
+        }
         const string limit = "This account has reached its limit of devices for direct connections.";
         var heights = new Dictionary<double, double>();
         bool HasRow(FrameworkElement root) => All<TextBlock>(root).Any(t => t.Text == "Connection path");
@@ -205,6 +211,13 @@ internal static class ConnectionSpeedTestOct24NativeFixture
             await Until(() => !HasRow(control));
             await At(control, 800, null);
             Check(Math.Abs(control.ActualHeight - heights[800]) < 1, "The Connection section did not return to its former layout.");
+            server.RejectCapabilities = true;
+            await vm.LoadConnectionSettingsAsync();
+            Check(!vm.ConnectionSpeedSupported, "The failed capability read still advertised speed tests.");
+            await fake.ForceAsync(DirectConnectionState.Enrolled, null);
+            await Until(() => HasRow(control));
+            Check(Visible(PathSelector(control)), "A speed capability failure hid the Connection path selector.");
+            Check(!All<TextBlock>(control).Any(t => t.Text == "Connection speed" && Visible(t)), "An unsupported speed test is visible.");
             Program.Log("PASS: Connection path row hidden without a service and before a capability answer, shown for a server that answered, Automatic + ready and Direct only + device-limit status lines, selection through PlayerService.SetConnectionPath persisted, hidden again for a server without the document; dc-connection captures at 800/360.");
         }
         finally
@@ -267,6 +280,7 @@ internal static class ConnectionSpeedTestOct24NativeFixture
         internal string Origin { get; }
         internal int Reports, MediaRequests, Writes, Clears, ReportedRate;
         internal long RequestedSize;
+        internal bool RejectCapabilities;
         internal bool Manual, ProxyIdentityFree = true, AccountIdentityPresent = true, NoPinGrant = true, ProfileDefault, RateLimited, RejectSave, RejectPreferenceRead;
         private string _mode = "always";
         internal ProbeServer()
@@ -309,6 +323,7 @@ internal static class ConnectionSpeedTestOct24NativeFixture
                     using var json = await JsonDocument.ParseAsync(ctx.Request.InputStream); _mode = json.RootElement.GetProperty("value").GetString()!; ProfileDefault = ctx.Request.QueryString["scope"] == "profile"; Interlocked.Increment(ref Writes);
                     await Json(ctx, new { }); return;
                 }
+                if (path == "/api/v2/playback/capabilities" && RejectCapabilities) { ctx.Response.StatusCode = 503; return; }
                 if (path == "/api/v2/playback/capabilities") { await Json(ctx, new { features = new[] { "connection_speed_v1", "buffering_quality_v1" }, bandwidth_probe_url = "/api/v2/playback/bandwidth-probe?media_path=true", bandwidth_probe_automatic = false }); return; }
                 if (path == "/api/v2/settings/values/effective") { if (RejectPreferenceRead) { ctx.Response.StatusCode = 503; return; } await Json(ctx, new { items = new[] { new { key = "playback.buffering_quality_mode", value = _mode, source = Clears == 0 ? "profile_device" : "profile" } } }); return; }
                 if (path == "/api/v2/playback/connection")

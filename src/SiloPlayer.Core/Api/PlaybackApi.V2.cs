@@ -140,7 +140,8 @@ public partial class PlaybackApi
         return body;
     }
 
-    private async Task<PlaybackDecisionResponseV3> ReplanV2Async(string sessionId, PlaybackReplanRequestV3 request, CancellationToken ct)
+    internal async Task<PlaybackDecisionResponseV3> ReplanPlaybackV3Async(string sessionId, PlaybackReplanRequestV3 request,
+        CancellationToken ct, Func<bool>? outageOwner)
     {
         var state = Session(sessionId);
         request.InstallationId = state.InstallationId;
@@ -154,7 +155,7 @@ public partial class PlaybackApi
         var decision = await RetryDeliveryAsync(token => client.SendIdentityBoundRequestAsync<PlaybackDecisionResponseV3>(state.Context, HttpMethod.Post,
             $"/api/v2/playback/{Uri.EscapeDataString(sessionId)}/replan", request, token),
             state.Context, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(20), ct, retryDependencyUnavailable: true,
-            replan: true).ConfigureAwait(false);
+            replan: true, outageOwner: outageOwner).ConfigureAwait(false);
         EnsureAuthority(state.Context);
         return decision;
     }
@@ -382,9 +383,11 @@ public partial class PlaybackApi
 
     private async Task<T> RetryDeliveryAsync<T>(Func<CancellationToken, Task<T>> deliver, ApiIdentityContext authority,
         TimeSpan budget, TimeSpan perRequest, CancellationToken ct, bool retryDependencyUnavailable = false,
-        bool replan = false)
+        bool replan = false, Func<bool>? outageOwner = null)
     {
         var ambiguousDelivery = false;
+        // Only the regular fallback after a direct-path outage gets extra transport retries.
+        var transportRetries = outageOwner == null ? 2 : 9;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(budget);
         var started = Stopwatch.GetTimestamp();
@@ -392,6 +395,7 @@ public partial class PlaybackApi
         {
             deadline.Token.ThrowIfCancellationRequested();
             EnsureAuthority(authority);
+            if (outageOwner?.Invoke() == false) throw new OperationCanceledException("Playback replan owner changed.", ct);
             using var request = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
             request.CancelAfter(perRequest);
             try { return await deliver(request.Token).ConfigureAwait(false); }
@@ -424,13 +428,19 @@ public partial class PlaybackApi
                     throw new OperationCanceledException("Playback replan canceled before retry.", ex, ct);
                 }
             }
-            catch (Exception ex) when (attempt < 2 && !deadline.IsCancellationRequested &&
-                (ex is HttpRequestException or IOException or System.Text.Json.JsonException ||
-                    ex is OperationCanceledException && (request.IsCancellationRequested || ex.InnerException is TimeoutException)))
+            catch (Exception ex) when (attempt < transportRetries && !deadline.IsCancellationRequested &&
+                (ex is HttpRequestException or IOException ||
+                 ex is System.Text.Json.JsonException && attempt < 2 ||
+                 ex is TimeoutException && outageOwner != null ||
+                 ex is OperationCanceledException && (request.IsCancellationRequested || ex.InnerException is TimeoutException)))
             {
                 ambiguousDelivery = true;
                 EnsureAuthority(authority);
-                await Task.Delay(TimeSpan.FromMilliseconds(300 * (attempt + 1)), deadline.Token).ConfigureAwait(false);
+                // A lost direct path can also take HTTPS down. After the two fast retries, give the same
+                // fallback request ~24s for connectivity to return, still inside the delivery deadline.
+                var delay = attempt < 2 ? TimeSpan.FromMilliseconds(300 * (attempt + 1))
+                    : TimeSpan.FromSeconds(attempt switch { 2 => 1, 3 => 2, _ => 4 });
+                await Task.Delay(delay, deadline.Token).ConfigureAwait(false);
             }
         }
     }

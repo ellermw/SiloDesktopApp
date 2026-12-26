@@ -229,13 +229,12 @@ public sealed class DirectMediaRouting : IDisposable
 
     private DirectConnectionGatewayClient? CurrentClient(string? savedBaseUrl)
     {
-        var service = Service;
-        if (service == null || !service.CanRequestDirect || !service.TryGetGateway(out var gateway) ||
-            !SameServer(gateway.SavedBaseUrl, savedBaseUrl)) return null;
         DirectConnectionGatewayClient? retired, current;
         lock (_gate)
         {
-            if (_disposed) return null;
+            // Read the publication under the same lock as the swap: a delayed caller must never retire a newer client.
+            if (_disposed || _service == null || !_service.TryGetGateway(out var gateway) ||
+                !SameServer(gateway.SavedBaseUrl, savedBaseUrl)) return null;
             if (_client?.Generation == gateway.Generation) return _client;
             retired = _client;
             current = _client = new DirectConnectionGatewayClient(gateway);
@@ -266,12 +265,11 @@ public sealed class DirectMediaRouting : IDisposable
 
     private void OnServiceChanged()
     {
-        var status = Service?.Status;
         DirectConnectionGatewayClient? retired = null;
         lock (_gate)
         {
             // A helper that stopped or restarted takes its pipe with it: close the pooled connections of the old generation.
-            if (_client != null && status?.GatewayGeneration != _client.Generation)
+            if (_client != null && _service?.Status.GatewayGeneration != _client.Generation)
             {
                 retired = _client;
                 _client = null;
