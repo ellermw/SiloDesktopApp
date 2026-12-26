@@ -93,6 +93,12 @@ internal static class LiveUi
         if (element.Visibility != visibility) element.Visibility = visibility;
     }
 
+    /// <summary>Gives text that is drawn after its page was shown the viewer's size of text.</summary>
+    internal static void Read(UIElement element)
+    {
+        if (App.Services.GetService(typeof(Services.AccessibilityService)) is Services.AccessibilityService { ChangesText: true } readability) readability.ApplySavedToNew(element);
+    }
+
     internal static T At<T>(this T element, int row = 0, int column = 0) where T : FrameworkElement
     {
         Grid.SetRow(element, row);

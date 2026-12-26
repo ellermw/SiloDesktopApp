@@ -218,6 +218,7 @@ internal sealed class ProgramPanelView : UserControl
             _followingList.Children.Add(title.At(at, 1));
         }
         _following.Show(panel.UpNext.Count > 0);
+        if (IsLoaded) LiveUi.Read(_followingList);
         _onNow = null;
     }
 
@@ -290,6 +291,7 @@ internal sealed class ProgramPanelView : UserControl
             _facts.Children.Add(chip);
         }
         _facts.Show(_facts.Children.Count > 0);
+        if (IsLoaded) LiveUi.Read(_facts);
     }
 
     private void DrawBlock(LiveProgramPanel panel, bool onNow)
@@ -358,6 +360,7 @@ internal sealed class ProgramPanelView : UserControl
             _people.Children.Add(said.At(_people.RowDefinitions.Count - 1));
             _people.Children.Add(names.At(_people.RowDefinitions.Count - 1, 1));
         }
+        if (IsLoaded) LiveUi.Read(_people);
     }
 
     private void DrawCreditsMark()

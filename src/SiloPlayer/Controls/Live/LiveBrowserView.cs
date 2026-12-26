@@ -111,6 +111,13 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         _viewHost.Margin = new(0, view.FillsPage ? 0 : 4, 0, 0);
         // Any height until the window's is known: one that scrolls has none of its own.
         _viewHost.Height = view.FillsPage ? 480 : double.NaN;
+        // The page's text was sized as it opened: a view that takes the place of another is sized as it comes.
+        void Sized(object sender, RoutedEventArgs args)
+        {
+            view.Element.Loaded -= Sized;
+            LiveUi.Read(view.Element);
+        }
+        view.Element.Loaded += Sized;
         _viewHost.Child = view.Element;
         _noticeHost.Child = view.Notice;
         return view;

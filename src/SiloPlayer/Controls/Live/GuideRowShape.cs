@@ -303,6 +303,7 @@ internal sealed class GuideHeader : Panel
     internal TvChannel? Channel => _place ? null : _channel;
     internal bool IsNameCut => _name.IsTextTrimmed;
     internal bool Unplayable => _unplayable;
+    private const double LeastName = 40;
     private bool Stacked => !_drawing.Wide && !_drawing.Compact;
     private double StarSize => Stacked ? 30 : _drawing.Wide ? 36 : 28;
 
@@ -449,8 +450,11 @@ internal sealed class GuideHeader : Panel
         _numberAt = new(x + Math.Max(0, number - _number.DesiredSize.Width), (height - _number.DesiredSize.Height) / 2, _number.DesiredSize.Width, _number.DesiredSize.Height);
         if (number > 0) x += number + 8;
         _tileAt = new(x, (height - tile) / 2, tile, tile);
-        if (tile > 0) x += tile + 8;
-        var width = Math.Max(0, channel.Right - 6 - x - (_off is { Visibility: Visibility.Visible } ? 20 : 0));
+        var ends = channel.Right - 6 - (_off is { Visibility: Visibility.Visible } ? 20 : 0);
+        // In the narrowest column the name would be cut to a letter or two: it has the tile's room.
+        if (tile > 0 && ends - x - tile - 8 < LeastName) _tileAt = new(0, -10_000, tile, tile);
+        else if (tile > 0) x += tile + 8;
+        var width = Math.Max(0, ends - x);
         _name.Measure(new(width, height));
         var lines = _name.DesiredSize.Height;
         var said = 0d;

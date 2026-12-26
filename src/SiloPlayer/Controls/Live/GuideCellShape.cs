@@ -163,7 +163,8 @@ internal sealed class GuideCellShape : Panel
         if (Cell is not { } cell || Text is not { } text) return;
         var left = _drawing.Left;
         var shift = left > Start && left < End ? left - Start : 0;
-        var body = text.At(Span - shift, _drawing.Compact, _drawing.Wide && _drawing.SelectedKey == cell.Key);
+        // The picture is another element's, over the lanes: none for a cell that is out of view, whose text stays drawn.
+        var body = text.At(Span - shift, _drawing.Compact, _drawing.Wide && _drawing.SelectedKey == cell.Key && End > left);
         if (!_drawing.Wide && body.Stack) body = body with { Stack = false };
         var mark = body.Marked ? LiveMarks.Of(cell.Program, OnNow) : LiveMark.None;
         if (!force && body == _body && mark == _mark)
@@ -257,9 +258,10 @@ internal sealed class GuideCellShape : Panel
 
         _second.Show(titled && _body.Second.Length > 0);
         if (_body.Second.Length > 0) _second.Set(_body.Second);
-        // In one line an episode's name follows its number, with the dot between them.
+        // In one line an episode's name follows its number, with the dot between them. It is read from left to right like the row,
+        // in every language: times in Arabic would take the dot to their other end.
         var tail = !titled ? "" : _body.Lines == GuideCellLines.One && _body.Second.Length > 0 && _body.Tail.Length > 0 ? LiveProgramText.Separator + _body.Tail : _body.Tail;
-        if (tail.Length > 0) (_tail ??= Add(LiveUi.Text(12, brush: "SecondaryTextBrush", lineHeight: 16).Tabular().Foreign())).Set(tail);
+        if (tail.Length > 0) (_tail ??= Add(LiveUi.Text(12, brush: "SecondaryTextBrush", lineHeight: 16).Tabular())).Set(tail);
         _tail?.Show(tail.Length > 0);
         if (_mark != LiveMark.None) _badge ??= Add(new LiveMarkBadge());
         _badge?.Show(_mark);

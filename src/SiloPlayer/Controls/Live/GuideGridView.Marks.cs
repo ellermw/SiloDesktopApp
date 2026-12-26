@@ -115,7 +115,8 @@ internal sealed partial class GuideGridView
         _picture.Show(cell.Cell!.Summary, cell.Cell.Program, row!.Row!.Channel, GuideCellShape.PictureWidth);
         Canvas.SetLeft(_pictureFrame, cell.Start + 1 + GuideCellShape.Pad);
         Canvas.SetTop(_pictureFrame, row.Index * _layout.RowHeight + _drawing.Inset + Math.Round((_drawing.CellHeight - 44) / 2));
-        var most = Math.Max(0, cell.Span - 44);
+        // It leaves the view with the end of its cell, and is never over the next one.
+        var most = Math.Max(0, cell.DrawnWidth - 2 * GuideCellShape.Pad - GuideCellShape.PictureWidth);
         if (_drawing.Sticky is not { } sticky || _pictureAt == (cell.Start, most)) return;
         _pictureAt = (cell.Start, most);
         sticky.ToStart(_pictureFrame, cell.Start, most);

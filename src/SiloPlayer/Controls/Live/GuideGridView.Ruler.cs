@@ -153,9 +153,11 @@ internal sealed partial class GuideGridView
 
         bool Fits(double x, double room)
         {
-            if (nowShown && x < pill + _pillWidth + PillGap && x + LabelRoom > pill - PillGap || x + 8 < left) return false;
+            if (nowShown && x < pill + _pillWidth + PillGap && x + LabelRoom * _drawing.TextScale > pill - PillGap || x + 8 < left) return false;
+            // The schedule's start has the room before the first half hour, and more where the text is large.
+            if (x > 0 && x + 8 < _startLabel.ActualWidth && _startLabel.Visibility == Visibility.Visible) return false;
             var end = nowShown && x < pill ? pill - PillGap : right;
-            return Math.Min(_layout.PixelsPerMs * GuideFrame.StepMs, end - x) >= room;
+            return Math.Min(_layout.PixelsPerMs * GuideFrame.StepMs, end - x) >= Math.Min(room * _drawing.TextScale, _layout.PixelsPerMs * GuideFrame.StepMs - 1);
         }
         foreach (var tick in _ticks)
         {
