@@ -490,6 +490,8 @@ local state = {
     companion_metrics = nil,
     companion_chip_overlay = nil,
     companion_chip_key = "",
+    text_probe = nil,
+    text_widths = {},
     marker_hold = nil,
 
     -- Live AI subtitle translation pauses only long enough for the first cue
@@ -1607,6 +1609,39 @@ end
 -- Watch Companion parts of the layout and of the drawing hang on `state`: the main chunk is close to
 -- LuaJIT's limit of 200 locals, and compute_layout and render_osc to its limit of 60 upvalues.
 
+-- How wide a label is drawn, in output pixels: mpv measures it once per text, size and frame.
+-- An estimate stands in where it cannot.
+function state.text_width(event, estimate)
+    local key = event .. "|" .. state.osd_width .. "x" .. state.osd_height
+    if state.text_widths[key] then return state.text_widths[key] end
+    local probe = state.text_probe or mp.create_osd_overlay("ass-events")
+    state.text_probe = probe
+    probe.data, probe.res_x, probe.res_y = event, state.osd_width, state.osd_height
+    probe.hidden, probe.compute_bounds = true, true
+    local ok, box = pcall(function() return probe:update() end)
+    local width = ok and type(box) == "table" and tonumber(box.x0) and tonumber(box.x1) and box.x1 - box.x0 or 0
+    if width <= 0 then return estimate end
+    -- A few labels at a time: a new title or a new size starts over.
+    if (state.text_width_count or 0) >= 16 then state.text_widths, state.text_width_count = {}, 0 end
+    state.text_widths[key], state.text_width_count = math.ceil(width), (state.text_width_count or 0) + 1
+    return state.text_widths[key]
+end
+
+-- "Previously on" and its dimmer part, at the size the chip draws them.
+function state.chip_label(ass, x, y, parts, sc)
+    local size, small = math.floor(14 * sc), math.floor(12 * sc)
+    local text = ass_escape_text(parts.before or "")
+    if (parts.sub or "") ~= "" then
+        text = text .. string.format("{\\b0\\fs%d%s}", math.floor(small * state.hud_font_scale + 0.5), ass_color(config.dim_text_color))
+            .. ass_escape_text(parts.sub)
+    end
+    if (parts.after or "") ~= "" then
+        text = text .. string.format("{\\b1\\fs%d%s}", math.floor(size * state.hud_font_scale + 0.5), ass_color(config.text_color))
+            .. ass_escape_text(parts.after)
+    end
+    draw_text(ass, x, y, text, size, config.text_color, "00", 1, 4, nil, true, bolder_weight.label)
+end
+
 -- The way back sits in the top bar after Exit, or under it on a narrow player. The start chip stands
 -- under the bar whether or not the controls show; a short landscape player keeps it in the free end
 -- of the top row. Where both would share a place, the way back takes it.
@@ -1621,9 +1656,11 @@ function state.layout_companion_top(L, companion, W, sc, roomy, left, top, exit_
         local right = L.btn_party and not below and L.btn_party.x - math.floor(8 * sc) or W - left
         -- .hud-back-chip: 0.875rem, a 1.25rem arrow, 0.5rem, the label, 0.375rem, then a 2.75rem dismiss.
         local close_w = math.floor(44 * sc)
-        local natural = math.floor((48 + i18n.units(text) * 14 * 0.58) * sc) + close_w
+        local probe = assdraw.ass_new()
+        draw_text(probe, 0, h, ass_escape_text(text), math.floor(14 * sc), config.text_color, "00", 1, 4, nil, true, bolder_weight.label)
+        local natural = math.floor(48 * sc) + state.text_width(probe.text, i18n.units(text) * 14 * 0.58 * sc) + close_w
         local w = math.max(close_w * 2, math.min(natural, right - x))
-        L.back_pill = { x = x, y = y, w = w, h = h, cy = y + h / 2 }
+        L.back_pill = { x = x, y = y, w = w, h = h, cy = y + h / 2, whole = w >= natural }
         L.btn_back = { x = x, y = y, w = w - close_w, h = h, cx = x + (w - close_w) / 2, cy = y + h / 2 }
         L.btn_back_x = { x = x + w - close_w, y = y, w = close_w, h = h, cx = x + w - close_w / 2, cy = y + h / 2 }
     end
@@ -1631,9 +1668,17 @@ function state.layout_companion_top(L, companion, W, sc, roomy, left, top, exit_
     if chip and not (text and (not roomy or L.short_landscape)) then
         local parts = not roomy and type(chip.compact) == "table" and chip.compact or chip.full or {}
         -- .hud-glass-btn--text: 0.875rem, a 1.25rem icon, 0.5rem, the label, 1.125rem.
-        local w = math.floor((60 + (i18n.units(parts.before or "") + i18n.units(parts.after or "")) * 14 * 0.58
-            + i18n.units(parts.sub or "") * 12 * 0.56) * sc)
-        w = math.min(w, W - 2 * left)
+        local probe = assdraw.ass_new()
+        state.chip_label(probe, 0, h, parts, sc)
+        local natural = math.floor(60 * sc) + state.text_width(probe.text, ((i18n.units(parts.before or "")
+            + i18n.units(parts.after or "")) * 14 * 0.58 + i18n.units(parts.sub or "") * 12 * 0.56) * sc)
+        local w = math.min(natural, W - 2 * left)
+        -- One that does not fit is cut: the dimmer part first.
+        if w < natural then
+            local room, size = w - math.floor(60 * sc), math.floor(14 * sc)
+            local before = truncate_display_text((parts.before or "") .. (parts.after or ""), room, size)
+            parts = { before = before, sub = truncate_display_text(parts.sub or "", room - i18n.units(before) * size * 0.56, math.floor(12 * sc)) }
+        end
         local beside = L.short_landscape and not (state.watch_party and state.watch_party.visible)
         local x = beside and W - left - w or left
         local y = beside and top or math.floor((roomy and 80 or 64) * sc)
@@ -2432,7 +2477,8 @@ function state.draw_back_pill(ass, L, master_alpha, sc)
     draw_diagonal_stroke(ass, x - 7 * u, cy, x, cy - 7 * u, thickness, config.text_color, "00", master_alpha)
     draw_diagonal_stroke(ass, x - 7 * u, cy, x, cy + 7 * u, thickness, config.text_color, "00", master_alpha)
     local text_x, size = pill.x + math.floor(42 * sc), math.floor(14 * sc)
-    draw_text(ass, text_x, cy, ass_escape_text(truncate_display_text(state.companion.back, L.btn_back_x.x - text_x, size)),
+    local label = pill.whole and state.companion.back or truncate_display_text(state.companion.back, L.btn_back_x.x - text_x, size)
+    draw_text(ass, text_x, cy, ass_escape_text(label),
         size, config.text_color, "00", master_alpha, 4, nil, true, bolder_weight.label)
     draw_exit_icon(ass, L.btn_back_x.cx, cy, math.floor(20 * sc), config.text_color, "00", master_alpha)
 end
@@ -2459,21 +2505,7 @@ function state.render_companion_chip()
         local sc = ui_scale()
         draw_hud_surface(ass, "btn_chip", rect, 1, true)
         state.draw_sparkles_icon(ass, rect.x + math.floor(24 * sc), rect.cy, math.floor(20 * sc), config.text_color, "00", 1, 1.9)
-        local size, small = math.floor(14 * sc), math.floor(12 * sc)
-        local before, sub, after = rect.parts.before or "", rect.parts.sub or "", rect.parts.after or ""
-        local room = rect.w - math.floor(60 * sc)
-        before = truncate_display_text(before, room, size)
-        sub = truncate_display_text(sub, room - i18n.units(before) * size * 0.56, small)
-        local text = ass_escape_text(before)
-        if sub ~= "" then
-            text = text .. string.format("{\\b0\\fs%d%s}", math.floor(small * state.hud_font_scale + 0.5), ass_color(config.dim_text_color))
-                .. ass_escape_text(sub)
-        end
-        if after ~= "" then
-            text = text .. string.format("{\\b1\\fs%d%s}", math.floor(size * state.hud_font_scale + 0.5), ass_color(config.text_color))
-                .. ass_escape_text(after)
-        end
-        draw_text(ass, rect.x + math.floor(42 * sc), rect.cy, text, size, config.text_color, "00", 1, 4, nil, true, bolder_weight.label)
+        state.chip_label(ass, rect.x + math.floor(42 * sc), rect.cy, rect.parts, sc)
     end
     if not state.companion_chip_overlay then
         if not rect then return end
@@ -9670,6 +9702,7 @@ local function init()
         if state.subtitle_sync_timer then state.subtitle_sync_timer:kill() end
         if state.skip_overlay then state.skip_overlay:remove() end
         if state.companion_chip_overlay then state.companion_chip_overlay:remove() end
+        if state.text_probe then state.text_probe:remove() end
         if state.next_ep_overlay then state.next_ep_overlay:remove() end
         if state.next_ep_countdown_overlay then state.next_ep_countdown_overlay:remove() end
         if state.translation_buffering_overlay then state.translation_buffering_overlay:remove() end

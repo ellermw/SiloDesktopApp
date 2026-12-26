@@ -25,7 +25,6 @@ using SiloPlayer.Player;
 using SiloPlayer.Services;
 using Windows.Graphics;
 using Windows.Graphics.Imaging;
-using Windows.Storage;
 
 /// <summary>
 /// The Watch Companion over a real libmpv window: the on-screen button, start chip and way back drawn by the shipped OSC, and the
@@ -653,8 +652,20 @@ internal static class WatchCompanionNativeFixture
             _size = (width, height);
             var (w, h) = ((int)Math.Round(width * Scale), (int)Math.Round(height * Scale));
             _owner.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, w, h));
+            // The video covers the client area: a frame around it would make the picture smaller than the size asked for.
+            _owner.AppWindow.ResizeClient(new SizeInt32(w, h));
             Video.SynchronizePosition();
-            await Until(async () => await QueryAsync("btn_play") is { } part && part.Width == w && part.Height == h, $"The video did not take the size {width}x{height}.");
+            var last = "";
+            try
+            {
+                await Until(async () =>
+                {
+                    var part = await QueryAsync("btn_play");
+                    last = $"{part.Width}x{part.Height}";
+                    return part.Width == w && part.Height == h;
+                }, $"The video did not take the size {w}x{h}.");
+            }
+            catch (InvalidOperationException ex) { throw new InvalidOperationException($"{ex.Message} It has {last}."); }
             Mpv.SendScriptMessage("osc-show");
         }
 
@@ -764,9 +775,8 @@ internal static class WatchCompanionNativeFixture
             await Until(async () => (await QueryAsync("btn_play")).Alpha > .99, "The controls did not show.");
             var path = Path.Combine(Program.ResultDirectory, name + ".png");
             Command(Mpv, "screenshot-to-file", path, "window");
-            var file = await StorageFile.GetFileFromPathAsync(path);
             int width, height; byte[] pixels;
-            using (var read = await file.OpenReadAsync())
+            using (var read = new MemoryStream(await File.ReadAllBytesAsync(path)).AsRandomAccessStream())
             {
                 var decoder = await BitmapDecoder.CreateAsync(read);
                 (width, height) = ((int)decoder.PixelWidth, (int)decoder.PixelHeight);
@@ -791,11 +801,12 @@ internal static class WatchCompanionNativeFixture
                 }
             }
             for (var alpha = 3; alpha < pixels.Length; alpha += 4) pixels[alpha] = 255;
-            await File.WriteAllBytesAsync(path, []);
-            using var stream = await file.OpenAsync(FileAccessMode.ReadWrite);
+            using var picture = new MemoryStream();
+            using var stream = picture.AsRandomAccessStream();
             var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
             encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)width, (uint)height, 96, 96, pixels);
             await encoder.FlushAsync();
+            await File.WriteAllBytesAsync(path, picture.ToArray());
         }
 
         public void Dispose() => Mpv.ScriptMessageReceived -= OnMessage;
