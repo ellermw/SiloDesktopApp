@@ -49,7 +49,7 @@ internal sealed class ChannelTrayWindow
         Attribute(DwmNoTransitions, 1);
         _dismiss = Close;
         _late = _root.DispatcherQueue.CreateTimer();
-        _late.Interval = TimeSpan.FromMilliseconds(300);
+        _late.Interval = TimeSpan.FromMilliseconds(200);
         _late.IsRepeating = false;
         _late.Tick += (_, _) => Reveal();
     }

@@ -163,7 +163,13 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
         setup.Reads.Clock.Changed += OnMoment;
         LiveChannelFindings.Changed += OnFound;
         _language = AppLocalization.Register(this, Say);
-        Loaded += (_, _) => Size(this);
+        CharacterReceived += OnCharacter;
+        Loaded += (_, _) =>
+        {
+            Size(this);
+            // The keys are the list's from the first moment: a number typed on while it is read is not lost on the cross.
+            if (!_rows.HasFocus && !SearchHasFocus) _rows.Hold();
+        };
         Say();
     }
 
@@ -296,7 +302,7 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
         else _picker.Show(false);
         // The picker stands in the list's place: the rows keep their place, unseen and out of reach.
         var shown = picker == null && _model.Rows.Count > 0;
-        (_rows.Opacity, _rows.IsHitTestVisible, _rows.IsEnabled) = (shown ? 1 : 0, shown, shown);
+        (_rows.Opacity, _rows.IsHitTestVisible, _rows.IsEnabled) = (shown ? 1 : 0, shown, picker == null);
         AutomationProperties.SetAccessibilityView(_rows, shown ? AccessibilityView.Content : AccessibilityView.Raw);
         _rows.SetActive(_model.ActiveIndex);
 
@@ -381,7 +387,7 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
 
     public void FocusRow(int index)
     {
-        // Rows that were out of reach until now can take no focus before they are in it.
+        // The picker has just gone: rows still out of reach can take no focus.
         if (_model.Picker == null) _rows.IsEnabled = true;
         _rows.FocusRow(index, By);
     }
@@ -463,6 +469,13 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
         args.Handled = _model.TypeInRows(args.Character.ToString());
     }
 
+    // A digit is the list's wherever the focus is, but for a box to type in.
+    private void OnCharacter(UIElement sender, CharacterReceivedRoutedEventArgs args)
+    {
+        if (args.Handled || HasModifier || !char.IsAsciiDigit(args.Character) || args.OriginalSource is TextBox) return;
+        args.Handled = _model.TypeInRows(args.Character.ToString());
+    }
+
     private void OnSearchKey(object sender, KeyRoutedEventArgs args)
     {
         if (args.Handled || HasModifier) return;
@@ -494,6 +507,7 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
         LiveChannelFindings.Changed -= OnFound;
         _model.Changed -= Draw;
         _model.Dispose();
+        _rows.Rest();
     }
 
     /// <summary>One of the groups: a round chip in the row above the list, a line of the column beside it.</summary>

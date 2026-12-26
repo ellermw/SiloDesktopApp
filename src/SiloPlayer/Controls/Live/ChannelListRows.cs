@@ -75,9 +75,7 @@ internal sealed class ChannelListRows : UserControl
         LostFocus += (_, _) => { if (FocusState == FocusState.Unfocused) IsTabStop = false; };
         Unloaded += (_, _) =>
         {
-            if (IsLoaded) return;
-            Run(false);
-            foreach (var row in _drawn.Values) row.Rest();
+            if (!IsLoaded) Rest();
         };
     }
 
@@ -148,6 +146,13 @@ internal sealed class ChannelListRows : UserControl
     internal void Tick()
     {
         foreach (var row in _drawn.Values) row.Tick();
+    }
+
+    /// <summary>Nobody sees the list any more: nothing moves and nothing is counted down.</summary>
+    internal void Rest()
+    {
+        Run(false);
+        foreach (var row in _drawn.Values) row.Rest();
     }
 
     /// <summary>The list takes the focus while the row that has it is replaced.</summary>
