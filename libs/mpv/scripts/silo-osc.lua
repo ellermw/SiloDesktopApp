@@ -8573,6 +8573,9 @@ function state.define_live_tv()
             text = live.fit(text, math.min(448 * sc, W - 32 * sc) - 24 * sc, font, true, bolder_weight.label)
             local half = live.measure(text, font, true, bolder_weight.label) / 2 + 12 * sc
             local top = stall.ring and H / 2 + 40 * sc or 72 * sc
+            -- In a low window the channel's head begins there: the words then stand over the ring.
+            local head = state.layout.live_head
+            if stall.ring and head and top + 30 * sc > head.bottom - 90 * sc then top = H / 2 - 70 * sc end
             draw_rounded_rect(ass, W / 2 - half - 1, top - 1, W / 2 + half + 1, top + 31 * sc, 15 * sc + 1, "FFFFFF", "E1", 1)
             draw_rounded_rect(ass, W / 2 - half, top, W / 2 + half, top + 30 * sc, 15 * sc, "131010", "12", 1)
             draw_text(ass, W / 2, top + 15 * sc, ass_escape_text(text), font, paper, "00", 1, 5, nil, true, bolder_weight.label)
