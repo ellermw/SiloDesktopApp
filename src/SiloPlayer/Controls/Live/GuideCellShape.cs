@@ -65,6 +65,8 @@ internal sealed class GuideCellShape : Panel
     private const double SmallPad = 4, Gap = 6, StackSize = 28, StackGap = 10;
     /// <summary>What the selected cell's picture and the gap after it take.</summary>
     internal const double PictureWidth = 78, PictureTakes = 88;
+    /// <summary>The kind's color goes as far under the cell's own ground as its corners are round, and no further.</summary>
+    private const double StripeWidth = 14;
     private const double Hidden = -10_000;
 
     private readonly GuideDrawing _drawing;
@@ -78,6 +80,7 @@ internal sealed class GuideCellShape : Panel
     private Rectangle? _dash;
     private GuideHatch? _hatch;
     private LiveMarkBadge? _badge;
+    private RectangleGeometry? _clip;
     private Rect _titleAt, _secondAt, _tailAt, _badgeAt, _stackAt;
     private GuideCellBody _body = new(GuideCellLines.None);
     private LiveMark _mark;
@@ -181,6 +184,9 @@ internal sealed class GuideCellShape : Panel
         if (_stuckLeft == Start && _stuckMost == most) return;
         (_stuckLeft, _stuckMost) = (Start, most);
         foreach (var part in Parts()) sticky.ToStart(part, Start, most);
+        // Its text can run past its end until it is cut to what is in view: it is not seen over the next cell.
+        if (_clip == null) Clip = _clip = new();
+        InvalidateMeasure();
     }
 
     /// <summary>The elements that stay in view while the cell runs under the column.</summary>
@@ -196,7 +202,13 @@ internal sealed class GuideCellShape : Panel
     }
 
     /// <summary>The compositor's animations start anew: the scroller they follow is another one.</summary>
-    internal void Unstick() => _stuckLeft = double.NaN;
+    internal void Unstick()
+    {
+        if (double.IsNaN(_stuckLeft)) return;
+        foreach (var part in Parts()) GuideSticky.Release(part);
+        _stuckLeft = double.NaN;
+        Clip = _clip = null;
+    }
 
     private T Add<T>(T element) where T : UIElement
     {
@@ -208,11 +220,7 @@ internal sealed class GuideCellShape : Panel
     private void Write(GuideCellText text)
     {
         // A cell taken for another program does not keep the last one's place in the view.
-        if (_drawing.Sticky != null && !double.IsNaN(_stuckLeft) && _stuckLeft != Start)
-        {
-            foreach (var part in Parts()) GuideSticky.Release(part);
-            _stuckLeft = double.NaN;
-        }
+        if (_stuckLeft != Start) Unstick();
         var plain = _body.Lines == GuideCellLines.One && text.Kind == GuideCellKind.Unlisted;
         var small = _body.Lines == GuideCellLines.Small;
         var titled = _body.Lines is GuideCellLines.One or GuideCellLines.Two && !plain;
@@ -282,7 +290,7 @@ internal sealed class GuideCellShape : Panel
         if (paint.Stripe != null)
         {
             // The kind's color is a ground under the cell's own, which starts three pixels in: the stripe so follows the corners.
-            if (_stripe == null) Children.Insert(0, _stripe = new Border { CornerRadius = new(8) });
+            if (_stripe == null) Children.Insert(0, _stripe = new Border { CornerRadius = new(8, 0, 0, 8) });
             if (!ReferenceEquals(_stripe.Background, paint.Stripe)) _stripe.Background = paint.Stripe;
         }
         if (before.Stripe == null != (paint.Stripe == null) || !_striped.HasValue)
@@ -309,8 +317,9 @@ internal sealed class GuideCellShape : Panel
     {
         var (width, height) = (available.Width, available.Height);
         var ground = _striped == true ? Math.Max(0, width - 3) : width;
+        if (_clip != null) _clip.Rect = new(0, 0, width, height);
         _edge.Measure(new(ground, height));
-        _stripe?.Measure(available);
+        _stripe?.Measure(new(Math.Min(width, StripeWidth), height));
         _dash?.Measure(available);
         if (_hatch is { Visibility: Visibility.Visible } hatch)
         {
@@ -321,10 +330,10 @@ internal sealed class GuideCellShape : Panel
         switch (_body.Lines)
         {
             case GuideCellLines.Small:
-                Limit(_small!, Math.Max(0, width - _shift - 2 * SmallPad), height);
+                _needs = Limit(_small!, Math.Max(0, width - _shift - 2 * SmallPad), height) + 2 * SmallPad + 2;
                 break;
             case GuideCellLines.One when _plain is { Visibility: Visibility.Visible }:
-                Limit(_plain, Math.Max(0, width - _shift - 2 * Pad), height);
+                _needs = Limit(_plain, Math.Max(0, width - _shift - 2 * Pad), height) + 2 * Pad + 2;
                 break;
             case GuideCellLines.One or GuideCellLines.Two:
                 MeasureLines(width, height);
@@ -430,7 +439,7 @@ internal sealed class GuideCellShape : Panel
     {
         var stripe = _striped == true ? 3 : 0;
         _edge.Arrange(new(stripe, 0, Math.Max(0, size.Width - stripe), size.Height));
-        _stripe?.Arrange(new(0, 0, size.Width, size.Height));
+        _stripe?.Arrange(new(0, 0, Math.Min(size.Width, StripeWidth), size.Height));
         _dash?.Arrange(new(0, 0, size.Width, size.Height));
         _hatch?.Arrange(new(0, 0, size.Width, size.Height));
         if (_small is { Visibility: Visibility.Visible }) _small.Arrange(new(SmallPad, (size.Height - _small.DesiredSize.Height) / 2, _small.DesiredSize.Width, _small.DesiredSize.Height));

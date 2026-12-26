@@ -63,6 +63,33 @@ public sealed class LiveViewModelTests
     }
 
     [Fact]
+    public void HowTheGuideIsDrawnIsRememberedAndAProgramFoundLaterOpensItWithoutBeingAChoiceOfView()
+    {
+        using var p = new Page();
+        using var page = p.Open("q=news");
+        page.SetCompactRows(true);
+        page.SetDetailsPanel(false);
+        page.SetColorBy(GuideColorBy.Channel);
+        Assert.True(p.Kept is { CompactRows: true, DetailsPanel: false, ColorBy: GuideColorBy.Channel });
+
+        var changes = 0;
+        page.Changed += () => changes++;
+        page.SetCompactRows(true);
+        Assert.Equal(0, changes);
+        var at = TvTestClock.Start.AddHours(3);
+        page.ShowInGuide("ch-9", at);
+        Assert.True(page.Browse is { TargetChannelId: "ch-9", Search: "" } && page.Browse.TargetAt == at);
+        Assert.Equal((LiveView.Guide, LiveView.OnNow, 1), (page.View, p.Kept.View, changes));
+        // Another time in the guide: the address says no more where it is, and the guide stays.
+        page.LeaveTarget();
+        page.LeaveTarget();
+        Assert.Null(page.Browse.TargetChannelId);
+        Assert.Equal((LiveView.Guide, 2), (page.View, changes));
+        page.PickView(LiveView.OnNow);
+        Assert.Equal(LiveView.OnNow, page.View);
+    }
+
+    [Fact]
     public void AVisitOpensOnWhatTheProfileLeftFromItsFirstMomentAndAnAddressWithAFilterStandsAsItIs()
     {
         using var p = new Page();

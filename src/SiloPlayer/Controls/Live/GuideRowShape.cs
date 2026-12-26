@@ -192,7 +192,7 @@ internal sealed class GuideLane : Panel
 
     /// <summary>The view moved on: the cells the column cuts say what fits of them.</summary>
     internal void Fit() { foreach (var cell in _cells) cell.Fit(); }
-    internal void Unstick() { foreach (var cell in _cells) cell.Unstick(); }
+    internal void Unstick() { foreach (var cell in _cells.Concat(_spare)) cell.Unstick(); }
 
     internal void Tick(TvChannel channel)
     {

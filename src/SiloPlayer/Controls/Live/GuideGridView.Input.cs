@@ -68,7 +68,8 @@ internal sealed partial class GuideGridView
 
         _root.PointerPressed += OnPressed;
         _root.PointerMoved += OnMoved;
-        _root.PointerReleased += OnReleased;
+        // The scroller takes the release of a press it saw.
+        _root.AddHandler(PointerReleasedEvent, new PointerEventHandler(OnReleased), true);
         _root.PointerCanceled += (_, _) => EndPan();
         _root.PointerCaptureLost += (_, args) => { if (_pan?.Pointer == args.Pointer.PointerId) EndPan(); };
         _root.PointerExited += (_, _) =>

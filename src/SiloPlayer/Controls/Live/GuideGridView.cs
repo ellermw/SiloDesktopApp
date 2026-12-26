@@ -251,8 +251,8 @@ internal sealed partial class GuideGridView : UserControl
         {
             (_placed, _go) = (true, _model.Go.Number);
             left = _layout.X(_model.Go.ToMs ?? NowMs - _model.NowLeadMs);
-            // A jump from outside the grid gives the keyboard to the new selection.
-            if (!first && !HasFocus) _walk.Forget();
+            // A jump moves the selection, and the keyboard goes on from there.
+            if (!first && (!HasFocus || _model.Reveal is { } sent && sent.Number != _revealed)) _walk.Forget();
         }
         if (_sheet == null) { if (_listOpens) top = 0; }
         else if (_total > 0)
