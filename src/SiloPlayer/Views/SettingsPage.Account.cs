@@ -395,7 +395,8 @@ public sealed partial class SettingsPage
                 host.Children.Add(unavailable);
                 return;
             }
-            var definitions = DeviceSettingDisplay.ForRevision(capabilities.Revision);
+            var definitions = await OfferedDeviceSettingsAsync(DeviceSettingDisplay.ForRevision(capabilities.Revision));
+            if (generation != _deviceDetailGeneration) return;
             await api.PendingNextUpSave;
             var effective = await api.GetContractEffectiveSettingsAsync(context, definitions.Select(definition => definition.Key), device.DeviceId, device.ProfileId);
             if (generation != _deviceDetailGeneration || !api.IsCurrentContext(context)) return;

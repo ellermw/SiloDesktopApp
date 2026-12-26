@@ -1015,6 +1015,46 @@
                                    FontSize="12" TextWrapping="Wrap" Foreground="{StaticResource SecondaryTextBrush}" />
                     </StackPanel>
                 </Border>
+
+                <!-- Official #7062: Live TV for the profile. Absent until the server offers it, and last, so nothing moves when it appears. -->
+                <Border x:Name="LiveTvSettingsCard" Style="{StaticResource SettingsGroupStyle}" Visibility="Collapsed">
+                    <StackPanel Spacing="0">
+                        <TextBlock Text="Live" loc:Localized.Text="web.tv.title" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,16"
+                                   Foreground="{StaticResource PrimaryTextBrush}" />
+                        <Grid x:Name="LiveTvBufferRow" ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Text="Live TV buffer" loc:Localized.Text="settingsManifest.tv.live_buffer_seconds.label" FontSize="14" FontWeight="Medium"
+                                           Foreground="{StaticResource PrimaryTextBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Add extra buffer so playback stalls less on unstable channels. Channels take longer to open and play further behind live." loc:Localized.Text="settingsManifest.tv.live_buffer_seconds.description"
+                                           FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ComboBox x:Name="LiveTvBufferComboBox" Grid.Column="1" Width="220" VerticalAlignment="Center"
+                                      AutomationProperties.Name="Live TV buffer" loc:Localized.Name="settingsManifest.tv.live_buffer_seconds.label"
+                                      SelectionChanged="LiveTvBufferComboBox_SelectionChanged" />
+                        </Grid>
+                        <Border x:Name="LiveTvSeparator" Style="{StaticResource SettingsSeparator}" />
+                        <Grid x:Name="LiveTvLogosRow" ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Text="Channel logos on screen" loc:Localized.Text="settingsManifest.tv.on_screen_logos.label" FontSize="14" FontWeight="Medium"
+                                           Foreground="{StaticResource PrimaryTextBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="Show a channel's logo in the corner of the picture. Turn it off if you are worried about screen burn-in." loc:Localized.Text="settingsManifest.tv.on_screen_logos.description"
+                                           FontSize="13" Foreground="{StaticResource SecondaryTextBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="LiveTvLogosToggle" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right"
+                                          MinWidth="0" OnContent="" OffContent=""
+                                          AutomationProperties.Name="Channel logos on screen" loc:Localized.Name="settingsManifest.tv.on_screen_logos.label"
+                                          Toggled="LiveTvLogosToggle_Toggled" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
             </StackPanel>
 
             <!-- ===================================================================== -->

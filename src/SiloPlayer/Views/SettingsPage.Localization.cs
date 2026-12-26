@@ -76,6 +76,7 @@ public sealed partial class SettingsPage
         if (previous is null || previous == AppStrings.Current.Generation) return;
 
         HomeLayoutMoreButton.Content = L("web.ui.pageMoreMenu.more", "More");
+        RenderLiveTvSettings();
         // The directory, its cards and the shell's sidebar entries are rebuilt from keys.
         BuildSettingsOverview();
         SettingsHeaderSubtitle.Text = AppStrings.Get("web.settings.layout.subtitle");

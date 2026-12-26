@@ -89,7 +89,7 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
 
     public RegressionApp()
     {
-        if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "settings-visual-regressions") RequestedTheme = ApplicationTheme.Dark;
+        if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") is "settings-visual-regressions" or "live-tv-settings") RequestedTheme = ApplicationTheme.Dark;
         UnhandledException += (_, e) =>
         {
             Program.Log(e.Exception.ToString());
@@ -712,6 +712,11 @@ internal sealed class RegressionApp : Application, IXamlMetadataProvider
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "history-import-emby-url")
             {
                 await HistoryImportEmbyUrlNativeFixture.RunAsync(parent);
+                Program.Log("PASS: native regression run completed."); Exit(); return;
+            }
+            if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-tv-settings")
+            {
+                await LiveTvSettingsNativeFixture.RunAsync(parent);
                 Program.Log("PASS: native regression run completed."); Exit(); return;
             }
             if (Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "settings-errors")
