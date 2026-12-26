@@ -186,8 +186,9 @@ internal sealed class AdminInsightsDownloadsTab : AdminInsightsTabBase<AdminInsi
         _viewSlot.Content = toggle;
         if (focus != FocusState.Unfocused)
         {
-            var pressed = ((StackPanel)toggle.Child).Children.OfType<Button>().ElementAt(P.Views.ToList().IndexOf(view));
-            _viewSlot.DispatcherQueue.TryEnqueue(() => pressed.Focus(focus));
+            // A new button takes focus only once a layout pass has put it in the tree.
+            _viewSlot.UpdateLayout();
+            ((StackPanel)toggle.Child).Children.OfType<Button>().ElementAt(P.Views.ToList().IndexOf(view)).Focus(focus);
         }
         Reload();
     }
@@ -314,14 +315,15 @@ internal sealed class AdminInsightsDownloadsTable : Grid
     private Grid Row(AdminInsightsDownloadRow row)
     {
         var state = row.Active
-            ? Start(AdminInsightsTable.OutlineBadge(AdminInsightsText.T("web.admin.insights.downloads.active")))
+            ? Start(DashboardUi.Stadium(AdminInsightsTable.OutlineBadge(AdminInsightsText.T("web.admin.insights.downloads.active"))))
             : (FrameworkElement)A.Text(row.Duration, 11, A.Muted, trim: false);
         FrameworkElement? atPlaybackSpeed = null;
         if (row.AtPlaybackSpeed)
         {
             var badge = A.Badge(AdminInsightsText.T("web.admin.insights.downloads.atPlaybackSpeed"), A.Warning, fontSize: 10,
                 backgroundAlpha: 0.10, borderAlpha: 0.25, foreground: A.LabelColor(ActivityTone.Warning), radius: 999);
-            atPlaybackSpeed = Start(badge);
+            // A radius larger than the badge draws an ellipse: it is kept at half the height.
+            atPlaybackSpeed = Start(DashboardUi.Stadium(badge));
         }
         var grid = Cells(
         [

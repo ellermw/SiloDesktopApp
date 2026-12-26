@@ -168,6 +168,10 @@ internal static partial class AdminMonitorShellNativeFixture
                 $"{width}: a running transfer says Active, and one without a size or speed says what it has");
             Check(Has(Row("t2")!, "Silo app download") && Has(Row("t3")!, "Jellyfin download") && Has(Row("t4")!, "Other file request") && Has(Row("t4")!, "Unknown app"),
                 $"{width}: every kind is named and a transfer without an app says Unknown app");
+            var badges = Rows().SelectMany(row => Descendants(row).OfType<Border>())
+                .Where(border => border.Child is TextBlock { Text: "Active" or "At playback speed" }).ToArray();
+            Check(badges.Length > 1 && badges.All(border => border.CornerRadius.TopLeft <= border.ActualHeight / 2 + 0.5),
+                $"{width}: the badges are pills, not ellipses");
             var cut = new List<string>();
             foreach (var row in Rows())
                 foreach (var cell in row.Children.OfType<Border>().Where(border => Grid.GetColumn(border) is 0 or 4 or 5))
