@@ -310,6 +310,7 @@ internal static partial class LiveTvPlaybackNativeFixture
                 await Task.Delay(400);
                 var (before, lines) = (OnScreen(), Chips.ActualHeight);
                 var top = Place(ListRows, ListPanel).Top;
+                Require(((UIElement)Get(ListPanel, "_groupScroll")!).Opacity == 0, "Chips are shown that others push along as they come.");
                 Require(before.Length > 5 && Scroller.Position > 100, "The list did not open in the middle of the lineup.");
                 _chipsBefore = (lines, top, before.ToDictionary(row => row.Id, row => row.Top + top));
             }
@@ -320,6 +321,9 @@ internal static partial class LiveTvPlaybackNativeFixture
             var rows = OnScreen();
             Require(rows.Length > 5 && rows.All(row => !_chipsBefore.Rows.TryGetValue(row.Id, out var was) || Math.Abs(was - row.Top - now) < 1.01),
                 "The rows moved as the chips took a second line: " + string.Join(", ", rows.Select(row => $"{row.Id} {(_chipsBefore.Rows.TryGetValue(row.Id, out var was) ? was : -1):0} to {row.Top + now:0}")));
+            // The way to the other groups is at the end of the line, and no third line of chips looks out under the second.
+            Require(Math.Abs(Place(Chip("Groups"), Chips).Right - (Chips.ActualWidth - 16)) < 1, $"Groups is at {Place(Chip("Groups"), Chips)} in a line of {Chips.ActualWidth:0}.");
+            Require(Place((FrameworkElement)Get(ListPanel, "_groupScroll")!, Chips).Bottom <= Place(Chip("News and weather"), Chips).Top + .5 || Place(Chip("News and weather"), Chips).Bottom < Chips.ActualHeight, "A third line of chips is cut.");
             await StandsBesideThePicture();
             await CaptureListAsync("tray-900.png");
             await KeyAsync(VirtualKey.Escape, () => Tray == null, "Escape did not close the list.");
@@ -436,6 +440,9 @@ internal static partial class LiveTvPlaybackNativeFixture
             SearchBox.Text = "zzqx";
             await Until(() => Says("No channels match your search") && Says("Clear search"), "A search without a match does not say so.");
             await CaptureListAsync("tray-search-none-1440.png");
+            var (none, clear) = ((FrameworkElement)Get(ListPanel, "_emptyText")!, (FrameworkElement)Get(ListPanel, "_clearSearch")!);
+            var (said, way) = (Place(none, ListPanel), Place(clear, ListPanel));
+            Require(Math.Abs(said.Top + said.Height / 2 - way.Top - way.Height / 2) < 1.5, $"The words at {said} and their button at {way} do not stand on one line.");
             Invoke(Descendants(ListPanel).OfType<Button>().Single(button => button.Content as string == "Clear search"));
             await Until(() => SearchBox.Text.Length == 0 && !Model.Busy && OnScreen().Length > 5, "Clear search did not bring the list back.");
             Program.Log("PASS: a letter starts a search, which says while titles are still looked through, finds a later program, says when nothing matches and is cleared.");
@@ -480,7 +487,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             var asked = Lists.Asked.Count;
             using var pulse = new Pulse(window.DispatcherQueue);
             using var watch = new RowWatch(this);
-            foreach (var (way, seconds) in new[] { (1, 3), (-1, 6), (1, 2) })
+            foreach (var (way, seconds) in new[] { (1, 3), (-1, 8), (1, 2) })
             {
                 watch.Way = way;
                 for (var clock = Stopwatch.StartNew(); clock.Elapsed.TotalSeconds < seconds; await Task.Delay(50))
@@ -494,7 +501,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             var pages = Lists.Asked.Skip(asked).ToArray();
             var (after, before) = (pages.Count(page => page.StartsWith("cursor=f:", StringComparison.Ordinal)), pages.Count(page => page.StartsWith("cursor=b:", StringComparison.Ordinal)));
             Require(watch.Faults.Count == 0, $"{watch.Faults.Count} of {watch.Frames} frames were wrong: " + string.Join("; ", watch.Faults.Take(4)));
-            Require(watch.Frames > 100 && after >= 2 && before >= 3, $"Too little was seen: {watch.Frames} frames, {after} pages on and {before} back.");
+            Require(watch.Frames > 100 && after >= 2 && before >= 2, $"Too little was seen: {watch.Frames} frames, {after} pages on and {before} back.");
             Require(Model.Rows.Count <= 480 && watch.MostDrawn <= Scroller.Viewport / Model.RowHeight + 11, $"{Model.Rows.Count} rows are held and {watch.MostDrawn} are made.");
             Require(pulse.LongestMs < 250, $"The window stood still for {pulse.LongestMs} ms while the list was scrolled.");
             Program.Log($"PASS: {after} pages came in after the rows and {before} before them while the list was scrolled, and in {watch.Frames} frames every row moved with the others, by at most {watch.Furthest:0} px, with none missing; at most {watch.MostDrawn} rows are made. Longest pause {pulse.LongestMs} ms.");

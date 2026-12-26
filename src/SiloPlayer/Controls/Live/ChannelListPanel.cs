@@ -34,6 +34,8 @@ internal sealed class ChannelListSetup
 internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposable
 {
     private static readonly TimeSpan ClockStep = TimeSpan.FromSeconds(20);
+    // The height of a chip's text at the normal text size.
+    private const double ChipLine = 19;
 
     private readonly ChannelListSetup _setup;
     private readonly ChannelListModel _model;
@@ -124,7 +126,8 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
 
         _checking.TextAlignment = _emptyText.TextAlignment = TextAlignment.Center;
         _checking.Margin = new(20, 8, 20, 8);
-        _emptyText.VerticalAlignment = VerticalAlignment.Center;
+        // As high as the button that can follow it, so the two stand on one line.
+        _emptyText.Padding = new(0, 7, 0, 7);
         AutomationProperties.SetLiveSetting(_checking, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(_emptyText, AutomationLiveSetting.Polite);
         _previousFailed = new(() => _model.RetryPage(next: false));
@@ -225,7 +228,8 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
         var low = windowHeight < 544;
         _groupScroll.HorizontalScrollMode = !wide && low ? ScrollMode.Enabled : ScrollMode.Disabled;
         _groupScroll.HorizontalScrollBarVisibility = !wide && low ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Disabled;
-        _groupScroll.MaxHeight = wide ? double.PositiveInfinity : 76 * _textScale;
+        // Two lines and the space after them, none of a third.
+        _groupScroll.MaxHeight = wide ? double.PositiveInfinity : 2 * (ChipLine * _textScale + 12) + 8;
         _groups.Padding = wide ? new(8, 0, 8, 8) : roomy ? new(16, 0, 16, 8) : new(12, 0, 12, 8);
         _groups.Width = wide ? 208 : double.NaN;
         _groups.BorderThickness = new(0, 0, wide ? 1 : 0, 0);
@@ -251,7 +255,7 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
             _groups.Child = null;
             _groupScroll.Content = wide ? _chipColumn : _chipRow;
             // Beside the chips the way to the other groups is always in view; in the column it is the last entry.
-            _groups.Child = wide ? _groupScroll : new HudLine(_groupScroll, 6) { AtTop = true, Children = { _groupScroll, _more } };
+            _groups.Child = wide ? _groupScroll : new HudLine(_groupScroll, 6) { AtTop = true, Fills = true, Children = { _groupScroll, _more } };
             foreach (var chip in _chips.Values) chip.Stand(wide);
             _more.Stand(wide);
             DrawGroups();
@@ -326,7 +330,10 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
     private void DrawGroups()
     {
         if (_groupScroll.Content is not Panel place) return;
-        var entries = _model.Groups;
+        // The rest comes in one step, once all of it is known. In the row, where a count that comes pushes its neighbors along, so do the first two.
+        var settled = _model.GroupsSettled;
+        var entries = settled ? _model.Groups : [.. _model.Groups.Take(2)];
+        (_groupScroll.Opacity, _groupScroll.IsHitTestVisible, _groupScroll.IsEnabled) = settled || _wide ? (1, true, true) : (0, false, false);
         for (var at = 0; at < entries.Count; at++)
         {
             var entry = entries[at];
@@ -351,7 +358,7 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
         }
         // The column holds the way to the other groups as its last entry.
         if (_wide) Put(place, _more, entries.Count);
-        _more.Show(_model.SourceGroupCount > 0);
+        _more.Show(settled && _model.SourceGroupCount > 0);
         if (_model.SourceGroupCount > 0) _more.Show(LiveStrings.Get("web.tv.groups.title", "Groups"), _model.SourceGroupCount, pressed: false, stop: true);
 
         // Moves nothing that is where it belongs: a chip taken out for a moment would lose the focus.
@@ -519,7 +526,7 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
     /// <summary>One of the groups: a round chip in the row above the list, a line of the column beside it.</summary>
     private sealed class GroupChip : HudButton
     {
-        private readonly TextBlock _name = HudColors.Text(13, FontWeights.SemiBold, 19).Foreign(), _count = HudColors.Text(12, FontWeights.Medium, 16).Tabular();
+        private readonly TextBlock _name = HudColors.Text(13, FontWeights.SemiBold, ChipLine).Foreign(), _count = HudColors.Text(12, FontWeights.Medium, 16).Tabular();
         private readonly Canvas? _icon;
         private bool _wide, _pressed;
 
@@ -589,7 +596,7 @@ internal sealed class ChannelListPanel : UserControl, IChannelListView, IDisposa
         internal PageFailure(Action again)
         {
             _again = HudButton.Small("", again);
-            _text.VerticalAlignment = VerticalAlignment.Center;
+            _text.Padding = new(0, 7, 0, 7);
             Children.Add(new CenteredWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4, Children = { _text, _again } });
             Padding = new(12, 4, 12, 4);
             AutomationProperties.SetLiveSetting(_text, AutomationLiveSetting.Assertive);

@@ -70,6 +70,8 @@ public sealed class ChannelListGroups : IDisposable
     public IReadOnlyList<TvGroup>? Sources { get; private set; }
     /// <summary>It is known where the list opens.</summary>
     public bool Ready { get; private set; }
+    /// <summary>Every entry and its count is in, or could not be had: they can be shown together, and none makes room for a late one.</summary>
+    public bool Settled { get; private set; }
 
     public static string KeyOf(string? sourceGroup) => sourceGroup == null ? AllKey : SourcePrefix + sourceGroup;
 
@@ -92,9 +94,9 @@ public sealed class ChannelListGroups : IDisposable
         {
             Interlocked.Exchange(ref _posted, 0);
             if (_disposed) return;
-            var before = (Entries, Current, Sources, Ready);
+            var before = (Entries, Current, Sources, Ready, Settled);
             Update();
-            if (!Entries.SequenceEqual(before.Entries) || Current != before.Current || !ReferenceEquals(Sources, before.Sources) || Ready != before.Ready)
+            if (!Entries.SequenceEqual(before.Entries) || Current != before.Current || !ReferenceEquals(Sources, before.Sources) || Ready != before.Ready || Settled != before.Settled)
                 Changed?.Invoke();
         });
     }
@@ -115,6 +117,7 @@ public sealed class ChannelListGroups : IDisposable
         }
         Ready = _playing == null;
         Sources = _sources.Read.State.Data?.Items;
+        Settled = Settled || Answered(_collections.Read.State) && Answered(_sources.Read.State) && Answered(_all.Read.State) && Answered(_favorites.Read.State);
 
         var wanted = _picked ?? (string.IsNullOrEmpty(_playingGroup) ? AllKey : SourcePrefix + _playingGroup);
         var source = wanted.StartsWith(SourcePrefix, StringComparison.Ordinal) ? wanted[SourcePrefix.Length..] : null;
@@ -134,6 +137,8 @@ public sealed class ChannelListGroups : IDisposable
         Entries = entries;
         Current = entries.Find(entry => entry.Key == wanted) ?? entries[0];
     }
+
+    private static bool Answered<T>(TvReadState<T> state) where T : class => state.Data != null || state.Error != null;
 
     /// <summary>What is on its way is let finish: it is as good the next time the list opens.</summary>
     public void Dispose()

@@ -116,6 +116,10 @@ internal sealed class HudLine(FrameworkElement gives, double gap, FrameworkEleme
 {
     /// <summary>The parts stand at the top of the line instead of in its middle.</summary>
     internal bool AtTop { get; init; }
+    /// <summary>The part that gives way takes all the room there is once it has too little: what follows it then stands at the line's end.</summary>
+    internal bool Fills { get; init; }
+
+    private double _given;
 
     private static bool Takes(UIElement part) => part.Visibility == Visibility.Visible && part.DesiredSize.Width > 0;
 
@@ -130,8 +134,12 @@ internal sealed class HudLine(FrameworkElement gives, double gap, FrameworkEleme
             used += part.DesiredSize.Width + gap;
             tall = Math.Max(tall, part.DesiredSize.Height);
         }
-        gives.Measure(new(Math.Max(0, availableSize.Width - used), availableSize.Height));
-        return new(Math.Min(availableSize.Width, used + gives.DesiredSize.Width), Math.Max(tall, gives.DesiredSize.Height));
+        var room = Math.Max(0, availableSize.Width - used);
+        if (Fills) gives.Measure(new(double.PositiveInfinity, availableSize.Height));
+        var fills = Fills && double.IsFinite(room) && gives.DesiredSize.Width > room;
+        gives.Measure(new(room, availableSize.Height));
+        _given = fills ? room : gives.DesiredSize.Width;
+        return new(Math.Min(availableSize.Width, used + _given), Math.Max(tall, gives.DesiredSize.Height));
     }
 
     protected override Size ArrangeOverride(Size finalSize)
@@ -140,6 +148,7 @@ internal sealed class HudLine(FrameworkElement gives, double gap, FrameworkEleme
         foreach (var part in Children)
         {
             var size = part.DesiredSize;
+            if (ReferenceEquals(part, gives)) size.Width = _given;
             var top = AtTop ? 0 : Math.Max(0, (finalSize.Height - size.Height) / 2);
             if (ReferenceEquals(part, end)) part.Arrange(new(Math.Max(at, finalSize.Width - size.Width), top, size.Width, size.Height));
             else

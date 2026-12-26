@@ -199,6 +199,8 @@ public sealed partial class ChannelListModel : IDisposable
 
     public IReadOnlyList<ChannelGroup> Groups => _groups.Entries;
     public ChannelGroup Group => _groups.Current;
+    /// <inheritdoc cref="ChannelListGroups.Settled"/>
+    public bool GroupsSettled => _groups.Settled;
     /// <summary>The entry shown as pressed; null while a search looks in the whole lineup.</summary>
     public string? PressedGroup => Searching ? null : Group.Key;
     /// <summary>How many groups the picker holds. The way to it is offered when there are any.</summary>

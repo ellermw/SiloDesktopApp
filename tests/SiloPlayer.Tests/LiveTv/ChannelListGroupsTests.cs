@@ -73,6 +73,26 @@ public sealed class ChannelListGroupsTests
     }
 
     [Fact]
+    public async Task SaysWhenEveryEntryIsKnownSoThatTheyComeTogether()
+    {
+        var server = ChannelListServer.Grouped(8);
+        var gate = new TaskCompletionSource();
+        var answer = server.H.Respond;
+        server.H.Respond = async request =>
+        {
+            if (request.Path == "/api/v2/tv/groups") await gate.Task;
+            return await answer(request);
+        };
+        using var kit = new ChannelListKit(server, "ch-2");
+        await kit.Through(() => kit.Ids.Length == 8 && kit.Model.Groups[0].Count == 8);
+        // The rows do not wait for the groups.
+        Assert.Equal((false, 0), (kit.Model.GroupsSettled, kit.Model.SourceGroupCount));
+        gate.SetResult();
+        await kit.Through(() => kit.Model.GroupsSettled);
+        Assert.Equal(2, kit.Model.SourceGroupCount);
+    }
+
+    [Fact]
     public void LeavesThePickerForTheListOnEscapeAndReachesItWithTheArrows()
     {
         using var kit = new ChannelListKit(ChannelListServer.Grouped(8), "ch-2");
