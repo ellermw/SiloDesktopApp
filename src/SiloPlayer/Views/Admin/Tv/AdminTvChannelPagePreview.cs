@@ -28,6 +28,7 @@ internal sealed class AdminTvChannelPagePreview : Panel
     private readonly Border _picture = new();
     private readonly Canvas _shade = new() { IsHitTestVisible = false };
     private readonly Image _logo = new() { Stretch = Stretch.Uniform };
+    private readonly Layer _over;
     private readonly Func<AdminTvLogos?> _logos;
     private AdminTvOnScreenLogo _set = AdminTvScreenLogo.Unset;
     private double _aspect = AdminTvScreenLogo.Shapes[0].Aspect;
@@ -55,8 +56,7 @@ internal sealed class AdminTvChannelPagePreview : Panel
         AdminTvChannelsUi.Named(this, "TvChannelPagePreview");
         AdminTvChannelsUi.Named(_logo, "TvChannelPagePreviewLogo", Text.T("channels.screenLogo.preview"));
         Children.Add(_picture);
-        Children.Add(_shade);
-        Children.Add(_logo);
+        Children.Add(_over = new(this));
         Loaded += (_, _) => Shade();
         Unloaded += (_, _) => { if (!IsLoaded) DropShade(); };
         SetPicture(false);
@@ -68,6 +68,7 @@ internal sealed class AdminTvChannelPagePreview : Panel
         if (_aspect == aspect) return;
         _aspect = aspect;
         InvalidateArrange();
+        Place();
     }
 
     /// <summary>What a dark and a bright picture are drawn with (<c>slate-800, indigo-950, stone-900</c>; <c>sky-200, stone-100, amber-100</c>).</summary>
@@ -111,9 +112,16 @@ internal sealed class AdminTvChannelPagePreview : Panel
     {
         _logo.HorizontalAlignment = AdminTvScreenLogo.IsLeft(_set) ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         _logo.VerticalAlignment = AdminTvScreenLogo.IsTop(_set) ? VerticalAlignment.Top : VerticalAlignment.Bottom;
-        _logo.Opacity = _set.OpacityPercent / 100d;
-        InvalidateMeasure();
-        InvalidateArrange();
+        // The logo and its shadow fade as one: the shadow does not show through the logo.
+        _over.Opacity = _set.OpacityPercent / 100d;
+        Place();
+    }
+
+    /// <summary>The logo and its shadow go where the settings put them.</summary>
+    private void Place()
+    {
+        _over.InvalidateMeasure();
+        _over.InvalidateArrange();
     }
 
     private void Clear()
@@ -144,7 +152,7 @@ internal sealed class AdminTvChannelPagePreview : Panel
             _art = art;
             _logo.Source = _white ? art.White : art.Color;
             IsDrawn = true;
-            InvalidateMeasure();
+            Place();
         }
         catch (OperationCanceledException) { }
         catch (Exception) { if (version == _version) Clear(); }
@@ -181,10 +189,8 @@ internal sealed class AdminTvChannelPagePreview : Panel
     {
         var width = double.IsFinite(available.Width) ? available.Width : 480;
         var size = new Size(width, width * 9 / 16);
-        var place = AdminTvScreenLogo.Place(_set, size.Width, size.Height, _aspect);
         _picture.Measure(size);
-        _shade.Measure(size);
-        _logo.Measure(new(place.Width, place.Height));
+        _over.Measure(size);
         return size;
     }
 
@@ -192,11 +198,41 @@ internal sealed class AdminTvChannelPagePreview : Panel
     {
         var picture = AdminTvScreenLogo.Picture(final.Width, final.Height, _aspect);
         _picture.Arrange(new(picture.X, picture.Y, picture.Width, picture.Height));
-        _shade.Arrange(new(0, 0, final.Width, final.Height));
-        var place = AdminTvScreenLogo.Place(_set, final.Width, final.Height, _aspect);
-        _logo.Arrange(new(place.X, place.Y, place.Width, place.Height));
-        Shade();
+        _over.Arrange(new(0, 0, final.Width, final.Height));
         return final;
+    }
+
+    /// <summary>What stands over the picture, as large as the television: the logo in its corner, and its shadow under it.</summary>
+    private sealed class Layer : Panel
+    {
+        private readonly AdminTvChannelPagePreview _preview;
+
+        internal Layer(AdminTvChannelPagePreview preview)
+        {
+            _preview = preview;
+            IsHitTestVisible = false;
+            Children.Add(preview._shade);
+            Children.Add(preview._logo);
+        }
+
+        private AdminTvPreviewBox Box(Size size) => AdminTvScreenLogo.Place(_preview._set, size.Width, size.Height, _preview._aspect);
+
+        protected override Size MeasureOverride(Size available)
+        {
+            var box = Box(available);
+            _preview._shade.Measure(available);
+            _preview._logo.Measure(new(box.Width, box.Height));
+            return available;
+        }
+
+        protected override Size ArrangeOverride(Size final)
+        {
+            var box = Box(final);
+            _preview._shade.Arrange(new(0, 0, final.Width, final.Height));
+            _preview._logo.Arrange(new(box.X, box.Y, box.Width, box.Height));
+            _preview.Shade();
+            return final;
+        }
     }
 
     // --- The soft shadow under the logo ---------------------------------------------------------
@@ -236,7 +272,6 @@ internal sealed class AdminTvChannelPagePreview : Panel
         _shadow.Size = new((float)size.Width, (float)size.Height);
         _shadow.Offset = new((float)(AdminTvScreenLogo.IsLeft(_set) ? place.X : place.X + place.Width - size.Width),
             (float)(AdminTvScreenLogo.IsTop(_set) ? place.Y : place.Y + place.Height - size.Height), 0);
-        _shadow.Opacity = (float)_logo.Opacity;
         _shadow.IsVisible = true;
     }
 
