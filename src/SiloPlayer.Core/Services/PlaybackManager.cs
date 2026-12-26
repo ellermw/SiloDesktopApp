@@ -1541,15 +1541,14 @@ public partial class PlaybackManager : IDisposable
     {
         ct.ThrowIfCancellationRequested();
         if (!double.IsFinite(position)) throw new PlaybackPositionException("There is no playback position to report.");
+        var sessionId = _sessionId;
         UpdatePosition(position, isPaused);
         var sample = new ProgressSample(position, isPaused, isPaused ? PauseNumber : 0);
         AcceptedProgressReport? accepted;
         await _progressGuard.WaitAsync(ct).ConfigureAwait(false);
-        string? sessionId = null;
         try
         {
-            sessionId = _sessionId;
-            if (sessionId == null || RoomPreparationPending || SessionRetirementPending || CurrentSessionMissing)
+            if (sessionId == null || sessionId != _sessionId || RoomPreparationPending || SessionRetirementPending || CurrentSessionMissing)
                 throw new PlaybackPositionException("There is no playback session to report to.");
             accepted = await SendProgressAsync(sessionId, sample, ct).ConfigureAwait(false);
             _consecutiveProgressFailures = 0;

@@ -97,6 +97,7 @@ internal static class WatchCompanionNativeFixture
                 ("sources", () => SourcesAsync(stage)),
                 // Real key messages need the thread's own focus, so they come after the foreground check.
                 ("keyboard", () => KeyboardAsync(stage, locale)),
+                ("ownership", () => OwnershipAsync(stage, manager, auth)),
             })
             {
                 try { await run(); }
@@ -185,6 +186,7 @@ internal static class WatchCompanionNativeFixture
         var from = line.TransformToVisual(stage.Panel.Root).TransformPoint(default);
         Invoke(line);
         await Until(() => Math.Abs(stage.Mpv.Position - start) <= 1.5, $"A line did not replay from a second before it ({stage.Mpv.Position:0.##}).");
+        Require(Get(stage.Service, "_companionReplayLine") is double heldLine && heldLine == start + 1, "Just said did not protect the dialogue after its lead-in.");
         Require(ReferenceEquals(line, stage.Panel.Named("Nobody leaves the harbour tonight")) && line.TransformToVisual(stage.Panel.Root).TransformPoint(default) == from,
             "The list was drawn again or moved by a replay.");
 
@@ -273,6 +275,7 @@ internal static class WatchCompanionNativeFixture
         Invoke(stage.Panel.Named("Jump to 4:10")!);
         await Until(() => Math.Abs(stage.Mpv.Position - 250) <= 1, $"An event did not jump to its line ({stage.Mpv.Position:0.##}).");
         Require(stage.Mpv.IsPaused, "A jump played a paused video.");
+        Require(Get(stage.Service, "_companionReplayLine") is 250d, "So far did not protect the selected line.");
         stage.Session.Close();
         await Until(() => stage.Card.Shown, "The card did not come back while the same pause goes on.");
         Invoke(stage.Card.Buttons.First(button => AutomationProperties.GetName(button) == "Close"));
@@ -578,6 +581,45 @@ internal static class WatchCompanionNativeFixture
         stage.Title();
     }
 
+    private static async Task OwnershipAsync(Stage stage, PlaybackManager manager, AuthService auth)
+    {
+        await AnswerAsync(stage);
+        var service = stage.Service;
+        var session = manager.CurrentSession!;
+        var terminal = typeof(PlayerService).GetNestedType("PlaybackTerminalState", BindingFlags.NonPublic)!;
+        try
+        {
+            Property(manager, "CurrentSession", null!);
+            Set(service, "_playbackTerminalState", Activator.CreateInstance(terminal, 100d, "test", false, true, session, false));
+            Call(service, "SyncCompanion");
+            Require(!stage.View.Available, "A terminal play with no session kept the companion visible.");
+            Set(service, "_playbackTerminalState", null);
+            Call(service, "SyncCompanion");
+            Require(stage.View.Open, "A session gap forgot the panel.");
+            Property(service, "State", PlayerState.Minimized);
+            Call(service, "SyncCompanion");
+            Require(!stage.View.Available, "Minimizing during a session gap kept the companion visible.");
+        }
+        finally
+        {
+            Set(service, "_playbackTerminalState", null);
+            Property(manager, "CurrentSession", session);
+            Property(service, "State", PlayerState.Expanded);
+            Call(service, "SyncCompanion");
+        }
+
+        var ask = stage.Session.Ask;
+        ask.SetDraft("Another private question");
+        Require(stage.View.Ask?.Exchange?.Response != null, "No answer was present before switching profiles.");
+        Property(service, "State", PlayerState.Minimized);
+        Call(service, "SyncCompanion");
+        auth.SelectProfile("another");
+        Require(Get(ask, "Exchange") == null && Get(ask, "Draft") is "", "Changing profiles retained private Ask text.");
+        Property(service, "State", PlayerState.Expanded);
+        Call(service, "SyncCompanion");
+        Require(!stage.View.Available, "The new profile inherited the old playback attempt.");
+    }
+
     // -- The player under test --
 
     private sealed record Part(double X, double Y, double W, double H)
@@ -710,6 +752,7 @@ internal static class WatchCompanionNativeFixture
         internal async Task SeekAsync(double seconds)
         {
             Service.RequestUserSeek(seconds);
+            Require(Get(Service, "_companionReplayLine") == null, "An ordinary seek retained a dialogue hold.");
             await Until(() => Math.Abs(Mpv.Position - seconds) <= 3 && Math.Abs(Service.UserSeekPosition - seconds) <= 3, $"The clip did not reach {seconds}.");
         }
 

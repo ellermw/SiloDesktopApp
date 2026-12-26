@@ -87,6 +87,7 @@ public partial class PlayerService
 
     private void CancelRetiredPlaybackSettings()
     {
+        if (_companion != null) SyncCompanion();
         if (_playbackProgressOwner is { } owner &&
             !_localAuthority.SettingsApi.IsCurrentSettingsIdentityContext(owner.SettingsIdentity))
             _livePlaybackSettings.Cancel();

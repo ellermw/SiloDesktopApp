@@ -213,6 +213,26 @@ public sealed partial class MpvOscRuntimeTests
             """));
     }
 
+    [Theory]
+    [InlineData("intro", 24)]
+    [InlineData("recap", 25)]
+    public void SelectedDialogueHoldsTheMarkerUntilAnOrdinarySeek(string kind, int target)
+    {
+        Assert.Equal("0:true:false", RunCompanion($$"""
+            local s = osc_test_state
+            companion_start(s, 'null')
+            s.time_pos = 65
+            handlers['osc-set-markers']('{"content_id":"episode","file_id":48213,"load_generation":1,"play_generation":1,"{{kind}}_start":20,"{{kind}}_end":60}')
+            s.intro_mode, s.auto_skip_recap, sent = 'always', true, {}
+            handlers['osc-hold-marker-line']('48213', '', '25')
+            s.time_pos = {{target}}
+            osc_test_check()
+            local held = s.holds_asked_line(20, 60)
+            handlers['osc-hold-marker-line']('48213', '', '')
+            mp.set_property('user-data/companion', #sent_matching('silo-seek-absolute') .. ':' .. tostring(held) .. ':' .. tostring(s.holds_asked_line(20, 60)))
+            """));
+    }
+
     [Fact]
     public void CompanionToldWhereTheControlsEndOncePerLayout()
     {

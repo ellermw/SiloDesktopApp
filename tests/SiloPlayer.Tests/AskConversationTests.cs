@@ -226,6 +226,41 @@ public sealed class AskConversationTests : IDisposable
         Assert.NotNull(Exchange.Response);
     }
 
+    [Theory]
+    [InlineData(20)]
+    [InlineData(21)]
+    [InlineData(18)]
+    public void ReplayingAtOrNearTheCurrentPositionKeepsTheAnswer(double start)
+    {
+        Open(100);
+        Send();
+        Ask.Replay(Exchange!.Response!.Sources[0]);
+        Player.At(18);
+        Ask.Replay(new() { N = 3, StartSeconds = start });
+        Player.At(18);
+        Player.At(start - AskConversation.ReplayLeadSeconds);
+        Assert.Equal(3, Exchange!.Replay?.N);
+        Assert.NotNull(Exchange.Response);
+        Ask.BackToAsked();
+        Player.At(100);
+        Assert.Null(Exchange!.Replay);
+    }
+
+    [Fact]
+    public void BackSupersedesACitationThatHasNotLanded()
+    {
+        Open(100);
+        Send();
+        Ask.Replay(Exchange!.Response!.Sources[0]);
+        Player.At(18);
+        Ask.Replay(new() { N = 3, StartSeconds = 62 });
+        Ask.BackToAsked();
+        Assert.Equal((100d, null), Player.Seeks[^1]);
+        Player.At(100);
+        Assert.Null(Exchange!.Replay);
+        Assert.NotNull(Exchange.Response);
+    }
+
     // The playhead moves only once the video has sought: until then it stands at the asked moment (paused) or past it (played on).
     [Theory]
     [InlineData(30)]

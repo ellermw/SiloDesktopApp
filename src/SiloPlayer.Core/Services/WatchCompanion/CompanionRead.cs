@@ -21,6 +21,7 @@ internal sealed class CompanionRead<T>(CompanionStore store, TimeProvider clock,
     private ITimer? _poll;
     private DateTimeOffset _readAt;
     private Exception? _error;
+    private bool _invalidated;
 
     public string Key { get; } = key;
     public T? Data { get; private set; }
@@ -28,18 +29,22 @@ internal sealed class CompanionRead<T>(CompanionStore store, TimeProvider clock,
     public long DataOrder { get; private set; }
     /// <summary>The last try failed. An answer from before it can still be in <see cref="Data"/>.</summary>
     public bool Failed => _error != null;
+    public bool TransientFailure => _error != null && WatchCompanionErrors.IsTransient(_error);
     public bool Fetching => _request != null;
     public bool Retired { get; private set; }
 
     private bool Preparing => Data is { } data && preparing?.Invoke(data) == true;
 
-    /// <summary>Reads when nothing was read yet, and keeps the poll running only while <paramref name="poll"/> and the answer ask for it.</summary>
-    public void Drive(bool active, bool poll)
+    /// <summary>Revalidate on the next active drive without dropping the last answer.</summary>
+    public void Invalidate() => _invalidated = true;
+
+    /// <summary>Poll while the document is preparing or we still need a read after an accepted request.</summary>
+    public void Drive(bool active, bool poll, bool pendingRead = false)
     {
         if (Retired) return;
-        if (active && Data == null && !Failed && !Fetching) Start();
+        if (active && (_invalidated || (Data == null && !Failed && !Fetching))) Start();
         // A refusal that will not pass (the title is gone, or may no longer be played) ends the wait.
-        if (active && poll && !Fetching && Preparing && (_error == null || WatchCompanionErrors.IsTransient(_error)))
+        if (active && poll && !Fetching && (Preparing || pendingRead) && (!Failed || TransientFailure))
         {
             if (_poll != null) return;
             ITimer? timer = null;
@@ -66,6 +71,7 @@ internal sealed class CompanionRead<T>(CompanionStore store, TimeProvider clock,
     public Task Start()
     {
         if (Retired) return Task.CompletedTask;
+        _invalidated = false;
         StopPoll();
         store.Cancel(_request);
         Settled();

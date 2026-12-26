@@ -723,8 +723,31 @@ public sealed class PlaybackManagerTests
         await Assert.ThrowsAsync<PlaybackPositionException>(() => manager.ReportCurrentPositionAsync(1, false));
     }
 
+    [Fact]
+    public async Task QueuedQuestionCannotReportToAReplacementSession()
+    {
+        var handler = new ReceiptHandler { Hold = new() };
+        using var manager = CreateReceiptManager(handler, new ProgressClock());
+        await manager.StartSessionAsync(123);
+        var first = manager.ReportProgressNowAsync(10, false);
+        var question = manager.ReportCurrentPositionAsync(900, false);
+        try
+        {
+            Assert.False(question.IsCompleted);
+            handler.SessionId = "session-2";
+            await manager.StartReplacementSessionAsync(123, 20, previousFinalPosition: double.NaN);
+            Assert.Equal("session-2", manager.SessionId);
+        }
+        finally { handler.Hold.SetResult(); }
+        await first;
+        await Assert.ThrowsAsync<PlaybackPositionException>(() => question);
+        Assert.DoesNotContain(900d, handler.Positions);
+        await manager.StopSessionAsync();
+    }
+
     private sealed class ReceiptHandler : HttpMessageHandler
     {
+        public string SessionId { get; set; } = "session-1";
         public TaskCompletionSource? Hold { get; set; }
         public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
         public string Receipt { get; set; } = """{"outcome":"applied"}""";
@@ -735,7 +758,7 @@ public sealed class PlaybackManagerTests
             var path = request.RequestUri?.AbsolutePath ?? "";
             if (path == "/api/v2/playback/capabilities")
                 return Json("""{"allowed":true,"state":"available","installation_id":"11111111-1111-4111-8111-111111111111","protocol_versions":[3],"features":["fixed_media_file_v1"]}""");
-            if (path == "/api/v2/playback/start") return Json(BlockingPlaybackHandler.PlayableDecision("session-1", 123, 0));
+            if (path == "/api/v2/playback/start") return Json(BlockingPlaybackHandler.PlayableDecision(SessionId, 123, 0));
             if (request.Method == HttpMethod.Delete) return Json("""{"outcome":"stopped"}""");
             if (!path.EndsWith("/progress", StringComparison.Ordinal)) return new(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));

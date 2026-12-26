@@ -21,6 +21,7 @@ public partial class PlayerService : IWatchCompanionHost
     private readonly object _companionGate = new();
     private WatchCompanionSession? _companion;
     private PlaybackManager? _companionManager;
+    private ApiIdentityContext _companionOwner;
     private PlaybackStartResponse? _companionPlaying;
     private double _companionPosition = double.NaN;
     private (bool InRoom, bool CanSeek) _companionRoom = (false, true);
@@ -66,35 +67,47 @@ public partial class PlayerService : IWatchCompanionHost
         try
         {
             var manager = _playbackManager;
-            FollowCompanionReports(manager);
+            var owner = FollowCompanionReports(manager);
             var session = manager?.CurrentSession;
             var detail = manager?.WatchDetail;
             // A channel, an audiobook and a play for another person's device offer none.
             var offered = !_closing && _live == null && !IsAudiobook && !HasRemoteAuthority && State != PlayerState.Idle && manager != null &&
                 detail is { Type: "movie" or "episode", ContentId.Length: > 0 };
             _companionPosition = UserSeekPosition;
-            if (!offered)
+            var retired = manager != null && !_activeAuthority.ApiClient.IsCurrentIdentityContext(owner);
+            if (!offered || retired)
             {
                 if (_companionPlaying == null && _sentCompanion is null or "null") return;
                 _companionPlaying = null;
                 _companion?.SetPlay(null);
+                if (retired)
+                {
+                    _companionJump = _pendingCompanionJump = null;
+                    _companionReplayLine = null;
+                    SendCompanionHold();
+                }
                 QueueCompanionView();
                 return;
             }
-            // Between two sessions of the same play the companion stays as it is.
-            if (session is not { SessionId.Length: > 0 }) return;
+            // A replacement may have retired its predecessor before failing. Visibility still follows the player.
+            var enabled = State is PlayerState.Expanded or PlayerState.Fullscreen && !_postRollActive && _playbackTerminalState == null;
+            if (session is not { SessionId.Length: > 0 })
+            {
+                _companion?.SetEnabled(enabled);
+                return;
+            }
             var companion = Companion();
             if (!ReferenceEquals(session, _companionPlaying))
             {
                 _companionPlaying = session;
                 var version = CurrentMarkerVersion;
                 var split = version?.PresentationPartTotal > 1;
-                companion.SetPlay(new(_activeAuthority.ApiClient.CaptureIdentityContext(), detail!.ContentId, session.MediaFileId, session.SessionId,
+                companion.SetPlay(new(owner, detail!.ContentId, session.MediaFileId, session.SessionId,
                     session.PlaybackAttemptId, split, split && version?.PresentationPartIndex > 1));
                 SendCompanionHold();
                 QueueCompanionView();
             }
-            companion.SetEnabled(State is PlayerState.Expanded or PlayerState.Fullscreen && !_postRollActive && _playbackTerminalState == null);
+            companion.SetEnabled(enabled);
             companion.SetRoom(_companionRoom.InRoom || IsWatchTogetherPlayback, !(_companionRoom.InRoom || IsWatchTogetherPlayback) || _companionRoom.CanSeek);
             companion.SetSubtitleLanguage(_executedSubtitleTrack is { } track && _executedSubtitleFileId == session.MediaFileId &&
                 !IsBurnedInSubtitle(session, track) && !SubtitleAutoSelect.IsBitmapCodec(track.Codec) ? track.Language : null);
@@ -121,14 +134,17 @@ public partial class PlayerService : IWatchCompanionHost
         companion.SetPaused(paused, manager.PauseNumber);
     }
 
-    private void FollowCompanionReports(PlaybackManager? manager)
+    private ApiIdentityContext FollowCompanionReports(PlaybackManager? manager)
     {
         lock (_companionGate)
         {
-            if (ReferenceEquals(manager, _companionManager)) return;
+            if (ReferenceEquals(manager, _companionManager)) return _companionOwner;
             if (_companionManager != null) _companionManager.ProgressAccepted -= OnCompanionProgressAccepted;
             _companionManager = manager;
+            // A profile switch must not transfer the existing play, even if its stream is later replaced.
+            _companionOwner = manager == null ? default : ProgressIdentityFor(manager) ?? _activeAuthority.ApiClient.CaptureIdentityContext();
             if (manager != null) manager.ProgressAccepted += OnCompanionProgressAccepted;
+            return _companionOwner;
         }
     }
 
@@ -158,7 +174,7 @@ public partial class PlayerService : IWatchCompanionHost
     /// <summary>The account's access changed: nothing the companion read or answered before it stays.</summary>
     internal void NoteCompanionAccessChanged() => _companion?.AccessChanged();
 
-    /// <summary>The events connection was down, or the interface language changed: everything is read again.</summary>
+    /// <summary>The events connection was down: revalidate the current reads in place.</summary>
     internal void ReloadCompanion() => _companion?.Reload();
 
     // -- What the session asks for --
@@ -429,7 +445,7 @@ public partial class PlayerService : IWatchCompanionHost
     /// <summary>Words follow a new interface language at once; what the server wrote is read again in it.</summary>
     private void RefreshCompanionText()
     {
-        ReloadCompanion();
+        _companion?.LanguageChanged();
         ShowCompanionView();
     }
 

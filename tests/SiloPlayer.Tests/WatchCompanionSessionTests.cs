@@ -89,6 +89,21 @@ public sealed class WatchCompanionSessionTests : IDisposable
     }
 
     [Fact]
+    public void OpeningRetriesTransientDiscoveryAfterItsRetriesRanOut()
+    {
+        Api.OnSections = _ => Task.FromException<WatchCompanionSections>(Refused(503));
+        Player.Start();
+        Player.Advance(3);
+        Assert.Equal(3, Api.SectionReads.Count);
+        Assert.Equal(CompanionTabs.JustSaid, View.Tabs);
+        Api.OnSections = _ => Task.FromResult(Sections());
+        Session.Toggle();
+        Assert.Equal(4, Api.SectionReads.Count);
+        Assert.True(View.Tabs.Has(CompanionTab.Previously));
+        Assert.True(View.Tabs.Has(CompanionTab.Ask));
+    }
+
+    [Fact]
     public void ALaterReadDecidesOnlyWhenItAnswers()
     {
         Api.OnSections = _ => Api.SectionReads.Count switch
@@ -174,7 +189,7 @@ public sealed class WatchCompanionSessionTests : IDisposable
 
         // Playing on, and replaying a line, leave the list as it was.
         Session.ReplayLine(View.JustSaid.Answer!.Lines[0]);
-        Assert.Equal((1199d, null), Assert.Single(Player.Seeks));
+        Assert.Equal((1199d, 1200d), Assert.Single(Player.Seeks));
         Player.At(1199);
         Assert.Equal(1213, View.JustSaid!.At);
         Assert.Single(Api.LineReads);
@@ -463,6 +478,66 @@ public sealed class WatchCompanionSessionTests : IDisposable
         Assert.Equal(2, View.Previously!.Earlier!.Items.Count);
     }
 
+    [Fact]
+    public void ReconnectKeepsRecapAndAllEarlierPagesUntilTheNewPrefixIsComplete()
+    {
+        static WatchEarlierEpisodes Page(int number, string? cursor = null) => new()
+        {
+            Items = [new() { Episode = new() { Id = $"e{number}", Number = number } }],
+            Page = new() { HasMore = cursor != null, NextCursor = cursor },
+        };
+        Api.OnSections = _ => Task.FromResult(Sections(Previously()));
+        Api.OnEarlier = cursor => Task.FromResult(cursor == null ? Page(4, "old") : Page(3));
+        Player.Start();
+        Open(CompanionTab.Previously);
+        Session.ShowEarlier();
+        Session.ReadMoreEarlier();
+        var before = View.Previously!;
+        var sections = new TaskCompletionSource<WatchCompanionSections>();
+        var second = new TaskCompletionSource<WatchEarlierEpisodes>();
+        Api.OnSections = _ => sections.Task;
+        Api.OnEarlier = cursor => cursor == null ? Task.FromResult(Page(5, "new")) : second.Task;
+        Session.Reload();
+        Assert.Same(before.Section, View.Previously!.Section);
+        Assert.Same(before.Earlier!.Items, View.Previously.Earlier!.Items);
+        Assert.Equal([null, "old", null, "new"], Api.EarlierReads);
+        second.SetResult(Page(4, "more"));
+        sections.SetResult(Sections(Previously("Updated.")));
+        Assert.Equal([5, 4], View.Previously!.Earlier!.Items.Select(item => item.Episode.Number));
+        Assert.True(View.Previously.Earlier.HasMore);
+        Assert.Equal("Updated.", View.Previously.Section!.Bullets![0].Text);
+    }
+
+    [Fact]
+    public void ReconnectKeepsPauseCardAndSharedLinesWhileLanguageChangeDropsThem()
+    {
+        Api.OnSections = _ => Task.FromResult(Sections(Previously(), soFar: SoFar("ready", 1200, "First.")));
+        Player.Start(1213);
+        Player.HoldPause(1213);
+        var before = View.Card;
+        Assert.NotNull(before);
+        var sections = new TaskCompletionSource<WatchCompanionSections>();
+        var lines = new TaskCompletionSource<WatchDialogueLines>();
+        Api.OnSections = _ => sections.Task;
+        Api.OnLines = _ => lines.Task;
+        Session.Reload();
+        Assert.Equal(before, View.Card);
+        Session.OpenCard(CompanionTab.JustSaid);
+        var answer = View.JustSaid!.Answer;
+        Assert.NotNull(answer);
+        var refreshed = new TaskCompletionSource<WatchDialogueLines>();
+        Api.OnLines = _ => refreshed.Task;
+        Session.Reload();
+        Assert.Same(answer, View.JustSaid!.Answer);
+        Assert.Equal(3, Api.LineReads.Count);
+        refreshed.SetResult(Lines("Updated."));
+        lines.SetResult(Lines("Stale."));
+        Assert.Equal("Updated.", View.JustSaid!.Answer!.Lines[0].Text);
+        Api.OnLines = _ => new TaskCompletionSource<WatchDialogueLines>().Task;
+        Session.LanguageChanged();
+        Assert.Null(View.JustSaid!.Answer);
+    }
+
     // -- The chip --
 
     [Fact]
@@ -538,6 +613,28 @@ public sealed class WatchCompanionSessionTests : IDisposable
     }
 
     [Fact]
+    public void AnAcceptedPointRecoversAfterTheFollowUpReadExhaustsItsRetries()
+    {
+        var reads = 0;
+        Api.OnSections = request => request.AtSeconds == null ? Task.FromResult(Sections()) : ++reads switch
+        {
+            1 => Task.FromResult(Sections(soFar: SoFar(NotStarted))),
+            <= 4 => Task.FromException<WatchCompanionSections>(Refused(503)),
+            _ => Task.FromResult(Sections(soFar: SoFar("ready", 180, "Recovered."))),
+        };
+        Player.Start(180);
+        Player.HoldPause(180);
+        Open(CompanionTab.SoFar);
+        Player.Advance(3);
+        Assert.Equal(4, reads);
+        Assert.Equal(SoFarBody.Writing, View.SoFar!.Body);
+        Player.Advance(3);
+        Assert.Equal(SoFarBody.Events, View.SoFar!.Body);
+        Assert.Equal("Recovered.", View.SoFar.Section!.Events![0].Text);
+        Assert.Single(Api.Recaps);
+    }
+
+    [Fact]
     public void ThereIsNoCardBeforeTwoMinutes()
     {
         Player.Start(119);
@@ -566,7 +663,7 @@ public sealed class WatchCompanionSessionTests : IDisposable
 
         // Jumping to an event is exact, and neither it nor the later reports of the pause move the point.
         Session.JumpTo(View.SoFar.Section!.Events![0].Line!);
-        Assert.Equal((250d, null), Player.Seeks[^1]);
+        Assert.Equal((250d, 250d), Player.Seeks[^1]);
         Player.At(250);
         Player.AcceptPause(1, 250);
         Assert.Equal(1213, View.SoFar!.Point);

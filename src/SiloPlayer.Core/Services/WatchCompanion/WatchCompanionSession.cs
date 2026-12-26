@@ -72,7 +72,8 @@ public sealed class WatchCompanionSession : IDisposable
     private bool _paging;
     private WatchEarlierEpisode[] _earlier = [];
     private string? _earlierCursor;
-    private bool _earlierRead, _earlierFailed;
+    private int _earlierPages;
+    private bool _earlierFailed, _refreshEarlier;
     private CancellationTokenSource? _earlierRequest;
 
     public WatchCompanionSession(IWatchCompanionApi api, WatchCompanionCapabilityCache capabilities, IWatchCompanionHost host, TimeProvider? clock = null)
@@ -175,11 +176,23 @@ public sealed class WatchCompanionSession : IDisposable
         _ask.AccessChanged();
     });
 
-    /// <summary>
-    /// Reads everything again: the events connection was down and may have missed an access change, or the interface language
-    /// changed. The panel stays open, and so does an answer the viewer has paid for.
-    /// </summary>
-    public void Reload() => Change(ResetText);
+    /// <summary>Revalidate after an events reconnect. Keep the visible answers until their replacements arrive.</summary>
+    public void Reload() => Change(() =>
+    {
+        _sections?.Invalidate();
+        _sectionsOriginal?.Invalidate();
+        _lastSeason?.Invalidate();
+        _lastSeasonOriginal?.Invalidate();
+        _soFar?.Invalidate();
+        _soFarOriginal?.Invalidate();
+        _panelLines?.Invalidate();
+        _cardLines?.Invalidate();
+        _refreshEarlier = _earlierPages > 0;
+        _earlierFailed = false;
+    });
+
+    /// <summary>Reads in the previous interface language cannot be reused.</summary>
+    public void LanguageChanged() => Change(ResetText);
 
     // -- What the viewer does --
 
@@ -227,13 +240,13 @@ public sealed class WatchCompanionSession : IDisposable
     {
         _paging = true;
         // A first page that failed is asked for again.
-        if (!_earlierRead) _earlierFailed = false;
+        if (_earlierPages == 0) _earlierFailed = false;
     });
 
     /// <summary>The next page, or the same one again after it failed.</summary>
     public void ReadMoreEarlier() => Change(() =>
     {
-        if (_paging && (_earlierCursor != null || !_earlierRead)) ReadEarlier();
+        if (_paging && (_earlierCursor != null || _earlierPages == 0)) ReadEarlier();
     });
 
     public void BackToRecap() => Change(() => _paging = false);
@@ -241,13 +254,13 @@ public sealed class WatchCompanionSession : IDisposable
     /// <summary>Replays a line of "Just said". The list stays as it was.</summary>
     public void ReplayLine(WatchDialogueLine line)
     {
-        if (View.CanSeek) _host.Seek(Math.Max(0, line.StartSeconds - JustSaidLeadSeconds), null);
+        if (View.CanSeek) _host.Seek(Math.Max(0, line.StartSeconds - JustSaidLeadSeconds), line.StartSeconds);
     }
 
     /// <summary>Jumps to the line a "So far" event rests on, exactly.</summary>
     public void JumpTo(WatchRecapLine line)
     {
-        if (View.CanSeek) _host.Seek(Math.Max(0, line.StartSeconds), null);
+        if (View.CanSeek) _host.Seek(Math.Max(0, line.StartSeconds), line.StartSeconds);
     }
 
     /// <summary>
@@ -325,7 +338,8 @@ public sealed class WatchCompanionSession : IDisposable
         _earlierRequest = null;
         _earlier = [];
         _earlierCursor = null;
-        _earlierRead = _earlierFailed = false;
+        _earlierPages = 0;
+        _refreshEarlier = _earlierFailed = false;
     }
 
     private static void Retire<T>(ref CompanionRead<T>? read) where T : class
@@ -395,7 +409,10 @@ public sealed class WatchCompanionSession : IDisposable
         // A tab that was left starts over: as translated, and on its first screen.
         if (_shownTab == CompanionTab.Previously) _originalPreviously = _originalLastSeason = _paging = false;
         if (_shownTab == CompanionTab.SoFar) _originalSoFar = false;
+        // Initial discovery can fail before the tabs it enables are reachable.
+        if (_shownTab == null && shown != null && _sections is { Data: null, TransientFailure: true }) _sections.Refresh();
         _shownTab = shown;
+        if (shown == CompanionTab.SoFar && _soFar is { Failed: true, Fetching: false }) _soFar.Start();
         if (shown == CompanionTab.Previously)
         {
             _sections?.Refresh();
@@ -432,7 +449,7 @@ public sealed class WatchCompanionSession : IDisposable
     {
         var play = _play;
         var shown = _shownTab == CompanionTab.Previously;
-        if (shown && _paging && !_earlierRead && !_earlierFailed) ReadEarlier();
+        if (shown && _paging && (_refreshEarlier || (_earlierPages == 0 && !_earlierFailed))) ReadEarlier();
         if (shown && _originalPreviously) Keep(ref _sectionsOriginal, "", () => SectionsRead(play!, original: true));
         _sectionsOriginal?.Drive(shown && _originalPreviously, true);
 
@@ -468,7 +485,9 @@ public sealed class WatchCompanionSession : IDisposable
         var usable = Recaps && point >= SoFarFloorSeconds;
         var key = point?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "";
         if (usable) Keep(ref _soFar, key, () => SectionsRead(play!, at: point));
-        _soFar?.Drive(usable, _open || CardShowing);
+        // A failed post-acceptance GET can leave the pre-request not_started answer in the cache.
+        var pendingRead = SoFarStep is { } requested && _accepted.TryGetValue(requested, out var accepted) && _soFar?.DataOrder < accepted;
+        _soFar?.Drive(usable, _open || CardShowing, pendingRead);
 
         var original = usable && _originalSoFar && _shownTab == CompanionTab.SoFar;
         if (original) Keep(ref _soFarOriginal, key, () => SectionsRead(play!, original: true, at: point));
@@ -621,11 +640,42 @@ public sealed class WatchCompanionSession : IDisposable
     {
         if (_play is not { } play || _earlierRequest != null) return;
         var request = _earlierRequest = new();
-        var cursor = _earlierCursor;
-        _earlierFailed = false;
+        // Rebuild the loaded prefix using fresh server cursors, then publish all pages together.
+        var refresh = _refreshEarlier;
+        var pages = refresh ? _earlierPages : 1;
+        var cursor = refresh ? null : _earlierCursor;
+        _refreshEarlier = _earlierFailed = false;
         _store.Defer(() => _ = ReadAsync());
 
         async Task ReadAsync()
+        {
+            var items = new List<WatchEarlierEpisode>();
+            var loaded = 0;
+            while (loaded < pages && !request.IsCancellationRequested)
+            {
+                var page = await ReadPageAsync().ConfigureAwait(false);
+                if (page == null) break;
+                items.AddRange(page.Items);
+                loaded++;
+                cursor = page.Page is { HasMore: true, NextCursor: { Length: > 0 } next } ? next : null;
+                if (cursor == null) break;
+            }
+            Change(() =>
+            {
+                if (!ReferenceEquals(_earlierRequest, request)) return;
+                _earlierRequest = null;
+                if (loaded == 0 || (loaded < pages && cursor != null))
+                {
+                    _earlierFailed = !refresh;
+                    return;
+                }
+                _earlierPages = refresh ? loaded : _earlierPages + loaded;
+                _earlier = refresh ? [.. items] : [.. _earlier, .. items];
+                _earlierCursor = cursor;
+            });
+        }
+
+        async Task<WatchEarlierEpisodes?> ReadPageAsync()
         {
             WatchEarlierEpisodes? page = null;
             for (var failures = 0; page == null; failures++)
@@ -633,23 +683,13 @@ public sealed class WatchCompanionSession : IDisposable
                 try { page = await _api.GetEarlierAsync(play.Owner, play.ContentId, play.FileId, cursor, request.Token).ConfigureAwait(false); }
                 catch (Exception ex)
                 {
-                    if (request.IsCancellationRequested) return;
+                    if (request.IsCancellationRequested) return null;
                     if (failures >= 1 || !WatchCompanionErrors.IsTransient(ex)) break;
                     try { await Task.Delay(WatchCompanionErrors.RetryDelay(ex, failures), _clock, request.Token).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { return; }
+                    catch (OperationCanceledException) { return null; }
                 }
             }
-            Change(() =>
-            {
-                if (!ReferenceEquals(_earlierRequest, request)) return;
-                _earlierRequest = null;
-                _earlierFailed = page == null;
-                if (page == null) return;
-                _earlierRead = true;
-                // A page appends: what is on screen stays where it is.
-                _earlier = [.. _earlier, .. page.Items];
-                _earlierCursor = page.Page is { HasMore: true, NextCursor: { Length: > 0 } next } ? next : null;
-            });
+            return page;
         }
     }
 
@@ -745,7 +785,8 @@ public sealed class WatchCompanionSession : IDisposable
     /// <summary>Whether the point is being written or about to be, and whether it will not be, whatever earlier point stands in.</summary>
     private (bool Writing, bool Refused) SoFarProgress(WatchRecapSection? section)
     {
-        var refused = section?.State == WatchCompanionStates.NotStarted && Unwritable(section, _soFar!.DataOrder, SoFarStep);
+        var refused = section?.State == WatchCompanionStates.NotStarted &&
+            (Unwritable(section, _soFar!.DataOrder, SoFarStep) || _soFar is { Failed: true, TransientFailure: false });
         return (section?.State == WatchCompanionStates.Preparing || (section?.State == WatchCompanionStates.NotStarted && SoFarStep != null && !refused), refused);
     }
 

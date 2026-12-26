@@ -32,7 +32,11 @@ public enum AskFailure
 public enum AskPoll { None, Out, Final }
 
 /// <summary>The source being replayed, and where Ask's own seek is headed until it arrives.</summary>
-public readonly record struct AskReplay(int N, double? To);
+public readonly record struct AskReplay(int N, double? To)
+{
+    // The playhead may already be within the arrival tolerance before the host even announces the seek.
+    internal double? DispatchedAt { get; init; }
+}
 
 /// <summary>A seek the viewer made. Each seek is a new object.</summary>
 internal sealed class PlayerSeek(double to)
@@ -223,7 +227,8 @@ public sealed class AskConversation
         var to = exchange.Replay?.To;
         var sought = !ReferenceEquals(seek, exchange.Seek);
         // The player's own word for a seek counts whatever its size. Ask's replay is the one headed where Ask is replaying to.
-        if (sought && seek != null && seek.To < at && !(to is { } own && Math.Abs(seek.To - own) < 0.001)) return null;
+        var ownSeek = sought && seek != null && exchange.Replay is { To: { } own, DispatchedAt: null } && Math.Abs(seek.To - own) < 0.001;
+        if (sought && seek != null && seek.To < at && !ownSeek) return null;
         // A move back below the asked moment also shows in the playhead when it never passes through the player, and a small one
         // may be the video settling. A move forward keeps the question: an automatic intro or recap skip makes one, and it is
         // nobody's seek. Past the asked moment only a return below it matters.
@@ -238,10 +243,12 @@ public sealed class AskConversation
         if (sought) next = next with { Seek = seek };
         if (next.Replay is { } replay)
         {
-            // While its own seek is on the way the playhead still stands where the viewer left it, often at or past the asked moment.
-            // Only an arrived replay ends by playing up to there, or any replay by another seek.
-            if (now >= at && (replay.To is not { } heading || (sought && seek != null && Math.Abs(seek.To - heading) >= 0.001))) next = next with { Replay = null };
-            else if (arrived) next = replay.To == null ? next : next with { Replay = replay with { To = null } };
+            // Back (or another seek ahead) supersedes an outstanding citation even before the playhead moves.
+            if (sought && !ownSeek) replay = replay with { To = null };
+            else if (ownSeek) replay = replay with { DispatchedAt = now };
+            if (arrived && replay.DispatchedAt is { } from && (now != from || now == to)) replay = replay with { To = null };
+            if (now >= at && replay.To == null) next = next with { Replay = null };
+            else if (replay != exchange.Replay) next = next with { Replay = replay };
         }
         if (next.Phase == AskPhase.Preparing && next.Poll != AskPoll.Final && (!shown || next.Polls >= MaxPolls || now > at + PollLapseSeconds))
             next = next.Poll == AskPoll.Out ? next with { Poll = AskPoll.Final } : next with { Phase = AskPhase.Stopped };
