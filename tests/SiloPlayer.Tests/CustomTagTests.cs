@@ -183,6 +183,44 @@ public sealed class CustomTagTests
     }
 
     [Fact]
+    public void ReEnabledChipsApplyOnlyLocalAdditionsAfterARemoteClear()
+    {
+        var before = AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":["gore"]}"""));
+        var first = AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":["gore","war"]}"""));
+        var cleared = Json("""{"name":"Kid","excluded_tags":[]}""");
+        var draft = before with { ExcludedTags = ["gore", "family"], ExcludedTagsEnabled = false };
+        var off = draft.Rebase(before, first);
+        var retry = (off with { ExcludedTagsEnabled = true }).Rebase(first, AdminProfileDraft.From(cleared));
+        Assert.Equal(["family"], retry.Tags);
+        Assert.Equal(["family"], retry.UpdateBody(cleared, Supported, false)["excluded_tags"]!.AsArray().Select(tag => tag!.GetValue<string>()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DormantChipsSurviveAnEmptyBaselineReloadAndMergeAfterReEnabling(bool remoteClear)
+    {
+        var empty = AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":[]}"""));
+        var before = remoteClear ? AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":["gore"]}""")) : empty;
+        var edited = before with { ExcludedTagsEnabled = true, ExcludedTags = [.. before.Tags, "family"] };
+        var off = edited with { ExcludedTagsEnabled = false, Name = "Child" };
+        if (remoteClear) off = off.Rebase(before, empty);
+
+        var rated = Json("""{"name":"Kid","max_content_rating":"PG","excluded_tags":[]}""");
+        var fresh = AdminProfileDraft.From(rated);
+        off = off.Rebase(empty, fresh);
+        Assert.False(off.ExcludedTagsEnabled);
+        Assert.Equal(edited.Tags, off.Tags);
+        Assert.False(off.UpdateBody(rated, Supported, false).ContainsKey("excluded_tags"));
+
+        var latest = Json("""{"name":"Kid","max_content_rating":"PG","excluded_tags":["war"]}""");
+        var retry = (off with { ExcludedTagsEnabled = true }).Rebase(fresh, AdminProfileDraft.From(latest));
+        var body = retry.UpdateBody(latest, Supported, false);
+        Assert.Equal("Child", body["name"]!.GetValue<string>());
+        Assert.Equal(["war", .. edited.Tags], body["excluded_tags"]!.AsArray().Select(tag => tag!.GetValue<string>()));
+    }
+
+    [Fact]
     public void RemoteClearingKeepsTheWholeStagedRestrictionInTheUpdate()
     {
         var before = AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":["gore"]}"""));

@@ -47,11 +47,10 @@ public sealed partial record AdminProfileDraft(
     {
         static T Keep<T>(T before, T draft, T fresh) => EqualityComparer<T>.Default.Equals(before, draft) ? fresh : draft;
         var restrictionUnchanged = EffectiveTags.SequenceEqual(before.EffectiveTags, StringComparer.Ordinal);
-        var mergeTagEdits = !restrictionUnchanged && (!ExcludedTagsEnabled || MergeTagEdits);
-        var chips = ExcludedTags;
+        var chips = Tags;
         if (restrictionUnchanged && (ExcludedTagsEnabled || fresh.ExcludedTagsEnabled))
-            chips = fresh.ExcludedTags;
-        else if (mergeTagEdits && fresh.ExcludedTagsEnabled)
+            chips = fresh.Tags;
+        else if (MergeTagEdits || (!ExcludedTagsEnabled && fresh.ExcludedTagsEnabled))
         {
             var removed = before.Tags.Except(Tags, StringComparer.Ordinal);
             var added = Tags.Except(before.Tags, StringComparer.Ordinal);
@@ -68,7 +67,8 @@ public sealed partial record AdminProfileDraft(
             RequestsAllowed = Keep(before.RequestsAllowed, RequestsAllowed, fresh.RequestsAllowed),
             ExcludedTagsEnabled = restrictionUnchanged ? fresh.ExcludedTagsEnabled : ExcludedTagsEnabled,
             ExcludedTags = chips,
-            MergeTagEdits = mergeTagEdits,
+            // Two empty effective lists can still hide staged chips. Track their delta until it disappears.
+            MergeTagEdits = (!ExcludedTagsEnabled || MergeTagEdits) && !chips.SequenceEqual(fresh.Tags, StringComparer.Ordinal),
         };
     }
 
