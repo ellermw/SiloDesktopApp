@@ -24,14 +24,9 @@ public static class SubtitleSyncPolicy
         if (current.Id != incoming.Id) return incoming.CreatedAt > current.CreatedAt ||
             (incoming.CreatedAt == current.CreatedAt && long.TryParse(incoming.Id, out var nextId) && long.TryParse(current.Id, out var oldId) && nextId > oldId);
         static int Stage(SubtitleSyncJob job) => job.Status switch { "pending" => 0, "running" => 1, _ => 2 };
-        if (Stage(incoming) < Stage(current)) return false;
-        if (Stage(incoming) == Stage(current) && InProgress(current))
-        {
-            static int Phase(string? value) => value switch { "matching" => 2, "analyzing" => 1, _ => 0 };
-            if (Phase(incoming.Phase) < Phase(current.Phase)) return false;
-            if (incoming.Phase == current.Phase && incoming.Progress < current.Progress) return false;
-        }
-        return true;
+        // A running job may go back to analyzing from 0: it then listens to
+        // another audio track. Only an earlier stage is an older answer.
+        return Stage(incoming) >= Stage(current);
     }
     public static string? Key(SubtitleTrackInfo track)
     {

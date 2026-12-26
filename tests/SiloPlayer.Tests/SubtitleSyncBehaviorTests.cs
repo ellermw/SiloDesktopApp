@@ -61,18 +61,38 @@ public class SubtitleSyncBehaviorTests
     }
 
     [Fact]
-    public void LateReadsCannotRegressNewerJobPhaseOrTerminalResult()
+    public void LateReadsCannotRegressNewerJobStageOrTerminalResult()
     {
         var now = DateTimeOffset.UtcNow;
         var current = new SubtitleSyncJob { Id = "4", Status = "running", Phase = "matching", Progress = .8, CreatedAt = now };
         Assert.False(SubtitleSyncPolicy.AcceptJob(current, new() { Id = "3", Status = "synced", CreatedAt = now.AddSeconds(-1) }));
-        Assert.False(SubtitleSyncPolicy.AcceptJob(current, new() { Id = "4", Status = "running", Phase = "analyzing", Progress = .9, CreatedAt = now }));
         Assert.False(SubtitleSyncPolicy.AcceptJob(current, new() { Id = "4", Status = "pending", CreatedAt = now }));
-        Assert.False(SubtitleSyncPolicy.AcceptJob(current, new() { Id = "4", Status = "running", Phase = "matching", Progress = .7, CreatedAt = now }));
         var terminal = new SubtitleSyncJob { Id = "4", Status = "synced", CreatedAt = now };
         Assert.True(SubtitleSyncPolicy.AcceptJob(current, terminal));
         Assert.False(SubtitleSyncPolicy.AcceptJob(terminal, current));
         Assert.True(SubtitleSyncPolicy.AcceptJob(terminal, new() { Id = "5", Status = "pending", CreatedAt = now.AddSeconds(1) }));
+    }
+
+    [Fact]
+    public void ARunningJobThatListensToAnotherAudioTrackShowsItsNewPhaseAndProgress()
+    {
+        var now = DateTimeOffset.UtcNow;
+        SubtitleSyncJob Running(string? phase, double? progress) => new() { Id = "4", Status = "running", Phase = phase, Progress = progress, CreatedAt = now };
+        SubtitleSyncJob[] answers =
+        [
+            new() { Id = "4", Status = "pending", CreatedAt = now }, Running("analyzing", .4), Running("matching", .9),
+            // The first track had no match or was damaged: the next one starts from 0.
+            Running("analyzing", 0), Running("analyzing", .5), Running("matching", .9), Running("matching", .1), Running(null, null),
+            new() { Id = "4", Status = "synced", CreatedAt = now }
+        ];
+        SubtitleSyncJob? shown = null;
+        foreach (var answer in answers)
+        {
+            Assert.True(SubtitleSyncPolicy.AcceptJob(shown, answer), $"{answer.Status} {answer.Phase} {answer.Progress}");
+            shown = answer;
+        }
+        Assert.False(SubtitleSyncPolicy.AcceptJob(shown, Running("analyzing", 0)));
+        Assert.False(SubtitleSyncPolicy.AcceptJob(Running("matching", .9), new() { Id = "4", Status = "pending", CreatedAt = now }));
     }
 
     [Fact]
