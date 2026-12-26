@@ -9565,6 +9565,7 @@ function state.define_live_tv()
         if not live.on and not live.program then return end
         live.hide()
         live.on, live.program = false, nil
+        live.list_focus = nil
         bind_digits(false)
         live.hud, live.cover, live.shown_cover, live.stall = {}, { on = false }, {}, {}
         live.frame, live.tiles, live.rects = nil, {}, nil
@@ -9608,7 +9609,10 @@ function state.define_live_tv()
                 request_tick()
             end
         end
-        mp.register_script_message("osc-live-set", parsed(function(data) live.hud = data end))
+        mp.register_script_message("osc-live-set", parsed(function(data)
+            if data.channel_sequence ~= live.hud.channel_sequence then live.list_focus = nil end
+            live.hud = data
+        end))
         mp.register_script_message("osc-live-bar", parsed(function(data)
             live.bar = data
             if not data.seekable then live.cancel_drag() end
@@ -9621,13 +9625,21 @@ function state.define_live_tv()
         mp.register_script_message("osc-live-clear", live.finish)
         -- With what the list takes of the window: a share of its right, or of its bottom.
         mp.register_script_message("osc-live-browsing", function(value, right, bottom)
+            local was_open = live.list_open()
             live.browsing = value == "true"
             live.taken = { right = clamp(tonumber(right) or 0, 0, 0.95), bottom = clamp(tonumber(bottom) or 0, 0, 0.95) }
             if live.list_open() then
+                -- A resize repeats the open message while the list owns focus.
+                if not was_open then live.list_focus = state.controller_focus_name end
                 live.cancel_drag()
                 state.dragging_volume = false
                 state.pressed_control, state.controller_focus_name = nil, nil
                 if live.program then dismiss_transport_menus_for_fade() end
+            elseif live.list_focus then
+                for _, name in ipairs(focusable_transport_controls()) do
+                    if name == live.list_focus then state.controller_focus_name = name; break end
+                end
+                live.list_focus = nil
             end
             show_osc()
             request_tick()

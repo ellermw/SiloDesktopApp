@@ -73,6 +73,43 @@ public sealed partial class MpvOscRuntimeTests
         """));
 
     [Fact]
+    public void ClosingTheListReturnsFocusToChannelsOnLiveAndScheduledChannels() => Assert.Equal("passed", Scheduled("""
+        local function check()
+            hud({channels=true}) cover({on=false}) shown(1)
+            s.controller_focus_name = 'btn_live_list'
+            sent = {} keys['silo-menu-activate']()
+            assert(sent[1] == 'silo-live-list', 'Enter did not open the list')
+            handlers['osc-live-browsing']('true', '0.4', '0') shown(1)
+            assert(not s.controller_focus_name, 'the hidden button kept focus')
+            handlers['osc-live-browsing']('true', '0.5', '0')
+            sent = {} keys['silo-menu-escape']()
+            assert(sent[1] == 'silo-live-list close', 'Escape did not close the list')
+            handlers['osc-live-browsing']('false') shown(1)
+            assert(s.controller_focus_name == 'btn_live_list', 'Channels did not regain focus')
+            sent = {} keys['silo-menu-activate']()
+            assert(sent[1] == 'silo-live-list', 'Enter did not reopen the list')
+        end
+        check()
+        on_air()
+        check()
+        """));
+
+    [Fact]
+    public void ClosingTheListSkipsUnavailableControlsAndOtherChannels() => Assert.Equal("passed", Live("""
+        hud({channels=true, channel_sequence=1}) shown(1)
+        s.controller_focus_name = 'btn_live_up'
+        handlers['osc-live-browsing']('true')
+        hud({channels=true, channel_sequence=1, up=false})
+        handlers['osc-live-browsing']('false')
+        assert(not s.controller_focus_name, 'a disabled button regained focus')
+        s.controller_focus_name = 'btn_live_list'
+        handlers['osc-live-browsing']('true')
+        hud({channels=true, channel_sequence=2})
+        handlers['osc-live-browsing']('false')
+        assert(not s.controller_focus_name, 'focus followed the list to another channel')
+        """));
+
+    [Fact]
     public void TheChannelListKeepsTheHudHiddenAcrossTheFirstPicture() => Assert.Equal("passed", Scheduled("""
         hud({channels=true}) cover({busy=true}) shown(1)
         handlers['osc-live-tile']('head', 'C:/head.bgra', '48', '5', '0')

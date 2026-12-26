@@ -1388,6 +1388,7 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
         var year = program?.Year is > 0 ? program.Year : listed.FirstOrDefault(slot => slot.Program.Id == program?.Id)?.Summary?.Year;
         var hud = new Dictionary<string, object?>
         {
+            ["channel_sequence"] = _goes,
             ["number"] = channel?.Number ?? "",
             ["name"] = channel?.Name is { Length: > 0 } name ? name : AppStrings.Get("web.tv.title", null, "Live"),
             ["monogram"] = channel == null ? "" : ChannelTile.Monogram(channel.Name),
