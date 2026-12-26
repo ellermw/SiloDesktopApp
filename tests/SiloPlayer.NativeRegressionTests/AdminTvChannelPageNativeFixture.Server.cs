@@ -22,6 +22,8 @@ internal static partial class AdminTvChannelPageNativeFixture
         public bool HasTv = true;
         public int Viewers;
         public string? GuideMatch = "name";
+        /// <summary>What the next writes find about the schedule.</summary>
+        public string[] Warnings = [];
 
         public Server() => Reset();
 
@@ -29,7 +31,7 @@ internal static partial class AdminTvChannelPageNativeFixture
         {
             Channels.Clear();
             Refused.Clear();
-            (Viewers, GuideMatch) = (0, "name");
+            (Viewers, GuideMatch, Warnings) = (0, "name", []);
             foreach (var held in Held.Values) held.TrySetResult();
             Held.Clear();
             Put("""
@@ -83,6 +85,7 @@ internal static partial class AdminTvChannelPageNativeFixture
             if (path == "/api/v2/admin/system/build") return Reply(new() { ["display"] = "fixture", ["available"] = true });
             if (path == "/api/v2/admin/server/status") return Reply(new() { ["restart_required"] = false });
             if (path == "/api/v2/catalog/filters") return Reply(new() { ["content_ratings"] = new JsonArray("G", "PG", "R", "TV-Y", "TV-14", "TV-MA", "Unrated") });
+            if (path == "/api/v2/tv/on-now") return Reply(new() { ["server_time"] = DateTimeOffset.UtcNow.ToString("O"), ["items"] = new JsonArray() });
             if (!path.StartsWith(Tv)) return Reply(new() { ["items"] = new JsonArray() });
             if (!HasTv) return Problem(404, "No such route.");
             var op = request.Method.Method + " " + path[Tv.Length..];
@@ -108,7 +111,15 @@ internal static partial class AdminTvChannelPageNativeFixture
                     Put("""{"id":"21","name":"","mode":"scheduled","enabled":true,"guide_min_duration_seconds":300,"collection_ids":[],"schedule":{}}""");
                     Merge(Channels["21"], body!);
                     return Channel("21", header: false);
-                case ["channels"]: return Items([.. Channels.Values.Select(channel => channel.DeepClone().AsObject())]);
+                case ["channels"]:
+                    var enabled = Channels.Values.Count(channel => channel["enabled"]!.GetValue<bool>());
+                    return Reply(new()
+                    {
+                        ["items"] = new JsonArray([.. Channels.Values.Select(channel => channel.DeepClone())]), ["page"] = new JsonObject { ["has_more"] = false },
+                        ["counts"] = new JsonObject { ["matching"] = Channels.Count, ["total"] = Channels.Count, ["enabled"] = enabled, ["available"] = enabled },
+                    });
+                case ["sources"]: return Items([new() { ["id"] = "src-1", ["name"] = "Harbour playlist", ["enabled"] = true, ["status"] = "ok" }]);
+                case ["sources", _, "groups"]: return Items([new() { ["name"] = "News" }]);
             }
             if (parts is not ["channels", var id, ..] || !Channels.TryGetValue(id, out var channel)) return Problem(404, "No such channel.");
             if (request.Method == HttpMethod.Get) return Channel(id);
@@ -116,7 +127,12 @@ internal static partial class AdminTvChannelPageNativeFixture
             if (parts is not [.., "collections"] && ifMatch != channel["etag"]!.GetValue<string>()) return Problem(412, "The channel changed.");
             switch (request.Method.Method, parts.Length == 2 ? "" : parts[2])
             {
-                case ("PATCH", ""): Merge(channel, body!); return Channel(id);
+                case ("PATCH", ""): Merge(channel, body!); return Channel(id, found: true);
+                case ("PUT", "schedule-rule"):
+                    Merge(channel, new() { ["schedule_rule"] = body!.DeepClone() });
+                    var ruled = Reply(new() { ["channel"] = channel.DeepClone(), ["warnings"] = Found() });
+                    ruled.Headers.TryAddWithoutValidation("ETag", channel["etag"]!.GetValue<string>());
+                    return ruled;
                 case ("DELETE", ""): Channels.Remove(id); return new(HttpStatusCode.NoContent);
                 case ("PUT", "collections"): channel["collection_ids"] = body!["collection_ids"]!.DeepClone(); return Channel(id);
                 case ("PUT", "logo"): Merge(channel, new() { ["logo_url"] = "/pictures/dark" }); return Channel(id);
@@ -127,9 +143,13 @@ internal static partial class AdminTvChannelPageNativeFixture
             }
         }
 
-        private HttpResponseMessage Channel(string id, bool header = true)
+        private JsonArray Found() => new([.. Warnings.Select(warning => JsonValue.Create(warning))]);
+
+        private HttpResponseMessage Channel(string id, bool header = true, bool found = false)
         {
-            var answer = Reply(Channels[id].DeepClone().AsObject());
+            var channel = Channels[id].DeepClone().AsObject();
+            if (found) channel["warnings"] = Found();
+            var answer = Reply(channel);
             if (header) answer.Headers.TryAddWithoutValidation("ETag", Channels[id]["etag"]!.GetValue<string>());
             return answer;
         }

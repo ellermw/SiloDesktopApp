@@ -25,8 +25,8 @@ using Windows.Storage.Streams;
 
 /// <summary>
 /// The page of one channel through its production registration, the real Admin shell and its nested Frame, against a made-up server: a virtual channel,
-/// a new one and a live one, their places from the placeholders to what was read, and their states at 1440 and on narrow windows. Groups report
-/// independently. Dispatch SILO_NATIVE_TEST_ONLY=admin-tv-channel-page.
+/// a new one and a live one, their places from the placeholders to what was read, and their states at 1440 and on narrow windows; opened from the real
+/// list, with a stand-in for the schedule section, and without the other Live pages. Groups report independently. Dispatch SILO_NATIVE_TEST_ONLY=admin-tv-channel-page.
 /// </summary>
 internal static partial class AdminTvChannelPageNativeFixture
 {
@@ -74,12 +74,27 @@ internal static partial class AdminTvChannelPageNativeFixture
         using var store = new ServerActivityStore(monitor, authority, realtime);
         var navigation = new NavigationService();
         var toasts = new ToastService();
-        var services = new ServiceCollection().AddSingleton(client).AddSingleton(http).AddSingleton(auth).AddSingleton(authority).AddSingleton(monitor).AddSingleton(store)
-            .AddSingleton(navigation).AddSingleton(toasts).AddSingleton(images).AddSingleton(new SettingsService(Program.ResultDirectory)).AddAdminTvChannelPage();
-        // The other Live pages belong to other parts of the app: here they are blank.
-        foreach (var route in new[] { AdminRoute.TvChannels, AdminRoute.TvSources, AdminRoute.TvCollections, AdminRoute.LiveTvSettings })
-            services.AddSingleton(new AdminPageRegistration(route, typeof(Page)));
-        await using var provider = services.BuildServiceProvider();
+
+        ServiceProvider Build(bool others = true, bool list = false, bool schedules = false)
+        {
+            var services = new ServiceCollection().AddSingleton(client).AddSingleton(http).AddSingleton(auth).AddSingleton(authority).AddSingleton(monitor).AddSingleton(store)
+                .AddSingleton(navigation).AddSingleton(toasts).AddSingleton(images).AddSingleton(new SettingsService(Program.ResultDirectory)).AddAdminTvChannelPage();
+            if (list) services.AddSingleton(new AdminTvChannelsRealtime(realtime)).AddAdminTvChannels();
+            // The other Live pages belong to other parts of the app: here they are blank.
+            if (others)
+                foreach (var route in new[] { AdminRoute.TvChannels, AdminRoute.TvSources, AdminRoute.TvCollections, AdminRoute.LiveTvSettings })
+                    if (!list || route != AdminRoute.TvChannels) services.AddSingleton(new AdminPageRegistration(route, typeof(Page)));
+            if (schedules)
+            {
+                var seam = typeof(AdminTvChannelPage).Assembly.GetType("SiloPlayer.Views.Admin.Tv.IAdminTvScheduleSectionFactory", throwOnError: true)!;
+                services.AddSingleton(seam, DispatchProxy.Create(seam, typeof(SectionFactoryProxy)));
+            }
+            return services.BuildServiceProvider();
+        }
+        await using var standard = Build();
+        await using var alone = Build(others: false);
+        await using var listed = Build(list: true);
+        await using var scheduled = Build(schedules: true);
 
         var field = typeof(SiloPlayer.App).GetField("_services", BindingFlags.Static | BindingFlags.NonPublic)!;
         var previousServices = field.GetValue(null);
@@ -93,7 +108,7 @@ internal static partial class AdminTvChannelPageNativeFixture
         AdminTvChannelPage page = null!;
         try
         {
-            field.SetValue(null, provider);
+            field.SetValue(null, standard);
             window.Content = root;
             navigation.Frame = outer;
             toasts.Register(toastHost, window.DispatcherQueue);
@@ -111,16 +126,57 @@ internal static partial class AdminTvChannelPageNativeFixture
                 await Task.Delay(200);
             }
 
-            async Task OpenAsync(string id, bool drawn = true)
+            async Task LeaveAsync()
             {
-                if (outer.Content is AdminShellPage) { outer.Navigate(typeof(Page)); await Until(() => outer.Content is not AdminShellPage, "the shell to be left"); }
-                Check(AdminShellPage.TryOpenHref("/admin/tv/channels/" + id) is { OpensRoute: true }, id + " opens in the Admin shell");
+                if (outer.Content is not AdminShellPage) return;
+                outer.Navigate(typeof(Page));
+                await Until(() => outer.Content is not AdminShellPage, "the shell to be left");
+            }
+
+            // The app with other parts registered, for one step.
+            async Task WithAsync(ServiceProvider services, Func<Task> body)
+            {
+                await LeaveAsync();
+                field.SetValue(null, services);
+                try { await body(); }
+                finally
+                {
+                    server.Reset();
+                    OpenDialog(root)?.Hide();
+                    await LeaveAsync();
+                    field.SetValue(null, standard);
+                }
+            }
+
+            async Task ShellAsync(string href)
+            {
+                await LeaveAsync();
+                Check(AdminShellPage.TryOpenHref(href) is { OpensRoute: true }, href + " opens in the Admin shell");
                 await Until(() => outer.Content is AdminShellPage, "shell");
                 shell = (AdminShellPage)outer.Content;
+            }
+
+            async Task PageAsync(string id, bool drawn = true)
+            {
                 await Until(() => Inner().Content is AdminTvChannelPage { IsLoaded: true }, "page");
                 page = (AdminTvChannelPage)Inner().Content;
                 if (drawn) await Until(() => page.IsDrawn && Controller().State != AdminTvChannelPageState.Ready || Controller().IsSettled && page.IsDrawn, "the page of " + id);
                 await Task.Delay(150);
+            }
+
+            async Task OpenAsync(string id, bool drawn = true)
+            {
+                await ShellAsync("/admin/tv/channels/" + id);
+                await PageAsync(id, drawn);
+            }
+
+            async Task LandsAsync(TaskCompletionSource held, string what, Dictionary<string, Rect> before)
+            {
+                held.SetResult();
+                server.Held.Clear();
+                await Until(() => page.IsDrawn, "the channel");
+                await Task.Delay(300);
+                Stayed(before, what);
             }
 
             async Task OpenSectionsAsync()
@@ -154,6 +210,30 @@ internal static partial class AdminTvChannelPageNativeFixture
 
             string[] panels = ["TvChannelPageBack", "TvChannelPageHead", "TvChannelPageDetails", "TvChannelPageNameInput", "TvChannelPageNumberInput", "TvChannelPageCollectionsPanel", "TvChannelPageAppearancePanel"];
 
+            // First, while no page was open yet: only the row says what the placeholders need room for.
+            await Step("opened from the list, and back to it", () => WithAsync(listed, async () =>
+            {
+                Task ListAsync(string what) => Until(() => Inner().Content is AdminTvChannelsPage { IsLoaded: true, IsDrawn: true } list && Find<Button>(list, "TvChannelOpen_live-1") != null, what);
+                await ShellAsync("/admin/tv/channels");
+                await ListAsync("the list");
+                var held = server.Held["GET channels/live-1"] = new();
+                await Click(Find<Button>(Inner(), "TvChannelOpen_live-1"));
+                await PageAsync("live-1", drawn: false);
+                await Task.Delay(200);
+                Check(!page.IsDrawn && Find<Button>(page, "TvChannelPageDelete") == null, "the row says that the channel is live");
+                await LandsAsync(held, "from the row", Places(panels));
+                await Click(Get<Button>("TvChannelPageBack"));
+                await ListAsync("the list again");
+                await Click(Find<Button>(Inner(), "TvChannelsAdd"));
+                await Click(Find<Button>(await DialogAsync(root, "TvChannelsSetupDialog"), "TvChannelsSetupBuild"), reveal: false);
+                var create = await DialogAsync(root, "TvChannelsCreateDialog");
+                Check(Find<TextBox>(create, "TvChannelsCreateGenre") != null, "without the schedule section a channel that plays something is still made by its genre");
+                await CaptureAsync(Ground(create), "channel-page-list-create-1440.png");
+                await Click(Find<Button>(create, "TvChannelsCreateBlank"), reveal: false);
+                await PageAsync("new");
+                Check(OpenDialog(root) == null && Controller().IsNew, "Start blank opens the page of a new channel");
+            }));
+
             await Step("from the placeholders to a virtual channel", async () =>
             {
                 var held = server.Held["GET channels/7"] = new();
@@ -163,11 +243,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                 var before = Places([.. panels, "TvChannelPageScreenLogoPanel"]);
                 before.Remove("TvChannelPageScreenLogoPanel", out var screen);
                 await CaptureAsync(root, "channel-page-placeholders-1440.png");
-                held.SetResult();
-                server.Held.Clear();
-                await Until(() => page.IsDrawn, "the channel");
-                await Task.Delay(300);
-                Stayed(before, "virtual");
+                await LandsAsync(held, "virtual", before);
                 Check(Math.Abs(screen.Y - Bounds(Get<FrameworkElement>("TvChannelPageScreenLogoPanel"), Body()).Y) < 1.5, "the last panel starts where its placeholder did");
                 Check(Get<TextBox>("TvChannelPageNameInput").Text == "Midnight Movies" && !IsShown(Find<Border>(page, "TvChannelPageSaveBar")), "the form holds the channel, and nothing is unsaved");
             });
@@ -229,6 +305,47 @@ internal static partial class AdminTvChannelPageNativeFixture
                 server.Reset();
             });
 
+            await Step("everything that is said over the panels, together", async () =>
+            {
+                await OpenAsync("8");
+                server.Warnings = ["selector_matches_nothing", "schedule_not_built"];
+                await TypeAsync("TvChannelPageNameInput", "Empty Shelf Two");
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => !Controller().IsBusy && !Controller().IsDirty && IsShown(Find<Border>(page, "TvChannelPageWarnings")), "what the save found");
+                server.Refused["PATCH channels/8"] = (422, "Choose fewer tags.", "body.tags");
+                await TypeAsync("TvChannelPageNameInput", "Empty Shelf Three");
+                Get<ToggleSwitch>("TvChannelPageScreenLogo").IsOn = true;
+                await Until(() => IsShown(Find<Border>(page, "TvChannelPageNeedsLogo")), "that there is no logo to show");
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => IsShown(Find<TextBlock>(page, "TvChannelPageError")), "the refusal");
+                Check(Controller().Warnings.Count == 2 && IsShown(Find<Border>(page, "TvChannelPageWarnings")) && Texts(page).Any(text => text.Contains("tags Choose fewer tags.")), "a refusal without a field names its member, beside what the save before it found");
+                Get<TextBlock>("TvChannelPageError").StartBringIntoView(new() { AnimationDesired = false });
+                await Task.Delay(150);
+                await CaptureAsync(root, "channel-page-notices-1440.png");
+                await CaptureAsync(Body(), "channel-page-notices-body-1440.png");
+                server.Reset();
+            });
+
+            await Step("a guide duration of one's own", async () =>
+            {
+                await OpenAsync("7");
+                await Click(Get<Button>("TvChannelPageAppearanceHead"));
+                Check(!IsShown(Find<TextBox>(page, "TvChannelPageGuideMinSeconds")), "a named duration has no box");
+                Choose(Get<ComboBox>("TvChannelPageGuideMin"), "custom");
+                await Until(() => IsShown(Find<TextBox>(page, "TvChannelPageGuideMinSeconds")), "the box");
+                await TypeAsync("TvChannelPageGuideMinSeconds", "9999");
+                await Click(Get<Button>("TvChannelPageAppearanceHead"));
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => IsShown(Find<TextBox>(page, "TvChannelPageGuideMinSeconds")) && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), Get<TextBox>("TvChannelPageGuideMinSeconds")), "the closed section opens, with the keyboard in the box");
+                Check(server.Writes.All(write => write.Body?["guide_min_duration_seconds"]?.ToJsonString() != "9999") && Controller().GuideMinError != null, "a duration the server would refuse is not sent, and is said at its box");
+                await CaptureAsync(root, "channel-page-guide-minimum-1440.png");
+                await TypeAsync("TvChannelPageGuideMinSeconds", "450");
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => !Controller().IsBusy && !Controller().IsDirty, "the save");
+                Check(server.Writes.Last().Body?.ToJsonString() == """{"guide_min_duration_seconds":450}""" && IsShown(Find<TextBox>(page, "TvChannelPageGuideMinSeconds")), "it is saved, and a duration without a name keeps its box");
+                server.Reset();
+            });
+
             await Step("a channel known to be off keeps the room of what is said of it", async () =>
             {
                 await OpenAsync("8");
@@ -236,11 +353,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                 await OpenAsync("8", drawn: false);
                 await Task.Delay(150);
                 var before = Places([.. panels, "TvChannelPageScreenLogoPanel"]);
-                held.SetResult();
-                server.Held.Clear();
-                await Until(() => page.IsDrawn, "the channel");
-                await Task.Delay(300);
-                Stayed(before, "off");
+                await LandsAsync(held, "off", before);
             });
 
             await Step("an image is chosen, undone, and refused for its size", async () =>
@@ -272,6 +385,32 @@ internal static partial class AdminTvChannelPageNativeFixture
                 server.Reset();
             });
 
+            await Step("an image of its own for the screen", async () =>
+            {
+                await OpenAsync("7");
+                var pick = typeof(AdminTvChannelPage).GetProperty("PickImage", BindingFlags.Static | BindingFlags.NonPublic)!;
+                var usually = pick.GetValue(null);
+                try
+                {
+                    Check(!IsShown(Find<Button>(page, "TvChannelPageScreenImageUseLogo")), "the channel's logo is used until there is another image");
+                    SetPick(pick, "screen.png", server.Pictures["light"], null);
+                    await Click(Get<Button>("TvChannelPageScreenImageChoose"));
+                    await Until(() => IsShown(Find<Button>(page, "TvChannelPageScreenImageUseLogo")), "the way back to the logo");
+                    await Task.Delay(300);
+                    await CaptureAsync(root, "channel-page-screen-image-1440.png");
+                    await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                    await Until(() => !Controller().IsBusy && !Controller().IsDirty, "the save");
+                    Check(server.Writes.Last().Op == "PUT channels/7/on-screen-logo" && Controller().Channel?.OnScreenLogoUrl != null, "it is sent as the image for the screen, and nothing else is");
+                    await Click(Get<Button>("TvChannelPageScreenImageUseLogo"));
+                    await Until(() => Controller().IsDirty, "the choice");
+                    await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                    await Until(() => !Controller().IsBusy && !Controller().IsDirty, "the save");
+                    Check(server.Writes.Last().Op == "DELETE channels/7/on-screen-logo" && Controller().Channel is { OnScreenLogoUrl: null, LogoUrl: not null }, "Use channel's logo removes that image and leaves the logo");
+                }
+                finally { pick.SetValue(null, usually); }
+                server.Reset();
+            });
+
             await Step("the on-screen logo", async () =>
             {
                 await OpenAsync("7");
@@ -291,6 +430,10 @@ internal static partial class AdminTvChannelPageNativeFixture
                 await Task.Delay(400);
                 Check(Controller().ScreenLogo is { WidthPercent: 20, Style: "white", Corner: "top_left" } && Texts(page).Contains("Distance from the left"), "every change is in the draft, and the labels follow the corner");
                 await CaptureAsync(Get<FrameworkElement>("TvChannelPageScreenLogoPanel"), "channel-page-screen-logo-bright-1440.png");
+                // The soft shadow is the compositor's: only the window as it is presented has it.
+                preview.StartBringIntoView(new() { AnimationDesired = false, VerticalAlignmentRatio = .5 });
+                await Task.Delay(500);
+                await SaveAsync(OfficialSmallChanges2NativeFixture.PrintWindow(WinRT.Interop.WindowNative.GetWindowHandle(window), out var across, out var down), across, down, "channel-page-screen-logo-presented-1440.png");
                 Choose(Get<ComboBox>("TvChannelPageEvery"), "0");
                 Get<Slider>("TvChannelPageOpacity").Value = 100;
                 await Task.Delay(150);
@@ -337,11 +480,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                 Check(!page.IsDrawn && Find<Button>(page, "TvChannelPageDelete") == null, "a channel known to be live has its own placeholders");
                 var before = Places(panels);
                 await CaptureAsync(root, "channel-page-live-placeholders-1440.png");
-                held.SetResult();
-                server.Held.Clear();
-                await Until(() => page.IsDrawn, "the channel");
-                await Task.Delay(300);
-                Stayed(before, "live");
+                await LandsAsync(held, "live", before);
                 await OpenSectionsAsync();
                 await Until(() => IsShown(Find<TextBlock>(page, "TvChannelPageGuideMatch")), "the guide match");
                 await Task.Delay(400);
@@ -385,12 +524,153 @@ internal static partial class AdminTvChannelPageNativeFixture
                 OpenDialog(root)!.Hide();
                 await Until(() => OpenDialog(root) == null, "the question closed");
                 Check(Get<TextBox>("TvChannelPageNameInput").Text == "Unsaved", "no keeps the edit");
+                await Click(Get<Button>("TvChannelPageBack"));
+                await Until(() => OpenDialog(root) is { IsLoaded: true }, "the question again");
+                await Task.Delay(300);
+                var writes = server.Writes.Count;
+                await Click(Tree(OpenDialog(root)!).OfType<Button>().Single(button => AutomationProperties.GetName(button) == AdminText.T("web.shell.unsavedChanges.discard")), reveal: false);
+                await Until(() => Inner().Content is not AdminTvChannelPage, "yes leaves");
+                Check(server.Writes.Count == writes, "and nothing is written");
             });
+
+            await Step("a save on its way keeps the page without a question", async () =>
+            {
+                await OpenAsync("7");
+                await TypeAsync("TvChannelPageNameInput", "On its way");
+                var held = server.Held["PATCH channels/7"] = new();
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => Controller().IsBusy && !Get<TextBox>("TvChannelPageNameInput").IsEnabled, "the save to run");
+                await CaptureAsync(root, "channel-page-saving-1440.png");
+                await Click(Get<Button>("TvChannelPageBack"));
+                await Task.Delay(300);
+                Check(ReferenceEquals(Inner().Content, page) && OpenDialog(root) == null, "the page stays, and asks nothing");
+                held.SetResult();
+                server.Held.Clear();
+                await Until(() => !Controller().IsBusy && !Controller().IsDirty, "the save");
+                Check(Get<TextBox>("TvChannelPageNameInput") is { IsEnabled: true, Text: "On its way" }, "the save was not cut off");
+                await Click(Get<Button>("TvChannelPageBack"));
+                await Until(() => Inner().Content is not AdminTvChannelPage, "the page can be left after it");
+                server.Reset();
+            });
+
+            // --- With the section for what a channel plays --------------------------------------------------------------------------------------
+            const string rule = """{"ordering":"release_date","sources":{"match":"any","series_ids":["s2"]}}""";
+            await Step("the schedule section of an existing channel", () => WithAsync(scheduled, async () =>
+            {
+                var held = server.Held["GET channels/7"] = new();
+                await OpenAsync("7", drawn: false);
+                await Task.Delay(200);
+                Check(!IsShown(Find<Border>(page, "TvChannelPageCollectionsPanel")), "what the section will move is not drawn before it");
+                await LandsAsync(held, "with a schedule", Places("TvChannelPageBack", "TvChannelPageHead", "TvChannelPageDetails", "TvChannelPageNameInput", "TvChannelPageNumberInput"));
+                Check(Section is { ChannelId: "7", Preset: null, Airing: true, Disposed: false } && ReferenceEquals(Get<StackPanel>("FixtureSection"), Section.Root), "the section is made for the channel, and is on the page");
+                double Top(FrameworkElement part) => Bounds(part, Body()).Y;
+                var (details, section, collections) = (Get<FrameworkElement>("TvChannelPageDetails"), (FrameworkElement)Section.Root, Get<FrameworkElement>("TvChannelPageCollectionsPanel"));
+                Check(Math.Abs(Top(section) - Top(details) - details.ActualHeight - 20) < 1.5 && Math.Abs(Top(collections) - Top(section) - section.ActualHeight - 20) < 1.5 && Math.Abs(section.ActualWidth - details.ActualWidth) < 1.5,
+                    "it stands between the details and the collections, as wide as they are");
+                Check(Section.Told is [var told] && told.Contains("Name = Midnight Movies,") && told.Contains("Number = 12,") && told.Contains("Color = purple") && told.Contains("ProgramKind = movie") && told.Contains("GuideMinSeconds = 300"),
+                    "it is told of the channel once: " + string.Join(" | ", Section.Told));
+                await CaptureAsync(Body(), "channel-page-scheduled-1440.png");
+                await TypeAsync("TvChannelPageNameInput", "Midnight Shows");
+                await Until(() => Section.Told.Count > 1, "what is typed");
+                Check(Section.Told.Count == 2 && Section.Told[1].Contains("Name = Midnight Shows,"), "it follows what is typed, once");
+
+                Section.Choose(rule);
+                await Until(() => IsShown(Find<Border>(page, "TvChannelPageSaveBar")) && Texts(Get<Border>("TvChannelPageSaveBar")).Any(text => text.Contains("schedule, channel details") || text.Contains("schedule and channel details")), "the bar to name the schedule");
+                held = server.Held["PUT channels/7/schedule-rule"] = new();
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => server.Writes.Any(write => write.Op == "PUT channels/7/schedule-rule") && Section.Busy, "the section to be off while its rule is sent");
+                held.SetResult();
+                server.Held.Clear();
+                await Until(() => !Controller().IsBusy && !Controller().IsDirty && !Section.Busy, "the save");
+                Check(server.Writes.TakeLast(2).Select(write => write.Op).SequenceEqual(["PATCH channels/7", "PUT channels/7/schedule-rule"]) && server.Writes.Last().Body?.ToJsonString() == rule && Section.Adopted > 0,
+                    "the details, then the rule as the section gives it, which is what is stored from then on");
+
+                server.Refused["PUT channels/7/schedule-rule"] = (422, "This show is not in the library.", "body.sources.series_ids");
+                Section.Choose(rule.Replace("s2", "s3"));
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => Section.Refusals.Count == 1, "the refusal in the section");
+                Check(!IsShown(Find<TextBlock>(page, "TvChannelPageError")), "and not over the panels too");
+                await CaptureAsync(root, "channel-page-scheduled-refused-1440.png");
+                server.Refused.Clear();
+                Section.Choose(null);
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => Section.HasFocus, "the keyboard in the section");
+                Check(Section.Refusals.ContainsKey("sources") && server.Writes.Last().Body?["sources"] != null, "a rule with nothing in it is not sent, and the section is told why");
+                await Click(Get<Button>("TvChannelPageDiscard"), reveal: false);
+                await Until(() => !Controller().IsDirty && Section.Refusals.Count == 0, "everything as it is saved");
+
+                server.ChangeElsewhere("7", """{"schedule_rule":{"ordering":"shuffle","sources":{"match":"any","series_ids":["s9"]}}}""");
+                Section.Choose(rule.Replace("s2", "s4"));
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => IsShown(Find<Button>(page, "TvChannelPageReload")), "the conflict");
+                await Click(Get<Button>("TvChannelPageReload"));
+                await Until(() => Controller().Reloaded is { Overwrites: not null } && !Controller().IsBusy, "the reload");
+                Check(Controller().Reloaded!.Overwrites!.Contains("Rules") && Controller().IsDirty, "the section says what of it saving overwrites");
+                var left = Section;
+                Section.Choose(server.Channels["7"]["schedule_rule"]!.ToJsonString());
+                await LeaveAsync();
+                await Until(() => left.Disposed, "the section to end with the page");
+            }));
+
+            await Step("a new channel from a template, with its schedule", () => WithAsync(scheduled, async () =>
+            {
+                await OpenAsync("new");
+                Check(Section is { ChannelId: null, Preset: null } && ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), Get<TextBox>("TvChannelPageNameInput")), "without a template the page starts at the name");
+                await OpenAsync("new?preset=genre");
+                await Until(() => Section is { Preset: "genre", HasFocus: true }, "the one value the template leaves to choose");
+                var made = Section;
+                await CaptureAsync(root, "channel-page-scheduled-new-1440.png");
+                Section.Choose(rule);
+                await TypeAsync("TvChannelPageNameInput", "By release");
+                await Until(() => Controller().SaveHint.StartsWith("Ready"), "that it is ready");
+                await Click(Get<Button>("TvChannelPageSave"), reveal: false);
+                await Until(() => Controller().Channel?.Id == "21" && !Controller().IsBusy, "the channel to be created");
+                await Until(() => ((AdminRouteRequest)Field(shell, "_request")!).Segment(0) == "21", "its own address");
+                var create = server.Writes.Last(write => write.Op == "POST channels").Body;
+                Check(create?["schedule_rule"]?.ToJsonString() == rule && create["name"]?.GetValue<string>() == "By release", "the rule is created with the channel, in one request");
+                Check(ReferenceEquals(Section, made) && made is { ChannelId: "21", Disposed: false } && ReferenceEquals(Inner().Content, page) && !Controller().IsDirty, "page and section go on in place, with nothing unsaved");
+            }));
+
+            await Step("without the other Live pages, and on a server without Live administration", () => WithAsync(alone, async () =>
+            {
+                await OpenAsync("live-1");
+                await OpenSectionsAsync();
+                await Until(() => IsShown(Find<TextBlock>(page, "TvChannelPageGuideMatch")), "the guide match");
+                Check(new[] { "TvChannelPageSource", "TvChannelPageGuides", "TvChannelPageGuideMatchOpen" }.All(id => Find<Button>(page, id) == null) && Texts(page).Contains("Harbour playlist"), "what would lead to a page that is not there is plain text");
+                await CaptureAsync(Body(), "channel-page-alone-live-1440.png");
+                await LeaveAsync();
+                var availability = alone.GetRequiredService<AdminTvAvailability>();
+                server.HasTv = false;
+                try
+                {
+                    using (var lease = authority.Capture()) await availability.ProbeAsync(lease);
+                    // A server is asked once while its session lasts.
+                    if (availability.Current != false)
+                    {
+                        typeof(AdminTvAvailability).GetField("_epoch", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(availability, -1L);
+                        using var again = authority.Capture();
+                        await availability.ProbeAsync(again);
+                    }
+                    Check(availability.Current == false && !AdminShellPage.CanOpenHref("/admin/tv/channels/7") && !AdminShellPage.CanOpenHref("/admin/tv/channels/new"), "an older server has no page of a channel");
+                }
+                finally { server.HasTv = true; }
+            }));
 
             foreach (var width in new[] { 700, 420 })
                 await Step("narrow page at " + width, async () =>
                 {
                     await SizeAsync(width);
+                    foreach (var id in new[] { "7", "live-1" })
+                    {
+                        // Once before, for what a visit leaves known.
+                        await OpenAsync(id);
+                        var held = server.Held["GET channels/" + id] = new();
+                        await OpenAsync(id, drawn: false);
+                        await Task.Delay(200);
+                        var before = Places(panels);
+                        if (id == "live-1") await CaptureAsync(root, $"channel-page-live-placeholders-{width}.png");
+                        await LandsAsync(held, id + " at " + width, before);
+                    }
                     await OpenAsync("7");
                     await CaptureAsync(root, $"channel-page-virtual-{width}.png");
                     await OpenSectionsAsync();
@@ -413,6 +693,7 @@ internal static partial class AdminTvChannelPageNativeFixture
             foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)) (popup.Child as ContentDialog)?.Hide();
             page?.SuspendAdminPage();
             outer.Navigate(typeof(Page));
+            field.SetValue(null, standard);
             for (var i = 0; i < 100 && page is { IsLoaded: true }; i++) await Task.Delay(25);
             toasts.Unregister();
             window.Content = previousContent;
@@ -499,6 +780,17 @@ internal static partial class AdminTvChannelPageNativeFixture
         if (peer.GetPattern(PatternInterface.Invoke) is not IInvokeProvider invoke) throw new InvalidOperationException("No press: " + id);
         invoke.Invoke();
         await Task.Delay(80);
+    }
+
+    private static async Task SaveAsync(byte[] pixels, int width, int height, string name)
+    {
+        Check(width > 0 && pixels.Length == width * height * 4, name + " is taken");
+        var folder = await StorageFolder.GetFolderFromPathAsync(Path.GetFullPath(Program.ResultDirectory));
+        var file = await folder.CreateFileAsync(name, CreationCollisionOption.ReplaceExisting);
+        using var stream = await file.OpenAsync(FileAccessMode.ReadWrite);
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+        encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)width, (uint)height, 96, 96, pixels);
+        await encoder.FlushAsync();
     }
 
     private static async Task CaptureAsync(FrameworkElement element, string name)
