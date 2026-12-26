@@ -39,6 +39,16 @@
             Margin="24"
             Spacing="16">
 
+            <!-- Back to the page that opened this one. The official page is reached by its address and has no such control. -->
+            <Button x:Name="BackButton" Click="Back_Click" Visibility="Collapsed"
+                    Style="{StaticResource SecondaryButtonStyle}" HorizontalAlignment="Left" MinHeight="32" Padding="12,6"
+                    AutomationProperties.Name="Back" loc:Localized.Name="common.back">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <ContentPresenter x:Name="BackIcon" VerticalAlignment="Center" />
+                    <TextBlock Text="Back" loc:Localized.Text="common.back" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+
             <Border x:Name="ActivateCard" Style="{StaticResource GlassCardStyle}" Padding="52,24" CornerRadius="12" BorderThickness="0">
                 <StackPanel Spacing="24">
                     <!-- Header: server name, its address, what this page does -->
