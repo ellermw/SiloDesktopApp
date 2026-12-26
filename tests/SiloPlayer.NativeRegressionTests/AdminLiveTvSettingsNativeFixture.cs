@@ -120,7 +120,6 @@ internal static class AdminLiveTvSettingsNativeFixture
         auth.SetCurrentUser(new UserInfo { Id = "1", Username = "synthetic-admin", Role = "admin" });
         auth.SelectProfile("p1", null, new Profile { Id = "p1", Name = "Primary", IsPrimary = true });
         using var authority = new AdminMonitorAuthority(client, auth);
-        var navigation = new NavigationService();
         var toast = new ToastService();
         var settings = new SettingsService(Program.ResultDirectory);
         var theme = new ThemeService(settings, new SettingsApi(client));
@@ -130,7 +129,8 @@ internal static class AdminLiveTvSettingsNativeFixture
         {
             var services = new ServiceCollection().AddSingleton(client).AddSingleton(authority).AddSingleton(new AdminMonitorApi(client))
                 .AddSingleton(_ => new IssueStatusStore(new IssuesApi(client), client, auth))
-                .AddSingleton(navigation).AddSingleton(toast).AddSingleton(settings).AddSingleton(accessibility)
+                // A navigation service of its own: one that already shows the Admin shell would not open it again.
+                .AddSingleton(new NavigationService()).AddSingleton(toast).AddSingleton(settings).AddSingleton(accessibility)
                 .AddAdminPlugins().AddAdminLiveTvSettings();
             // The account pages belong to other parts of the app: here they are blank. The other Live pages are not registered.
             foreach (var route in new[] { AdminRoute.Users, AdminRoute.AccessGroups })
@@ -162,7 +162,7 @@ internal static class AdminLiveTvSettingsNativeFixture
             outer.Content = null;
             outer = new Frame();
             host.Children[0] = outer;
-            navigation.Frame = outer;
+            provider.GetRequiredService<NavigationService>().Frame = outer;
             Check(AdminShellPage.TryOpenHref("/admin/settings/live-tv")?.Kind == AdminRouteResolutionKind.Route,
                 "Live Settings opens by its address through the production registration");
             await Until(() => outer.Content is AdminShellPage, "Admin shell");
