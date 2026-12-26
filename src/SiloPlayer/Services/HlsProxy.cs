@@ -303,6 +303,8 @@ public sealed class HlsProxy : IDisposable
                 Log(ex.Message);
                 await WriteResponseAsync(stream, 502, "Bad Gateway", "text/plain", null, headOnly, ct)
                     .ConfigureAwait(false);
+                return;
+            }
             catch (global::SiloPlayer.Core.Services.DirectConnections.DirectMediaPathUnavailableException ex)
             {
                 // The direct path is unavailable: never retried here. The session's transport already raised the

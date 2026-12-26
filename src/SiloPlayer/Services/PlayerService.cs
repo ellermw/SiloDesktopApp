@@ -5026,7 +5026,8 @@ public partial class PlayerService : IDisposable
         var switchToAutomatic = DirectConnectionPresentation.OffersSwitchToAutomatic(terminal?.Reason, description.CanRetry);
         _playbackTerminalState = new PlaybackTerminalState(
             Math.Max(0, position),
-            terminal?.Reason == "direct_recovery_exhausted" ? "viewer-retry" : trigger,
+            // A direct_only stop retries as a fresh attempt too: its own direct path is gone for good, a new start may have one.
+            terminal?.Reason is "direct_recovery_exhausted" or DirectMediaRouting.DirectOnlyUnavailableReason ? "viewer-retry" : trigger,
             wasPaused,
             description.CanRetry,
             retainedSession,
@@ -8840,8 +8841,9 @@ public partial class PlayerService : IDisposable
         }
         var watch = WatchOwnerAsync();
         // A direct session's sidecars go through its gateway handler (pooled pipe connections are shared), with the shared
-        // client's own handler settings for a sidecar on another origin; a regular session keeps the shared client. The local deliberately takes the shared client's name, so every
-        // read below names "the sidecar download client" of this session.
+        // client's own handler settings for a sidecar on another origin; a regular session keeps the shared client. The
+        // local deliberately takes the shared client's name, so every read below names "the sidecar download client" of
+        // this session.
         using var directSidecarClient = session?.DirectTransport is { } directTransport
             ? new HttpClient(directTransport.CreateHandler(new HttpClientHandler()), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan }
             : null;

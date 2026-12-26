@@ -148,6 +148,9 @@ internal static partial class OscHudStatesNativeFixture
                 Set(service, "_transportHasFirstOutput", true);
                 typeof(PlayerService).GetMethod("EnterPlaybackTerminalState", flags)!.Invoke(service,
                     [fake.Routing.DirectOnlyTerminal("path_none"), 42d, PlayerService.DirectPathUnavailableRecoveryReason, true, new PlaybackStartResponse()]);
+                var stopped = typeof(PlayerService).GetField("_playbackTerminalState", flags)!.GetValue(service)!;
+                Require((string)stopped.GetType().GetProperty("Trigger")!.GetValue(stopped)! == "viewer-retry",
+                    "Retry after a direct_only stop would not start a fresh attempt.");
                 var card = await Wait(state => state.GetProperty("failure").GetBoolean() && state.GetProperty("actions").GetArrayLength() == 3,
                     "The direct_only failure card did not offer three actions.");
                 var actions = card.GetProperty("actions").EnumerateArray().ToList();

@@ -173,7 +173,7 @@ For a routed request, while it is sent:
 - The URL becomes the origin-form target, with the prefix removed, on the placeholder origin `http://silo-direct-gateway.invalid`.
 - The request uses HTTP/1.1 and carries `Silo-Gateway-Token`.
 - The pooled connection comes from `DirectConnectionGateway.ConnectAsync`, which checks the pipe's owner and serving process.
-- No redirect is followed and nothing else is added.
+- No redirect is followed and nothing else is added. A redirect answer reaches the fetcher without its `Location`, because the app's fetchers follow redirects themselves: it reads as a failed answer and never moves the media off the direct path.
 
 Afterwards the request, and so the response's `RequestMessage`, has its logical URL, version and headers again. One pooled client per gateway generation (`DirectConnectionGatewayClient`) serves every fetcher, so pipe connections are reused. Bodies are streamed with no extra copy.
 
@@ -210,7 +210,7 @@ When something is classified as unavailable:
 `PlayerService` then recovers in one of two ways:
 
 - **`automatic`.** One `failure_recovery` replan with `media_transport=regular` at the current position, using classification `direct_path_unavailable`. It is sent with no bandwidth estimate, it does not record the failed plan key, and the learned limit is untouched.
-- **`direct_only`.** The playback stops with the terminal `direct_connection_unavailable`, shown as "Direct connection unavailable", with a hint to switch to Automatic. The same terminal ends a start or replan that cannot ask for `direct`, and a `regular` plan, on a `direct_only` device. A server known to lack direct connections is the exception: there the setting has no effect. A `direct_only` session never moves to the regular path.
+- **`direct_only`.** The playback stops with the terminal `direct_connection_unavailable`, shown as "Direct connection unavailable", with a hint to switch to Automatic. The same terminal ends a start or replan that cannot ask for `direct`, and a `regular` plan, on a `direct_only` device. A server known to lack direct connections is the exception: there the setting has no effect. A `direct_only` session never moves to the regular path. The viewer's Retry on that stop starts a fresh attempt, which asks for `direct` again when the path is back; the stopped session's own path is gone for good.
 
 ### Bandwidth test
 
@@ -231,7 +231,7 @@ The direct leg is posted only when all of these hold:
 - it has a receipt;
 - the network did not change.
 
-When the direct leg is not posted, the failure is logged by classification. That happens when the leg was redirected to another origin, answered without a receipt, or found the path unavailable. It never fails a test the regular leg already saved, and it is never retried.
+When the direct leg is not posted, the failure is logged by classification. That happens when the leg was redirected to another origin, answered without a receipt, sent no byte in time, or found the path unavailable. It never fails a test the regular leg already saved, and it is never retried. A `429` on either leg holds the next automatic test.
 
 A device that is not enrolled measures exactly as before: no query member, no device header on the media hop, and no `connection_receipt`.
 
