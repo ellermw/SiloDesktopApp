@@ -70,7 +70,7 @@ public static partial class PlaybackUrlRedactor
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PlaybackSessionRegex();
 
-    [GeneratedRegex("(?<prefix>/(?:stream/(?:direct|remux|transcode|subtitles)|downloads/file)/)[^/\\s?#<>\"']+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("(?<prefix>/(?:stream/(?:direct|remux|transcode|subtitles)|downloads/file|tv/live/s)/)[^/\\s?#<>\"']+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SignedDeliveryPathRegex();
 
     [GeneratedRegex("(?<=/)[^/\\s?#<>\"']+", RegexOptions.CultureInvariant)]
