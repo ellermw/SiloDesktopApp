@@ -70,7 +70,7 @@ internal static class HomeRowsCollectionsNativeFixture
                 if (width == 1440) await GutterAsync(parent, window);
                 await ServerRowAsync(parent, width);
                 await RequestRowsAsync(parent, width);
-                await RowTextAsync(parent, width);
+                await RowTextAsync(parent, width, settingsApi);
                 if (width == 1440) await RuleValueWidthAsync(parent);
             }
             await TimedOutLoadAsync(parent);
@@ -208,7 +208,7 @@ internal static class HomeRowsCollectionsNativeFixture
     }
 
     // Official #7062: each row's line comes from the catalog in the interface language, and a rule's value control stops at 448px.
-    private static async Task RowTextAsync(StackPanel parent, int width)
+    private static async Task RowTextAsync(StackPanel parent, int width, SettingsApi settingsApi)
     {
         var shared = SiloPlayer.Core.Localization.LocaleService.Shared;
         var before = shared.Current;
@@ -239,6 +239,27 @@ internal static class HomeRowsCollectionsNativeFixture
                         Row("genre", "Genre", new()),
                         Row("favorites", "Keepers", new(), "Favorites"),
                     }) list.Children.Add((Border)build.Invoke(page, [entry])!);
+                    var library = new LibraryCardViewModel(new() { Id = 651, Name = "Filme" }, null, settingsApi, true, (_, _) => { }, _ => { }, _ => { });
+                    var scope = page.ViewModel.SelectedScope;
+                    page.ViewModel.LibraryCards.Add(library);
+                    try
+                    {
+                        foreach (var (selected, kind, label) in new[] { ("home", "home", "Home"), ("library:651", "library", library.LibraryName) })
+                        {
+                            page.ViewModel.SelectedScope = selected;
+                            var hidden = Row("favorites", "Kino", new(), "Favorites");
+                            hidden.Hidden = true;
+                            var row = (Border)build.Invoke(page, [hidden])!;
+                            list.Children.Add(row);
+                            surface.UpdateLayout();
+                            var sentence = SiloPlayer.Core.Localization.AppStrings.Get("web.home.rows.describe.collapsedProfile",
+                                new Dictionary<string, object?> { ["page_kind"] = kind, ["page"] = label });
+                            Check(!sentence.StartsWith("web.") && All<TextBlock>(row).Any(text =>
+                                string.Concat(text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(run => run.Text)) == hidden.DisplayTitle + " " + sentence),
+                                $"the hidden {language} row on {label} did not combine its title and localized sentence");
+                        }
+                    }
+                    finally { page.ViewModel.SelectedScope = scope; page.ViewModel.LibraryCards.Remove(library); }
                     await Task.Delay(300); surface.UpdateLayout();
                     var texts = All<TextBlock>(list).Select(text => text.Text).ToList();
                     foreach (var key in new[] { "ownCwReading", "ownNextInSeries", "genre" })
