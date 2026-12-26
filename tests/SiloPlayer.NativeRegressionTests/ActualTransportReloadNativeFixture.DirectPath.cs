@@ -24,7 +24,8 @@ internal static partial class ActualTransportReloadNativeFixture
 {
     private const string DirectPathServer = "https://direct-path.fixture.invalid";
     private const string DirectPathOriginal = DirectPathServer + "/stream/direct/clip";
-    private const double LossAfterSeconds = 3;
+    // Far enough in that a restart from the beginning cannot pass for a resume (a recovery steps back 2 s, a retry after a stop 4 s).
+    private const double LossAfterSeconds = 8;
 
     internal static async Task DirectPathAsync(Window owner)
     {
@@ -86,7 +87,7 @@ internal static partial class ActualTransportReloadNativeFixture
             Call(service, "ApplyPreparedTransport", prepared); Call(service, "BeginOwnedMpvLoad", prepared, false, null, null);
             await Reached(Playing, 10, "The direct media did not start playing.");
             Require(service.ConnectionPathLabel == DirectConnectionPathLabel.Direct, "Playback info does not name the direct path: " + service.ConnectionPathLabel);
-            await Reached(() => service.Position >= LossAfterSeconds, 10, "The direct media did not keep playing.");
+            await Reached(() => service.Position >= LossAfterSeconds, 15, "The direct media did not keep playing.");
             Require(!rig.Gateway.Requests.IsEmpty && !RegularMediaOpened(), "Direct media was read outside the gateway.");
             Require(wire.Replans.IsEmpty && Terminal() == null, "Undisturbed direct playback was replanned.");
 
@@ -118,10 +119,10 @@ internal static partial class ActualTransportReloadNativeFixture
                 Require(rig.Persisted.SequenceEqual([DirectConnectionValues.PathAutomatic]), "Switch to Automatic did not save the setting.");
                 Require(wire.Replans.IsEmpty && wire.Starts.Count == 2 && Text(wire.Starts.Last(), "media_transport") == "regular",
                     "The retry was not one fresh regular start.");
-                var resumedAt = service.Position;
-                Require(resumedAt >= lostAt - 3 && resumedAt <= lostAt + 5, $"The retry resumed at {resumedAt:F1} after a stop at {lostAt:F1}.");
+                var retriedAt = service.Position;
+                Require(retriedAt >= lostAt - 4.5 && retriedAt <= lostAt + 1, $"The retry resumed at {retriedAt:F1} after a stop at {lostAt:F1}.");
                 await StaysPlaying(0, "The resumed playback did not continue.");
-                return $"stopped at {lostAt:F1} s with no regular request, then resumed at {resumedAt:F1} s on the regular path";
+                return $"stopped at {lostAt:F1} s with no regular request, then resumed at {retriedAt:F1} s on the regular path";
             }
 
             await Reached(() => !wire.Replans.IsEmpty, 10, "The lost path was not replanned.");
@@ -132,14 +133,14 @@ internal static partial class ActualTransportReloadNativeFixture
             Require(!replan.TryGetProperty("bandwidth_estimate_kbps", out _) && !replan.TryGetProperty("observed_throughput_kbps", out _),
                 "A lost path taught the server a limit.");
             var position = replan.GetProperty("position_seconds").GetDouble();
-            Require(position >= lostAt - 3 && position <= lostAt + 3, $"The replan asked for {position:F1} s after a loss at {lostAt:F1} s.");
+            Require(position >= lostAt - 2.5 && position <= lostAt + 1, $"The replan asked for {position:F1} s after a loss at {lostAt:F1} s.");
             await Reached(() => RegularMediaOpened() && Playing(), 10, "Playback did not continue on the regular path.");
+            var resumedAt = service.Position;
+            Require(resumedAt >= position - .5 && resumedAt <= position + 2, $"The regular media opened at {resumedAt:F1} s instead of {position:F1} s.");
             Require(service.ConnectionPathLabel == DirectConnectionPathLabel.Regular, "Playback info still names the lost path.");
-            await Reached(() => service.Position >= position + .5, 10, "The regular media did not play on from the loss.");
-            Require(service.Position <= position + 6, $"The regular media opened at {service.Position:F1} s instead of {position:F1} s.");
             await StaysPlaying(1, "The recovery was repeated.");
             Require(wire.Starts.Count == 1, "The lost path started a new session.");
-            return $"lost at {lostAt:F1} s, one regular replan at {position:F1} s, playback went on by itself";
+            return $"lost at {lostAt:F1} s, one regular replan at {position:F1} s, playing again from {resumedAt:F1} s by itself";
         }
         finally
         {
