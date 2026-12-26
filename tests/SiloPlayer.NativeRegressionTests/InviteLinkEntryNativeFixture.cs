@@ -73,6 +73,9 @@ internal static class InviteLinkEntryNativeFixture
             await Until(() => input.ActualWidth > 0);
             Check(Field<Button>("_openSignInLink").ActualWidth == 0 && Field<Button>("_request").ActualWidth == 0 &&
                 Field<Button>("_signIn").ActualWidth > 0, "The invitation entry shows another form's controls or no way back.");
+            Check(open.TransformToVisual(entry).TransformPoint(new(0, 0)).Y > input.TransformToVisual(entry).TransformPoint(new(0, 0)).Y &&
+                Field<Button>("_signIn").TransformToVisual(entry).TransformPoint(new(0, 0)).Y > open.TransformToVisual(entry).TransformPoint(new(0, 0)).Y,
+                "The way back is not below the link box and its button.");
 
             input.Text = "https://another-server.invalid/invite#fixture-token";
             Click(open);

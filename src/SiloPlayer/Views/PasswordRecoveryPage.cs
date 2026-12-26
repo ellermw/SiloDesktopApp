@@ -117,10 +117,13 @@ public sealed partial class PasswordRecoveryPage : Page
         };
         _invitationInput.Header = AppStrings.Get("native.auth.invite.linkLabel", fallback: "Invitation link");
         _invitationInput.PlaceholderText = AppStrings.Get("native.auth.invite.linkPlaceholder", fallback: "Paste your invitation link");
+        _invitationInput.Style = (Style)Application.Current.Resources["DarkTextBoxStyle"];
+        _invitationInput.CornerRadius = new CornerRadius(8);
         _openInvitation.Content = InvitationEntryTitle();
         _invitationEntry.Children.Add(_invitationInput);
         _invitationEntry.Children.Add(_openInvitation);
-        _content.Children.Add(_invitationEntry);
+        // The box and its action come first; the way back stays under them.
+        _content.Children.Insert(_content.Children.IndexOf(_signIn), _invitationEntry);
         _openInvitation.Click += (_, _) => OpenInvitationLink();
         form.Children.Add(_content);
         _request.Click += async (_, _) => await RequestAsync();
