@@ -594,8 +594,7 @@ public sealed partial class EditMetadataDialog : ContentDialog
                         throw new InvalidOperationException(ArtworkLoadFailed());
                     if (current.CustomTags == null && changes.ContainsKey("custom_tags"))
                     {
-                        _customTagDraftHandled = true; // The save error below reports this loss.
-                        RebaseItem(current);
+                        RebaseItem(current, tagSaveRefused: true);
                         throw new InvalidOperationException(CustomTagsUnavailable);
                     }
                     changes["locked_fields"] = _state.EffectiveLocks(current.LockedFields).Order().ToArray();

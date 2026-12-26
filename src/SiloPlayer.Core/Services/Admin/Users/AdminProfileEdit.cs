@@ -45,9 +45,16 @@ public sealed partial record AdminProfileDraft(
     {
         static T Keep<T>(T before, T draft, T fresh) => EqualityComparer<T>.Default.Equals(before, draft) ? fresh : draft;
         var restrictionUnchanged = EffectiveTags.SequenceEqual(before.EffectiveTags, StringComparer.Ordinal);
-        // A staged switch-off still picks up fresh chips for re-enabling. If both sides are off, keep the dormant draft.
-        var keepDormant = !ExcludedTagsEnabled && !fresh.ExcludedTagsEnabled;
-        var refreshChips = !keepDormant && (restrictionUnchanged || Tags.SequenceEqual(before.Tags, StringComparer.Ordinal));
+        var chips = ExcludedTags;
+        if (restrictionUnchanged && (ExcludedTagsEnabled || fresh.ExcludedTagsEnabled))
+            chips = fresh.ExcludedTags;
+        else if (!ExcludedTagsEnabled && fresh.ExcludedTagsEnabled)
+        {
+            // Re-enabling a staged switch-off must preserve remote changes the admin never saw.
+            var removed = before.Tags.Except(Tags, StringComparer.Ordinal);
+            var added = Tags.Except(before.Tags, StringComparer.Ordinal);
+            chips = fresh.Tags.Except(removed, StringComparer.Ordinal).Union(added, StringComparer.Ordinal).ToArray();
+        }
         return this with
         {
             Name = Name.Trim() == before.Name ? fresh.Name : Name, Avatar = Keep(before.Avatar, Avatar, fresh.Avatar),
@@ -58,7 +65,7 @@ public sealed partial record AdminProfileDraft(
             AllowedLibraries = AllowedLibraries.ToHashSet(StringComparer.Ordinal).SetEquals(before.AllowedLibraries) ? fresh.AllowedLibraries : AllowedLibraries,
             RequestsAllowed = Keep(before.RequestsAllowed, RequestsAllowed, fresh.RequestsAllowed),
             ExcludedTagsEnabled = restrictionUnchanged ? fresh.ExcludedTagsEnabled : ExcludedTagsEnabled,
-            ExcludedTags = refreshChips ? fresh.ExcludedTags : ExcludedTags,
+            ExcludedTags = chips,
         };
     }
 

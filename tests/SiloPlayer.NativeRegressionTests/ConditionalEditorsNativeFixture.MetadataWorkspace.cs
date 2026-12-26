@@ -74,7 +74,7 @@ internal static partial class ConditionalEditorsNativeFixture
             window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(1320, 900));
             await Task.Delay(120);
             await CaseAsync("custom tags field, its suggestions and the save", () => CustomTagsAsync(owner, window, wire));
-            await CaseAsync("metadata refresh warns about a hidden tag draft", () => RefreshWithCustomTagsAsync(owner, toasts, wire));
+            await CaseAsync("metadata refresh warns about a hidden tag draft", () => RefreshWithCustomTagsAsync(owner, window, toasts, wire));
             if (Failures.Count != 0) throw new InvalidOperationException(string.Join(" | ", Failures));
         }
         finally { toast.Unregister(); servicesField.SetValue(null, previous); window.Close(); }
@@ -139,8 +139,10 @@ internal static partial class ConditionalEditorsNativeFixture
         finally { ForceClose(dialog); await showing; }
     }
 
-    private static async Task RefreshWithCustomTagsAsync(FrameworkElement owner, ToastContainer toasts, WorkspaceWire wire)
+    private static async Task RefreshWithCustomTagsAsync(FrameworkElement owner, Window window, ToastContainer toasts, WorkspaceWire wire)
     {
+        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(520, 760));
+        await Task.Delay(120);
         var item = new MediaItemDetail { Type = "movie", ContentId = "movie", Title = "Fixture movie", CustomTags = ["gore"] };
         var dialog = new EditMetadataDialog(item) { XamlRoot = owner.XamlRoot };
         var gate = wire.RefreshGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -162,8 +164,29 @@ internal static partial class ConditionalEditorsNativeFixture
             Invoke(WorkspaceButton(dialog, "refresh"));
             await UntilAsync(() => !inputs.ContainsKey("custom_tags") && Warned(),
                 () => "refresh retired the hidden tag draft without a toast");
+            var general = Field<Dictionary<string, StackPanel>>(dialog, "_sections")["general"];
+            var frame = Descendants<Border>(dialog).First(border => border.Name == "BackgroundElement");
+            bool WarningVisible()
+            {
+                if (!ScrollbarGutterProbe.Shown(general, dialog)) return false;
+                var bounds = BoundsOnScreen(frame);
+                return Descendants<TextBlock>(dialog).Any(text =>
+                {
+                    if (!text.Text.Contains("Custom tag editing is no longer available") || !ScrollbarGutterProbe.Shown(text, dialog)) return false;
+                    var rect = BoundsOnScreen(text);
+                    return rect.Width > 0 && rect.Height > 0 && rect.Left >= Math.Max(0, bounds.Left) && rect.Top >= Math.Max(0, bounds.Top)
+                        && rect.Right <= Math.Min(owner.XamlRoot.Size.Width, bounds.Right) && rect.Bottom <= Math.Min(owner.XamlRoot.Size.Height, bounds.Bottom);
+                });
+            }
+            await UntilAsync(WarningVisible, () => "the narrow dialog hid the draft-loss warning on General");
             gate.TrySetResult();
             await UntilAsync(() => WorkspaceButton(dialog, "refresh").IsEnabled);
+            foreach (var (width, height, size) in WorkspaceSizes)
+            {
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, height));
+                await Task.Delay(140);
+                await UntilAsync(WarningVisible, () => size + ": the draft-loss warning did not persist on General after refresh");
+            }
             Close(dialog);
             await showing;
         }

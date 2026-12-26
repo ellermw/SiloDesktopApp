@@ -147,6 +147,21 @@ public sealed class CustomTagTests
     }
 
     [Fact]
+    public void ReEnablingEditedChipsAppliesOnlyLocalChangesToTheFreshRestriction()
+    {
+        var before = AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":["gore"]}"""));
+        var fresh = Json("""{"name":"Kid","excluded_tags":["gore","war"]}""");
+        var draft = before with { ExcludedTags = ["gore", "family"], ExcludedTagsEnabled = false };
+        var off = draft.Rebase(before, AdminProfileDraft.From(fresh));
+        Assert.False(off.ExcludedTagsEnabled);
+        var on = off with { ExcludedTagsEnabled = true };
+        Assert.Equal(["gore", "war", "family"], on.UpdateBody(fresh, Supported, false)["excluded_tags"]!.AsArray().Select(tag => tag!.GetValue<string>()));
+
+        var removed = (draft with { ExcludedTags = ["family"] }).Rebase(before, AdminProfileDraft.From(fresh));
+        Assert.Equal(["war", "family"], removed.Tags);
+    }
+
+    [Fact]
     public void RemoteClearingKeepsTheWholeStagedRestrictionInTheUpdate()
     {
         var before = AdminProfileDraft.From(Json("""{"name":"Kid","excluded_tags":["gore"]}"""));
