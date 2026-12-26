@@ -35,7 +35,8 @@ internal static partial class LivePageNativeFixture
         public Task OpenAsync(LiveChannelRequest request, CancellationToken cancellationToken = default) { Opened.Add(request); return Task.CompletedTask; }
     }
 
-    internal static bool Selected => Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY") == "live-page";
+    private static string? Only => Environment.GetEnvironmentVariable("SILO_NATIVE_TEST_ONLY");
+    internal static bool Selected => Only is "live-page" or "live-guide" or "live-guide-mouse" or "scroll-smoothness-guide";
 
     internal static void Configure(IServiceCollection services)
     {
@@ -58,6 +59,12 @@ internal static partial class LivePageNativeFixture
         // This page needs no picture: keep the shell from making a player host.
         typeof(MainWindow).GetField("_playerPrewarmed", Any)!.SetValue(window, true);
         await ResizeAsync(1440, 1000);
+        if (Only != "live-page")
+        {
+            await RunGuideAsync(provider);
+            if (Failures.Count > 0) throw new InvalidOperationException($"{Failures.Count} checks of the guide failed; the first: {Failures[0]}");
+            return;
+        }
 
         FrameworkElement Page() => navigation.Frame?.Content as LivePage ?? throw new InvalidOperationException("The Live page is not open.");
         void Leave(LiveGuideChoices choices) { LiveGuidePreferences.Set(settings.Load(), client.BaseUrl, "first", choices); settings.Save(settings.Load()); }
@@ -715,6 +722,7 @@ internal static partial class LivePageNativeFixture
             try { await CaptureAsync(s_root, "failed-" + name.Replace(' ', '-').Replace(',', '-') + ".png"); if (Overlay() is { } open) { await CaptureAsync(open, "failed-" + name.Replace(' ', '-') + "-dialog.png"); await CloseOverlayAsync(); } }
             catch (Exception second) { Program.Log("INFO: no capture: " + second.Message); }
             (Server.FailOnNow, Server.RefuseSearch, Server.NoChannels, Server.FailWrites) = (false, false, false, false);
+            Server.FailGuide = static (_, _) => false;
             Server.Hold?.TrySetResult();
             Server.Hold = null;
         }

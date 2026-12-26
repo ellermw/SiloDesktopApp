@@ -14,7 +14,8 @@ using Windows.Storage.Streams;
 internal static partial class LivePageNativeFixture
 {
     private const string Zone = "America/New_York";
-    private const int Lineup = 120;
+    /// <summary>How many channels there are. The guide's own fixtures have a lineup of thousands.</summary>
+    private static int Lineup = 120;
     private static readonly DateTimeOffset Evening = new(2026, 12, 4, 1, 14, 0, TimeSpan.Zero);
     private static readonly System.Diagnostics.Stopwatch Elapsed = System.Diagnostics.Stopwatch.StartNew();
     private static readonly JsonSerializerOptions Wire = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
@@ -28,6 +29,10 @@ internal static partial class LivePageNativeFixture
         internal static string? LastChannel = "ch-0";
         internal static string? ChosenZone = Zone;
         internal static bool FailOnNow, RefuseSearch, NoChannels, FailWrites;
+        /// <summary>Channels a change of the lineup put before all others.</summary>
+        internal static int Added;
+        /// <summary>How long an answer about live TV takes, in milliseconds.</summary>
+        internal static int Latency;
         /// <summary>The guide's blocks that fail, by where they start in the list and in time (hours from the evening).</summary>
         internal static Func<int, double, bool> FailGuide = static (_, _) => false;
         /// <summary>While set, every live TV answer but the capability waits for it.</summary>
@@ -56,6 +61,9 @@ internal static partial class LivePageNativeFixture
         ("c-kids", "Kids", index => index % 12 == 8 && index < 60), ("c-shopping", "Shopping", index => index % 40 == 7),
     ];
 
+    private sealed record WholeList((int, int, int, int, bool) Of, List<int> List);
+    private static WholeList? s_whole;
+
     private static string NameOf(int index) => index < 12 ? Stations[index].Name : Stations[index % 12].Name + " " + (index / 12 + 1).ToString(CultureInfo.InvariantCulture);
     private static string GroupOf(int index) => "Region " + (index % 60 + 1).ToString("00", CultureInfo.InvariantCulture) + " | " + Stations[index % 12].Kind;
     private static bool Listed(int index) => !Server.Hidden.Any(id => Collections.First(collection => collection.Id == id).Holds(index)) || Server.Favorites.Contains(index);
@@ -63,7 +71,7 @@ internal static partial class LivePageNativeFixture
     private static object ChannelOf(int index, object? matched = null) => new
     {
         id = "ch-" + index, number = index == 7 ? null : (100 + index).ToString(CultureInfo.InvariantCulture), name = NameOf(index), mode = index % 12 == 4 ? "live" : "scheduled", group = GroupOf(index),
-        color = Stations[index % 12].Color, tags = Array.Empty<string>(), favorite = Server.Favorites.Contains(index), listed = true, unplayable = index == 5 ? "unsupported" : null, matched,
+        color = Stations[index % 12].Color, tags = Array.Empty<string>(), favorite = Server.Favorites.Contains(index), listed = true, unplayable = index % 120 == 5 ? "unsupported" : null, matched,
         logo_url = (index % 12) switch
         {
             3 or 7 => $"/api/v2/tv/channel-logos/dark-{index}?exp=9999999999&sig=x{Guid.NewGuid():N}", 8 or 4 => $"/api/v2/tv/channel-logos/light-{index}?exp=9999999999&sig=x{Guid.NewGuid():N}",
@@ -74,10 +82,10 @@ internal static partial class LivePageNativeFixture
     private static object? Slot(int index, int step)
     {
         var station = Stations[index % 12];
-        if (index % 12 == 3 && step == 0 && index < 12) return null;
+        if (index % 120 == 3 && step == 0) return null;
         var unlisted = index % 12 == 4;
-        var length = index == 10 ? 3 : (index % 4 + 1) * 30;
-        var start = index == 10 ? Evening.AddMinutes(-1.5) : Evening.AddMinutes(-(index * 7 % (length - 5) + 2));
+        var length = index % 120 == 10 ? 3 : (index % 4 + 1) * 30;
+        var start = index % 120 == 10 ? Evening.AddMinutes(-1.5) : Evening.AddMinutes(-(index * 7 % (length - 5) + 2));
         start = start.AddMinutes(length * step);
         var library = index % 12 is 0 or 2 or 6 or 9;
         var title = step == 0 ? station.Program : (step % 2 == 1 ? "After " : "Later: ") + station.Program;
@@ -105,7 +113,7 @@ internal static partial class LivePageNativeFixture
     private static List<object> GuideCells(int index, DateTimeOffset from, DateTimeOffset to, JsonObject summaries)
     {
         var cells = new List<object>();
-        if (index == 10)
+        if (index % 120 == 10)
         {
             for (var at = from; at < to; at = at.AddMinutes(30))
                 cells.Add(new { start_at = At(at), end_at = At(at.AddMinutes(30)), status = "block", block = new { start_at = At(at), end_at = At(at.AddMinutes(30)), program_count = 10 } });
@@ -146,7 +154,7 @@ internal static partial class LivePageNativeFixture
     internal static Task<HttpResponseMessage>? RespondAsync(HttpRequestMessage request, CancellationToken ct)
     {
         var path = request.RequestUri!.AbsolutePath;
-        if (path.StartsWith("/art/", StringComparison.Ordinal) || path.StartsWith(TvImages.LogoPath, StringComparison.Ordinal) || path.StartsWith(TvImages.ProgramPath, StringComparison.Ordinal)) return PictureAsync(path);
+        if (path.StartsWith("/art/", StringComparison.Ordinal) || path.StartsWith(TvImages.LogoPath, StringComparison.Ordinal) || path.StartsWith(TvImages.ProgramPath, StringComparison.Ordinal)) return Task.Run(() => PictureAsync(path), ct);
         if (path == "/api/v2/settings/values/effective" && request.RequestUri.Query.Contains(LivePageSettings.TimeZoneKey, StringComparison.Ordinal))
             return Task.FromResult(Json(new
             {
@@ -180,6 +188,7 @@ internal static partial class LivePageNativeFixture
                 _ => Json(new { state = Server.Mode == "disabled" ? "disabled" : "available", allowed = Server.Mode != "denied", supported_modes = new[] { "scheduled", "live" }, home_rows = true, revision = "c-" + Server.Mode }),
             };
         if (Server.Hold is { } hold) await hold.Task.WaitAsync(ct).ConfigureAwait(false);
+        if (Server.Latency > 0) await Task.Delay(Server.Latency, ct).ConfigureAwait(false);
         if (request.Method != HttpMethod.Get)
         {
             if (Server.FailWrites) return Problem(HttpStatusCode.ServiceUnavailable, "unavailable", "The server is busy.");
@@ -221,7 +230,7 @@ internal static partial class LivePageNativeFixture
         if (route == "on-now" && Server.FailOnNow) return Problem(HttpStatusCode.InternalServerError, "internal", "The server could not read its guide.");
         var search = Asked("q");
         if (search != null && Server.RefuseSearch) return Problem(HttpStatusCode.UnprocessableEntity, "validation_failed", "q is not valid.");
-        IEnumerable<int> found = Server.NoChannels ? [] : Enumerable.Range(0, Lineup).Where(Listed);
+        IEnumerable<int> found = Server.NoChannels ? [] : Enumerable.Range(Lineup, Server.Added).Concat(Enumerable.Range(0, Lineup)).Where(Listed);
         if (Asked("favorites_only") == "true") found = found.Where(Server.Favorites.Contains);
         if (Asked("collection_id") is { } collectionId) found = found.Where(index => Collections.First(collection => collection.Id == collectionId).Holds(index));
         if (Asked("uncollected") == "true") found = found.Where(index => !Collections.Any(collection => collection.Holds(index)));
@@ -229,7 +238,10 @@ internal static partial class LivePageNativeFixture
         if (Asked("program_kind") is { } kind) found = found.Where(index => Stations[index % 12].Kind == kind);
         // The last channel a search finds is found by what comes on later.
         if (search != null) found = found.Where(index => NameOf(index).Contains(search, StringComparison.OrdinalIgnoreCase) || search == "news" && index == 30);
-        var list = found.ToList();
+        // The whole of a long lineup is gone through once: the pages of it are slices of the same list.
+        var of = (Lineup, Server.Added, Server.Favorites.Count, Server.Hidden.Count, Server.NoChannels);
+        var list = query.Keys.Any(key => key is "q" or "favorites_only" or "collection_id" or "uncollected" or "group" or "program_kind") ? found.ToList()
+            : s_whole is { } whole && whole.Of == of ? whole.List : (s_whole = new(of, found.ToList())).List;
         if (Asked("around") is { } around)
         {
             var place = list.IndexOf(int.Parse(around["ch-".Length..], CultureInfo.InvariantCulture));
@@ -273,6 +285,9 @@ internal static partial class LivePageNativeFixture
         var (logo, poster) = (path.Contains("logo", StringComparison.Ordinal), path.Contains("poster", StringComparison.Ordinal));
         var (width, height) = logo ? (128, 128) : poster ? (240, 360) : (640, 360);
         var seed = path.Sum(letter => letter) % 7;
+        // Few are different from each other: each is drawn once, so that a lineup of thousands costs the machine nothing.
+        var kind = (logo, poster, logo ? 0 : seed, path.Contains("light", StringComparison.Ordinal), path.Contains("dark", StringComparison.Ordinal), path.Contains("color", StringComparison.Ordinal));
+        if (Drawn.TryGetValue(kind, out var made)) return Picture(made);
         var pixels = new byte[width * height * 4];
         for (var y = 0; y < height; y++)
             for (var x = 0; x < width; x++)
@@ -300,8 +315,16 @@ internal static partial class LivePageNativeFixture
         var bytes = new byte[stream.Size];
         stream.Seek(0);
         await stream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, InputStreamOptions.None);
-        var content = new ByteArrayContent(bytes);
-        content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
-        return new(HttpStatusCode.OK) { Content = content };
+        Drawn[kind] = bytes;
+        return Picture(bytes);
+
+        static HttpResponseMessage Picture(byte[] bytes)
+        {
+            var content = new ByteArrayContent(bytes);
+            content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+            return new(HttpStatusCode.OK) { Content = content };
+        }
     }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(bool, bool, int, bool, bool, bool), byte[]> Drawn = new();
 }
