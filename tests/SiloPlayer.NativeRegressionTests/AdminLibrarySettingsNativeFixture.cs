@@ -476,8 +476,7 @@ internal static class AdminLibrarySettingsNativeFixture
         Check(list.Items.Count == 47, "Clear all and the contract's 46 languages are offered");
         DependencyObject presenter = list;
         while (presenter is not FlyoutPresenter) presenter = VisualTreeHelper.GetParent(presenter);
-        await Task.Delay(300);
-        await CaptureAsync((FrameworkElement)presenter, "library-settings-languages-picker.png");
+        await CapturePickerAsync((FrameworkElement)presenter, (FrameworkElement)Field(picker, "_panel")!, "library-settings-languages-picker.png");
         var search = (TextBox)Field(picker, "_search")!;
         search.Text = "ital";
         await Until(() => list.Items.Count == 2 && list.ContainerFromIndex(1) != null, "language search");
@@ -569,6 +568,22 @@ internal static class AdminLibrarySettingsNativeFixture
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
             foreach (var child in Descendants(VisualTreeHelper.GetChild(root, index))) yield return child;
     }
+    /// <summary>A popup can render no pixels while it opens: wait, then try the flyout and its content.</summary>
+    private static async Task CapturePickerAsync(FrameworkElement presenter, FrameworkElement content, string name)
+    {
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            await Task.Delay(250);
+            foreach (var target in new[] { presenter, content })
+            {
+                var bitmap = new RenderTargetBitmap(); await bitmap.RenderAsync(target);
+                Program.Log($"STEP: {name} {target.GetType().Name} {target.ActualWidth:0}x{target.ActualHeight:0} rendered {bitmap.PixelWidth}x{bitmap.PixelHeight}");
+                if (bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0) { await CaptureAsync(target, name); return; }
+            }
+        }
+        Program.Log("NOTE: " + name + " not captured: the popup rendered no pixels");
+    }
+
     private static async Task CaptureAsync(FrameworkElement element, string name)
     {
         element.UpdateLayout(); await Task.Delay(60);
