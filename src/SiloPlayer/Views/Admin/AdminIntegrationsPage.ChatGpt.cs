@@ -72,6 +72,22 @@ public sealed partial class AdminIntegrationsPage
     }
     private const string ChatGptSignInId = "AdminChatGptSignIn";
     /// <summary>
+    /// Official <c>openChatGPTSetup</c>, behind Manage, Connect and the Add provider choice: the plan's sign-in serves the text model
+    /// only, so its switch to the plan is staged (saved only on Save) and the sign-in comes into view.
+    /// </summary>
+    private void OpenChatGptSetup()
+    {
+        _chatGptSetupOpen = true;
+        if (_controller != null && Value("ai.auth_mode") != "chatgpt")
+        {
+            _controller.SelectTextProvider(null);
+            RequestModelRefresh();
+        }
+        BuildDomain();
+        if (_controller != null) Render(_controller.State);
+        ShowChatGptSignIn();
+    }
+    /// <summary>
     /// The plan's sign-in sits below the provider list. Manage, Connect and the Add provider choice bring it into view, as the web
     /// opens the tile that holds it; without this the button changes nothing the admin can see when the sign-in is already open.
     /// </summary>

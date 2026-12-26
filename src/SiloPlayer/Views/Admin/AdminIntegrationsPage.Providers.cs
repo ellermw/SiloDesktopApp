@@ -44,10 +44,7 @@ public sealed partial class AdminIntegrationsPage
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             AddAction(actions, account != null ? "Manage" : "Connect", "AdminAiProviderChatGptManage", Ready, () =>
             {
-                _chatGptSetupOpen = true;
-                BuildDomain();
-                if (_controller != null) Render(_controller.State);
-                ShowChatGptSignIn();
+                OpenChatGptSetup();
                 return Task.CompletedTask;
             });
             var row = Group("ChatGPT plan", description, actions);
@@ -134,10 +131,7 @@ public sealed partial class AdminIntegrationsPage
                 AddEditorAction(chatGptChoice, "ChatGPT plan", "AdminAiProviderChooseChatGpt", () =>
                 {
                     ClearProviderEditor();
-                    _chatGptSetupOpen = true;
-                    BuildDomain();
-                    if (_controller != null) Render(_controller.State);
-                    ShowChatGptSignIn();
+                    OpenChatGptSetup();
                     return Task.CompletedTask;
                 });
                 children.Insert(0, Field("ChatGPT plan", "Sign in with a ChatGPT account. Supports chat only, not speech or embeddings.", chatGptChoice));

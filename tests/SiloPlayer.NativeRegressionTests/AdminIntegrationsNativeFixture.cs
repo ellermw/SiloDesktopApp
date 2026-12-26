@@ -449,6 +449,15 @@ internal static class AdminIntegrationsNativeFixture
                 Invoke(Find<Button>(page, "AdminAiProviderAdd")); await Idle(page);
                 Check(Shown("AdminAiProviderChooseChatGpt"), "Add provider offers ChatGPT plan while the model supports sign-in");
                 Invoke(Find<Button>(page, "AdminAiProviderCancel")); await Idle(page);
+                // Official openChatGPTSetup: choosing the plan under Add provider stages the text model's switch to it.
+                var chosen = (AdminIntegrationSettingsController)Field(page, "_controller")!;
+                Invoke(Find<Button>(page, "AdminAiProviderAdd")); await Idle(page);
+                var writesBeforeChoice = handler.Writes.Count;
+                Invoke(Find<Button>(page, "AdminAiProviderChooseChatGpt")); await Idle(page);
+                Check(chosen.State.Values["ai.auth_mode"] == "chatgpt" && chosen.State.DirtyKeys.Contains("ai.auth_mode") && handler.Writes.Count == writesBeforeChoice,
+                    "choosing ChatGPT plan under Add provider stages it for the text model without saving");
+                Invoke(Find<Button>(page, "AdminIntegrationsDiscard")); await Until(() => chosen.State.DirtyKeys.Count == 0, "add-provider choice discarded");
+                await Idle(page);
 
                 handler.ChatAccountsMode = "all-signed-out";
                 await Refresh(page); await Idle(page);
@@ -473,12 +482,20 @@ internal static class AdminIntegrationsNativeFixture
                 var signIn = Find<FrameworkElement>(page, "AdminChatGptSignIn");
                 var signInText = string.Join(" | ", Descendants(signIn).OfType<TextBlock>().Select(text => text.Text));
                 Check(signInText.StartsWith("ChatGPT account", StringComparison.Ordinal), "the listed row's sign-in is headed ChatGPT account (found: " + signInText + ")");
+                var managed = (AdminIntegrationSettingsController)Field(page, "_controller")!;
+                var writesBeforeManage = handler.Writes.Count;
                 Invoke(Find<Button>(page, "AdminAiProviderChatGptManage")); await Idle(page); await Task.Delay(400);
+                Check(managed.State.Values["ai.auth_mode"] == "chatgpt" && managed.State.DirtyKeys.Contains("ai.auth_mode") && handler.Writes.Count == writesBeforeManage,
+                    "Manage stages the ChatGPT plan for the text model and saves nothing");
+                Check(Find<ComboBox>(page, "AdminIntegration-ai.text_provider_id").SelectedItem is ComboBoxItem planItem && planItem.Tag?.ToString() == "__chatgpt" && Enabled(page, "AdminIntegrationsSave"),
+                    "the text provider shows ChatGPT plan and Save is offered");
                 signIn = Find<FrameworkElement>(page, "AdminChatGptSignIn");
                 var signInTop = signIn.TransformToVisual(outer).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
                 Check(signInTop >= -1 && signInTop + signIn.ActualHeight <= outer.ActualHeight + 1 || signInTop is >= -1 and <= 120,
                     "Manage brings the ChatGPT sign-in into view (top " + signInTop.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + ")");
                 await CaptureBoth(window, outer, "integrations-ai-chatgpt-manage");
+                Invoke(Find<Button>(page, "AdminIntegrationsDiscard")); await Until(() => managed.State.DirtyKeys.Count == 0, "Manage draft discarded");
+                await Idle(page);
 
                 handler.ChatConnected = true;
                 handler.ChatAccountsMode = "normal";
