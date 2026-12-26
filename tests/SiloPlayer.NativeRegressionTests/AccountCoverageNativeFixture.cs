@@ -463,9 +463,18 @@ internal static class AccountCoverageNativeFixture
     private static object? Read(object value, string name) => value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(value);
     private static void Set(object value, string name, object field) => value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(value, field);
     private static void Invoke(object value, string name, params object[] args) => value.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(value, args);
+    private const string LongPinnedName = "A protected profile with a name much wider than the narrow Connect Apps picker";
+
     // The Jellyfin profile buttons, drawn only while the compatibility API is on: a profile with a PIN carries a key.
     private static async Task ProfileKeysAsync(Frame frame, SettingsPage page, Wire wire)
     {
+        static bool Fits(FrameworkElement element, FrameworkElement container)
+        {
+            var bounds = element.TransformToVisual(container).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+            return bounds.Width > 0 && bounds.Height > 0 && bounds.Left >= -1 && bounds.Top >= -1
+                && bounds.Right <= container.ActualWidth + 1 && bounds.Bottom <= container.ActualHeight + 1;
+        }
+
         wire.JellyfinEnabled = true;
         Invoke(page, "ShowSettingsDetail", page.FindName("ConnectAppsTab"));
         var host = (FrameworkElement)page.FindName("ConnectAppsContentHost");
@@ -477,8 +486,15 @@ internal static class AccountCoverageNativeFixture
             var pinned = Named("Restricted, PIN")!;
             pinned.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .4 });
             await LayoutAsync(frame);
-            if (((StackPanel)pinned.Content).Children.OfType<Viewbox>().Count() != 1 || Named("Primary") is not { Content: StackPanel plain } || plain.Children.OfType<Viewbox>().Any())
-                throw new InvalidOperationException("Only the profile with a PIN may carry the key.");
+            foreach (var (name, hasPin) in new[] { ("Primary", false), ("Restricted", true), ("Long profile name", false), ("Family movies", true), (LongPinnedName, true) })
+            {
+                var button = Named(hasPin ? name + ", PIN" : name);
+                if (button is null || !Fits(button, host) || !Fits(button, frame))
+                    throw new InvalidOperationException($"Profile '{name}' is missing or clipped at width {width}.");
+                var keys = ((Panel)button.Content).Children.OfType<Viewbox>().ToArray();
+                if (keys.Length != (hasPin ? 1 : 0) || keys.Any(key => !Fits(key, button)))
+                    throw new InvalidOperationException($"Incorrect or clipped PIN key for '{name}' at width {width}.");
+            }
             await CaptureAsync(frame, $"connect-apps-profile-keys-{width}x740.png");
         }
         frame.Width = 1400; await LayoutAsync(frame);
@@ -646,7 +662,12 @@ internal static class AccountCoverageNativeFixture
             if (path == "/api/v2/capabilities/password-reset") return Task.FromResult(RecoveryAvailabilityStatus == HttpStatusCode.OK ? Reply(new { state = RecoveryAvailable ? "available" : "disabled" }) : Reply(new { error = "unavailable", message = "Fixture capability failure" }, RecoveryAvailabilityStatus));
             if (path == "/api/v2/password-resets/lookup" && method == "POST") { RecoveryLookups++; return Task.FromResult(RecoveryLookupStatus == HttpStatusCode.OK ? Reply(new { username = "Fixture", server_name = "Fixture Silo", expires_at = "2026-10-01T12:00:00Z" }) : Reply(new { error = "unavailable", message = "Fixture lookup failure" }, RecoveryLookupStatus)); }
             object body = new { items = Array.Empty<object>(), page = new { has_more = false } };
-            if (path == "/api/v2/profiles") body = new { items = new[] { new { id = "fixture", name = "Primary", is_primary = true, has_pin = false }, new { id = "child", name = "Restricted", is_primary = false, has_pin = true }, new { id = "third", name = "Long profile name", is_primary = false, has_pin = false } }, avatar_upload_enabled = false, max_advisory_age_supported = true, require_advisory_age_supported = true };
+            if (path == "/api/v2/profiles")
+            {
+                var items = new[] { new { id = "fixture", name = "Primary", is_primary = true, has_pin = false }, new { id = "child", name = "Restricted", is_primary = false, has_pin = true }, new { id = "third", name = "Long profile name", is_primary = false, has_pin = false } };
+                if (JellyfinEnabled) items = [.. items, new { id = "family", name = "Family movies", is_primary = false, has_pin = true }, new { id = "long", name = LongPinnedName, is_primary = false, has_pin = true }];
+                body = new { items, avatar_upload_enabled = false, max_advisory_age_supported = true, require_advisory_age_supported = true };
+            }
             else if (path == "/api/v2/capabilities/password-reset") body = new { state = "available" };
             else if (path == "/api/v2/theme/branding") body = new { server_name = "Fixture Silo" };
             else if (path == "/api/v2/password-resets/lookup") body = new { username = "Fixture", server_name = "Fixture Silo", expires_at = "2026-10-01T12:00:00Z" };

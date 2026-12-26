@@ -352,6 +352,12 @@ internal static class HomeOnNowNativeFixture
             await drained.WaitAsync(TimeSpan.FromSeconds(10));
             Check(first.IsCompletedSuccessfully && second.IsCompletedSuccessfully, "Navigation did not wait for both moves.");
             Check(wire.LibraryTopRows.SequenceEqual(["s2", "s1"]), "The library moves did not save in order.");
+
+            wire.HiddenNullType = true;
+            await vm.LoadHomeSectionsCommand.ExecuteAsync(null);
+            Check(vm.CanEditHomeSections && vm.HomeRowOrder.SequenceEqual(["old", "s2"]), "A hidden null-type row interrupted the editor load.");
+            await Until(() => All<ToggleSwitch>(list).Any(toggle => toggle.IsEnabled && AutomationProperties.GetName(toggle) == "Show Recently Added on this page"),
+                "the editable row following a hidden null-type row");
             Program.Log("PASS: HOME_ON_NOW_EDITOR server and own rows, move, removal, gallery kind and form.");
         }
         finally
@@ -489,7 +495,7 @@ internal static class HomeOnNowNativeFixture
         internal string? Capabilities = """{"state":"available","allowed":true,"home_rows":true,"supported_modes":["scheduled"],"revision":"1"}""";
         internal TaskCompletionSource? RowsGate, OnNowGate;
         internal TaskCompletionSource? PutGate, SectionGate;
-        internal bool RejectPut, NullEditingRead;
+        internal bool RejectPut, NullEditingRead, HiddenNullType;
         internal int CapabilityReads, RowReads, SectionWrites;
         internal readonly List<string> LibraryTopRows = [];
         internal readonly List<string> Favorites = [];
@@ -562,6 +568,12 @@ internal static class HomeOnNowNativeFixture
                 var items = string.Join(",", Enumerable.Range(1, 8).Select(n => $$"""{"content_id":"{{id}}-{{n}}","type":"movie","title":"A film {{n}}","year":2026}"""));
                 return Json($$"""{"id":"{{id}}","title":"{{title}}","section_type":"{{type}}","items":[{{items}}]}""");
             }
+            if (path == "/api/v2/profile/sections/settings" && HiddenNullType)
+                return Json("""
+                    {"items":[
+                    {"id":"old","section_type":null,"title":"Old row","hidden":true,"position":0},
+                    {"id":"s2","section_type":"recently_added","title":"Recently Added","item_limit":20,"position":1}]}
+                    """);
             if (path == "/api/v2/profile/sections/settings")
                 return Json("""
                     {"items":[

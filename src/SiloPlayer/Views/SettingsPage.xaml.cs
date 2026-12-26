@@ -3456,11 +3456,14 @@ _webhookPlexAuthCts?.Cancel();
         grip.DragStarting += (_, args) => { args.Data.SetText(section.Id); args.Data.RequestedOperation = DataPackageOperation.Move; };
         grid.Children.Add(grip);
         var art = new Grid { Width = 72, Height = 60, Visibility = section.Hidden ? Visibility.Collapsed : Visibility.Visible };
-        // Behind the poster peek stands the row's group icon (official rowIcons.ts GROUP_ICONS).
-        art.Children.Add(SiloPlayer.Views.Admin.AdminHomeSectionsUi.Icon(SiloPlayer.Views.Admin.AdminHomeSectionsUi.GroupIconName(
-            SiloPlayer.Core.Services.Admin.AdminHomeSectionsKinds.Group(section.SectionType)), 22, (Brush)Application.Current.Resources["SecondaryTextBrush"]));
         Grid.SetColumn(art, 1); grid.Children.Add(art);
-        if (!section.Hidden) AttachHomeRowPeek(art, section);
+        if (!section.Hidden)
+        {
+            // Behind the poster peek stands the row's group icon (official rowIcons.ts GROUP_ICONS).
+            art.Children.Add(SiloPlayer.Views.Admin.AdminHomeSectionsUi.Icon(SiloPlayer.Views.Admin.AdminHomeSectionsUi.GroupIconName(
+                SiloPlayer.Core.Services.Admin.AdminHomeSectionsKinds.Group(section.SectionType)), 22, (Brush)Application.Current.Resources["SecondaryTextBrush"]));
+            AttachHomeRowPeek(art, section);
+        }
         var info = new StackPanel { Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
         var title = new WrapPanel { HorizontalSpacing = 6, VerticalSpacing = 4 };
         if (section.Hidden)

@@ -15,7 +15,8 @@ public sealed class HomeRowIconTests
     [InlineData("hidden_gems", "moods")]
     [InlineData("collection_posters", "collections")]
     [InlineData("a_kind_from_a_newer_server", "collections")]
-    public void Every_row_kind_has_the_group_whose_icon_it_draws(string sectionType, string group)
+    [InlineData(null, "collections")]
+    public void Every_row_kind_has_the_group_whose_icon_it_draws(string? sectionType, string group)
         => Assert.Equal(group, AdminHomeSectionsKinds.Group(sectionType));
 
     [Fact]
