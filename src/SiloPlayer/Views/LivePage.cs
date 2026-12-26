@@ -17,7 +17,7 @@ public sealed record LivePageArgs(string? Browse, string? ProfileId);
 /// Live TV (WebUI <c>pages/tv/LiveTV.tsx</c>). The page is retained: a return shows it as it was left, at the same place, and
 /// reads again only what is out of date. Where the profile has no live TV it says so instead.
 /// </summary>
-public sealed class LivePage : Page
+public sealed partial class LivePage : Page
 {
     private readonly LiveTvCapabilityStore _capability;
     private readonly SiloApiClient _client;
@@ -31,6 +31,7 @@ public sealed class LivePage : Page
 
     public LivePage()
     {
+        InitializeComponent();
         _capability = App.Services.GetRequiredService<LiveTvCapabilityStore>();
         _client = App.Services.GetRequiredService<SiloApiClient>();
         NavigationCacheMode = NavigationCacheMode.Required;
