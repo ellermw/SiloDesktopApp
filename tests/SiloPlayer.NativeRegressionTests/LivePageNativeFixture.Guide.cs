@@ -147,6 +147,20 @@ internal static partial class LivePageNativeFixture
             int? SelectedRow() => guide.Model.Selected is { } selected ? guide.Sheet.IndexOf(selected.Row.Channel.Id) : null;
         });
 
+        await Part("guide comes out from under the channels", async () =>
+        {
+            // Programs the column cuts say less; as it lets go of them they say all that fits again.
+            var now = guide.Layout.X(guide.NowMs) - 150;
+            var top = guide.Scroller.VerticalOffset;
+            foreach (var by in new[] { 0, 95, 60, 25, -10, -45, 110, 70, 30, -5 })
+            {
+                guide.GoTo(now + by, top);
+                await Until(() => guide.IsFilled && Math.Abs(guide.Scroller.HorizontalOffset - now - by) < 1, $"the view is {by} px from where it was");
+                await Task.Delay(300);
+                CheckTexts(guide, $"at {by} px");
+            }
+        });
+
         await Part("guide live update", async () =>
         {
             guide.GoTo(guide.Layout.X(guide.NowMs) + 700, 9_500 * guide.Layout.RowHeight + 31);
@@ -357,7 +371,7 @@ internal static partial class LivePageNativeFixture
     /// <summary>No text of a program or a channel is drawn past the upper or lower edge of its place, or over what stands beside it.</summary>
     private static void CheckTexts(GuideProbe guide, string when)
     {
-        var (good, seen) = (true, 0);
+        var (good, seen, full) = (true, 0, true);
         foreach (var place in Descendants(guide.Grid).OfType<FrameworkElement>().Where(node => node.GetType().Name is "GuideCellShape" or "GuideHeader" && Visible(node)))
         {
             var on = Bounds(place, guide.Root);
@@ -368,12 +382,24 @@ internal static partial class LivePageNativeFixture
                 // Texts that are not shown for want of room are put far away.
                 if (at.Top < -1000) continue;
                 seen++;
+                // Of a program that is not under the column, a line is cut only where its place ends.
+                if (text.IsTextTrimmed && text.MaxLines == 1 && place.GetType().Name == "GuideCellShape" && on.Left >= guide.Column)
+                {
+                    var end = Descendants(place).OfType<FrameworkElement>().Where(other => other is TextBlock && Visible(other)).Select(other => Bounds(other, place))
+                        .Where(other => other.Top < at.Bottom && other.Bottom > at.Top).Max(other => other.Right);
+                    if (place.ActualWidth - end > 10 + 3 * text.FontSize)
+                    {
+                        full = false;
+                        Program.Log($"INFO: \"{text.Text}\" is cut at {end:0} in a place of {place.ActualWidth:0}");
+                    }
+                }
                 if (at.Top >= -.75 && at.Bottom <= place.ActualHeight + .75 && (place.GetType().Name == "GuideCellShape" || at.Right <= place.ActualWidth + .75)) continue;
                 good = false;
                 Program.Log($"INFO: \"{text.Text}\" at {Say(at)} runs out of its {place.GetType().Name} of {place.ActualWidth:0}x{place.ActualHeight:0}");
             }
         }
         Check(good && seen > 20, $"no text of the {seen} on screen runs out of its place {when}");
+        Check(full, $"and none is cut where there is room {when}");
     }
 
     /// <summary>The guide on a page, and what its fixtures read of it.</summary>

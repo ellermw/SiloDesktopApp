@@ -66,7 +66,7 @@ public sealed class GuideCellText
             // Consecutive episodes of a series share its title; the episode's own number and name tell them apart.
             (EpisodeCode, EpisodeName) = LiveProgramText.Episode(program, null);
             Episode = LiveProgramText.EpisodeLine(program, null);
-            _rangeTail = LiveProgramText.Separator + _range;
+            _rangeTail = After(_range);
             if (!string.IsNullOrEmpty(program.Rating)) _ratingTail = LiveProgramText.Separator + program.Rating;
             _hasPicture = !string.IsNullOrEmpty(cell.Summary?.BackdropUrl) || !string.IsNullOrEmpty(cell.Summary?.PosterUrl) || !string.IsNullOrEmpty(program.ImageUrl);
             return;
@@ -126,6 +126,13 @@ public sealed class GuideCellText
     /// </summary>
     public bool IsCutAt(double width, bool compact)
         => width < TextFrom || Kind is GuideCellKind.Program or GuideCellKind.Block && (compact || width < EpisodeTimesFrom);
+
+    /// <summary>
+    /// Times that stand after an episode's name, with the dot between them. Times with Arabic or Hebrew letters are read from the
+    /// right, and what is written last of them stands at their left, where the name is.
+    /// </summary>
+    public static string After(string times)
+        => times.Any(static letter => letter is >= '\u0590' and <= '\u08FF' && char.IsLetter(letter)) ? times + " \u00B7\u00A0" : LiveProgramText.Separator + times;
 
     /// <summary>How many characters of an episode's name must fit for a one-line cell to show it: "· Re…" after the number tells nothing.</summary>
     public static int NameFloor(string name) => Math.Min(NameCharacters, name.EnumerateRunes().Count());

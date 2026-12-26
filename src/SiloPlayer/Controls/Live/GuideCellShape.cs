@@ -241,18 +241,9 @@ internal sealed class GuideCellShape : Panel
 
         _second.Show(titled && _body.Second.Length > 0);
         if (_body.Second.Length > 0) _second.Set(_body.Second);
-        // In one line an episode's name follows its number, with the dot between them. It is read from left to right like the row,
-        // in every language: times in Arabic would take the dot to their other end.
+        // In one line an episode's name follows its number, with the dot between them.
         var tail = !titled ? "" : _body.Lines == GuideCellLines.One && _body.Second.Length > 0 && _body.Tail.Length > 0 ? LiveProgramText.Separator + _body.Tail : _body.Tail;
-        if (tail.Length > 0)
-        {
-            if (_tail == null)
-            {
-                _tail = Add(LiveUi.Text(12, brush: "SecondaryTextBrush", lineHeight: 16).Tabular());
-                _tail.TextReadingOrder = TextReadingOrder.UseFlowDirection;
-            }
-            _tail.Set(tail);
-        }
+        if (tail.Length > 0) (_tail ??= Add(LiveUi.Text(12, brush: "SecondaryTextBrush", lineHeight: 16).Tabular().Foreign())).Set(tail);
         _tail?.Show(tail.Length > 0);
         if (_mark != LiveMark.None) _badge ??= Add(new LiveMarkBadge());
         _badge?.Show(_mark);
@@ -359,8 +350,9 @@ internal sealed class GuideCellShape : Panel
     {
         text.Measure(new(room, height));
         var width = Math.Min(room, text.DesiredSize.Width);
-        // Text that fills its room may have been cut there.
-        if (width >= room - 1) _trimmed = true;
+        // Text that all but fills its room may have been cut there: a cut leaves less than the letter that did not fit, and on
+        // two lines as much as a word.
+        if (text.MaxLines != 1 || width >= room - 2 * text.FontSize) _trimmed = true;
         return width;
     }
 

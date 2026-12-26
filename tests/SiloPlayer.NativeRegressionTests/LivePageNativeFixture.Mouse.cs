@@ -157,6 +157,7 @@ internal static partial class LivePageNativeFixture
             await Task.Delay(300);
             Check(guide.Scroller.HorizontalOffset == rested && guide.Model.Selected!.Cell.Key == selected, "and comes to rest");
             Check(guide.IsFilled, "with every row drawn");
+            CheckTexts(guide, "after a pull");
         });
 
         await Part("wheel", async () =>
@@ -191,6 +192,7 @@ internal static partial class LivePageNativeFixture
             mouse.Up();
             await Until(() => settings.Load().LiveGuideColumnWidth is >= 399 and <= 401, "and is remembered where it is let go");
             await Task.Delay(600);
+            CheckTexts(guide, "beside a column that was pulled");
             await mouse.GoAsync(Middle(handle));
             await mouse.ClickAsync();
             await Task.Delay(80);

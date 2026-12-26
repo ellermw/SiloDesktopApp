@@ -111,6 +111,14 @@ public sealed class GuideCellTextTests : IDisposable
         Assert.Equal((8, 5), (GuideCellText.NameFloor("Racing Clouds"), GuideCellText.NameFloor("Pilot")));
     }
 
+    [Theory]
+    [InlineData("8:40 PM \u2013 9:40 PM", " \u00B7 8:40 PM \u2013 9:40 PM")]
+    // Read from the right: the dot written last stands at the left, beside the name.
+    [InlineData("\u0668:\u0664\u0660 \u0645 \u2013 \u0669:\u0664\u0660 \u0645", "\u0668:\u0664\u0660 \u0645 \u2013 \u0669:\u0664\u0660 \u0645 \u00B7\u00A0")]
+    // Digits alone are read from the left in every language.
+    [InlineData("\u0662\u0660:\u0664\u0660 \u2013 \u0662\u0661:\u0664\u0660", " \u00B7 \u0662\u0660:\u0664\u0660 \u2013 \u0662\u0661:\u0664\u0660")]
+    public void TheDotBeforeTheTimesStandsBesideTheEpisode(string times, string expected) => Assert.Equal(expected, GuideCellText.After(times));
+
     [Fact]
     public void ThePanelOfACellHasItsOwnTimesAndWhatFollowsOnTheRow()
     {
