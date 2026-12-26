@@ -1610,7 +1610,8 @@ end
 -- LuaJIT's limit of 200 locals, and compute_layout and render_osc to its limit of 60 upvalues.
 
 -- How wide a label is drawn, in output pixels: mpv measures it once per text, size and frame.
--- An estimate stands in where it cannot.
+-- An estimate stands in where it cannot. The event is a line that ends at the right edge of the
+-- frame: where it starts is exact, while the end of what libass draws is rounded up to its tiles.
 function state.text_width(event, estimate)
     local key = event .. "|" .. state.osd_width .. "x" .. state.osd_height
     if state.text_widths[key] then return state.text_widths[key] end
@@ -1619,7 +1620,7 @@ function state.text_width(event, estimate)
     probe.data, probe.res_x, probe.res_y = event, state.osd_width, state.osd_height
     probe.hidden, probe.compute_bounds = true, true
     local ok, box = pcall(function() return probe:update() end)
-    local width = ok and type(box) == "table" and tonumber(box.x0) and tonumber(box.x1) and box.x1 - box.x0 or 0
+    local width = ok and type(box) == "table" and tonumber(box.x0) and state.osd_width - box.x0 or 0
     if width <= 0 then return estimate end
     -- A few labels at a time: a new title or a new size starts over.
     if (state.text_width_count or 0) >= 16 then state.text_widths, state.text_width_count = {}, 0 end
@@ -1628,7 +1629,7 @@ function state.text_width(event, estimate)
 end
 
 -- "Previously on" and its dimmer part, at the size the chip draws them.
-function state.chip_label(ass, x, y, parts, sc)
+function state.chip_label(ass, x, y, parts, sc, alignment)
     local size, small = math.floor(14 * sc), math.floor(12 * sc)
     local text = ass_escape_text(parts.before or "")
     if (parts.sub or "") ~= "" then
@@ -1639,7 +1640,7 @@ function state.chip_label(ass, x, y, parts, sc)
         text = text .. string.format("{\\b1\\fs%d%s}", math.floor(size * state.hud_font_scale + 0.5), ass_color(config.text_color))
             .. ass_escape_text(parts.after)
     end
-    draw_text(ass, x, y, text, size, config.text_color, "00", 1, 4, nil, true, bolder_weight.label)
+    draw_text(ass, x, y, text, size, config.text_color, "00", 1, alignment or 4, nil, true, bolder_weight.label)
 end
 
 -- The way back sits in the top bar after Exit, or under it on a narrow player. The start chip stands
@@ -1657,7 +1658,7 @@ function state.layout_companion_top(L, companion, W, sc, roomy, left, top, exit_
         -- .hud-back-chip: 0.875rem, a 1.25rem arrow, 0.5rem, the label, 0.375rem, then a 2.75rem dismiss.
         local close_w = math.floor(44 * sc)
         local probe = assdraw.ass_new()
-        draw_text(probe, 0, h, ass_escape_text(text), math.floor(14 * sc), config.text_color, "00", 1, 4, nil, true, bolder_weight.label)
+        draw_text(probe, W, h, ass_escape_text(text), math.floor(14 * sc), config.text_color, "00", 1, 6, nil, true, bolder_weight.label)
         local natural = math.floor(48 * sc) + state.text_width(probe.text, i18n.units(text) * 14 * 0.58 * sc) + close_w
         local w = math.max(close_w * 2, math.min(natural, right - x))
         L.back_pill = { x = x, y = y, w = w, h = h, cy = y + h / 2, whole = w >= natural }
@@ -1669,7 +1670,7 @@ function state.layout_companion_top(L, companion, W, sc, roomy, left, top, exit_
         local parts = not roomy and type(chip.compact) == "table" and chip.compact or chip.full or {}
         -- .hud-glass-btn--text: 0.875rem, a 1.25rem icon, 0.5rem, the label, 1.125rem.
         local probe = assdraw.ass_new()
-        state.chip_label(probe, 0, h, parts, sc)
+        state.chip_label(probe, W, h, parts, sc, 6)
         local natural = math.floor(60 * sc) + state.text_width(probe.text, ((i18n.units(parts.before or "")
             + i18n.units(parts.after or "")) * 14 * 0.58 + i18n.units(parts.sub or "") * 12 * 0.56) * sc)
         local w = math.min(natural, W - 2 * left)

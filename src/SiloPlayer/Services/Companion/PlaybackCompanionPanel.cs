@@ -36,6 +36,8 @@ internal sealed class PlaybackCompanionPanel : CompanionSurface
     private readonly TextBlock _title;
     private readonly Button _closeButton;
     private readonly CompanionTabRail _rail;
+    // Where the rail is. Its own Parent is null until the window is first laid out.
+    private Grid _railHost;
     private readonly Dictionary<CompanionTab, CompanionTabView> _tabs;
     private CompanionTab? _shownTab;
     private bool _railInHeader;
@@ -78,6 +80,7 @@ internal sealed class PlaybackCompanionPanel : CompanionSurface
         _rail = new CompanionTabRail(session.SelectTab);
         _railRow = new Grid { Margin = new Thickness(12, 8, 12, 4) };
         _railRow.Children.Add(_rail);
+        _railHost = _railRow;
         _handle = new Border { Width = 40, Height = 5, CornerRadius = new CornerRadius(2.5), Background = PlaybackMenuStyle.Rgb(71, 255, 255, 255), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
 
         var panel = new Grid();
@@ -206,9 +209,10 @@ internal sealed class PlaybackCompanionPanel : CompanionSurface
         CompanionParts.Show(_railRow, tabbed && !inHeader);
         CompanionParts.Show(_title, !inHeader);
         var host = inHeader ? _header : _railRow;
-        if (ReferenceEquals(_rail.Parent, host)) return;
-        ((Grid)_rail.Parent).Children.Remove(_rail);
+        if (host == _railHost) return;
+        _railHost.Children.Remove(_rail);
         host.Children.Add(_rail);
+        _railHost = host;
     }
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs args)
