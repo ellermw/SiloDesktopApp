@@ -27,7 +27,7 @@ internal static partial class LiveTvPlaybackNativeFixture
 
     private sealed partial class Viewer
     {
-        internal Task RunTimeshiftAsync() => StepsAsync(TheBarHasLiveAtItsEnd, ASkipMovesThePictureAtOnce, ADragMovesItOnceAndNothingIsLoadedAnew, EveryMoveLandsAcrossADropout,
+        internal Task RunTimeshiftAsync() => StepsAsync(TheBarHasLiveAtItsEnd, ASkipMovesThePictureAtOnce, ADragMovesItOnceAndNothingIsLoadedAnew, ASecondPressCanDragTheThumb, EveryMoveLandsAcrossADropout,
             APausedPictureFallsBehindAndIsMoved, AStreamSetUpAnewPicksUpAtLive, APauseLongerThanTheWindowIsSaid, WithoutAWindowTheBarIsFixed, NothingOfTheLibraryWasAsked, NoAddressWasLogged);
 
         private Timeline? _bar;
@@ -131,6 +131,22 @@ internal static partial class LiveTvPlaybackNativeFixture
             window.AppWindow.ResizeClient(new(1440, 900));
             await screen.Until(state => state.Width > 1200, "The video did not follow the window back.");
             Program.Log($"PASS: a drag moves the picture once, where it ends, {took} ms after the release and without a dark frame in {frames.Count}; the thumb stays where it was let go.");
+        }
+
+        private async Task ASecondPressCanDragTheThumb()
+        {
+            Press(End);
+            await screen.Until(state => state.AtLive, "End did not go to live.");
+            await Until(() => Math.Abs(Live - Position) < 3 && !Seeking, "The picture is not at live.");
+            var state = await screen.ShowControls();
+            var y = (int)state.Bar.Y;
+            await PressBarAsync(state, 1);
+            Mouse(0x0203, At(state, 1), y, held: true); // WM_LBUTTONDBLCLK replaces the second down.
+            Mouse(0x0200, At(state, 1 - 60 / 1794d), y, held: true);
+            await screen.Until(s => s.Bar.Held && s.Bar.Thumb < At(state, 1 - 50 / 1794d), "The second press did not grab the thumb.");
+            var wanted = Live - 120;
+            Mouse(0x0202, At(state, 1 - 120 / 1794d), y);
+            await Until(() => Math.Abs(Position - wanted) < 6 && !Seeking, "The second press did not seek to the release point.");
         }
 
         private async Task EveryMoveLandsAcrossADropout()
