@@ -204,6 +204,8 @@ public sealed class NotificationEmailPreferences
     public bool CanEditAddress { get; set; }
 }
 
+public sealed record NotificationEmailVerificationReceipt(bool Current);
+
 public sealed class NotificationEmailPreferencesUpdate
 {
     public string Mode { get; set; } = "off";
