@@ -558,23 +558,23 @@ public sealed partial class AdminActivityPage
         info.Children.Add(Title(s));
         // The stacked card shows the episode line only for an episode (official StreamRow: isEpisodeSession); the wide row's Stream cell shows any subtitle.
         if (P.IsEpisodeSession(s) && P.GetPlaybackSessionSubtitle(s) is { } subtitle) info.Children.Add(A.Text(subtitle, 12, A.Muted));
-        // With a Live pill, let the badges and client wrap together before they crowd out the viewer's name.
-        var viewer = new AdminShrinkPanel { Spacing = 6 };
-        viewer.AddShrinking(UserLink(s, 12, FontWeights.Normal, A.Muted));
-        if (ProfileChip(s) is { } profile) viewer.Children.Add(profile);
+        // Live rows wrap the profile and each badge independently. Keep the separator with the client label.
         var live = A.TvOriginPill(s.Origin);
-        var clientLine = live == null ? viewer : new AdminShrinkPanel { Spacing = 6 };
-        if (JellyfinPill(s) is { } jellyfin) clientLine.Children.Add(jellyfin);
-        if (live != null) clientLine.Children.Add(live);
+        var clientLine = new AdminShrinkPanel { Spacing = 6 };
+        Panel viewer = live == null ? clientLine : new LogsWrapPanel { Spacing = 6, RowSpacing = 2, CenterItemsVertically = true };
+        var name = UserLink(s, 12, FontWeights.Normal, A.Muted);
+        if (live == null) clientLine.AddShrinking(name);
+        else viewer.Children.Add(name);
+        if (ProfileChip(s) is { } profile) viewer.Children.Add(profile);
+        if (JellyfinPill(s) is { } jellyfin) viewer.Children.Add(jellyfin);
+        if (live != null) viewer.Children.Add(live);
         if (P.GetSessionClientLabel(s) is { Length: > 0 } client)
         {
             clientLine.Children.Add(A.Text("·", 12, A.Muted));
             var label = A.Text(client, 12, A.Muted); ToolTipService.SetToolTip(label, ClientTitle(s)); clientLine.AddShrinking(label);
+            if (live != null) viewer.Children.Add(clientLine);
         }
-        info.Children.Add(live == null ? viewer : new LogsWrapPanel
-        {
-            Spacing = 6, RowSpacing = 2, CenterItemsVertically = true, Children = { viewer, clientLine },
-        });
+        info.Children.Add(viewer);
         top.Children.Add(info);
         var actions = ActionsCell(s, state, compact: true); Grid.SetColumn(actions, 1); top.Children.Add(actions); body.Children.Add(top);
         var method = new Grid { ColumnSpacing = 4 };

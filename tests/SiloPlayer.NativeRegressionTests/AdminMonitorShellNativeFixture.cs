@@ -533,23 +533,43 @@ internal static partial class AdminMonitorShellNativeFixture
             Check(page.RenderedSessionIds.Count == 6, "the title cases render every session");
             foreach (var (width, height) in new[] { (1440, 900), (1024, 768), (800, 900), (560, 900), (320, 900) })
             {
-                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(width, height));
+                var scale = frame.XamlRoot.RasterizationScale;
+                window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32((int)Math.Round(width * scale), (int)Math.Round(height * scale)));
                 await Task.Delay(300);
+                frame.UpdateLayout();
+                Check(Math.Abs(frame.ActualWidth - width) <= 1, $"{width}: Activity viewport is {frame.ActualWidth:0.#} DIPs at {scale:0.##}x");
                 var wide = page.IsWideTable;
                 TextBlock Single(string text) => Descendants(table).OfType<TextBlock>().First(block => block.Text == text);
-                Windows.Foundation.Rect BoundsOf(TextBlock block) => block.TransformToVisual(table).TransformBounds(new Windows.Foundation.Rect(0, 0, block.ActualWidth, block.ActualHeight));
+                Windows.Foundation.Rect BoundsOf(FrameworkElement block) => block.TransformToVisual(table).TransformBounds(new Windows.Foundation.Rect(0, 0, block.ActualWidth, block.ActualHeight));
                 var label = $"{width} ({(wide ? "wide" : "stacked")})";
                 if (width == 320)
                 {
+                    Check(!wide, $"{label}: the narrow viewport uses stacked rows");
                     var livePill = Descendants(table).OfType<Border>().Single(b => AutomationProperties.GetAutomationId(b) == "TvOriginPill");
                     var originLine = (FrameworkElement)VisualTreeHelper.GetParent(livePill);
-                    var bounds = livePill.TransformToVisual(originLine).TransformBounds(new Windows.Foundation.Rect(0, 0, livePill.ActualWidth, livePill.ActualHeight));
-                    Check(bounds.Width > 0 && bounds.Height > 0 && bounds.Left >= -0.5 && bounds.Top >= -0.5 &&
-                        bounds.Right <= originLine.ActualWidth + 0.5 && bounds.Bottom <= originLine.ActualHeight + 0.5,
-                        $"{label}: the Live pill fits wholly inside the client line with Jellyfin and a long profile");
+                    var jellyfinPill = Descendants(originLine).OfType<Border>().Single(b => b.Child is TextBlock text && text.Text == AdminText.T("web.player.jellyfinSession.label"));
                     var viewerName = Single("viewer0");
-                    Check(viewerName.ActualWidth >= 32 && BoundsOf(viewerName).Bottom <= BoundsOf((TextBlock)livePill.Child).Top,
-                        $"{label}: the username keeps usable space above the badges ({viewerName.ActualWidth:0.#}px)");
+                    void CheckViewer()
+                    {
+                        foreach (var pill in new[] { jellyfinPill, livePill })
+                        {
+                            var bounds = pill.TransformToVisual(originLine).TransformBounds(new Windows.Foundation.Rect(0, 0, pill.ActualWidth, pill.ActualHeight));
+                            var text = (TextBlock)pill.Child;
+                            Check(!text.IsTextTrimmed && bounds.Width > 0 && bounds.Height > 0 && bounds.Left >= -0.5 && bounds.Top >= -0.5 &&
+                                bounds.Right <= originLine.ActualWidth + 0.5 && bounds.Bottom <= originLine.ActualHeight + 0.5,
+                                $"{label}: {text.Text} fits wholly inside the {originLine.ActualWidth:0.#}-DIP viewer line");
+                        }
+                        Check(viewerName.ActualWidth >= 32 && BoundsOf(viewerName).Bottom <= BoundsOf((TextBlock)livePill.Child).Top,
+                            $"{label}: the username keeps usable space above the badges ({viewerName.ActualWidth:0.#} DIPs)");
+                    }
+                    CheckViewer();
+                    // Leave room for either badge, but not both with their gap, independent of display scale.
+                    originLine.MaxWidth = jellyfinPill.ActualWidth + livePill.ActualWidth;
+                    frame.UpdateLayout();
+                    Check(BoundsOf(jellyfinPill).Bottom <= BoundsOf(livePill).Top, $"{label}: Live wraps below Jellyfin when the badges cannot share a line");
+                    CheckViewer();
+                    originLine.ClearValue(FrameworkElement.MaxWidthProperty);
+                    frame.UpdateLayout();
                 }
                 foreach (var title in new[] { TitleMovie, TitleShow, TitleLoose, TitleUntitledShow, TitleLongShow, TitleTrack })
                     Check(Shows(title), $"{label}: the stream line leads with \"{title.Substring(0, Math.Min(24, title.Length))}\"");
