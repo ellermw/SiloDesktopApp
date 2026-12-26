@@ -28,6 +28,8 @@ public sealed class AdminInsightsCapabilities
     [JsonRequired, JsonPropertyName("breakdowns")] public bool Breakdowns { get; set; }
     /// <summary>Devices' client versions and the Problems reads' sessions and refusals carry <c>client_build</c> (official #6691).</summary>
     [JsonPropertyName("client_build")] public bool ClientBuild { get; set; }
+    /// <summary>Media sent outside a playback session is recorded and listed (official 8007b626d, #6964). Absent on an older server and while stream telemetry is off.</summary>
+    [JsonPropertyName("downloads")] public bool Downloads { get; set; }
     /// <summary>The Library read is served.</summary>
     [JsonRequired, JsonPropertyName("library")] public bool Library { get; set; }
     [JsonRequired, JsonPropertyName("node_egress_daily")] public bool NodeEgressDaily { get; set; }

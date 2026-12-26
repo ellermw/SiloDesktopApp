@@ -49,6 +49,18 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
     /// <summary>The body changes while a read is on its way (the Problems pagers take no press).</summary>
     protected virtual bool ShowsFetching => false;
 
+    /// <summary>The last re-read of the result on screen failed; the result is kept.</summary>
+    protected Exception? RefreshError { get; private set; }
+
+    /// <summary>The tab draws <see cref="RefreshError"/> itself, so the notice above it stays away.</summary>
+    protected virtual bool DrawsRefreshError => false;
+
+    /// <summary>The result already held for a key, or null.</summary>
+    protected T? CachedResult(string key) => _reader?.Cached(key);
+
+    /// <summary>Retry after a failed re-read: reads the current key again, however fresh its last attempt is.</summary>
+    protected void ReadAgain() => _ = Request(force: true);
+
     /// <summary>Everything this read depends on except the authority: the same key is the same result.</summary>
     protected abstract string KeyFor(AdminInsightsFilterState filters);
     protected abstract Task<T> LoadAsync(MonitorAuthorityLease lease, AdminInsightsFilterState filters, bool refresh, CancellationToken ct);
@@ -164,8 +176,9 @@ internal abstract class AdminInsightsTabBase<T> : IAdminInsightsTabContent, IDis
         _rendered = signature;
         IsPlaceholder = view.IsPlaceholder;
         IsFetching = view.IsFetching;
+        RefreshError = view.RefreshError;
         if (!view.IsFetching && (view.Error ?? view.RefreshError) != null) OnReadFailed();
-        _refreshNotice.Child = view.RefreshError is { } refreshError
+        _refreshNotice.Child = !DrawsRefreshError && view.RefreshError is { } refreshError
             ? AdminInsightsUi.Notice(AdminInsightsText.T("web.admin.insights.loadError") + " " + refreshError.Message)
             : null;
         _refreshNotice.Visibility = _refreshNotice.Child == null ? Visibility.Collapsed : Visibility.Visible;

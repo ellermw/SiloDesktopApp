@@ -6,8 +6,9 @@ using SiloPlayer.Core.Services.Admin;
 namespace SiloPlayer.Views.Admin;
 
 /// <summary>
-/// What the server says it serves, read once per page visit. The page asks only one thing of it: whether to offer Problems
-/// (official <c>hasProblems</c>, e0fef3293). A server without the flag or the capabilities route keeps the page as it was.
+/// What the server says it serves, read once per page visit. The page asks two things of it: whether to offer Problems
+/// (official <c>hasProblems</c>, e0fef3293) and Downloads (<c>hasDownloads</c>, 8007b626d). A server without a flag or the
+/// capabilities route keeps the page as it was.
 /// </summary>
 public sealed partial class AdminInsightsPage
 {
@@ -21,10 +22,16 @@ public sealed partial class AdminInsightsPage
     internal bool HasProblemPages => HasProblems && _problemPages;
     private bool _problemPages;
 
+    internal bool HasDownloads { get; private set; }
+
     /// <summary>The tab the location names, whether or not the server offers it.</summary>
     private AdminInsightsTab UrlTab => AdminInsightsFilterState.Parse(Location, LocalTimezone, Today).Tab;
 
-    private bool ChecksProblems => _insights != null && _authority != null && UrlTab == AdminInsightsTab.Problems &&
+    private bool ChecksProblems => AwaitsCapabilities(AdminInsightsTab.Problems);
+    private bool ChecksDownloads => AwaitsCapabilities(AdminInsightsTab.Downloads);
+
+    /// <summary>The location names a tab only the capabilities can offer, and they have not answered yet.</summary>
+    private bool AwaitsCapabilities(AdminInsightsTab tab) => _insights != null && _authority != null && UrlTab == tab &&
         _problemsSupport is ProblemsSupport.NotRead or ProblemsSupport.Reading;
 
     private async Task ReadCapabilitiesAsync(bool retryFailed = false)
@@ -38,10 +45,12 @@ public sealed partial class AdminInsightsPage
         bool Owns() => _active && lease.IsCurrent && ReferenceEquals(_capabilitiesLease, lease);
         ProblemsSupport answer;
         var pages = false;
+        var downloads = false;
         try
         {
             var capabilities = await _insights.GetCapabilitiesAsync(lease, lease.Token);
             pages = capabilities?.ProblemsPage == true;
+            downloads = capabilities?.Downloads == true;
             answer = capabilities?.Problems == true ? ProblemsSupport.Present : ProblemsSupport.Absent;
         }
         catch (Exception e) when (e is ApiException or InvalidDataException or IOException or OperationCanceledException or
@@ -53,8 +62,9 @@ public sealed partial class AdminInsightsPage
         if (!Owns()) return;
         _problemsSupport = answer;
         _problemPages = pages;
+        HasDownloads = downloads;
         // A location waiting on the answer is drawn now; on any other tab only the strip can change.
-        if (UrlTab == AdminInsightsTab.Problems) RenderLocation();
+        if (UrlTab is AdminInsightsTab.Problems or AdminInsightsTab.Downloads) RenderLocation();
         else RenderTabStrip(Filters.Tab);
     }
 
@@ -64,5 +74,6 @@ public sealed partial class AdminInsightsPage
         _capabilitiesLease = null;
         _problemsSupport = ProblemsSupport.NotRead;
         _problemPages = false;
+        HasDownloads = false;
     }
 }

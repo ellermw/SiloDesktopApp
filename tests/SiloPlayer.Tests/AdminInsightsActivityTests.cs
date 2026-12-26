@@ -54,6 +54,7 @@ public sealed class AdminInsightsActivityTests
     [InlineData(AdminInsightsTab.People, true, true, false, true)]
     [InlineData(AdminInsightsTab.Devices, true, true, true, true)]
     [InlineData(AdminInsightsTab.Bandwidth, true, false, false, false)]
+    [InlineData(AdminInsightsTab.Downloads, true, false, true, true)]
     [InlineData(AdminInsightsTab.Ai, true, false, false, false)]
     public void SharedToolbarVisibility(AdminInsightsTab tab, bool toolbar, bool library, bool account, bool zone)
     {

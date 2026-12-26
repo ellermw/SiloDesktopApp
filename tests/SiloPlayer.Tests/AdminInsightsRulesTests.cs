@@ -231,11 +231,11 @@ public sealed class AdminInsightsRulesTests
         Assert.False(AdminInsightsTab.Ai.ShowsTimezoneFilter());
         Assert.False(AdminInsightsTab.People.ShowsAccountFilter());
         Assert.True(AdminInsightsTab.People.ShowsLibraryFilter());
-        Assert.Equal(["activity", "playback", "problems", "titles", "library", "people", "devices", "bandwidth", "ai"], AdminInsightsTabs.Ordered.Select(tab => tab.Wire()));
+        Assert.Equal(["activity", "playback", "problems", "titles", "library", "people", "devices", "bandwidth", "downloads", "ai"], AdminInsightsTabs.Ordered.Select(tab => tab.Wire()));
         Assert.True(AdminInsightsTabs.TryParse("ai", out var ai) && ai == AdminInsightsTab.Ai);
         Assert.False(AdminInsightsTabs.TryParse("AI", out _));
         Assert.Equal(["web.admin.activity.page.title", "web.admin.insights.tabs.activity", "web.admin.insights.tabs.problems", "web.admin.insights.tabs.titles", "web.admin.insights.tabs.library",
-            "web.admin.insights.tabs.people", "web.admin.insights.tabs.devices", "web.admin.insights.tabs.bandwidth", "web.admin.insights.tabs.ai"], AdminInsightsTabs.Ordered.Select(tab => tab.LabelKey()));
+            "web.admin.insights.tabs.people", "web.admin.insights.tabs.devices", "web.admin.insights.tabs.bandwidth", "web.admin.insights.tabs.downloads", "web.admin.insights.tabs.ai"], AdminInsightsTabs.Ordered.Select(tab => tab.LabelKey()));
     }
 
     [Fact]

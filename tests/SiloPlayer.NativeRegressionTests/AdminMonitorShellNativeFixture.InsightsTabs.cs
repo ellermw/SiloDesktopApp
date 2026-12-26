@@ -29,6 +29,10 @@ internal static partial class AdminMonitorShellNativeFixture
         public bool Fail, FailTitle, FailNextAccounts, Unsupported, Empty, RejectSaves, FullCoverage, NoRemoteNodes, ServeUsers;
         /// <summary>AI usage: a server whose other reads work but has no <c>/ai</c> route (404), and a counting day in the middle of the window.</summary>
         public bool AiAbsent, AiTrackingLate;
+        /// <summary>Downloads (official #6964): the capability, a failing read or next page, a held read, and a changed row for a re-read.</summary>
+        public bool HasDownloads, FailDownloads, FailDownloadsNext;
+        public TaskCompletionSource? HoldDownloads;
+        public int DownloadsRevision;
         public int AccountCount;
         public string? Layout;
         public string ETag = "\"L0\"";
@@ -119,6 +123,14 @@ internal static partial class AdminMonitorShellNativeFixture
                 lock (state.Calls) state.Calls.Add(request.Method + " " + path + query);
                 return Json("{\"items\":[],\"page\":{\"has_more\":false}}");
             }
+            if (path == "/api/v2/admin/media-transfers")
+            {
+                lock (state.Calls) state.Calls.Add(request.Method + " " + path + query);
+                if (state.HoldDownloads is { } heldDownloads) await heldDownloads.Task.WaitAsync(ct);
+                if (state.FailDownloads || state.FailDownloadsNext && query.Contains("cursor=", StringComparison.Ordinal))
+                    return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
+                return Json(InsightsDownloadsData.Page(query, state));
+            }
             if (!path.StartsWith("/api/v2/admin/insights/", StringComparison.Ordinal)) return null;
             lock (state.Calls) state.Calls.Add(request.Method + " " + path + query);
             if (state.Unsupported) return Problem(HttpStatusCode.NotImplemented, "capability_unsupported");
@@ -130,7 +142,7 @@ internal static partial class AdminMonitorShellNativeFixture
                 if (state.FailCapabilities) return Json("{\"title\":\"Synthetic read failed\",\"status\":500}", HttpStatusCode.InternalServerError);
                 if (!state.HasProblems && !state.ServeCapabilities) return Problem(HttpStatusCode.NotFound, "not_found");
                 return Json("{\"allowed\":true,\"available\":true,\"ai_usage\":true,\"breakdowns\":true,\"library\":true,\"node_egress_daily\":true,\"profile_filter\":true," +
-                    (state.HasProblems ? "\"problems\":true," : "") + (state.HasProblemPages ? "\"problems_page\":true,\"client_build\":true," : "") + "\"revision\":\"fixture\",\"state\":\"available\",\"titles\":true}");
+                    (state.HasProblems ? "\"problems\":true," : "") + (state.HasDownloads ? "\"downloads\":true," : "") + (state.HasProblemPages ? "\"problems_page\":true,\"client_build\":true," : "") + "\"revision\":\"fixture\",\"state\":\"available\",\"titles\":true}");
             }
             if (path.EndsWith("/problems/page", StringComparison.Ordinal))
             {

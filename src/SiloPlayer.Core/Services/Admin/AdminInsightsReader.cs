@@ -92,6 +92,9 @@ public sealed class AdminInsightsReader<T> : IDisposable where T : class
         }
     }
 
+    /// <summary>The result held for a key, fresh or not, or null. A paged read uses it to read as deep again.</summary>
+    public T? Cached(string key) => !_disposed && _lease.IsCurrent && _entries.TryGetValue(key, out var entry) ? entry.Data : null;
+
     /// <summary>
     /// Shows <paramref name="key"/> and reads it when it has no result, a stale one, or <paramref name="force"/> asks (Refresh, Retry).
     /// The key carries everything the read depends on except the authority, so a different window, scope or sort is a different key.
