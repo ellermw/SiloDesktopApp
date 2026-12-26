@@ -214,9 +214,9 @@ public sealed class GuideWalkTests
         // It runs off the right: as far as its end needs, and never past its start.
         Assert.Equal(Layout.X(GuideMade.Ms(210)) - 900 + 16, Layout.LeftFor(Cell(150, 210), left), 3);
         Assert.Equal(Layout.X(GuideMade.Ms(100)) - 16, Layout.LeftFor(Cell(100, 500), left), 3);
-        Assert.Equal(Layout.X(GuideMade.Ms(300)) - 900 + 120, Layout.LeftFor(new(true, Look: GuideLook.After, LookMs: GuideMade.Ms(300)), left), 3);
-        Assert.Equal(Layout.X(GuideMade.Ms(-60)) - 120, Layout.LeftFor(new(true, Look: GuideLook.Before, LookMs: GuideMade.Ms(-60)), left), 3);
-        Assert.Equal(left, Layout.LeftFor(new(true, Look: GuideLook.Row, LookMs: GuideMade.Ms(60)), left));
-        Assert.Equal(Layout.X(GuideMade.Ms(600)) - 450, Layout.LeftFor(new(true, Look: GuideLook.Row, LookMs: GuideMade.Ms(600)), left), 3);
+        Assert.Equal(Layout.X(GuideMade.Ms(300)) - 900 + 120, Layout.LeftFor(new GuideStep(true, Look: GuideLook.After, LookMs: GuideMade.Ms(300)), left), 3);
+        Assert.Equal(Layout.X(GuideMade.Ms(-60)) - 120, Layout.LeftFor(new GuideStep(true, Look: GuideLook.Before, LookMs: GuideMade.Ms(-60)), left), 3);
+        Assert.Equal(left, Layout.LeftFor(new GuideStep(true, Look: GuideLook.Row, LookMs: GuideMade.Ms(60)), left));
+        Assert.Equal(Layout.X(GuideMade.Ms(600)) - 450, Layout.LeftFor(new GuideStep(true, Look: GuideLook.Row, LookMs: GuideMade.Ms(600)), left), 3);
     }
 }

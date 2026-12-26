@@ -226,7 +226,7 @@ internal sealed class GuideView : Grid, ILiveView
         _grid.SetPaint(page.Choices.ColorBy, page.Browse.Kind);
         _grid.SetForm(_wide, page.Choices.CompactRows, _short);
         var browse = page.Browse;
-        _model.Show(new()
+        _model.Show(new FullGuideRequest
         {
             List = new() { CollectionId = browse.CollectionId, FavoritesOnly = browse.Favorites, Group = browse.Group },
             Search = browse.Search, Kind = browse.Kind, ChannelId = page.FollowedChannelId, Ready = page.IsDocked || page.Settings != null,
