@@ -88,7 +88,7 @@ public sealed class AdminUserResourceRulesTests
         var changes = AdminAccessGroupBody.PolicyChanges(AdminAccessGroupBody.NoGroupPolicy, target, new Dictionary<string, string> { ["3"] = "Movies" });
         var byLabel = changes.ToDictionary(x => x.Label);
         Assert.Equal("All libraries", byLabel["Libraries"].From); Assert.Equal("Movies", byLabel["Libraries"].To);
-        Assert.Equal("Unlimited", byLabel["Concurrent streams"].From); Assert.Equal("2", byLabel["Concurrent streams"].To);
+        Assert.Equal("Unlimited", byLabel["Total streams"].From); Assert.Equal("2", byLabel["Total streams"].To);
         Assert.Equal("8 Mbps", byLabel["Remote stream bitrate"].To);
         Assert.DoesNotContain("Requests", byLabel.Keys); Assert.DoesNotContain("Local stream bitrate", byLabel.Keys);
         Assert.Empty(AdminAccessGroupBody.PolicyChanges(target, target, new Dictionary<string, string>()));

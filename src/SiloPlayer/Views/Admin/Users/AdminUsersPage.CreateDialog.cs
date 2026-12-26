@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using SiloPlayer.Core.Api;
 using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services;
+using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Core.Services.Admin.Users;
 using static SiloPlayer.Views.Admin.AdminUsersUi;
 
@@ -49,6 +50,22 @@ public sealed partial class AdminUsersPage
     }
 
     /// <summary>
+    /// Whether the server has live stream limits: a server that does names them on its access groups, or, with no group to look at, on its policy defaults.
+    /// A server without them refuses them, so the Create user form offers nothing for them there; so does a failed read of the defaults.
+    /// </summary>
+    private async Task<bool> LiveStreamLimitsSupportedAsync(IReadOnlyList<JsonObject> groups, long generation)
+    {
+        if (groups.Count > 0) return groups.Any(group => group.ContainsKey(AdminLiveStreamLimits.Standard));
+        if (!Feature("policy_defaults")) return false;
+        try
+        {
+            var defaults = (await _workspace.ReadAsync(generation, (lease, token) => _api.ReadAsync(lease, "/api/v2/admin/users/policy-defaults", token))).Body;
+            return (defaults?["ungrouped"] as JsonObject)?.ContainsKey(AdminLiveStreamLimits.Standard) == true;
+        }
+        catch (Exception error) when (error is not (OperationCanceledException or ApiException { StatusCode: 401 or 403 }) && _workspace.IsCurrent(generation)) { return false; }
+    }
+
+    /// <summary>
     /// Create user (official <c>CreateUserForm</c>): the default-profile box over Account, Access and Limits tabs, Save and Cancel. A write that was refused
     /// can be corrected and saved again; one whose outcome is unknown cannot be sent a second time from this window.
     /// </summary>
@@ -73,10 +90,12 @@ public sealed partial class AdminUsersPage
         if (!_rows.ContainsKey("library-choices")) throw new InvalidOperationException("Library choices failed to load. Reload before creating a user.");
         var policy = await ReadPasswordPolicyAsync(generation);
         RequireGeneration(generation);
+        var liveStreams = await LiveStreamLimitsSupportedAsync(groupsSupported ? Rows("groups") : [], generation);
+        RequireGeneration(generation);
         if (_dialog != null || !_workspace.IsCurrent(generation) || XamlRoot == null) return;
 
         var form = new AdminUsersCreateForm(new(review.Viewer.Flag("is_owner"), Feature("default_profile"), groupsSupported, Feature("profile_limits"),
-            groupsSupported ? Rows("groups") : [], Rows("library-choices"), policy));
+            groupsSupported ? Rows("groups") : [], Rows("library-choices"), policy, liveStreams));
         var error = AlertText();
         // Wide enough to use the room a window has (the dialog is as wide as its content), at most the official sm:max-w-2xl.
         var content = new StackPanel { Spacing = 12 };

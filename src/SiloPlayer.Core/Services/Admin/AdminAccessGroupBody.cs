@@ -16,6 +16,11 @@ public static class AdminAccessGroupBody
         "audio_transcode_allowed", "max_streams", "max_transcodes", "max_remote_stream_bitrate_kbps", "max_local_stream_bitrate_kbps",
         "max_profiles", "allowed_permissions", "requests_allowed", "is_default",
     ];
+    /// <summary>
+    /// The standard live streams of each member. A server without live stream limits returns groups without it and refuses it, so it is part of a
+    /// body only when the stored group has it (and so is not one of <see cref="Keys"/>).
+    /// </summary>
+    public const string LiveStreams = AdminLiveStreamLimits.Standard;
     private static readonly string[] Unordered = ["library_ids", "allowed_permissions"];
     public const string MetadataCuration = "metadata_curation";
     public const string MarkerEdit = "marker_edit";
@@ -38,6 +43,7 @@ public static class AdminAccessGroupBody
         result["name"] = group.Text("name").Trim(); result["description"] = group.Text("description").Trim();
         result["max_playback_quality"] = QualityValue(QualityPreset(group.Text("max_playback_quality")));
         result["download_transcode_allowed"] = group.Flag("download_allowed") && group.Flag("download_transcode_allowed");
+        if (group.Member(LiveStreams) is { } live) result[LiveStreams] = JsonNode.Parse(live.GetRawText());
         return result;
     }
 
@@ -57,17 +63,19 @@ public static class AdminAccessGroupBody
         return value?.ToJsonString() ?? "null";
     }
     /// <summary>Sets, not sequences: reordering libraries or permissions alone is not an edit worth a group write.</summary>
-    public static bool Same(JsonObject a, JsonObject b) => Keys.All(key => Comparable(key, a[key]) == Comparable(key, b[key]));
+    public static bool Same(JsonObject a, JsonObject b) => Keys.Append(LiveStreams).All(key => Comparable(key, a[key]) == Comparable(key, b[key]));
 
     // Mirrors access.NoGroupPolicy(): what an account in no group inherits, so a move out of no group lists what it loses.
     public static readonly JsonElement NoGroupPolicy = JsonDocument.Parse("""
         {"library_ids":null,"max_playback_quality":"","download_allowed":true,"download_transcode_allowed":false,"transcode_allowed":true,
-         "audio_transcode_allowed":true,"max_streams":0,"max_transcodes":0,"max_remote_stream_bitrate_kbps":0,"max_local_stream_bitrate_kbps":0,
+         "audio_transcode_allowed":true,"max_streams":0,"conditional_live_streams":-1,"max_transcodes":0,"max_remote_stream_bitrate_kbps":0,"max_local_stream_bitrate_kbps":0,
          "max_profiles":5,"allowed_permissions":null,"requests_allowed":true}
         """).RootElement.Clone();
 
     private static string G(string key) => AdminUserResourceText.T("web.admin.access.groups." + key);
     private static string Limit(int value) => value > 0 ? value.ToString(System.Globalization.CultureInfo.CurrentCulture) : G("changes.unlimited");
+    /// <summary>Of the live stream count 0 is none, and a negative one is unlimited.</summary>
+    private static string LiveCount(int value) => value == 0 ? G("changes.notAllowed") : Limit(value);
     private static string Bitrate(int kbps) => kbps <= 0 ? G("changes.unlimited") : AdminStreamBitrate.Format(kbps);
     private static string Allowed(bool value) => G(value ? "changes.allowed" : "changes.notAllowed");
     public static string JoinList(IReadOnlyList<string> items) => items.Count switch
@@ -113,7 +121,10 @@ public static class AdminAccessGroupBody
         Add("convertedDownloads", Allowed(before.Flag("download_transcode_allowed")), Allowed(after.Flag("download_transcode_allowed")));
         Add("videoTranscoding", Allowed(before.Flag("transcode_allowed")), Allowed(after.Flag("transcode_allowed")));
         Add("audioTranscoding", Allowed(before.Flag("audio_transcode_allowed")), Allowed(after.Flag("audio_transcode_allowed")));
-        Add("concurrentStreams", Limit(before.Number("max_streams")), Limit(after.Number("max_streams")));
+        void Stream(string key, string a, string b) { if (a != b) changes.Add(new(AdminLiveStreamLimitsText.T(key), a, b)); }
+        Stream("total", Limit(before.Number("max_streams")), Limit(after.Number("max_streams")));
+        if (before.Member(LiveStreams) != null && after.Member(LiveStreams) != null)
+            Stream("conditional", LiveCount(before.Number(LiveStreams)), LiveCount(after.Number(LiveStreams)));
         Add("concurrentTranscodes", Limit(before.Number("max_transcodes")), Limit(after.Number("max_transcodes")));
         Add("householdProfiles", before.Number("max_profiles").ToString(System.Globalization.CultureInfo.CurrentCulture), after.Number("max_profiles").ToString(System.Globalization.CultureInfo.CurrentCulture));
         Add("remoteBitrate", Bitrate(before.Number("max_remote_stream_bitrate_kbps")), Bitrate(after.Number("max_remote_stream_bitrate_kbps")));

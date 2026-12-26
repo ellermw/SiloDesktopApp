@@ -100,12 +100,7 @@ public sealed partial class AdminAccessGroupsPage
         var requests = Stack(12); requests.Children.Add(_requestsBox); RenderRequests();
         elements.Add(Panel(requests));
 
-        var streams = Stack(12); streams.Children.Add(Text(G("streams.heading"), 16));
-        streams.Children.Add(Columns(LimitField("GroupStreams", G("streams.max"), "max_streams"), LimitField("GroupTranscodes", G("streams.maxTranscodes"), "max_transcodes")));
-        streams.Children.Add(Text(G("streams.zeroUnlimited"), 12, true));
-        streams.Children.Add(ToggleRow(G("streams.videoTranscode"), G("streams.videoTranscodeDescription"), Flag("transcode_allowed"), value => Edit("transcode_allowed", value), true, "GroupVideoTranscode"));
-        streams.Children.Add(ToggleRow(G("streams.audioTranscode"), G("streams.audioTranscodeDescription"), Flag("audio_transcode_allowed"), value => Edit("audio_transcode_allowed", value), true, "GroupAudioTranscode"));
-        elements.Add(Panel(streams));
+        elements.Add(Panel(StreamsSection()));
 
         var profiles = Stack(8); profiles.Children.Add(Text(G("profiles.heading"), 16));
         var profileBox = Input(G("profiles.max"), "max_profiles", _maxProfilesText); var profileHint = Text(G("profiles.atLeastOne"), 12, true);
@@ -150,21 +145,6 @@ public sealed partial class AdminAccessGroupsPage
         ];
         var select = Select(G("playback.quality"), options, AdminAccessGroupBody.QualityPreset(_draft!["max_playback_quality"]?.GetValue<string>()), preset => Edit("max_playback_quality", AdminAccessGroupBody.QualityValue(preset)));
         select.MaxWidth = 460; select.HorizontalAlignment = HorizontalAlignment.Left; Id(select, "GroupQuality"); return select;
-    }
-
-    /// <summary>A whole-number limit (0 is unlimited). Typing that is not a number is not accepted; clearing the box reads as 0. A stored value stays as stored until edited.</summary>
-    private FrameworkElement LimitField(string id, string label, string key)
-    {
-        var box = Input(label, id, Raw(key)); var last = box.Text; var syncing = false;
-        box.TextChanged += (_, _) =>
-        {
-            if (syncing) return;
-            var raw = box.Text;
-            if (raw.Length == 0) { syncing = true; box.Text = "0"; box.SelectAll(); syncing = false; last = "0"; Edit(key, 0); return; }
-            if (raw.Any(c => c is < '0' or > '9') || !int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var number)) { syncing = true; box.Text = last; box.SelectionStart = last.Length; syncing = false; return; }
-            last = raw; Edit(key, number);
-        };
-        return box;
     }
 
     /// <summary>Unlimited, a preset, or a custom Mbps value stored in kbps. A half-typed custom value is an unsaved edit that blocks Save, never a new cap.</summary>

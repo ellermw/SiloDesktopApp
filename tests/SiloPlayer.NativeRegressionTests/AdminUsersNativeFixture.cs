@@ -22,7 +22,7 @@ using SiloPlayer.Helpers;
 using SiloPlayer.Services;
 using SiloPlayer.Views.Admin;
 
-internal static class AdminUsersNativeFixture
+internal static partial class AdminUsersNativeFixture
 {
     private sealed class Realtime : IAdminRealtimeChannel
     {
@@ -34,7 +34,7 @@ internal static class AdminUsersNativeFixture
         public bool TryGetLatestSnapshot(string channel, out JsonElement snapshot) { snapshot = default; return false; }
         private sealed class Release : IDisposable { public void Dispose() { } }
     }
-    private sealed class Server : HttpMessageHandler
+    private sealed partial class Server : HttpMessageHandler
     {
         internal readonly ConcurrentQueue<string> Requests = new();
         internal bool ReturningDevices, KeyedSession;
@@ -104,6 +104,7 @@ internal static class AdminUsersNativeFixture
             target["access_group_id"] = "g1"; target["max_streams"] = 3; target["max_profiles"] = 5;
             target["created_at"] = "2026-03-14T09:30:00Z"; target["updated_at"] = RichUpdated; target["last_active_at"] = RichActive;
             target["effective_policy"] = JsonNode.Parse("""{"max_profiles":5,"max_streams":3,"max_transcodes":1,"transcode_allowed":true,"audio_transcode_allowed":true,"max_playback_quality":"standard","max_remote_stream_bitrate_kbps":20000,"max_local_stream_bitrate_kbps":0,"download_allowed":true,"download_transcode_allowed":false,"requests_allowed":true,"permissions":["marker_edit"],"library_ids":null}""");
+            if (LiveLimits) AddLiveLimits(target);
             return target;
         }
         private HttpResponseMessage? RichReply(HttpRequestMessage request, string path)
@@ -138,7 +139,7 @@ internal static class AdminUsersNativeFixture
             if (path == "/api/v2/admin/request-users/5/limit") return Json("""{"user_id":"5","limit_mode":"custom","max_requests":2,"window_days":7,"approval_mode":"inherit"}""", "\"quota-5\"");
             if (path == "/api/v2/admin/request-users/5/usage") return Json("""{"requests_enabled":true,"allowed":true,"unlimited":true,"used":0,"max_requests":0,"window_days":7}""");
             if (path == "/api/v2/libraries") return Items("{\"id\":\"l1\",\"name\":\"Movies\",\"type\":\"movie\",\"enabled\":true},{\"id\":\"l2\",\"name\":\"TV Shows\",\"type\":\"series\",\"enabled\":true},{\"id\":\"l3\",\"name\":\"Music\",\"type\":\"music\",\"enabled\":false}");
-            if (path == "/api/v2/admin/access-groups") return Items("{\"id\":\"g1\",\"name\":\"Family\"},{\"id\":\"g2\",\"name\":\"Guests\"}");
+            if (path == "/api/v2/admin/access-groups") return Items(RichGroups());
             if (path == "/api/v2/admin/invitations") return Items(InvitationText());
             if (path.StartsWith("/api/v2/admin/invitations/", StringComparison.Ordinal) && ((JsonArray)JsonNode.Parse("[" + InvitationText() + "]")!).OfType<JsonObject>().FirstOrDefault(item => path.EndsWith("/" + item.Text("id"), StringComparison.Ordinal)) is { } oneInvitation) return Json(oneInvitation.ToJsonString());
             if (path == "/api/v2/admin/invite-codes")
@@ -993,7 +994,7 @@ internal static class AdminUsersNativeFixture
             Check(libraryBody != null && libraryBody.Count == 1 && libraryBody["permissions"] is JsonArray sentPermissions && sentPermissions.Select(node => node!.GetValue<string>()).SequenceEqual(["metadata_curation"]),
                 "Library access sends only the permission list that changed (sent " + libraryBody?.ToJsonString() + ")");
             var playbackDialog = await OpenCardAsync("Edit Playback & streaming");
-            await CheckAccessFormAsync(window, playbackDialog, "Playback & streaming", "access-playback", "Max quality", "Simultaneous streams", "Video transcoding", "Audio-only transcoding", "Bitrate cap, remote", "Bitrate cap, local");
+            await CheckAccessFormAsync(window, playbackDialog, "Playback & streaming", "access-playback", "Streams", "Total streams", "Quality and bitrate", "Max quality", "Video transcoding", "Audio-only transcoding", "Bitrate cap, remote", "Bitrate cap, local");
             await InvokeAsync(FindDialogButton(playbackDialog, "AccessStreamsCustom"));
             Control<TextBox>(playbackDialog, "AccessStreamsValue").Text = "2";
             await SaveCardAsync();
@@ -1475,6 +1476,7 @@ internal static class AdminUsersNativeFixture
                 await Shot("users-detail-" + tab, 1024, 768);
                 if (tab is "overview" or "profiles" or "access" or "downloads" or "sign-in") await Shot("users-detail-" + tab, 560, 900);
             }
+            await LiveStreamLimitsAsync(window, users, server, body, Show, (name, width, height) => Shot(name, width, height));
             await Show("2", "sign-in");
             var review = (AdminUserReview)Field(users, "_review")!;
             var viewerId = review.Viewer["id"]!.DeepClone();

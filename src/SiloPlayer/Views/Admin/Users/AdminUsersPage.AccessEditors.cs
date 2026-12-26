@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using SiloPlayer.Core.Api;
+using SiloPlayer.Core.Services.Admin;
 using SiloPlayer.Core.Services.Admin.Users;
 using static SiloPlayer.Views.Admin.AdminUsersUi;
 
@@ -156,7 +157,9 @@ internal static class AccessCards
             : T("web.admin.users.detail.access.playback.editDescriptionServer");
         var labels = new Dictionary<string, string>
         {
-            ["max_playback_quality"] = T("web.admin.users.detail.access.playback.maxQuality"), ["max_streams"] = T("web.admin.users.detail.access.playback.streams"),
+            ["max_playback_quality"] = T("web.admin.users.detail.access.playback.maxQuality"), ["max_streams"] = AdminLiveStreamLimitsText.T("total"),
+            [AdminLiveStreamLimits.Standard] = AdminLiveStreamLimitsText.T("conditional"), [AdminLiveStreamLimits.Reserved] = AdminLiveStreamLimitsText.T("reserved"),
+            [AdminLiveStreamLimits.Priority] = AdminLiveStreamLimitsText.T("priority"),
             ["transcode_allowed"] = T("web.admin.users.detail.access.playback.video"), ["max_transcodes"] = T("web.admin.users.detail.access.playback.video"),
             ["audio_transcode_allowed"] = T("web.admin.users.detail.access.playback.audio"), ["max_remote_stream_bitrate_kbps"] = T("web.admin.users.detail.access.playback.remoteBitrate"),
             ["max_local_stream_bitrate_kbps"] = T("web.admin.users.detail.access.playback.localBitrate"),
@@ -175,18 +178,41 @@ internal static class AccessCards
             var qualityRow = new ChoiceAccessRow(labels["max_playback_quality"], null, "AccessQuality", "max_playback_quality", quality, startQuality,
                 node => node == null ? null : AdminUserAccountEdit.QualityOverrideTag(node.ToString()), tag => AdminUserAccountEdit.QualityOverride(startQuality, tag),
                 hints.MaxPlaybackQualityKnown ? AdminUserAccountEdit.QualityPreset(hints.MaxPlaybackQuality) : null, editor.Touch, enabled);
-            var streams = new NumberAccessRow(labels["max_streams"], null, "AccessStreams", "max_streams", 0, start["max_streams"], hints.MaxStreams,
+            // The rows depend on each other: the total caps what video transcoding comes to, and a priority shows only while a live stream is allowed.
+            Action sync = () => { };
+            void Touch() { sync(); editor.Touch(); }
+            var streams = new NumberAccessRow(labels["max_streams"], AdminLiveStreamLimitsText.T("totalHelp"), "AccessStreams", "max_streams", 0, start["max_streams"], hints.MaxStreams,
                 value => value == 0 ? T("web.admin.users.detail.access.value.unlimited") : value.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                T("web.admin.users.detail.access.playback.streamsHint"), T("web.admin.users.detail.access.playback.streamsInvalid"), editor.Touch, enabled);
+                T("web.admin.users.detail.access.playback.streamsHint"), T("web.admin.users.detail.access.playback.streamsInvalid"), Touch, enabled);
+            // A row the account does not report belongs to a server without live stream limits: it is left out and nothing is sent for it.
+            var standard = editor.Current.ContainsKey(AdminLiveStreamLimits.Standard)
+                ? new LiveCountAccessRow(labels[AdminLiveStreamLimits.Standard], AdminLiveStreamLimitsText.T("conditionalHelp"), "AccessStandardLive", start[AdminLiveStreamLimits.Standard], hints.ConditionalLiveStreams, Touch, enabled)
+                : null;
+            var reserved = editor.Current.ContainsKey(AdminLiveStreamLimits.Reserved)
+                ? new WholeNumberAccessRow(labels[AdminLiveStreamLimits.Reserved], AdminLiveStreamLimitsText.T("reservedHelp"), "AccessReservedLive", AdminLiveStreamLimits.Reserved,
+                    start.Count(AdminLiveStreamLimits.Reserved), AdminLiveStreamLimits.MaxStreams, Touch, enabled)
+                : null;
+            var priority = editor.Current.ContainsKey(AdminLiveStreamLimits.Priority)
+                ? new WholeNumberAccessRow(labels[AdminLiveStreamLimits.Priority], AdminLiveStreamLimitsText.T("priorityHelp"), "AccessLivePriority", AdminLiveStreamLimits.Priority,
+                    start.Count(AdminLiveStreamLimits.Priority), AdminLiveStreamLimits.MaxPriority, Touch, enabled)
+                : null;
             var inheritedVideo = hints.TranscodeAllowed != null && hints.MaxTranscodes != null ? AdminUserVideoTranscoding.FromEffective(hints.TranscodeAllowed.Value, hints.MaxTranscodes.Value) : null;
-            var videoRow = new VideoAccessRow(labels["transcode_allowed"], "AccessVideo", start, inheritedVideo, editor.Touch, enabled);
+            var videoRow = new VideoAccessRow(labels["transcode_allowed"], "AccessVideo", start, inheritedVideo, Touch, enabled);
             var audio = Allowed(editor, labels["audio_transcode_allowed"], null, "AccessAudio", "audio_transcode_allowed", start, hints.AudioTranscodeAllowed, enabled);
             var remote = new BitrateAccessRow(labels["max_remote_stream_bitrate_kbps"], T("web.admin.users.detail.access.playback.remoteDescription"), "AccessRemote", "max_remote_stream_bitrate_kbps",
                 start["max_remote_stream_bitrate_kbps"], hints.MaxRemoteStreamBitrateKbps, editor.Touch, enabled);
             var local = new BitrateAccessRow(labels["max_local_stream_bitrate_kbps"], null, "AccessLocal", "max_local_stream_bitrate_kbps",
                 start["max_local_stream_bitrate_kbps"], hints.MaxLocalStreamBitrateKbps, editor.Touch, enabled);
-            return [qualityRow, streams, videoRow, audio, remote, local];
-        });
+            sync = () =>
+            {
+                videoRow.SetTotal(streams.Value(hints.MaxStreams));
+                if (priority == null) return;
+                var standardCount = standard is { Custom: true } ? standard.Count : hints.ConditionalLiveStreams;
+                priority.Row.Visibility = AdminLiveStreamLimits.AnyLive(reserved?.Number ?? 0, standardCount) ? Visibility.Visible : Visibility.Collapsed;
+            };
+            sync();
+            return new AccessRow?[] { streams, standard, reserved, priority, videoRow, audio, qualityRow, remote, local }.OfType<AccessRow>().ToArray();
+        }, PlaybackRowGroups.Arrange);
     }
 
     internal static PolicyRowsEditor Downloads(JsonObject user, AccessEditorContext context)

@@ -15,6 +15,7 @@ internal static partial class AdminUserResourcesNativeFixture
     private static async Task AccessGroupsAsync(Context c)
     {
         var s = c.Server;
+        await LiveStreamGroupsAsync(c);
         await ScenarioAsync(c, "groups: empty list, failed read with retry, populated list", async () =>
         {
             s.Reset(); s.EmptyGroups = true;
