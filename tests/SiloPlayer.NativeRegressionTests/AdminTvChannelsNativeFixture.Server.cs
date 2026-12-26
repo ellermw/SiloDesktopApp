@@ -20,12 +20,18 @@ internal static partial class AdminTvChannelsNativeFixture
         public event Action<WebSocketState>? StateChanged { add { } remove { } }
         public IDisposable Subscribe(params string[] channels)
         {
-            if (!channels.Contains("tv_admin")) return new Release(() => { });
+            if (!channels.Contains("tv_admin") || !channels.Contains("tv")) return new Release(() => { });
             Leases++;
             return new Release(() => Leases--);
         }
         public bool TryGetLatestSnapshot(string channel, out JsonElement snapshot) { snapshot = default; return false; }
-        public void Raise(string channel, string name) => EventReceived?.Invoke(channel, name, JsonDocument.Parse("{}").RootElement.Clone());
+        public void RaiseLineup(bool enabled, bool collections = false)
+        {
+            if (Leases == 0) return;
+            if (enabled) EventReceived?.Invoke("tv", collections ? "tv.collections_changed" : "tv.guide_changed",
+                JsonSerializer.SerializeToElement(new { lineup_revision = Guid.NewGuid().ToString("N") }));
+            else EventReceived?.Invoke("tv_admin", "tv.admin_lineup_changed", JsonSerializer.SerializeToElement<object?>(null));
+        }
         private sealed class Release(Action done) : IDisposable { private Action? _done = done; public void Dispose() { _done?.Invoke(); _done = null; } }
     }
 
@@ -120,6 +126,7 @@ internal static partial class AdminTvChannelsNativeFixture
             {
                 "GET " + Tv + "settings" => Reply(new() { ["enabled"] = Enabled, ["live_enabled"] = LiveEnabled }),
                 "GET " + Tv + "channels" => FailChannels ? Problem(503, "unavailable", "The lineup is being rebuilt.") : List(query),
+                "POST " + Tv + "channels" => CreateChannel(body!),
                 "GET " + Tv + "channel-ids" => Ids(query),
                 "GET " + Tv + "channel-numbers" => Reply(new() { ["next_number"] = "131", ["used_by"] = new JsonArray() }),
                 "GET " + Tv + "sources" => !HasLivePart ? Problem(501, "not_implemented", "Not in this build.") : Items(
@@ -184,6 +191,16 @@ internal static partial class AdminTvChannelsNativeFixture
         }
 
         private bool Shares(Channel row) => row.Number != null && row.IsShown && Lineup.Any(other => other != row && other.IsShown && other.Number == row.Number);
+
+        private HttpResponseMessage CreateChannel(JsonObject body)
+        {
+            var row = new Channel { Place = Lineup.Count + 1, Name = body["name"]!.GetValue<string>(), Number = (Lineup.Count + 1).ToString(),
+                Enabled = body["enabled"]!.GetValue<bool>(), HasRule = body["schedule_rule"] != null };
+            Lineup.Add(row);
+            var json = Json(row);
+            json["warnings"] = new JsonArray("schedule_not_built");
+            return Reply(json, 201);
+        }
 
         private JsonObject Json(Channel row)
         {

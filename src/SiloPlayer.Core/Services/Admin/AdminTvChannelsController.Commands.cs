@@ -47,7 +47,8 @@ public sealed partial class AdminTvChannelsController
     /// <summary>How many viewers turning the channels off would disconnect, once known.</summary>
     public int Watching { get; private set; }
     /// <summary>Its count is the promise: none is made while it is read again.</summary>
-    public bool CanConfirmOff => AskingOff != null && !Acting && (AskingOff.Ids != null || Settled);
+    public bool CanConfirmOff => AskingOff != null && !Working && (AskingOff.Ids is { } ids
+        ? ids.SequenceEqual(Selection.Ids) : Selection.IsWhole && Settled);
 
     public bool AskingDelete { get; private set; }
     /// <summary>Why the last try to delete was refused, said in the question.</summary>
@@ -110,6 +111,7 @@ public sealed partial class AdminTvChannelsController
     private void CloseAnsweredQuestions()
     {
         if (AskingOff is { Ids: null } && !Acting && !(Selection.IsWhole && (Matching > 0 || !Settled))) CloseOff();
+        if (AskingOff?.Ids is { } ids && !Acting && !ids.SequenceEqual(Selection.Ids)) CloseOff();
         if (AskingDelete && !Acting && Selection.IsEmpty) AskingDelete = false;
     }
 
@@ -129,7 +131,7 @@ public sealed partial class AdminTvChannelsController
     /// <summary>Runs one action under its own lease. Nothing happens while another runs, or once the administrator's authority ended.</summary>
     private async Task RunAsync(Func<MonitorAuthorityLease, Task> action)
     {
-        if (_action != null || Owner is not { IsCurrent: true }) return;
+        if (Working || Owner is not { IsCurrent: true }) return;
         var running = _action = new object();
         Raise(AdminTvListChange.Selection | AdminTvListChange.Rows | AdminTvListChange.Dialogs);
         MonitorAuthorityLease? lease = null;
@@ -185,9 +187,9 @@ public sealed partial class AdminTvChannelsController
 
     // --- Enable and disable --------------------------------------------------------
 
-    public Task EnableAsync() => SetEnabledAsync(true);
+    public Task EnableAsync() => SetEnabledAsync(true, Selection.IsWhole ? null : Selection.Ids);
     /// <summary>The answer to the question before turning off.</summary>
-    public Task ConfirmOffAsync() => CanConfirmOff ? SetEnabledAsync(false) : Task.CompletedTask;
+    public Task ConfirmOffAsync() => CanConfirmOff ? SetEnabledAsync(false, AskingOff!.Ids) : Task.CompletedTask;
 
     /// <summary>
     /// Turns off what is chosen, or asks first: about everything a list keeps, about more than a handful, or when someone is watching one of them now.
@@ -200,9 +202,9 @@ public sealed partial class AdminTvChannelsController
             AskOff(new(null), null);
             return;
         }
+        var ids = Selection.Ids;
         var deciding = _deciding = new object();
         Raise(AdminTvListChange.Selection | AdminTvListChange.Rows);
-        var ids = Selection.Ids;
         // Every row there is, picked by hand, is the whole list all the same.
         var everything = ids.Count > 1 && ChosenOnPage == Rows.Count && _cursors.Count == 0 && Page?.NextCursor == null;
         bool asks;
@@ -210,6 +212,14 @@ public sealed partial class AdminTvChannelsController
         try
         {
             (asks, streams) = ids.Count > PickedFreely || everything ? (true, null) : await SomeoneWatchesAsync(owner, ids);
+            if (!owner.IsCurrent || !ReferenceEquals(_deciding, deciding) || !ids.SequenceEqual(Selection.Ids)) return;
+            // Transfer the guard directly to the question or write without publishing an idle state.
+            if (asks) AskOff(new(ids), streams);
+            else
+            {
+                _deciding = null;
+                await SetEnabledAsync(false, ids);
+            }
         }
         catch (OperationCanceledException) { return; }
         finally
@@ -220,9 +230,6 @@ public sealed partial class AdminTvChannelsController
                 Raise(AdminTvListChange.Selection | AdminTvListChange.Rows);
             }
         }
-        if (!owner.IsCurrent) return;
-        if (asks) AskOff(new(ids), streams);
-        else await SetEnabledAsync(false);
     }
 
     private async Task<(bool Asks, AdminTvListStreams? Streams)> SomeoneWatchesAsync(MonitorAuthorityLease owner, IReadOnlyList<string> ids)
@@ -337,22 +344,23 @@ public sealed partial class AdminTvChannelsController
         Raise(AdminTvListChange.Dialogs);
     }
 
-    private Task SetEnabledAsync(bool enabled) => ChosenCount == 0 || _deciding != null ? Task.CompletedTask : RunAsync(async lease =>
+    private Task SetEnabledAsync(bool enabled, IReadOnlyList<string>? ids) => ChosenCount == 0 || Working ? Task.CompletedTask : RunAsync(async lease =>
     {
         Warnings = [];
         StartSaying();
-        var whole = Selection.IsWhole;
+        var whole = ids == null;
         var filter = _filter;
+        var sent = false;
         var asking = false;
         var pageIsCurrent = false;
         string Done(long changed) => Text.Counted(enabled ? "channels.bulk.turnedOn" : "channels.bulk.turnedOff", changed);
         try
         {
             long changed;
-            var ids = Selection.Ids;
-            if (whole)
+            if (ids == null)
             {
                 // The whole of a filter: the server finds the channels. No id leaves the page.
+                sent = true;
                 var switched = await _api.SwitchAsync(lease, enabled, filter, Matching);
                 Warnings = Presentation.Warnings(switched.Warnings);
                 changed = switched.Changed;
@@ -366,8 +374,12 @@ public sealed partial class AdminTvChannelsController
             }
             else
             {
-                var channels = (await ChosenNowAsync(lease)).Where(channel => channel.Enabled != enabled).ToArray();
-                if (channels.Length > 0) Warnings = Presentation.Warnings((await _api.SetEnabledAsync(lease, channels, enabled)).SelectMany(row => row.Warnings ?? []));
+                var channels = (await ChosenNowAsync(lease, ids)).Where(channel => channel.Enabled != enabled).ToArray();
+                if (channels.Length > 0)
+                {
+                    sent = true;
+                    Warnings = Presentation.Warnings((await _api.SetEnabledAsync(lease, channels, enabled)).SelectMany(row => row.Warnings ?? []));
+                }
                 changed = channels.Length;
             }
             // Nothing would change, or changed: say so instead of doing nothing.
@@ -382,6 +394,11 @@ public sealed partial class AdminTvChannelsController
         }
         catch (Exception error) when (lease.IsCurrent)
         {
+            if (sent && error is (OperationCanceledException or TimeoutException))
+            {
+                Say(error: Text.T("channels.writeTimeout"));
+                return;
+            }
             // The edit of chosen channels is all or nothing: one stale row means nothing changed, and the selection stays for another try, each
             // channel read again first. A whole list the server refuses is not switched at all: it stays chosen with its count as it is now, and
             // turning it off is asked about again.
@@ -421,18 +438,17 @@ public sealed partial class AdminTvChannelsController
     /// The channels chosen one by one as they are now. A switch needs each one's current state, so the rows that are not on the page are read again
     /// together, and one that is gone is let go. Those kept keep the version they were chosen at, for Delete.
     /// </summary>
-    private async Task<IReadOnlyList<AdminTvListChannel>> ChosenNowAsync(MonitorAuthorityLease lease)
+    private async Task<IReadOnlyList<AdminTvListChannel>> ChosenNowAsync(MonitorAuthorityLease lease, IReadOnlyList<string> ids)
     {
         var current = Rows.ToDictionary(row => row.Id, StringComparer.Ordinal);
-        var chosen = Selection.Chosen;
-        var away = chosen.Where(row => !current.ContainsKey(row.Id)).Select(row => row.Id).ToArray();
+        var away = ids.Where(id => !current.ContainsKey(id)).ToArray();
         if (away.Length > 0)
         {
             var page = await _api.ChannelsAsync(lease, new(), null, AdminTvChannelSelection.Limit, ids: away);
             foreach (var row in page.Items) current[row.Id] = row;
-            if (page.Items.Count != away.Length) Selection.Keep(chosen.Where(row => current.ContainsKey(row.Id)));
+            if (page.Items.Count != away.Length) Selection.Keep(Selection.Chosen.Where(row => current.ContainsKey(row.Id)));
         }
-        return [.. chosen.Where(row => current.ContainsKey(row.Id)).Select(row => current[row.Id])];
+        return [.. ids.Where(current.ContainsKey).Select(id => current[id])];
     }
 
     /// <summary>
@@ -553,6 +569,33 @@ public sealed partial class AdminTvChannelsController
 
     private static string Stopped(long done, long total, string reason) =>
         Text.T("channels.bulk.deleteStopped", ("done_text", Text.Number(done)), ("total_text", Text.Number(total)), ("reason", reason));
+
+    public async Task<bool> CreateGenreChannelAsync(string name, string genre)
+    {
+        if (Working || string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(genre)) return false;
+        var created = false;
+        await RunAsync(async lease =>
+        {
+            StartSaying();
+            try
+            {
+                var channel = await _api.CreateGenreChannelAsync(lease, name, genre);
+                created = true;
+                ChannelsMade(channel.Warnings ?? []);
+                Toast?.Invoke(new(AdminTvToastKind.Success, Text.T("setup.created", ("name", channel.Name))));
+            }
+            catch (Exception error) when (lease.IsCurrent)
+            {
+                if (error is OperationCanceledException or TimeoutException)
+                {
+                    Say(error: Text.T("channels.writeTimeout"));
+                    Invalidate();
+                }
+                else Say(error: IsLimitReached(error) ? Text.T("channels.limitReached") : ActionError(error));
+            }
+        });
+        return created;
+    }
 
     // --- Duplicate -----------------------------------------------------------------
 

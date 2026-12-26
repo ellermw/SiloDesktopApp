@@ -11,7 +11,7 @@ namespace SiloPlayer.Views.Admin.Tv;
 
 /// <summary>
 /// The ways to add channels, and what stands in place of an empty lineup (WebUI <c>useChannelSetup.tsx</c>, <c>SetupChoices.tsx</c>,
-/// <c>NewChannelDialog.tsx</c>). Each way opens a page or a dialog of another part of the app and is drawn only when that part is there.
+/// <c>NewChannelDialog.tsx</c>). Without a separate editor, the page can build a virtual channel by genre.
 /// </summary>
 public sealed partial class AdminTvChannelsPage
 {
@@ -19,7 +19,7 @@ public sealed partial class AdminTvChannelsPage
     /// <summary>From this width the two choices of an empty lineup stand beside each other.</summary>
     private const double TwoChoicesFrom = 672;
 
-    private enum SetupStep { None, Choose, Preset }
+    private enum SetupStep { None, Choose, Preset, Create }
 
     private static readonly (string Preset, string Icon)[] FromLibrary =
         [("series", "tv"), ("genre", "tag"), ("decade", "calendar-range"), ("person", "user"), ("studio", "building-2"), ("library", "shuffle")];
@@ -34,8 +34,6 @@ public sealed partial class AdminTvChannelsPage
     private bool CanBuild => CanOpen(NewChannel);
     private bool CanImport => _controller?.HasLivePart == true && CanOpen("/admin/tv/sources");
     private static IAdminTvGenreChannels? Genres => App.Services.GetService<IAdminTvGenreChannels>();
-
-    private bool OffersSetup => CanBuild || CanImport || Genres != null;
 
     private void BuildEmpty()
     {
@@ -97,7 +95,7 @@ public sealed partial class AdminTvChannelsPage
     private List<Button> SetupChoices(string id)
     {
         var choices = new List<Button>();
-        if (CanBuild) choices.Add(Choice("setup.build", "library-big", 0x93C5FD, 0x60A5FA, id + "Build", () => AskSetup(SetupStep.Preset)));
+        choices.Add(Choice("setup.build", "library-big", 0x93C5FD, 0x60A5FA, id + "Build", () => AskSetup(CanBuild ? SetupStep.Preset : SetupStep.Create)));
         if (CanImport) choices.Add(Choice("setup.import", "radio-tower", 0x6EE7B7, 0x34D399, id + "Import", () => LeaveFor(ImportSource)));
         return choices;
 
@@ -184,6 +182,40 @@ public sealed partial class AdminTvChannelsPage
     }
 
     // --- New virtual channel --------------------------------------------------------------------
+
+    private OpenDialog CreateDialog(AdminTvChannelsController controller)
+    {
+        var name = SearchInput(Text.T("collections.field.name"), "TvChannelsCreateName");
+        var genre = SearchInput(Text.T("builder.preset.genre"), "TvChannelsCreateGenre");
+        var problem = Problem("TvChannelsCreateError");
+        var cancel = CancelButton("TvChannelsCreateCancel", () => AskSetup(SetupStep.None));
+        var submit = AdminTvChannelsUi.Action(Text.T("setup.create"), "TvChannelsCreateSubmit", style: "AccentButtonStyle", height: 36);
+        var content = new StackPanel { Spacing = 12, Children =
+        {
+            AdminTvChannelsUi.Text(Text.T("setup.genreHelp"), muted: true),
+            Field(Text.T("collections.field.name"), name), Field(Text.T("builder.preset.genre"), genre), problem, Footer(null, cancel, submit),
+        } };
+        var dialog = NewDialog(Text.T("builder.preset.title"), content, 512, "TvChannelsCreateDialog");
+        dialog.Opened += (_, _) => name.Focus(FocusState.Programmatic);
+        void Follow()
+        {
+            cancel.IsEnabled = name.IsEnabled = genre.IsEnabled = !controller.Working;
+            submit.IsEnabled = !controller.Working && !string.IsNullOrWhiteSpace(name.Text) && !string.IsNullOrWhiteSpace(genre.Text);
+        }
+        name.TextChanged += (_, _) => Follow();
+        genre.TextChanged += (_, _) => Follow();
+        submit.Click += async (_, _) =>
+        {
+            if (controller.Working) return;
+            SayProblem(problem, null);
+            var made = await controller.CreateGenreChannelAsync(name.Text, genre.Text);
+            if (!ReferenceEquals(_dialog?.Dialog, dialog)) return;
+            if (made) AskSetup(SetupStep.None);
+            else SayProblem(problem, controller.Error);
+        };
+        return new() { Question = Question.Create, Dialog = dialog, Follow = Follow,
+            Refuse = () => { if (controller.Working) return false; CloseSetup(); return true; } };
+    }
 
     private OpenDialog PresetDialog()
     {

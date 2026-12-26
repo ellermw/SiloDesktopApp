@@ -209,16 +209,92 @@ public sealed class AdminTvChannelsControllerTests
     });
 
     [Fact]
+    public void NewsDuringASlowReadRequiresAnotherSnapshot() => Run(async page =>
+    {
+        await page.OpenAllAsync();
+        var held = new TaskCompletionSource();
+        var captured = false;
+        page.Kit.Http.Respond = async (request, ct) =>
+        {
+            var answer = await page.Server.RespondAsync(request, ct);
+            if (!captured && request.RequestUri!.AbsolutePath.EndsWith("/tv/channels"))
+            {
+                captured = true;
+                await held.Task.WaitAsync(ct);
+            }
+            return answer;
+        };
+        page.Controller.NextPage();
+        await AdminTvPage.UntilAsync(() => captured, "the old snapshot");
+        page.Server.Row("live-51").Name = "Renamed";
+        page.Controller.LineupChanged();
+        page.Time.Advance(TimeSpan.FromSeconds(1));
+        await AdminTvPage.UntilAsync(() => page.Kit.Http.Requests.Count(r => r.EndsWith("/tv/settings")) == 2, "the news");
+        held.SetResult();
+        await AdminTvPage.UntilAsync(() => page.Controller.Rows[0].Name == "Renamed", "a fresh snapshot");
+        Assert.Equal(3, page.Server.Reads.Count);
+    });
+
+    [Fact]
+    public void LosingTheLastSourceRemovesItsGroupAndWholeSelection() => Run(async page =>
+    {
+        await page.OpenAllAsync();
+        await AdminTvPage.UntilAsync(() => page.Controller.Groups is { Loading: false }, "groups");
+        page.Controller.SetOrigin(AdminTvChannelOrigin.Source("src-1"));
+        page.Controller.SetGroup("News");
+        await page.SettleAsync();
+        page.Controller.NextPage();
+        await page.SettleAsync();
+        page.Controller.ChooseWhole();
+        Assert.True(page.Controller.Selection.IsWhole);
+        page.Server.Lineup.RemoveAll(row => row.SourceId != null);
+        page.Server.Intercept = (op, _) => op.EndsWith("/tv/sources") ? AdminTvServer.Json(new() { ["items"] = new JsonArray() }) : null;
+        page.Controller.LineupChanged();
+        page.Time.Advance(TimeSpan.FromSeconds(1));
+        await AdminTvPage.UntilAsync(() => page.Controller.Groups == null && page.Controller.Matching == 10, "the virtual lineup");
+        Assert.Equal(AdminTvChannelOrigin.All, page.Controller.Choice.Origin);
+        Assert.Null(page.Controller.Choice.Group);
+        Assert.False(page.Controller.Selection.IsWhole);
+        Assert.Equal(1, page.Controller.PageNumber);
+        Assert.False(page.Server.LastRead.ContainsKey("source_group"));
+    });
+
+    [Fact]
+    public void GroupRefreshCanRetryAndReconcileADeletedGroupOnTheSameSource() => Run(async page =>
+    {
+        await page.OpenAllAsync();
+        await AdminTvPage.UntilAsync(() => page.Controller.Groups is { Loading: false }, "groups");
+        page.Controller.SetGroup("News");
+        await page.SettleAsync();
+        page.Server.Intercept = (op, _) => op.EndsWith("/groups") ? AdminTvServer.Problem(503, "unavailable", "Try later") : null;
+        page.Controller.LineupChanged();
+        page.Time.Advance(TimeSpan.FromSeconds(1));
+        await AdminTvPage.UntilAsync(() => page.Controller.Groups is { Failed: true }, "failed refresh");
+        Assert.Equal("News", page.Controller.Choice.Group);
+        page.Server.Intercept = (op, _) => op.EndsWith("/groups") ? AdminTvServer.Json(new()
+        {
+            ["items"] = new JsonArray(new JsonObject { ["name"] = "Movies" }),
+        }) : null;
+        await page.Controller.Groups!.RetryAsync();
+        await page.SettleAsync();
+        Assert.Equal(["Movies"], page.Controller.Groups.Names);
+        Assert.Null(page.Controller.Choice.Group);
+        Assert.False(page.Server.LastRead.ContainsKey("source_group"));
+    });
+
+    [Fact]
     public void AServerWithoutLiveChannelsHasNoSourcesAndNoGroups() => Run(async page =>
     {
         page.Server.HasLivePart = false;
         page.Server.LiveEnabled = false;
-        page.Controller.Open(new() { State = AdminTvChannelState.All, Origin = AdminTvChannelOrigin.Source("src-9") });
+        page.Controller.Open(new() { State = AdminTvChannelState.All, Origin = AdminTvChannelOrigin.Source("src-9"), Group = "News" });
         await page.SettleAsync();
         await AdminTvPage.UntilAsync(() => !page.Controller.HasLivePart, "the answer");
         await page.SettleAsync();
         Assert.Equal(AdminTvChannelOrigin.All, page.Controller.Choice.Origin);
         Assert.Null(page.Controller.Groups);
+        Assert.Null(page.Controller.Choice.Group);
+        Assert.False(page.Server.LastRead.ContainsKey("source_group"));
         Assert.Null(page.Controller.Error);
         Assert.Empty(page.Controller.FailingSources);
     });
@@ -463,6 +539,40 @@ public sealed class AdminTvChannelsControllerTests
             Assert.Single(page.Server.Writes);
         }, server);
     }
+
+    [Fact]
+    public void ShowSharedCannotRedirectAPendingDisable() => Run(async page =>
+    {
+        await page.OpenAllAsync();
+        var held = new TaskCompletionSource();
+        page.Server.HeldStreams = held.Task;
+        page.Controller.ChooseRow(page.Shown("live-2"), true, false);
+        var disabling = page.Controller.DisableAsync();
+        await AdminTvPage.UntilAsync(() => page.Kit.Http.Requests.Any(r => r.EndsWith("/tv/streams")), "viewer lookup");
+        page.Controller.StartOver(AdminTvChannelState.Shared);
+        page.Controller.ClearChosen();
+        page.Controller.ChooseRow(page.Shown("live-4"), true, false);
+        Assert.True(page.Controller.Working);
+        Assert.Equal(AdminTvChannelState.All, page.Controller.Choice.State);
+        held.SetResult();
+        await disabling;
+        Assert.False(page.Server.Row("live-2").Enabled);
+        Assert.True(page.Server.Row("live-4").Enabled);
+        Assert.Single(page.Server.Writes);
+    });
+
+    [Fact]
+    public void ATimedOutBulkWriteIsNotReplayedAndTheListIsReadAgain() => Run(async page =>
+    {
+        await page.OpenAllAsync();
+        page.Controller.ChooseRow(page.Shown("live-1"), true, false);
+        page.Server.Intercept = (op, _) => op.EndsWith("/bulk") ? throw new TaskCanceledException() : null;
+        await page.Controller.EnableAsync();
+        await page.SettleAsync();
+        Assert.Equal(AdminTvChannelsText.T("channels.writeTimeout"), page.Controller.Error);
+        Assert.Single(page.Server.Writes);
+        Assert.Equal(2, page.Server.Reads.Count);
+    });
 
     [Fact]
     public void AServerSlowToSayWhoWatchesIsNotWaitedFor() => Run(async page =>

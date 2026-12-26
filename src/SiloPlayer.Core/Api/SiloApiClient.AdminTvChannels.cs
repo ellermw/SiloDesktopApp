@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services;
 
 namespace SiloPlayer.Core.Api;
@@ -18,10 +19,45 @@ public partial class SiloApiClient
         {
             using var response = await AdminTvChannelsExchangeAsync(lease, method, path, body, ifMatch, mayRefresh, token).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.NoContent) throw new InvalidDataException("The server answered without the expected channel administration body.");
+            if (typeof(T) == typeof(AdminTvNumbering))
+            {
+                // A numbering includes displaced channels too (up to 200,000 restore entries).
+                // Allow 2 KiB per change without buffering a second copy of the entire plan.
+                const int limit = 200_000 * 2048;
+                if (response.Content.Headers.ContentLength > limit) throw new InvalidDataException("Channel numbering response too large.");
+                using var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                using var bounded = new NumberingStream(source, lease, limit);
+                return await JsonSerializer.DeserializeAsync<T>(bounded, JsonOptions, token).ConfigureAwait(false)
+                    ?? throw new InvalidDataException("Empty channel numbering response.");
+            }
             var bytes = await AdminLibraryReadBoundedAsync(response.Content, lease, AdminLibraryJsonLimit, token).ConfigureAwait(false);
             lease.ThrowIfRetired();
             return JsonSerializer.Deserialize<T>(bytes, JsonOptions) ?? throw new InvalidDataException("Empty channel administration response.");
         }, TimeSpan.FromSeconds(seconds));
+
+    // The response owns the underlying stream. Enforce the bound even on chunked or decompressed bodies.
+    private sealed class NumberingStream(Stream source, MonitorAuthorityLease lease, int remaining) : Stream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = await source.ReadAsync(buffer[..Math.Min(buffer.Length, remaining + 1)], cancellationToken).ConfigureAwait(false);
+            lease.ThrowIfRetired();
+            if (read > remaining) throw new InvalidDataException("Channel numbering response too large.");
+            remaining -= read;
+            return read;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 
     internal Task AdminTvChannelsSendNoContentAsync(MonitorAuthorityLease lease, HttpMethod method, string path, string? ifMatch,
         CancellationToken ct = default) => AdminLibraryWithinDeadlineAsync(lease, ct, async token =>

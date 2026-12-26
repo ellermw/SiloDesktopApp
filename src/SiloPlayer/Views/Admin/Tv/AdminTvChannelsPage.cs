@@ -28,7 +28,6 @@ namespace SiloPlayer.Views.Admin.Tv;
 /// </summary>
 public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, IAdminPageSuspension
 {
-    private const string RealtimeChannel = "tv_admin", LineupChanged = "tv.admin_lineup_changed";
     /// <summary>What decides the layout is waited for this long after the list itself, so that it is all there when the page is drawn.</summary>
     private static readonly TimeSpan RevealAfter = TimeSpan.FromMilliseconds(700);
 
@@ -212,7 +211,7 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
         if (_realtime != null)
         {
             _realtime.EventReceived += OnRealtimeEvent;
-            _realtimeLease = _realtime.Subscribe(RealtimeChannel);
+            _realtimeLease = _realtime.Subscribe("tv_admin", "tv");
         }
         ShowPlaceholders();
         var (choice, sort) = AdminTvChannelChoice.FromRoute(_request);
@@ -267,7 +266,8 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
 
     private void OnRealtimeEvent(string channel, string name, JsonElement data)
     {
-        if (channel != RealtimeChannel || name != LineupChanged) return;
+        if ((channel, name) is not ("tv_admin", "tv.admin_lineup_changed" or "tv.source_updated")
+            and not ("tv", "tv.guide_changed" or "tv.collections_changed")) return;
         DispatcherQueue.TryEnqueue(() => { if (_active) _controller?.LineupChanged(); });
     }
 
@@ -415,7 +415,7 @@ public sealed partial class AdminTvChannelsPage : Page, IAdminGutterScrollPage, 
         AdminTvChannelsUi.Show(_preview, shows);
         _preview.Opacity = enabled == true ? 1 : 0;
         _preview.IsEnabled = enabled == true;
-        AdminTvChannelsUi.Show(_add, OffersSetup);
+        _add.IsEnabled = !controller.Working;
     }
 
     private void DrawNotices(AdminTvChannelsController controller)

@@ -61,8 +61,9 @@ public sealed class AdminTvChannelsApi(SiloApiClient client)
         var items = new JsonArray();
         foreach (var channel in channels)
             items.Add((JsonNode)new JsonObject { ["id"] = channel.Id, ["etag"] = Validator(channel.Etag), ["enabled"] = enabled });
+        // After committing the edits the server can spend another 45 seconds rebuilding schedules.
         var body = await client.AdminTvChannelsSendAsync<ApiCollectionPage<AdminTvListWritten>>(lease, HttpMethod.Patch, Root + "/channels/bulk",
-            new JsonObject { ["items"] = items }, ct: ct).ConfigureAwait(false);
+            new JsonObject { ["items"] = items }, seconds: 90, ct: ct).ConfigureAwait(false);
         return body.Items;
     }
 
@@ -90,6 +91,22 @@ public sealed class AdminTvChannelsApi(SiloApiClient client)
     /// <summary>Deletes one channel at the version it was chosen at.</summary>
     public Task DeleteAsync(MonitorAuthorityLease lease, AdminTvListChannel channel, CancellationToken ct = default) =>
         client.AdminTvChannelsSendNoContentAsync(lease, HttpMethod.Delete, Channel(channel.Id), Validator(channel.Etag), ct);
+
+    /// <summary>Creates an enabled, automatically numbered virtual channel with one genre rule.</summary>
+    public Task<AdminTvListWritten> CreateGenreChannelAsync(MonitorAuthorityLease lease, string name, string genre, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(genre);
+        var rule = new JsonObject { ["field"] = "genre", ["op"] = "is", ["value"] = genre.Trim() };
+        var group = new JsonObject { ["match"] = "all", ["rules"] = new JsonArray(rule) };
+        var filter = new JsonObject { ["media_scope"] = "video", ["groups"] = new JsonArray(group) };
+        var body = new JsonObject
+        {
+            ["name"] = name.Trim(), ["enabled"] = true, ["auto_number"] = true,
+            ["schedule_rule"] = new JsonObject { ["ordering"] = "shuffle_shows", ["filter"] = filter },
+        };
+        return client.AdminTvChannelsSendAsync<AdminTvListWritten>(lease, HttpMethod.Post, Root + "/channels", body, seconds: 60, ct: ct);
+    }
 
     /// <summary>A copy of a virtual channel, turned off, under the next free number.</summary>
     public Task<AdminTvListWritten> DuplicateAsync(MonitorAuthorityLease lease, string channelId, CancellationToken ct = default) =>

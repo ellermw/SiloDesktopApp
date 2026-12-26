@@ -20,6 +20,8 @@ public sealed class AdminTvGroupBrowser : IDisposable
     private readonly bool _one;
     private readonly TimeProvider _time;
     private readonly Action _changed;
+    private readonly Func<string?> _selected;
+    internal string? MissingGroup { get; private set; }
     private readonly List<Position> _pages = [];
     private CancellationTokenSource? _running;
     private string _search = "";
@@ -31,9 +33,9 @@ public sealed class AdminTvGroupBrowser : IDisposable
 
     /// <param name="sources">The sources whose groups are offered, in order.</param>
     /// <param name="one">They are one chosen source's: its groups keep the server's order.</param>
-    internal AdminTvGroupBrowser(AdminTvChannelsApi api, MonitorAuthorityLease owner, IReadOnlyList<string> sources, bool one, TimeProvider time, Action changed)
+    internal AdminTvGroupBrowser(AdminTvChannelsApi api, MonitorAuthorityLease owner, IReadOnlyList<string> sources, bool one, TimeProvider time, Action changed, Func<string?> selected)
     {
-        _api = api; _owner = owner; _sources = sources; _one = one; _time = time; _changed = changed;
+        _api = api; _owner = owner; _sources = sources; _one = one; _time = time; _changed = changed; _selected = selected;
     }
 
     /// <summary>The page of groups read; the one before stays while the next is read.</summary>
@@ -88,6 +90,7 @@ public sealed class AdminTvGroupBrowser : IDisposable
         _running = running;
         Loading = true;
         Failed = false;
+        MissingGroup = null;
         _changed();
         try
         {
@@ -95,6 +98,15 @@ public sealed class AdminTvGroupBrowser : IDisposable
             _search = Typed.Trim();
             var (names, next) = await PageAsync(_search, _pages.Count > 0 ? _pages[^1] : null, running.Token);
             if (!ReferenceEquals(_running, running)) return;
+            // Absence from the first page alone proves nothing. Check the exact group across
+            // the same sources, without the channel list's state, collection or search filters.
+            if (_search.Length == 0 && !HasPrevious && _selected() is { } selected && !names.Contains(selected))
+            {
+                var filter = new AdminTvChannelFilter { SourceId = _one ? _sources[0] : null, SourceGroup = selected };
+                var missing = next == null || (await _api.ChannelsAsync(_owner, filter, null, 1, ct: running.Token)).Counts.Matching == 0;
+                if (!ReferenceEquals(_running, running)) return;
+                if (missing) MissingGroup = selected;
+            }
             Names = names;
             _next = next;
         }

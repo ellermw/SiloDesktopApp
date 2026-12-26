@@ -22,7 +22,7 @@ public sealed partial class AdminTvChannelsPage
     /// <summary>The changes of a move are waited for this long, so that the dialog opens at the size it will have.</summary>
     private static readonly TimeSpan PlanWait = TimeSpan.FromMilliseconds(300);
 
-    private enum Question { None, Numbers, Collect, Off, Delete, Setup, Preset }
+    private enum Question { None, Numbers, Collect, Off, Delete, Setup, Preset, Create }
 
     /// <summary>The dialog on screen: which question it is, how it follows its state, and how it is answered with no.</summary>
     private sealed class OpenDialog
@@ -47,7 +47,7 @@ public sealed partial class AdminTvChannelsPage
         : controller.Collecting != null ? Question.Collect
         : controller.AskingOff != null ? Question.Off
         : controller.AskingDelete ? Question.Delete
-        : _setup switch { SetupStep.Choose => Question.Setup, SetupStep.Preset => Question.Preset, _ => Question.None };
+        : _setup switch { SetupStep.Choose => Question.Setup, SetupStep.Preset => Question.Preset, SetupStep.Create => Question.Create, _ => Question.None };
 
     /// <summary>Opens the dialog of the question asked, lets the open one follow it, or closes one that is answered.</summary>
     private void SyncDialog()
@@ -69,6 +69,7 @@ public sealed partial class AdminTvChannelsPage
             Question.Off => OffDialog(controller),
             Question.Delete => DeleteDialog(controller),
             Question.Setup => SetupDialog(),
+            Question.Create => CreateDialog(controller),
             _ => PresetDialog(),
         };
         (_planWaited, _dialogGone) = (null, ShowAsync(dialog));

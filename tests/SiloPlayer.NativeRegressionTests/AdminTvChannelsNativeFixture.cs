@@ -186,9 +186,28 @@ internal static partial class AdminTvChannelsNativeFixture
                 field.SetValue(null, alone);
                 await OpenAsync("/admin/tv/channels");
                 await Until(() => Texts(shell).Contains("Live"), "the topic in the sidebar");
-                Check(!IsShown(Find<Button>(page, "TvChannelsAdd")) && !IsShown(Find<Button>(page, "TvChannelsGuidePreview")), "Add channels and Guide preview are left out while nothing answers them");
+                Check(IsShown(Find<Button>(page, "TvChannelsAdd")) && !IsShown(Find<Button>(page, "TvChannelsGuidePreview")), "Add channels works locally; Guide preview still needs its page");
                 Check(Find<Button>(page, "TvChannelOpen_ch-1") == null && Find<Button>(page, "TvChannelCollection_c2") == null, "a channel and a collection without a page have no link");
                 await CaptureAsync(root, "admin-tv-channels-alone-1440.png");
+                var lineup = server.Lineup;
+                try
+                {
+                    server.Lineup = [];
+                    await OpenAsync("/admin/tv/channels");
+                    Check(IsShown(Find<Button>(page, "TvChannelsEmptyBuild")), "an empty lineup offers the built-in channel builder");
+                    await Click(Find<Button>(page, "TvChannelsAdd"));
+                    var setup = await DialogAsync(root, "TvChannelsSetupDialog");
+                    Check(Find<Button>(setup, "TvChannelsSetupImport") == null && Find<Button>(setup, "TvChannelsSetupGenres") == null, "unregistered destinations are not offered");
+                    await Click(Find<Button>(setup, "TvChannelsSetupBuild"), reveal: false);
+                    var create = await DialogAsync(root, "TvChannelsCreateDialog");
+                    Check(!Find<Button>(create, "TvChannelsCreateSubmit")!.IsEnabled, "a schedule and name are required");
+                    Find<TextBox>(create, "TvChannelsCreateName")!.Text = "Movie night";
+                    Find<TextBox>(create, "TvChannelsCreateGenre")!.Text = "Comedy";
+                    await Click(Find<Button>(create, "TvChannelsCreateSubmit"), reveal: false);
+                    await Until(() => OpenDialog(root) == null && Drawn() && Names(page).SequenceEqual(["Movie night"]), "the first channel");
+                    Check(Controller().Warnings.Count == 1 && server.Lineup.Single().HasRule, "creation shows schedule warnings and refreshes the lineup");
+                }
+                finally { server.Lineup = lineup; }
             });
 
             field.SetValue(null, whole);
@@ -286,11 +305,13 @@ internal static partial class AdminTvChannelsNativeFixture
                 var offset = scroll.VerticalOffset;
                 server.Lineup[7].Name = "Decade Hits renamed";
                 Check(realtime.Leases == 1, "the page follows the server's news");
-                realtime.Raise("tv_admin", "tv.admin_lineup_changed");
+                realtime.RaiseLineup(server.Enabled);
                 await Until(() => Names(page).Contains("Decade Hits renamed"), "the renamed channel");
                 Check(views.SequenceEqual(Rows(page)) && Math.Abs(scroll.VerticalOffset - offset) < 1, "news changes the row in place and keeps the scroll position");
                 Check(ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), Find<CheckBox>(page, "TvChannelSelect_ch-8")), "news keeps the keyboard focus");
                 server.Lineup[7].Name = "Decade Hits";
+                realtime.RaiseLineup(server.Enabled, collections: true);
+                await Until(() => Names(page).Contains("Decade Hits"), "a collection event refreshes the lineup");
                 scroll.ChangeView(null, 0, null, true);
                 await Until(() => scroll.VerticalOffset < 1, "back at the top");
             });
@@ -509,6 +530,10 @@ internal static partial class AdminTvChannelsNativeFixture
                 await OpenAsync("/admin/tv/channels");
                 Check(IsShown(Find<TextBlock>(page, "TvChannelsOffNotice")) && !IsShown(Find<Button>(page, "TvChannelsGuidePreview")), "Live that is off is said to be, and has no preview");
                 await CaptureAsync(root, "admin-tv-channels-off-1440.png");
+                server.Lineup[7].Name = "Off-air edit";
+                realtime.RaiseLineup(server.Enabled);
+                await Until(() => Names(page).Contains("Off-air edit"), "an admin event while TV is off");
+                server.Lineup[7].Name = "Decade Hits";
                 server.Enabled = true;
 
                 server.FailChannels = true;
@@ -632,6 +657,25 @@ internal static partial class AdminTvChannelsNativeFixture
                         Program.Log($"INFO: attempt {attempt} to bring the window to the front: {OwnsForeground()}");
                     }
                     await Until(() => OwnsForeground(), "the window in front");
+                    // Hold the low-priority batches so a keyboard press sees only the initial 14 rows.
+                    server.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    await OpenAsync("/admin/tv/channels?show=all", drawn: false);
+                    var queued = typeof(AdminTvChannelsPage).GetField("_rowsQueued", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                    queued.SetValue(page, true);
+                    Controller().ToggleArranging();
+                    server.Hold.TrySetResult();
+                    server.Hold = null;
+                    await Until(() => Rows(page).Count() == 14 && Controller().Settled, "first batch");
+                    var last = (Control)Find<FrameworkElement>(page, "TvChannelGrip_ch-14")!;
+                    last.Focus(FocusState.Keyboard);
+                    await Until(() => ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), last), "last realized grip");
+                    await KeyAsync(0x20);
+                    await KeyAsync(0x28);
+                    Check(Field(page, "_drag") == null, "keyboard rearrangement waits for the full page");
+                    queued.SetValue(page, false);
+                    typeof(AdminTvChannelsPage).GetMethod("QueueRows", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(page, null);
+                    await Until(Drawn, "remaining rows");
+                    ((ScrollViewer)Field(page, "_scroll")!).ChangeView(null, 0, null, true);
                     await Task.Delay(300);
                     MoveTo(Find<FrameworkElement>(page, "TvChannelGrip_ch-1")!);
                     await Task.Delay(150);

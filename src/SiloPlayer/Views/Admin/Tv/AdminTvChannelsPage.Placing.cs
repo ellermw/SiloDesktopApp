@@ -154,6 +154,9 @@ public sealed partial class AdminTvChannelsPage
     private Drag? StartDrag(AdminTvChannelRow row, bool keyboard, Point pressed)
     {
         if (_controller is not { Settled: true, Working: false, Arranging: true, Placing: null } controller || !row.Grip.IsEnabled) return null;
+        // The controller can settle before the low-priority row batches have been laid out.
+        if (!IsDrawn || _rows.Count < controller.Rows.Count || _rows.Take(controller.Rows.Count).Any(view =>
+            !view.IsLoaded || view.Visibility != Visibility.Visible || view.ActualHeight <= 0)) return null;
         var from = _rows.IndexOf(row);
         if (from < 0 || from >= controller.Rows.Count) return null;
         return new Drag
@@ -217,9 +220,10 @@ public sealed partial class AdminTvChannelsPage
 
     private void MarkDrop(Drag drag, int over)
     {
+        if (over < 0 || over >= drag.Places.Length) return;
         drag.Over = over;
         // Past the row it lands on, in the direction it goes.
-        _table.ShowDrop(over == drag.From || over >= drag.Places.Length ? null : over > drag.From ? drag.Places[over].Bottom : drag.Places[over].Top);
+        _table.ShowDrop(over == drag.From ? null : over > drag.From ? drag.Places[over].Bottom : drag.Places[over].Top);
     }
 
     private void ScrollDrag()
@@ -307,7 +311,7 @@ public sealed partial class AdminTvChannelsPage
         if (args.Key is not (VirtualKey.Up or VirtualKey.Down)) return;
         args.Handled = true;
         var over = Math.Clamp(drag.Over + (args.Key == VirtualKey.Up ? -1 : 1), 0, drag.Rows.Count - 1);
-        if (over == drag.Over) return;
+        if (over == drag.Over || over >= drag.Places.Length) return;
         MarkDrop(drag, over);
         KeepInView(drag);
         Announce(AppStrings.Get("web.common.sortable.over", Placed(drag), "{name} is now at position {position} of {total}."));
@@ -315,6 +319,7 @@ public sealed partial class AdminTvChannelsPage
 
     private void KeepInView(Drag drag)
     {
+        if (drag.Over < 0 || drag.Over >= drag.Places.Length) return;
         var (top, bottom) = (drag.Places[drag.Over].Top + drag.Table, drag.Places[drag.Over].Bottom + drag.Table);
         var offset = _scroll.VerticalOffset;
         if (top < offset) _scroll.ChangeView(null, Math.Max(0, top - 16), null, disableAnimation: true);

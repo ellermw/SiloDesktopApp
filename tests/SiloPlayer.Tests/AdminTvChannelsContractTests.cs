@@ -118,6 +118,45 @@ public sealed class AdminTvChannelsContractTests : IDisposable
     }
 
     [Fact]
+    public async Task BulkEnableWaitsBeyondTheOrdinaryReadDeadlineForScheduleWarnings()
+    {
+        _kit.Http.Respond = async (_, ct) =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(31), ct);
+            return AdminMonitorKit.Json("""{"items":[{"id":"a","warnings":["schedule_not_built"]}]}""");
+        };
+        var written = await _api.SetEnabledAsync(_lease, [new() { Id = "a", Etag = "\"7\"" }], true);
+        Assert.Equal(["schedule_not_built"], Assert.Single(written).Warnings!);
+    }
+
+    [Fact]
+    public async Task GenreChannelIsCreatedWithAnAutomaticNumberAndASchedule()
+    {
+        _status = HttpStatusCode.Created;
+        _answer = """{"id":"a","name":"Movie night","warnings":["selector_matches_nothing"]}""";
+        var channel = await _api.CreateGenreChannelAsync(_lease, " Movie night ", " Comedy ");
+        Assert.Equal(["selector_matches_nothing"], channel.Warnings!);
+        Sent("POST /api/v2/admin/tv/channels", """
+            {"name":"Movie night","enabled":true,"auto_number":true,"schedule_rule":{"ordering":"shuffle_shows",
+             "filter":{"media_scope":"video","groups":[{"match":"all","rules":[{"field":"genre","op":"is","value":"Comedy"}]}]}}}
+            """);
+    }
+
+    [Fact]
+    public async Task LargeNumberingPlansAreNotSubjectToThePagedResponseLimit()
+    {
+        var name = new string('界', 150);
+        var ids = Enumerable.Range(1, 10_000).Select(i => $"ch-{i}").ToArray();
+        var changes = ids.Select((id, i) => $$"""{"channel_id":"{{id}}","name":"{{name}}","from":"{{i + 1}}","to":"{{i + 10001}}","placed":true,"followed_source":true,"follows_source":false}""");
+        _answer = "{\"written\":false,\"plan\":\"p\",\"changes\":[" + string.Join(',', changes) + "]}";
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(_answer) > 4 * 1024 * 1024);
+        var plan = await _api.NumberAsync(_lease, ids, new AdminTvNumberPlace.At(10001));
+        Assert.Equal(10_000, plan.Changes.Count);
+        Assert.Equal((ids[^1], name), (plan.Changes[^1].ChannelId, plan.Changes[^1].Name));
+        await Assert.ThrowsAsync<InvalidDataException>(() => _api.SettingsAsync(_lease));
+    }
+
+    [Fact]
     public async Task NumbersAreAskedForBeforeTheyAreWrittenAndPutBackAsTheyWere()
     {
         _answer = """{"written":false,"plan":"p1","changes":[{"channel_id":"a","name":"Alpha","from":"3","to":"9","placed":true,"followed_source":true,"follows_source":false}]}""";

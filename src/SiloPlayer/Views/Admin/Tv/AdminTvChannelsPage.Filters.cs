@@ -52,7 +52,7 @@ public sealed partial class AdminTvChannelsPage
     private readonly ScrollViewer _groupScroll = new() { MaxHeight = 288, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly TextBlock _groupNone = AdminTvChannelsUi.Text(Text.T("live.field.followedGroupsNoMatch"), muted: true);
     private readonly TextBlock _groupPage = AdminTvChannelsUi.Text("", muted: true, wrap: false);
-    private Button _groupPrevious = null!, _groupNext = null!;
+    private Button _groupPrevious = null!, _groupNext = null!, _groupRetry = null!;
     private FrameworkElement _groupPager = null!;
     /// <summary>What the search box said last, by its own hand or by ours: it is written again only for something else.</summary>
     private string _typed = "";
@@ -280,7 +280,9 @@ public sealed partial class AdminTvChannelsPage
         {
             Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { _groupPage, _groupPrevious, _groupNext },
         };
-        var content = new StackPanel { Width = 302, Spacing = 8, Children = { _groupSearch, _groupScroll, _groupNone, _groupPager } };
+        _groupRetry = AdminTvChannelsUi.Action(Text.T("common.retry"), "TvChannelsGroupRetry");
+        _groupRetry.Click += (_, _) => _ = _controller?.Groups?.RetryAsync();
+        var content = new StackPanel { Width = 302, Spacing = 8, Children = { _groupSearch, _groupScroll, _groupNone, _groupRetry, _groupPager } };
         _groupFlyout = AdminTvChannelsUi.Popover(content, 8, 320);
         _groupFlyout.Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight;
         _groupFlyout.Opened += (_, _) => HoldNews();
@@ -305,7 +307,8 @@ public sealed partial class AdminTvChannelsPage
             ((AdminTvGroupOption)_groupOptions.Children[at]).Show(names[at], names[at] == chosen);
         }
         while (_groupOptions.Children.Count > names.Count) _groupOptions.Children.RemoveAt(_groupOptions.Children.Count - 1);
-        AdminTvChannelsUi.Show(_groupNone, groups is { Loading: false, Searchable: true, Names.Count: 0 });
+        AdminTvChannelsUi.Show(_groupRetry, groups.Failed);
+        AdminTvChannelsUi.Show(_groupNone, groups is { Loading: false, Failed: false, Searchable: true, Names.Count: 0 });
         AdminTvChannelsUi.Show(_groupPager, groups.HasPages);
         if (!groups.Loading) AdminTvChannelsUi.SetText(_groupPage, Text.T("web.ui.pagination.page", ("page", Text.Number(groups.Page))));
         HoldPagerFocus(_groupPrevious, _groupNext, groups.HasPrevious, groups.CanGoNext, settled: !groups.Loading);

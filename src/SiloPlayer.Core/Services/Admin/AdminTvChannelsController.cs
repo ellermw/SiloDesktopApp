@@ -88,6 +88,9 @@ public sealed partial class AdminTvChannelsController : IDisposable
     private IReadOnlyDictionary<string, string>? _collectionNames;
     private CancellationTokenSource? _lineupWait;
     private bool _lineupChanged;
+    private bool _refreshPending;
+    private bool _refreshGroups;
+    private IReadOnlyList<AdminTvListSource>? _groupSources;
     private bool _disposed;
 
     public AdminTvChannelsController(AdminTvChannelsApi api, AdminMonitorAuthority authority, TimeProvider? time = null)
@@ -99,7 +102,7 @@ public sealed partial class AdminTvChannelsController : IDisposable
         _lifetime.Retired += OnRetired;
         _settings = new(this, (lease, ct) => _api.SettingsAsync(lease, ct)!, () => LiveOn == true ? null : SettingsAgain, OnSettings);
         // Whether a source keeps failing is said only while live channels are on.
-        _sources = new(this, (lease, ct) => _api.SourcesAsync(lease, ct)!, () => Settings is { LiveEnabled: true } ? SourcesAgain : null, () => Sync(AdminTvListChange.Notices));
+        _sources = new(this, (lease, ct) => _api.SourcesAsync(lease, ct)!, () => Settings is { LiveEnabled: true } ? SourcesAgain : null, OnSources);
         _collections = new(this, (lease, ct) => _api.CollectionsAsync(lease, ct)!, () => null, OnCollections);
         _numbers = new(this, (lease, ct) => _api.NextNumberAsync(lease, ct)!, () => null, () => Raise(AdminTvListChange.Header));
         _lastSwitch = new(this, (lease, ct) => _api.LastSwitchAsync(lease, ct), () => null, () => Raise(AdminTvListChange.Notices));
@@ -144,8 +147,6 @@ public sealed partial class AdminTvChannelsController : IDisposable
     /// </summary>
     public AdminTvChannelChoice Choice => _choice with
     {
-        Origin = _choice.Origin.SourceId is { } source && (!HasLivePart || Sources is { } sources && sources.All(row => row.Id != source))
-            ? AdminTvChannelOrigin.All : _choice.Origin,
         Collection = _choice.Collection.Id is { } collection && Collections is { } collections && collections.All(row => row.Id != collection)
             ? AdminTvChannelCollection.All : _choice.Collection,
     };
@@ -209,6 +210,7 @@ public sealed partial class AdminTvChannelsController : IDisposable
     /// <summary>The page as it opens, from the start, on <paramref name="state"/>: what "Show them" of the shared-number warning asks for.</summary>
     public void StartOver(AdminTvChannelState state)
     {
+        if (Working || HasQuestion || HoldsNews) return;
         ClearWork();
         Cancel(ref _typing);
         Typed = "";
@@ -306,6 +308,7 @@ public sealed partial class AdminTvChannelsController : IDisposable
         _ = _sources.ReadAsync();
         _ = _collections.ReadAsync();
         _ = _lastSwitch.ReadAsync();
+        if (Owner is { } owner) _ = PollLineupAsync(owner);
         Sync(AdminTvListChange.All);
     }
 
@@ -352,7 +355,8 @@ public sealed partial class AdminTvChannelsController : IDisposable
         _numbersFor = null;
         _airingsFor = null;
         _airings = null;
-        _lineupChanged = false;
+        _lineupChanged = _refreshPending = _refreshGroups = false;
+        _groupSources = null;
         ClearWork();
     }
 
@@ -375,6 +379,19 @@ public sealed partial class AdminTvChannelsController : IDisposable
         Sync(AdminTvListChange.Header | AdminTvListChange.Notices | AdminTvListChange.Dialogs);
     }
 
+    private void OnSources()
+    {
+        // A successful playlist refresh can replace groups without changing the source id.
+        if (_groupSources != null && Sources != null && !_groupSources.SequenceEqual(Sources))
+        {
+            _refreshGroups = true;
+            // Falling back to a previously visited filter must not reuse its pre-refresh rows.
+            MarkStale();
+        }
+        _groupSources = Sources;
+        Sync(AdminTvListChange.Notices | AdminTvListChange.Filters);
+    }
+
     private void OnCollections()
     {
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -390,6 +407,11 @@ public sealed partial class AdminTvChannelsController : IDisposable
     private void Sync(AdminTvListChange change)
     {
         if (Owner is not { IsCurrent: true }) return;
+        // Reconcile the stored choice too: a removed source must not reappear in a later query.
+        if (!HasLivePart || _choice.Origin.SourceId is { } source && Sources != null && Sources.All(row => row.Id != source))
+            _choice = _choice with { Origin = AdminTvChannelOrigin.All, Group = null };
+        else if (_choice.Group != null && (_choice.Origin == AdminTvChannelOrigin.Virtual || _sources.Answered && Sources is not { Count: > 0 }))
+            _choice = _choice with { Group = null };
         var filter = AdminTvChannelFilter.From(Choice);
         if (filter != _filter || Sort != _orderedBy)
         {
@@ -442,6 +464,7 @@ public sealed partial class AdminTvChannelsController : IDisposable
         var fetch = CancellationTokenSource.CreateLinkedTokenSource(owner.Token);
         _fetch = fetch;
         _fetchQuiet = quiet;
+        _refreshPending = false;
         if (!quiet) Raise(AdminTvListChange.Rows | AdminTvListChange.Selection);
         try
         {
@@ -469,6 +492,11 @@ public sealed partial class AdminTvChannelsController : IDisposable
         {
             if (ReferenceEquals(_fetch, fetch)) _fetch = null;
             fetch.Dispose();
+            if (_refreshPending && _fetch == null && owner.IsCurrent)
+            {
+                if (!Shown || HoldsNews || Working || HasQuestion) LineupChanged();
+                else _ = FetchAsync(quiet: true);
+            }
         }
     }
 
@@ -477,7 +505,7 @@ public sealed partial class AdminTvChannelsController : IDisposable
         var now = _time.GetUtcNow();
         foreach (var old in _pages.Where(pair => now - pair.Value.ReadAt >= CacheFor).Select(pair => pair.Key).ToArray()) _pages.Remove(old);
         if (_pages.Count >= CachedPages) _pages.Remove(_pages.MinBy(pair => pair.Value.ReadAt).Key);
-        _pages[query] = new(page, now);
+        _pages[query] = new(page, now) { Stale = _lineupChanged || _refreshPending };
     }
 
     private void MarkStale()
@@ -500,7 +528,7 @@ public sealed partial class AdminTvChannelsController : IDisposable
     private void SyncGroups()
     {
         var origin = Choice.Origin;
-        if (Owner is not { } owner || Sources is not { Count: > 0 } sources || origin == AdminTvChannelOrigin.Virtual)
+        if (Owner is not { } owner || !HasLivePart || Sources is not { Count: > 0 } sources || origin == AdminTvChannelOrigin.Virtual)
         {
             if (Groups == null) return;
             Groups.Dispose();
@@ -510,10 +538,21 @@ public sealed partial class AdminTvChannelsController : IDisposable
         }
         var one = origin.SourceId != null;
         IReadOnlyList<string> ids = one ? [origin.SourceId!] : [.. sources.Select(source => source.Id)];
-        if (Groups?.Covers(ids, one, owner) == true) return;
+        if (!_refreshGroups && Groups?.Covers(ids, one, owner) == true) return;
+        _refreshGroups = false;
         Groups?.Dispose();
-        Groups = new(_api, owner, ids, one, _time, () => Raise(AdminTvListChange.Groups));
+        Groups = new(_api, owner, ids, one, _time, OnGroups, () => _choice.Group);
         _ = Groups.StartAsync();
+    }
+
+    private void OnGroups()
+    {
+        if (Groups is { Loading: false, Failed: false, MissingGroup: { } missing } && _choice.Group == missing)
+        {
+            MarkStale();
+            SetGroup(null);
+        }
+        Raise(AdminTvListChange.Groups);
     }
 
     // --- What is on -------------------------------------------------------------
@@ -589,7 +628,7 @@ public sealed partial class AdminTvChannelsController : IDisposable
 
     private Task WhenShownAsync(CancellationToken ct) => _shownAgain?.Task.WaitAsync(ct) ?? Task.CompletedTask;
 
-    /// <summary>Channels were made outside the list, by "One channel per genre": says what that found about their schedules, and reads the list again.</summary>
+    /// <summary>Show schedule warnings and read the lineup again after channel creation.</summary>
     public void ChannelsMade(IReadOnlyList<string> warnings)
     {
         if (Owner is not { IsCurrent: true }) return;
@@ -606,9 +645,10 @@ public sealed partial class AdminTvChannelsController : IDisposable
     private void Invalidate(bool pageIsCurrent = false)
     {
         if (Owner is not { IsCurrent: true }) return;
-        _lineupChanged = false;
+        if (!pageIsCurrent) _lineupChanged = false;
+        _refreshGroups = true;
         MarkStale();
-        if (pageIsCurrent && _shownFor is { } shown && _pages.TryGetValue(shown, out var cached)) cached.Stale = false;
+        if (pageIsCurrent && !_lineupChanged && !_refreshPending && _shownFor is { } shown && _pages.TryGetValue(shown, out var cached)) cached.Stale = false;
         if (!pageIsCurrent) _ = FetchAsync();
         _ = _settings.ReadAsync();
         _ = _sources.ReadAsync();
@@ -621,10 +661,23 @@ public sealed partial class AdminTvChannelsController : IDisposable
     /// <summary>A row is being dragged, or a dialog or a menu of the page is open: news from the server waits.</summary>
     public bool HoldsNews { get; set; }
 
-    /// <summary>
-    /// The server says that the lineup changed (<c>tv.admin_lineup_changed</c>). The page shown is read again quietly, never while something is
-    /// being done with it.
-    /// </summary>
+    // Profile events omit edits to channels the profile cannot see, including disabled ones.
+    private async Task PollLineupAsync(MonitorAuthorityLease owner)
+    {
+        var token = owner.Token;
+        try
+        {
+            while (owner.IsCurrent)
+            {
+                await Task.Delay(TimeSpan.FromMinutes(2), _time, token);
+                await WhenShownAsync(token);
+                if (owner.IsCurrent) LineupChanged();
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    /// <summary>Coalesce TV and administrator events and quietly refresh once the page is at rest.</summary>
     public void LineupChanged()
     {
         _lineupChanged = true;
@@ -639,7 +692,11 @@ public sealed partial class AdminTvChannelsController : IDisposable
         try
         {
             // Several changes come together: they are one read, once the page is at rest.
-            do await Task.Delay(LineupWait, _time, wait.Token);
+            do
+            {
+                await Task.Delay(LineupWait, _time, wait.Token);
+                await WhenShownAsync(wait.Token);
+            }
             while (_lineupChanged && (HoldsNews || Working || HasQuestion));
         }
         catch (OperationCanceledException) { return; }
@@ -647,8 +704,12 @@ public sealed partial class AdminTvChannelsController : IDisposable
         if (!_lineupChanged) return;
         _lineupChanged = false;
         MarkStale();
-        // A page on its way already has the news.
-        if (_fetch == null) _ = FetchAsync(quiet: true);
+        // A pending request can have taken its snapshot before the event. Follow it with one fresh read.
+        _refreshPending = _fetch != null;
+        if (!_refreshPending) _ = FetchAsync(quiet: true);
+        _refreshGroups = true;
+        _ = _sources.ReadAsync();
+        _ = _settings.ReadAsync();
         _ = _collections.ReadAsync();
         _ = _numbers.ReadAsync();
     }

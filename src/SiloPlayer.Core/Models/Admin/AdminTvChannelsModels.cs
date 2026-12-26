@@ -80,6 +80,7 @@ public sealed record AdminTvListSource
     public string Name { get; init; } = "";
     public bool Enabled { get; init; }
     public string Status { get; init; } = "";
+    public DateTimeOffset? LastSuccessAt { get; init; }
     public long? ConsecutiveFailures { get; init; }
     public DateTimeOffset? NextRetryAt { get; init; }
 
