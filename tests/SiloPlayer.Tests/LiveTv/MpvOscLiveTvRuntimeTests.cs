@@ -264,6 +264,81 @@ public sealed partial class MpvOscRuntimeTests
         """));
 
     [Fact]
+    public void DigitsOpenTheChannelListWhileAChannelIsOn() => Assert.Equal("passed", Live("""
+        for digit = 0, 9 do assert(not keys['silo-live-digit-' .. digit], 'a digit is bound without a channel') end
+        local function bound()
+            -- mpv is told as the script comes to rest.
+            mp.flush_keybindings()
+            local n = 0
+            for _, binding in ipairs(mp.get_property_native('input-bindings')) do
+                if tostring(binding.cmd):find('silo-live-digit-', 1, true) then n = n + 1 end
+            end
+            return n
+        end
+        assert(bound() == 0, 'mpv has them without a channel')
+        hud({channels=true}) cover({on=false}) live.cover_alpha = 0 shown(1)
+        assert(bound() == 10, 'ten digits: ' .. bound())
+        sent = {}
+        keys['silo-live-digit-5']() keys['silo-live-digit-0']()
+        assert(table.concat(sent, '|') == 'silo-live-list 5|silo-live-list 0', table.concat(sent, '|'))
+        handlers['osc-live-clear']()
+        assert(bound() == 0, 'the title after the channel has them')
+        """));
+
+    [Theory]
+    [InlineData(1440, 900)]
+    [InlineData(620, 480)]
+    public void AllControlsFitWithTheChannelList(int width, int height) => Assert.Equal("passed", Live("""
+        hud({channels=true, buttons={{id='captions', icon='captions', on=true, enabled=true}}})
+        cover({on=false}) live.cover_alpha = 0 shown(1)
+        local L = s.layout
+        local order = {'btn_exit', 'btn_live_star', 'btn_live_down', 'btn_live_up', 'btn_live_guide', 'btn_live_list'}
+        for i = 2, #order do assert(L[order[i]].x >= L[order[i-1]].x + L[order[i-1]].w, order[i] .. ' overlaps') end
+        assert(L.btn_live_list.x + L.btn_live_list.w <= s.osd_width, 'the list button leaves the window')
+        assert(has(s.osc_overlay.data, 'Channels') == (s.osd_width >= 768), 'its label')
+        """, width, height));
+
+    [Fact]
+    public void TheControlsGoWhileTheListIsOpenAndTheCoverStandsInThePicturesPart() => Assert.Equal("passed", Live("""
+        local function told() local last for _, message in ipairs(sent) do if message:find('^silo%-live%-layout ') then last = message end end return last end
+        hud({channels=true}) cover({on=false}) live.cover_alpha = 0 shown(1)
+        assert(s.osc_overlay.data ~= '', 'the controls')
+        sent = {}
+        handlers['osc-live-browsing']('true', '0.4667', '0') shown(1)
+        assert(s.osc_overlay.data == '', 'the controls stay beside the list')
+        local function key(name) sent = {} keys[name]() return table.concat(sent, '|') end
+        assert(key('silo-channel-up') == '' and key('silo-seek-back') == '' and key('silo-menu-home') == '', 'a key of the picture works beside the list')
+        assert(key('silo-menu-escape') == 'silo-live-list close', 'Escape closes the list, not the player')
+        s.controller_focus_name = nil
+        keys['silo-control-focus-next']()
+        assert(s.controller_focus_name == nil, 'the focus went to a control that is not there')
+
+        -- A stall, and a cover that comes meanwhile, are in the middle of what the picture has.
+        handlers['osc-live-stall'](json.format_json({ring=true, text=''})) shown(1)
+        assert(live.stall_overlay.data ~= '', 'the ring')
+        handlers['osc-live-stall'](json.format_json({ring=false, text=''}))
+        sent = {}
+        cover({title='The channel stopped', detail='Something went wrong.', retry='Try again'}) shown(1)
+        local c, W = live.column, math.floor(1440 * (1 - 0.4667) + 0.5)
+        assert(math.abs(c.tile_x + c.tile / 2 - W / 2) <= 1, 'the tile is not in the middle: ' .. c.tile_x)
+        local retry = s.layout.btn_live_retry
+        assert(retry and retry.x > 0 and retry.x + retry.w < W, 'Try again is under the list')
+        assert(told():find('^silo%-live%-layout ' .. W .. ' 900 '), 'the ground is made for another size: ' .. tostring(told()))
+        handlers['osc-live-frame']('picture', 'C:/frame.bgra', '640', '400', '2560', '5', '0') shown()
+        assert(bitmaps[22].dw == W + 8 and bitmaps[22].dh == 908, 'the copy of the picture goes under the list')
+
+        -- Under the picture instead of beside it.
+        handlers['osc-live-browsing']('true', '0', '0.64') shown(1)
+        assert(live.column.tile_y + live.column.tile < 900 * 0.36, 'the cover is under the sheet')
+
+        sent = {}
+        handlers['osc-live-browsing']('false') cover({on=false}) live.cover_alpha = 0 shown(1)
+        assert(s.osc_overlay.data ~= '' and s.visible, 'the controls do not come back')
+        assert(told():find('^silo%-live%-layout 1440 900 '), tostring(told()))
+        assert(key('silo-menu-escape') ~= 'silo-live-list close', 'Escape is still the list')
+        """));
+
+    [Fact]
     public void TheLibrarysControlsAreAsTheyWereAfterAChannel() => Assert.Equal("passed", Live("""
         s.duration, s.time_pos = 3600, 60
         s.content_title = 'A film'

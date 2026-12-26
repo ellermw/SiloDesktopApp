@@ -41,14 +41,18 @@ internal sealed class ChannelTile : Grid
         Resize(size, radius, textSize);
     }
 
+    /// <summary>Drawn in the player, whose colors are its own whatever the app's are.</summary>
+    internal bool OnPlayer { get; init; }
+
     /// <summary>The art of the channel's logo became known.</summary>
     internal event Action? PaletteKnown;
 
-    internal void Resize(double size, double radius, double textSize)
+    /// <param name="textSize">The initials' size; as it was when not given.</param>
+    internal void Resize(double size, double radius, double textSize = 0)
     {
         Width = Height = size;
         _plate.CornerRadius = new(radius);
-        _initials.FontSize = textSize;
+        if (textSize > 0) _initials.FontSize = textSize;
         _logo.Margin = new(size * .12);
     }
 
@@ -138,9 +142,9 @@ internal sealed class ChannelTile : Grid
         {
             LogoTone.Dark => LiveUi.Solid(0xF4F4F5),
             LogoTone.Light => LiveUi.Solid(0x27272A),
-            _ => LiveUi.Resource("SecondaryBackgroundBrush"),
+            _ => OnPlayer ? LiveUi.Solid(0x27272A) : LiveUi.Resource("SecondaryBackgroundBrush"),
         };
-        _plate.BorderBrush = LiveUi.Resource("BorderBrush");
-        _initials.Foreground = LiveUi.Resource("SecondaryForegroundBrush");
+        _plate.BorderBrush = OnPlayer ? LiveUi.Solid(0xFFFFFF, 31) : LiveUi.Resource("BorderBrush");
+        _initials.Foreground = OnPlayer ? LiveUi.Solid(0xF5F3EF) : LiveUi.Resource("SecondaryForegroundBrush");
     }
 }
