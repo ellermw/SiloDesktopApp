@@ -23,6 +23,7 @@ public partial class PlayerService
     private LiveSurface? _liveSurface;
     private IDisposable? _liveEvents;
     private Task _liveStopping = Task.CompletedTask;
+    private LatestSettingsWriter<(SettingsIdentityContext Owner, string ChannelId)>? _lastChannelWriter;
     private Task _liveOutput = Task.CompletedTask;
     private ApiIdentityContext _liveOwner;
     private TimeZoneInfo _liveZone = TimeZoneInfo.Local;
@@ -42,42 +43,76 @@ public partial class PlayerService
     /// what becomes of it is the player's to show. Call it on the window's thread.
     /// </summary>
     /// <param name="restored">It is the channel last watched, which may be gone; the first one then takes its place.</param>
-    internal async Task WatchChannelAsync(LiveChannelRequest request, bool restored = false, CancellationToken cancellationToken = default)
+    internal Task WatchChannelAsync(LiveChannelRequest request, bool restored = false, CancellationToken cancellationToken = default)
+        => OpenLiveChannelAsync(request, restored, cancellationToken);
+
+    /// <summary>Live without a channel named: the one last watched on this device, else the first of the lineup. False when there is none.</summary>
+    internal Task<bool> WatchLastChannelAsync(CancellationToken cancellationToken = default)
+        => OpenLiveChannelAsync(null, false, cancellationToken);
+
+    private async Task<bool> OpenLiveChannelAsync(LiveChannelRequest? request, bool restored, CancellationToken cancellationToken)
     {
+        // A superseded press is not an empty lineup: only the latter should show a toast.
+        if (cancellationToken.IsCancellationRequested) return true;
+        using var intent = BeginPlayIntent();
+        var closeGeneration = Volatile.Read(ref _closeGeneration);
         var client = _localAuthority.ApiClient;
-        var owner = client.CaptureIdentityContext();
-        if (_live is { IsStopped: false } current && owner == _liveOwner)
+        var settingsOwner = client.CaptureSettingsIdentityContext();
+        var owner = settingsOwner.Identity;
+        bool Current() => ReferenceEquals(intent, Volatile.Read(ref _latestPlayIntent)) && !cancellationToken.IsCancellationRequested
+            && closeGeneration == Volatile.Read(ref _closeGeneration) && client.CaptureSettingsIdentityContext() == settingsOwner;
+        if (request == null)
+        {
+            var last = await ReadLastChannelAsync(settingsOwner, cancellationToken);
+            if (!Current()) return true;
+            restored = !string.IsNullOrWhiteSpace(last);
+            if (!restored)
+            {
+                var page = await App.Services.GetRequiredService<TvPlaybackApi>().ChannelsAsync(owner, new(1) { Mode = "live" }, cancellationToken);
+                if (!Current()) return true;
+                last = page.Items?.FirstOrDefault()?.Id;
+            }
+            if (string.IsNullOrWhiteSpace(last)) return false;
+            request = new(last, owner.ProfileId);
+        }
+        if (!_closing && _live is { IsStopped: false } current && owner == _liveOwner)
         {
             current.Pick(request.ChannelId);
             if (State == PlayerState.Minimized) SetState(PlayerState.Expanded);
-            return;
+            return true;
         }
         var capabilities = await LiveGate.ReadAsync(cancellationToken);
+        if (!Current()) return true;
         if (capabilities == null)
         {
             var disabled = LiveRefusalText.For(new(LiveRefusalKind.Disabled));
             App.Services.GetRequiredService<ToastService>().Error(disabled.Title.Localized);
-            return;
+            return true;
         }
-        using var intent = BeginPlayIntent();
-        var closeGeneration = Volatile.Read(ref _closeGeneration);
-        if (!await ConfirmSoloStartAsync(intent, closeGeneration, cancellationToken)) return;
+        if (!await ConfirmSoloStartAsync(intent, closeGeneration, cancellationToken) || !Current()) return true;
         await _authoritySwitchGate.WaitAsync(cancellationToken);
         try
         {
-            bool Current() => ReferenceEquals(intent, Volatile.Read(ref _latestPlayIntent)) && client.IsCurrentIdentityContext(owner)
-                && !cancellationToken.IsCancellationRequested;
-            if (!Current()) return;
+            if (!Current()) return true;
             // A title that plays is stopped first: both take a stream of the account.
-            if (_closing || State != PlayerState.Idle || _live != null || _playbackManager != null || _playbackCts != null) await CloseAsync();
-            if (!Current()) return;
+            if (_closing || State != PlayerState.Idle || _live != null || _playbackManager != null || _playbackCts != null)
+            {
+                var closing = CloseAsync();
+                // Close advances the generation synchronously. Accept our close, not a later one.
+                closeGeneration = Volatile.Read(ref _closeGeneration);
+                await closing;
+                if (!Current()) return true;
+            }
+            // A new player instance cannot replace the previous instance's stream on the server.
+            await Volatile.Read(ref _liveStopping).WaitAsync(cancellationToken);
+            if (!Current()) return true;
             if (_authorityLifetimeCts.IsCancellationRequested)
             {
                 _authorityLifetimeCts.Dispose();
                 _authorityLifetimeCts = new();
             }
             App.Services.GetService<ThemeMusicService>()?.Interrupt();
-            try { BeginLiveChannel(request, restored, owner, capabilities); }
+            try { BeginLiveChannel(request, restored, settingsOwner, capabilities); }
             catch (Exception error)
             {
                 // The guide is told nothing of it: the viewer is.
@@ -88,35 +123,24 @@ public partial class PlayerService
             }
         }
         finally { _authoritySwitchGate.Release(); }
+        return true;
     }
 
-    /// <summary>Live without a channel named: the one last watched on this device, else the first of the lineup. False when there is none.</summary>
-    internal async Task<bool> WatchLastChannelAsync(CancellationToken cancellationToken = default)
+    private async Task<string?> ReadLastChannelAsync(SettingsIdentityContext owner, CancellationToken cancellationToken)
     {
-        var client = _localAuthority.ApiClient;
-        var owner = client.CaptureIdentityContext();
-        string? last = null;
         try
         {
-            var values = await _localAuthority.SettingsApi.GetContractEffectiveSettingsAsync(client.CaptureContext(), ["tv.last_channel"], ct: cancellationToken);
-            last = values.Settings.FirstOrDefault(setting => setting.Key == "tv.last_channel")?.Value is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
+            var values = await _localAuthority.SettingsApi.GetContractEffectiveSettingsAsync(owner, ["tv.last_channel"], ct: cancellationToken);
+            return values.Settings.FirstOrDefault(setting => setting.Key == "tv.last_channel")?.Value is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
             LogToFile("state_trace.txt", $"Last channel not read: {error.GetType().Name}");
+            return null;
         }
-        var restored = !string.IsNullOrWhiteSpace(last);
-        if (!restored)
-        {
-            var page = await App.Services.GetRequiredService<TvPlaybackApi>().ChannelsAsync(owner, new(1) { Mode = "live" }, cancellationToken);
-            last = page.Items?.FirstOrDefault()?.Id;
-        }
-        if (string.IsNullOrWhiteSpace(last) || !client.IsCurrentIdentityContext(owner)) return false;
-        await WatchChannelAsync(new(last, owner.ProfileId), restored, cancellationToken);
-        return true;
     }
 
-    private void BeginLiveChannel(LiveChannelRequest request, bool restored, ApiIdentityContext owner, TvPlayCapabilities capabilities)
+    private void BeginLiveChannel(LiveChannelRequest request, bool restored, SettingsIdentityContext settingsOwner, TvPlayCapabilities capabilities)
     {
         EnsureMpvInitialized();
         if (_mpv is not { } mpv) return;
@@ -124,7 +148,7 @@ public partial class PlayerService
         var client = _localAuthority.ApiClient;
         var api = App.Services.GetRequiredService<TvPlaybackApi>();
         var settings = _localAuthority.SettingsApi;
-        var settingsOwner = client.CaptureContext();
+        var owner = settingsOwner.Identity;
         var takesStalls = capabilities.LiveStallReports == true;
         // A page address made for another profile is not this one's way back.
         var browse = request.ProfileId == owner.ProfileId ? request.Browse : null;
@@ -151,7 +175,7 @@ public partial class PlayerService
                 hooks.MaxTimeshiftSeconds, hooks.Hidden, hooks.Offline, hooks.OnUnsupported, hooks.OnLineupChanged, hooks.OnStopping),
             Resolve = address => Uri.TryCreate(client.ResolveServerUrl(address), UriKind.Absolute, out var master) ? master : null,
             Relay = static (master, load) => new LiveHlsProxy(master, load),
-            Remember = id => _ = RememberChannelAsync(settings, settingsOwner, id),
+            Remember = id => _ = RememberChannelAsync(settingsOwner, id),
             Found = (id, plays) => LiveChannelFindings.Note(owner.ProfileId, id, plays),
             OnDisabled = LiveGate.Invalidate,
             Times = LiveTimesNow,
@@ -179,7 +203,7 @@ public partial class PlayerService
     /// <summary>
     /// Leaves live channels, when one is on. The relay lets go of mpv before mpv is told to stop, or it
     /// would wait for a stream that hangs. The session's stop goes out as the profile that started it,
-    /// and is waited for only as the app closes.
+    /// and is waited for on reopening Live or closing the app.
     /// </summary>
     private async Task StopLiveChannelAsync()
     {
@@ -229,10 +253,19 @@ public partial class PlayerService
             catch (ObjectDisposedException) { }
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
 
-    private async Task RememberChannelAsync(SettingsApi settings, ApiRequestContext owner, string channelId)
+    private Task RememberChannelAsync(SettingsIdentityContext owner, string channelId)
     {
-        try { await settings.SetContractSettingValueAsync(owner, "tv.last_channel", "profile_device", channelId).ConfigureAwait(false); }
-        catch (Exception error) { LogToFile("state_trace.txt", $"Last channel not kept: {error.GetType().Name}"); }
+        // Keep one writer across player lifetimes. Resolve request authority only when the write gets its turn.
+        _lastChannelWriter ??= new((save, ct) =>
+        {
+            if (_localAuthority.ApiClient.CaptureSettingsContext(save.Owner) is not { } current) return Task.CompletedTask;
+            return _localAuthority.SettingsApi.SetContractSettingValueAsync(current.Request, "tv.last_channel", "profile_device",
+                save.ChannelId, ct: ct);
+        }, error =>
+        {
+            if (error != null) LogToFile("state_trace.txt", $"Last channel not kept: {error.GetType().Name}");
+        }, TimeSpan.Zero);
+        return _lastChannelWriter.SaveAsync((owner, channelId), CancellationToken.None);
     }
 
     // --- times
@@ -256,7 +289,7 @@ public partial class PlayerService
     }
 
     /// <summary>The zone the profile picked for Live. The setting's default is a zone nobody chose: this device's reads better.</summary>
-    private async Task ReadLiveZoneAsync(LiveChannelPlayback live, SettingsApi settings, ApiRequestContext owner)
+    private async Task ReadLiveZoneAsync(LiveChannelPlayback live, SettingsApi settings, SettingsIdentityContext owner)
     {
         try
         {

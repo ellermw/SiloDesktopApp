@@ -256,6 +256,28 @@ public sealed class LiveHlsProxyTests
         Assert.Equal(900_000, Read(bytes).Of(Video)[0]);
     }
 
+    [Fact]
+    public async Task RepeatedPrefixesGiveUpAndReleaseAllSegmentPermits()
+    {
+        var whole = Segment(126_000, 60);
+        var upstream = new Upstream
+        {
+            OnSegment = (name, _) =>
+            {
+                if (Upstream.Number(name) != 0) return null;
+                var broken = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new Breaks(whole[..5_000])) };
+                broken.Content.Headers.ContentLength = whole.Length;
+                return broken;
+            },
+        };
+        using var kit = new Kit(upstream, Quick with { SegmentGiveUp = TimeSpan.FromMilliseconds(300) });
+        await kit.PlaylistAsync();
+        var copies = Enumerable.Range(0, 4).Select(_ => Assert.ThrowsAsync<HttpRequestException>(() => kit.BytesAsync(0)));
+        await Task.WhenAll(copies).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(upstream.Requests.Count(request => request.RequestUri!.AbsolutePath.EndsWith("seg_000000.ts", StringComparison.Ordinal)) > 4);
+        Assert.NotEmpty(await kit.BytesAsync(1).WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     /// <summary>A body whose connection is lost after these bytes.</summary>
     private sealed class Breaks(byte[] bytes) : MemoryStream(bytes)
     {

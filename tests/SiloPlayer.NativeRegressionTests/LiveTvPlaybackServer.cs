@@ -172,6 +172,9 @@ internal sealed class LiveTvPlaybackServer : IDisposable
     internal IReadOnlyList<Channel> Channels { get; }
     internal byte[]? Logo { get; }
     internal ConcurrentQueue<Call> Calls { get; } = new();
+    internal volatile Func<Call, Task>? BeforeReply;
+    internal volatile bool SingleStream;
+    internal volatile string? LastChannel;
     internal ConcurrentQueue<Session> Started { get; } = new();
     internal Channel this[string id] => Channels.Single(channel => channel.Id == id);
     /// <summary>How often a stream was asked for with the account's own credential, which it does not need.</summary>
@@ -244,6 +247,7 @@ internal sealed class LiveTvPlaybackServer : IDisposable
 
     private async Task JsonAsync(HttpListenerContext context, Call call)
     {
+        if (BeforeReply is { } before) await before(call);
         var parts = call.Path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         var query = context.Request.QueryString;
         switch (call.Method, string.Join('/', parts.Skip(2)))
@@ -264,11 +268,11 @@ internal sealed class LiveTvPlaybackServer : IDisposable
                 await JsonAsync(context, 200, OnNow(this[query["channel_id"]!]));
                 return;
             case ("GET", "settings/values/effective"):
-                await JsonAsync(context, 200, new { settings = (query.GetValues("keys") ?? []).Select(key => new
+                await JsonAsync(context, 200, new { items = (query.GetValues("keys") ?? []).Select(key => new
                 {
                     key,
-                    value = key == "tv.last_channel" ? (object?)Channels[0].Id : key == "tv.timezone" ? "Etc/UTC" : null,
-                    source = "profile",
+                    value = key == "tv.last_channel" ? LastChannel ?? Channels[0].Id : key == "tv.timezone" ? "Etc/UTC" : null,
+                    source = key == "tv.last_channel" ? "profile_device" : "profile",
                 }).ToArray() });
                 return;
         }
@@ -280,6 +284,7 @@ internal sealed class LiveTvPlaybackServer : IDisposable
         else if (parts is ["api", "v2", "tv", "channels", var start, "session"] && call.Method == "POST")
         {
             var channel = this[start];
+            if (SingleStream && Started.LastOrDefault() is { EndReason: null }) { await ProblemAsync(context, 409, "tv_stream_limit_reached", "account"); return; }
             if (channel.Refusal is { } refusal) { await ProblemAsync(context, refusal.Status, refusal.Type, refusal.Code); return; }
             using var asked = JsonDocument.Parse(call.Body);
             var session = new Session(channel, asked.RootElement.TryGetProperty("replace_session_id", out var replaces) ? replaces.GetString() : null, () => _clock.Elapsed.TotalSeconds);
@@ -302,7 +307,12 @@ internal sealed class LiveTvPlaybackServer : IDisposable
             this[star].Favorite = call.Method == "PUT";
             await SendAsync(context, 204, null, []);
         }
-        else if (parts is ["api", "v2", "settings", ..] && call.Method == "PUT") await JsonAsync(context, 200, new { key = "tv.last_channel", value = Channels[0].Id, source = "profile_device" });
+        else if (call is { Method: "PUT", Path: "/api/v2/settings/values/tv.last_channel" })
+        {
+            using var write = JsonDocument.Parse(call.Body);
+            LastChannel = write.RootElement.GetProperty("value").GetString();
+            await JsonAsync(context, 200, new { key = "tv.last_channel", value = LastChannel, scope = "profile_device" });
+        }
         else await ProblemAsync(context, 404, "not_found");
     }
 

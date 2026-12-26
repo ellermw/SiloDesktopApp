@@ -12,6 +12,24 @@ namespace SiloPlayer.Services;
 
 public partial class PlayerService
 {
+    // The process can exit before mpv releases its mappings or Retire's delayed cleanup runs.
+    // Sweep only our two-slot bitmap names, while the app owns the single-instance mutex.
+    internal static void ClearLiveArtwork()
+    {
+        try
+        {
+            var directory = PlaybackArtworkDirectory("LiveTv");
+            if (!Directory.Exists(directory)) return;
+            foreach (var file in Directory.EnumerateFiles(directory, "*.bgra"))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                if (name.Length == 34 && name[32] == '-' && name[33] is '0' or '1' && Guid.TryParseExact(name[..32], "N", out _))
+                    TryDelete(file);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
     /// <summary>
     /// mpv and the on-screen controls, for a live channel. What mpv is told goes through one line off the
     /// UI thread, so a pause, a copy of the picture and the next file keep their order and nobody waits

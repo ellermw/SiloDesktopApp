@@ -210,7 +210,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
     private IDisposable? _headTimer;
     private IDisposable? _rememberTimer;
     private string? _remembered;
-    private string? _favoriting;
+    private readonly Dictionary<string, bool> _favoriting = [];
     private string _saidHud = "";
     private string _saidCover = "";
     private string _saidStall = "";
@@ -342,6 +342,7 @@ public sealed class LiveChannelPlayback : ILiveTransport
                 _controller.Unsettled(state.ChannelId);
                 break;
             default:
+                DropPicture();
                 _controller.Leave();
                 if (state is TunerOnAir onAir) _deps.Scheduled?.Play(this, onAir);
                 if (state is TunerNotFound) FallBack();
@@ -522,6 +523,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
         _sampler?.Dispose();
         _sampler = null;
         EndStall(count: false);
+        // A quick return can reuse this session, but not the abandoned picture's pause.
+        if (_paused) _controller.SetPaused(false);
         _paused = _reloadOnPlay = false;
         _following = true;
         _cushion = 0;
@@ -880,9 +883,9 @@ public sealed class LiveChannelPlayback : ILiveTransport
     /// <summary>Turns the channel's star, at once; it turns back when the server does not take it.</summary>
     public void ToggleFavorite()
     {
-        if (_stopped || Known is not { } channel || _favoriting == channel.Id) return;
+        if (_stopped || Known is not { } channel) return;
         var favorite = !channel.Favorite;
-        _favoriting = channel.Id;
+        if (!_favoriting.TryAdd(channel.Id, favorite)) return;
         Turn(favorite);
         _clock.Observe(async () =>
         {
@@ -890,13 +893,13 @@ public sealed class LiveChannelPlayback : ILiveTransport
             return true;
         }, _ =>
         {
-            _favoriting = null;
+            _favoriting.Remove(channel.Id);
             if (_stopped) return;
             _switching.Reload();
             _nowPlaying.Refresh();
         }, _ =>
         {
-            _favoriting = null;
+            _favoriting.Remove(channel.Id);
             if (_stopped) return;
             Turn(!favorite);
             _surface.Toast(AppStrings.Get("web.tv.favorite.saveFailed", null, "Couldn’t update favorites."), true);
@@ -1093,7 +1096,8 @@ public sealed class LiveChannelPlayback : ILiveTransport
             ["next_room"] = program != null && (next != null || !_nowPlaying.View.Known),
             ["up"] = _switching.Up != null,
             ["down"] = _switching.Down != null,
-            ["favorite"] = Known is { } known ? known.Favorite ? "on" : "off" : "",
+            // Another channel's completed save can refresh the lineup while this one is still pending.
+            ["favorite"] = Known is { } known ? _favoriting.GetValueOrDefault(known.Id, known.Favorite) ? "on" : "off" : "",
             ["guide"] = _deps.OpenGuide != null,
             ["channels"] = _deps.Tray != null,
             ["at_live"] = _following && !_paused,

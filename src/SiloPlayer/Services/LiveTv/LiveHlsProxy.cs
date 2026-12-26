@@ -538,8 +538,9 @@ public sealed class LiveHlsProxy : ILiveRelay, IDisposable
                                 // The time mpv takes to take it is not the server's: paused with full buffers, it takes nothing for minutes.
                                 patience.CancelAfter(Timeout.InfiniteTimeSpan);
                                 await ForwardAsync().ConfigureAwait(false);
+                                // Re-reading a discarded prefix is not progress.
+                                patience.CancelAfter(_timings.SegmentGiveUp);
                             }
-                            patience.CancelAfter(_timings.SegmentGiveUp);
                         }
                         if (length is { } whole && consumed < whole) throw new HttpRequestException("The segment broke off.");
                         retimer!.Complete(moved);

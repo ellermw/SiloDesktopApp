@@ -117,6 +117,7 @@ public partial class App : Application
         try { Services.GetRequiredService<SiloPlayer.Core.Localization.AppLocaleCoordinator>().ApplyBeforeSettings(); }
         catch (Exception ex) { LocalLog.AppendException("errors.txt", ex, "app_language_startup"); }
         // Start cache maintenance only after this process owns the instance mutex.
+        PlayerService.ClearLiveArtwork();
         var images = Services.GetRequiredService<ImageService>();
         _window = new MainWindow();
         StartupTiming.Current?.WindowCreated(_window);
@@ -133,6 +134,7 @@ public partial class App : Application
         {
             // On the UI thread: a log disk that does not answer must not keep the window from closing.
             PlayerService.FlushLogsWithTimeout(TimeSpan.FromSeconds(2));
+            PlayerService.ClearLiveArtwork();
             images.Dispose();
             _activationPipeCts?.Cancel();
             _activationPipeCts?.Dispose();

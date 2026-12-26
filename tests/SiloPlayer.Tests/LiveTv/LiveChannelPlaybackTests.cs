@@ -251,6 +251,76 @@ public sealed class LiveChannelPlaybackTests
         Assert.Empty(kit.Stops);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADefinitiveRetuneWithdrawsThePictureAndRelay(bool missing)
+    {
+        var kit = new ChannelKit().On("a");
+        kit.OnTune = _ => Task.FromException<TvPlayTune>(Problems.Dropped());
+        kit.Player.GuideChanged(null);
+        kit.Clock.Advance(1_500);
+        Assert.False(kit.Covered);
+        Assert.False(kit.Last.Stopped);
+
+        kit.OnTune = _ => missing ? Task.FromException<TvPlayTune>(Problems.Of(404, "not_found"))
+            : Task.FromResult(new TvPlayTune { Status = "unavailable" });
+        kit.Clock.Advance(2_000);
+        Assert.True(kit.Covered);
+        Assert.NotEmpty(kit.CoverTitle);
+        Assert.True(kit.Last.Stopped);
+        Assert.False(kit.Screen.Running);
+        Assert.True(kit.Screen.Paused);
+        Assert.Equal(["s1"], kit.Stops);
+    }
+
+    [Fact]
+    public void ReturningBeforeTheNextTuneResumesTheRetainedSessionUnpaused()
+    {
+        var kit = new ChannelKit().On("a");
+        kit.Player.SetPaused(true);
+        var pending = new TaskCompletionSource<TvPlayTune>();
+        var tune = kit.OnTune;
+        kit.OnTune = id => id == "b" ? pending.Task : tune(id);
+        kit.Player.Step(ChannelStep.Up);
+        kit.Clock.Flush();
+        Assert.Equal("b", kit.Player.ChannelId);
+        kit.Player.Step(ChannelStep.Down);
+        kit.Show();
+        Assert.Equal("a", kit.Player.ChannelId);
+        Assert.Single(kit.Starts);
+        Assert.True(kit.Screen.Running);
+        Assert.False(kit.Screen.Paused);
+        kit.Play(16);
+        Assert.False(kit.Beats.First().Paused);
+    }
+
+    [Fact]
+    public void PendingStarsBelongToTheirOwnChannel()
+    {
+        var kit = new ChannelKit().On("a");
+        var a = new TaskCompletionSource();
+        var b = new TaskCompletionSource();
+        kit.OnStar = (id, _) => id == "a" ? a.Task : b.Task;
+        kit.Player.ToggleFavorite();
+        kit.Player.Pick("b");
+        kit.Clock.Flush();
+        kit.Player.ToggleFavorite();
+        kit.Player.Pick("a");
+        kit.Clock.Flush();
+        kit.Player.ToggleFavorite();
+        b.SetResult();
+        kit.Clock.Flush();
+        Assert.Equal("on", kit.Hud.GetProperty("favorite").GetString());
+        kit.Player.ToggleFavorite();
+        Assert.Equal([("a", true), ("b", true)], kit.Stars);
+        a.SetException(Problems.Dropped());
+        kit.Clock.Flush();
+        Assert.Equal("off", kit.Hud.GetProperty("favorite").GetString());
+        kit.Player.ToggleFavorite();
+        Assert.Equal(3, kit.Stars.Count);
+    }
+
     [Fact]
     public void ACopyThatIsLateIsNotWaitedFor()
     {

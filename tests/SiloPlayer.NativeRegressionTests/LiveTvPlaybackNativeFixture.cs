@@ -115,7 +115,7 @@ internal static class LiveTvPlaybackNativeFixture
             foreach (var step in new Func<Task>[]
             {
                 TheSidebarRowOpensTheLastChannel, ChannelUpShowsNoBlack, QuickPressesLandOnTheLast, ARefusedChannelGoesBack, ADropoutPlaysOn, AnOutageIsSaid,
-                AChangeOfShapeLoadsOnce, APauseGoesOn, AnEndIsSaidAndTriedAgain, BeingOutrankedLeavesThePlayer, ExitStopsTheSession, ARefusalStandsOnTheCover,
+                AChangeOfShapeLoadsOnce, APauseGoesOn, AnEndIsSaidAndTriedAgain, BeingOutrankedLeavesThePlayer, ExitStopsTheSession, DelayedLiveRequestsKeepTheirOrder, ARefusalStandsOnTheCover,
                 AHangingSourceHoldsNothingUp, NothingOfTheLibraryWasAsked, NoAddressWasLogged,
             })
             {
@@ -325,6 +325,75 @@ internal static class LiveTvPlaybackNativeFixture
             var after = server.Calls.Skip(reads).Where(call => call.Path.Contains("/tv/", StringComparison.Ordinal)).ToArray();
             Require(after.Length == 0 && server.Count("DELETE", "/api/v2/tv/sessions/" + session.Id) == 1, "The channel is still being asked for: " + string.Join(", ", after.Select(call => call.ToString())));
             Program.Log("PASS: Exit leaves with one stop of the session, and nothing is asked afterwards.");
+        }
+
+        private async Task WithHeldReply(string method, string path, Func<Task> request, Func<Task, Task> meanwhile)
+        {
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.BeforeReply = call => call.Method == method && call.Path == path && reached.TrySetResult() ? release.Task : Task.CompletedTask;
+            try
+            {
+                var pending = request();
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                await meanwhile(pending);
+                release.SetResult();
+                await pending;
+            }
+            finally
+            {
+                server.BeforeReply = null;
+                release.TrySetResult();
+            }
+        }
+
+        private async Task DelayedLiveRequestsKeepTheirOrder()
+        {
+            var player = provider.GetRequiredService<ILiveChannelPlayer>();
+            Task Open(string id) => player.OpenAsync(new(id, auth.SelectedProfileId));
+            provider.GetRequiredService<TvPlaybackGate>().Invalidate();
+            await WithHeldReply("GET", "/api/v2/tv/capabilities", () => Open("a"), _ => service.CloseAsync());
+            Require(!service.IsLiveTv, "A capability reply reopened Live after Close.");
+
+            server.LastChannel = "a";
+            await WithHeldReply("GET", "/api/v2/settings/values/effective",
+                () => (Task)Call(service, "WatchLastChannelAsync", CancellationToken.None)!, _ => Open("d"));
+            Require(service.LiveChannelForTests()?.ChannelId == "d", "An old last-channel lookup replaced a newer pick.");
+
+            // Hold D's actual five-second save across catch-up and the next eligible channel.
+            var api = provider.GetRequiredService<SiloApiClient>();
+            const string setting = "/api/v2/settings/values/tv.last_channel";
+            var writes = server.Count("PUT", setting);
+            await WithHeldReply("PUT", setting, () => Watching("d"), async watching =>
+            {
+                await watching;
+                Require(api.TryInvalidateAccessContext(api.CaptureContext(), out _, transportCatchUp: true), "Could not simulate catch-up.");
+                await Open("c");
+                await Watching("c");
+                await Until(() => (string?)Get(service.LiveChannelForTests()!, "_remembered") == "c", "C never became eligible for saving.");
+                Require(server.Count("PUT", setting) == writes + 1, "C overtook the pending write for D.");
+            });
+            await Until(() => server.LastChannel == "c", "The latest channel was not saved after catch-up.");
+
+            var previous = server.Latest;
+            Task reopen = Task.CompletedTask;
+            server.SingleStream = true;
+            try
+            {
+                await WithHeldReply("DELETE", "/api/v2/tv/sessions/" + previous.Id, service.CloseAsync, async closing =>
+                {
+                    await closing;
+                    reopen = Open("d");
+                    Require(!reopen.IsCompleted && !service.IsLiveTv, "Live reopened before its stream was released.");
+                });
+                await reopen;
+                await Watching("d");
+            }
+            finally
+            {
+                server.SingleStream = false;
+                await service.CloseAsync();
+            }
         }
 
         private async Task ARefusalStandsOnTheCover()
