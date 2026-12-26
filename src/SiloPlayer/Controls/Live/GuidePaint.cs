@@ -95,38 +95,43 @@ internal sealed class GuidePaint
 /// </summary>
 internal sealed class GuideSticky
 {
+    private readonly Compositor _compositor;
     private readonly ExpressionAnimation _start, _across, _down, _still, _pill;
 
     internal GuideSticky(ScrollViewer scroller)
     {
         var scroll = ElementCompositionPreview.GetScrollViewerManipulationPropertySet(scroller);
-        var compositor = scroll.Compositor;
+        var compositor = _compositor = scroll.Compositor;
         ExpressionAnimation Expression(string text)
         {
             var expression = compositor.CreateExpressionAnimation(text);
             expression.SetReferenceParameter("scroll", scroll);
             return expression;
         }
-        _start = Expression("Clamp(-scroll.Translation.X - left, 0, most)");
+        _start = Expression("Clamp(-scroll.Translation.X - place.Left, 0, place.Most)");
         _across = Expression("Vector3(-scroll.Translation.X, 0, 0)");
         _down = Expression("Vector3(0, -scroll.Translation.Y, 0)");
         _still = Expression("Vector3(-scroll.Translation.X, -scroll.Translation.Y, 0)");
         _pill = Expression("Max(-scroll.Translation.X + gap, Min(center - width / 2, -scroll.Translation.X + lanes - width - gap)) - center");
     }
 
-    /// <summary>Text of a program that began before the view: it stays at the view's start, as far as <paramref name="most"/>.</summary>
-    internal void ToStart(UIElement element, double left, double most)
+    /// <summary>
+    /// Text of a program that began before the view stays at the view's start, as far as its program goes. The text is hung on the
+    /// scroll once, and told where its program is each time it is taken for another one: hanging it anew costs fifty times that.
+    /// </summary>
+    internal CompositionPropertySet ToStart(UIElement element, double left, double most)
     {
-        _start.SetScalarParameter("left", (float)left);
-        _start.SetScalarParameter("most", (float)most);
+        var place = _compositor.CreatePropertySet();
+        Place(place, left, most);
+        _start.SetReferenceParameter("place", place);
         Of(element).StartAnimation("Translation.X", _start);
+        return place;
     }
 
-    internal static void Release(UIElement element)
+    internal static void Place(CompositionPropertySet place, double left, double most)
     {
-        var visual = Of(element);
-        visual.StopAnimation("Translation.X");
-        visual.Properties.InsertVector3("Translation", default);
+        place.InsertScalar("Left", (float)left);
+        place.InsertScalar("Most", (float)most);
     }
 
     /// <summary>The now mark is centered on now, as far as it fits in the view.</summary>

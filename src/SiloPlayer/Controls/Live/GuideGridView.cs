@@ -318,7 +318,7 @@ internal sealed partial class GuideGridView : UserControl
         (left, top) = (Math.Clamp(left, 0, _layout.MaxLeft), Math.Clamp(top, 0, _layout.MaxTop(RowCount)));
         var there = !_pending && Math.Abs(left - _scroller.HorizontalOffset) < .5 && Math.Abs(top - _scroller.VerticalOffset) < .5;
         // A jump draws what it shows; what is beside that comes as the view rests.
-        if (!there) (_seenLeft, _rolling, _drawing.Across) = (left, true, false);
+        if (!there) (_seenLeft, _rolling) = (left, true);
         if (!there) (_toLeft, _toTop, _pending, _pendingSince) = (left, top, true, Stopwatch.GetTimestamp());
         Work(all: true);
         if (!there) Follow();
@@ -374,8 +374,7 @@ internal sealed partial class GuideGridView : UserControl
     {
         if (Math.Abs(left - _seenLeft) >= .5) _acrossAt = Stopwatch.GetTimestamp();
         _seenLeft = left;
-        _drawing.Across = Stopwatch.GetElapsedTime(_acrossAt).TotalMilliseconds < 250;
-        _rolling = !_drawing.Across;
+        _rolling = Stopwatch.GetElapsedTime(_acrossAt).TotalMilliseconds >= 250;
     }
 
     /// <summary>Tells the guide where the viewer is: that decides what is read.</summary>
@@ -526,10 +525,7 @@ internal sealed partial class GuideGridView : UserControl
         sticky.Layer(_column, across: true, down: false);
         sticky.Layer(_headMarks, across: true, down: false);
         sticky.Layer(_corner, across: true, down: true);
-        foreach (var row in _rows) row.Lane.Unstick();
         _pillAt = default;
-        _pictureAt = default;
-        foreach (var band in _loadingBands) band.Unstick();
         if (!_placed) return;
         // Back in the window: the scroller can have lost its place.
         if (!_pending) (_toLeft, _toTop, _pending, _pendingSince) = (_lastLeft, _lastTop, true, Stopwatch.GetTimestamp());

@@ -29,8 +29,6 @@ internal sealed class GuideDrawing
     internal long NowMs { get; set; }
     /// <summary>Where the lanes are scrolled to, in their own pixels.</summary>
     internal double Left { get; set; }
-    /// <summary>The view moves in time, or did a moment ago.</summary>
-    internal bool Across { get; set; }
     /// <summary>The time cells are made for.</summary>
     internal GuideSpan Window { get; set; }
     internal string? SelectedKey { get; set; }
@@ -72,6 +70,8 @@ internal sealed class GuideCellShape : Panel
     private const double Hidden = -10_000;
 
     private readonly GuideDrawing _drawing;
+    // What the cell says, in a layer of its own: the compositor moves it as one.
+    private readonly Texts _texts;
     private readonly Border _edge = new() { BorderThickness = new(1), CornerRadius = new(8) };
     private readonly TextBlock _title = LiveUi.Text(14, FontWeights.SemiBold, lineHeight: 17.5).Foreign();
     private readonly TextBlock _second = LiveUi.Text(12, brush: "SecondaryTextBrush", lineHeight: 16).Tabular().Foreign();
@@ -88,16 +88,18 @@ internal sealed class GuideCellShape : Panel
     private LiveMark _mark;
     private GuideCellPaint _paint;
     private double _shift, _needs, _stuckLeft = double.NaN, _stuckMost;
-    private bool _trimmed, _info, _drawn, _parked, _written;
-    // The parts of the cell the compositor moves, and those it moves for the place the cell has now: a bit for each.
-    private int _moving, _stuck;
+    private bool _trimmed, _info, _drawn, _parked;
+    private GuideSticky? _sticky;
+    private Microsoft.UI.Composition.CompositionPropertySet? _place;
 
     internal GuideCellShape(GuideDrawing drawing)
     {
         _drawing = drawing;
+        _texts = new(this);
         Children.Add(_edge);
-        Children.Add(_title);
-        Children.Add(_second);
+        Children.Add(_texts);
+        _texts.Children.Add(_title);
+        _texts.Children.Add(_second);
         drawing.Read(this);
     }
 
@@ -129,7 +131,7 @@ internal sealed class GuideCellShape : Panel
         if (moved)
         {
             (Start, Span) = (start, span);
-            InvalidateMeasure();
+            Relay();
         }
         if (!same) Text = _drawing.TextOf(cell);
         (OnNow, Past) = (cell.Contains(_drawing.NowMs), cell.EndMs <= _drawing.NowMs);
@@ -174,68 +176,49 @@ internal sealed class GuideCellShape : Panel
             var room = Span - shift;
             _shift = shift;
             // Whole before and whole now: nothing is laid out for a scroll past it.
-            if (_trimmed || room < _needs) InvalidateMeasure();
+            if (_trimmed || room < _needs) Relay();
             return;
         }
         (_body, _mark, _shift) = (body, mark, shift);
         Write(text);
         Stick(left);
-        InvalidateMeasure();
+        Relay();
     }
 
     /// <summary>
-    /// Hands the cell's texts to the compositor when the column can come over it before it is looked at again: soon while the view
-    /// moves in time. Each costs a little, and few cells are ever cut: the others are left alone.
+    /// Has the compositor keep the texts in view while the cell runs under the column. It is asked of a cell that comes near the
+    /// column, and stays with its element: for another program it is only told where that one is.
     /// </summary>
     private void Stick(double left)
     {
+        if (_drawing.Sticky is not { } sticky) return;
         var most = Math.Max(0, Span - 44);
-        var room = _drawing.Across ? GuideLayout.Overscan : GuideLayout.Step + 80;
-        if (_drawing.Sticky is not { } sticky || most <= 0 || Start > left + room || End < left - room)
+        if (!ReferenceEquals(_sticky, sticky) && most > 0 && Start <= left + GuideLayout.Overscan && End >= left - GuideLayout.Overscan)
         {
-            // Taken for another program, it does not keep the last one's place in the view.
-            if (_stuckLeft != Start) Unstick();
-            return;
+            (_sticky, _place) = (sticky, sticky.ToStart(_texts, Start, most));
+            // Its text can run past its end until it is cut to what is in view: it is not seen over the next cell.
+            if (_clip == null) Clip = _clip = new();
+            InvalidateMeasure();
         }
-        var again = _stuckLeft != Start || _stuckMost != most;
-        // Written anew, other parts of it can be shown.
-        if (!again && !_written) return;
-        _written = false;
-        if (again) (_stuckLeft, _stuckMost, _stuck) = (Start, most, 0);
-        for (var at = 0; at < PartCount; at++)
-        {
-            if ((_stuck & 1 << at) != 0 || PartAt(at) is not { Visibility: Visibility.Visible } part) continue;
-            sticky.ToStart(part, Start, most);
-            _stuck |= 1 << at;
-            _moving |= 1 << at;
-        }
-        // Its text can run past its end until it is cut to what is in view: it is not seen over the next cell.
-        if (_clip == null) Clip = _clip = new();
-        if (again) InvalidateMeasure();
-    }
-
-    /// <summary>The elements that stay in view while the cell runs under the column.</summary>
-    private const int PartCount = 7;
-    private UIElement? PartAt(int at) => at switch { 0 => _title, 1 => _second, 2 => _small, 3 => _plain, 4 => _tail, 5 => _badge, _ => _stack };
-
-    /// <summary>The compositor's animations start anew: the scroller they follow is another one.</summary>
-    internal void Unstick()
-    {
-        if (double.IsNaN(_stuckLeft)) return;
-        for (var at = 0; at < PartCount; at++) if ((_moving & 1 << at) != 0) GuideSticky.Release(PartAt(at)!);
-        (_stuckLeft, _stuck, _moving) = (double.NaN, 0, 0);
-        Clip = _clip = null;
+        else if (_place != null && (_stuckLeft != Start || _stuckMost != most)) GuideSticky.Place(_place, Start, most);
+        (_stuckLeft, _stuckMost) = (Start, most);
     }
 
     private T Add<T>(T element) where T : UIElement
     {
-        Children.Add(_drawing.Read(element));
+        _texts.Children.Add(_drawing.Read(element));
         return element;
+    }
+
+    /// <summary>What the cell says, or the room for it, is another: it is laid out again.</summary>
+    private void Relay()
+    {
+        InvalidateMeasure();
+        _texts.InvalidateMeasure();
     }
 
     private void Write(GuideCellText text)
     {
-        _written = true;
         var plain = _body.Lines == GuideCellLines.One && text.Kind == GuideCellKind.Unlisted;
         var small = _body.Lines == GuideCellLines.Small;
         var titled = _body.Lines is GuideCellLines.One or GuideCellLines.Two && !plain;
@@ -292,7 +275,7 @@ internal sealed class GuideCellShape : Panel
         {
             // The mark that opens the card stands over the end of the second line.
             _info = !_info;
-            InvalidateMeasure();
+            Relay();
         }
         PaintStack();
         if (paint == _paint) return;
@@ -342,6 +325,12 @@ internal sealed class GuideCellShape : Panel
             hatch.Cover(width, height, _drawing.Layout.X(_drawing.Window.FromMs) - Start, _drawing.Layout.X(_drawing.Window.ToMs) - Start);
             hatch.Measure(available);
         }
+        _texts.Measure(available);
+        return available;
+    }
+
+    private void MeasureTexts(double width, double height)
+    {
         (_trimmed, _needs) = (false, 0);
         switch (_body.Lines)
         {
@@ -355,7 +344,6 @@ internal sealed class GuideCellShape : Panel
                 MeasureLines(width, height);
                 break;
         }
-        return available;
     }
 
     /// <summary>Measures a text for some room, and notes whether it had enough.</summary>
@@ -458,6 +446,12 @@ internal sealed class GuideCellShape : Panel
         _stripe?.Arrange(new(0, 0, Math.Min(size.Width, StripeWidth), size.Height));
         _dash?.Arrange(new(0, 0, size.Width, size.Height));
         _hatch?.Arrange(new(0, 0, size.Width, size.Height));
+        _texts.Arrange(new(0, 0, size.Width, size.Height));
+        return size;
+    }
+
+    private void ArrangeTexts(Size size)
+    {
         if (_small is { Visibility: Visibility.Visible }) _small.Arrange(new(SmallPad, (size.Height - _small.DesiredSize.Height) / 2, _small.DesiredSize.Width, _small.DesiredSize.Height));
         if (_plain is { Visibility: Visibility.Visible }) _plain.Arrange(new(Pad, (size.Height - _plain.DesiredSize.Height) / 2, _plain.DesiredSize.Width, _plain.DesiredSize.Height));
         if (_title.Visibility == Visibility.Visible) _title.Arrange(_titleAt);
@@ -465,7 +459,21 @@ internal sealed class GuideCellShape : Panel
         if (_tail is { Visibility: Visibility.Visible }) _tail.Arrange(_tailAt);
         if (_badge is { Visibility: Visibility.Visible }) _badge.Arrange(_badgeAt);
         if (_stack is { Visibility: Visibility.Visible }) _stack.Arrange(_stackAt);
-        return size;
+    }
+
+    private sealed class Texts(GuideCellShape cell) : Panel
+    {
+        protected override Size MeasureOverride(Size available)
+        {
+            cell.MeasureTexts(available.Width, available.Height);
+            return available;
+        }
+
+        protected override Size ArrangeOverride(Size size)
+        {
+            cell.ArrangeTexts(size);
+            return size;
+        }
     }
 
     /// <summary>The view's window moved: the hatch covers only what is near the screen.</summary>

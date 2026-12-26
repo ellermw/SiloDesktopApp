@@ -24,7 +24,7 @@ internal sealed partial class GuideGridView
     private readonly LiveSkeleton _places = new();
     private bool _placesShown;
     private (int Rows, double Height, double Width, double Left, double Top) _placesFor;
-    private (double Start, double Most) _pictureAt;
+    private (GuideSticky Sticky, Microsoft.UI.Composition.CompositionPropertySet Place)? _pictureHeld;
     // The keyboard's place shows once a key brought the viewer to it, not for a press.
     private bool _keyboard;
     private bool _nameAway;
@@ -117,9 +117,9 @@ internal sealed partial class GuideGridView
         Canvas.SetTop(_pictureFrame, row.Index * _layout.RowHeight + _drawing.Inset + Math.Round((_drawing.CellHeight - 44) / 2));
         // It leaves the view with the end of its cell, and is never over the next one.
         var most = Math.Max(0, cell.DrawnWidth - 2 * GuideCellShape.Pad - GuideCellShape.PictureWidth);
-        if (_drawing.Sticky is not { } sticky || _pictureAt == (cell.Start, most)) return;
-        _pictureAt = (cell.Start, most);
-        sticky.ToStart(_pictureFrame, cell.Start, most);
+        if (_drawing.Sticky is not { } sticky) return;
+        if (_pictureHeld is { } held && ReferenceEquals(held.Sticky, sticky)) GuideSticky.Place(held.Place, cell.Start, most);
+        else _pictureHeld = (sticky, sticky.ToStart(_pictureFrame, cell.Start, most));
     }
 
     private static void Put(FrameworkElement element, Rect at)
@@ -139,7 +139,8 @@ internal sealed partial class GuideGridView
         private readonly TextBlock _text = LiveUi.Text(12, FontWeights.SemiBold, "SecondaryTextBrush", 16);
         private readonly GuideDrawing _drawing;
         internal Rect At;
-        private (double, double) _stuck;
+        private GuideSticky? _sticky;
+        private Microsoft.UI.Composition.CompositionPropertySet? _place;
 
         internal WaitingBand(GuideDrawing drawing)
         {
@@ -151,8 +152,6 @@ internal sealed partial class GuideGridView
             drawing.Read(_text);
         }
 
-        internal void Unstick() => _stuck = default;
-
         internal void Show(Rect at)
         {
             _text.Set(LiveStrings.Get("web.tv.guide.loadingMore", "Loading more\u2026"));
@@ -161,10 +160,10 @@ internal sealed partial class GuideGridView
                 At = at;
                 Put(Element, at);
             }
-            var stuck = (at.X, Math.Max(0, at.Width - 130));
-            if (_stuck == stuck || _drawing.Sticky is not { } sticky) return;
-            _stuck = stuck;
-            sticky.ToStart(_text, stuck.X, stuck.Item2);
+            if (_drawing.Sticky is not { } sticky) return;
+            var most = Math.Max(0, at.Width - 130);
+            if (ReferenceEquals(_sticky, sticky)) GuideSticky.Place(_place!, at.X, most);
+            else (_sticky, _place) = (sticky, sticky.ToStart(_text, at.X, most));
         }
     }
 
