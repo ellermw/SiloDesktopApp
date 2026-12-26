@@ -140,12 +140,13 @@ public sealed class CatchMeUpDialog : ContentDialog
         };
     }
 
-    /// <summary>Opens at its final size, from what the page has already read, and asks for what is missing.</summary>
+    /// <summary>
+    /// Opens at its final size, from what the page has already read, then asks for what is missing. A dialog
+    /// that cannot open (another one is up) throws before anything is asked for.
+    /// </summary>
     public Windows.Foundation.IAsyncOperation<ContentDialogResult> OpenAsync(XamlRoot root)
     {
         XamlRoot = root;
-        _session.Changed += Render;
-        _ = _session.OpenAsync();
         // A movie whose recap is all there is takes its own height. Anything still being read or written,
         // and a series' episodes, fill a dialog of fixed height, so arriving text moves nothing.
         _sizedToContent = _session.IsMovie && !Waiting();
@@ -155,7 +156,10 @@ public sealed class CatchMeUpDialog : ContentDialog
         Resources["ContentDialogMinHeight"] = 0d;
         Reflow();
         Render();
-        return ShowAsync();
+        var showing = ShowAsync();
+        _session.Changed += Render;
+        _ = _session.OpenAsync();
+        return showing;
     }
 
     private bool _sizedToContent;
@@ -164,8 +168,7 @@ public sealed class CatchMeUpDialog : ContentDialog
     {
         string[] kinds = [TitleRecapSession.SoFarKind, TitleRecapSession.PreviouslyKind, TitleRecapSession.LastSeasonKind];
         return kinds.Any(kind => TitleRecapSession.Section(_session.Read, kind) is { } section
-            && (TitleRecapRules.IsPreparing(section) || section.State == "not_started" && !_session.IsRefused(kind)
-                || section.Translation?.State == "not_started"));
+            && (TitleRecapRules.IsPreparing(section) || section.State == "not_started" || section.Translation?.State == "not_started"));
     }
 
     private (double Width, double Height) Bounds()
@@ -385,7 +388,7 @@ public sealed class CatchMeUpDialog : ContentDialog
     private FrameworkElement RecapRead(string key, IReadOnlyList<TitleRecapSentence> sentences)
     {
         var panel = new StackPanel();
-        var text = new RichTextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 15, LineHeight = 23, IsTextSelectionEnabled = false, TextReadingOrder = TextReadingOrder.DetectFromContent };
+        var text = new RichTextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 15, LineHeight = 23, IsTextSelectionEnabled = false, TextReadingOrder = TextReadingOrder.DetectFromContent, Foreground = Brush("PrimaryTextBrush") };
         text.FontFamily = (FontFamily)Application.Current.Resources["ThemeFontFamily"];
         foreach (var name in new[] { "HyperlinkForeground", "HyperlinkForegroundPointerOver", "HyperlinkForegroundPressed" })
             text.Resources[name] = Brush("PrimaryTextBrush");

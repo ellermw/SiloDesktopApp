@@ -123,7 +123,7 @@ internal static class CatchMeUpNativeFixture
         await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-episode-open.png");
         Check(ReferenceEquals(ById(dialog, "catch-up-stop-ep-1"), firstStop), "An unchanged stop was rebuilt.");
         Program.Log("PASS: series dialog keeps its size from writing to ready, lists episodes oldest first and opens an episode with its subtitle line.");
-        dialog.Hide();
+        await CloseAsync(page, dialog);
         await scope.LeaveAsync();
     }
 
@@ -134,8 +134,9 @@ internal static class CatchMeUpNativeFixture
         await Until(() => line.Visibility == Visibility.Visible && line.Opacity == 1 && Words(line).Contains("Catch up before S02E03"), "A revisit lost the offer line.");
         Invoke(line);
         var dialog = await DialogAsync(page);
+        var played = scope.Wire.Count("/api/v2/watch/ep-3");
         Invoke((Button)ById(dialog, "catch-up-play"));
-        await Until(() => scope.Wire.Count("/api/v2/watch/ep-3") > 0 && Field(page, "_catchUpDialog") == null, "Play did not start the episode: " + scope.Wire.Table());
+        await Until(() => scope.Wire.Count("/api/v2/watch/ep-3") > played && Field(page, "_catchUpDialog") == null, "Play did not start the episode: " + scope.Wire.Table());
         Program.Log("PASS: a revisit shows the line from the last answer, and Play closes the dialog and starts the episode Play resumes.");
         await scope.LeaveAsync();
     }
@@ -187,7 +188,7 @@ internal static class CatchMeUpNativeFixture
         await Until(() => Shows(refused, "Couldn’t write a recap. Try again later."), "A refused recap does not read as failed.");
         await Task.Delay(500);
         await MediaParityNativeFixture.CaptureAsync(Surface(refused), "catch-up-failed.png");
-        refused.Hide();
+        await CloseAsync(failed, refused);
         await scope.LeaveAsync();
         Program.Log("PASS: a refused recap says it could not be written.");
     }
@@ -214,7 +215,7 @@ internal static class CatchMeUpNativeFixture
         Check(Shows(dialog, "Episode description"), "A row without a line has no chip.");
         await Task.Delay(400);
         await MediaParityNativeFixture.CaptureAsync(surface, "catch-up-last-season.png");
-        dialog.Hide();
+        await CloseAsync(page, dialog);
         await scope.LeaveAsync();
         Program.Log("PASS: a season premiere offers last season as a closed group and reads it only once opened.");
     }
@@ -240,8 +241,22 @@ internal static class CatchMeUpNativeFixture
 
     private static async Task<CatchMeUpDialog> DialogAsync(ItemDetailPage page)
     {
-        await Until(() => Field(page, "_catchUpDialog") is CatchMeUpDialog { IsLoaded: true }, "The dialog did not open.");
+        try { await Until(() => Field(page, "_catchUpDialog") is CatchMeUpDialog { IsLoaded: true }, "The dialog did not open."); }
+        catch (InvalidOperationException)
+        {
+            var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(popup => popup.Child?.GetType().Name);
+            var said = Descendants<TextBlock>((DependencyObject)page.XamlRoot.Content).Select(text => text.Text);
+            throw new InvalidOperationException($"The dialog did not open. Held={Field(page, "_catchUpDialog")?.GetType().Name ?? "none"}; popups={string.Join(',', popups)}; texts={string.Join('|', said)}");
+        }
         return (CatchMeUpDialog)Field(page, "_catchUpDialog")!;
+    }
+
+    private static async Task CloseAsync(ItemDetailPage page, CatchMeUpDialog dialog)
+    {
+        dialog.Hide();
+        await Until(() => Field(page, "_catchUpDialog") == null, "The dialog did not close.");
+        // WinUI keeps the one dialog slot until its closing transition ends.
+        await Task.Delay(400);
     }
 
     private static Border Surface(CatchMeUpDialog dialog) => Descendants<Border>(dialog).First(border => border.Name == "BackgroundElement");
