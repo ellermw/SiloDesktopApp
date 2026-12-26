@@ -63,6 +63,7 @@ internal sealed record AdminTvRowState(AdminTvListChannel Channel)
 /// </summary>
 internal sealed class AdminTvChannelRow : AdminTvTableRow
 {
+    internal const double WideTile = 56, NarrowTile = 48;
     private static readonly InputCursor Hand = InputSystemCursor.Create(InputSystemCursorShape.Hand);
 
     private readonly IAdminTvRowHost _host;
@@ -99,7 +100,7 @@ internal sealed class AdminTvChannelRow : AdminTvTableRow
     internal AdminTvChannelRow(IAdminTvRowHost host)
     {
         _host = host;
-        _tile = new(56, 36, AdminTvChannelsUi.RadiusLg, 12, () => host.Logos);
+        _tile = new(WideTile, 36, AdminTvChannelsUi.RadiusLg, 12, () => host.Logos);
         _rating = AdminTvChannelsUi.Badge(_ratingText);
         _more = AdminTvChannelsUi.IconAction("ellipsis", "", "");
         _more.Click += (_, _) => host.ShowMenu(Channel, _more);
@@ -194,7 +195,7 @@ internal sealed class AdminTvChannelRow : AdminTvTableRow
         _more.IsEnabled = !state.Busy;
         Opacity = state.Lifted ? .4 : 1;
         ProtectedCursor = (state.Placing ? state.CanPlace : state.Selectable) ? Hand : null;
-        _tile.Resize(state.Wide ? 56 : 48, 36);
+        _tile.Resize(state.Wide ? WideTile : NarrowTile, 36);
         Paint();
 
         var status = Presentation.Status(channel, state.Settings);

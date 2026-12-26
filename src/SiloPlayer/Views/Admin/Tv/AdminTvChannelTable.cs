@@ -53,8 +53,12 @@ internal abstract class AdminTvTableRow : Panel
     {
         if (_tracks == tracks) return;
         _tracks = tracks;
+        Follow(tracks);
         InvalidateMeasure();
     }
+
+    /// <summary>What is in the row and depends on the arrangement of the list, before the row is measured in it.</summary>
+    protected virtual void Follow(AdminTvTracks tracks) { }
 
     /// <summary>A line under the row, to the next one.</summary>
     internal bool HasLine { set => AdminTvChannelsUi.Show(_line, value); }
@@ -178,6 +182,9 @@ internal sealed class AdminTvHeaderRow : AdminTvTableRow
 /// <summary>A row before the list is read: as high as a channel's, with a bar where each cell will be.</summary>
 internal sealed class AdminTvSkeletonRow : AdminTvTableRow
 {
+    private readonly Border _tile = new() { Width = AdminTvChannelRow.WideTile, Height = 36, CornerRadius = new(AdminTvChannelsUi.RadiusLg), Background = Ui.Solid(Ui.Muted, .12) };
+    private readonly Border _end = new() { Width = 32, Height = 32 };
+
     internal AdminTvSkeletonRow()
     {
         static Border Bar(double height, double width, double radius = 6)
@@ -198,13 +205,15 @@ internal sealed class AdminTvSkeletonRow : AdminTvTableRow
             cell.Children.Add(bar);
             return cell;
         }
-        Cells[SelectCell] = AdminSettingsUi.Skeleton(20, 20);
+        var tick = AdminSettingsUi.Skeleton(20, 20);
+        tick.CornerRadius = new(4);
+        Cells[SelectCell] = tick;
         Cells[NumberCell] = Start(Bar(12, 24), 24);
         var channel = new Grid { ColumnSpacing = 8 };
         channel.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         channel.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star), MaxWidth = 160 });
         channel.ColumnDefinitions.Add(new() { Width = new(.0001, GridUnitType.Star) });
-        channel.Children.Add(new Border { Width = 56, Height = 36, CornerRadius = new(AdminTvChannelsUi.RadiusLg), Background = Ui.Solid(Ui.Muted, .12) });
+        channel.Children.Add(_tile);
         var name = Bar(14, 160);
         Grid.SetColumn(name, 1);
         channel.Children.Add(name);
@@ -213,10 +222,15 @@ internal sealed class AdminTvSkeletonRow : AdminTvTableRow
         Cells[CollectionsCell] = Start(Bar(20, 72), 72);
         Cells[NowCell] = Start(Bar(12, 140), 140);
         Cells[StatusCell] = Start(Bar(12, 64), 64);
-        Cells[ActionsCell] = new Border { Width = 32, Height = 32 };
+        Cells[ActionsCell] = _end;
         AddCells();
         AdminTvChannelsUi.Decorative(this);
     }
+
+    protected override void Follow(AdminTvTracks tracks) => _tile.Width = tracks.Wide ? AdminTvChannelRow.WideTile : AdminTvChannelRow.NarrowTile;
+
+    /// <summary>How many buttons end a row: the columns are where they will be only with the same end.</summary>
+    internal int Buttons { set => _end.Width = 32 * value; }
 }
 
 /// <summary>

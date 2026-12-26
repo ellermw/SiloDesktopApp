@@ -74,7 +74,12 @@ public sealed partial class AdminTvChannelsPage : IAdminTvRowHost
     {
         _table.ShowDrop(null);
         foreach (var row in _rows) AdminTvChannelsUi.Show(row, false);
-        foreach (var row in _placeholders) AdminTvChannelsUi.Show(row, true);
+        var buttons = CanOpen(AdminTvChannelRow.ChannelHref("one")) ? 2 : 1;
+        foreach (var row in _placeholders)
+        {
+            row.Buttons = buttons;
+            AdminTvChannelsUi.Show(row, true);
+        }
         _table.SetNumbers("", false);
         _rowsMissing = 0;
         AdminTvChannelsUi.Show(_tablePanel, true);

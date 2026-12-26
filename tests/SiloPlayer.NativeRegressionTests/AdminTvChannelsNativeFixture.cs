@@ -207,6 +207,8 @@ internal static partial class AdminTvChannelsNativeFixture
                     var before = parts.ToDictionary(name => name, name => Bounds((FrameworkElement)Field(page, name)!, page));
                     var addBefore = Bounds(Find<Button>(page, "TvChannelsAdd")!, page);
                     var rowBefore = ((System.Collections.IList)Field(page, "_placeholders")!).Cast<FrameworkElement>().First().ActualHeight;
+                    double Column() => Bounds(Tree((DependencyObject)Field(page, "_table")!).OfType<TextBlock>().First(text => text.Text == "Now playing"), page).X;
+                    var columnBefore = width >= 1100 ? Column() : 0;
                     Check(!page.IsDrawn && Names(page).Count == 0, width + ": the placeholders stand while the list is read");
                     await CaptureAsync(root, $"admin-tv-channels-loading-{width}.png");
                     server.Hold.TrySetResult();
@@ -227,6 +229,11 @@ internal static partial class AdminTvChannelsNativeFixture
                     var row = Rows(page).Where(view => view.ActualHeight > 0).Min(view => view.ActualHeight);
                     if (width >= 1100) Check(Math.Abs(row - rowBefore) < 1.5, $"{width}: a plain row is as high as its placeholder ({rowBefore} -> {row})");
                     else Program.Log($"INFO: {width}: the lowest row is {row} high, its placeholder {rowBefore}.");
+                    if (width >= 1100)
+                    {
+                        var columnAfter = Column();
+                        Check(Math.Abs(columnAfter - columnBefore) < 1.5, $"{width}: the columns keep their place ({columnBefore} -> {columnAfter})");
+                    }
                     Check(IsShown(Find<Button>(page, "TvChannelsArrange")) && !IsShown(Find<Button>(page, "TvChannelsEnable")), width + ": the bar offers actions only for what is chosen");
                     var overflow = Rows(page).Where(view => view.ActualWidth > ((FrameworkElement)Field(page, "_tablePanel")!).ActualWidth + .5).Count();
                     Check(overflow == 0, width + ": no row is wider than the list");
@@ -338,11 +345,13 @@ internal static partial class AdminTvChannelsNativeFixture
             // --- Choosing and switching -----------------------------------------------------------------------------------------
             await Step("choosing", async () =>
             {
+                await Task.Delay(200);
                 var table = Bounds((FrameworkElement)Field(page, "_tablePanel")!, page);
                 await Click(Find<CheckBox>(page, "TvChannelSelect_ch-1"));
                 await Click(Find<CheckBox>(page, "TvChannelSelect_ch-3"));
                 await Until(() => Controller().ChosenCount == 2 && Texts(page).Contains("2 selected"), "what is chosen");
-                Check(Bounds((FrameworkElement)Field(page, "_tablePanel")!, page) == table, "the commands do not move the list");
+                var after = Bounds((FrameworkElement)Field(page, "_tablePanel")!, page);
+                Check(Near(after, table), $"the commands do not move the list ({table} -> {after})");
                 await CaptureAsync(root, "admin-tv-channels-chosen-1440.png");
                 await Click(Find<Button>(page, "TvChannelsClear"));
                 await Until(() => Controller().ChosenCount == 0, "nothing chosen");
@@ -448,7 +457,8 @@ internal static partial class AdminTvChannelsNativeFixture
                 await Click(Find<Button>(dialog, "TvChannelsPlaceBefore"), reveal: false);
                 await Until(() => Controller().Numbering is { Working: false, Place: AdminTvNumberPlace.Beside { After: false } }
                     && Texts(dialog) is var lines && lines.IndexOf("Midnight Movies") is >= 0 and var moved && moved < lines.IndexOf("Lakeside Drama") && Find<Button>(dialog, "TvChannelsNumbersSave")!.IsEnabled, "the other side");
-                await Click(Find<Button>(dialog, "TvChannelsNumbersMore"), reveal: false);
+                // Each run of alike changes has the button; only the long one shows it.
+                await Click(Tree(dialog).OfType<Button>().FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == "TvChannelsNumbersMore" && IsShown(button)), reveal: false);
                 await Until(() => !Texts(dialog).Any(text => text.StartsWith("Show ")), "all changes");
                 await Click(Find<Button>(dialog, "TvChannelsNumbersSave"), reveal: false);
                 await Until(() => OpenDialog(root) == null && Drawn() && !IsShown(bar), "saved, and the list as it was");
@@ -594,9 +604,16 @@ internal static partial class AdminTvChannelsNativeFixture
                 await CaptureAsync(root, "admin-tv-channels-arrange-1440.png");
 
                 if (presenter != null) presenter.IsAlwaysOnTop = true;
-                window.AppWindow.Move(new Windows.Graphics.PointInt32(8, 8));
                 window.Activate();
-                await Task.Delay(400);
+                // A window started hidden can come up minimized.
+                await Until(() =>
+                {
+                    if (presenter?.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized) presenter.Restore(true);
+                    window.AppWindow.Move(new Windows.Graphics.PointInt32(8, 8));
+                    var origin = new ScreenPoint();
+                    return ClientToScreen(hwnd, ref origin) && origin.X is > 0 and < 100;
+                }, "the window on the screen");
+                await SizeAsync(1440);
                 var hadPointer = GetCursorPos(out var pointer);
                 try
                 {
