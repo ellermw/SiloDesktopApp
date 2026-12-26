@@ -40,7 +40,7 @@ internal static class InviteLinkEntryNativeFixture
         var navigation = new NavigationService();
         using var services = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(api).AddSingleton(settingsApi)
             .AddSingleton(new LoginViewModel(auth, api, settingsApi, client)).AddTransient<InviteClaimViewModel>()
-            .AddSingleton(navigation).AddSingleton(new ThemeService(settings, settingsApi)).BuildServiceProvider();
+            .AddSingleton(settings).AddSingleton(navigation).AddSingleton(new ThemeService(settings, settingsApi)).BuildServiceProvider();
         field.SetValue(null, services);
         var frame = new Frame { Width = Widths[0], Height = 900, Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] };
         parent.Children.Add(frame);
