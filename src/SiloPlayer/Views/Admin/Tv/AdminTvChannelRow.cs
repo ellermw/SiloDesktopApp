@@ -172,6 +172,13 @@ internal sealed class AdminTvChannelRow : AdminTvTableRow
         if (state.Selectable) _host.Choose(Channel, !state.Selected, IsShiftDown());
     }
 
+    /// <summary>The pointer let the row go somewhere else: while it was held, nothing said that it had left.</summary>
+    internal void LeaveHover()
+    {
+        _hovered = false;
+        Paint();
+    }
+
     private void Paint()
     {
         var marked = State is { } state && (state.Placing ? state.Moving : state.Selected);

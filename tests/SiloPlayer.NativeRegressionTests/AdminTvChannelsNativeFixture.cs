@@ -442,6 +442,7 @@ internal static partial class AdminTvChannelsNativeFixture
                 await Task.Delay(100);
                 var space = Bounds((FrameworkElement)Field(page, "_placingSpace")!, page);
                 Check(Near(Bounds(bar, page), space), $"the bar stands at its place ({Bounds(bar, page)} / {space})");
+                Check(bar.ActualHeight < 66, $"the bar is as high as its one line ({bar.ActualHeight})");
                 Check(Texts(page).Contains("Moving Midnight Movies") && Texts(page).Contains("Moving"), "the bar and the row say what is moved");
                 await CaptureAsync(root, "admin-tv-channels-placing-1440.png");
                 var scroll = (ScrollViewer)Field(page, "_scroll")!;
@@ -642,6 +643,7 @@ internal static partial class AdminTvChannelsNativeFixture
                     await Click(Find<Button>(dialog, "TvChannelsNumbersCancel"), reveal: false);
                     await Until(() => OpenDialog(root) == null, "the question closed");
                     Check(Rows(page).First().Opacity == 1 && Names(page)[0] == "Harbour News", "no row moved");
+                    Check(Rows(page).First() is Panel { Background: SolidColorBrush { Color.A: 0 } }, "the row that was dragged is not lit once the pointer let it go elsewhere");
 
                     await Until(() => OwnsForeground(), "the window in front");
                     var grip = (Control)Find<FrameworkElement>(page, "TvChannelGrip_ch-7")!;

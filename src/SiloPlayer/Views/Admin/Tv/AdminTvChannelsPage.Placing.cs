@@ -25,7 +25,7 @@ public sealed partial class AdminTvChannelsPage
     /// <summary>The bar's place in the page. The bar itself stands over the list and stays at the top once its place is scrolled past.</summary>
     private readonly Border _placingSpace = new() { Visibility = Visibility.Collapsed };
     private readonly TranslateTransform _placingAt = new();
-    private readonly Grid _placingRow = new() { ColumnSpacing = 16, RowSpacing = 12 };
+    private readonly Grid _placingRow = new() { ColumnSpacing = 16 };
     private readonly TextBlock _placingTitle = AdminTvChannelsUi.Text("", wrap: false);
     private readonly StackPanel _placingForm = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private TextBox _placingNumber = null!;
@@ -85,6 +85,7 @@ public sealed partial class AdminTvChannelsPage
     {
         // Under 640 px the number goes under the text.
         var beside = width >= 640;
+        _placingRow.RowSpacing = beside ? 0 : 12;
         Grid.SetRow(_placingForm, beside ? 0 : 1);
         Grid.SetColumn(_placingForm, beside ? 1 : 0);
         Grid.SetColumnSpan(_placingForm, beside ? 1 : 3);
@@ -260,6 +261,7 @@ public sealed partial class AdminTvChannelsPage
         _drag = null;
         _dragScroll.Stop();
         if (drag.Card != null) _dragLayer.Children.Remove(drag.Card);
+        if (drag is { Keyboard: false, Moving: true } && drag.Over != drag.From) _rows[drag.From].LeaveHover();
         _table.ShowDrop(null);
         HoldNews();
         OnChanged(AdminTvListChange.Rows);
