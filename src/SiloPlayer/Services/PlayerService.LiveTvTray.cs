@@ -5,7 +5,7 @@ namespace SiloPlayer.Services;
 public partial class PlayerService
 {
     /// <summary>The window a channel is on in, while something can stand beside its picture; null in a small or hidden player.</summary>
-    internal MpvVideoWindow? LiveStage => _live != null && State is PlayerState.Expanded or PlayerState.Fullscreen && _videoWindow is { } video && video.Hwnd != IntPtr.Zero ? video : null;
+    internal MpvVideoWindow? LiveStage => IsLiveTv && State is PlayerState.Expanded or PlayerState.Fullscreen && _videoWindow is { } video && video.Hwnd != IntPtr.Zero ? video : null;
 
     internal (string Server, string? ProfileId) LiveViewer => (_liveOwner.BaseUrl, _liveOwner.ProfileId);
 

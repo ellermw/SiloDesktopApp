@@ -21,11 +21,14 @@ internal static partial class LiveTvPlaybackNativeFixture
             new("m", "Movie Night", "5.5", "purple", 280) { Schedule = [new("one", 41, "The Long Crossing", now.AddSeconds(-40), now.AddHours(1)), new("later", 42, "Harbour Lights", now.AddHours(1), now.AddHours(2))] },
             new("b", "Garden", "6", "green", 100) { Program = "The Kitchen Garden" },
             new("x", "Late Show", "7", "blue", 210) { Schedule = [new("queued", 43, "Night Train", now, now.AddHours(1))] },
-        ], await LogoAsync());
+        ], await LogoAsync())
+        {
+            Lists = new() { OnAir = channel => new(channel.Schedule?.FirstOrDefault()?.Title ?? channel.Program) },
+        };
         server.AddFilm(41, 300, 30);
         server.AddFilm(42, 24, 160);
         server.AddFilm(43, 120, 330);
-        await WatchAsync(server, viewer => viewer.RunScheduledAsync());
+        await WatchAsync(server, viewer => viewer.RunScheduledAsync(), AddTray);
     }
 
     private sealed partial class Viewer
@@ -39,7 +42,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             {
                 await StepsAsync(AProgramIsJoinedWhereItsChannelIs, TheControlsAreTheLibrarysAndTheChannels, NothingGoesPastTheChannel, APauseFallsBehindAndLiveComesBack,
                     TheNextProgramFollowsOverTheLastPicture, AFileShorterThanItsSlotSaysSo, AStartThatFailsIsTriedAgainAndARefusedOneWaits, BothKindsOfChannelFollowEachOther,
-                    TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
+                    TheListOpensDuringAProgram, TheLastProgramGetsItsTurn, ExitDuringPreparationDoesNotPublishProgress, ExitLeavesNothingBehind);
             }
             finally { WeakReferenceMessenger.Default.UnregisterAll(this); }
         }
@@ -261,6 +264,26 @@ internal static partial class LiveTvPlaybackNativeFixture
             await ProgramPlays("The Long Crossing");
             Require(!server.Overlapped, "One kind of channel was started before the other was stopped.");
             Program.Log("PASS: channel up and down go through both kinds, and each gives its stream back before the other starts.");
+        }
+
+        private async Task TheListOpensDuringAProgram()
+        {
+            await ProgramPlays("The Long Crossing");
+            await OpenListAsync();
+            await StandsBesideThePicture();
+            Press(0x1B);
+            await Gone("Escape did not close the list over the program.");
+            Require((await screen.QueryAsync()).Scheduled && service.LiveChannelForTests()?.ChannelId == "m", "Escape left the program.");
+
+            Press(0x36); // Garden, channel 6.
+            await Until(() => Revealed, "A digit did not open the list over the program.");
+            Activate();
+            await Until(() => !Model.Busy && FocusedRow() == "b", "The list did not focus channel 6.");
+            await KeyAsync(Windows.System.VirtualKey.Enter, () => Tray == null, "Picking channel 6 did not close the list.");
+            await Watching("b");
+            await Gone("The list stayed over the picked channel.");
+            Press(PageDown);
+            await ProgramPlays("The Long Crossing");
         }
 
         private async Task TheLastProgramGetsItsTurn()

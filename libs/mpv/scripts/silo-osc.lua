@@ -885,6 +885,7 @@ end
 
 -- Compact transport and docked controls can sit outside the bottom HUD.
 function state.hit_hud(mx, my)
+    if state.live_tv.list_open() then return false end
     if state.live_tv.on then return state.live_tv.hit(mx, my) end
     if state.live_tv.on_program(mx, my) then return true end
     local layout = state.layout
@@ -2590,7 +2591,7 @@ local function render_osc()
     end
     if state.live_tv.on then return state.live_tv.render() end
     state.live_tv.tend_program()
-    if state.current_alpha <= 0.01 then
+    if state.live_tv.list_open() or state.current_alpha <= 0.01 then
         remove_chapter_thumbnail_overlay()
         remove_chapter_thumbnail_menu_overlays()
         trickplay.remove()
@@ -5949,8 +5950,8 @@ end
 -- Matches the webui player chrome (64x64 circle bg-black/50 + Play icon).
 render_pause_indicator = function()
     -- A continuing reload's spinner owns the centre; its freeze is not a viewer pause.
-    local should_show = state.pause and state.should_tick() and not state.live_tv.on and not state.translation_buffering
-        and not state.transport_reloading
+    local should_show = state.pause and state.should_tick() and not state.live_tv.on and not state.live_tv.list_open()
+        and not state.translation_buffering and not state.transport_reloading
         and state.current_alpha < 0.1 and not (state.touch_input and state.native_menu_request)
 
     if should_show == state.pause_indicator_shown then return end
@@ -6369,6 +6370,7 @@ local function toggle_transport_menu_from_button(mx, my)
 end
 
 local function focusable_transport_controls()
+    if state.live_tv.list_open() then return {} end
     compute_layout()
     if state.live_tv.on then return state.live_tv.focusable() end
     local L = state.layout
@@ -6588,6 +6590,7 @@ local function activate_transport_control(name, keyboard)
 end
 
 local function activate_controller_focus()
+    if state.live_tv.list_open() then return true end
     if native_menu_input("activate") then return true end
     if state.party_countdown then
         for _, item in ipairs(state.party_countdown_actions or {}) do
@@ -6650,7 +6653,7 @@ local function handle_mouse_down()
         return
     end
 
-    if state.osc_disabled then return end
+    if state.osc_disabled or state.live_tv.list_open() then return end
     if state.live_tv.on then return state.live_tv.mouse_down(mx, my) end
 
     -- The buffering-quality card (z=85) is drawn over Playback Info (z=60).
@@ -7071,7 +7074,7 @@ end
 local function handle_mouse_down_right()
     if state.native_menu_request or native_dialog_active() then return end
     if state.playback_failure_visible then return end
-    if state.osc_disabled then return end
+    if state.osc_disabled or state.live_tv.list_open() then return end
     local mx = state.mouse_x
     local my = state.mouse_y
 
@@ -8365,7 +8368,7 @@ local function setup_key_bindings()
         mp.commandv("add", "volume", "-5")
     end)
     mp.add_forced_key_binding("HOME", "silo-menu-home", function()
-        if native_menu_input("home") then return end
+        if state.live_tv.list_open() or native_menu_input("home") then return end
         if state.adjust_focused_volume("home") then return end
         if state.live_tv.on then return state.live_tv.earliest() end
         if state.playback_failure_visible then
@@ -8380,7 +8383,7 @@ local function setup_key_bindings()
         end
     end)
     mp.add_forced_key_binding("END", "silo-menu-end", function()
-        if native_menu_input("end") then return end
+        if state.live_tv.list_open() or native_menu_input("end") then return end
         if state.adjust_focused_volume("end") then return end
         if state.live_tv.on then
             if not state.live_tv.cover.on then state.live_tv.activate("btn_live") end
@@ -8415,7 +8418,7 @@ local function setup_key_bindings()
     end)
     mp.add_forced_key_binding("ESC", "silo-menu-escape", function()
         -- The list has the keys while it is open; one that comes here all the same closes it, not the player.
-        if state.live_tv.on and state.live_tv.browsing then return mp.commandv("script-message", "silo-live-list", "close") end
+        if state.live_tv.list_open() then return mp.commandv("script-message", "silo-live-list", "close") end
         if not close_keyboard_surface() then
             if state.skip_visible and (state.skip_label == "Skip Intro" or state.skip_label == "Watch Intro") then
                 -- Dismiss Ask just like timer expiry, without retiring the
@@ -8783,6 +8786,9 @@ function state.define_live_tv()
     function live.head_tile(sc, roomy) return math.floor((roomy and 48 or 40) * sc) end
 
     ---------------------------------------------------------------- what can be pressed
+
+    -- The list belongs to the channel, even when its program uses the library's controls.
+    function live.list_open() return live.browsing and (live.on or live.program ~= nil) end
 
     function live.enabled(name)
         local hud, covered = live.hud, live.cover.on == true
@@ -9343,7 +9349,7 @@ function state.define_live_tv()
 
     -- The host is told whether anybody sees the controls, of either kind of channel.
     local function tell_shown()
-        local shown = state.visible or state.current_alpha > 0.01
+        local shown = not live.browsing and (state.visible or state.current_alpha > 0.01)
         if live.told_shown == shown then return end
         live.told_shown = shown
         send("silo-live-controls", shown and "true" or "false")
@@ -9444,7 +9450,7 @@ function state.define_live_tv()
         live.cover_alpha = live.cover.on and 1 or math.max(0, live.cover_alpha - dt / config.fade_duration)
         draw_cover(now)
         tell_shown()
-        if state.current_alpha * live.uncovered() <= 0.01 then show_bitmap("head") end
+        if live.browsing or state.current_alpha * live.uncovered() <= 0.01 then show_bitmap("head") end
     end
 
     function live.draw_program(ass, L, W, sc, ma)
@@ -9458,7 +9464,7 @@ function state.define_live_tv()
     end
 
     function live.on_program(mx, my)
-        if not live.program then return false end
+        if not live.program or live.browsing then return false end
         local L = state.layout
         return (L.live_card and point_in_rect(mx, my, L.live_card)) or (L.btn_live and point_in_rect(mx, my, L.btn_live)) or false
     end
@@ -9617,9 +9623,11 @@ function state.define_live_tv()
         mp.register_script_message("osc-live-browsing", function(value, right, bottom)
             live.browsing = value == "true"
             live.taken = { right = clamp(tonumber(right) or 0, 0, 0.95), bottom = clamp(tonumber(bottom) or 0, 0, 0.95) }
-            if live.browsing then
+            if live.list_open() then
                 live.cancel_drag()
                 state.dragging_volume = false
+                state.pressed_control, state.controller_focus_name = nil, nil
+                if live.program then dismiss_transport_menus_for_fade() end
             end
             show_osc()
             request_tick()
@@ -9916,7 +9924,7 @@ local function setup_script_messages()
     -- any OSC chrome (bar, menu overlay, stats panel), we toggle pause so
     -- clicking the video body works like every other media player.
     mp.register_script_message("osc-video-click", function(x, y)
-        if state.native_menu_request or native_dialog_active() then return end
+        if state.live_tv.list_open() or state.native_menu_request or native_dialog_active() then return end
         if state.native_menu_pointer_block then return end
         if state.playback_failure_visible then return end
         if mp.get_time() <= (state.ignore_video_click_until or 0) then

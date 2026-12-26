@@ -73,6 +73,34 @@ public sealed partial class MpvOscRuntimeTests
         """));
 
     [Fact]
+    public void TheChannelListKeepsTheHudHiddenAcrossTheFirstPicture() => Assert.Equal("passed", Scheduled("""
+        hud({channels=true}) cover({busy=true}) shown(1)
+        handlers['osc-live-tile']('head', 'C:/head.bgra', '48', '5', '0')
+        handlers['osc-live-browsing']('true', '0.4', '0') shown(1)
+        s.duration, s.time_pos, s.idle = 7200, 3600, false
+        program() cover({on=false}) shown(0.15)
+        assert(live.cover_alpha > 0 and s.osc_overlay.data == '', 'the card returned during the fade')
+        handlers['osc-mouse-move'](600, 400, 'true') shown(1)
+        assert(live.cover_alpha == 0 and s.osc_overlay.data == '' and not bitmaps[20], 'the program HUD appeared beside the list')
+        for _, name in ipairs({'btn_live_list', 'btn_play'}) do
+            local r = s.layout[name]
+            assert(not s.hit_hud(r.x + r.w / 2, r.y + r.h / 2) and press(name) == '', name .. ' answered while hidden')
+        end
+        keys['silo-control-focus-next']()
+        assert(not s.controller_focus_name, 'a hidden control took focus')
+        sent = {} keys['silo-menu-escape']()
+        assert(table.concat(sent, '|') == 'silo-live-list close', 'Escape did not close just the list')
+        handlers['osc-live-browsing']('false') shown(1)
+        assert(bitmaps[20] and has(s.osc_overlay.data, 'Channels') and press('btn_live_list') == 'silo-live-list', 'the controls did not return')
+        sent = {} keys['silo-live-digit-6']()
+        assert(sent[1] == 'silo-live-list 6', 'the program lost the digit binding')
+        s.controller_focus_name = 'btn_play'
+        handlers['osc-live-browsing']('true', '0.4', '0') shown(1)
+        assert(not s.controller_focus_name and has(table.concat(sent, '|'), 'silo-live-controls false'), 'the hidden controls kept focus or were reported visible')
+        assert(s.osc_overlay.data == '' and not bitmaps[20], 'the list left the program HUD or its logo behind')
+        """));
+
+    [Fact]
     public void TheBarEndsWhereTheChannelIs() => Assert.Equal("passed", Scheduled("""
         on_air()
         local bar = s.layout.seek_bar
