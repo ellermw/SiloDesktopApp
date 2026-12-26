@@ -149,6 +149,16 @@ public sealed partial class PasswordRecoveryPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        if (e.Parameter is InvitationLinkEntry)
+        {
+            if (_auth.IsLoggedIn) ShowSignedInInvitation();
+            else
+            {
+                Render("invitation-link-entry", InvitationEntryTitle, () => ServerOriginDisplay.Format(_auth.ConfiguredServerUrl));
+                _invitationInput.Focus(FocusState.Programmatic);
+            }
+            return;
+        }
         var link = e.Parameter switch { string value => value, RecoveryNavigation value => value.Link, _ => null };
         if (!string.IsNullOrWhiteSpace(link)) _link.Text = link;
         _signInLink = AccountLinkToken.LooksLikeLink(link, AccountLinkToken.SignInPage);
@@ -165,11 +175,6 @@ public sealed partial class PasswordRecoveryPage : Page
             Render("sign-in-link-entry", () => AppStrings.Get("web.auth.signInLink.title", fallback: "Sign-in link"),
                 () => ServerOriginDisplay.Format(_auth.ConfiguredServerUrl));
             _signInLinkInput.Focus(FocusState.Programmatic);
-        }
-        else if (e.Parameter is InvitationLinkEntry)
-        {
-            Render("invitation-link-entry", InvitationEntryTitle, () => ServerOriginDisplay.Format(_auth.ConfiguredServerUrl));
-            _invitationInput.Focus(FocusState.Programmatic);
         }
         else if (_signInLink) RenderSignInLinkPrompt();
         else if (!string.IsNullOrWhiteSpace(_link.Text)) await LookupAsync();
@@ -358,9 +363,19 @@ public sealed partial class PasswordRecoveryPage : Page
 
     private static string InvitationEntryTitle() => AppStrings.Get("native.auth.invite.openLink", fallback: "Open invitation link");
 
+    private void ShowSignedInInvitation()
+    {
+        _invitationInput.Text = "";
+        Render("invitation-signed-in", InvitationEntryTitle, () => AppStrings.Get("native.auth.invite.signedIn",
+            fallback: "You’re already signed in. Sign out before opening an invitation."));
+        Localized.SetContent(_signIn, "web.ui.continue");
+        _signIn.Visibility = Visibility.Visible;
+    }
+
     private void OpenInvitationLink()
     {
-        if (!InviteDeepLink.TryParse(_invitationInput.Text, App.Services.GetRequiredService<SiloApiClient>().BaseUrl, out var invitation))
+        if (_auth.IsLoggedIn) { ShowSignedInInvitation(); return; }
+        if (!InviteDeepLink.TryParseWeb(_invitationInput.Text, _auth.ConfiguredServerUrl, out var invitation))
         {
             Error(() => AppStrings.Get("native.auth.invite.serverMismatch",
                 fallback: "This invitation could not be opened for the selected server. Select the server that issued it and open the link again."));
@@ -430,6 +445,12 @@ public sealed partial class PasswordRecoveryPage : Page
     private void BackToSignIn()
     {
         var navigation = App.Services.GetRequiredService<NavigationService>();
+        if (_state is "invitation-link-entry" or "invitation-signed-in")
+        {
+            if (_auth.IsLoggedIn) { navigation.NavigateReplacingCurrentEntry<ProfileSelectPage>(); return; }
+            if (navigation.CanGoBack && Frame.BackStack.LastOrDefault()?.SourcePageType == typeof(LoginPage))
+            { navigation.GoBack(); return; }
+        }
         if (_state == "link-unavailable") navigation.Navigate<PasswordRecoveryPage>(); else navigation.Navigate<LoginPage>();
     }
     private void ClearError() { _localizedStatus = null; _status.Text = ""; _status.Visibility = Visibility.Collapsed; }

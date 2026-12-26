@@ -37,9 +37,10 @@ internal static class InviteLinkEntryNativeFixture
         var api = new AuthApi(client); using var auth = new AuthService(client, api);
         var settingsApi = new SettingsApi(client);
         var settings = new SettingsService(Path.Combine(Program.ResultDirectory, "invite-link-settings"));
-        var navigation = new NavigationService();
+        var navigation = new NavigationService { CurrentPerson = () => (auth.IsLoggedIn, auth.SelectedProfileId) };
         using var services = new ServiceCollection().AddSingleton(client).AddSingleton(auth).AddSingleton(api).AddSingleton(settingsApi)
             .AddSingleton(new LoginViewModel(auth, api, settingsApi, client)).AddTransient<InviteClaimViewModel>()
+            .AddSingleton(new CatalogApi(client)).AddTransient<ProfileSelectViewModel>()
             .AddSingleton(settings).AddSingleton(navigation).AddSingleton(new ThemeService(settings, settingsApi)).BuildServiceProvider();
         field.SetValue(null, services);
         var frame = new Frame { Width = Widths[0], Height = 900, Background = (Brush)Application.Current.Resources["AppBackgroundBrush"] };
@@ -64,7 +65,26 @@ internal static class InviteLinkEntryNativeFixture
             }
             Program.Log("PASS: the sign-in card offers the invitation link beside the sign-in link.");
 
-            ((IInvokeProvider)new HyperlinkButtonAutomationPeer(invitationLink).GetPattern(PatternInterface.Invoke)).Invoke();
+            frame.Width = 320;
+            foreach (var scale in new[] { 1.0, 1.25 })
+            {
+                signInLink.FontSize *= scale;
+                invitationLink.FontSize *= scale;
+                await Task.Delay(200); frame.UpdateLayout();
+                var card = (Border)login.FindName("LoginCard");
+                var first = signInLink.TransformToVisual(card).TransformPoint(new(0, 0));
+                var second = invitationLink.TransformToVisual(card).TransformPoint(new(0, 0));
+                Check(second.Y >= first.Y + signInLink.ActualHeight + 4, $"The links did not wrap at 320px, scale {scale}.");
+                foreach (var link in new[] { signInLink, invitationLink })
+                {
+                    var left = link.TransformToVisual(card).TransformPoint(new(0, 0)).X;
+                    Check(left >= card.Padding.Left - 1 && left + link.ActualWidth <= card.ActualWidth - card.Padding.Right + 1 &&
+                        All<TextBlock>(link).Any(text => Equals(text.Text, link.Content) && text.ActualWidth > 0 && !text.IsTextTrimmed),
+                        $"A link caption is clipped at 320px, scale {scale}.");
+                }
+            }
+            frame.Width = Widths[^1];
+            Click(invitationLink);
             await Until(() => frame.Content is PasswordRecoveryPage { IsLoaded: true });
             var entry = (PasswordRecoveryPage)frame.Content;
             T Field<T>(string name) => (T)typeof(PasswordRecoveryPage).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(entry)!;
@@ -77,12 +97,16 @@ internal static class InviteLinkEntryNativeFixture
                 Field<Button>("_signIn").TransformToVisual(entry).TransformPoint(new(0, 0)).Y > open.TransformToVisual(entry).TransformPoint(new(0, 0)).Y,
                 "The way back is not below the link box and its button.");
 
-            input.Text = "https://another-server.invalid/invite#fixture-token";
-            Click(open);
-            await Task.Delay(150);
             var status = Field<TextBlock>("_status");
-            Check(status.Visibility == Visibility.Visible && status.Text.StartsWith("This invitation could not be opened for the selected server.", StringComparison.Ordinal) &&
-                ReferenceEquals(frame.Content, entry) && wire.Lookups == 0, "A link of another server was not refused in place.");
+            foreach (var foreign in new[] { "https://another-server.invalid/invite#fixture-token",
+                                            "silo://invite?server=https%3A%2F%2Fanother-server.invalid&token=fixture-token" })
+            {
+                input.Text = foreign;
+                Click(open);
+                await Task.Delay(150);
+                Check(status.Visibility == Visibility.Visible && status.Text.StartsWith("This invitation could not be opened for the selected server.", StringComparison.Ordinal) &&
+                    ReferenceEquals(frame.Content, entry) && client.BaseUrl == Server && wire.Lookups == 0, "A link of another server was not refused in place.");
+            }
             foreach (var width in Widths)
             {
                 frame.Width = width; await Task.Delay(200); frame.UpdateLayout();
@@ -95,6 +119,43 @@ internal static class InviteLinkEntryNativeFixture
             await Until(() => frame.Content is InviteClaimPage { IsLoaded: true } claim && wire.Lookups == 1 && !claim.ViewModel.IsLoading && claim.ViewModel.Invitation != null);
             Check(input.Text.Length == 0, "The pasted token stayed in the box after leaving.");
             Program.Log("PASS: the selected server's link opens the invitation page with its token.");
+
+            wire.OAuthOnly = true;
+            var retries = 0;
+            var request = new LoginNavigationRequest(new() { Url = Server, Name = "Fixture Silo" }, SessionRestoreUnavailable: true,
+                RetryRestoreAsync: _ => { ++retries; return Task.FromResult(false); });
+            navigation.Navigate<LoginPage>(request);
+            await Until(() => frame.Content is LoginPage { IsLoaded: true, ViewModel.ProvidersReady: true });
+            Click((HyperlinkButton)((LoginPage)frame.Content).FindName("InvitationLink"));
+            await Until(() => frame.Content is PasswordRecoveryPage { IsLoaded: true });
+            entry = (PasswordRecoveryPage)frame.Content;
+            Click(Field<Button>("_signIn"));
+            await Until(() => frame.Content is LoginPage { IsLoaded: true, ViewModel.ProvidersReady: true });
+            login = (LoginPage)frame.Content;
+            Check(ReferenceEquals(login.ViewModel.NavigationRequest, request) && login.ViewModel.SessionRestoreUnavailable &&
+                login.ViewModel.OAuthProviders.Count == 1 && !login.ViewModel.ShowPasswordForm && !login.ViewModel.ShouldAutoRedirect && wire.OAuthStarts == 0,
+                "Cancelling invitation entry lost the saved-session request or started OAuth.");
+            var retry = (Button)login.FindName("RetryRestoreButton");
+            Check(retry.ActualWidth > 0 && retry.IsEnabled, "The saved-session retry button is not available.");
+            Click(retry);
+            await Until(() => retries == 1);
+            Program.Log("PASS: invitation cancellation preserves saved-session retry on an OAuth-only server.");
+
+            wire.OAuthOnly = false;
+            auth.SetCurrentUser(new() { Id = "fixture-user", Username = "fixture" });
+            // Forward can still reach the cancelled entry if a session starts while login is visible.
+            navigation.GoForwardImmediately();
+            await Until(() => frame.Content is PasswordRecoveryPage { IsLoaded: true });
+            entry = (PasswordRecoveryPage)frame.Content;
+            Check(Field<Button>("_signOut").Visibility == Visibility.Collapsed && Field<StackPanel>("_invitationEntry").Visibility == Visibility.Collapsed &&
+                Field<Button>("_signIn").ActualWidth > 0, "A signed-in invitation exposed password reset or another invitation form.");
+            Click(Field<Button>("_signIn"));
+            await Until(() => frame.Content is ProfileSelectPage { IsLoaded: true });
+            navigation.GoBack();
+            await Until(() => frame.Content is LoginPage { IsLoaded: true });
+            Check(((HyperlinkButton)((LoginPage)frame.Content).FindName("InvitationLink")).Visibility == Visibility.Collapsed &&
+                auth.CurrentUser?.Id == "fixture-user" && auth.SelectedProfileId == null, "Back from the picker exposed invitation entry while signed in.");
+            Program.Log("PASS: revisiting login before choosing a profile hides invitation entry.");
         }
         finally
         {
@@ -118,6 +179,7 @@ internal static class InviteLinkEntryNativeFixture
     }
 
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
+    private static void Click(HyperlinkButton link) => ((IInvokeProvider)new HyperlinkButtonAutomationPeer(link).GetPattern(PatternInterface.Invoke)).Invoke();
     private static void Click(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
     private static async Task Until(Func<bool> condition)
     {
@@ -134,10 +196,15 @@ internal static class InviteLinkEntryNativeFixture
     private sealed class Wire : HttpMessageHandler
     {
         internal int Lookups;
+        internal bool OAuthOnly;
+        internal int OAuthStarts;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v2/system/identity") ++OAuthStarts;
+            if (path == "/api/v2/auth/providers" && OAuthOnly)
+                return Reply(new { items = new[] { new { id = "fixture", display_name = "Fixture", mode = "oauth", installation_id = 1 } }, password_login = false });
             if (path == "/api/v2/auth/providers") return Reply(new { items = Array.Empty<object>(), password_login = true });
             if (path == "/api/v2/theme/branding") return Reply(new { server_name = "Fixture Silo" });
             if (path == "/api/v2/auth/signup") return Reply(new { enabled = false });
