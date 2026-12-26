@@ -9323,6 +9323,14 @@ function state.define_live_tv()
         draw_rect(ass, x2 - edge, y1, x2, y2, config.accent_color, "10", ma)
     end
 
+    -- The host is told whether anybody sees the controls, of either kind of channel.
+    local function tell_shown()
+        local shown = state.visible or state.current_alpha > 0.01
+        if live.told_shown == shown then return end
+        live.told_shown = shown
+        send("silo-live-controls", shown and "true" or "false")
+    end
+
     function live.render()
         compute_layout()
         local L, W, H, sc = state.layout, state.osd_width, state.osd_height, ui_scale()
@@ -9353,14 +9361,6 @@ function state.define_live_tv()
         draw_top(ass, L, ma)
         draw_focus(ass, L, sc, ma)
         set_osc_overlay(ass.text, W, H)
-    end
-
-    -- The cover goes and comes over either kind of channel, and the host is told whether anybody sees the controls.
-    local function tell_shown()
-        local shown = state.visible or state.current_alpha > 0.01
-        if live.told_shown == shown then return end
-        live.told_shown = shown
-        send("silo-live-controls", shown and "true" or "false")
     end
 
     ---------------------------------------------------------------- a program of a scheduled channel
