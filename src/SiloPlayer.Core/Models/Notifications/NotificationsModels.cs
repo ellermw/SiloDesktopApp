@@ -161,7 +161,11 @@ public sealed class NotificationCapability
     public NotificationPluginDestinationCapability PluginDestinations { get; set; } = new();
     public NotificationAccountChannelCapability Email { get; set; } = new();
     public NotificationAccountChannelCapability Discord { get; set; } = new();
+    [JsonPropertyName("batch_read")]
+    public bool BatchRead { get; set; }
 }
+
+public sealed record NotificationReadBatchResult(int Marked);
 
 public sealed class NotificationSeriesCapability
 {
