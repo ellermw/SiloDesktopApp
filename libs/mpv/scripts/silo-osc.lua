@@ -2481,7 +2481,10 @@ function state.draw_back_pill(ass, L, master_alpha, sc)
     local label = pill.whole and state.companion.back or truncate_display_text(state.companion.back, L.btn_back_x.x - text_x, size)
     draw_text(ass, text_x, cy, ass_escape_text(label),
         size, config.text_color, "00", master_alpha, 4, nil, true, bolder_weight.label)
-    draw_exit_icon(ass, L.btn_back_x.cx, cy, math.floor(20 * sc), config.text_color, "00", master_alpha)
+    -- Lucide X, in the arrow's own stroke.
+    local close_x, reach = L.btn_back_x.cx, 6 * u
+    draw_diagonal_stroke(ass, close_x - reach, cy - reach, close_x + reach, cy + reach, thickness, config.text_color, "00", master_alpha)
+    draw_diagonal_stroke(ass, close_x - reach, cy + reach, close_x + reach, cy - reach, thickness, config.text_color, "00", master_alpha)
 end
 
 -- A skip pill, a failure or a cover holds the viewer's attention: the chip waits.

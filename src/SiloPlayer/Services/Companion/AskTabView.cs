@@ -263,21 +263,31 @@ internal sealed partial class AskTabView : CompanionTabView
         _answer.FontSize = 15 * CompanionParts.TextScale;
         _answer.LineHeight = 28 * CompanionParts.TextScale;
         var paragraph = new Paragraph();
+        // The marks run with the answer, which can be in a language of the other direction than the panel.
+        var direction = StartsRightToLeft(answer) ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         var pieces = Citation().Split(answer);
         for (var index = 0; index < pieces.Length; index++)
         {
             if (pieces[index].Length == 0) continue;
             if (index % 2 == 0) paragraph.Inlines.Add(new Run { Text = pieces[index] });
-            else paragraph.Inlines.Add(new InlineUIContainer { Child = Marks(pieces[index]) });
+            else paragraph.Inlines.Add(new InlineUIContainer { Child = Marks(pieces[index], direction) });
         }
         _answer.Blocks.Add(paragraph);
     }
 
+    /// <summary>The direction of the first letter, as <c>dir="auto"</c> takes it.</summary>
+    private static bool StartsRightToLeft(string text)
+    {
+        foreach (var rune in text.EnumerateRunes())
+            if (System.Text.Rune.IsLetter(rune)) return rune.Value is >= 0x0590 and <= 0x08FF or >= 0xFB1D and <= 0xFDFF or >= 0xFE70 and <= 0xFEFF or >= 0x10800 and <= 0x10FFF or >= 0x1E800 and <= 0x1EFFF;
+        return false;
+    }
+
     /// <summary>A mark never wraps away from the punctuation after it: they are one part of the line.</summary>
-    private StackPanel Marks(string piece)
+    private StackPanel Marks(string piece, FlowDirection direction)
     {
         // An inline part stands on the text's baseline; the marks belong on the middle of the line.
-        var group = new StackPanel { Orientation = Orientation.Horizontal, Height = 24, RenderTransform = new TranslateTransform { Y = 6 } };
+        var group = new StackPanel { Orientation = Orientation.Horizontal, Height = 24, FlowDirection = direction, RenderTransform = new TranslateTransform { Y = 6 } };
         foreach (Match pin in Mark().Matches(piece))
         {
             var digits = pin.Groups[1].Value;

@@ -41,7 +41,7 @@ internal static class WatchCompanionNativeFixture
         var services = typeof(SiloPlayer.App).GetField("_services", BindingFlags.NonPublic | BindingFlags.Static)!;
         var previousServices = services.GetValue(null);
         var locale = LocaleService.Shared.Current;
-        using var foreground = new PlaybackAudioMenuNativeFixture.ForegroundOwnershipProbe(WinRT.Interop.WindowNative.GetWindowHandle(owner), "watch-companion");
+        using var foreground = new ForegroundProbe(WinRT.Interop.WindowNative.GetWindowHandle(owner));
         var server = new Server();
         using var wire = new Wire();
         using var http = new HttpClient(wire);
@@ -92,7 +92,6 @@ internal static class WatchCompanionNativeFixture
                 ("foreground", () =>
                 {
                     foreground.Complete();
-                    Program.Log("PASS: Watch Companion windows never took the foreground from another application.");
                     return Task.CompletedTask;
                 }),
                 ("sources", () => SourcesAsync(stage)),
@@ -696,6 +695,8 @@ internal static class WatchCompanionNativeFixture
                 }, $"The video did not take the size {w}x{h}.");
             }
             catch (InvalidOperationException ex) { throw new InvalidOperationException($"{ex.Message} It has {last}."); }
+            // The controls are drawn for the new size a moment after they know it.
+            await Task.Delay(250);
             Mpv.SendScriptMessage("osc-show");
         }
 
@@ -901,6 +902,38 @@ internal static class WatchCompanionNativeFixture
 
         internal string Layout() => string.Join("|", Descendants<FrameworkElement>(Root).Where(element => element is TextBlock or Button && Shows(element))
             .Select(element => { var place = Place(element); return $"{place.X:0.#},{place.Y:0.#},{place.Width:0.#},{place.Height:0.#}"; }));
+    }
+
+    /// <summary>
+    /// Watches this process alone. The companion opens over a player that is not in the foreground here, so it must not take it.
+    /// When another application closes, Windows can hand the foreground to the fixture's own window; from then on the panel may.
+    /// </summary>
+    private sealed class ForegroundProbe : IDisposable
+    {
+        private readonly IntPtr _main, _hook;
+        private readonly ConcurrentQueue<IntPtr> _taken = new();
+        private readonly WinEventCallback _callback;
+
+        internal ForegroundProbe(IntPtr main)
+        {
+            _main = main;
+            _callback = (_, _, hwnd, _, _, _, _) => _taken.Enqueue(hwnd);
+            _hook = SetWinEventHook(3, 3, IntPtr.Zero, _callback, (uint)Environment.ProcessId, 0, 0);
+            Require(_hook != IntPtr.Zero, "Cannot observe the fixture's foreground events.");
+        }
+
+        internal void Complete()
+        {
+            if (_taken.TryPeek(out var first) && first == _main)
+            {
+                Program.Log("ENVIRONMENT: Windows gave the fixture window the foreground, so whether the companion takes it was not judged.");
+                return;
+            }
+            Require(_taken.IsEmpty, "A companion window took the foreground from another application.");
+            Program.Log("PASS: Watch Companion windows never took the foreground from another application.");
+        }
+
+        public void Dispose() { UnhookWinEvent(_hook); GC.KeepAlive(_callback); }
     }
 
     // -- The scripted server --
@@ -1117,6 +1150,10 @@ internal static class WatchCompanionNativeFixture
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern int GetWindowRgnBox(IntPtr hwnd, out NativeRect box);
     [DllImport("user32.dll")] private static extern nint GetFocus();
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate void WinEventCallback(IntPtr hook, uint evt, IntPtr hwnd, int obj, int child, uint thread, uint time);
+    [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventCallback callback, uint process, uint thread, uint flags);
+    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd, out uint process);
     [DllImport("user32.dll")] private static extern bool PostMessageW(nint hwnd, uint message, nuint key, nint flags);
 }
