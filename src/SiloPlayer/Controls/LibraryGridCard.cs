@@ -81,11 +81,18 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         private set
         {
             if (ReferenceEquals(_mediaItem, value)) return;
+            if (_mediaItem != null) _mediaItem.ArtworkUrlsChanged -= OnArtworkUrlsChanged;
             _mediaItem = value;
+            if (value != null) value.ArtworkUrlsChanged += OnArtworkUrlsChanged;
             MediaItemChanged?.Invoke();
         }
     }
     public event Action? MediaItemChanged;
+    // A refresh that keeps this item brings freshly signed addresses: a picture that could not be had is asked for again.
+    private void OnArtworkUrlsChanged(object? sender, EventArgs e)
+    {
+        if (IsLoaded && _posterImage.Source == null) RestartArtwork();
+    }
     public string? SortKey { get; private set; }
 
     public LibraryGridCard()
@@ -278,6 +285,8 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             overlays.Changed += OverlayPreferences_Changed;
             // A cached library can reuse its bound cards after a trip to Settings.
             RefreshOverlayPreferences();
+            RefreshAddedAgo();
+            FollowAddedAgo();
         };
         Unloaded += (_, _) =>
         {
@@ -285,6 +294,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
             CancelPosterLoad(clearImage: false);
             CancelPlaybackPrefetch();
             App.Services.GetRequiredService<CardOverlayService>().Changed -= OverlayPreferences_Changed;
+            FollowAddedAgo();
         };
     }
 
@@ -333,6 +343,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         _episodeTitleText.Text = episodeTitle ?? "";
         _episodeTitleText.Visibility = episodeTitle is null ? Visibility.Collapsed : Visibility.Visible;
         BindLibrarySubtitle(item);
+        FollowAddedAgo();
         SetTop(_subtitleText, _posterHeight + (episodeTitle is null ? 34 : 56));
         ApplyCardPresentation();
         UpdateOverlays(item);
@@ -411,6 +422,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         CancelPlaybackPrefetch();
         MediaItem = null;
         SortKey = null;
+        FollowAddedAgo();
         IsHitTestVisible = false;
         Opacity = 0.55;
         _moreButton.Visibility = Visibility.Collapsed;
@@ -434,6 +446,7 @@ public sealed partial class LibraryGridCard : Canvas, IMediaItemOwner
         CancelPlaybackPrefetch();
         MediaItem = null;
         SortKey = null;
+        FollowAddedAgo();
         IsHitTestVisible = false;
         Opacity = 1;
         _moreButton.Visibility = Visibility.Collapsed;

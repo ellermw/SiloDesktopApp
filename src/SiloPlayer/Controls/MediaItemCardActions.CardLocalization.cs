@@ -30,7 +30,7 @@ public static partial class MediaItemCardActions
             ? DateTimeDisplay.FormatDate(date, medium: true) : null;
         return sort switch
         {
-            "added_at" or "recently_added" => RelativeDate(item.AddedAt) ?? Fallback(),
+            "added_at" or "recently_added" => AddedAgoText.Format(item.AddedAt, DateTimeOffset.UtcNow) ?? Fallback(),
             "title" or "sort_title" => Fallback(),
             "year" => item.Year > 0 ? item.Year.ToString(AppStrings.FormatCulture) : Fallback(),
             "runtime" => (item.SortMetrics?.RuntimeMinutes ?? item.Runtime) is int runtime && runtime > 0 ? Runtime(runtime) : Fallback(),
@@ -54,15 +54,9 @@ public static partial class MediaItemCardActions
         };
     }
 
-    internal static string? RelativeDate(string? value)
-    {
-        if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) return null;
-        var elapsed = DateTimeOffset.UtcNow - date;
-        if (elapsed.TotalMinutes < 1) return AppStrings.Get("web.common.date.justNow");
-        var key = elapsed.TotalHours < 1 ? "web.common.date.minutesAgo" : elapsed.TotalDays < 1 ? "web.common.date.hoursAgo" : "web.common.date.daysAgo";
-        var count = (int)(elapsed.TotalHours < 1 ? elapsed.TotalMinutes : elapsed.TotalDays < 1 ? elapsed.TotalHours : elapsed.TotalDays);
-        return AppStrings.Get(key, new Dictionary<string, object?> { ["count"] = count, ["count_text"] = count.ToString("N0", AppStrings.FormatCulture) });
-    }
+    /// <summary>Whether a card sorted this way counts the time since its title was added.</summary>
+    internal static bool ShowsAddedAgo(MediaItem? item, string? sort) =>
+        sort is "added_at" or "recently_added" && !string.IsNullOrEmpty(item?.AddedAt);
 
     internal static string UpcomingSubtitle(SectionItemUpcomingEvent upcoming)
         => SiloPlayer.Core.Services.MediaItemDisplayText.FormatUpcomingSubtitle(upcoming);
