@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using CommunityToolkit.Mvvm.Messaging;
+using Microsoft.Extensions.DependencyInjection;
 using SiloPlayer.Messaging;
 using SiloPlayer.Services;
 
@@ -196,7 +196,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             var refusals = 0;
             server.RefusePlay = () => Interlocked.Increment(ref refusals) == 1 ? ("dependency_unavailable", true) : null;
             var now = DateTimeOffset.UtcNow;
-            Show(new("four", 41, "The Long Crossing", now.AddSeconds(-20), now.AddHours(1)));
+            Show(new LiveTvPlaybackServer.Showing("four", 41, "The Long Crossing", now.AddSeconds(-20), now.AddHours(1)));
             service.LiveChannelForTests()!.SetShown(false);
             service.LiveChannelForTests()!.SetShown(true);
             var state = await screen.Until(state => state.Cover && state.Title.Length > 0, "A start that failed was not said.");
@@ -205,7 +205,7 @@ internal static partial class LiveTvPlaybackNativeFixture
 
             server.RefusePlay = () => ("no_compatible_route", false);
             now = DateTimeOffset.UtcNow;
-            Show(new("five", 43, "Night Train", now.AddSeconds(-10), now.AddHours(1)));
+            Show(new LiveTvPlaybackServer.Showing("five", 43, "Night Train", now.AddSeconds(-10), now.AddHours(1)));
             service.LiveChannelForTests()!.SetShown(false);
             service.LiveChannelForTests()!.SetShown(true);
             state = await screen.Until(state => state.Cover && state.Title.Length > 0 && state.Detail.Contains("next program", StringComparison.Ordinal), "A refused start was not said.");
@@ -216,7 +216,7 @@ internal static partial class LiveTvPlaybackNativeFixture
             Require(server.PlayStarts.Count == starts, "A refused program was tried again.");
             server.RefusePlay = null;
             now = DateTimeOffset.UtcNow;
-            Show(new("six", 41, "The Long Crossing", now.AddSeconds(-60), now.AddHours(1)));
+            Show(new LiveTvPlaybackServer.Showing("six", 41, "The Long Crossing", now.AddSeconds(-60), now.AddHours(1)));
             await ProgramPlays("The Long Crossing");
             Program.Log("PASS: a start that failed in passing is tried again by itself; a refused one is not, and the next program plays.");
         }
