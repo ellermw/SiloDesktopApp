@@ -43,6 +43,12 @@ public sealed partial class MpvOscRuntimeTests
         assert(L.live_head.bottom < L.seek_bar.draw_y and L.btn_play.y > 60 * (s.osd_width > 1920 and 1.4 or 1), 'the head is not over the bar')
         local ass = s.osc_overlay.data
         for _, text in ipairs({'Harbour One', 'The Lighthouse (2024)', 'Up next', 'LIVE', '1:00:00'}) do assert(has(ass, text), text .. ' is not drawn') end
+        -- The end of the file is told in the channel's zone, by its name.
+        local now_at = os.time
+        os.time = function(at) return at and now_at(at) or 1767340800 end
+        program({zone_seconds=3600, zone='CET'}) shown()
+        os.time = now_at
+        assert(has(s.osc_overlay.data, '10:00 AM CET') or has(s.osc_overlay.data, '10:00 am CET'), 'the end of the file in another zone')
         assert(not has(ass, 'A subtitle of the library') and not has(ass, 'Middle'), 'the library title is there too')
         """, width, height));
 

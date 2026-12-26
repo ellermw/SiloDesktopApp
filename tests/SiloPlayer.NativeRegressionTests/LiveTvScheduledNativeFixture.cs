@@ -101,6 +101,9 @@ internal static partial class LiveTvPlaybackNativeFixture
             await screen.CaptureAsync("scheduled-hud-wide.png");
             // The file says that it is all intro: nothing is skipped or offered for a channel.
             Require(service.ActiveIntro == null && service.Versions.Count == 1 && service.DesiredVideoPlaybackRate == 1 && !service.HasNextEpisodeForCurrentPlayback, "A marker, a version or a next title is left.");
+            await MenuAsync("btn_quality", "quality", rows => Require(rows.Length >= 2 && rows.All(row => row.Id != "speed" && row.Section != "Source file"), "The settings offer a speed or a version: " + string.Join(", ", rows)));
+            await MenuAsync("btn_more", "more", rows => Require(rows.Any(row => row.Id == "stats") && rows.All(row => row.Id is not ("pip" or "report")), "More offers what a channel has not: " + string.Join(", ", rows)));
+            await MenuAsync("btn_cc", "subtitles", rows => Require(rows.Length == 1, "The subtitles are not the file's."), text => Require(!text.Contains("Add Subtitles", StringComparison.Ordinal) && text.Contains("Appearance", StringComparison.Ordinal), "The subtitle menu changes the library's file: " + text));
             foreach (var (width, height, name) in new[] { (900, 600, "middle"), (620, 480, "narrow") })
             {
                 window.AppWindow.ResizeClient(new(width, height));
@@ -257,6 +260,28 @@ internal static partial class LiveTvPlaybackNativeFixture
             Require(saved.Length == 0, "Something was saved for the title: " + string.Join(", ", saved.Select(call => call.ToString())));
             Require(server.PlayStarts.All(start => start.GetProperty("origin").GetString() == "tv" && start.GetProperty("progress_persistence").GetString() == "client"), "A start did not say that it is a channel's.");
             Program.Log($"PASS: Exit stops the program and asks for nothing more; {server.PlayStarts.Count} starts all said they were a channel's, and no progress, watched state or track choice was kept.");
+        }
+
+        /// <summary>Opens one of the library's menus from its button, looks at what it offers and closes it.</summary>
+        private async Task MenuAsync(string button, string name, Action<(string Id, string Section)[]> check, Action<string>? words = null)
+        {
+            await screen.ShowControls();
+            await ClickAsync(button);
+            object? menu = null;
+            await Until(() => (menu = Get(service, "_nativeMenu")) != null, $"The {name} menu did not open.");
+            static string Of(object row, string property) => (string)row.GetType().GetProperty(property, Private | System.Reflection.BindingFlags.Public)!.GetValue(row)!;
+            check([.. ((System.Collections.IEnumerable)Get(menu!, "_choices")!).Cast<object>().Select(row => (Of(row, "Id"), Of(row, "Section")))]);
+            var root = (Microsoft.UI.Xaml.FrameworkElement)Get(menu!, "_root")!;
+            await Until(() => root.IsLoaded, $"The {name} menu has nothing in it.");
+            await Task.Delay(200);
+            words?.Invoke(string.Join(" / ", Descendants(root).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().Select(text => text.Text)));
+            if (ReferenceEquals(menu, Get(service, "_nativeMenu")))
+            {
+                await CaptureAsync(root, $"scheduled-menu-{name}.png");
+                Call(menu!, "Input", "cancel");
+            }
+            await Until(() => Get(service, "_nativeMenu") == null, $"The {name} menu did not close.");
+            await Task.Delay(200);
         }
 
         /// <summary>A press on the library's own bar, at this second of the file.</summary>

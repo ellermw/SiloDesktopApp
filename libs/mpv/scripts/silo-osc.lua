@@ -853,7 +853,10 @@ local function end_time_label(position)
     local speed = 1
     if not state.watch_party then speed = tonumber(mp.get_property_number("speed", 1)) or 1 end
     if not (speed > 0) then speed = 1 end
-    local finish = os.date("*t", math.floor(os.time() + remaining / speed))
+    -- A channel's times are in one zone, which it names: this one agrees with its head's.
+    local zone = state.live_tv.program
+    local at = math.floor(os.time() + remaining / speed)
+    local finish = zone and os.date("!*t", at + (tonumber(zone.zone_seconds) or 0)) or os.date("*t", at)
     if type(finish) ~= "table" then return nil end
     local text
     if state.end_time_clock == "24h" then
@@ -863,6 +866,7 @@ local function end_time_label(position)
         if hour == 0 then hour = 12 end
         text = string.format("%d:%02d %s", hour, finish.min, finish.hour < 12 and i18n.format("am") or i18n.format("pm"))
     end
+    if zone and tostring(zone.zone or "") ~= "" then text = text .. " " .. zone.zone end
     return (state.end_time_template:gsub("{time}", function() return text end))
 end
 

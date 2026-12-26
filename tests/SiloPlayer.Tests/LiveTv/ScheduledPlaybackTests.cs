@@ -110,6 +110,8 @@ public sealed class ScheduledPlaybackTests
         Assert.True(kit.Bar.GetProperty("on").GetBoolean());
         Assert.True(kit.Bar.GetProperty("at_live").GetBoolean());
         Assert.Equal(2045, kit.Bar.GetProperty("edge").GetDouble());
+        Assert.Equal(0, kit.Bar.GetProperty("zone_seconds").GetDouble());
+        Assert.Equal("UTC", kit.Bar.GetProperty("zone").GetString());
         // The controls are the library's before the cover goes.
         Assert.True(kit.Channels.Screen.Messages.LastIndexOf("osc-live-program") < kit.Channels.Screen.Messages.LastIndexOf("osc-live-cover"));
         kit.Play(3);

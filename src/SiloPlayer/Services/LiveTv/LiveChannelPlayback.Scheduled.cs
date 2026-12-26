@@ -126,15 +126,21 @@ public sealed partial class LiveChannelPlayback
     /// <summary>What the library's controls need to know of the channel around a program.</summary>
     /// <param name="On">The program has its picture: the controls are the library's.</param>
     /// <param name="Edge">The second of the file the channel is at, whole: the bar is dark beyond it.</param>
-    private sealed record ProgramBar(bool On, bool AtLive, double Edge);
+    /// <param name="ZoneSeconds">The zone the channel's times are in, ahead of UTC: the time the file ends is told in the same.</param>
+    /// <param name="Zone">That zone in a few letters.</param>
+    private sealed record ProgramBar(bool On, bool AtLive, double Edge, double ZoneSeconds, string Zone);
 
     private void PublishProgram()
     {
         if (_stopped || _moving > 0 || _programs is not { } programs) return;
-        var bar = programs.HasPicture
+        var bar = new ProgramBar(false, true, 0, 0, "");
+        if (programs.HasPicture)
+        {
+            var now = DateTimeOffset.FromUnixTimeMilliseconds(_serverClock.NowMs);
             // Nobody sees the bar while the controls are away. It is right again as they come up.
-            ? new ProgramBar(true, programs.AtLive, _controlsShown || _saidProgram is not { On: true } said ? Math.Floor(programs.LivePosition) : said.Edge)
-            : new ProgramBar(false, true, 0);
+            var edge = _controlsShown || _saidProgram is not { On: true } said ? Math.Floor(programs.LivePosition) : said.Edge;
+            bar = new(true, programs.AtLive, edge, _deps.Times().Zone.GetUtcOffset(now).TotalSeconds, _deps.ZoneLabel(now));
+        }
         if (bar == _saidProgram || (!bar.On && _saidProgram == null)) return;
         _saidProgram = bar;
         _surface.Send("osc-live-program", JsonSerializer.Serialize(bar, BarJson));
