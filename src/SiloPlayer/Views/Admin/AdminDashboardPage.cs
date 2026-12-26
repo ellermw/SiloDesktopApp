@@ -39,6 +39,7 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
     private readonly DashboardLayoutWrites? _writes = WritesFromServices();
     private readonly AdminTvSourceAttention? _sourceAttention = SourceAttentionFromServices();
     private bool _followsSources;
+    private string? _attentionKey;
     private readonly ToastService? _toast;
     private readonly IDashboardLayoutCache _cache;
     private readonly TimeProvider _time;
@@ -572,10 +573,13 @@ public sealed partial class AdminDashboardPage : Page, IAdminGutterScrollPage
     private void RenderAttention()
     {
         // Sources of live channels come before the settings, and cannot be hidden.
-        _attention.Content = _store is { } store
-            ? DashboardAttentionNotice.Create([.. _sourceAttention?.Items ?? [], .. store.Attention().Visible], store.AttentionSaving, item => _store?.DismissAttention(item),
-                _grid.Mode, _viewportWidth, OpenHrefFor)
-            : null;
+        DashboardHealthItem[] items = _store is { } store ? [.. _sourceAttention?.Items ?? [], .. store.Attention().Visible] : [];
+        var saving = _store?.AttentionSaving == true;
+        // A read that says the same draws nothing anew: the keyboard stays on the entry it is on.
+        var key = items.Length == 0 ? "" : string.Join('\n', items.Append<object>(saving).Append(_grid.Mode).Append(_viewportWidth >= 1280));
+        if (key == _attentionKey) return;
+        _attentionKey = key;
+        _attention.Content = DashboardAttentionNotice.Create(items, saving, item => _store?.DismissAttention(item), _grid.Mode, _viewportWidth, OpenHrefFor);
         _attention.Visibility = _attention.Content == null ? Visibility.Collapsed : Visibility.Visible;
     }
 

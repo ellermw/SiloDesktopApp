@@ -87,6 +87,9 @@ public abstract class AdminTvSourcesModel : IDisposable
 
     private protected virtual void ShownChanged() { }
 
+    /// <summary>A write is on its way. A page that is left meanwhile lets it be answered before it suspends its model: ending the request would not undo it.</summary>
+    public virtual bool IsWriting => false;
+
     /// <summary>Takes the authority of the administrator, and starts following the lists every one of these pages needs.</summary>
     private protected MonitorAuthorityLease OpenOwner()
     {

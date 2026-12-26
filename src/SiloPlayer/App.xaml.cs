@@ -435,6 +435,7 @@ public partial class App : Application
         services.AddAdminHomeSections();
         services.AddAdminUserResources();
         services.AddAdminRequests();
+        services.AddAdminTvSources();
         services.AddAdminIssues();
         services.AddAdminLiveTvSettings();
 

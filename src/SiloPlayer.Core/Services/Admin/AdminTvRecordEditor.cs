@@ -348,6 +348,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
     // --- On and off ---------------------------------------------------------------------------------
 
     public bool IsSwitching { get; private set; }
+    public override bool IsWriting => IsBusy || IsSwitching || IsDeleting || Refresh.Phase == AdminTvRefreshPhase.Starting;
     /// <summary>Whether the switch of the page's header can be used.</summary>
     public bool CanSwitch => Record != null && !IsBusy && !HasConflict && !IsSwitching && !IsDeleted;
 

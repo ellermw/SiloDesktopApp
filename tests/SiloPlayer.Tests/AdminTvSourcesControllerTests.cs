@@ -142,6 +142,33 @@ public sealed class AdminTvSourcesControllerTests
         Assert.False(page.IsSwitching);
     });
 
+    /// <summary>A page that is left while a write runs waits for its answer: until then the model says that one is on its way.</summary>
+    [Fact]
+    public void AWriteIsSaidToRunUntilItWasAnswered() => Run(async () =>
+    {
+        using var bench = new AdminTvSourcesBench();
+        bench.Server.Sources = [AdminTvSourcesServer.Source()];
+        bench.Server.Guides = [AdminTvSourcesServer.Guide()];
+        bench.Server.Streams = AdminTvSourcesServer.Watching(1);
+        var page = await bench.OpenAsync(AdminTvSourcesTab.Watching);
+        Assert.False(page.IsWriting);
+
+        var held = bench.Server.Hold("PATCH /guide-sources/g1");
+        var switched = page.SwitchGuideAsync("g1", false);
+        Assert.True(page.IsWriting);
+        held.SetResult(AdminTvSourcesServer.Json(AdminTvSourcesServer.Guide("g1", ("enabled", false))));
+        await switched;
+        Assert.False(page.IsWriting);
+
+        await UntilAsync(() => page.Streams!.Rows.Count == 1, "the stream");
+        held = bench.Server.Hold("POST /streams/in-1/stop");
+        var stopped = page.Streams!.StopAsync("in-1");
+        Assert.True(page.IsWriting);
+        held.SetResult(AdminTvSourcesServer.Json(new()));
+        await stopped;
+        Assert.False(page.IsWriting);
+    });
+
     // --- Active streams ----------------------------------------------------------------
 
     [Fact]

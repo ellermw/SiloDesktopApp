@@ -563,4 +563,29 @@ public sealed class AdminTvSourceEditorTests
         Assert.Equal("sport.test", list.Rows[0].Key);
         Assert.DoesNotContain(bench.Server.Calls(channels), call => call.Query.EndsWith("q=sp", StringComparison.Ordinal));
     });
+
+    /// <summary>A save, a switch or a delete that is on its way when the page is left is waited for. Reads are not.</summary>
+    [Fact]
+    public void AWriteIsSaidToRunUntilItWasAnswered() => Run(async () =>
+    {
+        using var bench = Bench();
+        var page = await bench.OpenSourceAsync();
+        Assert.False(page.IsWriting);
+        var held = bench.Server.Hold("PATCH /sources/s1");
+        page.SetName("Renamed");
+        var saved = page.SaveAsync();
+        Assert.True(page.IsWriting);
+        held.SetResult(AdminTvSourcesServer.Json(AdminTvSourcesServer.Source("s1", ("name", "Renamed"))));
+        await saved;
+        Assert.False(page.IsWriting);
+
+        held = bench.Server.Hold("DELETE /sources/s1");
+        page.AskDelete();
+        var deleted = page.ConfirmDeleteAsync();
+        Assert.True(page.IsWriting);
+        held.SetResult(new(System.Net.HttpStatusCode.NoContent));
+        await deleted;
+        Assert.True(page.IsDeleted);
+        Assert.False(page.IsWriting);
+    });
 }

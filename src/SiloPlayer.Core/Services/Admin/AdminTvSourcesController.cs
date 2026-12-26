@@ -180,6 +180,7 @@ public sealed class AdminTvSourcesController(AdminTvSourcesApi api, AdminTvSourc
 
     /// <summary>A switch is on its way, and the lists after it: no other switch is taken.</summary>
     public bool IsSwitching => _switching;
+    public override bool IsWriting => _switching || Adding is { IsWorking: true } || Streams is { IsStopping: true } || Playback is { IsSaving: true };
     /// <summary>The question about a channel source, while it is asked.</summary>
     public AdminTvSourceSwitch? Asking { get; private set; }
 

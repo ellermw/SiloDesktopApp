@@ -63,6 +63,8 @@ public sealed class AdminTvSourcesStreamsPanel : IDisposable
     public bool Failed => _watching.IsError;
     public Task RetryAsync() => _watching.ReadAgainAsync();
     public bool StopFailed { get; private set; }
+    /// <summary>A stop is on its way.</summary>
+    public bool IsStopping => _stopping.Count > 0;
     public AdminTvSourcesStopQuestion? Asking => _asked is { } asked ? new(asked.Id, asked.Channel, asked.Viewers, _stopping.Contains(asked.Id)) : null;
 
     /// <summary>The line under the title, once there is something to count.</summary>
@@ -249,6 +251,8 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
     public IReadOnlyList<AdminTvSourcesPlayedRow>? Rows => _performance?.Channels.Select(Row).ToArray();
     /// <summary>It could not be read, and there is nothing from before to show.</summary>
     public bool Failed => _failed && _performance == null;
+    /// <summary>A delay is being saved.</summary>
+    public bool IsSaving => _saving.Count > 0;
     public string Help => Text.T("live.performance.help") + " " + Text.T("live.performance.hint");
 
     public async Task ReadAsync()
