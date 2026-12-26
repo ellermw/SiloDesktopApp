@@ -129,8 +129,9 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
         _ = LoadLocationAsync(args.Parameter as AdminRouteRequest ?? new(AdminRoute.Users), force: false);
     }
     protected override void OnNavigatedFrom(NavigationEventArgs args) { SuspendAdminPage(); base.OnNavigatedFrom(args); }
-    public bool RequiresLeaveConfirmation => _dialogDirty && _workspace.IsCurrent(_generation);
-    public Task<bool> CanLeaveAsync() => Task.FromResult(!RequiresLeaveConfirmation);
+    public bool RequiresLeaveConfirmation => (_dialogDirty || LiveDirty) && _workspace.IsCurrent(_generation);
+    public Task<bool> CanLeaveAsync() => !RequiresLeaveConfirmation ? Task.FromResult(true)
+        : _dialogDirty ? Task.FromResult(false) : ConfirmLeaveLiveAsync();
     public void SuspendAdminPage()
     {
         _activePage = false;
@@ -163,6 +164,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     {
         _livePositions.Stop();
         RetirePageActions();
+        RetireLiveCard();
         _listData = new(); _detailData = new(); _data = new(); _rows = _data.Rows; _detailAccount = null; _dataEpoch = null;
         _listIdentity = null; _listOffset = 0; _pendingRender = 0; _displayPage = 0; _search = "";
         _filters.Clear(); _usersResults = null; _settingIdentity = null;
@@ -213,6 +215,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             if (account != null && _detailAccount != account)
             {
                 _detailData = new(); _detailAccount = account;
+                RetireLiveCard();
                 _historyProfileDraft = _historyProfile = ""; _historyDaysDraft = _historyDays = "30";
                 _downloadDevice = ""; _downloadProfile = ""; _downloadStatus = ""; _settingIdentity = null;
             }
@@ -231,12 +234,16 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
             {
                 _listData.Fresh.Clear(); _listData.ReviewedAt = null;
                 _detailData.Fresh.Clear(); _detailData.ReviewedAt = null;
+                if (account != null) _ = _liveCard?.Model.LoadAsync(force: true);
             }
             _notice.Text = _review == null ? "Loading Users…" : "";
             _initialOffset = changedIdentity ? 0 : changedTab ? account == null && request.Get("tab") is not ("invitations" or "invite-codes") ? _listOffset : 0
                 : scroller.VerticalOffset;
             if (!force) { AlignVisibleQueries(); RenderAt(); }
             else if (!request.Equals(previous)) { _body.Children.Clear(); _body.Children.Add(_notice); }
+            if (!CanPublish(generation)) return;
+            // Asked before the account is first drawn, so its Live parts neither appear later nor leave.
+            if (account != null) await ProbeLiveAsync();
             if (!CanPublish(generation)) return;
             if (_review == null || _data.ReviewedAt is not long readAt || Environment.TickCount64 - readAt >= 30_000)
             {
@@ -620,6 +627,7 @@ public sealed partial class AdminUsersPage : Page, IAdminNavigationGuard, IAdmin
     private void Navigate(string? id, string tab, string? level = null, bool force = false)
     {
         if (id != null) _ = AdminUsersApi.UserPath(id);
+        if (LiveDirty && (id != _location.Segment(0) || tab != DetailTab)) { _ = NavigateOnceLeftAsync(id, tab, level, force); return; }
         var query = new Dictionary<string, string> { ["tab"] = tab };
         if (level != null) query["level"] = level;
         if (id == null && tab == "users" && _listIdentity != null) query["identity"] = _listIdentity;

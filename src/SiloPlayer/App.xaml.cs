@@ -419,6 +419,7 @@ public partial class App : Application
         services.AddSingleton<AdminMonitorAuthority>();
         AdminConfigureServices.Add(services);
         services.AddAdminSignInSecurity();
+        services.AddAdminTvAccess();
         services.AddAdminPlaybackAudit();
         services.AddAdminInsights();
         services.AddSingleton(new SiloPlayer.Core.Services.Admin.AdminInsightsProblemsPreferences(Path.Combine(appDataDir, "monitor-ui")));

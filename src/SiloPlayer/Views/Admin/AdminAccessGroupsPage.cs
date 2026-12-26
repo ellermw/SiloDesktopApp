@@ -35,7 +35,8 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
         Id(this, "AdminAccessGroupsPage"); _api = App.Services.GetRequiredService<AdminUserResourcesApi>();
         _host = new(this, new(App.Services.GetRequiredService<AdminMonitorAuthority>()), LoadAsync, Clear);
         _host.StateChanged += UpdateActions;
-        _leave = new(() => Session.Owner, () => Dirty, Discard);
+        _leave = new(() => Session.Owner, () => Dirty || LiveDirty, () => { Discard(); _liveCard?.Model.Discard(); });
+        Unloaded += (_, _) => RetireLiveCard();
         // The body, not the page: the page spans the shell gutters (IAdminGutterScrollPage).
         _host.Body.SizeChanged += (_, _) =>
         {
@@ -47,7 +48,7 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
     protected override void OnNavigatedTo(NavigationEventArgs e) { base.OnNavigatedTo(e); if (e.Parameter is AdminRouteRequest route) _route = route; }
     public bool RequiresLeaveConfirmation => _leave.RequiresConfirmation;
     public Task<bool> CanLeaveAsync() => _leave.CanLeaveAsync(async _ => await _host.ConfirmAsync("Discard unsaved changes?", "Your changes have not been saved.", "Discard"));
-    public void SuspendAdminPage() => _host.Suspend();
+    public void SuspendAdminPage() { _host.Suspend(); RetireLiveCard(); }
     private static string G(string key, params (string Name, object? Value)[] args) => T("web.admin.access.groups." + key, args);
 
     private void Clear()
@@ -55,6 +56,7 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
         _editor = _limit = null; _draft = _baseline = null; _limitDraft = _limitBase = null; _invalid.Clear(); _bitrateText.Clear(); _maxProfilesText = "";
         _downloadSwitches = default; _requestDefaults = default; _limitFailed = false; _memberWrites.Clear();
         _memberQuery = ""; _memberVisible = 10; _listRevision++; _memberNotice = ""; _memberFailures.Clear(); _moveTarget = "";
+        _liveSettings = null; _liveFacts.Clear();
         _groups = _libraries = _accounts = []; _selected.Clear(); _addRetry.Clear(); _writes.Clear(); _available = _librariesReady = _accountsReady = _accountsFailed = false;
         _host.Recovery.Children.Clear();
     }
@@ -81,12 +83,19 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
         if (capabilities.ValueKind != JsonValueKind.Object) { ShowLoadFailed(G("loadFailed"), _route.Segment(0) != null); return; }
         _available = capabilities.Flag("access_groups");
         if (!_available) { SetContent(LogsNativeUi.Header(G("title"), G("subtitle")), Text(G("unavailable"))); return; }
+        await ProbeLiveAsync();
+        if (!Session.IsCurrent(pageOwner)) return;
         var groups = await Session.ReadAsync("groups", owner => _api.ConfigurationAsync(owner, cursor => _api.ListGroupsAsync(owner, cursor)));
         if (!Session.IsCurrent(pageOwner)) return;
         if (groups == null) { ShowLoadFailed(G("loadFailed"), _route.Segment(0) != null); return; }
         _groups = groups.OrderBy(x => x.Text("name").ToLowerInvariant(), StringComparer.CurrentCulture).ThenBy(x => long.TryParse(x.Text("id"), out var id) ? id : long.MaxValue).ToArray();
         var selected = _route.Segment(0);
-        if (selected == null) { RenderList(); return; }
+        if (selected == null)
+        {
+            await ReadLiveSettingsAsync();
+            if (!Session.IsCurrent(pageOwner)) return;
+            RenderList(); return;
+        }
         await LoadEditorAsync(pageOwner, selected);
     }
 
@@ -99,6 +108,7 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
         var grid = new Grid { ColumnSpacing = 16, RowSpacing = 16 };
         for (var column = 0; column < _cardColumns; column++) grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         var cardIndex = 0; var limitLabels = new Dictionary<string, TextBlock>(StringComparer.Ordinal);
+        var liveFacts = new Dictionary<string, Border>(StringComparer.Ordinal);
         foreach (var group in _groups.Take(_visibleGroups))
         {
             var id = group.Text("id"); var card = Stack(10);
@@ -115,6 +125,7 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
                 G("card.streams", ("count", Math.Max(group.Number("max_streams"), 0)), ("count_text", Math.Max(group.Number("max_streams"), 0))), G(group.Flag("requests_allowed") ? "card.requestsOn" : "card.requestsOff") })
                 facts.Children.Add(Chip(fact));
             if (group.Flag("requests_allowed")) { var terms = Chip(""); terms.Visibility = Visibility.Collapsed; facts.Children.Add(terms); limitLabels[id] = (TextBlock)terms.Child; }
+            AddLiveFact(facts, id, liveFacts);
             card.Children.Add(facts);
             var button = Id(new Button { Content = card, Padding = new(20), HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = new(16),
                 Background = Brush("SurfaceBrush"), BorderBrush = Brush("BorderBrush"), BorderThickness = new(1) }, "GroupCard_" + id);
@@ -125,22 +136,29 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
         }
         elements.Add(grid);
         if (_groups.Count > _visibleGroups) elements.Add(Button("Show more groups", "GroupMoreCards", () => { _visibleGroups += 60; RenderList(); }));
-        SetContent([.. elements]); UpdateActions(); _ = LoadCardLimitsAsync(revision, limitLabels);
+        SetContent([.. elements]); UpdateActions(); _ = LoadCardLimitsAsync(revision, limitLabels, liveFacts);
     }
-    /// <summary>The group's own approval and limit, when it sets any, on its card. A failed read leaves the card without that chip; nothing else is affected.</summary>
-    private async Task LoadCardLimitsAsync(long revision, IReadOnlyDictionary<string, TextBlock> labels)
+    /// <summary>The group's own approval and limit, when it sets any, and what it gives of restricted Live, on its card. A failed read leaves the card without that chip; nothing else is affected.</summary>
+    private async Task LoadCardLimitsAsync(long revision, IReadOnlyDictionary<string, TextBlock> labels, IReadOnlyDictionary<string, Border> live)
     {
         var pageOwner = Session.Owner;
-        foreach (var batch in labels.Keys.Chunk(4))
+        foreach (var batch in labels.Keys.Union(live.Keys).Chunk(4))
         {
             if (!Session.IsCurrent(pageOwner) || revision != _listRevision) return;
             await Task.WhenAll(batch.Select(async id =>
             {
-                var limit = await Session.ReadAsync("card-limit-" + id, async owner => { try { return await _api.GetGroupLimitAsync(owner, id); } catch (ApiException) { return null; } });
-                if (limit == null || !Session.IsCurrent(pageOwner) || revision != _listRevision) return;
-                var summary = AdminRequestAccess.GroupSummary(AdminRequestLayer.From(limit.Value));
-                if (summary.Length == 0) return;
-                labels[id].Text = summary; if (labels[id].Parent is Border border) border.Visibility = Visibility.Visible;
+                var reading = labels.ContainsKey(id)
+                    ? Session.ReadAsync("card-limit-" + id, async owner => { try { return await _api.GetGroupLimitAsync(owner, id); } catch (ApiException) { return null; } })
+                    : Task.FromResult<AdminResourceDocument?>(null);
+                var fact = live.ContainsKey(id) ? ReadLiveFactAsync(id) : Task.FromResult<string?>(null);
+                await Task.WhenAll(reading, fact);
+                if (!Session.IsCurrent(pageOwner) || revision != _listRevision) return;
+                // Both are drawn in one step, so that neither pushes the other once it is on screen.
+                if (await reading is { } limit && AdminRequestAccess.GroupSummary(AdminRequestLayer.From(limit.Value)) is { Length: > 0 } summary)
+                {
+                    labels[id].Text = summary; if (labels[id].Parent is Border border) border.Visibility = Visibility.Visible;
+                }
+                if (await fact is { } words) ShowLiveFact(id, live[id], words);
             }));
         }
     }

@@ -96,6 +96,8 @@ public sealed partial class AdminAccessGroupsPage
 
         var downloads = Stack(10); downloads.Children.Add(Text(G("downloads.heading"), 16)); downloads.Children.Add(_downloadsBox); RenderDownloads();
         elements.Add(Panel(downloads));
+        // Saved on its own, with its own validator: the group's Save leaves it alone.
+        if (LiveAccessCard(group.Text("id")) is { } live) elements.Add(live);
 
         var requests = Stack(12); requests.Children.Add(_requestsBox); RenderRequests();
         elements.Add(Panel(requests));
@@ -325,7 +327,7 @@ public sealed partial class AdminAccessGroupsPage
         foreach (var button in _writes.Concat(_memberWrites)) button.IsEnabled = canWrite && (button.Tag is not Func<bool> extra || extra());
         if (_save != null) _save.IsEnabled = canWrite && _editor?.CanWrite == true && Dirty && _invalid.Count == 0 && !limitBlocks && (_limitDraft == null || _limit?.CanWrite == true || LimitChanges == 0);
         if (_discard != null) _discard.IsEnabled = canWrite && Dirty;
-        if (_delete != null) _delete.IsEnabled = canWrite && _editor is { CanWrite: true } && !_editor.Value.Flag("is_default");
+        if (_delete != null) _delete.IsEnabled = canWrite && _editor is { CanWrite: true } && !_editor.Value.Flag("is_default") && !LiveDirty;
         if (_saveMessage != null) _saveMessage.Text = Session.Error ?? "";
     }
 
