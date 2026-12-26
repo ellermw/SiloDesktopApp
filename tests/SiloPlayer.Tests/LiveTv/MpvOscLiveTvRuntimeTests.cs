@@ -71,14 +71,14 @@ public sealed partial class MpvOscRuntimeTests
     [InlineData(1440, 900)]
     [InlineData(1000, 640)]
     [InlineData(620, 480)]
-    public void TheLiveHudFitsAndItsPartsDoNotOverlap(int width, int height) => Assert.Equal("passed", Live($$"""
+    public void TheLiveHudFitsAndItsPartsDoNotOverlap(int width, int height) => Assert.Equal("passed", Live($$$"""
         hud({buttons={{id='captions', icon='captions', on=true, enabled=true}}})
         cover({on=false}) live.cover_alpha = 0
         shown(1)
         local L = s.layout
         for name, r in pairs(L) do
             if type(r) == 'table' and r.w then
-                assert(r.x >= 0 and r.y >= 0 and r.x + r.w <= {{width}} + 1 and r.y + r.h <= {{height}} + 1, name .. ' leaves the window')
+                assert(r.x >= 0 and r.y >= 0 and r.x + r.w <= {{{width}}} + 1 and r.y + r.h <= {{{height}}} + 1, name .. ' leaves the window')
             end
         end
         local order = {'btn_play', 'btn_volume', 'btn_live_extra_1', 'btn_fullscreen'}
@@ -90,7 +90,7 @@ public sealed partial class MpvOscRuntimeTests
         assert(L.live_bar.x2 < L.btn_live.x and L.btn_live.y + L.btn_live.h <= L.btn_play.y + 1, 'the bar and the rows overlap')
         local ass = s.osc_overlay.data
         for _, text in ipairs({'Harbour One', 'The Lighthouse (2024)', 'LIVE', 'S2:E6', 'Up next', 'Evening News'}) do assert(has(ass, text), text .. ' is not drawn') end
-        assert(has(ass, 'Exit') == ({{width}} >= 768) and has(ass, 'Full Guide') == ({{width}} >= 768), 'labels follow the width')
+        assert(has(ass, 'Exit') == ({{{width}}} >= 768) and has(ass, 'Full Guide') == ({{{width}}} >= 768), 'labels follow the width')
         """, width, height));
 
     [Fact]
