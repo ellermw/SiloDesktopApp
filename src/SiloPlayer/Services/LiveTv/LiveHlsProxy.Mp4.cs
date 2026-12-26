@@ -213,7 +213,7 @@ public sealed partial class LiveHlsProxy
         }
     }
 
-    private async Task ServeInitAsync(NetworkStream stream, long number, bool headOnly, CancellationToken ct)
+    private async Task ServeInitAsync(Socket client, NetworkStream stream, long number, bool headOnly, CancellationToken ct)
     {
         Init? init;
         lock (_gate) init = _inits.Find(init => init.Number == number);
@@ -227,6 +227,7 @@ public sealed partial class LiveHlsProxy
         }
         if (file == null)
         {
+            if (init is { IsSound: false }) NoteFailedDelivery(client, Part.Picture, headOnly, ct);
             await HeaderAsync(stream, status.Code, status.Reason, null, 0, ct).ConfigureAwait(false);
             return;
         }

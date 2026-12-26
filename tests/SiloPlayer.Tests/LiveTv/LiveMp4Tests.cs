@@ -245,6 +245,27 @@ public sealed class LiveMp4RetimerTests
     }
 
     [Fact]
+    public void EachFragmentsPictureRangesMustBeSatisfiedBeforeTheNextMoof()
+    {
+        var init = Stream().PictureInit();
+        var fragment = LiveMp4Reader.InheritedPicture(4, 8);
+        var valid = Retimer(init, 0);
+        Pass(valid, [.. fragment, .. fragment], 7);
+        Assert.False(valid.Failed);
+
+        var retimer = Retimer(init, 0);
+        var output = new ArrayBufferWriter<byte>();
+        var moof = fragment.AsSpan(0, BinaryPrimitives.ReadInt32BigEndian(fragment));
+        retimer.Write(moof, output);
+        Assert.False(retimer.Failed);
+        retimer.Write(moof, output);
+        Assert.True(retimer.Failed);
+        output.ResetWrittenCount();
+        retimer.Write(fragment, output);
+        Assert.Equal(fragment, output.WrittenSpan.ToArray());
+    }
+
+    [Fact]
     public void InheritedPictureSizesMustBeKnownAndFitTheOriginalMedia()
     {
         var init = Stream().PictureInit();

@@ -10,7 +10,7 @@ public sealed partial class LiveChannelPlayback
     private const long PictureMissingMs = 8_000;
 
     /// <summary>What has come to mpv since the picture moved last: how much, since when without a long gap, and when the newest of it.</summary>
-    private (Loaded? Load, long AdvancedMs, double SentMs, long SinceMs, long NewestMs, double MediaMs) _arriving;
+    private (Loaded? Load, long AdvancedMs, LivePictureDelivery Delivery, long SinceMs, long NewestMs, double MediaMs) _arriving;
 
     /// <summary>The moment the viewer had gone back to in the HEVC that another stream takes over from.</summary>
     private long? _leftAtMs;
@@ -22,12 +22,16 @@ public sealed partial class LiveChannelPlayback
     private bool PictureMissing(Loaded load, long now)
     {
         if (!load.Hevc) return false;
-        // mpv has given up on the picture, and plays the sound alone.
-        if (load.FileLoaded && !_surface.HasVideo) return true;
-        var sent = load.Relay.PictureSecondsSent * 1_000;
-        if (_arriving.Load != load || _arriving.AdvancedMs != load.LastAdvanceMs)
-            _arriving = (load, load.LastAdvanceMs, load.Started ? sent : 0, 0, 0, 0);
-        if (sent == _arriving.SentMs) return false;
+        var delivery = load.Relay.PictureDelivery;
+        var advanced = _arriving.Load != load || _arriving.AdvancedMs != load.LastAdvanceMs;
+        if (advanced || _arriving.Delivery.Generation != delivery.Generation)
+        {
+            // After a break, even deliveries between samples belong only to the new run.
+            var baseline = advanced && load.Started ? delivery : delivery with { Seconds = 0 };
+            _arriving = (load, load.LastAdvanceMs, baseline, 0, 0, 0);
+        }
+        var freshMs = (delivery.Seconds - _arriving.Delivery.Seconds) * 1_000;
+        if (freshMs <= 0) return false;
         // Allow a late segment, including on channels with long segments, but never count silence
         // toward the diagnosis. Only a fresh delivery can complete the observation interval.
         var window = load.Relay.Window;
@@ -35,12 +39,12 @@ public sealed partial class LiveChannelPlayback
         // As in LiveFollow, hold-back beyond three segments allows for a whole burst.
         var burst = Math.Max(0, (window?.HoldBack ?? 0) - 3 * segment);
         var gapMs = Math.Clamp(segment * 1_500 + burst * 1_000 + SampleMs, 3_000, GiveUpMs / 2);
-        // Hold-back allows bursts, but only the media actually delivered can bridge the wait between them.
+        // Allow half of the last delivered segment for jitter, not half a burst or the longest segment in the playlist.
         if (_arriving.NewestMs == 0 || now - _arriving.NewestMs > gapMs ||
-            now - _arriving.SinceMs > _arriving.MediaMs + Math.Min(segment * 500, _arriving.MediaMs / 2) + SampleMs)
+            now - _arriving.SinceMs > _arriving.MediaMs + _arriving.Delivery.LastDuration * 500 + SampleMs)
             _arriving = _arriving with { SinceMs = now, MediaMs = 0 };
-        _arriving.MediaMs += sent - _arriving.SentMs;
-        _arriving.SentMs = sent;
+        _arriving.MediaMs += freshMs;
+        _arriving.Delivery = delivery;
         _arriving.NewestMs = now;
         return now - _arriving.SinceMs >= PictureMissingMs && _arriving.MediaMs >= PictureMissingMs;
     }

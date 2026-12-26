@@ -31,8 +31,10 @@ public interface ILiveRelay
     long PicturesSent => 0;
     /// <summary>Total EXTINF seconds of distinct picture segments delivered whole.</summary>
     double PictureSecondsSent => 0;
+    /// <summary>Only consecutive deliveries since the last failed or skipped picture.</summary>
+    LivePictureDelivery PictureDelivery => default;
     /// <summary>A picture transfer failed on this load, independently of whether its timestamps were usable.</summary>
-    bool PictureDeliveryFailed => false;
+    bool PictureDeliveryFailed => PictureDelivery.Failed;
     /// <summary>Raised on a worker thread.</summary>
     event Action<ILiveRelay, LiveRelayEvent>? Raised;
     /// <summary>Before a reload, carry over any decoder boundary within the same upstream playlist.</summary>
@@ -135,8 +137,8 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
     /// <summary>What the channel holds now, on the timeline mpv plays; null before the first playlist.</summary>
     public LiveWindow? Window => _map.Window;
     public double PictureSecondsSent => _map.PictureSecondsSent;
-    private volatile bool _pictureDeliveryFailed;
-    public bool PictureDeliveryFailed => _pictureDeliveryFailed;
+    public LivePictureDelivery PictureDelivery => _map.PictureDelivery;
+    public bool PictureDeliveryFailed => PictureDelivery.Failed;
 
     /// <summary>At most one of the two endings is raised, once.</summary>
     public event Action<ILiveRelay, LiveRelayEvent>? Raised;
@@ -404,7 +406,7 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
                 else if (request.Headers.TryGetValue("Range", out var range) && range is not ("bytes=0-" or ""))
                     await HeaderAsync(stream, 416, "Range Not Satisfiable", null, 0, ct).ConfigureAwait(false);
                 else if (segment is { } asked) await ServeSegmentAsync(client.Client, stream, asked.Sequence, asked.Part, headOnly, ct).ConfigureAwait(false);
-                else await ServeInitAsync(stream, init, headOnly, ct).ConfigureAwait(false);
+                else await ServeInitAsync(client.Client, stream, init, headOnly, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             // mpv hung up, as it does on every seek and stop.
@@ -498,7 +500,7 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
 
     private void NoteFailedDelivery(Socket client, Part part, bool headOnly, CancellationToken ct)
     {
-        if (part == Part.Picture && !headOnly && !ct.IsCancellationRequested && !HasHungUp(client)) _pictureDeliveryFailed = true;
+        if (part == Part.Picture && !headOnly && !ct.IsCancellationRequested && !HasHungUp(client)) _map.PictureFailed();
     }
 
     /// <summary>
@@ -592,6 +594,8 @@ public sealed partial class LiveHlsProxy : ILiveRelay, IDisposable
                             }
                         }
                         if (length is { } whole && consumed < whole) throw new HttpRequestException("The segment broke off.");
+                        // Even without a Content-Length, a retry shorter than the prefix already sent cannot complete it.
+                        if (skip > 0) return;
                         retimer!.Complete(moved);
                         await ForwardAsync().ConfigureAwait(false);
                         if (retimer.Failed)

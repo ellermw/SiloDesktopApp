@@ -80,13 +80,21 @@ public sealed class LiveHevcRelayTests
 
         public bool Retired => _over.Task.IsCompleted;
 
-        public Kit(Upstream? upstream = null, LiveRelayTimings? timings = null, LiveHlsProxy? previous = null)
+        public Kit(Upstream? upstream = null, LiveRelayTimings? timings = null, LiveHlsProxy? previous = null, ChannelKit? channel = null)
         {
             Upstream = upstream ?? new();
-            Proxy = new(Master, 7, Upstream, timings ?? Quick);
+            Proxy = new(Master, channel == null ? 7 : 1, Upstream, timings ?? Quick);
             if (previous != null) Proxy.ContinueFrom(previous);
             Proxy.Raised += (_, what) => { if (what != LiveRelayEvent.Advanced) _over.TrySetResult(what); };
-            Address = new(Proxy.Start());
+            if (channel == null) Address = new(Proxy.Start());
+            else
+            {
+                channel.CreateRelay = (_, _) => Proxy;
+                channel.Player.Start("a");
+                channel.Clock.Flush();
+                channel.CreateRelay = null;
+                Address = new(channel.Screen.Current!);
+            }
         }
 
         public Task<HttpResponseMessage> GetAsync(string name) => Player.GetAsync(new Uri(Address, name + Address.Query));
@@ -176,6 +184,161 @@ public sealed class LiveHevcRelayTests
         channel.Clock.Advance(500);
         Assert.Equal(10, relay.PictureSecondsSent);
         Assert.Single(channel.Starts);
+    }
+
+    [Fact]
+    public async Task AShorterUnknownLengthRetryCannotCompleteAnEarlierFragment()
+    {
+        var fragment = new LiveTvHevcStream(64, 64, 210, false).Segment(50).Picture;
+        var attempts = 0;
+        using var kit = new Kit(new()
+        {
+            Instead = name =>
+            {
+                if (name != "seg_000000.m4s") return null;
+                var first = Interlocked.Increment(ref attempts) == 1;
+                var content = new StreamContent(new StreamingPicture(first ? fragment : fragment[..^1], first));
+                return new(HttpStatusCode.OK) { Content = content };
+            },
+        });
+        await kit.TextAsync("picture.m3u8");
+        Assert.NotEmpty(await kit.BytesAsync("seg/0.m4s"));
+        Assert.Equal(2, attempts);
+        Assert.Equal(0, kit.Proxy.PicturesSent);
+        Assert.Equal(0, kit.Proxy.PictureSecondsSent);
+        Assert.True(kit.Proxy.PictureDeliveryFailed);
+    }
+
+    private sealed class StreamingPicture(byte[] bytes, bool interrupted) : MemoryStream(bytes)
+    {
+        public override bool CanSeek => false; // StreamContent must not infer a Content-Length.
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => interrupted && Position == Length ? ValueTask.FromException<int>(new IOException("Interrupted between fragments"))
+                : base.ReadAsync(buffer, cancellationToken);
+    }
+
+    [Theory]
+    [InlineData(false, 8_500)]
+    [InlineData(true, 8_500)]
+    [InlineData(true, 6_000)]
+    public async Task AShortBurstCannotBridgeAnOutageOrAnInterruptedPicture(bool interrupted, int gapMs)
+    {
+        const string playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MAP:URI=\"init_000001.mp4\"\n"
+            + "#EXTINF:2,\nseg_000000.m4s\n#EXTINF:2,\nseg_000001.m4s\n#EXTINF:2,\nseg_000002.m4s\n"
+            + "#EXTINF:2,\nseg_000003.m4s\n#EXTINF:2,\nseg_000004.m4s\n#EXTINF:6,\nseg_000005.m4s\n";
+        var channel = LiveHevcPlaybackTests.Kit();
+        var attempts = 0;
+        using var kit = new Kit(new()
+        {
+            Instead = name =>
+            {
+                if (name == "index.m3u8") return new(HttpStatusCode.OK) { Content = new StringContent(playlist) };
+                if (!interrupted || name != "seg_000003.m4s") return null;
+                return Interlocked.Increment(ref attempts) switch
+                {
+                    1 => new(HttpStatusCode.OK) { Content = new StreamContent(new StreamingPicture([1, 2, 3], true)) },
+                    2 => Problem(404, "not_found"),
+                    _ => null,
+                };
+            },
+        }, channel: channel);
+        await kit.TextAsync("picture.m3u8");
+        for (var i = 0; i < 3; i++) await kit.BytesAsync($"seg/{i}.m4s");
+        channel.Clock.Advance(gapMs);
+        if (interrupted) await kit.BytesAsync("seg/3.m4s");
+        Assert.Equal(interrupted, kit.Proxy.PictureDeliveryFailed);
+        // Even a successful repeat of the very same sequence cannot erase the failure between samples.
+        await kit.BytesAsync("seg/3.m4s");
+        channel.Clock.Advance(2_500);
+        Assert.Single(channel.Starts);
+        await kit.BytesAsync("seg/4.m4s");
+        channel.Clock.Advance(500);
+        Assert.Equal(10, kit.Proxy.PictureSecondsSent);
+        Assert.Single(channel.Starts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SkippedOrFailedPicturesBreakTheObservationInterval(bool failed)
+    {
+        const string playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init_000001.mp4\"\n"
+            + "#EXTINF:4,\nseg_000000.m4s\n#EXTINF:4,\nseg_000001.m4s\n#EXTINF:4,\nseg_000002.m4s\n"
+            + "#EXTINF:4,\nseg_000003.m4s\n#EXTINF:4,\nseg_000004.m4s\n";
+        var channel = LiveHevcPlaybackTests.Kit();
+        using var kit = new Kit(new()
+        {
+            Instead = name => name == "index.m3u8" ? new(HttpStatusCode.OK) { Content = new StringContent(playlist) }
+                : name is "seg_000001.m4s" or "seg_000003.m4s" ? Problem(404, "not_found") : null,
+        }, channel: channel);
+        await kit.TextAsync("picture.m3u8");
+        await kit.BytesAsync("seg/0.m4s");
+        for (var i = 1; i <= 3; i += 2)
+        {
+            channel.Clock.Advance(4_000);
+            if (failed)
+            {
+                using var missing = await kit.GetAsync($"seg/{i}.m4s");
+                Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+            }
+            await kit.BytesAsync($"seg/{i + 1}.m4s");
+        }
+        channel.Clock.Advance(500);
+        Assert.Equal(12, kit.Proxy.PictureSecondsSent);
+        Assert.Equal(4, kit.Proxy.PictureDelivery.Seconds);
+        Assert.Single(channel.Starts);
+    }
+
+    [Fact]
+    public async Task FreshUninterruptedDeliveryAfterFailureCanStillRevealASilentDecoder()
+    {
+        var channel = LiveHevcPlaybackTests.Kit();
+        using var kit = new Kit(new() { Instead = name => name == "seg_000000.m4s" ? Problem(404, "not_found") : null }, channel: channel);
+        await kit.TextAsync("picture.m3u8");
+        using var missing = await kit.GetAsync("seg/0.m4s");
+        Assert.True(kit.Proxy.PictureDeliveryFailed);
+        for (var i = 1; i <= 5; i++)
+        {
+            Assert.Single(channel.Starts);
+            await kit.BytesAsync($"seg/{i}.m4s");
+            channel.Clock.Advance(2_000);
+        }
+        Assert.Equal(2, channel.Starts.Count);
+        Assert.Empty(channel.Starts[1].Body.ClientCapabilities);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingPictureInitAfterGoodMediaRetriesHevc(bool audioOnly)
+    {
+        var channel = LiveHevcPlaybackTests.Kit();
+        using var kit = new Kit(new()
+        {
+            Instead = name => name is "init_000002.mp4" or "sound_init_000002.mp4" ? Problem(404, "not_found") : null,
+        }, channel: channel);
+        await kit.TextAsync("picture.m3u8");
+        await kit.BytesAsync("seg/0.m4s");
+        Assert.Equal(1, kit.Proxy.PicturesSent);
+        using var head = new HttpRequestMessage(HttpMethod.Head, new Uri(kit.Address, "init/3.mp4" + kit.Address.Query));
+        using var probe = await kit.Player.SendAsync(head);
+        using var sound = await kit.GetAsync("init/4.mp4");
+        Assert.Equal(HttpStatusCode.NotFound, probe.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, sound.StatusCode);
+        Assert.False(kit.Proxy.PictureDeliveryFailed);
+        using var picture = await kit.GetAsync("init/3.mp4");
+        Assert.Equal(HttpStatusCode.NotFound, picture.StatusCode);
+        Assert.True(kit.Proxy.PictureDeliveryFailed);
+        Assert.True(kit.Proxy.Window!.ReliableSeeks);
+        if (audioOnly)
+        {
+            channel.Screen.HasVideo = false;
+            channel.Player.OnFileLoaded();
+        }
+        else channel.Player.OnInputFailed(kit.Proxy.Load, PlaybackRouteFailure.NothingToPlay);
+        channel.Clock.Advance(2_000);
+        Assert.Equal(["s1"], channel.Reads);
+        Assert.NotEmpty(Assert.Single(channel.Starts).Body.ClientCapabilities);
     }
 
     [Fact]

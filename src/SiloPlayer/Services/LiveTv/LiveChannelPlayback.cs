@@ -833,6 +833,12 @@ public sealed partial class LiveChannelPlayback : ILiveTransport
             Fail(load);
             return;
         }
+        if (load.Hevc && load.FileLoaded && !_surface.HasVideo)
+        {
+            // Sound alone after a missing picture file calls for a retry, not a decoder exclusion.
+            Fail(load, noPicture: !load.Relay.PictureDeliveryFailed && load.Relay.Window is not { ReliableSeeks: false });
+            return;
+        }
         if (PictureMissing(load, now))
         {
             Fail(load, noPicture: true);

@@ -18,6 +18,9 @@ public enum LiveTimelineChange
 /// <param name="ReliableSeeks">Every segment so far could be put on the timeline.</param>
 public sealed record LiveWindow(double Start, double End, double Segment, double? HoldBack, bool ReliableSeeks);
 
+/// <summary>One uninterrupted run of distinct picture deliveries, in seconds. Failed remembers any failed transfer on this load.</summary>
+public readonly record struct LivePictureDelivery(long Generation, double Seconds, double LastDuration, bool Failed);
+
 /// <summary>
 /// One continuous timeline over a live playlist. The server starts the stream's own timestamps over
 /// each time its source comes back, so a segment's place is counted here instead: the first one ever
@@ -41,6 +44,8 @@ public sealed class LiveTimelineMap
     private long _run;
     private long _shift;
     private double _pictureSeconds;
+    private long? _lastPicture;
+    private LivePictureDelivery _delivery;
     private long _delay = LiveTsRetimer.TicksPerSecond / 4;
     private bool _reliable = true;
     private LiveWindow? _window;
@@ -51,13 +56,29 @@ public sealed class LiveTimelineMap
     /// <summary>Actual media delivered, counted once per sequence even across playlist refreshes and seeks.</summary>
     public double PictureSecondsSent { get { lock (_gate) return _pictureSeconds; } }
 
+    public LivePictureDelivery PictureDelivery { get { lock (_gate) return _delivery; } }
+
+    public void PictureFailed()
+    {
+        lock (_gate)
+        {
+            _lastPicture = null;
+            _delivery = new(_delivery.Generation + 1, 0, 0, true);
+        }
+    }
+
     public void PictureSent(long sequence)
     {
         lock (_gate)
         {
-            if (!_places.TryGetValue(sequence, out var place) || place.Delivered) return;
+            if (!_places.TryGetValue(sequence, out var place) || sequence == _lastPicture) return;
+            if (_lastPicture is { } last && (sequence != last + 1 || place.Delivered))
+                _delivery = new(_delivery.Generation + 1, 0, 0, _delivery.Failed);
+            _lastPicture = sequence;
+            if (place.Delivered) return;
             _places[sequence] = place with { Delivered = true };
             _pictureSeconds += place.Duration;
+            _delivery = _delivery with { Seconds = _delivery.Seconds + place.Duration, LastDuration = place.Duration };
         }
     }
 

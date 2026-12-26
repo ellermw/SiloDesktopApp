@@ -54,6 +54,12 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
     {
         while (input.Length > 0)
         {
+            if (Failed)
+            {
+                _runs.Clear();
+                output.Write(input);
+                return;
+            }
             if (_passing > 0)
             {
                 var pass = (int)Math.Min(_passing, input.Length);
@@ -114,6 +120,13 @@ public sealed class LiveMp4Retimer(LiveMp4Track track, long? offset, Func<long, 
         {
             if (LiveMp4Box.Is(box, "moof"))
             {
+                // Each fragment's media must precede the next moof. Bound pending runs to one size-limited box.
+                if (_runs.Count != 0)
+                {
+                    Failed = true;
+                    output.Write(box);
+                    return;
+                }
                 if (track.IsPicture && WithCompositionFields(box) is { } expanded) box = expanded;
                 Move(box);
             }
