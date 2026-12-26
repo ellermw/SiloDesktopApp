@@ -161,8 +161,41 @@ public sealed partial class MpvOscRuntimeTests
         Assert.Equal("true:true:1", output);
     }
 
+    [Fact]
+    public void HudCaptureLossStopsVolumeAndDiscardsThePendingSeek()
+    {
+        var output = CaptureStats(1920, 1080, 1920, 1080, false, setup: """
+            hud_time, intents = 10, {}
+            local s = osc_test_state
+            s.osc_disabled, s.visible, s.current_alpha, s.target_alpha = false, true, 1, 1
+            s.duration = 120
+            osc_test_layout()
+            local v = assert(s.layout.volume_inline)
+            handlers['osc-mouse-down'](v.x + v.w / 4, v.cy)
+            assert(s.dragging_volume)
+            local volume = mp.get_property_number('volume')
+            handlers['osc-mouse-cancel']()
+            handlers['osc-mouse-move'](v.x + v.w, v.cy)
+            assert(not s.dragging_volume and mp.get_property_number('volume') == volume)
+
+            local b = s.layout.seek_bar
+            handlers['osc-mouse-down']((b.x1 + b.x2) / 2, b.y + 1)
+            assert(s.dragging_seek)
+            handlers['osc-mouse-cancel']()
+            handlers['osc-mouse-move'](400, 200)
+            assert(not s.dragging_seek)
+            handlers['osc-mouse-down'](400, 200)
+            handlers['osc-mouse-up'](400, 200)
+            handlers['osc-video-click'](400, 200)
+            mp.set_property('user-data/hud-result', table.concat(intents, ','))
+            """, rawAss: true, resultProperty: "user-data/hud-result", beforeScript: HudProbe,
+            windowWidth: 1920, windowHeight: 1080);
+        Assert.Equal("silo-pause-toggle", output);
+    }
+
     [Theory]
     [InlineData("leave")]
+    [InlineData("cancel")]
     [InlineData("disable")]
     [InlineData("fade")]
     [InlineData("file")]
@@ -183,6 +216,7 @@ public sealed partial class MpvOscRuntimeTests
             local held_was_visible = s.osc_overlay.data ~= hover
             local action = '{{retirement}}'
             if action == 'leave' then handlers['osc-mouse-leave']()
+            elseif action == 'cancel' then handlers['osc-mouse-cancel']()
             elseif action == 'disable' then handlers['osc-set-visibility']('false'); handlers['osc-set-visibility']('true')
             elseif action == 'fade' then handlers['osc-hide']()
             elseif action == 'file' then events['file-loaded']()

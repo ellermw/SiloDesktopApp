@@ -8836,7 +8836,7 @@ function state.define_live_tv()
         return behind <= 2 and 0 or behind
     end
 
-    local function on_bar(mx, my)
+    function live.on_bar(mx, my)
         local bar, reach = state.layout.live_bar, ui_scale()
         return live.bar.seekable == true and bar ~= nil and mx >= bar.x1 - 6 * reach and mx <= bar.x2 + 6 * reach
             and math.abs(my - bar.y) <= 22 * reach
@@ -8879,7 +8879,7 @@ function state.define_live_tv()
             mp.commandv("set", "volume", tostring(state.volume_drag_val))
             return
         end
-        if not live.cover.on and on_bar(mx, my) then
+        if not live.cover.on and live.on_bar(mx, my) then
             state.dragging_seek = true
             consume_video_click()
             show_osc()
@@ -9189,7 +9189,7 @@ function state.define_live_tv()
             return
         end
         local dragging = state.dragging_seek
-        local over = dragging or (hud_input_available() and state.mouse_in_window and on_bar(state.mouse_x, state.mouse_y))
+        local over = dragging or (hud_input_available() and state.mouse_in_window and live.on_bar(state.mouse_x, state.mouse_y))
         local pointed = over and behind_at(state.mouse_x)
         if live.asked and mp.get_time() > live.asked.till then live.asked = nil end
         local shown = dragging and pointed or live.asked and live.asked.behind or tonumber(view.behind) or 0
@@ -9653,11 +9653,20 @@ local function setup_script_messages()
     end)
 
     -- Host app can send mouse button events
-    mp.register_script_message("osc-mouse-down", function(x, y)
+    mp.register_script_message("osc-mouse-down", function(x, y, press)
         if state.native_menu_request or native_dialog_active() then return end
-        state.native_menu_pointer_block = nil
         state.mouse_x = tonumber(x) or state.mouse_x
         state.mouse_y = tonumber(y) or state.mouse_y
+        -- A second press can grab a slider, but must not activate a button twice.
+        if press == "double" then
+            compute_layout()
+            local L, mx, my = state.layout, state.mouse_x, state.mouse_y
+            local slider = state.volume_slider_rect(L.volume_inline or (open_volume_pill(L) and L.volume_pop))
+            if not (state.live_tv.on and state.live_tv.on_bar(mx, my))
+                and not (L.seek_bar and point_in_rect(mx, my, L.seek_bar))
+                and not (slider and point_in_rect(mx, my, slider)) then return end
+        end
+        state.native_menu_pointer_block = nil
         handle_mouse_down()
     end)
 
@@ -9678,9 +9687,8 @@ local function setup_script_messages()
     end)
 
     mp.register_script_message("osc-mouse-cancel", function()
-        if not state.live_tv.on then return end
-        state.live_tv.cancel_drag()
-        state.dragging_volume = false
+        if state.live_tv.on then state.live_tv.cancel_drag() end
+        state.dragging_seek, state.dragging_volume = false, false
         handle_mouse_leave()
     end)
 

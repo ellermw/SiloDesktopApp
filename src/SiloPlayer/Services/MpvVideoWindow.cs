@@ -786,7 +786,7 @@ public sealed class MpvVideoWindow : IDisposable
                 return new IntPtr(1); // TRUE — we handled it
             }
         }
-        else if (msg == WM_LBUTTONDOWN)
+        else if (msg is WM_LBUTTONDOWN or WM_LBUTTONDBLCLK)
         {
             if (_consumeMenuPointerUp == WM_LBUTTONUP) _consumeMenuPointerUp = 0;
             // In mini-bar mode (small popup), click expands back to full player
@@ -798,8 +798,14 @@ public sealed class MpvVideoWindow : IDisposable
             _lbuttonDownX = x;
             _lbuttonDownY = y;
             ForwardMouseMove(x, y);
-            _mpv?.SendScriptMessage("osc-mouse-down", SiloPlayer.Player.MpvPlayer.FormatCoordinate(x), SiloPlayer.Player.MpvPlayer.FormatCoordinate(y));
-            _mpv?.SendKeydown("MBTN_LEFT");
+            // Windows replaces the second down with a double-click. It can still
+            // start a drag, but the video body keeps its fullscreen binding.
+            _mpv?.SendScriptMessage("osc-mouse-down", SiloPlayer.Player.MpvPlayer.FormatCoordinate(x),
+                SiloPlayer.Player.MpvPlayer.FormatCoordinate(y), msg == WM_LBUTTONDBLCLK ? "double" : "single");
+            if (msg == WM_LBUTTONDBLCLK)
+                _mpv?.SendKeypress("MBTN_LEFT_DBL");
+            else
+                _mpv?.SendKeydown("MBTN_LEFT");
         }
         else if (msg is WM_CAPTURECHANGED or WM_CANCELMODE && _lbuttonDownTicks != 0)
         {
@@ -829,17 +835,6 @@ public sealed class MpvVideoWindow : IDisposable
             {
                 _mpv?.SendScriptMessage("osc-video-click", SiloPlayer.Player.MpvPlayer.FormatCoordinate(x), SiloPlayer.Player.MpvPlayer.FormatCoordinate(y));
             }
-        }
-        else if (msg == WM_LBUTTONDBLCLK)
-        {
-            // Windows replaces the second button-down with WM_LBUTTONDBLCLK.
-            // Seed the matching button-up as a second clean video click so a
-            // double-click preserves play/pause while toggling fullscreen.
-            int x = loWord(lParam), y = hiWord(lParam);
-            _lbuttonDownTicks = Environment.TickCount64;
-            _lbuttonDownX = x;
-            _lbuttonDownY = y;
-            _mpv?.SendKeypress("MBTN_LEFT_DBL");
         }
         else if (msg == WM_RBUTTONUP)
         {
