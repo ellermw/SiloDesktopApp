@@ -70,8 +70,8 @@ public class ToastService
     internal void Timed(string message, bool isError, int milliseconds)
         => Show(message, isError ? ToastContainer.ToastKind.Error : ToastContainer.ToastKind.Info, durationMs: milliseconds);
     public void Warning(string message) => Show(message, ToastContainer.ToastKind.Warning);
-    public void Warning(string message, string actionLabel, Func<Task> action)
-        => Show(message, ToastContainer.ToastKind.Warning, actionLabel, action);
+    public void Warning(string message, string actionLabel, Func<Task> action, int durationMs = 4000)
+        => Show(message, ToastContainer.ToastKind.Warning, actionLabel, action, durationMs: durationMs);
 
     internal void PlaybackEnded(string message, TaskCompletionSource? key, bool replaceOnly = false)
     {
