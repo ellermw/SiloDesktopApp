@@ -238,7 +238,9 @@ public sealed class AskConversation
         if (sought) next = next with { Seek = seek };
         if (next.Replay is { } replay)
         {
-            if (now >= at) next = next with { Replay = null };
+            // While its own seek is on the way the playhead still stands where the viewer left it, often at or past the asked moment.
+            // Only an arrived replay ends by playing up to there, or any replay by another seek.
+            if (now >= at && (replay.To is not { } heading || (sought && seek != null && Math.Abs(seek.To - heading) >= 0.001))) next = next with { Replay = null };
             else if (arrived) next = replay.To == null ? next : next with { Replay = replay with { To = null } };
         }
         if (next.Phase == AskPhase.Preparing && next.Poll != AskPoll.Final && (!shown || next.Polls >= MaxPolls || now > at + PollLapseSeconds))

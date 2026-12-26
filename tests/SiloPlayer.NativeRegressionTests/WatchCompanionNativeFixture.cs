@@ -95,6 +95,7 @@ internal static class WatchCompanionNativeFixture
                     Program.Log("PASS: Watch Companion windows never took the foreground from another application.");
                     return Task.CompletedTask;
                 }),
+                ("sources", () => SourcesAsync(stage)),
                 // Real key messages need the thread's own focus, so they come after the foreground check.
                 ("keyboard", () => KeyboardAsync(stage, locale)),
             })
@@ -317,11 +318,6 @@ internal static class WatchCompanionNativeFixture
         await stage.Picture("16-ask-answer-1440");
         Require(server.Questions.Count == 1 && server.Questions[0].AtSeconds < 758, "The question was sent more than once, or about a later moment.");
 
-        Invoke(stage.Panel.Named("Show source 2")!);
-        await stage.Settle();
-        var lit = stage.Panel.Named("Play S2 · E3")!;
-        Require(stage.Panel.InView(lit) && AutomationProperties.GetItemStatus(lit).Length > 0, "A mark did not light its source and bring it into view.");
-        await stage.Picture("17-ask-source-lit-1440");
         Invoke(stage.Panel.Named("Replay from")!);
         await Until(() => stage.Panel.Text("replaying 11:40") != null && Math.Abs(stage.Mpv.Position - 698) <= 1, "Ask's replay did not say where it is.");
         await stage.Settle();
@@ -341,7 +337,39 @@ internal static class WatchCompanionNativeFixture
         server.AnswerError = null;
         Invoke(stage.Panel.Named("Send question")!);
         await Until(() => stage.Panel.Text("Sources") != null, "The question could not be sent again.");
-        Program.Log("PASS: Ask keeps its field in place, asks once, lights and replays sources, returns to the asked moment and keeps a refused question.");
+        Program.Log("PASS: Ask keeps its field in place, asks once, replays a source, returns to the asked moment and keeps a refused question.");
+    }
+
+    /// <summary>Ask with an answer on screen: the one that is there, or a new one.</summary>
+    private static async Task AnswerAsync(Stage stage)
+    {
+        await stage.OpenAsync(CompanionTab.Ask);
+        await Until(() => stage.View.Ask != null && stage.Panel.Box.ActualWidth > 0, "Ask did not show.");
+        if (stage.View.Ask!.Exchange?.Response == null)
+        {
+            stage.Panel.Box.Text = "Who hid the letter in the lighthouse?";
+            await Until(() => stage.View.Ask?.CanSend == true, "The typed question did not reach the session.");
+            Invoke(stage.Panel.Named(WatchCompanionText.AskSend)!);
+        }
+        await Until(() => stage.Panel.Text(WatchCompanionText.AskSources) != null, "The answer did not show.");
+        await stage.Settle();
+    }
+
+    // A mark moves the focus to its source, which Windows counts as asking for the foreground while the fixture is in the background.
+    private static async Task SourcesAsync(Stage stage)
+    {
+        await stage.PlayAtAsync(754);
+        stage.Service.SetPaused(true);
+        await Until(() => stage.Mpv.IsPaused, "The clip did not pause.");
+        await AnswerAsync(stage);
+        Invoke(stage.Panel.Named("Show source 2")!);
+        await stage.Settle();
+        var lit = stage.Panel.Named("Play S2 · E3")!;
+        Require(stage.Panel.InView(lit) && AutomationProperties.GetItemStatus(lit).Length > 0, "A mark did not light its source and bring it into view.");
+        await Until(() => stage.Panel.FocusedName.StartsWith("Play S2 · E3", StringComparison.Ordinal), "The focus did not follow the mark to its source.");
+        await stage.Picture("40-ask-source-lit-1440");
+        stage.Session.Close();
+        Program.Log("PASS: a mark lights its source, brings it clear of the edges and moves the focus to it.");
     }
 
     // -- A Watch Party guest, and the way back from an earlier episode --
@@ -349,6 +377,7 @@ internal static class WatchCompanionNativeFixture
     private static async Task PartyAndReturnAsync(Stage stage)
     {
         var service = stage.Service;
+        await AnswerAsync(stage);
         service.SetWatchTogetherOverlay(new() { RoomId = "room", Phase = "playing", PlaybackState = "playing", Code = "K4QT", MemberCount = 3, SelfRole = "guest", SelfCanSeek = false }, "connected");
         await Until(() => !stage.View.CanSeek && stage.View.InRoom, "The guest's room did not reach the companion.");
         await stage.Settle();
@@ -396,9 +425,7 @@ internal static class WatchCompanionNativeFixture
         await stage.Settle();
         stage.CheckSidePanel("960");
         await stage.Picture("25-previously-960");
-        await stage.TabAsync("Ask");
-        await Until(() => stage.Panel.Text("Sources") != null, "The answer did not survive a resize.");
-        await stage.Settle();
+        await AnswerAsync(stage);
         await stage.Picture("26-ask-960");
 
         await stage.SizeAsync(800, 600);
@@ -453,9 +480,7 @@ internal static class WatchCompanionNativeFixture
         Invoke(stage.Panel.Named("Mara found the letter")!);
         await stage.Settle();
         await stage.Picture("33-previously-arabic-1440");
-        stage.Session.SelectTab(CompanionTab.Ask);
-        await Until(() => stage.Panel.Box.ActualWidth > 0 && stage.View.Ask != null, "Ask did not show in Arabic.");
-        await stage.Settle();
+        await AnswerAsync(stage);
         await stage.Picture("34-ask-arabic-1440");
         stage.Session.Close();
         await stage.PlayAtAsync(754);
@@ -466,6 +491,7 @@ internal static class WatchCompanionNativeFixture
         stage.Session.DismissCard();
         LocaleService.Shared.Apply(LocaleService.Shared.Create(locale.Resolution));
         Call(stage.Service, "RefreshCompanionText");
+        stage.Title();
 
         Apply(stage, "de");
         await stage.OpenAsync(CompanionTab.JustSaid);
@@ -475,6 +501,7 @@ internal static class WatchCompanionNativeFixture
         stage.Session.Close();
         LocaleService.Shared.Apply(LocaleService.Shared.Create(locale.Resolution));
         Call(stage.Service, "RefreshCompanionText");
+        stage.Title();
 
         var saved = stage.Settings.Load(); saved.UiTextScale = "x-large"; stage.Settings.Save(saved);
         try
@@ -484,8 +511,7 @@ internal static class WatchCompanionNativeFixture
             await Until(() => stage.Panel.Named("Mara found the letter") != null, "The recap did not show at the largest text size.");
             await stage.Settle();
             await stage.Picture("37-previously-large-1440");
-            await stage.TabAsync("Ask");
-            await stage.Settle();
+            await AnswerAsync(stage);
             await stage.Picture("38-ask-large-1440");
             stage.Session.Close();
             await stage.PlayAtAsync(760);
@@ -541,6 +567,7 @@ internal static class WatchCompanionNativeFixture
         await stage.KeyAsync(0x25, () => stage.View.ActiveTab == CompanionTab.SoFar, "Left did not go on in a right-to-left rail.");
         LocaleService.Shared.Apply(LocaleService.Shared.Create(locale.Resolution));
         Call(stage.Service, "RefreshCompanionText");
+        stage.Title();
         stage.Session.Close();
         Program.Log("PASS: keys move between the tabs, type in Ask without reaching the player, and close the panel with the focus back on its button.");
     }
@@ -549,6 +576,7 @@ internal static class WatchCompanionNativeFixture
     {
         LocaleService.Shared.Apply(LocaleService.Shared.Create(AppLocaleResolution.Resolve(language, [], language == "ar" ? "ar-SA" : language)));
         Call(stage.Service, "RefreshCompanionText");
+        stage.Title();
     }
 
     // -- The player under test --
@@ -627,7 +655,7 @@ internal static class WatchCompanionNativeFixture
             Set(Service, "_nativeOutputOwner", output);
             Set(Service, "_transportHasFirstOutput", true);
             Call(Service, "SendChapterListToOsc");
-            Mpv.SendScriptMessage("osc-set-title", "The Lantern Coast", "Season 2, Episode 6 · Low Tide");
+            Title();
             Call(Service, "PublishNativeMenuScopes");
         }
 
@@ -646,6 +674,8 @@ internal static class WatchCompanionNativeFixture
             Service.SetPaused(false);
             await SizeAsync(1440, 810);
         }
+
+        internal void Title() => Mpv.SendScriptMessage("osc-set-title", "The Lantern Coast", "Season 2, Episode 6 · Low Tide");
 
         internal async Task SizeAsync(double width, double height)
         {
@@ -771,6 +801,8 @@ internal static class WatchCompanionNativeFixture
         /// <summary>The video with its controls, and the companion's windows over it at their own places.</summary>
         internal async Task Picture(string name, bool panel = true)
         {
+            // The pointer rests on the picture, so no control is lit by it.
+            Mpv.SendScriptMessage("osc-mouse-move", Number(_size.Width / 4), Number(_size.Height / 2), "true");
             Mpv.SendScriptMessage("osc-show");
             await Until(async () => (await QueryAsync("btn_play")).Alpha > .99, "The controls did not show.");
             var path = Path.Combine(Program.ResultDirectory, name + ".png");

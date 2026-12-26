@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -122,6 +123,8 @@ internal sealed class PlaybackCompanionCard : CompanionSurface
         // It comes back with the outline of its new rows, never with that of the old ones.
         Outline(1, 1, 0, CompanionCorners.All);
     }
+
+    protected override void OnLaidOut() => App.Services?.GetService<AccessibilityService>()?.ApplySavedToNew(_root);
 
     internal override void Place()
     {

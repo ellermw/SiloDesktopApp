@@ -74,7 +74,10 @@ internal sealed partial class AskTabView : CompanionTabView
         {
             FontSize = 15, LineHeight = 28, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Foreground = PlaybackMenuStyle.Paper, Margin = new Thickness(16, 0, 16, 0),
             TextWrapping = TextWrapping.Wrap, TextReadingOrder = TextReadingOrder.DetectFromContent, TextAlignment = TextAlignment.DetectFromContent, IsTextSelectionEnabled = false,
+            Visibility = Visibility.Collapsed,
         };
+        // The app font reaches every TextBlock by its style; a RichTextBlock has none.
+        if (Application.Current.Resources.TryGetValue("ContentControlThemeFontFamily", out var font) && font is FontFamily family) _answer.FontFamily = family;
         _sourcesHeading.FontWeight = FontWeights.SemiBold;
         _sourcesHeading.Margin = new Thickness(16, 4, 16, 2);
         AutomationProperties.SetHeadingLevel(_sourcesHeading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level3);
@@ -107,7 +110,7 @@ internal sealed partial class AskTabView : CompanionTabView
     {
         var box = new TextBox
         {
-            Height = 44, MinHeight = 44, MinWidth = 0, FontSize = 16, Padding = new Thickness(16, 11, 4, 0), BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(22),
+            Height = 44, MinHeight = 44, MinWidth = 0, FontSize = 16, BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(22),
             AcceptsReturn = false, TextWrapping = TextWrapping.NoWrap, TextReadingOrder = TextReadingOrder.DetectFromContent,
             // Nothing learns or keeps what was typed.
             IsSpellCheckEnabled = false, IsTextPredictionEnabled = false,
@@ -120,6 +123,10 @@ internal sealed partial class AskTabView : CompanionTabView
             box.Resources[key] = PlaybackMenuStyle.Ash;
         box.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
         box.Foreground = PlaybackMenuStyle.Paper;
+        // One line in the middle of the field, at every text size.
+        void Centre() => box.Padding = new Thickness(16, Math.Max(0, (44 - 1.36 * box.FontSize) / 2), 4, 0);
+        box.RegisterPropertyChangedCallback(Control.FontSizeProperty, (_, _) => Centre());
+        Centre();
         // The field has one button, Send. The template's own clear button would stand beside it.
         box.Loaded += (_, _) => { if (Part(box, "DeleteButton") is { } clear) clear.MaxWidth = 0; };
         box.TextChanged += (_, _) =>
@@ -250,7 +257,11 @@ internal sealed partial class AskTabView : CompanionTabView
     {
         _answer.Blocks.Clear();
         _marks.Clear();
-        if (string.IsNullOrEmpty(answer)) { CompanionParts.Show(_answer, false); return; }
+        CompanionParts.Show(_answer, false);
+        if (string.IsNullOrEmpty(answer)) return;
+        // The viewer's text size reaches every other text by the walk of the window, which passes a RichTextBlock over.
+        _answer.FontSize = 15 * CompanionParts.TextScale;
+        _answer.LineHeight = 28 * CompanionParts.TextScale;
         var paragraph = new Paragraph();
         var pieces = Citation().Split(answer);
         for (var index = 0; index < pieces.Length; index++)

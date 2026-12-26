@@ -226,6 +226,8 @@ internal sealed class CompanionScroll : Grid
             HorizontalScrollMode = ScrollMode.Disabled, ZoomMode = ZoomMode.Disabled, IsTabStop = false,
         };
         content.VerticalAlignment = VerticalAlignment.Top;
+        // A tab that is not on screen when the window opens gets its text size once it is.
+        CompanionParts.Sized(content);
         Children.Add(Viewer);
         Children.Add(_above);
         Children.Add(_below);

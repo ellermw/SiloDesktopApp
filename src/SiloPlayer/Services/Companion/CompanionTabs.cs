@@ -193,6 +193,7 @@ internal sealed class PreviouslyTabView : CompanionTabView
         _summaryFoot = Place(CompanionParts.Footer(foot), 2);
         _back = CompanionParts.Link(session.BackToRecap, out _backText);
         _back.HorizontalAlignment = HorizontalAlignment.Left;
+        _back.Margin = new Thickness(-2, 0, 0, 0);
         _earlierFoot = Place(CompanionParts.Footer(_back), 2);
     }
 
