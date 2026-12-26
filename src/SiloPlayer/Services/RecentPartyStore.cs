@@ -11,13 +11,35 @@ namespace SiloPlayer.Services;
 internal static class RecentPartyStore
 {
     internal sealed record Entry(string RoomId, string Code, string Token, DateTimeOffset VisitedAt,
-        string? Phase = null, bool Left = false, string? Role = null, string? Title = null);
+        string? Phase = null, bool Left = false, string? Role = null, string? Title = null)
+    {
+        public string? TitleContentId { get; init; }
+        public int? TitleLibraryId { get; init; }
+        public bool TitleIsSuggestion { get; init; }
+
+        internal Entry ForSelection(WatchTogetherRoomSnapshot room)
+        {
+            // An accepted first suggestion can name a voting lobby, but never a staged selection.
+            var matches = TitleIsSuggestion
+                ? room.SelectionMode == "vote" && string.IsNullOrEmpty(room.SelectedContentId)
+                : TitleContentId == room.SelectedContentId && TitleLibraryId == room.SelectedLibraryId;
+            return matches && !string.IsNullOrEmpty(TitleContentId) ? this
+                : this with { Title = null, TitleContentId = null, TitleLibraryId = null, TitleIsSuggestion = false };
+        }
+    }
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static string PathFor(SiloApiClient client, AuthService auth, string? directory = null) => Path.Combine(directory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SiloPlayer", "recent-parties"),
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(client.BaseUrl + "|" + auth.CurrentUser?.Id + "|" + auth.SelectedProfileId))) + ".dat");
     public static async Task<List<Entry>> ReadAsync(SiloApiClient client, AuthService auth, string? directory = null)
     {
         var path = PathFor(client, auth, directory);
+        // A confirmation immediately after adoption must see the promoted room.
+        await Gate.WaitAsync();
+        try { return await ReadFileAsync(path); }
+        finally { Gate.Release(); }
+    }
+    private static async Task<List<Entry>> ReadFileAsync(string path)
+    {
         try
         {
             if (!File.Exists(path)) return [];
@@ -32,33 +54,46 @@ internal static class RecentPartyStore
         if (string.IsNullOrWhiteSpace(response.RoomAccessToken)) return;
         await UpdateAsync(client, auth, entries =>
         {
-            var title = entries.FirstOrDefault(e => e.RoomId == response.Room.RoomId)?.Title;
-            entries.RemoveAll(e => e.RoomId == response.Room.RoomId);
-            entries.Insert(0, new(response.Room.RoomId, response.Room.Code, response.RoomAccessToken, DateTimeOffset.UtcNow,
-                Role: string.IsNullOrEmpty(response.Room.SelfRole) ? null : response.Room.SelfRole, Title: title));
+            var room = response.Room;
+            var previous = entries.FirstOrDefault(e => e.RoomId == room.RoomId)?.ForSelection(room);
+            entries.RemoveAll(e => e.RoomId == room.RoomId);
+            entries.Insert(0, new(room.RoomId, room.Code, response.RoomAccessToken, DateTimeOffset.UtcNow,
+                Role: string.IsNullOrEmpty(room.SelfRole) ? null : room.SelfRole, Title: previous?.Title)
+            {
+                TitleContentId = previous?.TitleContentId, TitleLibraryId = previous?.TitleLibraryId,
+                TitleIsSuggestion = previous?.TitleIsSuggestion ?? false,
+            });
             return true;
         }, directory);
     }
 
     internal static Task MarkPresenceAsync(SiloApiClient client, AuthService auth, string roomId, string proof,
-        string? phase = null, bool? left = null, Func<bool>? canCommit = null, string? role = null)
-        => UpdateAsync(client, auth, entries =>
-        {
-            if (entries.FirstOrDefault() is not { } current || current.RoomId != roomId || current.Token != proof ||
-                current.Left && left != false || current.Phase == "ended") return false;
-            entries[0] = current with { Phase = phase ?? current.Phase, Left = left ?? current.Left, VisitedAt = DateTimeOffset.UtcNow,
-                Role = string.IsNullOrEmpty(role) ? current.Role : role };
-            return true;
-        }, null, canCommit);
-
-    /// <summary>Names what the room holds, for the lobby line of the leave question. A visit time is left alone.</summary>
-    internal static Task SetTitleAsync(SiloApiClient client, AuthService auth, string roomId, string proof, string title,
+        string? phase = null, bool? left = null, Func<bool>? canCommit = null, WatchTogetherRoomSnapshot? snapshot = null,
         string? directory = null)
         => UpdateAsync(client, auth, entries =>
         {
+            // Only adoption (left: false) may bring an older engagement back to the front.
             var index = entries.FindIndex(e => e.RoomId == roomId && e.Token == proof);
-            if (index < 0 || string.IsNullOrWhiteSpace(title) || entries[index].Title == title) return false;
-            entries[index] = entries[index] with { Title = title };
+            if (index < 0 || index != 0 && left != false) return false;
+            var current = entries[index];
+            if (current.Left && left != false || current.Phase == "ended") return false;
+            if (snapshot != null) current = current.ForSelection(snapshot);
+            entries.RemoveAt(index);
+            entries.Insert(0, current with { Phase = phase ?? current.Phase, Left = left ?? current.Left, VisitedAt = DateTimeOffset.UtcNow,
+                Role = string.IsNullOrEmpty(snapshot?.SelfRole) ? current.Role : snapshot.SelfRole });
+            return true;
+        }, directory, canCommit);
+
+    /// <summary>Names what the room holds, for the lobby line of the leave question. A visit time is left alone.</summary>
+    internal static Task SetTitleAsync(SiloApiClient client, AuthService auth, string roomId, string proof, string contentId,
+        int? libraryId, string title, bool suggestion = false, string? directory = null)
+        => UpdateAsync(client, auth, entries =>
+        {
+            var index = entries.FindIndex(e => e.RoomId == roomId && e.Token == proof);
+            if (index < 0 || string.IsNullOrWhiteSpace(contentId) || string.IsNullOrWhiteSpace(title)) return false;
+            var updated = entries[index] with { Title = title, TitleContentId = contentId, TitleLibraryId = libraryId, TitleIsSuggestion = suggestion };
+            if (updated == entries[index]) return false;
+            entries[index] = updated;
             return true;
         }, directory);
 
@@ -81,7 +116,7 @@ internal static class RecentPartyStore
         try
         {
             if (!client.IsCurrentContext(authority)) return;
-            var entries = await ReadAsync(client, auth, directory);
+            var entries = await ReadFileAsync(path);
             if (!client.IsCurrentContext(authority) || !update(entries)) return;
             var clear = CryptographicBuffer.ConvertStringToBinary(JsonSerializer.Serialize(entries.Take(8)), BinaryStringEncoding.Utf8);
             var encrypted = await new DataProtectionProvider("LOCAL=user").ProtectAsync(clear);

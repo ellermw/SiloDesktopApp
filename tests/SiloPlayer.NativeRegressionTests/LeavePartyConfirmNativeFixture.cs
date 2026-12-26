@@ -38,34 +38,53 @@ internal static class LeavePartyConfirmNativeFixture
 
             var store = typeof(PlayerService).Assembly.GetType("SiloPlayer.Services.RecentPartyStore")!;
             var entryType = store.GetNestedType("Entry", Hidden)!;
-            object Entry(string phase, string? role, string? title) => Activator.CreateInstance(entryType,
-                "room", "ABCD23", "fixture-proof", DateTimeOffset.UtcNow, phase, false, role, title)!;
+            object Entry(string phase, string? role, string? title)
+            {
+                var entry = Activator.CreateInstance(entryType,
+                    "room", "ABCD23", "fixture-proof", DateTimeOffset.UtcNow, phase, false, role, title)!;
+                if (title != null)
+                {
+                    entryType.GetProperty("TitleContentId")!.SetValue(entry, "first");
+                    entryType.GetProperty("TitleLibraryId")!.SetValue(entry, 7);
+                }
+                return entry;
+            }
 
             // (mounted role, remembered entry, phase, expected body, capture)
-            var cases = new (string? Mounted, string? Role, string? Title, string Phase, string Body, string? Capture)[]
+            var cases = new (string? Mounted, string? Role, string? Title, string Phase, string Body, string? Capture, Action<WatchTogetherRoomViewModel>? DuringRead)[]
             {
-                ("host", "host", "The Long Voyage (2024)", "playing", HostFooter, "host-playing"),
-                ("guest", "guest", null, "playing", GuestNote, null),
-                ("host", "host", "Harbor Lights — S1 E2 \"The Tide\"", "lobby", "Room code · ABCD23 · Harbor Lights — S1 E2 \"The Tide\"", "lobby"),
-                ("guest", null, null, "lobby", "Room code · ABCD23", null),
-                (null, "host", null, "playing", HostFooter, null),
-                (null, null, null, "playing", GuestNote, "guest-playing"),
-                (null, "guest", "The Long Voyage (2024)", "lobby", "Room code · ABCD23 · The Long Voyage (2024)", null),
+                ("host", "host", "The Long Voyage (2024)", "playing", HostFooter, "host-playing", null),
+                ("guest", "guest", null, "playing", GuestNote, null, null),
+                ("host", "host", "Harbor Lights — S1 E2 \"The Tide\"", "lobby", "Room code · ABCD23 · Harbor Lights — S1 E2 \"The Tide\"", "lobby", null),
+                ("guest", null, null, "lobby", "Room code · ABCD23", null, null),
+                (null, "host", null, "playing", HostFooter, null, null),
+                (null, null, null, "playing", GuestNote, "guest-playing", null),
+                (null, "guest", "The Long Voyage (2024)", "lobby", "Room code · ABCD23 · The Long Voyage (2024)", null, null),
+                ("guest", "guest", "Previous title", "lobby", "Room code · ABCD23", null, vm => vm.Room = Lobby("second", 7)),
+                ("guest", "guest", "Other library", "lobby", "Room code · ABCD23", null, vm => vm.Room = Lobby("first", 8)),
+                ("guest", "guest", "No longer staged", "lobby", "Room code · ABCD23", null, vm => vm.Room = Lobby(null, null)),
+            };
+            static WatchTogetherRoomSnapshot Lobby(string? content, int? library) => new()
+            {
+                RoomId = "room", Code = "ABCD23", Phase = "lobby", SelfRole = "guest", SelectedContentId = content, SelectedLibraryId = library,
             };
             foreach (var test in cases)
             {
                 var coordinator = new WatchTogetherCoordinator(player);
+                using var room = new WatchTogetherRoomViewModel(new PlaybackApi(client), client);
                 var entry = Entry(test.Phase, test.Role, test.Title);
                 var lookup = typeof(WatchTogetherCoordinator).GetProperty("ReadRecentPartyAsync", Hidden)!;
                 lookup.SetValue(coordinator, typeof(LeavePartyConfirmNativeFixture).GetMethod(nameof(Remembered), Hidden)!
-                    .MakeGenericMethod(entryType).Invoke(null, [entry]));
+                    .MakeGenericMethod(entryType).Invoke(null, [entry, (Action)(() => test.DuringRead?.Invoke(room))]));
                 typeof(WatchTogetherCoordinator).GetProperty("ConfirmationRoot", Hidden)!
                     .SetValue(coordinator, (Func<XamlRoot?>)(() => host.XamlRoot));
-                using var room = new WatchTogetherRoomViewModel(new PlaybackApi(client), client);
                 if (test.Mounted != null)
                 {
                     room.RoomId = "room"; room.RoomToken = "fixture-proof"; room.Capabilities.PartyUpgrades = true;
-                    room.Room = new() { RoomId = "room", Code = "ABCD23", Phase = test.Phase, SelfRole = test.Mounted };
+                    var snapshot = test.Phase == "lobby" && test.Title != null ? Lobby("first", 7) : Lobby(null, null);
+                    snapshot.Phase = test.Phase;
+                    snapshot.SelfRole = test.Mounted;
+                    room.Room = snapshot;
                     coordinator.SetActiveRoom(room);
                 }
                 try
@@ -102,16 +121,40 @@ internal static class LeavePartyConfirmNativeFixture
             return ((System.Collections.IList)read.GetType().GetProperty("Result")!.GetValue(read)!)[0]!;
         }
         static string? Read(object entry, string name) => (string?)entry.GetType().GetProperty(name)!.GetValue(entry);
-        var response = new WatchTogetherRoomResponse { Room = new() { RoomId = "room", Code = "ABCD23", SelfRole = "host" }, RoomAccessToken = "fixture-proof" };
+        var response = new WatchTogetherRoomResponse { Room = new() { RoomId = "room", Code = "ABCD23", SelfRole = "host",
+            Phase = "lobby", SelectedContentId = "first", SelectedLibraryId = 7 }, RoomAccessToken = "fixture-proof" };
         Task RememberAsync() => (Task)store.GetMethod("RememberAsync")!.Invoke(null, [client, auth, response, directory])!;
         await RememberAsync();
         var item = new MediaItemDetail { Type = "episode", SeriesTitle = "Harbor Lights", SeasonNumber = 1, EpisodeNumber = 2, Title = "The Tide" };
         var headline = (string)store.GetMethod("Headline", Hidden)!.Invoke(null, [item])!;
         Require(headline == "Harbor Lights — S1 E2 \"The Tide\"", "Stored episode headline: " + headline);
-        await (Task)store.GetMethod("SetTitleAsync", Hidden)!.Invoke(null, [client, auth, "room", "fixture-proof", headline, directory])!;
+        Task TitleAsync() => (Task)store.GetMethod("SetTitleAsync", Hidden)!.Invoke(null,
+            [client, auth, "room", "fixture-proof", response.Room.SelectedContentId, response.Room.SelectedLibraryId, headline, false, directory])!;
+        await TitleAsync();
         await RememberAsync();
         var entry = await FirstAsync();
         Require(Read(entry, "Role") == "host" && Read(entry, "Title") == headline, "A remembered party lost its role or title.");
+
+        Task PresenceAsync(bool? left, string proof = "fixture-proof") => (Task)store.GetMethod("MarkPresenceAsync", Hidden)!.Invoke(null,
+            [client, auth, "room", proof, "lobby", left, null, response.Room, directory])!;
+        await PresenceAsync(true);
+        var other = new WatchTogetherRoomResponse { Room = new() { RoomId = "other", Code = "EFGH45" }, RoomAccessToken = "other-proof" };
+        await (Task)store.GetMethod("RememberAsync")!.Invoke(null, [client, auth, other, directory])!;
+        await PresenceAsync(false, "wrong-proof");
+        Require(Read(await FirstAsync(), "RoomId") == "other", "A stale proof promoted an older party.");
+        response.Room.SelfRole = "guest";
+        await PresenceAsync(false);
+        entry = await FirstAsync();
+        Require(Read(entry, "RoomId") == "room" && Read(entry, "Role") == "guest" && Read(entry, "Phase") == "lobby" &&
+            entry.GetType().GetProperty("Left")!.GetValue(entry) is false && Read(entry, "Title") == headline,
+            "Rejoining the second recent room did not restore its presence and headline.");
+        response.Room.SelectedLibraryId = 8;
+        await PresenceAsync(null);
+        Require(Read(await FirstAsync(), "Title") == null, "A library switch retained the previous presentation.");
+        await TitleAsync();
+        response.Room.SelectedContentId = "second";
+        await PresenceAsync(null);
+        Require(Read(await FirstAsync(), "Title") == null, "A lobby restage retained the previous headline.");
 
         // A file written before this change has neither member and must still read.
         var legacy = System.Text.Json.JsonSerializer.Deserialize(
@@ -120,8 +163,8 @@ internal static class LeavePartyConfirmNativeFixture
         Require(Read(legacy, "Role") == null && Read(legacy, "Title") == null && Read(legacy, "Code") == "ABCD23", "An older remembered party did not read.");
     }
 
-    private static Func<SiloApiClient, AuthService, Task<T?>> Remembered<T>(T entry) where T : class
-        => (_, _) => Task.FromResult<T?>(entry);
+    private static Func<SiloApiClient, AuthService, Task<T?>> Remembered<T>(T entry, Action duringRead) where T : class
+        => async (_, _) => { await Task.Yield(); duringRead(); return entry; };
 
     private static async Task<ContentDialog> DialogAsync(XamlRoot root)
     {

@@ -141,8 +141,6 @@ public sealed partial class WatchTogetherCoordinator
         ClearActiveRoom();
         _activeRoom = room;
         _lastPartyPresence = Now;
-        _rememberedPhase = room.Room?.Phase;
-        _ = RememberPartyPresenceAsync(room, _rememberedPhase, left: false);
         _playerService.RoomSeekPosition = () => EnsureCurrentAuthority() ? _sync.InputSeekPosition(Now) : null;
         _playerService.RoomPlaybackStartPosition = () => EnsureCurrentAuthority() ? _sync.StartupPosition(Now) : null;
         _roomAuthority = (_auth.SessionGeneration, _auth.SelectedProfileId);
@@ -179,7 +177,7 @@ public sealed partial class WatchTogetherCoordinator
         _countdown = null;
         _countdownRevision = null;
         _selectionPreparation = null;
-        _rememberedPhase = null;
+        _rememberedParty = null;
         _playerService.RoomSeekPosition = null;
         _playerService.RoomPlaybackStartPosition = null;
         _roomAuthority = null;
@@ -260,11 +258,12 @@ public sealed partial class WatchTogetherCoordinator
         var viewModel = _activeRoom;
         if (viewModel == null) return;
         var room = viewModel.Room;
-        if (room != null && room.Phase != _rememberedPhase)
+        if (room != null && _rememberedParty != (room.Phase, room.SelectedContentId, room.SelectedLibraryId, room.SelectionMode))
         {
-            _rememberedPhase = room.Phase;
+            var adopting = _rememberedParty == null;
+            _rememberedParty = (room.Phase, room.SelectedContentId, room.SelectedLibraryId, room.SelectionMode);
             _lastPartyPresence = Now;
-            _ = RememberPartyPresenceAsync(viewModel, room.Phase);
+            _ = RememberPartyPresenceAsync(viewModel, room.Phase, left: adopting ? false : null);
         }
         if (room is not { Phase: "playing" } || room.SelectionRevision != _startingRevision) CancelRoomStart();
         if (room is not { Phase: "playing" } || room.SelectionRevision != _failedPreparationRevision && _failedPreparationRevision != null)

@@ -44,7 +44,7 @@ public sealed partial class WatchTogetherRoomPage : Page
     private readonly Dictionary<string, List<StackPanel>> _memberDots = [];
     private List<WatchTogetherRoomMember> _stateMembers = [];
     private string _memberFingerprint = "";
-    private string? _stagedTitleContentId;
+    private (string? RoomId, string? Proof, string ContentId, int? LibraryId)? _stagedTitleKey;
     private readonly Dictionary<string, WatchTogetherRoomMember> _previousMembers = [];
     private string? _previousPhase;
     private string? _previousSelection;
@@ -386,10 +386,15 @@ public sealed partial class WatchTogetherRoomPage : Page
         _modeOwner.Visibility = ActualWidth <= 0 || ActualWidth >= 640 ? Visibility.Visible : Visibility.Collapsed;
         var staged = room?.Phase == "lobby" && !string.IsNullOrEmpty(room.SelectedContentId);
         StagedPanel.Visibility = staged ? Visibility.Visible : Visibility.Collapsed;
-        if (staged && _stagedTitleContentId != room!.SelectedContentId)
+        if (!staged) _stagedTitleKey = null;
+        else if (room?.SelectedContentId is { } contentId)
         {
-            _stagedTitleContentId = room.SelectedContentId;
-            _ = ResolveStagedTitleAsync(room.SelectedContentId!);
+            var key = (ViewModel.RoomId, ViewModel.RoomToken, contentId, room.SelectedLibraryId);
+            if (_stagedTitleKey != key)
+            {
+                _stagedTitleKey = key;
+                _ = ResolveStagedTitleAsync(contentId, room.SelectedLibraryId);
+            }
         }
         StartStagedButton.Visibility = staged && isHost ? Visibility.Visible : Visibility.Collapsed;
         StartStagedButton.IsEnabled = !ViewModel.IsBusy && ViewModel.Capabilities.StagedSelection;
@@ -486,17 +491,22 @@ public sealed partial class WatchTogetherRoomPage : Page
 
     }
 
-    private async Task ResolveStagedTitleAsync(string contentId)
+    private async Task ResolveStagedTitleAsync(string contentId, int? libraryId)
     {
+        var owner = ViewModel;
+        var roomId = owner.RoomId;
+        var proof = owner.RoomToken;
+        bool Current() => ReferenceEquals(owner, ViewModel) && owner.CanAdoptRoom && owner.RoomId == roomId && owner.RoomToken == proof &&
+            owner.Room is { Phase: "lobby" } room && room.SelectedContentId == contentId && room.SelectedLibraryId == libraryId;
         LocalizeText(StagedTitle, () => T("web.watchTogether.hero.loading", "Loading…"));
         try
         {
-            var item = await App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>().GetItemDetailAsync(contentId);
-            if (ViewModel.Room?.SelectedContentId != contentId) return;
-            if (ViewModel.RoomId is { } roomId && ViewModel.RoomToken is { } proof &&
+            var item = await App.Services.GetRequiredService<SiloPlayer.Core.Api.CatalogApi>().GetItemDetailAsync(contentId, libraryId);
+            if (!Current()) return;
+            if (roomId != null && proof != null &&
                 App.Services.GetService<SiloPlayer.Core.Services.AuthService>() is { } auth)
                 _ = SiloPlayer.Services.RecentPartyStore.SetTitleAsync(App.Services.GetRequiredService<SiloPlayer.Core.Api.SiloApiClient>(),
-                    auth, roomId, proof, SiloPlayer.Services.RecentPartyStore.Headline(item));
+                    auth, roomId, proof, contentId, libraryId, SiloPlayer.Services.RecentPartyStore.Headline(item));
             // Series and episode titles are data; only the S/E pattern is interface text.
             LocalizeText(StagedTitle, () => item.Type == "episode" && !string.IsNullOrWhiteSpace(item.SeriesTitle)
                 ? T("web.watchTogether.hero.episodeTitled", $"{item.SeriesTitle} — S{item.SeasonNumber} E{item.EpisodeNumber} \"{item.Title}\"",
@@ -504,7 +514,7 @@ public sealed partial class WatchTogetherRoomPage : Page
                 : item.Title);
             SetImageSource(StagedBackdrop, item.BackdropUrl); SetImageSource(StagedPoster, item.PosterUrl);
         }
-        catch { if (ViewModel.Room?.SelectedContentId == contentId) LocalizeText(StagedTitle, () => T("web.watchTogether.hero.unavailable", "Unavailable")); }
+        catch { if (Current()) LocalizeText(StagedTitle, () => T("web.watchTogether.hero.unavailable", "Unavailable")); }
     }
     private void UpdateRoomActivity(WatchTogetherRoomSnapshot? room)
     {

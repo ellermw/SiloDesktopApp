@@ -14,7 +14,7 @@ namespace SiloPlayer.Services;
 public sealed partial class WatchTogetherCoordinator
 {
     private bool _confirmingSoloPlayback;
-    private string? _rememberedPhase;
+    private (string? Phase, string? ContentId, int? LibraryId, string? Mode)? _rememberedParty;
     private long _lastPartyPresence;
     internal Func<SiloApiClient, AuthService, Task<RecentPartyStore.Entry?>> ReadRecentPartyAsync { get; init; } =
         static async (client, auth) => (await RecentPartyStore.ReadAsync(client, auth)).FirstOrDefault();
@@ -28,16 +28,19 @@ public sealed partial class WatchTogetherCoordinator
         var identity = client.CaptureIdentityContext();
         bool Current() => !cancellationToken.IsCancellationRequested && ownsIntent?.Invoke() != false &&
             client.IsCurrentIdentityContext(identity) && ReferenceEquals(room, ActiveRoom);
-        var recent = room == null ? await ReadRecentPartyAsync(client, _auth) : null;
+        var stored = room?.Room?.Phase == "playing" ? null : await ReadRecentPartyAsync(client, _auth);
         if (!Current()) return false;
+        var recent = room == null ? stored : null;
         if (room == null && (recent is not { Phase: "lobby" or "playing", Left: false } ||
             DateTimeOffset.UtcNow - recent.VisitedAt > TimeSpan.FromMinutes(30))) return true;
+        // The socket can restage or start playback while history is being read.
         var snapshot = room?.Room;
         if (room != null && (snapshot == null || room.ClosedReason != null)) return true;
         var phase = snapshot?.Phase ?? recent?.Phase;
-        // Only the lobby line names the title, which the remembered entry holds for a mounted room too.
-        var stored = room != null && phase != "playing" ? await ReadRecentPartyAsync(client, _auth) : recent;
-        if (!Current()) return false;
+        var title = snapshot == null
+            ? (string.IsNullOrEmpty(recent?.TitleContentId) ? null : recent.Title)
+            : stored != null && stored.RoomId == snapshot.RoomId && stored.Token == room?.RoomToken
+                ? stored.ForSelection(snapshot).Title : null;
         if (_confirmingSoloPlayback || ConfirmationRoot() is not { } root) return false;
         var host = (snapshot?.SelfRole ?? recent?.Role) == "host";
         var dialog = new ContentDialog
@@ -48,7 +51,7 @@ public sealed partial class WatchTogetherCoordinator
                 ? string.Join(" · ", new[]
                 {
                     AppStrings.Get("web.watchTogether.hub.codeLabel", fallback: "Room code"), snapshot?.Code ?? recent?.Code,
-                    stored?.RoomId == (snapshot?.RoomId ?? recent?.RoomId) ? stored?.Title : null,
+                    title,
                 }.Where(part => !string.IsNullOrEmpty(part)))
                 : host
                     ? AppStrings.Get("web.watchTogether.room.hostFooter", fallback: "If you drop, the room waits 2 minutes for you before it ends.")
@@ -85,7 +88,7 @@ public sealed partial class WatchTogetherCoordinator
 
     private Task RememberPartyPresenceAsync(WatchTogetherRoomViewModel room, string? phase = null, bool? left = null, Func<bool>? canCommit = null)
         => room.Capabilities.PartyUpgrades && room.RoomId is { } id && room.RoomToken is { } proof
-            ? RecentPartyStore.MarkPresenceAsync(App.Services.GetRequiredService<SiloApiClient>(), _auth, id, proof, phase, left, canCommit, room.Room?.SelfRole)
+            ? RecentPartyStore.MarkPresenceAsync(App.Services.GetRequiredService<SiloApiClient>(), _auth, id, proof, phase, left, canCommit, room.Room)
             : Task.CompletedTask;
 
     public async Task LeavePartyAsync(WatchTogetherRoomViewModel room)
