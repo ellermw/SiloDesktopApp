@@ -1,3 +1,4 @@
+using SiloPlayer.Core.Localization;
 using SiloPlayer.Core.Services.Admin;
 using R = SiloPlayer.Core.Services.Admin.AdminLibrarySettingsRules;
 
@@ -113,8 +114,47 @@ public sealed class AdminLibrarySettingsRulesTests
         Assert.DoesNotContain("en-us", options);
         var names = options.Select(R.SavedLanguageName).ToArray();
         Assert.Equal(names.Order(StringComparer.InvariantCulture), names);
-        Assert.Equal("English (en-AU)", R.SavedLanguageName("en-AU"));
+        Assert.Equal("English (Australia)", R.SavedLanguageName("en-AU"));
         Assert.Equal("English (United States)", R.SavedLanguageName("en-US"));
+    }
+
+    [Fact]
+    public void MetadataKeepsNorwegianAndBokmalSeparateAndUsesTheSelectedWireSpelling()
+    {
+        var norwegian = R.SavedLanguageOptions(["nb"], ["nb"]);
+        Assert.Contains("no", norwegian);
+        Assert.Contains("nb", norwegian);
+        Assert.Contains("Bokmål", R.SavedLanguageName("nb"));
+        Assert.Contains("Nynorsk", R.SavedLanguageName("nn"));
+
+        var options = R.SavedLanguageOptions(["nor", "nob", "pt_BR", "en-US"], ["nb", "pt-br", "eng_US"]);
+        Assert.Equal(47, options.Count);
+        Assert.Contains("no", options);
+        Assert.Contains("nb", options);
+        Assert.Contains("pt-br", options);
+        Assert.DoesNotContain("pt-BR", options);
+        Assert.Contains("eng_US", options);
+        Assert.DoesNotContain("en-US", options);
+        var both = R.SavedLanguageOptions([], ["pt-BR", "pt-br"]);
+        Assert.Contains("pt-BR", both);
+        Assert.Contains("pt-br", both);
+    }
+
+    [Theory]
+    [InlineData("en", "en-US", "English", "United States")]
+    [InlineData("fr", "en-US", "anglais", "États-Unis")]
+    [InlineData("en", "sr-Latn", "Serbian", "Latin")]
+    [InlineData("fr", "sr-Latn", "serbe", "latin")]
+    [InlineData("en", "ca", "Catalan", "Catalan")]
+    [InlineData("fr", "ca", "catalan", "catalan")]
+    public void PickerLabelsAreSearchableInTheInterfaceLanguage(string language, string tag, string name, string qualifier)
+    {
+        using var locale = AppStrings.UseForCurrentFlow(new LocaleService().Create(AppLocaleResolution.Resolve(language, [], "en-US")));
+        var options = R.SavedLanguageOptions([tag], []);
+        IEnumerable<string> Search(string query) => options.Where(value => R.SavedLanguageName(value).Contains(query, StringComparison.CurrentCultureIgnoreCase));
+        Assert.Contains(tag, Search(name));
+        Assert.Contains(tag, Search(qualifier));
+        Assert.Equal("not a tag", R.SavedLanguageName("not a tag"));
     }
 
     [Theory]

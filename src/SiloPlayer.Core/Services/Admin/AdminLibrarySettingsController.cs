@@ -26,6 +26,7 @@ public sealed record AdminLibrarySettingsState
     public IReadOnlyCollection<string> UnreportedKeys { get; init; } = [];
     /// <summary>The metadata languages profiles use; empty where the server lists none.</summary>
     public IReadOnlyList<string> ProfileLanguages { get; init; } = [];
+    public bool ProfileLanguagesLoading { get; init; }
     public IReadOnlyCollection<string> ManagedByEnv { get; init; } = [];
     /// <summary>The same keys with the variable that sets each; drives the row notes.</summary>
     public AdminEnvManagedSettings EnvManaged { get; init; } = AdminEnvManagedSettings.None;
@@ -61,7 +62,7 @@ public sealed class AdminLibrarySettingsController : IDisposable
     private readonly object _gate = new();
     private AdminSettingsForm? _form;
     private AdminLibrarySettingsState _state = new();
-    private int _ratingRead;
+    private int _loadGeneration;
     private bool _disposed;
 
     public AdminLibrarySettingsController(AdminServerSettingsApi settingsApi, AdminLibrarySettingsApi libraryApi,
@@ -80,16 +81,16 @@ public sealed class AdminLibrarySettingsController : IDisposable
         MonitorAuthorityLease owner;
         try { _lifetime.Resume(); owner = _lifetime.Open(); }
         catch (OperationCanceledException) { Clear(); return; }
-        int ratingRead;
+        int generation;
         lock (_gate)
         {
-            ratingRead = ++_ratingRead;
+            generation = ++_loadGeneration;
             _form?.Discard(); _form = null;
             _state = new() { Owner = owner, Loading = true, RatingSourcesLoading = true };
         }
         Changed?.Invoke();
         _store.Invalidate();
-        await Task.WhenAll(LoadSettingsAsync(owner, false, false), LoadRatingSourcesAsync(owner, ratingRead), LoadNodesAsync(owner)).ConfigureAwait(false);
+        await Task.WhenAll(LoadSettingsAsync(owner, false, false, generation), LoadRatingSourcesAsync(owner, generation), LoadNodesAsync(owner)).ConfigureAwait(false);
     }
 
     public async Task ReloadAsync(bool preserveDraft)
@@ -98,22 +99,23 @@ public sealed class AdminLibrarySettingsController : IDisposable
         try { action = _lifetime.CaptureAction(); } catch (OperationCanceledException) { return; }
         using (action)
         {
-            int ratingRead;
+            int generation;
             lock (_gate)
             {
                 if (_state.Saving || _state.Loading) return;
-                ratingRead = ++_ratingRead;
+                generation = ++_loadGeneration;
             }
             _store.Invalidate();
             Update(action, () => _state = _state with
             {
-                Loading = true, Error = null, RatingSourcesLoading = true, RatingSourcesLoaded = false, RatingSourcesError = false, NodesKnown = false,
+                Loading = true, Error = null, ProfileLanguagesLoading = false,
+                RatingSourcesLoading = true, RatingSourcesLoaded = false, RatingSourcesError = false, NodesKnown = false,
             });
-            await Task.WhenAll(LoadSettingsAsync(action, true, preserveDraft), LoadRatingSourcesAsync(action, ratingRead), LoadNodesAsync(action)).ConfigureAwait(false);
+            await Task.WhenAll(LoadSettingsAsync(action, true, preserveDraft, generation), LoadRatingSourcesAsync(action, generation), LoadNodesAsync(action)).ConfigureAwait(false);
         }
     }
 
-    private async Task LoadSettingsAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft)
+    private async Task LoadSettingsAsync(MonitorAuthorityLease owner, bool reload, bool preserveDraft, int generation)
     {
         var effective = _store.GetEffectiveAsync(owner);
         var sensitive = _store.GetSensitiveStatusAsync(owner);
@@ -133,15 +135,14 @@ public sealed class AdminLibrarySettingsController : IDisposable
         try { restartKeys = await restart.ConfigureAwait(false); }
         catch (OperationCanceledException) when (!owner.IsCurrent) { return; }
         catch { }
+        var loadLanguages = false;
         try
         {
             var snapshot = await effective.ConfigureAwait(false);
-            // Read with the settings, so the languages row appears complete.
-            var profileLanguages = snapshot.Values.ContainsKey(AdminLibrarySettingsRules.SavedLanguages)
-                ? await _libraryApi.GetProfileMetadataLanguagesAsync(owner).ConfigureAwait(false)
-                : [];
             Update(owner, () =>
             {
+                if (generation != _loadGeneration) return;
+                loadLanguages = snapshot.Values.ContainsKey(AdminLibrarySettingsRules.SavedLanguages);
                 if (reload && _form != null) _form.Reload(snapshot.Values, snapshot.ETag, preserveDraft);
                 else _form = new(Keys, Secrets, snapshot.Values, snapshot.ETag);
                 ApplyEnvironment();
@@ -156,15 +157,16 @@ public sealed class AdminLibrarySettingsController : IDisposable
                     Error = null, ErrorCode = null, Failure = null,
                     RestartKeys = restartKeys,
                     UnreportedKeys = Array.AsReadOnly(unreported),
-                    ProfileLanguages = profileLanguages,
+                    ProfileLanguages = [], ProfileLanguagesLoading = loadLanguages,
                 };
             });
         }
-        catch (OperationCanceledException) when (!owner.IsCurrent) { }
+        catch (OperationCanceledException) when (!owner.IsCurrent) { return; }
         catch (Exception error)
         {
             Update(owner, () =>
             {
+                if (generation != _loadGeneration) return;
                 ApplyEnvironment();
                 _state = _state with
                 {
@@ -172,10 +174,22 @@ public sealed class AdminLibrarySettingsController : IDisposable
                     ErrorCode = (error as ApiException)?.ErrorCode, Failure = AdminFailures.Classify(error, owner),
                 };
             });
+            return;
         }
+
+        // Only entering Selected needs suggestions. Keep the lease alive, but let the page edit or reload now.
+        if (!loadLanguages) return;
+        IReadOnlyList<string> languages;
+        try { languages = await _libraryApi.GetProfileMetadataLanguagesAsync(owner).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!owner.IsCurrent) { return; }
+        Update(owner, () =>
+        {
+            if (generation != _loadGeneration) return;
+            _state = _state with { ProfileLanguages = languages, ProfileLanguagesLoading = false };
+        });
     }
 
-    private async Task LoadRatingSourcesAsync(MonitorAuthorityLease owner, int ratingRead)
+    private async Task LoadRatingSourcesAsync(MonitorAuthorityLease owner, int generation)
     {
         bool? supported = null;
         IReadOnlyList<AdminRatingSource>? sources = null;
@@ -190,7 +204,7 @@ public sealed class AdminLibrarySettingsController : IDisposable
         Update(owner, () =>
         {
             // Settings can finish before this read, allowing another reload to supersede it.
-            if (ratingRead != _ratingRead) return;
+            if (generation != _loadGeneration) return;
             if (supported == false) _form?.Reset(AdminLibrarySettingsRules.ExtraRatingSources);
             _state = _state with
             {

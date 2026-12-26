@@ -267,6 +267,7 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
         if (_controller?.State is not { Loaded: true } state) return;
         if (mode == "selected")
         {
+            if (state.ProfileLanguagesLoading) { Render(state); return; }
             // "Selected languages" starts from the saved list, else from the languages profiles use.
             var saved = R.ParseSavedLanguages(state.PersistedValues.GetValueOrDefault(R.SavedLanguages, ""));
             ChooseLanguages(saved.Count > 0 ? saved : state.ProfileLanguages);
@@ -404,6 +405,9 @@ public sealed partial class AdminLibrarySettingsPage : Page, IAdminGutterScrollP
                             R.SavedLanguages => savedMode.ToString().ToLowerInvariant(),
                             _ => value,
                         };
+                        if (key == R.SavedLanguages)
+                            foreach (var item in select.Items.OfType<ComboBoxItem>())
+                                if (item.Tag is "selected") item.IsEnabled = !state.ProfileLanguagesLoading;
                         select.SelectedValuePath = "Tag";
                         if (!Equals(select.SelectedValue, selected)) select.SelectedValue = selected;
                         select.IsEnabled = enabled;

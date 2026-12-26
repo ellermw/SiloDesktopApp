@@ -33,6 +33,8 @@ public sealed class AdminLibrarySettingsControllerTests
         internal string Sensitive = """{"configured":[],"managed_by_env":[]}""";
         internal string ProfileLanguages = """{"languages":[]}""";
         internal HttpStatusCode ProfileLanguagesStatus = HttpStatusCode.OK;
+        internal TaskCompletionSource<HttpResponseMessage>? HeldProfileLanguages;
+        internal readonly TaskCompletionSource ProfileLanguagesRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal HttpStatusCode CapabilityStatus = HttpStatusCode.OK, SourcesStatus = HttpStatusCode.OK, NodesStatus = HttpStatusCode.OK;
         internal HttpStatusCode SensitiveStatus = HttpStatusCode.OK, EffectiveStatus = HttpStatusCode.OK;
         internal Func<HttpRequestMessage, Task<HttpResponseMessage>>? Write;
@@ -50,6 +52,11 @@ public sealed class AdminLibrarySettingsControllerTests
                 if (request.Method != HttpMethod.Get)
                     return Write?.Invoke(request) ?? Task.FromResult(AdminMonitorKit.Json("{}", HttpStatusCode.InternalServerError));
                 var path = request.RequestUri!.AbsolutePath;
+                if (path == "/api/v2/admin/settings/profile-metadata-languages" && HeldProfileLanguages is { } held)
+                {
+                    ProfileLanguagesRequested.TrySetResult();
+                    return held.Task;
+                }
                 HttpResponseMessage response = path switch
                 {
                     "/api/v2/admin/settings/effective" => AdminMonitorKit.Json(Effective, EffectiveStatus),
@@ -204,6 +211,33 @@ public sealed class AdminLibrarySettingsControllerTests
         Assert.Empty(h.Controller.State.DirtyKeys);
     }
 
+    [Fact]
+    public async Task PendingSuggestionsDoNotBlockEditingAndCannotReplaceANewerReload()
+    {
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var h = new Harness { Effective = WithSavedLanguages(""), HeldProfileLanguages = pending };
+        var opening = h.Controller.OpenAsync();
+        await h.ProfileLanguagesRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(h.Controller.State.Loaded);
+        Assert.False(h.Controller.State.Loading);
+        Assert.True(h.Controller.State.ProfileLanguagesLoading);
+        h.Controller.Set(R.ScannerWorkers, "12");
+        h.Controller.Set(R.SavedLanguages, R.AllLanguages);
+        Assert.Equal("12", h.Controller.State.Values[R.ScannerWorkers]);
+        Assert.Equal("all", h.Controller.State.Values[R.SavedLanguages]);
+
+        h.HeldProfileLanguages = null;
+        h.ProfileLanguages = """{"languages":["nb"]}""";
+        await h.Controller.ReloadAsync(preserveDraft: true);
+        Assert.False(h.Controller.State.ProfileLanguagesLoading);
+        Assert.Equal(["nb"], h.Controller.State.ProfileLanguages);
+        pending.SetResult(AdminMonitorKit.Json("""{"languages":["fr"]}"""));
+        await opening;
+        Assert.Equal(["nb"], h.Controller.State.ProfileLanguages);
+        Assert.Equal("12", h.Controller.State.Values[R.ScannerWorkers]);
+        Assert.Equal("all", h.Controller.State.Values[R.SavedLanguages]);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.NotFound)]
     [InlineData(HttpStatusCode.MethodNotAllowed)]
@@ -215,6 +249,7 @@ public sealed class AdminLibrarySettingsControllerTests
         await h.Controller.OpenAsync();
         Assert.True(h.Controller.State.Loaded);
         Assert.Null(h.Controller.State.Error);
+        Assert.False(h.Controller.State.ProfileLanguagesLoading);
         Assert.Empty(h.Controller.State.ProfileLanguages);
         Assert.Equal("all", h.Controller.State.Values[R.SavedLanguages]);
     }

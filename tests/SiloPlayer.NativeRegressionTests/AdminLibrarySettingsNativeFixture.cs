@@ -62,7 +62,7 @@ internal static class AdminLibrarySettingsNativeFixture
         internal string[] Managed = [];
         /// <summary>False models an older server that sends the managed list but no managed_by_env_vars map.</summary>
         internal bool NamedVariables = true;
-        internal TaskCompletionSource? EffectiveGate;
+        internal TaskCompletionSource? EffectiveGate, ProfileLanguagesGate;
         internal string[] ProfileLanguages = ["fr", "de"];
         internal string? LastPut, LastIfMatch;
 
@@ -70,6 +70,8 @@ internal static class AdminLibrarySettingsNativeFixture
         {
             var path = request.RequestUri!.AbsolutePath;
             lock (Requests) Requests.Add(request.Method + " " + path);
+            if (path == "/api/v2/admin/settings/profile-metadata-languages" && ProfileLanguagesGate is { } languagesGate)
+                await languagesGate.Task.WaitAsync(cancellationToken);
             if (path == "/api/v2/admin/settings/effective")
             {
                 if (EffectiveGate is { } gate) await gate.Task.WaitAsync(cancellationToken);
@@ -453,8 +455,17 @@ internal static class AdminLibrarySettingsNativeFixture
         var fallbackTop = Select(page, R.FallbackLanguage).TransformToVisual(general).TransformPoint(default).Y;
 
         server.Values[R.SavedLanguages] = "";
-        await controller.ReloadAsync(false);
+        server.ProfileLanguagesGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reload = controller.ReloadAsync(false);
         var mode = Select(page, R.SavedLanguages);
+        var selectedMode = mode.Items.OfType<ComboBoxItem>().Single(item => item.Tag is "selected");
+        await Eventually(() => controller.State.ProfileLanguagesLoading && mode.IsEnabled && !selectedMode.IsEnabled
+            && mode.Items.OfType<ComboBoxItem>().Where(item => item != selectedMode).All(item => item.IsEnabled)
+            && Input(page, R.ScannerWorkers).IsEnabled, "pending suggestions disable only Selected languages");
+        server.ProfileLanguagesGate.SetResult();
+        server.ProfileLanguagesGate = null;
+        await reload;
+        await Until(() => selectedMode.IsEnabled, "profile suggestions ready");
         await Eventually(() => IsEffectivelyVisible(mode) && !IsEffectivelyVisible(Toggle(page, R.LocalizedTitles)),
             "the saved-languages choice replaces the titles switch where the server reports it");
         Check(mode.SelectedValue?.ToString() == "off" && listRow.Visibility == Visibility.Collapsed, "an empty value shows Off without a list");
@@ -515,9 +526,27 @@ internal static class AdminLibrarySettingsNativeFixture
             Check(put.RootElement.GetProperty("values").EnumerateObject().Select(property => property.Name + "=" + property.Value.GetString())
                 .SequenceEqual([R.SavedLanguages + "=all"]), "only the changed setting is saved");
 
+        server.Values[R.SavedLanguages] = "fr,nb,pt-br";
+        await controller.ReloadAsync(false);
+        await Until(() => IsEffectivelyVisible(picker) && AutomationProperties.GetName(picker).Contains("Bokmål"), "saved Bokmål shown");
+        Invoke(picker);
+        await Until(() => list.IsLoaded && list.ContainerFromIndex(0) != null, "saved list opened");
+        search.Text = "nb";
+        await Until(() => Row(1, R.SavedLanguageName("nb")), "Bokmål row found");
+        Check(AutomationProperties.GetItemStatus((ListViewItem)list.ContainerFromIndex(1)) == "Selected", "Bokmål is checked");
+        Choose(picker, list, 1);
+        await Until(() => controller.State.Values[R.SavedLanguages] == "fr,pt-br", "Bokmål removed individually");
+        search.Text = "pt-br";
+        await Until(() => Row(1, R.SavedLanguageName("pt-br")), "regional row found");
+        Check(AutomationProperties.GetItemStatus((ListViewItem)list.ContainerFromIndex(1)) == "Selected", "regional spelling is checked");
+        Choose(picker, list, 1);
+        await Until(() => controller.State.Values[R.SavedLanguages] == "fr", "regional spelling removed individually");
+        ((Flyout)Field(picker, "_flyout")!).Hide();
+
         server.Values[R.SavedLanguages] = "es,fr";
         await controller.ReloadAsync(false);
-        await Until(() => mode.SelectedValue?.ToString() == "selected" && IsEffectivelyVisible(picker), "saved list shown");
+        await Until(() => mode.SelectedValue?.ToString() == "selected" && IsEffectivelyVisible(picker)
+            && AutomationProperties.GetName(picker) == "Spanish, French", "saved list shown");
         mode.SelectedValue = "off";
         await Until(() => controller.State.Values[R.SavedLanguages] == "", "switched off");
         mode.SelectedValue = "selected";
