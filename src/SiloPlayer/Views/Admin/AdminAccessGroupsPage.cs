@@ -130,6 +130,7 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
             var button = Id(new Button { Content = card, Padding = new(20), HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = new(16),
                 Background = Brush("SurfaceBrush"), BorderBrush = Brush("BorderBrush"), BorderThickness = new(1) }, "GroupCard_" + id);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, AdminNameText.Label(group.Text("name"), 200));
+            StretchForLive(button);
             button.Click += (_, _) => AdminShellPage.Open(AdminRouteRequest.AccessGroup(id));
             if (cardIndex % _cardColumns == 0) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
             Grid.SetRow(button, cardIndex / _cardColumns); Grid.SetColumn(button, cardIndex % _cardColumns); cardIndex++; grid.Children.Add(button);

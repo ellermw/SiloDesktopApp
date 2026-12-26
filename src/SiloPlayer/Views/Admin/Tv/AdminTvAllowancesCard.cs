@@ -51,7 +51,7 @@ internal sealed class AdminTvAllowancesCard : IDisposable
     private readonly StackPanel _kindField = new() { Spacing = 4 };
     private readonly ComboBox _kind;
     private readonly AdminTvAccessPicker _source, _collection;
-    private readonly ContentControl _groupPickerHost = new() { IsTabStop = false };
+    private readonly Border _groupPickerHost = new();
     private AdminTvAccessPicker? _group;
     private readonly Button _add;
     private readonly TextBlock _full = U.Text("", 12, true);
@@ -288,7 +288,7 @@ internal sealed class AdminTvAllowancesCard : IDisposable
         {
             _group?.Dispose();
             _group = null;
-            _groupPickerHost.Content = null;
+            _groupPickerHost.Child = null;
             _groupSource = _source.Value?.Id;
         }
         if (kind == "source_group" && _groupSource is { } sourceId)
@@ -298,7 +298,7 @@ internal sealed class AdminTvAllowancesCard : IDisposable
                 _group = new AdminTvAccessPicker(Text.T("access.card.group"), Text.T("access.card.pickGroup"), _id + "_Group",
                     (search, cursor, ct) => Model.ReadAsync((api, lease, token) => api.SourceGroupsAsync(lease, sourceId, search, cursor, token), ct), debounce: true);
                 _group.Picked += Render;
-                _groupPickerHost.Content = _group.Root;
+                _groupPickerHost.Child = _group.Root;
             }
             _group.IsEnabled = !locked;
         }

@@ -90,6 +90,14 @@ public sealed partial class AdminAccessGroupsPage
         facts.Children.Add(chip);
     }
 
+    /// <summary>With the Live fact a card can take a second row of facts: the cards of a row then share its height, as in the web's grid.</summary>
+    private void StretchForLive(Button card)
+    {
+        if (_liveSettings is not { Enabled: true }) return;
+        card.VerticalAlignment = VerticalAlignment.Stretch;
+        card.VerticalContentAlignment = VerticalAlignment.Top;
+    }
+
     private async Task<string?> ReadLiveFactAsync(string id) => await Session.ReadAsync("card-live-" + id, async owner =>
     {
         if (_liveSettings?.AccessMode == "everyone") return AdminTvAccessText.GroupFact(null);

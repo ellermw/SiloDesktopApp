@@ -191,8 +191,6 @@ internal static class AdminTvAccessNativeFixture
     /// <summary>Opens a picker's list and takes one option of it, as a click on the option does.</summary>
     private static async Task PickAsync(FrameworkElement root, Button button, AdminTvAccessOption option, string? capture = null)
     {
-        // A flyout in a window of its own cannot be drawn into a picture.
-        if (capture != null) button.Flyout.ShouldConstrainToRootBounds = true;
         await Click(button);
         var id = AutomationProperties.GetAutomationId(button);
         await Until(() => InPopups(root).OfType<ListView>().Any(list => AutomationProperties.GetAutomationId(list) == id + "_List" && list.Items.Count > 0 && list.Visibility == Visibility.Visible),
@@ -202,7 +200,8 @@ internal static class AdminTvAccessNativeFixture
         {
             var presenter = InPopups(root).OfType<FlyoutPresenter>().First();
             var before = presenter.ActualHeight;
-            await CaptureAsync(presenter, capture);
+            // The presenter itself draws empty; what it holds draws.
+            await CaptureAsync((FrameworkElement)presenter.Content, capture);
             Check(before > 300, id + ": the list is at its full size (" + before + ")");
         }
         var picker = button.Tag;
@@ -362,9 +361,8 @@ internal static class AdminTvAccessNativeFixture
             Check(Words("2") == "Live: 2 permissions" && Words("3") == "No Live", "restricted: the cards count the permissions (" + Words("2") + ", " + Words("3") + ")");
             await Task.Delay(200);
             var loaded = new[] { "2", "3" }.Select(id => Bounds(Find<Button>(Page(), "GroupCard_" + id), Page())).ToArray();
-            // Group 2 sets no request limit of its own, so only the Live fact arrives on it; group 3's own limit adds a chip, as it does without Live.
-            Check(Math.Abs(placeholder[0].X - loaded[0].X) < 0.5 && Math.Abs(placeholder[0].Y - loaded[0].Y) < 0.5 && Math.Abs(placeholder[0].Height - loaded[0].Height) < 0.5
-                && Math.Abs(placeholder[1].Y - loaded[1].Y) < 0.5,
+            // The cards of a row share its height, so neither the Live fact nor a group's own limit moves a card's edges here.
+            Check(placeholder.Zip(loaded).All(pair => Math.Abs(pair.First.Y - pair.Second.Y) < 0.5 && Math.Abs(pair.First.Height - pair.Second.Height) < 0.5),
                 "the group cards keep their places when the Live facts arrive (" + placeholder[0] + " " + placeholder[1] + " -> " + loaded[0] + " " + loaded[1] + ")");
             await CaptureAsync(Page(), "live-groups-restricted-1440.png");
 
@@ -397,6 +395,7 @@ internal static class AdminTvAccessNativeFixture
             await Until(() => add.Content as string == "Already allowed" && !add.IsEnabled, "the same source reads as already allowed");
 
             Find<ComboBox>(card, "LiveAccess_group_Kind").SelectedIndex = 2;
+            await Until(() => TryFind<Button>(card, "LiveAccess_group_Group") is { IsLoaded: true }, "the group picker");
             await PickAsync(frame, Find<Button>(card, "LiveAccess_group_Group"), new("Sport", "Sport"));
             await Click(add);
             await Until(() => server.Puts.Count == 2 && HasText(card, "Sport in Rooftop antenna"), "a source group is saved");
@@ -528,7 +527,6 @@ internal static class AdminTvAccessNativeFixture
             async Task<ContentDialog> OpenProfileAsync(string name)
             {
                 var trigger = Menu(name)!;
-                trigger.Flyout.ShouldConstrainToRootBounds = true;
                 trigger.Flyout.ShowAt(trigger);
                 await Until(() => InPopups(frame).OfType<Button>().Any(button => AutomationProperties.GetName(button) == "Live access" && button.IsLoaded), "the menu of " + name);
                 var rows = InPopups(frame).OfType<Button>().Select(AutomationProperties.GetName).Where(x => x.Length > 0).ToList();
@@ -536,7 +534,7 @@ internal static class AdminTvAccessNativeFixture
                 {
                     Check(rows.IndexOf("Live access") >= 0 && rows.IndexOf("Live access") == rows.IndexOf("Delete profile") - 1, "Live access comes directly before Delete (" + string.Join(", ", rows) + ")");
                     await Task.Delay(200);
-                    await CaptureAsync(InPopups(frame).OfType<FlyoutPresenter>().First(), "live-profile-menu-1440.png");
+                    await CaptureAsync((FrameworkElement)InPopups(frame).OfType<FlyoutPresenter>().First().Content, "live-profile-menu-1440.png");
                 }
                 await Click(InPopups(frame).OfType<Button>().First(button => AutomationProperties.GetName(button) == "Live access"));
                 await Until(() => Dialog(frame) is { } shown && TryFind<FrameworkElement>(shown, "LiveAccess_Check") != null, "the Live access dialog of " + name);
@@ -576,6 +574,11 @@ internal static class AdminTvAccessNativeFixture
             await Click(All(dialog).OfType<Button>().First(button => button.Name == "CloseButton"));
             var confirm = Find<FrameworkElement>(dialog, "LiveAccess_Confirm");
             Check(Dialog(frame) == dialog && Shown(confirm) && HasText(confirm, "Discard unsaved changes?"), "closing with unsaved changes asks");
+            await Task.Delay(200);
+            var box = Bounds(confirm, dialog);
+            var close = Bounds(All(dialog).OfType<Button>().First(button => button.Name == "CloseButton"), dialog);
+            var answer = Bounds(Find<Button>(dialog, "LiveAccess_DiscardAndClose"), dialog);
+            Check(answer.Bottom <= box.Bottom && box.Bottom <= close.Top, "the question and its answers are in view above Close (" + box + " " + answer + " " + close + ")");
             await CaptureAsync(dialog, "live-profile-discard-1440.png");
             await ResizeAsync(window, 560);
             CheckInside(Find<FrameworkElement>(dialog, "LiveAccess_profile"), "the dialog's card after narrowing");
@@ -594,8 +597,13 @@ internal static class AdminTvAccessNativeFixture
             await CaptureAsync(primary, "live-profile-dialog-560.png");
             primary.Hide();
             await Until(() => Dialog(frame) == null, "the dialog closes");
+            await Task.Delay(500);
 
             await Click(Find<Button>(Page(), "UserTab_access"));
+            await Task.Delay(1500);
+            var narrow = TryFind<FrameworkElement>(Page(), "LiveAccess_user");
+            Program.Log("INFO: narrow account card: " + (narrow == null ? "absent" : narrow.ActualWidth + " x " + narrow.ActualHeight + " " +
+                string.Join(" / ", All(narrow).OfType<TextBlock>().Where(Shown).Select(Read).Take(8))));
             await Until(() => TryFind<FrameworkElement>(Page(), "LiveAccess_user") is { } found && HasText(found, "Also allowed for this user"), "the narrow account card");
             await Task.Delay(300);
             card = Find<FrameworkElement>(Page(), "LiveAccess_user");

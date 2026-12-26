@@ -29,7 +29,8 @@ internal static class AdminTvAccessDialog
             Background = U.Clear, BorderThickness = new(0),
         }, "LiveAccess_Check", Text.T("access.explain.title"));
         // Open is said by the chevron and the content below, not by a filled button.
-        foreach (var key in new[] { "ToggleButtonBackgroundChecked", "ToggleButtonBackgroundCheckedPointerOver", "ToggleButtonBackgroundCheckedPressed" })
+        foreach (var key in new[] { "ToggleButtonBackgroundChecked", "ToggleButtonBackgroundCheckedPointerOver", "ToggleButtonBackgroundCheckedPressed",
+            "ToggleButtonBackgroundDisabled", "ToggleButtonBackgroundCheckedDisabled" })
             check.Resources[key] = U.Clear;
         foreach (var key in new[] { "ToggleButtonForegroundChecked", "ToggleButtonForegroundCheckedPointerOver", "ToggleButtonForegroundCheckedPressed" })
             check.Resources[key] = U.Ink;
@@ -69,7 +70,8 @@ internal static class AdminTvAccessDialog
         });
         void Fit()
         {
-            scroller.Width = Math.Max(240, Math.Min(624, root.Size.Width - 96));
+            // Inside the 672 dialog's padding and border.
+            scroller.Width = Math.Max(240, Math.Min(620, root.Size.Width - 96));
             scroller.Height = Math.Max(160, Math.Min(520, root.Size.Height - 260));
         }
         void Resized(XamlRoot sender, XamlRootChangedEventArgs args) => Fit();
@@ -85,14 +87,15 @@ internal static class AdminTvAccessDialog
         answers.Children.Add(stay);
         answers.Children.Add(leave);
         ask.Children.Add(answers);
+        // Over the foot of the content: the dialog already has its size, and nothing more fits under it.
         var confirm = new Border
         {
-            Child = ask, BorderBrush = U.Line, BorderThickness = new(1), CornerRadius = new(U.RadiusLg), Padding = new(12), Margin = new(0, 12, 0, 0),
-            Visibility = Visibility.Collapsed,
+            Child = ask, BorderBrush = U.Line, BorderThickness = new(1), CornerRadius = new(U.RadiusLg), Padding = new(12), VerticalAlignment = VerticalAlignment.Bottom,
+            Background = LogsNativeUi.Brush("SurfaceBrush"), Visibility = Visibility.Collapsed,
         };
         AutomationProperties.SetAutomationId(confirm, "LiveAccess_Confirm");
 
-        var content = new StackPanel();
+        var content = new Grid();
         content.Children.Add(scroller);
         content.Children.Add(confirm);
 
@@ -126,6 +129,7 @@ internal static class AdminTvAccessDialog
         void Changed()
         {
             check.IsEnabled = !card.Model.Dirty;
+            caption.Opacity = check.IsEnabled ? 1 : 0.5;
             if (!card.Model.Dirty) confirm.Visibility = Visibility.Collapsed;
             Fold();
         }
