@@ -77,7 +77,7 @@ internal static class LiveTsFixture
         return [.. packets.SelectMany(packet => packet)];
     }
 
-    public sealed record Times(List<(byte Stream, long Presented, long? Decoded)> Pieces, List<(long Ticks, int Rest)> Clocks)
+    public sealed record Times(List<(byte Stream, long Presented, long? Decoded)> Pieces, List<(long Ticks, int Fine)> Clocks)
     {
         public long[] Of(byte stream) => [.. Pieces.Where(piece => piece.Stream == stream).Select(piece => piece.Presented)];
     }
