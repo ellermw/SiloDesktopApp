@@ -811,7 +811,7 @@ public sealed partial class SettingsPage
                     content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                     content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     content.Children.Add(SiloPlayer.Controls.ProfilePicture.Create(profile.Name, profile.AvatarUrl, 24));
-                    var name = new TextBlock { Text = profile.Name, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+                    var name = new TextBlock { Text = profile.Name, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
                     Grid.SetColumn(name, 1);
                     content.Children.Add(name);
                     // Official: a small key after the name of a profile that has a PIN.

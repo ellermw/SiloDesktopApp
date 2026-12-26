@@ -463,7 +463,9 @@ internal static class AccountCoverageNativeFixture
     private static object? Read(object value, string name) => value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(value);
     private static void Set(object value, string name, object field) => value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(value, field);
     private static void Invoke(object value, string name, params object[] args) => value.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(value, args);
-    private const string LongPinnedName = "A protected profile with a name much wider than the narrow Connect Apps picker";
+    private const string LongNamePrefix = "A protected profile with a name much wider than the narrow Connect Apps picker";
+    private const string LongPinnedName = LongNamePrefix + " East";
+    private const string OtherLongPinnedName = LongNamePrefix + " West";
 
     // The Jellyfin profile buttons, drawn only while the compatibility API is on: a profile with a PIN carries a key.
     private static async Task ProfileKeysAsync(Frame frame, SettingsPage page, Wire wire)
@@ -486,12 +488,19 @@ internal static class AccountCoverageNativeFixture
             var pinned = Named("Restricted, PIN")!;
             pinned.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = .4 });
             await LayoutAsync(frame);
-            foreach (var (name, hasPin) in new[] { ("Primary", false), ("Restricted", true), ("Long profile name", false), ("Family movies", true), (LongPinnedName, true) })
+            foreach (var (name, hasPin) in new[] { ("Primary", false), ("Restricted", true), ("Long profile name", false), ("Family movies", true), (LongPinnedName, true), (OtherLongPinnedName, true) })
             {
                 var button = Named(hasPin ? name + ", PIN" : name);
                 if (button is null || !Fits(button, host) || !Fits(button, frame))
                     throw new InvalidOperationException($"Profile '{name}' is missing or clipped at width {width}.");
-                var keys = ((Panel)button.Content).Children.OfType<Viewbox>().ToArray();
+                var children = ((Panel)button.Content).Children;
+                var label = children.OfType<TextBlock>().Single();
+                if (label.Text != name || label.IsTextTrimmed || !Fits(label, button))
+                    throw new InvalidOperationException($"Profile label '{name}' is incomplete at width {width}.");
+                if (width == 460 && name.StartsWith(LongNamePrefix, StringComparison.Ordinal)
+                    && label.ActualHeight <= ((Panel)pinned.Content).Children.OfType<TextBlock>().Single().ActualHeight)
+                    throw new InvalidOperationException($"Profile label '{name}' did not wrap at width {width}.");
+                var keys = children.OfType<Viewbox>().ToArray();
                 if (keys.Length != (hasPin ? 1 : 0) || keys.Any(key => !Fits(key, button)))
                     throw new InvalidOperationException($"Incorrect or clipped PIN key for '{name}' at width {width}.");
             }
@@ -665,7 +674,7 @@ internal static class AccountCoverageNativeFixture
             if (path == "/api/v2/profiles")
             {
                 var items = new[] { new { id = "fixture", name = "Primary", is_primary = true, has_pin = false }, new { id = "child", name = "Restricted", is_primary = false, has_pin = true }, new { id = "third", name = "Long profile name", is_primary = false, has_pin = false } };
-                if (JellyfinEnabled) items = [.. items, new { id = "family", name = "Family movies", is_primary = false, has_pin = true }, new { id = "long", name = LongPinnedName, is_primary = false, has_pin = true }];
+                if (JellyfinEnabled) items = [.. items, new { id = "family", name = "Family movies", is_primary = false, has_pin = true }, new { id = "long", name = LongPinnedName, is_primary = false, has_pin = true }, new { id = "other-long", name = OtherLongPinnedName, is_primary = false, has_pin = true }];
                 body = new { items, avatar_upload_enabled = false, max_advisory_age_supported = true, require_advisory_age_supported = true };
             }
             else if (path == "/api/v2/capabilities/password-reset") body = new { state = "available" };
