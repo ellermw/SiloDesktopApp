@@ -125,7 +125,7 @@ public sealed partial class AdminAccessGroupsPage : Page, IAdminNavigationGuard,
                 G("card.streams", ("count", Math.Max(group.Number("max_streams"), 0)), ("count_text", Math.Max(group.Number("max_streams"), 0))), G(group.Flag("requests_allowed") ? "card.requestsOn" : "card.requestsOff") })
                 facts.Children.Add(Chip(fact));
             if (group.Flag("requests_allowed")) { var terms = Chip(""); terms.Visibility = Visibility.Collapsed; facts.Children.Add(terms); limitLabels[id] = (TextBlock)terms.Child; }
-            AddLiveFact(facts, id, liveFacts);
+            AddLiveFact(facts, id, group.Flag("requests_allowed"), liveFacts);
             card.Children.Add(facts);
             var button = Id(new Button { Content = card, Padding = new(20), HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = new(16),
                 Background = Brush("SurfaceBrush"), BorderBrush = Brush("BorderBrush"), BorderThickness = new(1) }, "GroupCard_" + id);

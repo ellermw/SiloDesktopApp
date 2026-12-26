@@ -191,6 +191,8 @@ internal static class AdminTvAccessNativeFixture
     /// <summary>Opens a picker's list and takes one option of it, as a click on the option does.</summary>
     private static async Task PickAsync(FrameworkElement root, Button button, AdminTvAccessOption option, string? capture = null)
     {
+        // A flyout in a window of its own cannot be drawn into a picture.
+        if (capture != null) button.Flyout.ShouldConstrainToRootBounds = true;
         await Click(button);
         var id = AutomationProperties.GetAutomationId(button);
         await Until(() => InPopups(root).OfType<ListView>().Any(list => AutomationProperties.GetAutomationId(list) == id + "_List" && list.Items.Count > 0 && list.Visibility == Visibility.Visible),
@@ -215,6 +217,7 @@ internal static class AdminTvAccessNativeFixture
         var bitmap = new RenderTargetBitmap();
         await bitmap.RenderAsync(element);
         Check(bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0, name + " rendered");
+        if (bitmap.PixelWidth == 0 || bitmap.PixelHeight == 0) return;
         var folder = await StorageFolder.GetFolderFromPathAsync(Path.GetFullPath(Program.ResultDirectory));
         var file = await folder.CreateFileAsync(name, CreationCollisionOption.ReplaceExisting);
         using var stream = await file.OpenAsync(FileAccessMode.ReadWrite);
@@ -359,8 +362,10 @@ internal static class AdminTvAccessNativeFixture
             Check(Words("2") == "Live: 2 permissions" && Words("3") == "No Live", "restricted: the cards count the permissions (" + Words("2") + ", " + Words("3") + ")");
             await Task.Delay(200);
             var loaded = new[] { "2", "3" }.Select(id => Bounds(Find<Button>(Page(), "GroupCard_" + id), Page())).ToArray();
-            Check(placeholder.Zip(loaded).All(pair => Math.Abs(pair.First.Y - pair.Second.Y) < 0.5 && Math.Abs(pair.First.Height - pair.Second.Height) < 0.5),
-                "the group cards keep their places when the Live facts arrive");
+            // Group 2 sets no request limit of its own, so only the Live fact arrives on it; group 3's own limit adds a chip, as it does without Live.
+            Check(Math.Abs(placeholder[0].X - loaded[0].X) < 0.5 && Math.Abs(placeholder[0].Y - loaded[0].Y) < 0.5 && Math.Abs(placeholder[0].Height - loaded[0].Height) < 0.5
+                && Math.Abs(placeholder[1].Y - loaded[1].Y) < 0.5,
+                "the group cards keep their places when the Live facts arrive (" + placeholder[0] + " " + placeholder[1] + " -> " + loaded[0] + " " + loaded[1] + ")");
             await CaptureAsync(Page(), "live-groups-restricted-1440.png");
 
             server.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -523,6 +528,7 @@ internal static class AdminTvAccessNativeFixture
             async Task<ContentDialog> OpenProfileAsync(string name)
             {
                 var trigger = Menu(name)!;
+                trigger.Flyout.ShouldConstrainToRootBounds = true;
                 trigger.Flyout.ShowAt(trigger);
                 await Until(() => InPopups(frame).OfType<Button>().Any(button => AutomationProperties.GetName(button) == "Live access" && button.IsLoaded), "the menu of " + name);
                 var rows = InPopups(frame).OfType<Button>().Select(AutomationProperties.GetName).Where(x => x.Length > 0).ToList();

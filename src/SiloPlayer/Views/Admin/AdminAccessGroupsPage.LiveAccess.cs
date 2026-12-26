@@ -72,24 +72,27 @@ public sealed partial class AdminAccessGroupsPage
     }
 
     /// <summary>
-    /// The Live fact of one group card. Its place is taken at once, so that its words arriving move nothing; open access needs no read.
+    /// The Live fact of one group card. Its place is taken at once, so that its words arriving move nothing. It is last among the facts:
+    /// while the group's own request limit, drawn before it, is still being read (<paramref name="follows"/>) it stays unseen, so that
+    /// nothing on screen is pushed along. Open access needs no read of its own.
     /// </summary>
-    private void AddLiveFact(Panel facts, string id, IDictionary<string, Border> pending)
+    private void AddLiveFact(Panel facts, string id, bool follows, IDictionary<string, Border> pending)
     {
         if (_liveSettings is not { Enabled: true } live) return;
         var known = live.AccessMode == "everyone" ? AdminTvAccessText.GroupFact(null) : _liveFacts.GetValueOrDefault(id);
         var chip = Id(Chip(known ?? AdminTvAccessText.GroupFact(null)), "GroupCardLive_" + id);
-        if (known == null)
+        if (known == null || follows)
         {
             chip.Opacity = 0;
             AutomationProperties.SetAccessibilityView(chip.Child, AccessibilityView.Raw);
-            if (live.AccessMode == "restricted") pending[id] = chip;
+            if (known != null || live.AccessMode == "restricted") pending[id] = chip;
         }
         facts.Children.Add(chip);
     }
 
     private async Task<string?> ReadLiveFactAsync(string id) => await Session.ReadAsync("card-live-" + id, async owner =>
     {
+        if (_liveSettings?.AccessMode == "everyone") return AdminTvAccessText.GroupFact(null);
         try
         {
             var read = await _liveApi!.AccessAsync(owner, AdminTvAccessSubjectRef.Group(id));
