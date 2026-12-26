@@ -67,10 +67,10 @@ public sealed class CustomTagTests
     [Fact]
     public void ProfileFlagsAndTagsAreOptionalOnOlderServers()
     {
-        var list = JsonSerializer.Deserialize<ProfilesResponse>("{\"profiles\":[{\"id\":\"a\"}]}", V2Json.Options)!;
+        var list = JsonSerializer.Deserialize<ProfilesResponse>("{\"items\":[{\"id\":\"a\"}]}", V2Json.Options)!;
         Assert.False(list.ExcludedTagsSupported);
         Assert.Null(list.Profiles[0].ExcludedTags);
-        list = JsonSerializer.Deserialize<ProfilesResponse>("{\"excluded_tags_supported\":true,\"profiles\":[{\"id\":\"a\",\"excluded_tags\":[\"gore\"]}]}", V2Json.Options)!;
+        list = JsonSerializer.Deserialize<ProfilesResponse>("{\"excluded_tags_supported\":true,\"items\":[{\"id\":\"a\",\"excluded_tags\":[\"gore\"]}]}", V2Json.Options)!;
         Assert.True(list.ExcludedTagsSupported);
         Assert.Equal(["gore"], list.Profiles[0].ExcludedTags!);
     }

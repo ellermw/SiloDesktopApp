@@ -83,10 +83,13 @@ public sealed class MetadataTagsInput : UserControl
         _input.TextChanged += (_, _) =>
         {
             if (!composition.IsComposing && _input.Text.Contains(',')) Commit();
+            DraftChanged?.Invoke(this, EventArgs.Empty);
+        };
+        _input.TextChanged += (_, _) =>
+        {
             // Typing moves the highlight off the list, so Enter adds what was typed.
             if (_list != null) _list.SelectedIndex = -1;
             if (_input.Text.Length > 0) OpenList(); else RefreshList();
-            DraftChanged?.Invoke(this, EventArgs.Empty);
         };
         SizeChanged += (_, _) => RefreshList();
         Unloaded += (_, _) => CloseList();
