@@ -12,7 +12,7 @@ namespace SiloPlayer.Controls.Live;
 internal interface ILiveView : IDisposable
 {
     FrameworkElement Element { get; }
-    /// <summary>Said over the view, at its head, without moving it: a part of it could not be read.</summary>
+    /// <summary>Said over the view, at the foot of the window, without moving it: a part of it could not be read.</summary>
     FrameworkElement Notice { get; }
     /// <summary>The view scrolls by itself inside the room the page has left. On Now scrolls with the page.</summary>
     bool FillsPage { get; }

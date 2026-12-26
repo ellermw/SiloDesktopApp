@@ -231,7 +231,8 @@ internal sealed partial class LiveBrowserView
         _pickedRemove.Click += (_, _) =>
         {
             _model.RemovePick();
-            _pick.Button.Focus(FocusState.Programmatic);
+            // The control that takes the chip's place has to be laid out before it can have the focus.
+            DispatcherQueue.TryEnqueue(() => _pick.Button.Focus(FocusState.Programmatic));
         };
         _picked = new StackPanel { Orientation = Orientation.Horizontal, Children = { _pickedName, _pickedRemove } };
         _hide = new Chip("eye-off", "GhostButtonStyle", 32, HideCollection, "PrimaryTextBrush", textSize: 14);

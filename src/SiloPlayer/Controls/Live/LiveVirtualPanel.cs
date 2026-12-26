@@ -42,6 +42,8 @@ internal sealed class LiveVirtualPanel : Panel
             Realize();
         };
         SizeChanged += (_, _) => Realize();
+        // Back in the window: what was left to make when it went.
+        Loaded += (_, _) => Realize();
         GotFocus += (_, args) => _focused = PlaceOf(args.OriginalSource as DependencyObject);
         LostFocus += (_, _) => _focused = null;
     }

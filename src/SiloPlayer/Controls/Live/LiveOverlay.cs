@@ -75,8 +75,12 @@ internal sealed class LiveOverlay
         _surface.Child = null;
         _popup.Child = null;
         Closed?.Invoke();
-        var target = _opener is Control { IsLoaded: true, IsEnabled: true, Visibility: Visibility.Visible } opener ? opener : ReturnFocus?.Invoke();
-        if (target?.IsLoaded == true && !target.Focus(FocusState.Programmatic)) ReturnFocus?.Invoke()?.Focus(FocusState.Programmatic);
+        // Once the page has laid out what the dialog changed: the control that has the focus next may have just come.
+        _surface.DispatcherQueue.TryEnqueue(() =>
+        {
+            var target = _opener is Control { IsLoaded: true, IsEnabled: true, Visibility: Visibility.Visible } opener ? opener : ReturnFocus?.Invoke();
+            if (target?.IsLoaded == true && !target.Focus(FocusState.Programmatic)) ReturnFocus?.Invoke()?.Focus(FocusState.Programmatic);
+        });
     }
 
     private void OnRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => Fit();

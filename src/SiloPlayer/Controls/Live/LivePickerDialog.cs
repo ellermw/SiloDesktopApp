@@ -266,7 +266,8 @@ internal static class LivePickerDialog
         overlay.Open(() => list.Box);
         return overlay;
 
-        Action Pick(Action choose) => () => { overlay!.Close(); choose(); };
+        // Chosen before the dialog goes, so the focus returns to the control as it is then.
+        Action Pick(Action choose) => () => { choose(); overlay!.Close(); };
 
         List<LivePickRow> Rows(string typed)
         {

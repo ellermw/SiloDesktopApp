@@ -30,7 +30,8 @@ public sealed class OnNowViewModelTests
                 if (request.Query.TryGetValue("channel_id", out var one)) return TvHarness.Answer(TvJson.OnNow(H.Revision, now, [Item(one, now)]));
                 var size = int.Parse(request.Query["limit"]);
                 var items = Enumerable.Range(request.Offset, Math.Max(0, Math.Min(size, Total - request.Offset))).Select(at => Item("n" + at, now));
-                return TvHarness.Answer(TvJson.OnNow(H.Revision, now, items, request.Offset, Total, search: SearchRevision(request.Offset / size), partial: Partial));
+                return TvHarness.Answer(TvJson.OnNow(H.Revision, now, items, request.Offset, Total,
+                    request.Offset + size < Total ? "next" : null, SearchRevision(request.Offset / size), Partial));
             };
             H.Snapshot();
             View = new(H.Reads, H.Post);

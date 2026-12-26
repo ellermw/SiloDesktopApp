@@ -86,7 +86,7 @@ internal sealed class LiveChannelRow : LiveChannelCell
         _facts = LiveUi.Columns(0, LiveUi.Auto, LiveUi.Star);
         _facts.Children.Add(_left);
         _facts.Children.Add(_second.At(column: 1));
-        _wordsProgress = new LiveProgressBar(LiveUi.Solid(0xA4A4AE, 64)) { Margin = new(0, 6, 0, 0), MaxWidth = 224, HorizontalAlignment = HorizontalAlignment.Stretch };
+        _wordsProgress = new LiveProgressBar(LiveUi.Solid(0xA4A4AE, 64)) { Margin = new(0, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
         (_match, _matchText) = MatchChip();
         (_match.Margin, _match.Padding, _matchText.MaxLines, _matchText.TextWrapping) = (new(0, 6, 0, 0), new(10, 6, 10, 6), 1, TextWrapping.NoWrap);
         _match.Show(false);
@@ -165,6 +165,7 @@ internal sealed class LiveChannelRow : LiveChannelCell
     {
         var room = _words.ActualWidth;
         if (room <= 0) return;
+        _wordsProgress.Width = Math.Min(224, room);
         double Marks(FrameworkElement mark) => mark.Visibility == Visibility.Visible ? mark.ActualWidth + 6 : 0;
         var width = Math.Max(40, room - Marks(_mark) - Marks(_unplayable));
         if (Math.Abs(_title.MaxWidth - width) > .5) _title.MaxWidth = width;

@@ -31,7 +31,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     private readonly ScrollViewer _page;
     private readonly StackPanel _column = new() { Spacing = 12 };
     private readonly Border _viewHost = new() { Margin = new(0, 4, 0, 0) };
-    private readonly Border _noticeHost = new() { VerticalAlignment = VerticalAlignment.Top, Margin = new(16, 8, 16, 0) };
+    private readonly Border _noticeHost = new() { VerticalAlignment = VerticalAlignment.Bottom, Margin = new(16, 0, 16, 24) };
     private readonly LiveContext _context;
     private LiveViewModel _model;
     private ILiveView _view;
@@ -71,7 +71,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
             TellTime(force: true);
             Redraw();
         });
-        // Where cards that are drawn smaller than asked would be soft: a card is at most twice the least width of one.
+        // The window can be on a screen of another scale by now.
         Loaded += (_, _) => AskForArtwork();
     }
 
@@ -132,6 +132,7 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
         }
         if ((App.Services.GetService<AccessibilityService>()?.TextScaleFactor ?? 1) != _context.TextScale) Remake(_model.Browse);
         _active = true;
+        AskForArtwork();
         _reads.ViewerChanged += OnViewerChanged;
         _reads.WindowShownChanged += OnMoment;
         _reads.Clock.Changed += OnMoment;
@@ -223,7 +224,9 @@ internal sealed partial class LiveBrowserView : UserControl, IDisposable
     /// <summary>How large On Now draws artwork, in device pixels, for the server to give that size.</summary>
     private void AskForArtwork()
     {
-        var scale = XamlRoot?.RasterizationScale ?? 1;
+        // Asked before the page is in the window, for its very first read.
+        var scale = (XamlRoot ?? App.MainWindowInstance?.Content?.XamlRoot)?.RasterizationScale ?? 1;
+        // As many cards of 232 and more stand in a row as fit: few pages draw one wider than this.
         const double card = 360;
         _reads.OnNowArtwork = new((int)Math.Ceiling(card * scale), (int)Math.Ceiling(card * 9 / 16 / 1.5 * scale), 300);
     }

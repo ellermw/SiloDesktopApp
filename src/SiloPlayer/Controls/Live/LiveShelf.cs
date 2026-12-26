@@ -102,7 +102,6 @@ internal sealed class LiveShelf : Grid
             foreach (var card in _cards.Children) ((LiveChannelCard)card).SetActive(near);
         };
         Model.Changed += Draw;
-        Unloaded += (_, _) => { if (!IsLoaded) Model.SetNear(false); };
         Draw();
     }
 
