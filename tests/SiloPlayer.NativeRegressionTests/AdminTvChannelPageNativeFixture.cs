@@ -453,7 +453,7 @@ internal static partial class AdminTvChannelPageNativeFixture
                 await Task.Delay(400);
                 Check(Controller().ScreenLogo is { WidthPercent: 20, Style: "white", Corner: "top_left" } && Texts(page).Contains("Distance from the left"), "every change is in the draft, and the labels follow the corner");
                 await CaptureAsync(Get<FrameworkElement>("TvChannelPageScreenLogoPanel"), "channel-page-screen-logo-bright-1440.png");
-                // The soft shadow is the compositor's: only the window as it is presented has it.
+                // As the window presents it: a white logo that is not solid is lighter than the picture, inside a darker edge.
                 preview.StartBringIntoView(new() { AnimationDesired = false, VerticalAlignmentRatio = .5 });
                 await Task.Delay(500);
                 var presented = OfficialSmallChanges2NativeFixture.PrintWindow(WinRT.Interop.WindowNative.GetWindowHandle(window), out var across, out var down);

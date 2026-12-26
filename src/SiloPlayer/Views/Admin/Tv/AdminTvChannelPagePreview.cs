@@ -1,8 +1,5 @@
-using System.Numerics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.UI.Composition;
-using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using SiloPlayer.Core.Api;
@@ -10,7 +7,6 @@ using SiloPlayer.Core.Models.Admin;
 using SiloPlayer.Core.Services.Admin;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
-using Windows.Storage.Streams;
 using Presentation = SiloPlayer.Core.Services.Admin.AdminTvChannelsPresentation;
 using Text = SiloPlayer.Core.Services.Admin.AdminTvChannelPageText;
 
@@ -26,7 +22,7 @@ internal sealed class AdminTvChannelPagePreview : Panel
     private const double Decoded = 256;
 
     private readonly Border _picture = new();
-    private readonly Canvas _shade = new() { IsHitTestVisible = false };
+    private readonly Image _shade = new() { Stretch = Stretch.Fill };
     private readonly Image _logo = new() { Stretch = Stretch.Uniform };
     private readonly Layer _over;
     private readonly Func<AdminTvLogos?> _logos;
@@ -37,10 +33,11 @@ internal sealed class AdminTvChannelPagePreview : Panel
     private string _identity = "";
     private bool _white;
     private int _version;
-    private (SoftwareBitmapSource Color, SoftwareBitmapSource White, LoadedImageSurface Shape)? _art;
-    private SpriteVisual? _shadow;
-    private DropShadow? _drop;
-    private LoadedImageSurface? _masked;
+    private (SoftwareBitmapSource Color, SoftwareBitmapSource White)? _art;
+    private Shape? _shape;
+    // The shadow drawn, or on its way: of which image, and at what size of the logo.
+    private (Shape Shape, int WidthPercent)? _shaded;
+    private double _shadeRoom;
 
     /// <summary>The image over the picture is drawn, or there is none to draw.</summary>
     internal bool IsDrawn { get; private set; } = true;
@@ -56,9 +53,8 @@ internal sealed class AdminTvChannelPagePreview : Panel
         AdminTvChannelsUi.Named(this, "TvChannelPagePreview");
         AdminTvChannelsUi.Named(_logo, "TvChannelPagePreviewLogo", Text.T("channels.screenLogo.preview"));
         Children.Add(_picture);
+        AdminTvChannelsUi.Decorative(_shade);
         Children.Add(_over = new(this));
-        Loaded += (_, _) => Shade();
-        Unloaded += (_, _) => { if (!IsLoaded) DropShade(); };
         SetPicture(false);
         Align();
     }
@@ -114,6 +110,7 @@ internal sealed class AdminTvChannelPagePreview : Panel
         _logo.VerticalAlignment = AdminTvScreenLogo.IsTop(_set) ? VerticalAlignment.Top : VerticalAlignment.Bottom;
         // The logo and its shadow fade as one: the shadow does not show through the logo.
         _over.Opacity = _set.OpacityPercent / 100d;
+        _ = ShadeAsync();
         Place();
     }
 
@@ -126,11 +123,10 @@ internal sealed class AdminTvChannelPagePreview : Panel
 
     private void Clear()
     {
-        _art?.Shape.Dispose();
-        _art = null;
+        (_art, _shape) = (null, null);
         _logo.Source = null;
         IsDrawn = true;
-        Shade();
+        _ = ShadeAsync();
     }
 
     /// <summary>The image shown before stays until this one is there. One that cannot be read leaves the picture as it is.</summary>
@@ -141,25 +137,27 @@ internal sealed class AdminTvChannelPagePreview : Panel
             var bytes = file?.Bytes ?? (url != null && _logos() is { } logos && !AdminTvLogos.IsBroken(identity) ? await logos.ReadAsync(identity, url) : null);
             if (version != _version) return;
             if (bytes is not { Length: > 0 }) { Clear(); return; }
-            var (color, white, outline) = await Task.Run(() => DecodeAsync(bytes));
+            var (color, white, shape) = await Task.Run(() => DecodeAsync(bytes));
             if (version != _version) return;
-            var art = (Color: new SoftwareBitmapSource(), White: new SoftwareBitmapSource(), Shape: LoadedImageSurface.StartLoadFromStream(outline));
-            art.Shape.LoadCompleted += (_, _) => outline.Dispose();
+            var art = (Color: new SoftwareBitmapSource(), White: new SoftwareBitmapSource());
             await art.Color.SetBitmapAsync(color);
             await art.White.SetBitmapAsync(white);
-            if (version != _version) { art.Shape.Dispose(); return; }
-            _art?.Shape.Dispose();
-            _art = art;
+            if (version != _version) return;
+            (_art, _shape) = (art, shape);
             _logo.Source = _white ? art.White : art.Color;
             IsDrawn = true;
+            _ = ShadeAsync();
             Place();
         }
         catch (OperationCanceledException) { }
         catch (Exception) { if (version == _version) Clear(); }
     }
 
-    /// <summary>The image as it is, with every pixel white under its own transparency, and stored once more for the compositor, which reads its shape from it.</summary>
-    private static async Task<(SoftwareBitmap Color, SoftwareBitmap White, InMemoryRandomAccessStream Outline)> DecodeAsync(byte[] bytes)
+    /// <summary>How opaque an image is at each of its pixels.</summary>
+    private sealed record Shape(byte[] Alpha, int Width, int Height);
+
+    /// <summary>The image as it is, with every pixel white under its own transparency, and its shape.</summary>
+    private static async Task<(SoftwareBitmap Color, SoftwareBitmap White, Shape Shape)> DecodeAsync(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
         var decoder = await BitmapDecoder.CreateAsync(stream.AsRandomAccessStream());
@@ -173,14 +171,10 @@ internal sealed class AdminTvChannelPagePreview : Panel
             ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.ColorManageToSRgb);
         var pixels = new byte[4 * color.PixelWidth * color.PixelHeight];
         color.CopyToBuffer(pixels.AsBuffer());
-        for (var at = 0; at + 3 < pixels.Length; at += 4) pixels[at] = pixels[at + 1] = pixels[at + 2] = pixels[at + 3];
+        var alpha = new byte[pixels.Length / 4];
+        for (var at = 0; at < alpha.Length; at++) alpha[at] = pixels[4 * at] = pixels[4 * at + 1] = pixels[4 * at + 2] = pixels[4 * at + 3];
         var white = SoftwareBitmap.CreateCopyFromBuffer(pixels.AsBuffer(), BitmapPixelFormat.Bgra8, color.PixelWidth, color.PixelHeight, BitmapAlphaMode.Premultiplied);
-        var outline = new InMemoryRandomAccessStream();
-        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, outline);
-        encoder.SetSoftwareBitmap(white);
-        await encoder.FlushAsync();
-        outline.Seek(0);
-        return (color, white, outline);
+        return (color, white, new(alpha, color.PixelWidth, color.PixelHeight));
     }
 
     // --- Layout ---------------------------------------------------------------------------
@@ -217,70 +211,96 @@ internal sealed class AdminTvChannelPagePreview : Panel
 
         private AdminTvPreviewBox Box(Size size) => AdminTvScreenLogo.Place(_preview._set, size.Width, size.Height, _preview._aspect);
 
+        /// <summary>Where the image itself is: in its corner of the square it is fitted into.</summary>
+        private Rect Logo(Size size)
+        {
+            var (box, logo) = (Box(size), _preview._logo.DesiredSize);
+            return new(AdminTvScreenLogo.IsLeft(_preview._set) ? box.X : box.X + box.Width - logo.Width, AdminTvScreenLogo.IsTop(_preview._set) ? box.Y : box.Y + box.Height - logo.Height, logo.Width, logo.Height);
+        }
+
+        private Rect Shadow(Size size)
+        {
+            var logo = Logo(size);
+            var room = Math.Max(logo.Width, logo.Height) * _preview._shadeRoom;
+            return new(logo.X - room, logo.Y - room, logo.Width + 2 * room, logo.Height + 2 * room);
+        }
+
         protected override Size MeasureOverride(Size available)
         {
             var box = Box(available);
-            _preview._shade.Measure(available);
             _preview._logo.Measure(new(box.Width, box.Height));
+            var shadow = Shadow(available);
+            _preview._shade.Measure(new(shadow.Width, shadow.Height));
             return available;
         }
 
         protected override Size ArrangeOverride(Size final)
         {
             var box = Box(final);
-            _preview._shade.Arrange(new(0, 0, final.Width, final.Height));
+            _preview._shade.Arrange(Shadow(final));
             _preview._logo.Arrange(new(box.X, box.Y, box.Width, box.Height));
-            _preview.Shade();
             return final;
         }
     }
 
     // --- The soft shadow under the logo ---------------------------------------------------------
 
-    /// <summary>A shadow of the image's own shape, as thick as in the player: 0.15 percent of the frame's width.</summary>
-    private void Shade()
+    /// <summary>
+    /// A shadow of the image's own shape, as thick as in the player: its blur is 0.15 percent of the frame's width. It is left out where the logo covers it,
+    /// so that a logo that is not solid has the picture behind it and not its own shadow.
+    /// </summary>
+    private async Task ShadeAsync()
     {
-        var size = _logo.DesiredSize;
-        if (_art is not { } art || !IsLoaded || size.Width <= 0 || size.Height <= 0)
+        try
         {
-            if (_shadow != null) _shadow.IsVisible = false;
-            return;
+            if (_shape is not { } shape)
+            {
+                _shaded = null;
+                _shade.Source = null;
+                return;
+            }
+            var wanted = (shape, _set.WidthPercent);
+            if (_shaded == wanted) return;
+            _shaded = wanted;
+            var (shadow, room) = await Task.Run(() => ShadowOf(shape, wanted.WidthPercent));
+            if (_shaded != wanted) return;
+            var source = new SoftwareBitmapSource();
+            await source.SetBitmapAsync(shadow);
+            if (_shaded != wanted) return;
+            (_shade.Source, _shadeRoom) = (source, room);
+            Place();
         }
-        if (_shadow == null)
-        {
-            var compositor = ElementCompositionPreview.GetElementVisual(this).Compositor;
-            _drop = compositor.CreateDropShadow();
-            _drop.Color = Microsoft.UI.Colors.Black;
-            _drop.Opacity = .45f;
-            _drop.Offset = Vector3.Zero;
-            _shadow = compositor.CreateSpriteVisual();
-            _shadow.Shadow = _drop;
-            ElementCompositionPreview.SetElementChildVisual(_shade, _shadow);
-        }
-        if (!ReferenceEquals(_masked, art.Shape))
-        {
-            _masked = art.Shape;
-            var mask = _shadow.Compositor.CreateSurfaceBrush(art.Shape);
-            mask.Stretch = CompositionStretch.Fill;
-            _drop!.Mask?.Dispose();
-            _drop.Mask = mask;
-        }
-        // The image stands in its corner of the square it is fitted into.
-        var (width, height) = (DesiredSize.Width, DesiredSize.Height);
-        var place = AdminTvScreenLogo.Place(_set, width, height, _aspect);
-        _drop!.BlurRadius = (float)((_set.Anchor == "screen" ? width : AdminTvScreenLogo.Picture(width, height, _aspect).Width) * .003);
-        _shadow.Size = new((float)size.Width, (float)size.Height);
-        _shadow.Offset = new((float)(AdminTvScreenLogo.IsLeft(_set) ? place.X : place.X + place.Width - size.Width),
-            (float)(AdminTvScreenLogo.IsTop(_set) ? place.Y : place.Y + place.Height - size.Height), 0);
-        _shadow.IsVisible = true;
+        // The logo stands without one.
+        catch (Exception) { }
     }
 
-    private void DropShade()
+    /// <summary>The shadow, and the room it needs on each side, as a share of the image's longer side.</summary>
+    private static (SoftwareBitmap Shadow, double Room) ShadowOf(Shape shape, int widthPercent)
     {
-        if (_shadow == null) return;
-        ElementCompositionPreview.SetElementChildVisual(_shade, null);
-        _shadow.Dispose();
-        _drop?.Dispose();
-        (_shadow, _drop, _masked) = (null, null, null);
+        var longest = Math.Max(shape.Width, shape.Height);
+        // The longer side is at most the logo's share of the frame's width.
+        var blur = .15 * longest / Math.Max(1, widthPercent);
+        var room = (int)Math.Ceiling(3 * blur);
+        var weights = Enumerable.Range(-room, 2 * room + 1).Select(at => (float)Math.Exp(-at * at / (2 * blur * blur))).ToArray();
+        var sum = weights.Sum();
+        var (width, height) = (shape.Width + 2 * room, shape.Height + 2 * room);
+        var across = new float[width * shape.Height];
+        for (var y = 0; y < shape.Height; y++)
+            for (var x = 0; x < shape.Width; x++)
+            {
+                if (shape.Alpha[y * shape.Width + x] is not (> 0 and var alpha)) continue;
+                for (var at = 0; at < weights.Length; at++) across[y * width + x + at] += alpha * weights[at] / sum;
+            }
+        var pixels = new byte[4 * width * height];
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+            {
+                var value = 0f;
+                for (var at = Math.Max(0, y - 2 * room); at <= Math.Min(shape.Height - 1, y); at++) value += across[at * width + x] * weights[y - at] / sum;
+                var (column, row) = (x - room, y - room);
+                var covered = column >= 0 && row >= 0 && column < shape.Width && row < shape.Height ? shape.Alpha[row * shape.Width + column] / 255f : 0;
+                pixels[4 * (y * width + x) + 3] = (byte)(value * .45f * (1 - covered));
+            }
+        return (SoftwareBitmap.CreateCopyFromBuffer(pixels.AsBuffer(), BitmapPixelFormat.Bgra8, width, height, BitmapAlphaMode.Premultiplied), (double)room / longest);
     }
 }
