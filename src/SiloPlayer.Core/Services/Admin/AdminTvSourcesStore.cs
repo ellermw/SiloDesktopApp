@@ -33,10 +33,33 @@ public sealed class AdminTvSourcesStore : IDisposable
     public bool? LiveOn => Settings.Value?.IsLiveOn;
 
     /// <summary>
-    /// Follows the settings. While live channels are not known to be on they are read again once a minute: what waits for them starts by itself when
-    /// they are turned on elsewhere. A server without them is not asked again.
+    /// Follows the settings. Retry once a minute while live channels are off or a read failed, even if the last good answer said they were on.
+    /// A server without them is not asked again.
     /// </summary>
-    public AdminTvSourcesFollow FollowSettings(bool paused = false) => Settings.Follow(read => read.IsMissing || read.Value is { IsLiveOn: true } ? null : RetryEvery, paused);
+    public AdminTvSourcesFollow FollowSettings(bool paused = false) => Settings.Follow(read => read.IsMissing || read is { Error: null, Value.IsLiveOn: true } ? null : RetryEvery, paused);
+
+    // A page left during a PUT lives until it finishes. A new page under the same authority shares its guard.
+    private readonly HashSet<(long Epoch, string ChannelId)> _delays = [];
+    internal event Action<MonitorAuthorityLease, (string ChannelId, long? Seconds)?>? DelayChanged;
+
+    internal bool SavingDelay(MonitorAuthorityLease owner, string channelId)
+    {
+        lock (_delays) return _delays.Contains((owner.Epoch, channelId));
+    }
+
+    internal bool TryBeginDelay(MonitorAuthorityLease owner, string channelId)
+    {
+        lock (_delays)
+            if (!_delays.Add((owner.Epoch, channelId))) return false;
+        DelayChanged?.Invoke(owner, null);
+        return true;
+    }
+
+    internal void EndDelay(MonitorAuthorityLease owner, string channelId, long? seconds, bool saved)
+    {
+        lock (_delays) _delays.Remove((owner.Epoch, channelId));
+        DelayChanged?.Invoke(owner, saved ? (channelId, seconds) : null);
+    }
 
     /// <summary>A write changed the sources: what is shown is read again, and what is not is read when it is.</summary>
     /// <param name="settings">The settings count accounts and channels, so they move too.</param>
@@ -50,6 +73,7 @@ public sealed class AdminTvSourcesStore : IDisposable
 
     public void Dispose()
     {
+        DelayChanged = null;
         Settings.Dispose();
         Sources.Dispose();
         Guides.Dispose();

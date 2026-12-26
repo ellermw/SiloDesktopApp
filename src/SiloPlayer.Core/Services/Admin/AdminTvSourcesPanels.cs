@@ -259,7 +259,7 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
     private readonly AdminTvSourcesController _page;
     private readonly MonitorAuthorityLease _owner;
     private readonly AdminTvSourcesTurn _read = new();
-    private readonly HashSet<string> _saving = new(StringComparer.Ordinal);
+    private int _saving;
     private AdminTvSourcesPerformance? _performance;
     private bool _disposed;
 
@@ -267,6 +267,7 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
     {
         _page = page;
         _owner = owner;
+        page.Store.DelayChanged += OnDelayChanged;
         _ = ReadAsync();
     }
 
@@ -275,7 +276,7 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
     /// <summary>The last read failed. Any rows still shown may be stale.</summary>
     public bool Failed { get; private set; }
     /// <summary>A delay is being saved.</summary>
-    public bool IsSaving => _saving.Count > 0;
+    public bool IsSaving => _saving > 0;
     public string Help => Text.T("live.performance.help") + " " + Text.T("live.performance.hint");
 
     public async Task ReadAsync()
@@ -304,7 +305,7 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
         return new(channel.ChannelId, string.Join(' ', new[] { channel.ChannelNumber, channel.ChannelName }.Where(part => !string.IsNullOrEmpty(part))),
             AdminTvSourcesLinks.Channel(channel.ChannelId), channel.SourceName, stalls,
             channel.GapSeconds is > 0 and var gap ? Seconds(DashboardFormat.Decimal(gap, 1, 0)) : Text.T("live.performance.noGap"),
-            channel.FixedDelaySeconds, delays, Text.T("live.performance.delayOf", ("channel", channel.ChannelName)), _saving.Contains(channel.ChannelId));
+            channel.FixedDelaySeconds, delays, Text.T("live.performance.delayOf", ("channel", channel.ChannelName)), _page.Store.SavingDelay(_owner, channel.ChannelId));
     }
 
     private static string Seconds(string seconds) => AppStrings.Get("web.tv.live.info.seconds", new Dictionary<string, object?> { ["seconds"] = seconds }, seconds + " s");
@@ -312,13 +313,16 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
     /// <summary>Saves a channel's delay at once. A failed reread must not undo an acknowledged change.</summary>
     public async Task SetDelayAsync(string channelId, long? seconds)
     {
-        if (_disposed || _performance?.Channels.FirstOrDefault(row => row.ChannelId == channelId) is not { } channel || channel.FixedDelaySeconds == seconds || !_saving.Add(channelId)) return;
-        _page.Raise();
+        if (_disposed || !_owner.IsCurrent || _performance?.Channels.FirstOrDefault(row => row.ChannelId == channelId) is not { } channel
+            || channel.FixedDelaySeconds == seconds || !_page.Store.TryBeginDelay(_owner, channelId)) return;
+        _saving++;
+        var saved = false;
         try
         {
+            _page.Raise();
             await _page.Api.SetDelayAsync(_owner, channelId, seconds, _owner.Token);
-            var index = _performance.Channels.FindIndex(row => row.ChannelId == channelId);
-            if (index >= 0) _performance.Channels[index] = _performance.Channels[index] with { FixedDelaySeconds = seconds };
+            saved = true;
+            ApplyDelay(channelId, seconds);
             _page.Say(AdminTvSourcesToastKind.Success, Text.T("live.performance.saved", ("channel", channel.ChannelName)));
             await ReadAsync();
         }
@@ -326,13 +330,41 @@ public sealed class AdminTvSourcesPlaybackPanel : IDisposable
         {
             if (_owner.IsCurrent) _page.Say(AdminTvSourcesToastKind.Error, Text.Failure(error));
         }
-        _saving.Remove(channelId);
-        if (!_disposed) _page.DelaySettled();
+        finally
+        {
+            _saving--;
+            _page.Store.EndDelay(_owner, channelId, seconds, saved);
+            if (!_disposed) _page.DelaySettled();
+        }
+    }
+
+    private void ApplyDelay(string channelId, long? seconds)
+    {
+        if (_performance?.Channels is not { } channels) return;
+        var index = channels.FindIndex(row => row.ChannelId == channelId);
+        if (index >= 0) channels[index] = channels[index] with { FixedDelaySeconds = seconds };
+    }
+
+    private void OnDelayChanged(MonitorAuthorityLease writer, (string ChannelId, long? Seconds)? saved)
+    {
+        if (ReferenceEquals(writer, _owner) || writer.Epoch != _owner.Epoch) return;
+        _page.Post(() =>
+        {
+            if (_disposed || !_owner.IsCurrent) return;
+            if (saved is { } delay)
+            {
+                ApplyDelay(delay.ChannelId, delay.Seconds);
+                // An opening read may still be bringing back the value from before the write.
+                if (_read.IsRunning) _ = ReadAsync();
+            }
+            _page.Raise();
+        });
     }
 
     public void Dispose()
     {
         _disposed = true;
+        _page.Store.DelayChanged -= OnDelayChanged;
         _read.Dispose();
     }
 }

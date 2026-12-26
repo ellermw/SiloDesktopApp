@@ -146,11 +146,7 @@ public sealed partial class AdminTvChannelsController : IDisposable
     /// <summary>
     /// The choices as the controls show them. A source or a collection deleted elsewhere while it was the filter reads as all of them.
     /// </summary>
-    public AdminTvChannelChoice Choice => _choice with
-    {
-        Collection = _choice.Collection.Id is { } collection && Collections is { } collections && collections.All(row => row.Id != collection)
-            ? AdminTvChannelCollection.All : _choice.Collection,
-    };
+    public AdminTvChannelChoice Choice => _choice;
 
     /// <summary>What the server is asked to keep.</summary>
     public AdminTvChannelFilter Filter => _filter;
@@ -414,6 +410,12 @@ public sealed partial class AdminTvChannelsController : IDisposable
             _choice = _choice with { Origin = AdminTvChannelOrigin.All, Group = null };
         else if (_choice.Group != null && (_choice.Origin == AdminTvChannelOrigin.Virtual || _sources.Answered && Sources is not { Count: > 0 }))
             _choice = _choice with { Group = null };
+        if (_choice.Collection.Id is { } collection && Collections is { } collections && collections.All(row => row.Id != collection))
+        {
+            _choice = _choice with { Collection = AdminTvChannelCollection.All };
+            // The cached first page can still show the deleted membership and pre-write channel states.
+            _pages.Remove(new Query(AdminTvChannelFilter.From(_choice), Sort, null));
+        }
         var filter = AdminTvChannelFilter.From(Choice);
         if (filter != _filter || Sort != _orderedBy)
         {

@@ -109,8 +109,10 @@ public sealed class AdminTvSourcesStoreTests
 
     private static JsonObject Failing(string id) => AdminTvSourcesServer.Source(id, ("status", "failed"), ("status_code", "denied"), ("consecutive_failures", 3), ("failing_since", "2026-11-13T09:00:00Z"));
 
-    [Fact]
-    public void SavingLiveSettingsUpdatesAnExistingAttentionSubscriber() => Run(async () =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SavingLiveSettingsUpdatesAnExistingAttentionSubscriber(bool failFirstReread) => Run(async () =>
     {
         using var bench = new AdminTvSourcesBench();
         bench.Server.Sources = [Failing("s1")];
@@ -133,7 +135,15 @@ public sealed class AdminTvSourcesStoreTests
             sourcesChanged: bench.Store.Settings.Invalidate);
         await settings.OpenAsync();
         settings.SetLiveEnabled(false);
+        if (failFirstReread) bench.Server.On("GET /settings", _ => AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
         await settings.SaveAsync();
+        if (failFirstReread)
+        {
+            await UntilAsync(() => bench.Store.Settings.Error != null, "the failed settings reread");
+            Assert.False(bench.Server.Settings["live_enabled"]!.GetValue<bool>());
+            bench.Server.On("GET /settings", _ => Settings());
+            bench.Time.Advance(AdminTvSourcesStore.RetryEvery);
+        }
         await UntilAsync(() => bench.Store.LiveOn == false && attention.Current == null, "the mark to clear");
         Assert.Empty(attention.Items);
         settings.SetLiveEnabled(true);

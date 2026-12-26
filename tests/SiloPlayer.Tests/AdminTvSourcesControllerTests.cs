@@ -363,6 +363,36 @@ public sealed class AdminTvSourcesControllerTests
     });
 
     [Fact]
+    public void ReopeningPlaybackCannotRaceAPendingDelayWrite() => Run(async () =>
+    {
+        const string get = "GET /live/performance", put = "PUT /channels/ch-1/delay";
+        using var bench = new AdminTvSourcesBench();
+        var performance = AdminTvSourcesServer.Parse("""{"channels":[{"channel_id":"ch-1","channel_name":"News One","fixed_delay_seconds":12}]}""");
+        bench.Server.On(get, performance);
+        var held = bench.Server.Hold(put);
+        var leaving = await bench.OpenAsync(AdminTvSourcesTab.Playback);
+        await UntilAsync(() => leaving.Playback!.Rows != null, "the original delay");
+        var saving = leaving.Playback!.SetDelayAsync("ch-1", 20);
+        await UntilAsync(() => bench.Server.Calls(put).Count == 1, "the pending write");
+        leaving.Shown = false;
+        var reopened = (await bench.OpenAsync(AdminTvSourcesTab.Playback)).Playback!;
+        await UntilAsync(() => reopened.Rows != null, "the reopened page");
+        Assert.True(reopened.Rows![0].Saving);
+        await reopened.SetDelayAsync("ch-1", 30);
+        performance["channels"]![0]!["fixed_delay_seconds"] = 20;
+        held.SetResult(AdminTvSourcesServer.Json(new() { ["fixed_delay_seconds"] = 20 }));
+        await saving;
+        Assert.Single(bench.Server.Calls(put));
+        Assert.False(reopened.Rows[0].Saving);
+        Assert.Equal(20, reopened.Rows[0].Delay);
+        bench.Server.On(put, new JsonObject { ["fixed_delay_seconds"] = 30 });
+        performance["channels"]![0]!["fixed_delay_seconds"] = 30;
+        await reopened.SetDelayAsync("ch-1", 30);
+        Assert.Equal(2, bench.Server.Calls(put).Count);
+        Assert.Equal(30, reopened.Rows[0].Delay);
+    });
+
+    [Fact]
     public void ADelayIsSavedAtOnceAndReadAgain() => Run(async () =>
     {
         using var bench = new AdminTvSourcesBench();

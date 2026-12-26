@@ -231,6 +231,12 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
 
     // --- Writing ---------------------------------------------------------------------------------
 
+    private void EnterConflict()
+    {
+        HasConflict = true;
+        ConfigurationChanged();
+    }
+
     /// <summary>Runs one write; true when it landed. A write may answer no record when it turned out to be a question.</summary>
     private protected async Task<bool> AttemptAsync(Func<MonitorAuthorityLease, TRecord, Task<TRecord?>> write, bool ofEdits)
     {
@@ -250,7 +256,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
         catch (Exception error)
         {
             if (!IsMine(owner)) return false;
-            if (error is ApiException { StatusCode: 412 }) HasConflict = true;
+            if (error is ApiException { StatusCode: 412 }) EnterConflict();
             else
             {
                 _error = Text.Failure(error);
@@ -344,8 +350,8 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
             // A write-only address cannot be compared. Only an explicit reload may move its precondition.
             if (Address.Replaces && previous.Etag != latest.Etag)
             {
-                ConfigurationChanged();
-                if (!IsBusy) HasConflict = true;
+                if (IsBusy) ConfigurationChanged();
+                else EnterConflict();
                 return;
             }
             Carry(previous, latest, say: false);
@@ -510,7 +516,7 @@ public abstract class AdminTvRecordEditor<TRecord, TDraft> : AdminTvSourcesModel
             if (error is ApiException { StatusCode: 412 })
             {
                 _deleteRecord = null;
-                HasConflict = true;
+                EnterConflict();
             }
             else DeleteError = Text.Failure(error);
         }

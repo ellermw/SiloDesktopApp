@@ -290,6 +290,30 @@ public sealed class AdminTvSourceEditorTests
     });
 
     [Fact]
+    public void ABackgroundAddressConflictDismissesAnOpenSaveQuestion() => Run(async () =>
+    {
+        using var bench = Bench();
+        bench.Server.On(Refresh, AdminTvSourcesServer.Job("succeeded"));
+        var page = await bench.OpenSourceAsync();
+        var held = bench.Server.Hold(Get);
+        var refresh = page.RefreshAsync();
+        await UntilAsync(() => bench.Server.Calls(Get).Count == 2, "the status read");
+        page.SetAddress(new(AdminTvAddressMode.Url, "https://example.test/mine"));
+        page.SetNumberMode("list_order");
+        await page.SaveAsync();
+        Assert.Equal(AdminTvSaveQuestionKind.Renumber, page.AskingSave?.Kind);
+        var dismissed = false;
+        page.Changed += () => dismissed |= page.HasConflict && page.AskingSave == null;
+        held.SetResult(AdminTvSourcesServer.Json(AdminTvSourcesServer.Source("s1", ("etag", "\"s1-2\""))));
+        await refresh;
+        Assert.True(dismissed);
+        Assert.Null(page.AskingSave);
+        Assert.True(page.IsDirty);
+        await page.ConfirmSaveAsync();
+        Assert.Empty(bench.Server.Calls(Patch));
+    });
+
+    [Fact]
     public void ARefreshCarriesTheFormOverToWhatItBrought() => Run(async () =>
     {
         using var bench = Bench();
@@ -478,6 +502,60 @@ public sealed class AdminTvSourceEditorTests
         await pending;
         Assert.Null(page.Tested);
         Assert.Null(page.TestError);
+    });
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void AListPollOrConflictInvalidatesStoredAddressTestsWithoutRebasing(bool conflict, bool pending) => Run(async () =>
+    {
+        using var bench = Bench();
+        const string test = "POST /sources/s1/test";
+        var page = await bench.OpenSourceAsync();
+        page.SetName("Mine");
+        var held = bench.Server.Hold(test);
+        var testing = page.TestAsync();
+        await UntilAsync(() => bench.Server.Calls(test).Count == 1, "the connection test");
+        if (!pending)
+        {
+            held.SetResult(AdminTvSourcesServer.Json(new() { ["ok"] = true }));
+            await testing;
+            Assert.NotNull(page.Tested);
+        }
+        if (conflict)
+        {
+            bench.Server.On(Patch, _ => AdminTvSourcesServer.Problem(412, "precondition_failed", "Changed."));
+            await page.SaveAsync();
+            Assert.True(page.HasConflict);
+            Assert.Null(page.Tested);
+        }
+        bench.Server.Sources = [AdminTvSourcesServer.Source("s1", ("etag", "\"s1-2\""), ("address_origin", "https://other.test"),
+            ("updated_at", "2026-11-14T11:00:00Z"), ("last_refresh_at", "2026-11-14T11:05:00Z"))];
+        if (conflict)
+        {
+            bench.Server.On(Refresh, AdminTvSourcesServer.Job("succeeded"));
+            await page.RefreshAsync();
+        }
+        await bench.Store.Sources.ReadAgainAsync();
+        Assert.Equal("https://other.test", page.Status!.AddressOrigin);
+        await UntilAsync(() => page.Tested == null, "the previous connection result to clear");
+        if (pending)
+        {
+            held.SetResult(AdminTvSourcesServer.Problem(503, "unavailable", "Later."));
+            await testing;
+        }
+        Assert.Null(page.Tested);
+        Assert.Null(page.TestError);
+        Assert.Equal("\"s1-1\"", page.Record!.Etag);
+        Assert.Equal("Mine", page.Draft!.Name);
+        Assert.Equal(conflict, page.HasConflict);
+        // Seeing the same listed validator again must not discard a test of the new address.
+        bench.Server.On(test, new JsonObject { ["ok"] = true });
+        await page.TestAsync();
+        await bench.Store.Sources.ReadAgainAsync();
+        Assert.NotNull(page.Tested);
     });
 
     [Fact]

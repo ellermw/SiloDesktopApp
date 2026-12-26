@@ -33,6 +33,7 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     private AdminTvSourcesWatching? _watching;
     /// <summary>Moves with every new address: a test answers for the one that was stored when it began.</summary>
     private int _addressVersion;
+    private string? _testEtag;
 
     private protected override Task<AdminTvSourceRecord> ReadAsync(MonitorAuthorityLease owner, string id, CancellationToken ct) => Api.SourceAsync(owner, id, ct);
     private protected override Task<AdminTvSourceRecord> WriteAsync(MonitorAuthorityLease owner, AdminTvSourceRecord record, JsonObject patch, CancellationToken ct) =>
@@ -149,7 +150,7 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     public Task ConfirmSaveAsync()
     {
         if (AskingSave is not { } asked) return Task.CompletedTask;
-        AskingSave = null;
+        CloseSaveQuestion();
         return SaveAsync(renumber: true, lower: asked.Kind == AdminTvSaveQuestionKind.Lower);
     }
 
@@ -225,7 +226,9 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
 
     private protected override void ConfigurationChanged()
     {
+        if (HasConflict) AskingSave = null;
         _addressVersion++;
+        _testEtag = null;
         _tested = null;
         TestError = null;
     }
@@ -233,18 +236,20 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     public async Task TestAsync()
     {
         if (!CanTest || Owner is not { IsCurrent: true } owner) return;
+        var asked = _addressVersion;
+        _testEtag = SectionSource?.Etag;
         IsTesting = true;
         TestError = null;
         _tested = null;
         Raise();
-        var asked = _addressVersion;
         AdminTvSourcesTestResult? result = null;
         Exception? failed = null;
         try { result = await Api.TestSourceAsync(owner, Id, owner.Token); }
         catch (Exception error) { failed = error; }
         if (!IsMine(owner)) return;
         IsTesting = false;
-        if (_addressVersion == asked)
+        // A shared read may have finished before its notification reaches the page thread.
+        if (_addressVersion == asked && _testEtag == SectionSource?.Etag)
         {
             _tested = result;
             TestError = failed == null ? null : Text.Failure(failed);
@@ -328,6 +333,8 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
     private protected override void Settle()
     {
         base.Settle();
+        // A poll can see a replacement before the form is reloaded. Never move the draft's validator with it.
+        if (_testEtag != null && SectionSource?.Etag != _testEtag) ConfigurationChanged();
         // The result of the server's own refresh of a new address comes with the list, for the record this form still holds.
         if (IsReplacing && !IsRefreshing && Listed?.FirstOrDefault(row => row.Id == Id) is { IsNeverRefreshed: false } listed && listed.Etag == Record!.Etag) Record = listed;
         SyncGroups();
@@ -358,6 +365,7 @@ public sealed class AdminTvSourceEditor(AdminTvSourcesApi api, AdminTvSourcesSto
         Groups = null;
         Reach?.Dispose();
         Reach = null;
+        _testEtag = null;
         _tested = null;
         TestError = null;
         IsTesting = _limitWrong = _startWrong = _daysWrong = false;
