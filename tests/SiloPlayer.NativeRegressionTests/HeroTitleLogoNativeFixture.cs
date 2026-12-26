@@ -72,6 +72,8 @@ internal static class HeroTitleLogoNativeFixture
             catch (Exception ex) { failures.Add("ownership: " + ex.Message); Program.Log("FAIL: ownership: " + ex); }
             try { await CancelledReadsAsync(root, stack, wire, api); Program.Log("PASS: hero reads settle across cancellation, profile changes and reconnect catch-up."); }
             catch (Exception ex) { failures.Add("cancelled reads: " + ex.Message); Program.Log("FAIL: cancelled reads: " + ex); }
+            using var spoilers = new EpisodeSpoilerPreferences(settings);
+            services.Spoilers = spoilers;
             try { await BackdropDecodeAsync(window, root, stack, wire, services); Program.Log("PASS: HERO_BACKDROP_DECODE decoded at the drawn size, again only on growth, and never blank between."); }
             catch (Exception ex) { failures.Add("backdrop decode: " + ex.Message); Program.Log("FAIL: backdrop decode: " + ex); }
             Require(!wire.Requests.Any(path => path.Contains("episode-series", StringComparison.Ordinal)), "An episode slide fetched its series' logo.");
@@ -388,6 +390,15 @@ internal static class HeroTitleLogoNativeFixture
         var watching = shown!.RegisterPropertyChangedCallback(BackdropImage.SourceProperty, (_, _) => assigned.Add((shown.Source as BitmapImage)?.PixelWidth ?? 0));
         try
         {
+            Require(services.Spoilers?.HideImages == true, "The hero did not load the fixture's spoiler policy.");
+            var retained = shown.Source;
+            stack.Children.Remove(hero);
+            await Until(() => !hero.IsLoaded, "the cached hero to unload");
+            stack.Children.Add(hero);
+            await Until(() => hero.IsLoaded, "the cached hero to reload");
+            await Settle(root);
+            Require(ReferenceEquals(retained, shown.Source) && shown.Opacity > .99 && assigned.Count == 0, "Preference synchronization replaced or cleared a cached movie.");
+
             // At high DPI the minimum height alone can cover both 700 and 1600 physical pixels.
             window.AppWindow.ResizeClient(new(small - 32, 900));
             await Settle(root);
@@ -472,6 +483,42 @@ internal static class HeroTitleLogoNativeFixture
             Resize(large + 128);
             await Settle(root);
             Require(growth.GetValue(hero) == null && ReferenceEquals(next.Source, beforeMissing), "A missing slide grew its predecessor.");
+
+            // Advance again at the start of the fade, while the first image is still visible.
+            const string rapidPath = "/backdrop/rapid.png";
+            wire["rapid.png"] = wire.Logo("decode.png");
+            var thirdRead = wire.BackdropGates[rapidPath] = new TaskCompletionSource();
+            services.Images = original;
+            Resize(initialWidth);
+            typeof(HeroCarousel).GetField("_animationsEnabled", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(hero, true);
+            hero.ItemsSource = new List<MediaItem> { Slide("next")[0], Slide("decode")[0], Slide("rapid")[0] };
+            PauseSlideshow(hero);
+            await Until(() => next.Opacity > .99 && next.Source is BitmapImage, "first rapid slide");
+            var firstSlide = next.Source;
+            Next(hero);
+            await Until(() => shown.Source is BitmapImage, "second rapid slide starting its fade");
+            Next(hero);
+            await Until(() => wire.Requests.Contains(rapidPath), "third rapid slide's pending read");
+            Require(ReferenceEquals(next.Source, firstSlide), "The third slide cleared the still-fading first image before handoff.");
+            thirdRead.SetResult();
+            await Until(() => next.Opacity > .99 && next.Source is BitmapImage && !ReferenceEquals(next.Source, firstSlide), "third rapid slide");
+
+            // Keep growth necessary, but reverse to a smaller bucket before the new bytes are available.
+            services.Images = cold;
+            var partial = wire.BackdropGates[rapidPath] = new TaskCompletionSource();
+            Resize(large + 128);
+            await Until(() => wire.Requests.Count(p => p == rapidPath) == 2, "growth before a partial reversal");
+            Resize(small + 128);
+            partial.SetResult();
+            await Until(() => growth.GetValue(hero) == null, "partial reversal to settle");
+            Require(next.Source is BitmapImage settled && settled.DecodePixelWidth == large, "Growth kept the obsolete larger target after a partial reversal.");
+
+            var hash = new byte[32];
+            hash[3] = 4;
+            hero.ItemsSource = new List<MediaItem> { new() { ContentId = "hidden-" + run, Type = "episode", Title = "Hidden",
+                BackdropIsEpisodeStill = true, BackdropThumbhash = Convert.ToBase64String(hash), BackdropUrl = Host + "/backdrop/hidden.png" } };
+            await Until(() => wire.Requests.Contains("/backdrop/hidden.png") && shown.Opacity > .99, "missing protected episode still");
+            Require(shown.Source == null, "A missing protected still exposed its untreated thumbhash.");
             hero.ItemsSource = null;
             Require(layers.All(layer => layer.Source == null), "Reset left a backdrop source on a layer.");
         }
@@ -576,6 +623,10 @@ internal static class HeroTitleLogoNativeFixture
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v2/settings/contract/capabilities")
+                return Json(new { api_version = 1, manifest_revision = 17, supports_batched_effective = true });
+            if (path == EffectiveSettingsPath && request.RequestUri.Query.Contains("catalog.hide_unwatched_episode_images", StringComparison.Ordinal))
+                return Json(new { items = new[] { new { key = "catalog.hide_unwatched_episode_images", value = true } }, revision = 17 });
             if (path == EffectiveSettingsPath)
             {
                 var titleArt = TitleArt;
@@ -615,10 +666,12 @@ internal static class HeroTitleLogoNativeFixture
     private sealed class Services(IServiceProvider original, ImageService images, HttpClient http, SiloApiClient api, SettingsApi settings) : IServiceProvider
     {
         internal ImageService Images { get; set; } = images;
+        internal EpisodeSpoilerPreferences? Spoilers { get; set; }
 
         public object? GetService(Type type)
         {
             if (type == typeof(ImageService)) return Images;
+            if (type == typeof(EpisodeSpoilerPreferences) && Spoilers != null) return Spoilers;
             if (type == typeof(HttpClient)) return http;
             if (type == typeof(SiloApiClient)) return api;
             if (type == typeof(SettingsApi)) return settings;

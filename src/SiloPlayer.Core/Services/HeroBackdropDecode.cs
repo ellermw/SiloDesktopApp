@@ -10,6 +10,10 @@ public static class HeroBackdropDecode
     private const int MaxEdge = 8192;
     private const int MaxPixels = 16 * 1024 * 1024; // At most 64 MiB of 32-bit pixels per layer.
 
+    // The spoiler blur loads its input at full size, so it must pass the same limits before reaching Win2D.
+    public static bool FitsSource(long width, long height) => width is > 0 and <= MaxEdge
+        && height is > 0 and <= MaxEdge && width * height <= MaxPixels;
+
     public static int Width(double frameWidth, double frameHeight, double scale, int sourceWidth, int sourceHeight)
     {
         if (sourceWidth <= 0 || sourceHeight <= 0) return 0;
@@ -36,7 +40,7 @@ public static class HeroBackdropDecode
         bool Fits(int width)
         {
             var height = ((long)width * sourceHeight + sourceWidth - 1) / sourceWidth;
-            return height <= MaxEdge && width * height <= MaxPixels;
+            return FitsSource(width, height);
         }
     }
 

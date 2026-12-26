@@ -30,6 +30,16 @@ public sealed class HomeHeroBackdropDecodeTests
     public void Large_backdrops_step_past_4K_within_both_edge_and_pixel_limits(int frame, int width, int height, int expected)
         => Assert.Equal(expected, HeroBackdropDecode.Width(frame, 380, 1, width, height));
 
+    [Theory]
+    [InlineData(4096, 4096, true)]
+    [InlineData(4096, 4097, false)]
+    [InlineData(7680, 4320, false)]
+    [InlineData(8192, 1, true)]
+    [InlineData(1, 8193, false)]
+    [InlineData(0, 640, false)]
+    public void Spoiler_blur_requires_the_whole_source_to_fit(int width, int height, bool fits)
+        => Assert.Equal(fits, HeroBackdropDecode.FitsSource(width, height));
+
     [Fact]
     public void Unrepresentable_height_does_not_fall_back_to_a_full_decode()
         => Assert.Throws<InvalidDataException>(() => HeroBackdropDecode.Width(960, 380, 1, 1, 10000));
