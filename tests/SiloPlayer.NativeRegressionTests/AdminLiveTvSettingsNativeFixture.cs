@@ -285,6 +285,7 @@ internal static class AdminLiveTvSettingsNativeFixture
             Check(!server.Writes.Any(write => write.StartsWith("PATCH", StringComparison.Ordinal)), "Cancel saves nothing");
             Click(page, "LiveTvSave");
             await Until(() => Dialog(host) is { IsLoaded: true } open && DialogButton(open, "Restrict access") is { IsEnabled: true }, "asked again");
+            await Task.Delay(400);
             Invoke(DialogButton(Dialog(host)!, "Restrict access"));
             await Until(() => Dialog(host) == null && HasText(toasts, "Live is restricted to permitted profiles.") && !Shown(page, "LiveTvSave"), "restricted");
             Check(server.Writes.Contains("""PATCH "s1" {"access_mode":"restricted"}"""), "only the access mode is saved, against the read validator");
@@ -305,14 +306,18 @@ internal static class AdminLiveTvSettingsNativeFixture
             // Leaving with a staged change asks first.
             AdminShellPage.Open(new(AdminRoute.Dashboard));
             await Until(() => Dialog(host, "") is { IsLoaded: true }, "discard question");
+            // A dialog hidden before it has finished opening never answers its ShowAsync.
+            await Task.Delay(400);
             Invoke(DialogButton(Dialog(host, "")!, "Cancel"));
-            await Until(() => Dialog(host, "") == null, "stayed");
+            await Until(() => Dialog(host, "") == null && Released(Page()), "stayed");
             Check(inner.Content is AdminLiveTvSettingsPage && Page().Controller!.State.Changes == 1, "Cancel keeps the page and its change");
             Click(page, "LiveTvSave");
             await Until(() => !Shown(page, "LiveTvSave"), "saved after the conflict");
             Check(server.Writes.Contains("""PATCH "s3" {"timeshift_window_seconds":720}"""), "the second save carries only the edit and the new validator");
 
             // A tie as the server says it, on a page opened again: the last answer is drawn at once.
+            await Group("the tie on a page opened again", async () =>
+            {
             server.Stored["live_enabled"] = true;
             server.Version++;
             server.Tied = true;
@@ -353,7 +358,13 @@ internal static class AdminLiveTvSettingsNativeFixture
             Click(page, "LiveTvDiscard");
             await Until(() => !Shown(page, "LiveTvSave"), "tie discarded");
 
+            });
+
             // A first read that fails.
+            await Group("a first read that fails", async () =>
+            {
+            server.LoadGate?.TrySetResult();
+            server.LoadGate = null;
             server.SettingsStatus = 503;
             await EnterAsync(fresh);
             await Until(() => inner.Content is AdminLiveTvSettingsPage { IsLoaded: true } current && Shown(current, "LiveTvLoadError"), "load error");
@@ -365,12 +376,17 @@ internal static class AdminLiveTvSettingsNativeFixture
             await Until(() => Shown(page, "LiveTvGeneral") && !Shown(page, "LiveTvLoadError") && Shown(page, "LiveTvPlayback"), "retried");
             Check(true, "Try again reads the settings without leaving the page");
 
+            });
+
             // A server without Live administration.
+            await Group("a server without Live", async () =>
+            {
             server.SettingsStatus = 404;
             await EnterAsync(older);
             await Until(() => inner.Content is AdminDashboardPage && !AdminShellPage.CanOpen(request), "unsupported server");
             await Task.Delay(200);
             Check(!SidebarHas(shell, "Live") && !AdminShellPage.CreateRegistry().IsVisible(request.Route), "a server without Live has no entry and the page does not open");
+            });
         }
         finally
         {
@@ -383,6 +399,13 @@ internal static class AdminLiveTvSettingsNativeFixture
             DocumentTitle.SetServerName(previousName);
         }
         if (Failures.Count > 0) throw new InvalidOperationException("Live settings fixture failures: " + string.Join("; ", Failures));
+    }
+
+    // The later parts stand alone: one that fails is reported and the next still runs.
+    private static async Task Group(string name, Func<Task> body)
+    {
+        try { await body(); }
+        catch (Exception error) { Check(false, name + " threw " + error.GetType().Name + ": " + error.Message); }
     }
 
     // What is drawn from the placeholder state on: the body's left edge and width, the General group and the access mode row.
