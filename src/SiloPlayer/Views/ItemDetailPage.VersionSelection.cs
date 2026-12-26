@@ -134,6 +134,7 @@ public sealed partial class ItemDetailPage
         if (ViewModel.Item?.Type is not ("movie" or "episode")) return;
         if (_watchDetail != null) { UpdatePlayButton(); UpdateQualityBadges(); }
         else if (ViewModel.Item is { } item) { UpdatePlayButtonFromItemData(item); UpdateQualityBadgesFromItemData(item); }
+        SyncTitleRecapVersion();
     }
 
     private void ChooseDetailAuto(List<FileVersion> versions, List<PlaybackVariant>? variants, string? edition = null)
@@ -163,6 +164,7 @@ public sealed partial class ItemDetailPage
         var inventoryBeforePaint = _subtitleInventoryRevision;
         UpdatePlayButton();
         UpdateQualityBadges();
+        SyncTitleRecapVersion();
         // File changes already start an inventory read. Same-file refreshes
         // (subtitle download or return from playback) must refresh it too.
         if (_subtitleInventoryRevision == inventoryBeforePaint && _selectedVersion != null && _playableContentId is { } contentId)
