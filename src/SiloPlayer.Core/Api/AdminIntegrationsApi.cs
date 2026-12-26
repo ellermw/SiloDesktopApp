@@ -166,10 +166,13 @@ public sealed partial class AdminIntegrationsApi(SiloApiClient client)
         catch (ApiException error) { throw Sanitize(error); }
     }
 
-    private async Task<T> CommandAsync<T>(MonitorAuthorityLease lease, HttpMethod method, string path, object? body, CancellationToken ct)
+    private async Task<T> CommandAsync<T>(MonitorAuthorityLease lease, HttpMethod method, string path, object? body, CancellationToken ct) =>
+        (await CommandResponseAsync<T>(lease, method, path, body, ct).ConfigureAwait(false)).Body;
+
+    private async Task<AdminIntegrationResponse<T>> CommandResponseAsync<T>(MonitorAuthorityLease lease, HttpMethod method, string path, object? body, CancellationToken ct)
     {
         lease.ThrowIfRetired(); using var timeout = Timeout(lease, ct, CommandDeadline);
-        try { return (await client.AdminIntegrationsSendAsync<T>(lease, method, path, body, MaxBytes, timeout.Token).ConfigureAwait(false)).Body; }
+        try { return await client.AdminIntegrationsSendAsync<T>(lease, method, path, body, MaxBytes, timeout.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (!lease.IsCurrent || ct.IsCancellationRequested) { throw; }
         catch (ApiException error) when (error.StatusCode is 408 or >= 500) { throw new AdminIntegrationsOutcomeUnknownException(); }
         catch (ApiException error) { throw Sanitize(error); }

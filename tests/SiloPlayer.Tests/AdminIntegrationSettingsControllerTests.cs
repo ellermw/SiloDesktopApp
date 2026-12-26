@@ -33,6 +33,63 @@ public sealed class AdminIntegrationSettingsControllerTests
         Assert.Equal(["ai.service_tier"], controller.State.DirtyKeys);
     }
 
+    [Theory]
+    [InlineData(false, "other", "after", true)]
+    [InlineData(true, "other", "after", true)]
+    [InlineData(false, "one", "intermediate", true)]
+    [InlineData(true, "one", "intermediate", true)]
+    [InlineData(false, null, null, true)]
+    [InlineData(true, null, null, true)]
+    [InlineData(false, "one", "after", false)]
+    [InlineData(true, "one", "after", false)]
+    public async Task ChatGptAccountChangesAdvanceDraftOnlyAcrossTheExactTransition(bool login, string? before, string? after, bool conflict)
+    {
+        using var kit = AdminMonitorKit.Create();
+        using var authority = new AdminMonitorAuthority(kit.Client, kit.Auth);
+        var api = new AdminServerSettingsApi(kit.Client);
+        var integrations = new AdminIntegrationsApi(kit.Client);
+        using var store = new AdminServerSettingsStore(api, authority, AdminIntegrationsSettings.AllKeys, []);
+        using var controller = new AdminIntegrationSettingsController(AdminIntegrationsSettings.AiKeys, api, store, authority, integrations);
+        var changed = false;
+        string? submittedTag = null;
+        kit.Http.Respond = (request, _) =>
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                changed = true;
+                var response = login ? new HttpResponseMessage(HttpStatusCode.NoContent) : AdminMonitorKit.Json("""{"accounts":[]}""");
+                if (before != null) response.Headers.Add("X-Silo-Settings-Before-ETag", $"\"{before}\"");
+                if (after != null) response.Headers.Add("X-Silo-Settings-After-ETag", $"\"{after}\"");
+                return Task.FromResult(response);
+            }
+            if (request.Method == HttpMethod.Put)
+            {
+                submittedTag = request.Headers.IfMatch.Single().ToString();
+                return Task.FromResult(WithTag(AdminMonitorKit.Json("""{"values":{"ai.auth_mode":"chatgpt","ai.max_concurrent_jobs":"3"},"restart_required":false}""")));
+            }
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/effective", StringComparison.Ordinal)) return Task.FromResult(Read(request));
+            var snapshot = AdminMonitorKit.Json(changed && conflict
+                ? """{"ai.auth_mode":"api_key","ai.max_concurrent_jobs":"4"}"""
+                : """{"ai.auth_mode":"api_key","ai.max_concurrent_jobs":"2"}""");
+            snapshot.Headers.ETag = new(changed ? "\"after\"" : "\"one\"");
+            return Task.FromResult(snapshot);
+        };
+        await controller.OpenAsync();
+        controller.SelectTextProvider(null);
+        controller.Set("ai.max_concurrent_jobs", "3");
+        using var lease = controller.CaptureAction();
+        var transition = login
+            ? await integrations.CompleteChatGptLoginAsync(lease, "http://127.0.0.1:51121/auth/callback?state=s&code=c")
+            : (await integrations.SelectChatGptAccountAsync(lease, "account-2")).Transition;
+        await controller.ReloadAfterChatGptAsync(transition);
+        Assert.Equal(conflict, controller.State.Conflict);
+        Assert.Equal("2", controller.State.PersistedValues["ai.max_concurrent_jobs"]);
+        Assert.Equal("3", controller.State.Values["ai.max_concurrent_jobs"]);
+        await controller.SaveAsync();
+        if (conflict) Assert.DoesNotContain(kit.Http.Requests, entry => entry.StartsWith("PUT", StringComparison.Ordinal));
+        else Assert.Equal("\"after\"", submittedTag);
+    }
+
     [Fact]
     public void ServiceTierKeepsAnEditAndOffersSavedValueWithoutCapabilities()
     {

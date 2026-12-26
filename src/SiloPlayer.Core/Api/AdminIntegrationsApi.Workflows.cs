@@ -12,8 +12,10 @@ public sealed record AdminChatGptAccount(string ClientId, string Email, bool Con
     public bool Ready => Authenticated && !UsageLimited;
     public override string ToString() => nameof(AdminChatGptAccount);
 }
+public readonly record struct AdminChatGptSettingsTransition(string? BeforeETag, string? AfterETag);
 public sealed record AdminChatGptStatus(string ActiveClientId, IReadOnlyList<AdminChatGptAccount> Accounts, bool LoginPending, string LoginResult, string AttemptId, bool FirstConnection)
 {
+    public AdminChatGptSettingsTransition Transition { get; init; }
     public AdminChatGptAccount? Active => Accounts.FirstOrDefault(account => account.ClientId == ActiveClientId);
     public override string ToString() => nameof(AdminChatGptStatus);
 }
@@ -48,11 +50,11 @@ public sealed partial class AdminIntegrationsApi
         return new(body.AttemptId, expiry, url, body.CallbackUri!);
     }
 
-    public async Task CompleteChatGptLoginAsync(MonitorAuthorityLease lease, string callbackUrl, CancellationToken ct = default)
+    public async Task<AdminChatGptSettingsTransition> CompleteChatGptLoginAsync(MonitorAuthorityLease lease, string callbackUrl, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(callbackUrl) || callbackUrl.Length > 32768) throw new ArgumentException("Invalid callback URL.", nameof(callbackUrl));
         using var timeout = Timeout(lease, ct, CommandDeadline);
-        try { await client.AdminIntegrationsCompleteAsync(lease, "/api/v2/admin/ai/chatgpt/login/complete", new { callback_url = callbackUrl }, MaxBytes, timeout.Token).ConfigureAwait(false); }
+        try { return await client.AdminIntegrationsCompleteAsync(lease, "/api/v2/admin/ai/chatgpt/login/complete", new { callback_url = callbackUrl }, MaxBytes, timeout.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (!lease.IsCurrent || ct.IsCancellationRequested) { throw; }
         catch (ApiException error) when (error.StatusCode is 408 or >= 500) { throw new AdminIntegrationsOutcomeUnknownException(); }
         catch (ApiException error) { throw Sanitize(error); }
@@ -61,8 +63,8 @@ public sealed partial class AdminIntegrationsApi
 
     public async Task<AdminChatGptStatus> SelectChatGptAccountAsync(MonitorAuthorityLease lease, string clientId, CancellationToken ct = default)
     {
-        var result = await CommandAsync<ChatStatusWire>(lease, HttpMethod.Post, AccountPath(clientId) + "/select", null, ct).ConfigureAwait(false);
-        try { return ChatStatus(result); } catch (InvalidDataException) { throw new AdminIntegrationsOutcomeUnknownException(); }
+        var result = await CommandResponseAsync<ChatStatusWire>(lease, HttpMethod.Post, AccountPath(clientId) + "/select", null, ct).ConfigureAwait(false);
+        try { return ChatStatus(result.Body) with { Transition = result.Transition }; } catch (InvalidDataException) { throw new AdminIntegrationsOutcomeUnknownException(); }
     }
 
     public async Task<bool> DisconnectChatGptAccountAsync(MonitorAuthorityLease lease, string clientId, CancellationToken ct = default)
