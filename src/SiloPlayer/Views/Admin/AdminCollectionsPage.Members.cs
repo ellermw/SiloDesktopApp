@@ -14,13 +14,23 @@ public sealed partial class AdminCollectionsPage
     /// <summary>How many titles one batched request may add; 0 where the server takes one title at a time.</summary>
     private int MembersPerRequest => Controller.Capabilities is { ItemsBatch: true, MaxItemsPerPatch: > 0 } capabilities
         ? Math.Min(capabilities.MaxItemsPerPatch, 1000) : 0;
-    /// <summary>The titles a batched add left out. The server lists only a sample, so the rest are counted.</summary>
-    private static IEnumerable<string> UnmatchedTitles(AdminCollectionItemsChange change, IReadOnlyList<string> sent)
+    /// <summary>Keep only the names shown in the notice. The server may sample just part of the rejected set.</summary>
+    private sealed class RejectedTitles
     {
-        var named = change.UnmatchedSample.Select(item => item.Index).Where(index => index >= 0 && index < sent.Count)
-            .Distinct().Select(index => sent[index]).ToList();
-        for (var unnamed = change.Unmatched - named.Count; unnamed > 0; unnamed--) named.Add("another title");
-        return named;
+        private readonly List<string> _names = [];
+        public int Count { get; private set; }
+        public void Add(string title) { Count++; if (_names.Count < 5) _names.Add(title); }
+        public void Add(AdminCollectionItemsChange change, KeyValuePair<string, string>[] batch)
+        {
+            foreach (var item in change.UnmatchedSample) Add(batch[item.Index].Value);
+            Count += change.Unmatched - change.UnmatchedSample.Count;
+        }
+        public string Notice(string? reason)
+        {
+            if (Count == 0) return "";
+            var titles = _names.Count == 0 ? $"{Count} title(s)" : string.Join(", ", _names) + (Count > _names.Count ? $" and {Count - _names.Count} more" : "");
+            return $" Not added: {titles}. {reason}";
+        }
     }
     private async Task LoadMembersAsync()
     {
@@ -143,7 +153,7 @@ public sealed partial class AdminCollectionsPage
         }
         else
         {
-            var left = new List<string>();
+            var left = new RejectedTitles();
             await RunTitlesAsync(async lease =>
             {
                 var picked = selected.ToArray();
@@ -158,7 +168,7 @@ public sealed partial class AdminCollectionsPage
                         try { change = await _api.AddMembersAsync(lease, collectionId, batch.Select(entry => entry.Key).ToArray()); }
                         catch (ApiException error) when (error.StatusCode is 400 or 404 or 422) { break; }
                         sent += batch.Length;
-                        if (change.Unmatched > 0) left.AddRange(UnmatchedTitles(change, batch.Select(entry => entry.Value).ToArray()));
+                        left.Add(change, batch);
                     }
                     if (sent == picked.Length) return;
                 }
@@ -167,8 +177,8 @@ public sealed partial class AdminCollectionsPage
                 var position = AdminCollectionsApi.NextMemberPosition(await _api.ItemsAsync(lease, collectionId), canonical.Value["item_count"]?.GetValue<int>() ?? 0);
                 foreach (var (id, _) in picked.Skip(sent)) await _api.MembershipAsync(lease, collectionId, id, true, position++);
             });
-            // Said after the change has run, which clears the notice when it succeeds.
-            if (left.Count > 0 && Current(owner)) Notice("Not added: " + string.Join(", ", left.Take(5)) + (left.Count > 5 ? " and " + (left.Count - 5) + " more" : "") + ". " + NotInLibraries);
+            // RunAsync clears the notice on success. Keep its error if a later chunk failed.
+            if (left.Count > 0 && Current(owner)) Notice((_notice.Text + left.Notice(NotInLibraries)).TrimStart());
         }
         await LoadMembersAsync();
     }

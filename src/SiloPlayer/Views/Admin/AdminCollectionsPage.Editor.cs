@@ -162,8 +162,8 @@ public sealed partial class AdminCollectionsPage
         var owner = Controller.Owner; var rendered = Controller.Draft;
         if (_invalidRules || _rules?.IsValid == false || _invalidFields.Count > 0) { Notice("Complete the rules and title limits before saving."); return; }
         // Staged titles the server turned down. They are named in the notice, whatever else the save did.
-        var rejected = new List<string>(); string? reason = null;
-        string NotAdded() => rejected.Count == 0 ? "" : " Not added: " + string.Join(", ", rejected.Take(5)) + (rejected.Count > 5 ? " and " + (rejected.Count - 5) + " more" : "") + ". " + reason;
+        var rejected = new RejectedTitles(); string? reason = null;
+        string NotAdded() => rejected.Notice(reason);
         try
         {
             _editorBusy = true; IsHitTestVisible = false;
@@ -176,6 +176,7 @@ public sealed partial class AdminCollectionsPage
             {
                 // Where the server takes them together, every staged title goes in one request. What it does not take that
                 // way stays staged and goes one at a time below, which names any title it turns down.
+                int? confirmedCount = null;
                 if (MembersPerRequest is var limit and > 0)
                 {
                     foreach (var batch in _pendingTitles.ToArray().Chunk(limit))
@@ -183,10 +184,11 @@ public sealed partial class AdminCollectionsPage
                         AdminCollectionItemsChange change;
                         try { change = await Controller.CommandAsync(lease => _api.AddMembersAsync(lease, id, batch.Select(entry => entry.Key).ToArray())); }
                         catch (Exception error) when (error is ApiException { StatusCode: 400 or 404 or 422 }) { break; }
+                        confirmedCount = change.ItemCount;
                         foreach (var entry in batch) _pendingTitles.Remove(entry.Key);
                         if (change.Unmatched > 0)
                         {
-                            rejected.AddRange(UnmatchedTitles(change, batch.Select(entry => entry.Value).ToArray()));
+                            rejected.Add(change, batch);
                             reason ??= NotInLibraries;
                         }
                     }
@@ -195,7 +197,7 @@ public sealed partial class AdminCollectionsPage
                 }
                 // Titles left staged by a save that stopped part-way go after the ones already added, as Add titles does.
                 var position = existed && _pendingTitles.Count > 0
-                    ? AdminCollectionsApi.NextMemberPosition(await _api.ItemsAsync(owner!, id), Controller.Editor?.Value["item_count"]?.GetValue<int>() ?? 0) : 0;
+                    ? AdminCollectionsApi.NextMemberPosition(await _api.ItemsAsync(owner!, id), confirmedCount ?? Controller.Editor?.Value["item_count"]?.GetValue<int>() ?? 0) : 0;
                 foreach (var (item, title) in _pendingTitles.ToArray())
                 {
                     try { await Controller.CommandAsync(async lease => await _api.MembershipAsync(lease, id, item, true, position)); position++; }

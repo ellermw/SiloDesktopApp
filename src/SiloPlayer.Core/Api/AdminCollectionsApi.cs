@@ -159,7 +159,26 @@ public sealed partial class AdminCollectionsApi(SiloApiClient client)
     {
         var body = new JsonObject { ["add"] = new JsonArray(items.Select(item => (JsonNode)new JsonObject { ["content_id"] = item }).ToArray()) };
         var result = await WriteAsync(lease, HttpMethod.Patch, Root + "/" + Id(id) + "/items", body).ConfigureAwait(false);
-        return result.Value.Deserialize<AdminCollectionItemsChange>(Json)!;
+        // A successful status alone does not confirm which titles were accepted. InvalidDataException
+        // makes the command gate require review instead of replaying a possibly committed write.
+        const string invalid = "The title change could not be confirmed. The outcome is unknown. Reload and review before trying again.";
+        static int Count(JsonObject value, string key) => value[key] is JsonValue field && field.TryGetValue<int>(out var count) && count >= 0
+            ? count : throw new InvalidDataException(invalid);
+        var receipt = result.Value;
+        var unmatched = Count(receipt, "unmatched");
+        if (unmatched > items.Count || Count(receipt, "matched") != items.Count - unmatched || Count(receipt, "removed") != 0 ||
+            receipt["unmatched_sample"] is not JsonArray sample || sample.Count > unmatched)
+            throw new InvalidDataException(invalid);
+        var change = new AdminCollectionItemsChange { ItemCount = Count(receipt, "item_count"), Unmatched = unmatched };
+        var seen = new HashSet<int>();
+        foreach (var node in sample)
+        {
+            if (node is not JsonObject entry) throw new InvalidDataException(invalid);
+            var index = Count(entry, "index");
+            if (index >= items.Count || !seen.Add(index)) throw new InvalidDataException(invalid);
+            change.UnmatchedSample.Add(new() { Index = index });
+        }
+        return change;
     }
     /// <summary>
     /// Where a title added to a saved manual collection goes (official ManualContentsPanel): after the last one when the whole list was read in one page,

@@ -70,6 +70,7 @@ public sealed class AdminCollectionsCapabilities
 /// <summary>What one batched membership change did. A title outside the collection's libraries counts as unmatched.</summary>
 public sealed class AdminCollectionItemsChange
 {
+    public int ItemCount { get; set; }
     public int Unmatched { get; set; }
     public List<AdminCollectionUnmatchedItem> UnmatchedSample { get; set; } = [];
 }

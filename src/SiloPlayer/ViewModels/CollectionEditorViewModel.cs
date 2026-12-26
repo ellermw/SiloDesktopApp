@@ -26,6 +26,7 @@ public partial class CollectionEditorViewModel : ObservableObject
     private readonly SettingsApi _settingsApi;
     private readonly SiloPlayer.Core.Services.AuthService _authService;
     private readonly HashSet<string> _originalManualItemIds = new(StringComparer.Ordinal);
+    private bool _reviewManualItems;
     private bool _itemReorderSupported;
     private int _editorLoadGeneration;
     private readonly CancellationTokenSource _editorLifetime = new();
@@ -361,6 +362,7 @@ public partial class CollectionEditorViewModel : ObservableObject
                 if (generation != _editorLoadGeneration || !_catalogApi.IsCurrentContext(context)) return;
                 ManualItems.Clear();
                 _originalManualItemIds.Clear();
+                _reviewManualItems = false;
                 foreach (var item in itemsResponse.Items)
                 {
                     ManualItems.Add(item);
@@ -412,7 +414,7 @@ public partial class CollectionEditorViewModel : ObservableObject
 
         IsSaving = true;
         ErrorMessage = null;
-        var keepEditorOpen = false;
+        var failed = 0;
 
         try
         {
@@ -485,7 +487,7 @@ public partial class CollectionEditorViewModel : ObservableObject
                     await _collectionsApi.UpdateCollectionAsync(CollectionId, request, SaveToken());
 
                 if (CollectionType == "manual")
-                    await SaveManualItemsAsync(CollectionId, SaveToken);
+                    failed = await SaveManualItemsAsync(CollectionId, SaveToken);
             }
             else
             {
@@ -518,6 +520,8 @@ public partial class CollectionEditorViewModel : ObservableObject
                 // any follow-up item request so a retry cannot create a second collection.
                 CollectionId = created.Id;
                 IsEditing = true;
+                CanReorderManualItems = false;
+                _itemReorderSupported = Capabilities?.ItemReorder == true;
                 _originalManualItemIds.Clear();
                 if (description != null || !string.IsNullOrWhiteSpace(sourcePoster))
                     await _collectionsApi.UpdateCollectionAsync(created.Id, new() { Description = description, PosterSourceUrl = sourcePoster }, SaveToken());
@@ -528,55 +532,18 @@ public partial class CollectionEditorViewModel : ObservableObject
                 if (CollectionType == "manual" && ManualItems.Count > 0)
                 {
                     var staged = ManualItems.Select(item => item.MediaItemId).ToArray();
-                    var addedIds = new List<string>(staged.Length);
-                    var failed = 0;
-                    var sent = 0;
-                    if (MembersPerRequest is var limit and > 0)
+                    // The new collection is empty. Both PATCH and successive PUTs establish staged order.
+                    try
                     {
-                        foreach (var batch in staged.Chunk(limit))
-                        {
-                            try
-                            {
-                                await _collectionsApi.PatchCollectionItemsAsync(created.Id, batch, [], SaveToken());
-                                addedIds.AddRange(batch);
-                                _originalManualItemIds.UnionWith(batch);
-                            }
-                            // A title the profile cannot see: nothing in this request was written. The rest
-                            // go one at a time below, so only that title is left out.
-                            catch (ApiException ex) when (ex.StatusCode == 404) { break; }
-                            // Never sent again from here: the request may have been applied.
-                            catch
-                            {
-                                SaveToken();
-                                failed += batch.Length;
-                            }
-                            sent += batch.Length;
-                        }
+                        failed = await WriteManualItemsAsync(created.Id, staged, SaveToken, 0);
                     }
-                    // The new collection is empty: staged items take positions in order.
-                    var position = addedIds.Count;
-                    foreach (var item in ManualItems.Skip(sent))
+                    catch
                     {
-                        try
-                        {
-                            await _collectionsApi.AddCollectionItemAtAsync(created.Id, item.MediaItemId, position++, SaveToken());
-                            addedIds.Add(item.MediaItemId);
-                            _originalManualItemIds.Add(item.MediaItemId);
-                        }
-                        catch
-                        {
-                            SaveToken();
-                            failed++;
-                        }
+                        // Stop at the uncertain write. Its entire unconfirmed suffix stays staged.
+                        SaveToken();
+                        failed = staged.Length - _originalManualItemIds.Count;
                     }
-
-                    if (addedIds.Count > 0)
-                        await _collectionsApi.ReorderCollectionItemsAsync(created.Id, addedIds, SaveToken());
-                    if (failed > 0)
-                    {
-                        ErrorMessage = $"{failed} item(s) could not be added to the collection. Retry to add the remaining items.";
-                        keepEditorOpen = true;
-                    }
+                    _reviewManualItems = failed > 0;
                 }
             }
 
@@ -588,7 +555,9 @@ public partial class CollectionEditorViewModel : ObservableObject
             SaveToken();
             PosterFileBytes = null;
             PosterFileName = null;
-            if (!keepEditorOpen)
+            if (failed > 0)
+                ErrorMessage = $"{failed} item(s) could not be added to the collection. Retry to add the remaining items.";
+            else
                 Saved?.Invoke();
         }
         catch (OperationCanceledException) when (EditorLifetime.IsCancellationRequested) { }
@@ -645,12 +614,48 @@ public partial class CollectionEditorViewModel : ObservableObject
     private int MembersPerRequest => Capabilities is { ItemsBatch: true, MaxItemsPerPatch: > 0 } capabilities
         ? Math.Min(capabilities.MaxItemsPerPatch, 500) : 0;
 
-    private async Task SaveManualItemsAsync(string collectionId, Func<CancellationToken> saveToken)
+    private async Task<int> SaveManualItemsAsync(string collectionId, Func<CancellationToken> saveToken)
     {
         var currentIds = ManualItems
             .Select(item => item.MediaItemId)
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .ToList();
+        int? nextPosition = null;
+        string[]? expectedOrder = null;
+        if (_reviewManualItems)
+        {
+            // A lost response can mean either a committed write or no change. Never replay a
+            // confirmed add, or treat an unrelated concurrent addition as a requested removal.
+            var members = await _collectionsApi.GetCollectionItemsAsync(collectionId, saveToken());
+            saveToken();
+            var actual = members.Items.OrderBy(item => item.Position).Select(item => item.MediaItemId).ToArray();
+            var desired = currentIds.ToHashSet(StringComparer.Ordinal);
+            if (actual.Any(id => !desired.Contains(id) && !_originalManualItemIds.Contains(id)))
+                throw new InvalidOperationException("Collection members changed elsewhere. Reload before saving.");
+            _originalManualItemIds.Clear();
+            _originalManualItemIds.UnionWith(actual);
+            expectedOrder = actual.Where(desired.Contains).Concat(currentIds.Where(id => !_originalManualItemIds.Contains(id))).ToArray();
+            nextPosition = members.Items.Count == 0 ? 0 : members.Items.Max(item => item.Position) + 1;
+        }
+
+        _reviewManualItems = true;
+        var failed = await WriteManualItemsAsync(collectionId, currentIds, saveToken, nextPosition);
+        if (failed > 0) return failed;
+        // A previously rejected title can now have been appended behind later successes. Only
+        // repair that gap if the server confirms the entire predicted order and its revision.
+        if (expectedOrder != null && !expectedOrder.SequenceEqual(currentIds) && Capabilities?.ItemReorder == true)
+        {
+            if (!await _collectionsApi.IsCompleteItemOrderAsync(collectionId, expectedOrder, saveToken()))
+                throw new InvalidOperationException("Collection order changed. Reload before saving.");
+            await _collectionsApi.ReorderCollectionItemsAsync(collectionId, currentIds, saveToken());
+        }
+        _reviewManualItems = false;
+        return 0;
+    }
+
+    private async Task<int> WriteManualItemsAsync(string collectionId, IReadOnlyList<string> currentIds,
+        Func<CancellationToken> saveToken, int? nextPosition)
+    {
         var currentSet = currentIds.ToHashSet(StringComparer.Ordinal);
 
         if (MembersPerRequest is var limit and > 0)
@@ -667,6 +672,7 @@ public partial class CollectionEditorViewModel : ObservableObject
                     await _collectionsApi.PatchCollectionItemsAsync(collectionId, add, remove, saveToken());
                     _originalManualItemIds.ExceptWith(remove);
                     _originalManualItemIds.UnionWith(add);
+                    nextPosition += add.Length;
                 }
             }
             // That request wrote nothing; what is still different goes one title at a time below.
@@ -674,23 +680,31 @@ public partial class CollectionEditorViewModel : ObservableObject
         }
 
         foreach (var removed in _originalManualItemIds.Where(id => !currentSet.Contains(id)).ToList())
+        {
             await _collectionsApi.RemoveCollectionItemAsync(collectionId, removed, saveToken());
+            _originalManualItemIds.Remove(removed);
+        }
 
         var pending = currentIds.Where(id => !_originalManualItemIds.Contains(id)).ToList();
-        if (pending.Count > 0)
+        if (pending.Count == 0) return 0;
+        if (nextPosition == null)
         {
             // One read of the members for the whole save, not one before every add.
             var members = await _collectionsApi.GetCollectionItemsAsync(collectionId, saveToken());
-            var position = members.Items.Count == 0 ? 0 : members.Items.Max(member => member.Position) + 1;
-            foreach (var added in pending)
-                await _collectionsApi.AddCollectionItemAtAsync(collectionId, added, position++, saveToken());
+            nextPosition = members.Items.Count == 0 ? 0 : members.Items.Max(member => member.Position) + 1;
         }
-
-        if (!IsEditing && _itemReorderSupported && currentIds.Count > 0)
-            await _collectionsApi.ReorderCollectionItemsAsync(collectionId, currentIds, saveToken());
-
-        _originalManualItemIds.Clear();
-        foreach (var id in currentIds) _originalManualItemIds.Add(id);
+        var position = nextPosition.Value;
+        var failed = 0;
+        foreach (var added in pending)
+        {
+            try
+            {
+                await _collectionsApi.AddCollectionItemAtAsync(collectionId, added, position++, saveToken());
+                _originalManualItemIds.Add(added);
+            }
+            catch (ApiException ex) when (ex.StatusCode is 400 or 404 or 422) { failed++; }
+        }
+        return failed;
     }
 
     [RelayCommand]
@@ -912,13 +926,13 @@ public partial class CollectionEditorViewModel : ObservableObject
             CanReorderManualItems = ManualItems.Count > 1;
             return;
         }
-        if (IsEditing && !IsReadOnly && _itemReorderSupported && CollectionId != null)
+        if (IsEditing && !IsReadOnly && !_reviewManualItems && _itemReorderSupported && CollectionId != null)
             CanReorderManualItems = await _collectionsApi.IsCompleteItemOrderAsync(CollectionId, ManualItems.Select(item => item.MediaItemId).ToList());
     }
 
     public async Task MoveManualItemAsync(int oldIndex, int newIndex)
     {
-        if (IsReadOnly || IsManualMutationPending || !CanReorderManualItems || oldIndex < 0 || newIndex < 0 || oldIndex >= ManualItems.Count || newIndex >= ManualItems.Count || oldIndex == newIndex) return;
+        if (IsReadOnly || IsSaving || _reviewManualItems || IsManualMutationPending || !CanReorderManualItems || oldIndex < 0 || newIndex < 0 || oldIndex >= ManualItems.Count || newIndex >= ManualItems.Count || oldIndex == newIndex) return;
         if (!IsEditing && CollectionId == null && CollectionType == "manual")
         {
             ManualItems.Move(oldIndex, newIndex);
